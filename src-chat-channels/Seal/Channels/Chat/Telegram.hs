@@ -367,7 +367,7 @@ readerLoop ch initialBackoff = go initialBackoff
           logErr ("receive error: " <> err)
           threadDelay backoff
           go (min (backoff * 2) maxBackoff)
-        Right (Right (ReceivedMessage cid mSender replyTo body mCbData _mCbId _mCbMsgId))
+        Right (Right (ReceivedMessage cid mSender replyTo body mCbData _mCbId _mCbMsgId _mAtts))
           | not (T.null body) -> do
               case mkMessageSource cid Telegram (mkSender <$> mSender) mempty of
                 Right ms -> do
@@ -379,7 +379,7 @@ readerLoop ch initialBackoff = go initialBackoff
                     Admitted ->
                       writeIORef (tccLastChat ch) (Just replyTo)
                         >> atomically (writeTQueue (tccInbox ch)
-                                        (InboundMessage ms body mCbData))
+                                        (InboundMessage ms body mCbData [] replyTo))
                     rejected ->
                       mapM_ logRejected (describeRejection "telegram" (msUserId ms) rejected)
                 Left _ -> pure ()
@@ -492,6 +492,7 @@ parseTelegramUpdate v =
             , rmCallbackData = Nothing
             , rmCallbackId = Nothing
             , rmCallbackMessageId = Nothing
+            , rmAttachments = []
             }
         _ -> Left "message not an object"
     parseCallbackQuery cq =
@@ -525,6 +526,7 @@ parseTelegramUpdate v =
                 , rmCallbackData = Just callbackData
                 , rmCallbackId = Just callbackId
                 , rmCallbackMessageId = mMsgId
+                , rmAttachments = []
                 }
             _ -> Left "callback_query.message not an object"
         _ -> Left "callback_query not an object"

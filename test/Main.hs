@@ -157,6 +157,7 @@ import qualified Seal.Channels.Chat.WsClientSpec
 import qualified Seal.Channels.Chat.WatchPersistSpec
 import qualified Seal.Channels.Chat.BubbleSpec
 import qualified Seal.Channels.Chat.LoopSpec
+import qualified Seal.Channels.Chat.FrameSpec
 import qualified Seal.Channels.Chat.SignalAdapterSpec
 import qualified Seal.Channels.Chat.TelegramAdapterSpec
 import qualified Seal.Channels.Chat.TelegramCommandsSpec
@@ -441,6 +442,7 @@ specs = do
   Seal.Channels.Chat.WatchPersistSpec.spec
   Seal.Channels.Chat.BubbleSpec.spec
   Seal.Channels.Chat.LoopSpec.spec
+  Seal.Channels.Chat.FrameSpec.spec
   Seal.Channels.Chat.SignalAdapterSpec.spec
   Seal.Channels.Chat.TelegramAdapterSpec.spec
   Seal.Channels.Chat.TelegramCommandsSpec.spec

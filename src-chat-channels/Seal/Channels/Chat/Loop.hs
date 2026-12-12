@@ -65,6 +65,8 @@ import Data.Aeson (Value, (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Crypto.Hash (Digest, SHA256 (..), hashWith)
+import Data.ByteString qualified as BS
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -81,7 +83,8 @@ import Network.HTTP.Client (Manager)
 
 import Seal.Channels.Chat.Class (ChatChannel (..), QuestionOption (..), ProgressStyle (..))
 import Seal.Channels.Chat.HttpClient
-  (httpSend, httpGetTabs, httpGetSessions, httpNewSession, httpGetTranscript, httpAnswerQuestion,
+  (httpSendWithAttachments, httpGetTabs, httpUploadAttachment,
+   httpGetAttachmentLimits, AttachmentLimitsWire (..), httpGetSessions, httpNewSession, httpGetTranscript, httpAnswerQuestion,
    httpGetLists, httpRebindNew, httpSetupRepo, httpGetRepos, httpGetQuestions,
    rebindBody, mintBody, setupRepoBody,
    SendResult (..), TabJson (..), ListsJson (..), NewSessionResult (..),
@@ -94,7 +97,7 @@ import Seal.Channels.Chat.RateLimit
 import Seal.Channels.Chat.Route
   (ChatRoute (..), route, parseTabFocus)
 import Seal.Channels.Chat.Types
-  (InboundMessage (..), ConversationKey (..), PendingAskKind (..),
+  (InboundMessage (..), ReceivedAttachment (..), ConversationKey (..), PendingAskKind (..),
    convKeyFromSource, SessionMap, newSessionMap, sessionLookup,
    sessionInsert, GatewayConfig (..), StreamingState (..),
    newStreamingState, pendingAskKindFromText, resetStreamingState)
@@ -114,6 +117,7 @@ import Seal.Channels.Chat.LastRender
   , renderLast
   , renderLastError
   , resolveLast
+  , singleLine
   , viewTag
   )
 import Seal.Channels.Chat.TabRender (nameOf)
@@ -392,7 +396,7 @@ data ChatChannelConfig = ChatChannelConfig
   , cccGetRepos :: Manager -> Text -> IO (Either Text [Value])
     -- ^ @GET /api/repos@. The seam @/new -r@ uses to resolve a registered
     -- repo id to its URL; the default is 'httpGetRepos'.
-  , cccSendMessage :: Manager -> Text -> SessionId -> Maybe MessageSource -> Text -> IO (Either Text SendResult)
+  , cccSendMessage :: Manager -> Text -> SessionId -> Maybe MessageSource -> [Text] -> Text -> IO (Either Text SendResult)
     -- ^ @POST /api/sessions/:id/send@. The seam the @/bg@ handler uses to
     -- deliver the prompt; the default is 'httpSend'.
   , cccStartWs :: Text -> Int -> WsEventCallback -> IO (Either Text WsClient)
@@ -403,6 +407,17 @@ data ChatChannelConfig = ChatChannelConfig
     -- a session that is waiting for input apart from one that merely
     -- finished: both surface as a @harness-status idle@ activity event. The
     -- default is 'httpGetQuestions'.
+  , cccGetAttachmentLimits :: Manager -> Text -> IO (Either Text AttachmentLimitsWire)
+    -- ^ @GET /api/settings/attachments@. The seam the attachment pre-check
+    -- uses; the default is 'httpGetAttachmentLimits'. A failure is not fatal
+    -- (the built-in defaults apply and the gateway still enforces the real
+    -- ones), which is why this is 'Either' rather than a queue that must be
+    -- primed.
+  , cccUploadAttachment :: Manager -> Text -> SessionId -> Text -> Text -> BS.ByteString
+      -> IO (Either Text Text)
+    -- ^ @POST /api/sessions/:id/attachments@. The seam that stores one file in
+    -- the session's working copy and returns its id; the default is
+    -- 'httpUploadAttachment'.
   , cccAnswerQuestion :: Manager -> Text -> SessionId -> Text -> Text -> IO (Either Text Bool)
     -- ^ @POST /api/sessions/:id/questions/:qid/answer@. The seam used to
     -- answer a pending ask (text answer or button tap); the default is
@@ -421,8 +436,11 @@ defaultChatChannelConfig mgr gw = ChatChannelConfig
   , cccRebindNew = httpRebindNew
   , cccSetupRepo = httpSetupRepo
   , cccGetRepos = httpGetRepos
-  , cccSendMessage = httpSend
+  , cccSendMessage = \m base sid mSrc ids body ->
+      httpSendWithAttachments ids m base sid mSrc body
   , cccStartWs = startWsClient (gcWsSecure gw) (gcTlsCert gw) Nothing
+  , cccGetAttachmentLimits = httpGetAttachmentLimits
+  , cccUploadAttachment = httpUploadAttachment
   , cccAnswerQuestion = httpAnswerQuestion
   , cccGetQuestions = httpGetQuestions
   , cccGetTranscript = httpGetTranscript
@@ -452,7 +470,7 @@ runChatChannel cfg chan watchState = do
       mMsg <- ccReceive chan
       case mMsg of
         Nothing -> pure ()  -- EOF
-        Just (InboundMessage src body mCbData) -> do
+        Just im@(InboundMessage src body mCbData _atts _replyTo) -> do
           dbg ("received: " <> body)
           let key = convKeyFromSource src
           case mCbData of
@@ -462,7 +480,8 @@ runChatChannel cfg chan watchState = do
               handleCallback cfg chan sessions pendingAsks bgSessions key src cbData
             Nothing ->
               -- Regular text message: route normally.
-              handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker ws tt key (Just src) body
+              handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker ws tt
+                                      key (imReplyTo im) (Just src) (imAttachments im) body
           loop sessions wsConns pendingAsks bgSessions tabTracker ws tt
 
 -- | 'handleInbound' with no channel provenance (for the tests and any caller
@@ -480,7 +499,8 @@ handleInbound
   -> ConversationKey -> Text
   -> IO ()
 handleInbound cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key =
-  handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key Nothing
+  handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs
+                          key "" Nothing []
 
 -- | Handle one inbound message with its authenticated channel provenance:
 -- resolve the session, route, and dispatch. The source (when present) rides
@@ -495,9 +515,10 @@ handleInboundWithSource
   -> TVar (Map ConversationKey (SessionId, [TabJson]))
   -> WatchState
   -> ThinkingTabs
-  -> ConversationKey -> Maybe MessageSource -> Text
+  -> ConversationKey -> Text -> Maybe MessageSource -> [ReceivedAttachment] -> Text
   -> IO ()
-handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body = do
+handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs
+                        key replyTo mSrc attachments body = do
   let apiBase = gcApiBase (cccGateway cfg)
       mgr = cccHttpManager cfg
   -- Intercept /watch (and /watch on|off) before normal routing — it
@@ -514,54 +535,84 @@ handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTrac
       dbg ("[watch] watchOn=" <> (if watchOn then "true" else "false") <> ", ensuring WS conn")
       when watchOn $
         void (resolveSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key)
-    else case parseTabFocus body of
-    Just idx -> do
-      handleFocus cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key idx
-    Nothing -> case route body of
-      Right (ChatFocus idx) ->
-        handleFocus cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key idx
-      Right (ChatInject idx payload) -> do
-        -- Send the payload to the target tab's session WITHOUT changing
-        -- the focused tab (no FocusOp, no "focused tab N" confirmation).
-        handleInject cfg chan mSrc idx payload
-      Right ChatCurrentTab -> do
-        -- Send the current tab info via HTTP (the gateway routes /tab).
-        mSid <- sessionLookup sessions key
-        case mSid of
-          Just sid -> do
-            eResult <- cccSendMessage cfg mgr apiBase sid Nothing "/tab"
-            case eResult of
-              Right sr -> ccSend chan (srResponse sr)
-              Left e -> ccSend chan ("error: " <> e)
-          Nothing -> ccSend chan "no current tab"
-      Right (ChatNewSession args) -> do
-        -- Create a new session via HTTP, update the session map.
-        handleNewSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key args
-      Right (ChatBackground prompt) -> do
-        -- Run the prompt in a freshly minted headless session. The
-        -- conversation's focused session and tab list are untouched.
-        handleBackground cfg chan pendingAsks bgSessions key mSrc prompt
-      Right (ChatSlash _cmd) ->
-        sendSlash cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body
-      Right (ChatTabCommand _) ->
-        -- Tab commands go through the HTTP API (the gateway routes them).
-        sendSlash cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body
-      Right ChatTabList -> handleTabList cfg chan
-      Right (ChatLast args) -> do
-        mSid <- sessionLookup sessions key
-        handleLast cfg chan mSid key args
-      Right (ChatPlain text) -> do
-        -- A plain message answers a pending ask from one of this
-        -- conversation's background sessions, if there is one. Checked
-        -- here (not before routing) so a /command is never consumed as an
-        -- answer.
-        -- (A plain message for the conversation's own session is forwarded
-        -- to the gateway, which answers that session's pending ask itself —
-        -- see 'answerPendingBgAsk'.)
-        consumed <- answerPendingBgAsk cfg chan pendingAsks bgSessions key text
-        unless consumed $
-          sendPlain cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc text
-      Left _ -> ccSend chan "error: invalid command"
+    else do
+      -- Exactly one route can carry files: a plain message, which 'sendPlain'
+      -- handles. Every other route — a focus, an inject, a slash or tab
+      -- command, /new, /bg, /last, an unparseable command — runs unchanged
+      -- and says it ignored the files, because silence is not an acceptable
+      -- outcome on any path (requirement 6). The /watch interceptor above
+      -- reports its own, since it returns before reaching here.
+      let noticeIfIgnored = unless (null attachments) $
+            ccSendTo chan replyTo (notAttachedText (length attachments))
+      case parseTabFocus body of
+        Just idx -> do
+          noticeIfIgnored
+          handleFocus cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key idx
+        Nothing -> case route body of
+          Right (ChatFocus idx) -> do
+            noticeIfIgnored
+            handleFocus cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key idx
+          Right (ChatInject idx payload) -> do
+            noticeIfIgnored
+            -- Send the payload to the target tab's session WITHOUT changing
+            -- the focused tab (no FocusOp, no "focused tab N" confirmation).
+            handleInject cfg chan mSrc idx payload
+          Right ChatCurrentTab -> do
+            noticeIfIgnored
+            -- Send the current tab info via HTTP (the gateway routes /tab).
+            mSid <- sessionLookup sessions key
+            case mSid of
+              Just sid -> do
+                eResult <- cccSendMessage cfg mgr apiBase sid Nothing [] "/tab"
+                case eResult of
+                  Right sr -> ccSend chan (srResponse sr)
+                  Left e -> ccSend chan ("error: " <> e)
+              Nothing -> ccSend chan "no current tab"
+          Right (ChatNewSession args) -> do
+            noticeIfIgnored
+            -- Create a new session via HTTP, update the session map.
+            handleNewSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key args
+          Right (ChatBackground prompt) -> do
+            noticeIfIgnored
+            -- Run the prompt in a freshly minted headless session. The
+            -- conversation's focused session and tab list are untouched.
+            handleBackground cfg chan pendingAsks bgSessions key mSrc prompt
+          Right (ChatSlash _cmd) -> do
+            noticeIfIgnored
+            sendSlash cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body
+          Right (ChatTabCommand _) -> do
+            noticeIfIgnored
+            -- Tab commands go through the HTTP API (the gateway routes them).
+            sendSlash cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body
+          Right ChatTabList -> do
+            noticeIfIgnored
+            handleTabList cfg chan
+          Right (ChatLast args) -> do
+            noticeIfIgnored
+            mSid <- sessionLookup sessions key
+            handleLast cfg chan mSid key args
+          Right (ChatPlain text) -> do
+            -- A plain message answers a pending ask from one of this
+            -- conversation's background sessions, if there is one. Checked
+            -- here (not before routing) so a /command is never consumed as an
+            -- answer.
+            -- (A plain message for the conversation's own session is forwarded
+            -- to the gateway, which answers that session's pending ask itself —
+            -- see 'answerPendingBgAsk'.)
+            -- A message carrying files is never an answer to a pending
+            -- question: a caption-less photo has an empty body, and handing ""
+            -- to the answer path would resolve that question with a blank
+            -- answer and drop the photo. The turn starts; the question stays
+            -- open for the human's next text.
+            consumed <- if null attachments
+                          then answerPendingBgAsk cfg chan pendingAsks bgSessions key text
+                          else pure False
+            unless consumed $
+              sendPlain cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs
+                        key replyTo mSrc attachments text
+          Left _ -> do
+            noticeIfIgnored
+            ccSend chan "error: invalid command"
 
 -- | Handle a focus command: resolve the tab index to a session id via
 -- @GET /api/tabs@, send a @FocusOp@ over WS, send "focused tab N" to the
@@ -636,7 +687,7 @@ handleInject cfg chan mSrc idx payload = do
                 -- Do NOT update the session map, send a FocusOp, or
                 -- send a focus confirmation — the current focused tab
                 -- is unchanged.
-                eResult <- cccSendMessage cfg mgr apiBase sid mSrc payload
+                eResult <- cccSendMessage cfg mgr apiBase sid mSrc [] payload
                 case eResult of
                   Right sr | srKind sr == "error" -> ccSend chan (fromMaybe "error" (srError sr))
                   Right sr | not (T.null (srResponse sr)) -> ccSend chan (srResponse sr)
@@ -742,7 +793,7 @@ handleBackground cfg chan pendingAsks bgSessions key mSrc prompt
               bgInsert bgSessions key BgSession { bgSid = bgSid, bgWs = ws }
               -- (f) run the prompt on the bg session (never on the
               -- conversation's session) and confirm.
-              eSent <- cccSendMessage cfg mgr apiBase bgSid mSrc prompt
+              eSent <- cccSendMessage cfg mgr apiBase bgSid mSrc [] prompt
               case eSent of
                 Right sr | srKind sr /= "error" ->
                   ccSend chan ("bg session " <> shortSessionId bgSid <> " started")
@@ -1730,24 +1781,153 @@ handleAsk _cfg chan _key pendingAsks sid val = do
     atomically (modifyTVar' (paStore pendingAsks) (Map.insertWith (++) sid [entry]))
 
 -- | Send a plain text message via the HTTP API. Resolves the conversation's
--- session (creating one if it doesn't exist yet).
+-- session (creating one if it doesn't exist yet), stores any attached files in
+-- its working copy, and sends the text with their ids.
+--
+-- The reply target travels with the message (see 'prepareAttachments'): a
+-- fetch can take seconds, and a refusal must reach the sender of THIS message,
+-- not whoever was admitted most recently.
 sendPlain
   :: ChatChannel c
   => ChatChannelConfig -> c -> SessionMap -> TVar (Map ConversationKey WsConn)
   -> PendingAsks -> BgSessions -> TVar (Map ConversationKey (SessionId, [TabJson]))
   -> WatchState -> ThinkingTabs
-  -> ConversationKey -> Maybe MessageSource -> Text
+  -> ConversationKey -> Text -> Maybe MessageSource -> [ReceivedAttachment] -> Text
   -> IO ()
-sendPlain cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc text = do
+sendPlain cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs
+           key replyTo mSrc attachments text = do
   sid <- resolveSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key
   let apiBase = gcApiBase (cccGateway cfg)
       mgr = cccHttpManager cfg
-  eResult <- cccSendMessage cfg mgr apiBase sid mSrc text
-  case eResult of
-    Right sr | srKind sr == "error" -> ccSend chan (fromMaybe "error" (srError sr))
-    Right sr | not (T.null (srResponse sr)) -> ccSend chan (srResponse sr)
-    Right _ -> pure ()  -- assistant response comes via WS
-    Left e -> ccSend chan ("error: " <> e)
+      sendTo = ccSendTo chan replyTo
+  plan <- prepareAttachments cfg chan mgr apiBase sid replyTo attachments
+  case plan of
+    -- The whole message is refused: no turn runs, and the human is told why.
+    -- Nothing was sent, so there is nothing to attach to.
+    Left refusal -> sendTo refusal
+    Right (ids, notes) -> do
+      mapM_ sendTo notes
+      eResult <- cccSendMessage cfg mgr apiBase sid mSrc ids text
+      case eResult of
+        Right sr | srKind sr == "error" -> sendTo (fromMaybe "error" (srError sr))
+        Right sr | not (T.null (srResponse sr)) -> sendTo (srResponse sr)
+        Right _ -> pure ()  -- assistant response comes via WS
+        -- A gateway refusal (over the limit, already sent, store failed)
+        -- arrives here: 'attachmentErrorStatus' is never 2xx, so the upload's
+        -- error body is what @doRequest@ returned.
+        Left e -> sendTo ("error: " <> e)
+
+-- | Store every attachment in the session's working copy, one at a time, and
+-- return the upload ids to send with the message plus any notes the sender
+-- needs to read.
+--
+-- Sequential and interleaved on purpose: declared-size check, fetch,
+-- decoded-size check, upload, then drop the bytes before starting the next
+-- file. Holding them all would be unbounded — the settings allow 50 files a
+-- message, and 50 x a decoded 24 MiB on the loop's thread is over a gigabyte.
+-- The cost of not holding them is that a message refused at file 3 leaves
+-- files 1 and 2 stored as unsent uploads; the session's unsent budget accounts
+-- for them, and a restart clears the in-memory store.
+--
+-- Every refusal returns the exact line the human sees, already addressed to
+-- this message's sender by the caller.
+prepareAttachments
+  :: ChatChannel c
+  => ChatChannelConfig -> c -> Manager -> Text -> SessionId -> Text
+  -> [ReceivedAttachment]
+  -> IO (Either Text ([Text], [Text]))
+prepareAttachments _ _ _ _ _ _ [] = pure (Right ([], []))
+prepareAttachments cfg chan mgr apiBase sid replyTo attachments = do
+  eLimits <- cccGetAttachmentLimits cfg mgr apiBase
+  let limits = either (const defaultWireLimits) id eLimits
+      maxFiles = alwMaxFilesPerMessage limits
+      maxBytes = alwMaxFileMb limits * 1024 * 1024
+  if length attachments > maxFiles
+    then pure (Left (tooManyText (length attachments) maxFiles))
+    else go limits maxBytes [] [] attachments
+  where
+    -- ids and notes are accumulated newest-first for cheap prepending and
+    -- reversed once at the end.
+    go _ _ ids notes [] = pure (Right (reverse ids, reverse notes))
+    go limits maxBytes ids notes (a : rest) = case raSize a of
+      Just n | n > maxBytes ->
+        pure (Left (tooLargeText (attachmentName a) (alwMaxFileMb limits)))
+      _ -> do
+        eBytes <- ccFetchAttachment chan replyTo a
+        case eBytes of
+          Left _ -> pure (Left (fetchFailedText (attachmentName a)))
+          Right bytes
+            | BS.length bytes > maxBytes ->
+                pure (Left (tooLargeText (attachmentName a) (alwMaxFileMb limits)))
+            -- A repeated photo is one file, not two. Sending the same upload
+            -- id twice makes the gateway refuse the whole message, and sending
+            -- one photo twice is ordinary, so the second copy is reported and
+            -- dropped.
+            | otherwise -> do
+                eUploaded <- uploadOne a bytes
+                case eUploaded of
+                  Left e -> pure (Left (uploadFailedText (attachmentName a) e))
+                  Right aid
+                    | aid `elem` ids ->
+                        go limits maxBytes ids (duplicateText : notes) rest
+                    | otherwise ->
+                        go limits maxBytes (aid : ids) notes rest
+
+    -- The upload id is the content hash: 64 lowercase hex is exactly
+    -- @mkUploadId@'s limit, so it goes bare. Same bytes, same id, one stored
+    -- file — a retry after a failed send stores nothing twice.
+    uploadOne a bytes = do
+      let digest = sha256Hex bytes
+          name = fromMaybe "file" (raFileName a)
+      cccUploadAttachment cfg mgr apiBase sid name digest bytes
+
+-- | The lowercase hex SHA-256 of @bytes@.
+--
+-- The upload id is the content hash, and that is what makes an upload
+-- idempotent: the same bytes in the same session hit the gateway's
+-- already-stored path, which returns the first attachment id and stores
+-- nothing twice. @mkUploadId@ accepts 64 characters, and hex SHA-256 is
+-- exactly 64, so the digest goes as-is — no prefix, no truncation.
+sha256Hex :: BS.ByteString -> Text
+-- crypton's 'Show' instance for a 'Digest' is the lowercase hex digest, which
+-- is exactly the 64 characters 'mkUploadId' accepts.
+sha256Hex bytes = T.pack (show (hashWith SHA256 bytes :: Digest SHA256))
+
+-- | The file name as it may appear in a message to the human: one line, no
+-- control characters (an ESC from a peer filename must not reach a Signal
+-- client), capped by the house helper.
+attachmentName :: ReceivedAttachment -> Text
+attachmentName a = fromMaybe "the attachment" (singleLine <$> raFileName a)
+
+tooManyText :: Int -> Int -> Text
+tooManyText got limit = "not delivered: this message carries " <> tshow got
+  <> " files and the limit is " <> tshow limit <> " per message."
+
+tooLargeText :: Text -> Int -> Text
+tooLargeText name mb = "not delivered: " <> name <> " is larger than the "
+  <> tshow mb <> " MB limit."
+
+fetchFailedText :: Text -> Text
+fetchFailedText name = "not delivered: could not retrieve " <> name <> " from Signal."
+
+uploadFailedText :: Text -> Text -> Text
+uploadFailedText name e = "not delivered: the gateway refused " <> name <> ": " <> e
+
+duplicateText :: Text
+duplicateText = "the same file was sent twice; it is attached once."
+
+-- | What a non-plain route says about the files it could not carry.
+notAttachedText :: Int -> Text
+notAttachedText n = tshow n <> " attachment" <> (if n == 1 then "" else "s")
+  <> " not attached: only a plain message can carry files."
+
+tshow :: Show a => a -> Text
+tshow = T.pack . show
+
+defaultWireLimits :: AttachmentLimitsWire
+defaultWireLimits = AttachmentLimitsWire
+  { alwMaxFileMb = 20, alwMaxFilesPerMessage = 10, alwMaxUnsentMbPerSession = 200 }
+
 
 -- | Send a slash command via the HTTP API.
 sendSlash
@@ -1757,7 +1937,12 @@ sendSlash
   -> WatchState -> ThinkingTabs
   -> ConversationKey -> Maybe MessageSource -> Text
   -> IO ()
-sendSlash = sendPlain  -- same mechanism; the gateway routes slash commands
+-- Same mechanism as 'sendPlain' (the gateway routes slash commands), but a
+-- command never carries attachments: the routing grammar consumes the body,
+-- and a command's reply is not a message that could hold a file.
+sendSlash cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body =
+  sendPlain cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs
+            key "" mSrc [] body
 
 -- | What a successful @/new@ produced, in the shape the reply needs.
 data NewOutcome = NewOutcome

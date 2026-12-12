@@ -98,6 +98,7 @@ library seal-chat-channels
         Seal.Channels.Chat.Bubble
         Seal.Channels.Chat.TabRender
         Seal.Channels.Chat.LastRender
+        Seal.Channels.Chat.Frame
         Seal.Channels.Chat.Signal
         Seal.Channels.Chat.Telegram
         Seal.Channels.Chat.TelegramCommands
@@ -120,6 +121,8 @@ library seal-chat-channels
       , async
       , process
       , vector
+      , crypton
+      , base64-bytestring
       , seal-gateway-types
     hs-source-dirs: src-chat-channels
 
@@ -653,6 +656,7 @@ test-suite tests
         Seal.Channels.Chat.BubbleSpec
         Seal.Channels.Chat.AdmitSpec
         Seal.Channels.CursorSpec
+        Seal.Channels.Chat.FrameSpec
         Seal.Channels.Chat.SignalAdapterSpec
         Seal.Channels.Chat.TelegramAdapterSpec
         Seal.Channels.Chat.TelegramCommandsSpec

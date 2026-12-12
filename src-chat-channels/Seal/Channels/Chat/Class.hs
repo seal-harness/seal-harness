@@ -1,3 +1,4 @@
+{-# LANGUAGE OverloadedStrings #-}
 -- | The 'ChatChannel' type class — the seam a chat channel implements to
 -- be wired into the generic loop ('Seal.Channels.Chat.Loop'). Each method
 -- is an 'IO' action so the type is uniform between real and mock variants.
@@ -18,9 +19,10 @@ module Seal.Channels.Chat.Class
   , ProgressStyle (..)
   ) where
 
+import Data.ByteString (ByteString)
 import Data.Text (Text)
 
-import Seal.Channels.Chat.Types (InboundMessage, ChatMessageId)
+import Seal.Channels.Chat.Types (InboundMessage, ChatMessageId, ReceivedAttachment)
 
 -- | How the loop renders a turn's progress on the platform.
 --
@@ -179,3 +181,32 @@ class ChatChannel c where
   -- inline keyboard sends are possible. Default: 'Nothing'.
   ccLastChatId :: c -> IO (Maybe Text)
   ccLastChatId _ = pure Nothing
+
+  -- | Send a message to an explicit target rather than to the channel's last
+  -- sender.
+  --
+  -- Every line a channel itself authors about an inbound message (a refusal,
+  -- a "not attached" note) goes through here. The alternative — 'ccSend',
+  -- which reads the last-sender field — is wrong as soon as the channel does
+  -- any work between admitting a message and answering it: a second sender
+  -- admitted meanwhile would receive the first message's reply. Fetching an
+  -- attachment takes long enough for that to be reachable.
+  --
+  -- The target is the value the transport put on the inbound message
+  -- ('Seal.Channels.Chat.Types.imReplyTo'); it is never derived from message
+  -- text. Default: ignore the target and use 'ccSend', for channels whose
+  -- sends are inherently addressed.
+  ccSendTo :: c -> Text -> Text -> IO ()
+  ccSendTo c _ = ccSend c
+
+  -- | Fetch the bytes of one attachment the sender included.
+  --
+  -- Called only from the loop, after the sender has been admitted and the
+  -- conversation's session resolved. The default refuses, so a channel that
+  -- does not implement attachment downloads carries on as it always has.
+  --
+  -- The target is the message's own reply target ('imReplyTo'), not the
+  -- channel's last-sender field: a fetch can take seconds.
+  ccFetchAttachment
+    :: c -> Text -> ReceivedAttachment -> IO (Either Text ByteString)
+  ccFetchAttachment _ _ _ = pure (Left "attachments are not supported on this channel")
