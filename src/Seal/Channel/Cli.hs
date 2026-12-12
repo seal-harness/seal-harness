@@ -10,7 +10,6 @@ module Seal.Channel.Cli
   , resolveSessionProvider
   , mkSessionAgentEnv
   , TurnEnv (..)
-  , untrustedIOFromSecurity
   , Backends (..)
   , newBackends
   ) where
@@ -51,7 +50,7 @@ import Seal.Command.Spec
   ( CommandAction (..), Registry, mkRegistry, registrySpecs )
 import Seal.Config.File (defaultRuntimeConfig, loadRuntimeConfig)
 import Seal.Config.Security
-  ( SecurityConfig, allowLocalhostFromSecurity, loadSecurityConfig )
+  ( allowLocalhostFromSecurity, loadSecurityConfig )
 #if defined(REMOTE_ONLY_UNTRUSTED)
 -- Only the hardened boot path runs the check (see its call site), so these are
 -- unused — and unused imports are errors under -Werror — in a default build.
@@ -67,12 +66,6 @@ import Seal.ISA.Ops.Session (SessionSendDeps (..))
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.Core.Types (SessionId, OpName (..))
 import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
-#if !defined(REMOTE_ONLY_UNTRUSTED)
-import Seal.Tools.Exec.UntrustedIO
-  ( mkLocalUntrustedIO, mkRemoteUntrustedIOStub, UntrustedIO )
-#else
-import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub, UntrustedIO)
-#endif
 import Seal.Tools.Exec.HostKeyAdoption (HostKeyAdoption)
 import qualified Seal.Tools.Exec.HostKeyAdoption as HKA
 import Seal.Tools.Exec.HostKeyAdoption.Internal
@@ -83,7 +76,6 @@ import Seal.Agent.Def.Types (agentDefIdText)
 import Seal.Routing.Route qualified
 import Seal.Session.ExecCache (newSessionExecCache)
 import Seal.Session.Lock (SessionLocks, newReplyRegistry)
-import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.SourceControl.Registry (RepoRegistryHandle)
 import Seal.Security.Policy (AutonomyLevel (..))
 import Seal.Tabs (TabsHandle, focusTabH, insertTabH, removeTabH, renameTabH, snapshotTabs)
@@ -576,30 +568,6 @@ machineOfSessionRef :: SealPaths -> Tab -> IO (Maybe MachineName)
 machineOfSessionRef paths t = case tRef t of
   BoundHarness _ -> pure Nothing
   BoundSession sid -> machineOfSession paths sid
-
--- | Resolve the untrusted-execution 'UntrustedIO' capability handle from the
--- 'SecurityConfig' and the local workspace root.
---
--- __This only answers the local question now.__ Every remote machine's
--- coordinates live in @machines.toml@, so there is no single remote for this
--- function to build: with @allow_localhost@ on it yields the local executor,
--- and with it off it fail-closes. Callers that need a specific machine go
--- through 'Seal.Session.Workdir.mkSessionExec' (which resolves the registry) or
--- the per-call routing in 'Seal.ISA.Dispatch'.
---
--- Before this feature the off-arm here built the *one* remote from
--- @[untrusted_execution.remote]@. That is what named machines replace.
-untrustedIOFromSecurity :: WorkspaceRoot -> SecurityConfig -> UntrustedIO
-untrustedIOFromSecurity wsRoot cfg
-  | allowLocalhostFromSecurity cfg = defaultHandle
-  | otherwise                      = mkRemoteUntrustedIOStub
-  where
-#if !defined(REMOTE_ONLY_UNTRUSTED)
-    defaultHandle = mkLocalUntrustedIO wsRoot
-#else
-    defaultHandle = mkRemoteUntrustedIOStub  -- local executor absent; fail-closed
-    _ = wsRoot  -- keep wsRoot referenced under the flag (unused when local absent)
-#endif
 
 -- The CLI security policy and bin allow-list are now centralized in
 -- 'Seal.Core.TurnEngine.buildSessionRegistry' (the unified ISA registry

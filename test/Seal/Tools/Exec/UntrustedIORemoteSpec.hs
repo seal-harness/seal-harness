@@ -39,7 +39,7 @@ import Seal.Tools.Exec.Remote
   ( mkFakeRemoteRunner, mkFakeRemoteRunnerRecording
   )
 import Seal.Tools.Exec.Types
-  ( ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost
+  (MachineKey (..),  ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost
   , mkSshUser
   )
 import Seal.Tools.Exec.UntrustedIO
@@ -476,7 +476,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = mkRemotePathOrDie "/srv/agent-workspace"
   }

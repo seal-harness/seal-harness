@@ -34,7 +34,6 @@ module Seal.Agent.Injection
     -- * Authorship
   , Author (..)
   , MessageContext (..)
-  , defaultMessageContext
   , classifyMessage
     -- * Internal
   , injectionMarkers
@@ -159,10 +158,6 @@ newtype MessageContext = MessageContext
     -- otherwise classify as human text.
   } deriving stock (Eq, Show)
 
--- | A context that classifies everything on its own merits.
-defaultMessageContext :: MessageContext
-defaultMessageContext = MessageContext { mcFirstMessageHarness = False }
-
 -- | Classify a message's blocks.
 --
 -- Classification is /per block/, not per message: a user-role message can
@@ -170,8 +165,8 @@ defaultMessageContext = MessageContext { mcFirstMessageHarness = False }
 -- silently drop the human's words.
 --
 -- 'mcFirstMessageHarness' applies to the transcript's first user-role
--- message only; callers pass 'defaultMessageContext' for every other
--- message.
+-- message only; callers pass a context with 'mcFirstMessageHarness'
+-- 'False' for every other message.
 --
 -- The flag exists because three kinds of prompt are chosen by a /model/
 -- yet arrive as a bare 'CbText' on a 'User' message, with no marker to

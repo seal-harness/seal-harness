@@ -55,6 +55,14 @@ spec = do
           reason `shouldBe` UrrMissingWorkspace
         other -> expectationFailure ("expected MachineUnusable, got " <> show other)
 
+    it "case 2b: an unknown auth value maps to UrrUnknownAuth" $ do
+      let reg = registryRejecting "broken" (RrUnknownAuth "pasword")
+      case machineForSession reg (metaWith "broken") of
+        Left (MachineUnusable nm reason) -> do
+          nm `shouldBe` machineNamed "broken"
+          reason `shouldBe` UrrUnknownAuth
+        other -> expectationFailure ("expected MachineUnusable, got " <> show other)
+
     it "case 3: a recorded `local` under allow_localhost = false is MachineNotPermitted" $ do
       let reg = registryWithoutLocal [] -- local not injected
       case machineForSession reg (metaWith "local") of
@@ -172,6 +180,7 @@ goodFile = MachineFileConfig
   , mfcUser = Just "seal"
   , mfcPort = Just 22
   , mfcIdentity = Nothing
+  , mfcKey = Nothing, mfcAuth = Nothing, mfcOs = Nothing
   , mfcWorkspace = Just "/srv/seal/workspace"
   }
 

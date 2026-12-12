@@ -57,6 +57,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.CaseInsensitive qualified as CI
 import Data.IORef (IORef, readIORef, writeIORef)
+import Control.Concurrent.MVar (withMVar)
 import Data.Either (fromRight)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
@@ -73,6 +74,8 @@ import System.FilePath (takeDirectory, takeFileName)
 import Seal.Config.File
   ( RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig )
 import Seal.Gateway.ApiError (ApiErrorCode (..), codeForStatus)
+import Seal.Gateway.MachineKeys
+  ( machineKeysLock, recoverPendingMachineKeyPromotions, sweepPendingMachineKeys )
 import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security
   ( SecurityConfig (..), defaultSecurityConfig, loadSecurityConfig )
@@ -560,6 +563,9 @@ reopenConfigured env sec recipient identity = do
                     \restore the matching identity file")))
             Right _ -> do
               writeIORef (seHandleRef env) (Just handle)
+              withMVar machineKeysLock $ \_ -> do
+                recoverPendingMachineKeyPromotions (sePaths env) (Just handle)
+                sweepPendingMachineKeys (sePaths env) (Just handle)
               pure (Right (setupJson status200 (object
                 [ "opened" .= True
                 , "key_type" .= keyType

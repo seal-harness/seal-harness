@@ -125,17 +125,18 @@ test('machines: with no other default, local shows as the default', async ({ pag
   await expect(useIt).toBeDisabled()
 })
 
-test('machines: a refused Add does not point at a Revert the form does not have', async ({ page }) => {
+test('machines: an Add that cannot be tested does not point at a Revert the form does not have', async ({ page }) => {
   await page.goto('/machines')
   await machines(page).getByRole('button', { name: 'Add machine' }).click()
   await page.getByLabel('Name', { exact: true }).fill(`e2e-loop-${Date.now()}`)
   await page.getByLabel('Host', { exact: true }).fill('localhost')
   await page.getByLabel('User', { exact: true }).fill('seal')
   await page.getByLabel('Workspace', { exact: true }).fill('/srv/seal')
-  await page.getByRole('main', { name: 'Machines' }).getByRole('button', { name: 'Add machine' }).last().click()
-  const card = page.getByRole('alert')
-  await expect(card).toContainText('The machine was not added')
-  await expect(card).not.toContainText('Revert')
+  // The fixture cannot reach a machine, so the Add stays gated on a test it
+  // cannot pass. The form explains why and offers no Revert it does not have.
+  await expect(page.getByRole('main', { name: 'Machines' }).getByRole('button', { name: 'Add machine' }).last()).toBeDisabled()
+  await expect(page.getByText('Test the connection first: Seal will only save a machine it can reach.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Revert' })).toHaveCount(0)
 })
 
 test("providers: Anthropic's address can be set and cleared again", async ({ page }) => {

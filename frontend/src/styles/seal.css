@@ -237,6 +237,10 @@
 .seal .editor-body>*,.seal .transcript>*{flex-shrink:0}
 .seal .editor-form{max-width:640px;display:flex;flex-direction:column;gap:20px}
 /* a save that fails shows its card here, between the form and the action bar. The form keeps its place and scrolls */
+/* A notice that sits between the scrolling form and the action bar, outside
+   .editor-body and so outside its 24px padding. It carries the same side
+   padding itself so the box lines up with the form above it. */
+.seal .editor-notice{padding:12px 24px;border-top:1px solid var(--line)}
 .seal .editor-result{flex-shrink:0;max-height:50%;padding:12px 24px;overflow-y:auto;border-top:1px solid var(--line)}
 /* first line of the action bar: always reserved for the result of the last action */
 .seal .editor-status{flex:1 0 100%;min-height:20px;display:flex;align-items:center;gap:12px}

@@ -30,13 +30,10 @@ module Seal.Config.File
   , filesPerMessageBounds
   , resolveAttachmentLimits
   , defaultRuntimeConfig
-  , defaultRetrievalConfig
   , defaultRetrievalMaxScanBytes
   , defaultMaxTurns
   , defaultMaxModelRetries
   , defaultModelRetryBaseDelayMs
-  , defaultDelegationConfig
-  , defaultWebConfig
   , emptyProviderConfig
   , runtimeConfigCodec
   , loadRuntimeConfig
@@ -422,19 +419,6 @@ defaultRuntimeConfig = RuntimeConfig
   , rcAttachments      = Nothing
   }
 
--- | 'WebConfig' with all fields absent (operator did not set them).
-defaultWebConfig :: WebConfig
-defaultWebConfig = WebConfig
-  { wcSearchEndpoint  = Nothing
-  , wcSearchAllowList = Nothing
-  , wcFetchAllowList  = Nothing
-  , wcMaxFetchBytes   = Nothing
-  , wcSearchProvider = Nothing
-  , wcSearchMaxResults = Nothing
-  , wcSearXngUrl = Nothing
-  , wcSearchAuthKey = Nothing
-  }
-
 -- | The @[workdir]@ section: per-session workdir lifecycle. Every field
 -- is optional; a missing key decodes as 'Nothing' and the default applies.
 newtype WorkdirConfig = WorkdirConfig
@@ -474,27 +458,6 @@ newtype AgentConfig = AgentConfig
     -- Absent (the default) → @true@. Set @available_agents = false@ to
     -- disable (issue #154 §3.4).
   } deriving stock (Eq, Show)
-
--- | 'RetrievalConfig' with all fields absent (operator did not set them).
-defaultRetrievalConfig :: RetrievalConfig
-defaultRetrievalConfig = RetrievalConfig { rcMaxScanBytes = Nothing }
-
--- | 'DelegationFileConfig' with all fields absent (operator did not set them).
--- The resolver ('Seal.Agent.Runtime.Delegation.resolveDelegationConfig')
--- fills in the compiled-in defaults.
-defaultDelegationConfig :: DelegationFileConfig
-defaultDelegationConfig = DelegationFileConfig
-  { dfcMaxConcurrentChildren = Nothing
-  , dfcChildTimeoutSeconds   = Nothing
-  , dfcMaxSpawnDepth          = Nothing
-  , dfcOrchestratorEnabled    = Nothing
-  , dfcProvider               = Nothing
-  , dfcModel                  = Nothing
-  , dfcBaseUrl                 = Nothing
-  , dfcApiKey                  = Nothing
-  , dfcApiMode                 = Nothing
-  , dfcSubagentAutoApprove    = Nothing
-  }
 
 -- | The compiled-in default for the operator ceiling on bytes scanned per
 -- retrieval (≥ the prior 'FILE_READ' 65536 bound). Used when the

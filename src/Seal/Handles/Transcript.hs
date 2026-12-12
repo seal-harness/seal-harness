@@ -35,7 +35,7 @@ module Seal.Handles.Transcript
   , completionHarnessTag
   , pendingCompletionCount
   , defaultAckTimeoutUs
-  , appendConversationMessage
+
   , appendCompletionToSidecar
   , readAndClearCompletions
   , readEntries
@@ -72,7 +72,7 @@ import System.Posix.Unistd (fileSynchronise)
 import System.IO (SeekMode(..))
 
 import Katip (Severity (..), ls)
-import Seal.Config.Paths (SealPaths, sessionConversationPath, sessionConversationIndexPath, sessionDir)
+import Seal.Config.Paths (SealPaths, sessionDir)
 import Seal.Core.Types (OpName, ToolCallId, ModelId (..), SessionId)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Providers.Class
@@ -803,43 +803,6 @@ minimalDelta mPrior next = case mPrior of
           , edMaxTokens = if envMaxTokens next == envMaxTokens prior then Nothing else Just (envMaxTokens next)
           }
     in if d == emptyEnvelopeDelta then Nothing else Just d
-
--- | Append a single 'Message' to a session's @conversation.jsonl@ file
--- using direct @O_APPEND@ + @fsync@, and append the new byte offset to
--- @conversation.idx@. This is used by the async delegation completion
--- callback — which runs in a forked child thread that may outlive the
--- parent's 'withIndexedTranscript' bracket (and its single-writer daemon).
--- POSIX @O_APPEND@ guarantees each @write()@ atomically seeks to
--- end-of-file, so concurrent writes (from the daemon during the parent's
--- turn, or from another completion callback) do not interleave.
---
--- IO errors are swallowed (best-effort): a completion write failure must
--- not crash the forked child thread. The error is logged via the global
--- katip scribe.
-appendConversationMessage :: SealPaths -> SessionId -> Message -> IO ()
-appendConversationMessage paths sid msg =
-  catch @IOException
-    ( do
-        let convPath = sessionConversationPath paths sid
-            idxPath  = sessionConversationIndexPath paths sid
-            flags = defaultFileFlags { append = True, creat = Just (0o600 :: FileMode) }
-        convFd <- openFd convPath ReadWrite flags
-        let bs = encodeConvLine (ConvLine msg) <> "\n"
-        BSU.unsafeUseAsCStringLen bs $ \(ptr, len) -> do
-          _ <- fdWriteBuf convFd (castPtr ptr) (fromIntegral len)
-          pure ()
-        fileSynchronise convFd
-        -- Append the new EOF offset to the index
-        newOffset <- fromIntegral <$> fdSeek convFd SeekFromEnd 0
-        idxFd <- openFd idxPath WriteOnly flags
-        writeIdxEntry idxFd newOffset
-        fileSynchronise idxFd
-        closeFd idxFd
-        closeFd convFd
-    )
-    ( \e -> globalLogIO ErrorS
-              (ls ("appendConversationMessage failed: " <> T.pack (show e)))
-    )
 
 -- | The sidecar file for agent completion messages. Each line is a
 -- JSON-encoded 'Message' (user role, text content). The turn engine reads

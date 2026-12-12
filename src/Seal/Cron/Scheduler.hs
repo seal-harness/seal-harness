@@ -13,7 +13,6 @@ module Seal.Cron.Scheduler
   , defaultTickInterval
   , defaultMaxConcurrent
   , maxConsecutiveFailures
-  , backoffDelays
   , applyRunOutcome
   , markRunning
   , isRunActive
@@ -61,10 +60,6 @@ defaultMaxConcurrent = 5
 -- | Max consecutive failures before auto-disable.
 maxConsecutiveFailures :: Int
 maxConsecutiveFailures = 5
-
--- | Exponential backoff delays in seconds: 30s → 1m → 5m → 15m → 60m.
-backoffDelays :: [Int]
-backoffDelays = [30, 60, 300, 900, 3600]
 
 -- | The scheduler configuration. The 'csFireDelegate' fires a job and
 -- returns the spawned session id. The 'csNotifyHuman' callback is used

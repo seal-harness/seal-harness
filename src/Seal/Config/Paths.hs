@@ -25,6 +25,7 @@ module Seal.Config.Paths
   , sessionMarkPath
   , machinesFilePath
   , execKnownHostsPath
+  , machineKeysDir
   , sessionTranscriptPath
   , sessionConversationPath
   , sessionConversationIndexPath
@@ -165,6 +166,18 @@ machinesFilePath paths = spHome paths </> "machines.toml"
 -- point the pin file at a workspace path.
 execKnownHostsPath :: SealPaths -> FilePath
 execKnownHostsPath paths = spHome paths </> "exec-known-hosts"
+
+-- | The directory holding machine keys Seal generated itself:
+-- @\<home\>\/keys\/machines@.
+--
+-- Under 'spKeys' so it inherits the @0700@ that 'ensureSealDirs' sets, and under
+-- Seal's own tree so that "may Seal delete this keyfile?" is a prefix test on a
+-- path it owns rather than a judgement about a path the operator named. A
+-- user-supplied key is never inside this directory, so machine deletion can
+-- never remove one.
+machineKeysDir :: SealPaths -> FilePath
+machineKeysDir paths = spKeys paths </> "machines"
+
 credentialsFilePath :: SealPaths -> FilePath
 credentialsFilePath paths = spHome paths </> "credentials.toml"
 

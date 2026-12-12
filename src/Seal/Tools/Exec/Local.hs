@@ -27,7 +27,6 @@
 -- (default 50KB) with a truncation marker.
 module Seal.Tools.Exec.Local
   ( mkLocalExecHandle
-  , mkLocalExecHandleFromFns
   , LocalExecHandle (..)
   , withManagedProcess
   , killProcessGroup
@@ -44,7 +43,7 @@ import System.Process
 
 import Seal.Security.Path (WorkspaceRoot (..), mkSafePath, getSafePath)
 import Seal.Tools.Args
-  (BinName, BinArg, ShellCommand, textBinName, textBinArg, textShellCommand)
+  (textBinName, textBinArg, textShellCommand)
 import Seal.Tools.Exec.Types
 import Seal.Tools.Exec.Proc
   ( killProcessGroup, readBounded, readBoundedBytes, withManagedProcess )
@@ -81,18 +80,6 @@ mkLocalExecHandle wsRoot = LocalExecHandle
              case e of
                Left _err -> pure (Left ExecNotImplemented)
                Right sp  -> runProgram argv (Just (getSafePath sp))
-  }
-
--- | A 'LocalExecHandle' built from explicit IO action functions — the form
--- the opcode tests use (mirrors the 'TmuxRunner' fake pattern). Real
--- callers use 'mkLocalExecHandle'.
-mkLocalExecHandleFromFns
-  :: (ShellCommand -> Maybe RemotePath -> IO (Either ExecError Text))
-  -> (BinName -> [BinArg] -> Maybe RemotePath -> IO (Either ExecError Text))
-  -> LocalExecHandle
-mkLocalExecHandleFromFns shellFn binFn = LocalExecHandle
-  { lehExecShell = shellFn
-  , lehExecBin = binFn
   }
 
 -- | Run a shell command via @/bin/sh -c@. The shell itself always launches

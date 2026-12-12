@@ -12,7 +12,6 @@ module Seal.Session.Kind
   , HarnessSpec (..)
   , ProviderSpec (..)
   , SessionKind (..)
-  , inferProviderId
   ) where
 
 import Data.Set qualified as Set
@@ -20,7 +19,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
 
-import Seal.Core.Types (ProviderId (..))
 import Seal.Harness.Id (HarnessId)
 import Seal.Harness.Tmux (TmuxIdent)
 
@@ -70,13 +68,3 @@ data SessionKind
   | SkHarness HarnessSpec
   deriving stock (Eq, Show)
 
--- | Infer a 'ProviderId' from a model-prefix heuristic (e.g.
--- @claude-…@ -> @anthropic@). A minimal table; the real resolution lives
--- in 'Seal.Providers.Registry'.
-inferProviderId :: Text -> Maybe ProviderId
-inferProviderId model
-  | "claude"  `T.isPrefixOf` model = Just (ProviderId "anthropic")
-  | "gpt"     `T.isPrefixOf` model = Just (ProviderId "openai")
-  | "llama"   `T.isPrefixOf` model = Just (ProviderId "ollama")
-  | "gemini"  `T.isPrefixOf` model = Just (ProviderId "google")
-  | otherwise                      = Nothing

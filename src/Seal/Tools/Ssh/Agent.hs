@@ -36,21 +36,31 @@ module Seal.Tools.Ssh.Agent
   , agentCreateProcessCloseFds
   , addKeyCreateProcessCloseFds
   , killCreateProcessCloseFds
+  , writeMachineAskpassHelper
+  , keyFileNeedsPassphrase
+  , keyFileAlgorithm
+  , askpassEnvFor
+  , askpassSecretEnv
   ) where
 
+import Control.Applicative ((<|>))
 import Control.Exception (try)
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.=), (.:))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Base64 qualified as B64
+import Data.ByteString.Char8 qualified as BC
 import Data.IORef
 import Data.List (isInfixOf, isPrefixOf)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (removeFile)
+import Data.Word (Word32)
+import System.Directory (createDirectoryIfMissing, removeFile)
 import System.Exit (ExitCode (..))
 import System.IO (Handle, hClose, hFlush)
 import System.IO.Temp (openBinaryTempFile)
+import System.FilePath (takeDirectory)
 import System.Posix.Files (setFileMode)
 import System.Process
   ( CreateProcess (..), StdStream (..), proc, readCreateProcessWithExitCode
@@ -314,3 +324,124 @@ mkFakeSshAgentHandle ref cannedEnv = SshAgentHandle
       pure ()
   , sahGetAuthEnv = saeGetAuthEnv
   }
+----------------------------------------------------------------------------
+-- Askpass for machine keys (B15)
+----------------------------------------------------------------------------
+
+-- | The persistent @SSH_ASKPASS@ helper for machine keys, and an idempotent
+-- writer for it.
+--
+-- Unlike the per-use helper in 'sahAddKey', this one has to outlive a single
+-- spawn: an encrypted @-i@ keyfile needs the askpass mechanism on EVERY @ssh@
+-- child that uses it, not once when an agent is loaded. Leaving it on disk is
+-- safe precisely because of what it does not contain — the script reads the
+-- passphrase out of @SEAL_ASKPASS_SECRET@ at run time, so the file is a
+-- two-line shell script with no secret in it. The passphrase itself is supplied
+-- per spawn from the vault.
+writeMachineAskpassHelper :: FilePath -> IO ()
+writeMachineAskpassHelper path = do
+  createDirectoryIfMissing True (takeDirectory path)
+  BS.writeFile path (TE.encodeUtf8 (T.pack "#!/bin/sh\necho $SEAL_ASKPASS_SECRET\n"))
+  setFileMode path 0o700
+
+-- | Whether this private key needs a passphrase to decrypt.
+--
+-- The machine resolver is pure and cannot stat or parse the key file, so a
+-- supplied @key@ is recorded without knowing whether a passphrase is stored for
+-- it. This probe lets the exec seam tell two otherwise identical states apart:
+-- an unencrypted key (no vault entry is expected; nothing is wrong) and an
+-- encrypted key whose passphrase has gone missing (a real dead end worth
+-- logging). Only a definite passphrase answer counts as encrypted, so a broken
+-- or unreadable file does not masquerade as one.
+keyFileNeedsPassphrase :: FilePath -> IO Bool
+keyFileNeedsPassphrase path = do
+  eRes <- try @IOError (readCreateProcessWithExitCode
+    (proc "ssh-keygen" ["-y", "-P", "", "-f", path]) "")
+  pure $ case eRes of
+    Left _                       -> False
+    Right (ExitSuccess, _, _)    -> False
+    Right (ExitFailure _, _, err) -> "passphrase" `isInfixOf` err
+
+-- | The public-key algorithm named in an OpenSSH private key file, without a
+-- passphrase and without a subprocess. The algorithm name is plaintext in the
+-- file even when the key material is encrypted: @openssh-key-v1\\0@, then the
+-- ciphername, kdfname, kdfoptions, nkeys, and the length-prefixed public-key
+-- blob whose first field is the algorithm name.
+--
+-- 'Nothing' for anything not in that format (a legacy PEM key, a truncated
+-- file, a non-key). 'Nothing' never warns: guessing on a parse failure is how a
+-- security warning becomes noise.
+--
+-- Deliberately NOT @ssh-keygen -y -P ''@: on an encrypted key with stdin held
+-- open it hangs (verified: exit 124 after 8s). This parse is bounded by
+-- construction.
+keyFileAlgorithm :: ByteString -> Maybe Text
+keyFileAlgorithm bs = parseBlob bs <|> (decodePemArmor bs >>= parseBlob)
+  where
+    parseBlob raw = do
+      rest0 <- BS.stripPrefix "openssh-key-v1\0" raw
+      (_, rest1) <- getLenString rest0     -- ciphername
+      (_, rest2) <- getLenString rest1     -- kdfname
+      (_, rest3) <- getLenString rest2     -- kdfoptions
+      (_, rest4) <- getWord32BE rest3      -- nkeys
+      (pubBlob, _) <- getLenString rest4   -- public-key blob
+      (alg, _) <- getLenString pubBlob     -- algorithm name
+      if BS.null alg then Nothing else either (const Nothing) Just (TE.decodeUtf8' alg)
+
+    -- On-disk OpenSSH private keys are PEM-armored base64 of the binary blob;
+    -- the raw form above is what the generator produces before armor. Accept
+    -- both so a real key file classifies.
+    decodePemArmor raw = do
+      body <- pemBody raw
+      either (const Nothing) Just (B64.decode body)
+
+    pemBody raw = do
+      let ls = BC.lines raw
+      (_, afterBegin) <- dropThroughBegin ls
+      let content = takeWhile (not . isEnd) afterBegin
+      if null content then Nothing else Just (BS.intercalate "" (map BC.strip content))
+      where
+        dropThroughBegin [] = Nothing
+        dropThroughBegin (l : rest)
+          | "-----BEGIN OPENSSH PRIVATE KEY-----" `BS.isPrefixOf` l = Just (BS.empty, rest)
+          | otherwise = dropThroughBegin rest
+        isEnd l = "-----END OPENSSH PRIVATE KEY-----" `BS.isPrefixOf` l
+
+-- | Read a big-endian Word32 and the rest of the input, or 'Nothing' if fewer
+-- than four bytes remain.
+getWord32BE :: ByteString -> Maybe (Word32, ByteString)
+getWord32BE b
+  | BS.length b < 4 = Nothing
+  | otherwise =
+      let (h, t) = BS.splitAt 4 b
+          w = foldl' (\acc x -> acc * 256 + fromIntegral x) (0 :: Word32) (BS.unpack h)
+      in Just (w, t)
+
+-- | Read a length-prefixed byte string (OpenSSH @string@) and the rest.
+getLenString :: ByteString -> Maybe (ByteString, ByteString)
+getLenString b = do
+  (n, rest) <- getWord32BE b
+  let len = fromIntegral n
+  if BS.length rest < len then Nothing else Just (BS.splitAt len rest)
+
+-- | The environment entries that make @ssh@ consult the helper for an encrypted
+-- keyfile. Pure: the helper path is stable and the passphrase is supplied
+-- separately, so this can be computed where the subprocess is built.
+--
+-- @SSH_ASKPASS_REQUIRE=force@ makes ssh consult the helper even when it could
+-- read a terminal instead. On its own it is not enough: ssh still ignores
+-- @SSH_ASKPASS@ while @BatchMode=yes@ is set (observed on OpenSSH 9.6p1), so
+-- the caller must also turn batch mode off for a passphrase-armed spawn — see
+-- 'withMachineKeyRunner' in 'Seal.Session.Workdir'.
+askpassEnvFor :: FilePath -> [(String, String)]
+askpassEnvFor helper =
+  [ ("SSH_ASKPASS", helper)
+  , ("SSH_ASKPASS_REQUIRE", "force")
+  ]
+
+-- | The secret half of the askpass environment: the passphrase, which the
+-- helper echoes. Kept separate from 'askpassEnvFor' so that the non-secret
+-- entries can be built in a pure function while the secret is only ever
+-- materialised at the moment of a spawn.
+askpassSecretEnv :: Text -> [(String, String)]
+askpassSecretEnv passphrase = [("SEAL_ASKPASS_SECRET", T.unpack passphrase)]
