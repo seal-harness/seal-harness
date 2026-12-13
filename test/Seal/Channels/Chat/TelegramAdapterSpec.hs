@@ -1,14 +1,15 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | Tests for 'Seal.Channels.Chat.Telegram' — the Telegram chat-channel adapter.
 module Seal.Channels.Chat.TelegramAdapterSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Data.IORef (newIORef, modifyIORef', readIORef)
+import Data.IORef (newIORef, atomicModifyIORef', modifyIORef', readIORef)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import System.Timeout (timeout)
-import Test.Hspec (Spec, describe, it, shouldBe, shouldSatisfy)
+import Test.Hspec (Spec, describe, it, shouldBe, shouldReturn, shouldSatisfy)
 
 import Seal.Channels.Chat.Class (ChatChannel (..), ProgressStyle (..))
 import Seal.Channels.Chat.Telegram
@@ -17,9 +18,39 @@ import Seal.Channels.Chat.Telegram
   , mkMockTelegramChatTransport
   , chunkMessage
   )
-import Seal.Channels.Chat.Types (InboundMessage (..), ChatMessageId (..), ReceivedMessage (..))
+import Seal.Channels.Chat.Types
+  (InboundMessage (..), ChatMessageId (..), ReceivedMessage (..), ReceivedAttachment (..))
 import Seal.Gateway.Types.MessageSource (mkConversationId, mkUserId, UserId)
 import Seal.Gateway.Types.AllowList (AllowList (..))
+
+-- | A transport with every field stubbed, so a test overrides only the one or
+-- two it cares about. Also the single place this module writes the record's
+-- full field list: adding a field means editing this construction instead of
+-- every inline one.
+dummyTransport :: TelegramChatTransport
+dummyTransport = TelegramChatTransport
+  { tctReceive = pure (Left "inbox empty")
+  , tctSend = \_ _ -> pure ()
+  , tctSendWithId = \_ _ -> pure (Just "1")
+  , tctSendWithIdSilently = \_ _ -> pure (Just "1")
+  , tctSendWithKeyboard = \_ _ _ -> pure (Just "1")
+  , tctAnswerCallback = \_ -> pure ()
+  , tctEditReplyMarkup = \_ _ -> pure ()
+  , tctEditMessage = \_ _ _ -> pure True
+  , tctGetAttachment = \_ -> pure (Left "no attachment transport in this mock")
+  , tctClose = pure ()
+  }
+
+-- | A metadata-only attachment with the given id: the shape the parser
+-- produces for a Telegram photo (no name, no declared type).
+attachmentFor :: Text -> ReceivedAttachment
+attachmentFor fid = ReceivedAttachment
+  { raId = fid
+  , raFileName = Just "photo.png"
+  , raContentType = Nothing
+  , raSize = Nothing
+  , raCaption = Nothing
+  }
 
 -- | A dummy received message for seeding the last-chat id in tests.
 dummyMsg :: ReceivedMessage
@@ -160,7 +191,7 @@ spec = do
       -- tctReceive).  It should log, back off, and retry — eventually
       -- delivering messages that arrive after the error.
       callCount <- newIORef (0 :: Int)
-      let transport = TelegramChatTransport
+      let transport = dummyTransport
             { tctReceive = do
                 n <- readIORef callCount
                 modifyIORef' callCount (+1)
@@ -168,14 +199,6 @@ spec = do
                   0 -> pure (Left "transient network error")
                   1 -> pure (Right dummyMsg)
                   _ -> pure (Left "inbox empty")
-            , tctSend = \_c _b -> pure ()
-            , tctSendWithId = \_c _b -> pure (Just "1")
-            , tctSendWithIdSilently = \_c _b -> pure (Just "1")
-            , tctSendWithKeyboard = \_c _b _kb -> pure (Just "1")
-            , tctAnswerCallback = \_ -> pure ()
-            , tctEditReplyMarkup = \_c _mid -> pure ()
-            , tctEditMessage = \_c _mid _content -> pure True
-            , tctClose = pure ()
             }
       withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
         -- ccReceive blocks until a message arrives or the reader dies.
@@ -192,21 +215,13 @@ spec = do
       -- Even after multiple consecutive errors, the reader should still
       -- be alive and deliver a message once one becomes available.
       callCount <- newIORef (0 :: Int)
-      let transport = TelegramChatTransport
+      let transport = dummyTransport
             { tctReceive = do
                 n <- readIORef callCount
                 modifyIORef' callCount (+1)
                 if n < 3
                   then pure (Left "transient error")
                   else if n == 3 then pure (Right dummyMsg) else pure (Left "inbox empty")
-            , tctSend = \_c _b -> pure ()
-            , tctSendWithId = \_c _b -> pure (Just "1")
-            , tctSendWithIdSilently = \_c _b -> pure (Just "1")
-            , tctSendWithKeyboard = \_c _b _kb -> pure (Just "1")
-            , tctAnswerCallback = \_ -> pure ()
-            , tctEditReplyMarkup = \_c _mid -> pure ()
-            , tctEditMessage = \_c _mid _content -> pure True
-            , tctClose = pure ()
             }
       withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
         mMsg <- ccReceive ch
@@ -291,3 +306,47 @@ spec = do
         case mMsg of
           Just (InboundMessage _ body _ _ _) -> body `shouldBe` "hi"
           Nothing -> fail "AllowAll must admit every sender"
+
+  -- The transport seam must be wired to the channel. This is DoD 7, and it
+  -- exists because PR #446 shipped the exact opposite for Signal: the
+  -- transport implemented sctGetAttachment but SignalChatChannel never
+  -- overrode ccFetchAttachment, so the class default answered every fetch
+  -- ("attachments are not supported on this channel") and nothing was ever
+  -- downloaded. Its tests all stubbed the LOOP seam and so never touched the
+  -- channel-to-transport wiring. This test enters at 'ChatChannel' for that
+  -- reason, and must be seen failing against the class default before the
+  -- instance exists.
+  describe "attachment transport wiring (DoD 7)" $ do
+    it "fetches through the transport, not the class default" $ do
+      fetched <- newIORef ([] :: [Text])
+      let transport = dummyTransport
+            { tctGetAttachment = \fid ->
+                modifyIORef' fetched (fid :) >> pure (Right "BYTES")
+            }
+      withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
+        r <- ccFetchAttachment ch "alice-chat" (attachmentFor "fid-1")
+        -- The class default is 'Left "attachments are not supported on this
+        -- channel"'. Asserting 'Right' alone would pass for any override that
+        -- returned bytes; asserting the recorded id proves the transport was
+        -- consulted and that the attachment's id was what reached it.
+        r `shouldBe` Right "BYTES"
+        readIORef fetched `shouldReturn` ["fid-1"]
+
+    it "addresses channel-authored lines to the explicit target, not the last chat" $ do
+      -- Seed a DIFFERENT chat first. An implementation that reads
+      -- tccLastChat sends to "alice-chat" and fails the exact-list assertion
+      -- below, which is what makes this a test of ccSendTo rather than of
+      -- ccSend.
+      targets <- newIORef ([] :: [Text])
+      recvOnce <- newIORef [mkMsg (Just "111") "alice-chat" "seed"]
+      let transport = dummyTransport
+            { tctReceive = atomicModifyIORef' recvOnce $ \case
+                []     -> ([], Left "inbox empty")
+                (m:ms) -> (ms, Right m)
+            , tctSend = \chat _ -> modifyIORef' targets (chat :)
+            }
+      withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
+        _ <- ccReceive ch
+        waitForSeed
+        ccSendTo ch "other-chat" "a refusal"
+        readIORef targets `shouldReturn` ["other-chat"]
