@@ -4,12 +4,15 @@
 module Seal.Channels.Chat.TelegramAdapterSpec (spec) where
 
 import Control.Concurrent (threadDelay)
+import Data.Aeson ((.=))
+import Data.Aeson qualified as A
+import Data.Text qualified as T
 import Data.IORef (newIORef, atomicModifyIORef', modifyIORef', readIORef)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import System.Timeout (timeout)
-import Test.Hspec (Spec, describe, it, shouldBe, shouldReturn, shouldSatisfy)
+import Test.Hspec (Spec, describe, expectationFailure, it, shouldBe, shouldReturn, shouldSatisfy)
 
 import Seal.Channels.Chat.Class (ChatChannel (..), ProgressStyle (..))
 import Seal.Channels.Chat.Telegram
@@ -17,6 +20,7 @@ import Seal.Channels.Chat.Telegram
   , withTelegramChatChannel
   , mkMockTelegramChatTransport
   , chunkMessage
+  , parseTelegramUpdate
   )
 import Seal.Channels.Chat.Types
   (InboundMessage (..), ChatMessageId (..), ReceivedMessage (..), ReceivedAttachment (..))
@@ -350,3 +354,193 @@ spec = do
         waitForSeed
         ccSendTo ch "other-chat" "a refusal"
         readIORef targets `shouldReturn` ["other-chat"]
+
+  -- Inbound attachments: a photo or a document, with or without a caption.
+  -- Before this, the reader's empty-body guard dropped BOTH shapes: a
+  -- caption-less photo (no `text` field at all) and a captioned one (the
+  -- caption is in `message.caption`, a separate top-level field that
+  -- extractText never read). The captioned case was worse than Signal's,
+  -- where the caption at least arrived as the body.
+  describe "inbound attachments — parsing" $ do
+    -- The JSON shape Telegram actually sends. A photo arrives as an Array of
+    -- PhotoSize: the same image at several resolutions, each with its own
+    -- file_id, and only some carrying file_size.
+    let photoSize fid w h msize = A.object $
+          [ "file_id" .= (fid :: Text)
+          , "file_unique_id" .= (fid <> "-u" :: Text)
+          , "width" .= (w :: Int)
+          , "height" .= (h :: Int)
+          ] <> maybe [] (\n -> ["file_size" .= (n :: Int)]) msize
+        msgObject extra = A.object $
+          [ "message_id" .= (7 :: Int)
+          , "chat" .= A.object ["id" .= (555 :: Int), "type" .= ("private" :: Text)]
+          , "from" .= A.object ["id" .= (111 :: Int), "is_bot" .= False]
+          , "date" .= (1700000000 :: Int)
+          ] <> extra
+        update extra = A.object
+          [ "update_id" .= (1 :: Int), "message" .= msgObject extra ]
+
+    it "delivers a photo with NO caption instead of swallowing it" $ do
+      -- DoD 1. The guard drops any message whose body is empty; a
+      -- caption-less photo has no `text` AND no `caption`, so the body is ""
+      -- and the message used to vanish before admission.
+      let u = update [ "photo" .= [ photoSize "small" 90 60 (Just 900)
+                                  , photoSize "large" 1280 960 (Just 180000) ] ]
+      case parseTelegramUpdate u of
+        Left e -> expectationFailure ("expected an attachment-bearing message, got " <> T.unpack e)
+        Right rm -> do
+          rmBody rm `shouldBe` ""
+          length (rmAttachments rm) `shouldBe` 1
+          map raId (rmAttachments rm) `shouldBe` ["large"]
+
+    it "reads the caption as the body" $ do
+      -- DoD 4, and the half that Signal got for free: Telegram puts a photo's
+      -- caption in `message.caption`, not in `message.text`.
+      let u = update [ "caption" .= ("look at this" :: Text)
+                     , "photo" .= [photoSize "f2" 800 600 (Just 4000)] ]
+      case parseTelegramUpdate u of
+        Left e -> expectationFailure ("expected a message, got " <> T.unpack e)
+        Right rm -> do
+          rmBody rm `shouldBe` "look at this"
+          length (rmAttachments rm) `shouldBe` 1
+
+    it "parses a media-less, text-less message with no attachments" $ do
+      -- The PARSER accepts it (an empty message is well-formed); it is the
+      -- READER guard that then declines to deliver it. Both halves are
+      -- asserted in "inbound attachments — delivery" below, because the guard
+      -- is what must not become "never drop anything".
+      case parseTelegramUpdate (update []) of
+        Left e -> expectationFailure ("expected a parse, got " <> T.unpack e)
+        Right rm -> do
+          rmBody rm `shouldBe` ""
+          rmAttachments rm `shouldBe` []
+
+    it "takes ONE photo size: the largest by pixel area, not first or last" $ do
+      -- Sending every size would put the same image in the model's context
+      -- four times. Pixel area is a property of the data; "the last element"
+      -- is an assumption about ordering the API does not make.
+      let u = update [ "photo" .=
+                     [ photoSize "w-small" 90 60 (Just 900)
+                     , photoSize "w-tall" 200 800 (Just 100000)   -- 160000 px^2
+                     , photoSize "w-last" 300 300 (Just 50000)    -- 90000 px^2
+                     ] ]
+      case parseTelegramUpdate u of
+        Left e -> expectationFailure ("expected a message, got " <> T.unpack e)
+        Right rm -> map raId (rmAttachments rm) `shouldBe` ["w-tall"]
+
+    it "breaks a pixel-area tie by the larger declared size" $ do
+      let u = update [ "photo" .=
+                     [ photoSize "tie-small" 100 100 (Just 1000)
+                     , photoSize "tie-big" 100 100 (Just 9000)
+                     ] ]
+      case parseTelegramUpdate u of
+        Left e -> expectationFailure ("expected a message, got " <> T.unpack e)
+        Right rm -> map raId (rmAttachments rm) `shouldBe` ["tie-big"]
+
+    it "carries a document with its name and declared size" $ do
+      let u = update [ "document" .= A.object
+                         [ "file_id" .= ("doc-1" :: Text)
+                         , "file_name" .= ("notes.pdf" :: Text)
+                         , "mime_type" .= ("application/pdf" :: Text)
+                         , "file_size" .= (2345 :: Int) ] ]
+      case parseTelegramUpdate u of
+        Left e -> expectationFailure ("expected a message, got " <> T.unpack e)
+        Right rm -> case rmAttachments rm of
+          [a] -> do
+            raId a `shouldBe` "doc-1"
+            raFileName a `shouldBe` Just "notes.pdf"
+            raSize a `shouldBe` Just 2345
+          as -> expectationFailure ("expected exactly one attachment, got " <> show (length as))
+
+    it "ignores a document with no file_id" $ do
+      -- It can never be fetched, and keeping it would make the count checks
+      -- see a file that cannot be delivered. The message still parses; it
+      -- simply carries nothing.
+      let u = update [ "document" .= A.object
+                         [ "file_name" .= ("notes.pdf" :: Text) ] ]
+      case parseTelegramUpdate u of
+        Left e -> expectationFailure ("expected a parse, got " <> T.unpack e)
+        Right rm -> rmAttachments rm `shouldBe` []
+
+    it "handles a photo whose file_size is absent" $ do
+      -- PhotoSize.file_size is optional. Its absence must mean "fetch and
+      -- measure", not "refuse".
+      let u = update [ "photo" .= [photoSize "no-size" 640 480 Nothing] ]
+      case parseTelegramUpdate u of
+        Left e -> expectationFailure ("expected a message, got " <> T.unpack e)
+        Right rm -> case rmAttachments rm of
+          [a] -> raSize a `shouldBe` Nothing
+          as -> expectationFailure ("expected one attachment, got " <> show (length as))
+
+    it "delivers an animation's document as a plain attachment" $ do
+      -- Telegram documents that setting `animation` ALSO sets `document`, for
+      -- backward compatibility. This feature reads `document`, so such an
+      -- update arrives as an ordinary file — and that is all this asserts.
+      -- Nothing here is animation support: no branch, no classification, no
+      -- rendering. Animated media is out of scope; this test only pins that
+      -- the design's stated consequence is real.
+      let u = update [ "animation" .= A.object [ "file_id" .= ("anim-1" :: Text) ]
+                     , "document" .= A.object
+                         [ "file_id" .= ("anim-doc-1" :: Text)
+                         , "file_name" .= ("loop.mp4" :: Text) ] ]
+      case parseTelegramUpdate u of
+        Left e -> expectationFailure ("expected a message, got " <> T.unpack e)
+        Right rm -> map raId (rmAttachments rm) `shouldBe` ["anim-doc-1"]
+
+    it "keeps a document and a photo as two separate attachments" $ do
+      let u = update [ "photo" .= [photoSize "p1" 100 100 (Just 500)]
+                     , "document" .= A.object [ "file_id" .= ("d1" :: Text) ] ]
+      case parseTelegramUpdate u of
+        Left e -> expectationFailure ("expected a message, got " <> T.unpack e)
+        Right rm -> map raId (rmAttachments rm) `shouldBe` ["p1", "d1"]
+
+  -- The guard the whole feature turns on, at the seam where it actually
+  -- decides: the reader. Parsing produces the attachment (asserted above);
+  -- this asserts the reader stops discarding an attachment-bearing message.
+  describe "inbound attachments — delivery through the reader" $ do
+    let photoNoCaption =
+          (mkMsg (Just "111") "alice-chat" "")
+            { rmAttachments = [attachmentFor "fid-photo"] }
+
+    it "delivers a caption-less photo instead of dropping it" $ do
+      -- DoD 1. Before the guard change this message never reached the inbox:
+      -- the reader required a non-empty body.
+      (transport, _, _) <- mkMockTelegramChatTransport [photoNoCaption]
+      withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
+        mMsg <- withTimeout 500000 (ccReceive ch)
+        case mMsg of
+          Just im -> do
+            imBody im `shouldBe` ""
+            map raId (imAttachments im) `shouldBe` ["fid-photo"]
+          Nothing -> fail "an attachment-bearing message must be delivered"
+
+    it "still drops a message with no body AND no attachments" $ do
+      -- The guard must not become "never drop anything".
+      (transport, _, _) <- mkMockTelegramChatTransport
+        [mkMsg (Just "111") "alice-chat" ""]
+      withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
+        mBounded <- withTimeout 300000 (ccReceive ch)
+        mBounded `shouldBe` Nothing
+
+    it "carries the caption through as the body when it parses to one" $ do
+      (transport, _, _) <- mkMockTelegramChatTransport
+        [(mkMsg (Just "111") "alice-chat" "look at this")
+           { rmAttachments = [attachmentFor "fid-photo"] }]
+      withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
+        mMsg <- withTimeout 500000 (ccReceive ch)
+        case mMsg of
+          Just im -> do
+            imBody im `shouldBe` "look at this"
+            length (imAttachments im) `shouldBe` 1
+          Nothing -> fail "expected the message to be delivered"
+
+    it "applies the same guard to an attachment from a non-allow-listed sender" $ do
+      -- No admission bypass: the attachment does not get a message past the
+      -- allow-list that a text message would not.
+      (transport, _, _) <- mkMockTelegramChatTransport
+        [(mkMsg (Just "999") "stranger-chat" "")
+           { rmAttachments = [attachmentFor "fid-photo"] }]
+      withTelegramChatChannel (AllowOnly (Set.fromList [uidOf "111"])) 1000
+                              testBackoff transport $ \ch -> do
+        mBounded <- withTimeout 300000 (ccReceive ch)
+        mBounded `shouldBe` Nothing

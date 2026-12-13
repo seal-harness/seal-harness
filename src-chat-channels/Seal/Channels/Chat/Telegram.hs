@@ -12,6 +12,8 @@ module Seal.Channels.Chat.Telegram
   , mkRealTelegramChatTransport
   , tgSetCommandsViaApi
   , chunkMessage
+    -- * Parsing (exported so the update shapes are testable without a bot)
+  , parseTelegramUpdate
     -- * Attachment download (exported for the transport-level tests)
   , tgFetchAttachment
   , tgDownloadCapped
@@ -25,6 +27,7 @@ import Control.Concurrent.STM
   (TQueue, atomically, newTQueueIO, tryReadTQueue, writeTQueue)
 import Control.Exception (fromException, bracket, SomeException, try)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as TE
 import Data.Text qualified as T
@@ -416,8 +419,13 @@ readerLoop ch initialBackoff = go initialBackoff
           logErr ("receive error: " <> err)
           threadDelay backoff
           go (min (backoff * 2) maxBackoff)
-        Right (Right (ReceivedMessage cid mSender replyTo body mCbData _mCbId _mCbMsgId _mAtts))
-          | not (T.null body) -> do
+        Right (Right (ReceivedMessage cid mSender replyTo body mCbData _mCbId _mCbMsgId atts))
+          -- A message carrying a file is a complete message even with an
+          -- empty body: a caption-less photo is not malformed. Without the
+          -- attachment half of this guard the message is discarded before
+          -- admission, before the inbox and before the loop, and no reply is
+          -- ever sent.
+          | not (T.null body) || not (null atts) -> do
               case mkMessageSource cid Telegram (mkSender <$> mSender) mempty of
                 Right ms -> do
                   -- Admission control runs BEFORE the reply-target write.
@@ -428,7 +436,7 @@ readerLoop ch initialBackoff = go initialBackoff
                     Admitted ->
                       writeIORef (tccLastChat ch) (Just replyTo)
                         >> atomically (writeTQueue (tccInbox ch)
-                                        (InboundMessage ms body mCbData [] replyTo))
+                                        (InboundMessage ms body mCbData atts replyTo))
                     rejected ->
                       mapM_ logRejected (describeRejection "telegram" (msUserId ms) rejected)
                 Left _ -> pure ()
@@ -533,6 +541,7 @@ parseTelegramUpdate v =
             Left err -> Left ("conversation id construction failed: " <> err)
           let mSender = extractSenderId mo
               body = extractText mo
+              atts = extractAttachments mo
           Right ReceivedMessage
             { rmConversationId = cid
             , rmSender = mSender
@@ -541,7 +550,7 @@ parseTelegramUpdate v =
             , rmCallbackData = Nothing
             , rmCallbackId = Nothing
             , rmCallbackMessageId = Nothing
-            , rmAttachments = []
+            , rmAttachments = atts
             }
         _ -> Left "message not an object"
     parseCallbackQuery cq =
@@ -598,12 +607,137 @@ extractSenderId mo =
       _ -> Nothing
     _ -> Nothing
 
--- | Extract @text@ from a message object.
+-- | The message body: @caption@ when present, else @text@, else @""@.
+--
+-- Telegram puts a photo's caption in @message.caption@ — a SEPARATE top-level
+-- field, not in @text@. Reading only @text@ is why a captioned photo used to
+-- be dropped as an empty message: worse than the Signal equivalent, where the
+-- caption at least arrived as the body.
+--
+-- The order is requirement 5's own wording ("caption when present; otherwise
+-- text"). The two fields are mutually exclusive in the API — @caption@ only on
+-- media, @text@ only on text messages — so no real update is reordered, and a
+-- plain text message is byte-identical to before.
 extractText :: A.Object -> Text
 extractText mo =
-  case KeyMap.lookup (Key.fromString "text") mo of
-    Just (A.String t) -> t
-    _ -> ""
+  case fieldString "caption" mo of
+    Just c | not (T.null c) -> c
+    _ -> fromMaybe "" (fieldString "text" mo)
+
+-- | A top-level string field.
+fieldString :: Text -> A.Object -> Maybe Text
+fieldString k mo = case KeyMap.lookup (Key.fromText k) mo of
+  Just (A.String v) -> Just v
+  _ -> Nothing
+
+-- | A top-level integral field, as an 'Int'. Anything else is 'Nothing': these
+-- values are hints, never checks.
+fieldInt :: Text -> A.Object -> Maybe Int
+fieldInt k mo = case KeyMap.lookup (Key.fromText k) mo of
+  Just (A.Number n) -> Just (round n)
+  _ -> Nothing
+
+-- | The files a message carries, in a fixed order: the photo (if any), then
+-- the document (if any).
+--
+-- At most TWO entries, and both are objects in the update rather than open
+-- ended arrays, so — unlike Signal — nothing here needs a parsed-count cap.
+-- @message.photo@ is an ARRAY, but it is folded to a single winner rather than
+-- turned into records, so a hostile 100k-element array costs linear time and
+-- constant space.
+extractAttachments :: A.Object -> [ReceivedAttachment]
+extractAttachments mo = photoSize mo ++ documentSize mo
+
+-- | The one size kept from @message.photo@: the largest by pixel area.
+--
+-- Telegram sends the same image at several resolutions. Taking every one would
+-- put the same picture in the model's context several times; taking the first
+-- or the last is an assumption about ordering the API does not make. Area is a
+-- property of the data, so area it is, tie-broken by the larger declared size
+-- and then by first-seen.
+--
+-- A 'PhotoSize' has no file_name and no mime_type, so both are 'Nothing'; the
+-- gateway names the stored file from its content hash and the extension of its
+-- sniffed format.
+photoSize :: A.Object -> [ReceivedAttachment]
+photoSize mo =
+  case KeyMap.lookup (Key.fromText "photo") mo of
+    Just (A.Array arr) ->
+      -- Folded, not materialised: only the running winner is ever held, so a
+      -- hostile array costs linear time and constant space. The dimensions
+      -- travel beside the candidate because 'ReceivedAttachment' (a shared
+      -- type) has no field for them, and they are needed only to compare.
+      case V.foldl' better Nothing arr of
+        Nothing -> []
+        Just cand -> [pcAttachment cand]
+    _ -> []
+
+-- | One parsed @PhotoSize@: its metadata plus the pixel area used to rank it.
+data PhotoCandidate = PhotoCandidate
+  { pcAttachment :: !ReceivedAttachment
+  , pcArea       :: !Int
+  , pcDeclared   :: !Int
+  }
+
+-- | Keep the larger of two candidates: by pixel area, then by declared size.
+--
+-- Area is a property of the data, so it decides; "the last element" would be
+-- an assumption about array ordering that the API does not make. The declared
+-- size only breaks a genuine tie, and it is a hint — never a check.
+better :: Maybe PhotoCandidate -> Value -> Maybe PhotoCandidate
+better Nothing v = photoCandidate v
+better (Just best) v = case photoCandidate v of
+  Nothing -> Just best
+  Just a
+    | pcArea a > pcArea best -> Just a
+    | pcArea a < pcArea best -> Just best
+    | pcDeclared a > pcDeclared best -> Just a
+    | otherwise -> Just best
+
+photoCandidate :: Value -> Maybe PhotoCandidate
+photoCandidate v = case v of
+  A.Object o -> case fieldString "file_id" o of
+    Just fid | not (T.null (T.strip fid)) ->
+      let w = max 1 (fromMaybe 0 (fieldInt "width" o))
+          h = max 1 (fromMaybe 0 (fieldInt "height" o))
+          declared = fromMaybe 0 (fieldInt "file_size" o)
+      in Just PhotoCandidate
+        { pcAttachment = ReceivedAttachment
+            { raId = fid
+            -- A PhotoSize carries neither a name nor a mime type; the gateway
+            -- names the stored file from its content hash and sniffed format.
+            , raFileName = Nothing
+            , raContentType = Nothing
+            , raSize = fieldInt "file_size" o
+            , raCaption = Nothing
+            }
+        , pcArea = w * h
+        , pcDeclared = declared
+        }
+    _ -> Nothing
+  _ -> Nothing
+
+-- | The document carried by @message.document@, if it has a @file_id@.
+--
+-- An entry with no id is dropped: it can never be fetched, and keeping it
+-- would make the count check see a file that cannot be delivered.
+--
+-- Note that Telegram also sets @document@ for an @animation@ (documented, for
+-- backward compatibility), so such an update arrives here as an ordinary file.
+-- Animated media is out of scope; this reads @document@ and nothing else.
+documentSize :: A.Object -> [ReceivedAttachment]
+documentSize mo =
+  case KeyMap.lookup (Key.fromText "document") mo of
+    Just (A.Object o) -> case fieldString "file_id" o of
+      Just fid | not (T.null (T.strip fid)) -> [ReceivedAttachment
+        { raId = fid
+        , raFileName = fieldString "file_name" o
+        , raContentType = fieldString "mime_type" o
+        , raSize = fieldInt "file_size" o
+        , raCaption = Nothing
+        }]
+      _ -> []
+    _ -> []
 
 -- | Send a message via the Bot API @sendMessage@.
 sendViaApi :: Manager -> Text -> Text -> Text -> IO ()
