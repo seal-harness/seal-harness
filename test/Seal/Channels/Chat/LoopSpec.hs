@@ -635,6 +635,35 @@ spec = do
       sent <- map snd <$> getTargetedSends ch
       sent `shouldSatisfy` any (T.isInfixOf "20 MB")
 
+    it "names the CHANNEL's platform in a fetch refusal, not Signal" $ do
+      -- 'fetchFailedText' hardcoded "from Signal", so a Telegram user was
+      -- told a Signal server had refused their photo. Requirement 6 asks for
+      -- the channel to say so in the conversation; naming the wrong platform
+      -- is not that. Driven through the loop with a mock channel whose
+      -- platform name is its own, so this fails against the hardcoded text.
+      ch <- mkMockChan
+      withFetch ch (\_ _ -> pure (Left "getFile failed: invalid file_id"))
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      let src = mkSourceFor "tg:555"
+          key = convKeyFromSource src
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits) }
+      sessionInsert sessions key (mkSid "sid-1")
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "555" (Just src) [att "photo"] "look"
+      sent <- map snd <$> getTargetedSends ch
+      -- The mock's platform name is "mock" (the default: ccLabel).
+      sent `shouldSatisfy` any (T.isInfixOf "from mock")
+      sent `shouldSatisfy` not . any (T.isInfixOf "from Signal")
+
     it "reports a failed fetch instead of sending the turn" $ do
       ch <- mkMockChan
       mgr <- newManager defaultManagerSettings

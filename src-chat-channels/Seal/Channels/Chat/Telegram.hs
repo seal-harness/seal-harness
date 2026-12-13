@@ -303,6 +303,8 @@ instance ChatChannel TelegramChatChannel where
   -- receive this message's refusal (the H5 defect from #446, now reachable on
   -- this channel because a fetch is the first slow thing between admission
   -- and reply).
+  ccPlatformName _ = "Telegram"
+
   ccSendTo ch target t =
     mapM_ (tctSend (tccTransport ch) target)
           (chunkMessage (tccChunkLimit ch) t)
