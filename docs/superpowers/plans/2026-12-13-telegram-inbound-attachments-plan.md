@@ -5,6 +5,10 @@
 **Plan gate**: `docs/superpowers/plans/2026-12-13-telegram-inbound-attachments-plan-gate-round1.md`
 **Requirements** (frozen): `docs/superpowers/requirements/2026-12-13-telegram-inbound-attachments-requirements.md`
 **Branch**: `chat-channel/telegram-inbound-attachments`
+**Status**: WU-1, WU-2 and WU-3 implemented, TDD, one commit each. DoD 1–7 and 9
+have named green tests; **DoD 8 (live bot) is NOT done and needs the operator**.
+See the completion notes at the end for what was proved to bite and what was
+found wrong along the way.
 
 Execution rule for every work unit: **TDD (failing test first, watched fail)**,
 `make check` green, never `--no-verify`, never force-push, stay inside the
@@ -405,3 +409,63 @@ at the `ChatChannel` seam. The two together close the path.
 | "Too many" claimed as Telegram behaviour | Design §4.5, this plan, and the PR's verification line |
 | Building the suite dominates the loop | `cabal build test:tests` once (~4 min cold), incremental per unit |
 | A test passes for the wrong reason | Each new test states in a comment what it would take to pass trivially, and is proved to fail once before the change |
+
+---
+
+## Completion notes (implementation, 2026-12-13)
+
+`make check` green: build `-Werror`, 6529 Haskell examples 0 failures, `hlint`
+`No hints`, frontend 1432 tests, agent-copy drift unchanged. Scope is exactly
+the file list in design §6 plus the docs.
+
+### DoD → test
+
+| DoD | Proved by | Bites? |
+|---|---|---|
+| 1 caption-less photo delivered | `TelegramAdapterSpec` "delivers a caption-less photo instead of dropping it" | **yes** — reverting the guard fails it with "an attachment-bearing message must be delivered" |
+| 2 no fetch for a rejected sender | "does not fetch an attachment from a non-allow-listed sender" (empty recorded `file_id` list) | structurally — the fetch is downstream of admission |
+| 3 refusals not silent | LoopSpec's existing refusal tests + the platform-name test + the transport failure tests | yes for the fetch paths |
+| 4 caption stands in for text | "reads the caption as the body" | yes |
+| 5 token never appears | `TelegramFetchSpec`'s two DoD 5 tests | **yes** — adding `T.pack (show ex)` + dropping redaction fails it; restoring passes |
+| 6 transport covered against the seam and a scripted server | `TelegramFetchSpec`, 9 examples against a real socket | yes |
+| 7 a test fails against the class default | `TelegramAdapterSpec`'s two wiring tests | **yes** — recorded: `Right "BYTES"` vs `Left "attachments are not supported on this channel"`, and `["other-chat"]` vs `["alice-chat"]` |
+| 8 manual verification with a real bot | **not done** | needs the operator |
+| 9 `make check` | see above | yes |
+
+`hands the FETCHED bytes to the upload` was also proved to bite (forwarding
+`BS.empty` makes it fail), which is what makes requirements 3 and 4 reachable
+from this feature at all.
+
+### Things found while implementing
+
+1. **`tgDownloadCapped` returned `Right` for a body over the cap.** The reader
+   stops one chunk past the ceiling so the excess is provable; the refusal
+   belongs in the caller and was missing. Fixed, and the refusal now names the
+   limit that applied (`capText`), so a lowered setting reads correctly.
+2. **Two of my own tests were wrong**, and are corrected rather than deleted.
+   "still drops a message with no text…" asserted the PARSER rejects an empty
+   message — which it correctly does not; the reader guard is what drops it.
+   That is now asserted at the reader seam where the decision happens. Similarly
+   "drops a document with no file_id" asserted a parse failure when the real
+   behaviour is a successful parse carrying nothing.
+3. **`makeMockTelegramChatTransport`'s inline constructions** became
+   `dummyTransport { … }`, so the record's field list is written once in the
+   spec — the next field addition is one edit, not five.
+4. **`withServer` in the fetch spec kills its thread rather than joining it.**
+   A refusal path that correctly never downloads makes fewer requests than were
+   scripted; joining would block in `accept` and hang the suite. Found by
+   hanging the suite.
+5. **Chunked-response test framing**: chunk sizes are hexadecimal, and a reply
+   must not carry `Content-Length` alongside `Transfer-Encoding`. Both mistakes
+   were made and are now comments in the spec.
+
+### Not done, by design
+
+- **DoD 8.** No bot token on this machine, and the requirements make it the
+  operator's step. The PR's *How this was verified* says so in one line; DoD 7's
+  suite and DoD 8's live check are separate claims.
+- **DoD 3's "too many" row** is asserted at the loop seam and is not claimed as
+  reachable Telegram behaviour (design §4.5): one update yields at most two
+  attachments, so no real message can reach the per-message limit.
+- The pre-existing items in design §9 (`getUpdates`'s `show ex`, the upload
+  Content-Type header, `singleLine`'s control characters) are noted, not fixed.
