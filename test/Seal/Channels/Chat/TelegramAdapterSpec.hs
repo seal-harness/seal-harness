@@ -102,6 +102,12 @@ uidOf t = case mkUserId t of Right u -> u; Left _ -> error "bad uid"
 withTimeout :: Int -> IO (Maybe a) -> IO (Maybe a)
 withTimeout us act = fromMaybe Nothing <$> timeout us act
 
+-- | Pop one scripted inbound message, or report an empty inbox. Used as a
+-- 'tctReceive' body so a test can script exactly which updates arrive.
+nextScripted :: [ReceivedMessage] -> ([ReceivedMessage], Either Text ReceivedMessage)
+nextScripted [] = ([], Left "inbox empty")
+nextScripted (m : ms) = (ms, Right m)
+
 -- | Wait briefly for the reader thread to process the seed message.
 waitForSeed :: IO ()
 waitForSeed = threadDelay 50000  -- 50ms
@@ -544,3 +550,24 @@ spec = do
                               testBackoff transport $ \ch -> do
         mBounded <- withTimeout 300000 (ccReceive ch)
         mBounded `shouldBe` Nothing
+
+  -- DoD 2: a non-allow-listed sender's bytes never leave api.telegram.org.
+  -- Asserting "no inbox entry" alone would not show that; the mock records
+  -- every file_id the fetch was asked for, so absence of a fetch is an
+  -- assertion rather than a claim.
+  describe "inbound attachments — allow-list precedes the fetch" $ do
+    it "does not fetch an attachment from a non-allow-listed sender" $ do
+      fetched <- newIORef ([] :: [Text])
+      recv <- newIORef
+        [ (mkMsg (Just "999") "stranger-chat" "")
+            { rmAttachments = [attachmentFor "secret-fid"] } ]
+      let transport = dummyTransport
+            { tctReceive = atomicModifyIORef' recv nextScripted
+            , tctGetAttachment = \fid ->
+                modifyIORef' fetched (fid :) >> pure (Right "BYTES")
+            }
+      withTelegramChatChannel (AllowOnly (Set.fromList [uidOf "111"])) 1000
+                              testBackoff transport $ \ch -> do
+        mBounded <- withTimeout 300000 (ccReceive ch)
+        mBounded `shouldBe` Nothing
+        readIORef fetched `shouldReturn` []

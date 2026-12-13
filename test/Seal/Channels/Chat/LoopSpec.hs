@@ -9,6 +9,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (wait, withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO, TVar)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.IORef
 import Data.Aeson ((.=))
 import Data.Aeson qualified as A
@@ -548,6 +549,45 @@ spec = do
         att n = ReceivedAttachment
           { raId = "id-" <> n, raFileName = Just (n <> ".png")
           , raContentType = Just "image/png", raSize = Nothing, raCaption = Nothing }
+
+    it "hands the FETCHED bytes to the upload, unchanged and non-empty" $ do
+      -- Requirements 3 and 4 in one assertion. Classification happens in the
+      -- gateway from these bytes, so a correct fetch followed by an empty
+      -- upload would store a photo as a plain file and every other test here
+      -- would still pass. The bytes are the whole contract at this seam.
+      ch <- mkMockChan
+      fetchedBytes <- newIORef BS.empty
+      uploadedBytes <- newIORef BS.empty
+      -- A real PNG signature plus a byte, so this is the image path's input.
+      let payload = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x2A]
+      withFetch ch (\_ _ -> writeIORef fetchedBytes payload >> pure (Right payload))
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      sentIds <- newIORef ([] :: [Text])
+      let src = mkSourceFor "tg:555"
+          key = convKeyFromSource src
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits)
+            , cccUploadAttachment = \_ _ _ _ _ bytes -> do
+                writeIORef uploadedBytes bytes
+                pure (Right "att_png")
+            , cccSendMessage = \_ _ _ _ ids _ -> do
+                writeIORef sentIds ids
+                pure (Right okSendResult)
+            }
+      sessionInsert sessions key (mkSid "sid-1")
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "555" (Just src) [att "photo"] "look"
+      readIORef fetchedBytes `shouldReturn` payload
+      readIORef uploadedBytes `shouldReturn` payload
+      readIORef sentIds `shouldReturn` ["att_png"]
 
     it "uploads each attachment and sends the message with its ids" $ do
       ch <- mkMockChan
