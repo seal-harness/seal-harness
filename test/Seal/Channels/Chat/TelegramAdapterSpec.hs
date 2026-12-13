@@ -31,6 +31,7 @@ dummyMsg = ReceivedMessage
   , rmCallbackData = Nothing
   , rmCallbackId = Nothing
   , rmCallbackMessageId = Nothing
+  , rmAttachments = []
   }
 
 -- | A received message from a chosen sender, replying to a chosen chat.
@@ -45,6 +46,7 @@ mkMsg sender chat body = ReceivedMessage
   , rmCallbackData = Nothing
   , rmCallbackId = Nothing
   , rmCallbackMessageId = Nothing
+  , rmAttachments = []
   }
 
 -- | A button tap (@callback_query@) from a chosen sender. A tap can resolve
@@ -183,7 +185,7 @@ spec = do
         mMsg <- ccReceive ch
         mMsg `shouldSatisfy` isJust
         case mMsg of
-          Just (InboundMessage _ body _) -> body `shouldBe` "init"
+          Just (InboundMessage _ body _ _ _) -> body `shouldBe` "init"
           Nothing -> fail "expected a message after retry"
 
     it "does not die on repeated transient errors" $ do
@@ -210,7 +212,7 @@ spec = do
         mMsg <- ccReceive ch
         mMsg `shouldSatisfy` isJust
         case mMsg of
-          Just (InboundMessage _ body _) -> body `shouldBe` "init"
+          Just (InboundMessage _ body _ _ _) -> body `shouldBe` "init"
           Nothing -> fail "expected a message after repeated retries"
 
   -- The inbound allow-list (issue #332). Before this, tccAllowList was
@@ -235,7 +237,7 @@ spec = do
       withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
         mMsg <- withTimeout 500000 (ccReceive ch)
         case mMsg of
-          Just (InboundMessage _ body _) -> body `shouldBe` "hello"
+          Just (InboundMessage _ body _ _ _) -> body `shouldBe` "hello"
           Nothing -> fail "an allow-listed sender's message must be delivered"
 
     it "does not let a non-allow-listed sender retarget replies" $ do
@@ -268,7 +270,7 @@ spec = do
       withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
         mMsg <- withTimeout 500000 (ccReceive ch)
         case mMsg of
-          Just (InboundMessage _ _ mCb) -> mCb `shouldBe` Just "deadbeef:0"
+          Just (InboundMessage _ _ mCb _ _) -> mCb `shouldBe` Just "deadbeef:0"
           Nothing -> fail "an allow-listed sender's tap must be delivered"
 
     it "rejects when the transport reports no sender id" $ do
@@ -287,5 +289,5 @@ spec = do
       withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
         mMsg <- withTimeout 500000 (ccReceive ch)
         case mMsg of
-          Just (InboundMessage _ body _) -> body `shouldBe` "hi"
+          Just (InboundMessage _ body _ _ _) -> body `shouldBe` "hi"
           Nothing -> fail "AllowAll must admit every sender"
