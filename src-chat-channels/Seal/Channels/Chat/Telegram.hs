@@ -12,6 +12,12 @@ module Seal.Channels.Chat.Telegram
   , mkRealTelegramChatTransport
   , tgSetCommandsViaApi
   , chunkMessage
+    -- * Attachment download (exported for the transport-level tests)
+  , tgFetchAttachment
+  , tgDownloadCapped
+  , tgDownloadCeiling
+  , telegramApiOrigin
+  , redactToken
   ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
@@ -752,9 +758,24 @@ tgDownloadCapped cap mgr origin token filePath =
           case eResp of
             Left ex -> pure (Left ("Telegram download failed: " <> classifyHttpFailure ex))
             Right (code, bytes)
-              | code >= 200 && code <= 299 -> pure (Right bytes)
-              | otherwise -> pure (Left ("Telegram download failed: HTTP "
-                                         <> T.pack (show code)))
+              | code < 200 || code > 299 -> pure (Left ("Telegram download failed: HTTP "
+                                                        <> T.pack (show code)))
+              -- The reader stops one chunk past the cap so the excess is
+              -- PROVABLE, and the refusal happens here. A body at or under the
+              -- cap is returned whole.
+              | BS.length bytes > cap ->
+                  pure (Left ("Telegram stopped the download at the "
+                              <> capText cap <> " limit"))
+              | otherwise -> pure (Right bytes)
+
+-- | A byte cap as the human-readable limit it enforces: whole megabytes when
+-- it divides evenly (20 MB), otherwise the byte count. The refusal names the
+-- limit that actually applied, so a lowered setting reads correctly.
+capText :: Int -> Text
+capText cap
+  | cap <= 0 = "0 MB"
+  | cap `mod` (1024 * 1024) == 0 = T.pack (show (cap `div` (1024 * 1024))) <> " MB"
+  | otherwise = T.pack (show cap) <> " bytes"
 
 -- | The download URL for a @file_path@, with every path segment encoded.
 --
