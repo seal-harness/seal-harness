@@ -1,12 +1,15 @@
-# Transcript secret redaction — Design (revision 2)
+# Transcript secret redaction — Design (revision 3)
 
 **Requirements**: `docs/superpowers/requirements/2026-12-14-transcript-secret-redaction-requirements.md` (frozen 2026-12-14)
 **Branch**: `security/redact-secret-args-child-381`
 **Issues**: #381 (argument leak), child-session result leak
 **Supersedes**: PR #383 (closed unmerged)
-**Revision 1 → 2**: design-review gate round 1 returned CHANGES REQUIRED from all
-five reviewers. The round-1 design missed three leak surfaces and got its own
-anti-recurrence mechanism wrong. See §10 for the triage table.
+**Revision 1 → 2 → 3**: two design-review rounds, each returning CHANGES
+REQUIRED from all five reviewers. Round 1 found three missed leak surfaces and
+a wrong anti-recurrence mechanism; round 2 found that the *result* redaction
+blanks `put`'s `stored`, that the allow-list contradicted the frozen rendering,
+that `responses.jsonl` carries a third copy in stream deltas, and that one
+proposed spec was impossible. §10 is the cumulative triage.
 
 ---
 
@@ -81,14 +84,21 @@ redactToolInput secretOps name input
 ```
 
 `redactSecretInput` **constructs a new object** whose key set is a subset of
-`{"action","name"}`:
+`{"action","name","value"}`:
 
 | field | survives when |
 |---|---|
 | `action` | it is a **JSON string** exactly equal to one of `get`/`put`/`delete`/`list` |
 | `name` | it is a JSON string of at most 128 chars |
+| `value` | the key is **retained with `"<redacted:secret>"` as its value, always** — never read from the input |
 | any other key | **dropped** — the key *and* its value are gone |
 | a non-object argument | replaced whole (`String "<redacted:secret>"`) |
+
+`value` is emitted, never copied. That reconciles the two review rounds: the
+frozen requirements' rendering needs the key present, while round-1 security B3
+forbids letting any input key or value through. Synthesising the pair satisfies
+both — a reader sees that a value *was* supplied and is withheld, and no byte of
+the real secret is reachable.
 
 Four properties this must have, each of which round 1 found missing:
 
@@ -107,6 +117,24 @@ Four properties this must have, each of which round 1 found missing:
 `redactedSecretPlaceholder` is exported and the two existing hardcoded copies
 (`Transcript.hs:774`, `Search.hs:368`) are routed through it, so a golden test
 on the requirement's literal string cannot drift.
+
+### 3.0 The result arm must be action-aware
+
+Round 2 found a defect the first two drafts created. `buildSecretIds` matches on
+**opcode name**, so every `SECRET_MANAGE` call's result is blanked — but only
+`get` returns vault plaintext. `handlePut` returns `TrpText "stored"`
+(`Secret.hs:187`), `handleDelete` returns `"deleted"` / `"delete denied by
+operator"` (`:205`, `:198`), and `handleList` returns key *names* (`:218`) — none
+is a secret. Blanking them contradicts the frozen rendering, which shows
+`stored` beside the `put` call (requirements:59), and destroys the pairing a
+reader needs to tell "recorded but withheld" from "not stored".
+
+So the result arm keys on `(opcode, action)`, not the opcode alone: blank a
+result only when that call's argument selected `get`. `buildSecretIds` already
+scans `CbToolUse` blocks so it has the input in hand; it records the id when
+`cbInput`'s `action` is `get`, and — failing closed — also when no action is
+discernible, preserving today's over-redacting behaviour rather than silently
+opening a hole.
 
 ### 3.1 What the allow-list does *not* guarantee
 
@@ -142,6 +170,17 @@ secret, so **an unwired handle degrades to "redacts SECRET_MANAGE" instead of
 "redacts nothing"** — which is precisely the child bug. The child worker needs
 no change at all, and a future transcript-opening path (`InFlight`, `Model`,
 `Stop`, some future command) is safe by construction rather than by review.
+
+`fakeIndexedTranscript` is the **second construction site** (round-2 architect)
+and must change identically: it seeds `Set.empty` at `Transcript.hs:684` and its
+setter does `writeIORef` at `:704`. If it mirrors neither the seed nor the
+union, every fake-backed spec (`LoopSpec`, the integration specs) stops
+exercising the real default while still passing.
+
+A consequence to state rather than discover: because the loop rebuilds context
+from `itwReadConversation` (`Loop.hs:234`), a child that `get`s a secret now
+sees `<redacted:secret>` on its later turns. That is required by Done-when 1–2,
+but it *removes* a capability the child previously had, and the CHANGELOG says so.
 
 `itwSetSecretOps` stays, with **union** semantics:
 
@@ -182,6 +221,17 @@ a `put` value appears twice per line. It gains the set too: `StreamToolEnd` for
 a secret opcode has its `Value` replaced, and the aggregated response's
 `crMessages` go through `redactMessages`.
 
+Round 2 security found a **third** copy inside the same line, and it is the one
+that actually leaks in practice: `streamEvents` is written verbatim
+(`Loop.hs:999`), and it contains `StreamToolDelta ToolCallId Text` — "a chunk of
+the tool-call's JSON arguments" (`Class.hs:386`). Concatenated, the deltas *are*
+the secret, in cleartext, before `StreamToolEnd` ever carries it. Redacting the
+end event and the aggregate is not enough. The writer must drop deltas belonging
+to a call id whose `StreamToolStart` named a secret opcode. Note that Ollama and
+OpenRouter emit no deltas while OpenAI streams them, so a test built only
+against the aggregate passes while disk leaks — the spec must drive a streaming
+provider (spec 19b).
+
 Both are behind debug flags and both are child-disabled today (`Worker.hs:438`
 passes `Nothing`), which is the same argument the first draft used to cover
 `requests.jsonl`. Covering one and not the other would be arbitrary.
@@ -196,6 +246,15 @@ makes `redactMessages` the right home for the message rule.
 
 The writer learns the opcode from the entry itself; no new field is needed,
 because `erMeta` already carries it:
+
+Every producer of `erMeta."input"` also stamps `op.name` today — the four
+`Dispatch.hs` sites (`:234`, `:300`, `:347`, `:376`) and both gate-evidence sites
+(`Loop.hs:915-916`, `:941-942`) — and no producer carries input without it.
+That is an invariant, not a guarantee, so the lookup **fails closed**: when
+`op.name` is absent, non-string, or not an object member, `redactEntryMeta`
+**drops `input` entirely** rather than passing it through. A future producer
+that forgets `op.name` then loses an audit field instead of leaking a secret,
+and spec 12b pins that behaviour.
 
 ```haskell
 redactEntryMeta :: Set OpName -> EntryRecord -> EntryRecord
@@ -248,23 +307,27 @@ module-level `secretOpcodes`, redacts results only, and never renders `cbInput`
 (`snippetText (CbToolUse …)` is `"[tool call: <name>]"`, `Search.hs:194`), so a
 guessed secret is not matchable and there is no membership oracle.
 
-## 6. Files touched (7)
+## 6. Files touched
 
 | file | change |
 |---|---|
-| `src/Seal/Handles/Transcript.hs` | seed `secretOpsRef` from `secretOpcodes`; union in `itwSetSecretOps`; `CbToolUse` arm in `redactMessages`; `redactEntryMeta` in `writeOne`; export `redactToolInput`, `redactSecretInput`, `redactedSecretPlaceholder`; mirror in `fakeIndexedTranscript` |
-| `src/Seal/Agent/Loop.hs` | `appendDebugRequest` + `appendDebugResponse` take the set; `buildConfirmationPrompt` redacts |
+| `src/Seal/Handles/Transcript.hs` | seed `secretOpsRef` from `secretOpcodes`; union in `itwSetSecretOps`; action-aware result arm + `CbToolUse` arm in `redactMessages`; `redactEntryMeta` in `writeOne`; export `redactToolInput`, `redactSecretInput`, `redactedSecretPlaceholder`; mirror seed/union/entry redaction in `fakeIndexedTranscript` |
+| `src/Seal/Agent/Loop.hs` | `appendDebugRequest` and `appendDebugResponse` take the set (incl. stream deltas); `buildConfirmationPrompt` redacts. **No handle accessor exists for the set** (`IndexedTranscriptHandle:220-260` has only `itwSetSecretOps`), so both read it from `secretOpNames (aeRegistry env)`, widening the existing `Seal.ISA.Registry` import |
 | `src/Seal/Session/Search.hs` | route the placeholder through the shared constant (no behaviour change) |
-| `src/Seal/Agent/Runtime/Delegation/Worker.hs` | **no change** — the seeded default fixes it (§4) |
-| `test/Seal/Agent/Runtime/Delegation/WorkerSpec.hs` | the two committed RED specs |
 | `test/Seal/Handles/TranscriptSpec.hs` | rule + entry + property specs |
+| `test/Seal/ISA/Ops/SessionSpec.hs` | spec 18 (read path) |
 | `test/Seal/Agent/LoopSpec.hs` | debug-file and prompt specs |
-| `CHANGELOG.md` | user-visible statement incl. the rotation instruction |
+| `CHANGELOG.md` | user-visible statement, the rotation instruction, the `value`-key change, and the child capability removal |
+
+`src/Seal/Agent/Runtime/Delegation/Worker.hs` is deliberately **not** in the
+list: §4 makes the child safe by the seeded default, so the file needs no
+change. It is the whole point of revision 3 that the fix is not a call site.
 
 No new module, no new dependency, no new file path. Imports are acyclic:
-`Transcript.hs` imports no `ISA.Registry` and `ISA.Registry` imports no
-`Transcript`, so the constant can be referenced from either side; the `Opcode`
-module is not imported by `Transcript` and gains nothing.
+`Transcript.hs` does not import `Seal.ISA.Registry`, and computing `Registry`'s
+import closure never reaches `Seal.Handles.Transcript`, so the edge is legal —
+though it makes `Handles` and `ISA` mutually reachable (not a GHC cycle, but a
+layering inversion that gets a comment at the import).
 
 ## 7. Test plan
 
@@ -293,35 +356,52 @@ did not; both are replaced.
 
 **Property (`TranscriptSpec`)** — the general claim, made non-vacuous:
 13. Over a nominated generator (a hand-written `Arbitrary Value` bounded in
-    depth and string length, since aeson ships none):
-    - **soundness**: `atoms out ⊆ allowSet`, where
-      `atoms` collects every `KeyMap` key *and* every string leaf,
-      recursively, and `allowSet` is the enum ∪ the surviving `name`;
-    - **preservation**: for `Object` input, `action`/`name` are byte-identical
-      and every non-audit key is absent;
+    depth and string length, since aeson ships none, and using `frequency` to
+    force the audit-key shapes so the interesting branch is reached):
+    - **soundness**: `atoms out ⊆ allowed`, where `atoms` collects every
+      `KeyMap` key *and* every string leaf recursively, and `allowed` is the
+      three key literals `{"action","name","value"}` ∪ the four enum literals ∪
+      the surviving `name` text ∪ the placeholder. (Round-2 CTO B1: the round-2
+      form omitted the key literals, making it unsatisfiable by a correct
+      implementation.)
+    - **preservation, scoped to the surviving case**: when the input is an
+      object whose `action`/`name` are allow-listed they are byte-identical;
+      when they are not, they are absent. (Round-2 CTO B1: an unconditional
+      clause is satisfied by a copy-everything implementation and failed by a
+      correct one.)
     - **idempotence**: `redactSecretInput . redactSecretInput == redactSecretInput`;
     - **shape**: `Object` in ⇒ `Object` out; non-object ⇒ the placeholder.
 
 **Behaviour (`WorkerSpec`)** — the two committed RED specs, plus:
 14. Child `get` leaves no vault value in the child's `conversation.jsonl`.
 15. Child `put` leaves no argument value there; `action`/`name` survive.
-16. **Anti-constant probe**: the child's test registry contains a *second*
-    synthetic secret opcode, so an implementation that hardcodes
-    `Set.fromList [OpName "SECRET_MANAGE"]` fails.
-17. **Mutation record**: deleting the seeding line in `Transcript.hs:546`
-    turns specs 14–16 RED. Recorded in the PR, since the whole §4 argument is
-    that the default — not a call site — is the guarantee.
+16. **Seeded-default probe**: a handle built with **no** `itwSetSecretOps` call
+    still redacts `SECRET_MANAGE`, and the seed is asserted equal to
+    `secretOpcodes`. (Round-2 security: the round-2 form put a synthetic opcode
+    in a test *registry*, which `secretOpNames` intersects away — so a correct
+    implementation would go RED. The probe must read the constant, not a
+    registry.)
+17. **Mutation**: deleting the seeding line at `Transcript.hs:546` turns 14–16
+    RED. Recorded as a mutation run whose output the PR quotes, not as a test.
 
 **Read path (`SessionSpec`)**:
 18. `SESSION_MANAGE get` over a **foreign** transcript (written without any
-    wiring) renders `<redacted:secret>` for a `put` argument, parent and child.
+    wiring) renders `<redacted:secret>` for a `put` argument, parent and child;
+    and asserts `put`'s own result still reads `stored` (§3.0).
 
 **Other copies (`LoopSpec`)**:
-19. `appendDebugRequest` redacts; `appendDebugResponse` redacts both the
-    `StreamToolEnd` value and the aggregated messages.
+19. `appendDebugRequest` redacts; `appendDebugResponse` redacts the
+    `StreamToolEnd` **value**, the **`StreamToolDelta` chunks**, and the
+    aggregated messages — driven through a *streaming* provider, since
+    non-streaming ones emit no deltas and would pass while disk leaked.
 20. Gate evidence carries the redacted input, **and** the confirmation prompt
     handed to `ccPrompt` carries it too.
 21. Non-secret opcodes unchanged in both.
+22. `itwSetSecretOps` is union-only: a narrower set cannot reduce the seed.
+23. `entries.jsonl` for `get`/`delete`/`list` carries a redacted input; and an
+    entry whose `op.name` is missing or non-string **loses** `input`.
+24. `redactEntryMeta` is exercised through `fakeIndexedTranscript` too, which
+    must mirror the seed and the union (it seeds `Set.empty` at `:684`).
 
 ### Verification beyond `make check`
 
@@ -379,3 +459,27 @@ explicitly.
 | 19 | `requests.jsonl` / gate-evidence redaction is scope creep | PM triage | CONSTRAINT CORRECTION | The Scope sentence covers "any transcript an operator can read back"; `entries.jsonl` is read by the web view and leaks today (§2) |
 | 20 | Shorten the rendered form to `put NAME <redacted>` | Designer Q2 | IN SCOPE (considered, declined) | Keep the JSON shape: one rendering, consistent with disk, and the `stored` pairing removes the ambiguity |
 | 21 | Use a distinct placeholder for arguments vs results | Designer Q3 | IN SCOPE (considered, declined) | One token = one grep target; the block tag already distinguishes direction |
+
+---
+
+## 11. Round-2 triage
+
+Round 2 returned CHANGES REQUIRED from all five again. Four findings were
+substantive defects in revision 2 itself; the rest were precision.
+
+| # | Finding | Reviewer | Bucket | Action |
+|---|---|---|---|---|
+| 22 | Result arm blanks `put`'s `"stored"`, contradicting the frozen rendering | Designer 1 | IN SCOPE | §3.0 — result arm keys on `(opcode, action)` |
+| 23 | Allow-list drops `value`, but requirements:33/:59 require `"value":"<redacted:secret>"`; golden test unsatisfiable | PM blocker, Architect blocker | IN SCOPE | §3 — `value` synthesised, never copied |
+| 24 | `responses.jsonl` leaks a THIRD copy: `streamEvents` holds `StreamToolDelta` chunks = raw argument JSON | Security B2 | IN SCOPE | §4.2, spec 19 |
+| 25 | `atoms out ⊆ allowSet` omits the surviving key literals ⇒ unsatisfiable by a correct impl; preservation clause mis-scoped | CTO B1 | IN SCOPE | §7.13 |
+| 26 | Spec 16 impossible: a synthetic opcode in a test *registry* is intersected away by `secretOpNames`, so a correct impl goes RED | Security B4 | IN SCOPE | §7.16 — read the constant, no registry |
+| 27 | `fakeIndexedTranscript` is a second construction site; specs would pass while the default diverged | Architect 1, Security 5, CTO 3 | IN SCOPE | §4, §6, spec 24 |
+| 28 | `redactEntryMeta` lookup must fail closed when `op.name` is absent/non-string | Security 1, CTO 4 | IN SCOPE | §4.3, spec 23 |
+| 29 | §6 count wrong (8 rows stated as 7); `SessionSpec` absent; `Loop` has no handle accessor for the set | CTO 5, Architect 5 | IN SCOPE | §6 rewritten |
+| 30 | Child loses the ability to re-read a `get` it already made (context is rebuilt from disk) | Architect 2 | IN SCOPE (consequence) | §4 states it; CHANGELOG says so |
+| 31 | Comparison must be value-level, not byte-level (aeson key order is not source order) | Designer 4 | IN SCOPE | §7.13 and spec 1 compare decoded values |
+| 32 | The constructor knows a fixed key set, so a future audited field is a second edit | Designer 4 | IN SCOPE (accepted) | Three literals in one function, guarded by §7.13 — cheaper than the hazard it replaces |
+| 33 | `appendDebugResponse` only redacted the aggregate; deltas missed | Security B2 | IN SCOPE | §4.2 |
+| 34 | Seeded default is safe for parents; union-only cannot narrow; no caller needs to narrow | Architect 1, Security 5 | CONFIRMED | No change — recorded as verified |
+| 35 | `firstMatchingText` unredacted; placeholder duplicated | Security P1/P2 | PRE-EXISTING / IN SCOPE | Issue filed; §3 routes both sites through the export |
