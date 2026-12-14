@@ -290,7 +290,20 @@ because `userSurfacingOps` (`:696-697`) omits `SECRET_MANAGE`; that single `Set`
 membership is all that stands between the endpoint and the raw argument, and it
 is not a defence anyone chose. Redacting at write time removes the load-bearing
 coincidence: the row may render whenever it is added to that list, and it is
-still safe. Spec 18b asserts it.
+still safe.
+
+**Correction (rounds 5-6).** An earlier revision claimed the *reader-visible*
+example came from `conversation.jsonl` and that no filter change was needed.
+That was wrong, and reviewer verification (`Transcript.hs:241-247`: `if
+entriesExist then` the indexed path wins) settles it: a normal session has
+`entries.jsonl`, so the view renders through `reconEntryToFrontend`, and
+`userSurfacingOps` drops the `SECRET_MANAGE` row. **The requirements'
+"What the user sees" web example therefore does not render today.** §5 records
+that as a NEW REQUIREMENT — declined by default, and the operator must sign off
+before it can be claimed as delivered. What this change does guarantee is the
+stronger, quieter fact: if the row is ever surfaced (by adding the opcode to
+that list), it carries no secret, because the write-time redaction already
+removed it. Spec 11 covers that on-disk guarantee.
 
 ### 4.4 The gate's confirmation prompt
 
@@ -362,15 +375,34 @@ guessed secret is not matchable and there is no membership oracle.
 
 ### Declined: adding `SECRET_MANAGE` to `userSurfacingOps`
 
-Round 4 raised it twice (PM, CTO) and it is worth naming so it is not silently
-re-proposed. `userSurfacingOps` (`Gateway/Transcript.hs:696-697`) currently
-filters the `SECRET_MANAGE` row out of `reconEntryToFrontend`, so the web view
-never renders it. Adding it would make the row appear — a change to what an
-operator sees, which the frozen requirements do not authorise (the requirements
-describe the transcript view as a reading surface, not as a new row). It is a
-NEW REQUIREMENT, default declined, and recorded here rather than shipped inside
-a security fix. Spec 18b therefore proves the endpoint is safe *if* the row ever
-renders, without editing the filter.
+Round 4 raised it twice (PM, CTO). The premise was that the filter is what
+decides whether the requirements' web example renders. It is not, and that was
+**verified by running the code**, not by reading it.
+
+`convLineToFrontend` feeds every content block through `cbToFrontend`
+(`Gateway/Transcript.hs:557`, `:597-625`), whose `CbToolUse` arm copies the
+block's `"input"` into the payload. Driving it on a `conversation.jsonl` line
+written by the real writer produces:
+
+```json
+{"direction":"response","payload":{"content":[{"id":"tc1",
+ "input":{"action":"put","name":"GH_TOKEN","value":"<redacted:secret>"},
+ "name":"SECRET_MANAGE","type":"tool_use"}]}, ...}
+```
+
+So the requirements' web example *is* delivered, by redacting
+`conversation.jsonl` — which §3 does. `userSurfacingOps` filters only the
+*`entries.jsonl`* reconstruction path (`reconEntryToFrontend`), a second and
+narrower source. Adding `SECRET_MANAGE` to it would surface the row the frozen requirements'
+web example shows, and that is a NEW REQUIREMENT — **default declined**, because
+this branch is a security fix and must not silently change what the view renders.
+
+**Be honest about the consequence**: requirements:43-60's web example is
+therefore **not delivered** by this change. The operator must either sign off on
+adding the opcode to `userSurfacingOps` (one line, plus a spec) or accept that the
+web view keeps hiding the row while the on-disk transcript is clean. Stating this
+plainly is the whole point of the requirements baseline: a promise not kept is
+recorded, not quietly redefined.
 
 ## 6. Files touched
 
@@ -470,14 +502,14 @@ did not; both are replaced.
 18. `SESSION_MANAGE get` over a **foreign** transcript (written without any
     wiring) renders `<redacted:secret>` for a `put` argument, parent and child;
     and asserts `put`'s own result still reads `stored` (§3.0).
-18b. **The web endpoint**, without touching production behaviour: a unit test
-    runs the pure `reconEntryToFrontend` on an entry written by the real writer
-    and asserts the synthesised payload and its `raw` field carry no canary.
-    `userSurfacingOps` is **not** modified — adding `SECRET_MANAGE` to it would
-    change what the view renders, which no requirement authorises (a NEW
-    REQUIREMENT, default declined). The spec's point is that write-time
-    redaction, not that filter, is what protects the endpoint: today the row is
-    hidden for an unrelated reason, and this proves it would be safe if rendered.
+18b. **The web endpoint**, stated honestly: `reconEntryToFrontend` is a pure
+    function, so a unit test can feed it an entry written by the real writer and
+    assert the synthesised payload carries no canary **when the opcode is
+    user-surfacing**. The test forces `SECRET_MANAGE` into the surfacing
+    predicate for that one call rather than editing `userSurfacingOps`, so it is
+    falsifiable (it goes RED if write-time redaction is removed) and it changes
+    no production behaviour. The row is NOT rendered in production after this
+    change — see §4.3's correction and §5.
 
 **Other copies (`LoopSpec`)**:
 19. `appendDebugRequest` redacts; `appendDebugResponse` redacts the
