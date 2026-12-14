@@ -415,6 +415,7 @@ recorded, not quietly redefined.
 | `test/Seal/Agent/Runtime/Delegation/WorkerSpec.hs` | the two committed RED specs (14–17) — already written |
 | `test/Seal/ISA/RegistrySpec.hs` | `secretOpcodes` membership, pinned where it is trivially observable (an unnumbered companion to spec 16, which lives in `WorkerSpec`) |
 | `test/Seal/ISA/Ops/SessionSpec.hs` | spec 18 (read path) |
+| `test/Seal/Gateway/TranscriptSpec.hs` | spec 18b (`cbToFrontend`, the rendering function) |
 | `test/Seal/Agent/LoopSpec.hs` | debug-file and prompt specs |
 | `CHANGELOG.md` | user-visible statement, the rotation instruction, the `value`-key change, and the child capability removal |
 
@@ -449,8 +450,10 @@ did not; both are replaced.
 7. Duplicate JSON keys: a canary in the discarded duplicate never reaches disk.
 8. Redaction is **idempotent** (`f . f == f`) — required, because the writer
    diffs redacted-against-redacted.
-10. A canary needing JSON escaping / containing invalid UTF-8 writes no
-    partial leak.
+10. A canary needing JSON escaping (quotes, backslashes, control chars, lone
+    surrogates in the source) writes no partial leak. Round-6 CTO: "invalid
+    UTF-8" is inexpressible for a `Text`-backed `Value`, so that half is dropped
+    and the escaping half is pinned at the encode/write boundary instead.
 11. Non-secret opcode argument and result **unchanged** — compared as decoded
     values, so key order is not load-bearing.
 12. `entries.jsonl`: a `SECRET_MANAGE put` invocation entry carries no canary,
@@ -502,14 +505,14 @@ did not; both are replaced.
 18. `SESSION_MANAGE get` over a **foreign** transcript (written without any
     wiring) renders `<redacted:secret>` for a `put` argument, parent and child;
     and asserts `put`'s own result still reads `stored` (§3.0).
-18b. **The web endpoint**, stated honestly: `reconEntryToFrontend` is a pure
-    function, so a unit test can feed it an entry written by the real writer and
-    assert the synthesised payload carries no canary **when the opcode is
-    user-surfacing**. The test forces `SECRET_MANAGE` into the surfacing
-    predicate for that one call rather than editing `userSurfacingOps`, so it is
-    falsifiable (it goes RED if write-time redaction is removed) and it changes
-    no production behaviour. The row is NOT rendered in production after this
-    change — see §4.3's correction and §5.
+18b. **The web path's rendering function**: `cbToFrontend`
+    (`Gateway/Transcript.hs:597`) is the one place a `CbToolUse` block's `"input"`
+    becomes frontend JSON. It is exported and pure, so a unit test feeds it the
+    block produced by the real writer and asserts the payload carries no canary.
+    This retarget is deliberate (round-6 CTO): testing `reconEntryToFrontend`
+    would have been vacuous, because `userSurfacingOps` drops the row before any
+    payload is produced. `cbToFrontend` is the function that must not leak,
+    whichever path reaches it, and it CAN go RED.
 
 **Other copies (`LoopSpec`)**:
 19. `appendDebugRequest` redacts; `appendDebugResponse` redacts the
