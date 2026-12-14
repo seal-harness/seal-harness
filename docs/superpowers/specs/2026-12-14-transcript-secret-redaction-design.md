@@ -299,8 +299,8 @@ entriesExist then` the indexed path wins) settles it: a normal session has
 `entries.jsonl`, so the view renders through `reconEntryToFrontend`, and
 `userSurfacingOps` drops the `SECRET_MANAGE` row. **The requirements'
 "What the user sees" web example therefore does not render today.** §5 records
-that as a NEW REQUIREMENT — declined by default, and the operator must sign off
-before it can be claimed as delivered. What this change does guarantee is the
+that the operator approved surfacing it, so §6 adds `SECRET_MANAGE` to
+`userSurfacingOps` and the example renders. What this change does guarantee is the
 stronger, quieter fact: if the row is ever surfaced (by adding the opcode to
 that list), it carries no secret, because the write-time redaction already
 removed it. Spec 11 covers that on-disk guarantee.
@@ -373,36 +373,26 @@ module-level `secretOpcodes`, redacts results only, and never renders `cbInput`
 (`snippetText (CbToolUse …)` is `"[tool call: <name>]"`, `Search.hs:194`), so a
 guessed secret is not matchable and there is no membership oracle.
 
-### Declined: adding `SECRET_MANAGE` to `userSurfacingOps`
+### APPROVED (operator, 2026-12-14): surface the row
 
-Round 4 raised it twice (PM, CTO). The premise was that the filter is what
-decides whether the requirements' web example renders. It is not, and that was
-**verified by running the code**, not by reading it.
+`userSurfacingOps` (`Gateway/Transcript.hs:696-697`) filters the `SECRET_MANAGE`
+row out of `reconEntryToFrontend`, so the web view never renders it — and a
+normal session takes that path (`Transcript.hs:241-247`: `if entriesExist then`
+the indexed path wins). The frozen requirements' "What the user sees" example
+therefore did not render.
 
-`convLineToFrontend` feeds every content block through `cbToFrontend`
-(`Gateway/Transcript.hs:557`, `:597-625`), whose `CbToolUse` arm copies the
-block's `"input"` into the payload. Driving it on a `conversation.jsonl` line
-written by the real writer produces:
+This was escalated to the operator as a NEW REQUIREMENT, because adding the
+opcode to that list changes what a person sees, which a security fix must not do
+on its own authority. **The operator approved it.** So `SECRET_MANAGE` joins
+`userSurfacingOps`, the row renders, and the requirement is delivered rather than
+redefined.
 
-```json
-{"direction":"response","payload":{"content":[{"id":"tc1",
- "input":{"action":"put","name":"GH_TOKEN","value":"<redacted:secret>"},
- "name":"SECRET_MANAGE","type":"tool_use"}]}, ...}
-```
-
-So the requirements' web example *is* delivered, by redacting
-`conversation.jsonl` — which §3 does. `userSurfacingOps` filters only the
-*`entries.jsonl`* reconstruction path (`reconEntryToFrontend`), a second and
-narrower source. Adding `SECRET_MANAGE` to it would surface the row the frozen requirements'
-web example shows, and that is a NEW REQUIREMENT — **default declined**, because
-this branch is a security fix and must not silently change what the view renders.
-
-**Be honest about the consequence**: requirements:43-60's web example is
-therefore **not delivered** by this change. The operator must either sign off on
-adding the opcode to `userSurfacingOps` (one line, plus a spec) or accept that the
-web view keeps hiding the row while the on-disk transcript is clean. Stating this
-plainly is the whole point of the requirements baseline: a promise not kept is
-recorded, not quietly redefined.
+The safety of doing so is the point of the whole design: the row is already
+harmless before it is shown, because write-time redaction removed the value from
+`entries.jsonl` (§4.3) and from `conversation.jsonl` (§3). Surfacing it exposes
+`{"action":"put","name":"GH_TOKEN","value":"<redacted:secret>"}` — the audit
+fields and the placeholder. Spec 18b pins that `cbToFrontend`, the function that
+turns a block's `input` into frontend JSON, carries no canary.
 
 ## 6. Files touched
 
@@ -411,6 +401,7 @@ recorded, not quietly redefined.
 | `src/Seal/Handles/Transcript.hs` | seed `secretOpsRef` from `secretOpcodes`; union in `itwSetSecretOps`; action-aware result arm + `CbToolUse` arm in `redactMessages`; `redactEntryMeta` in `writeOne`; export `redactToolInput`, `redactSecretInput`, `redactedSecretPlaceholder`; mirror seed/union/entry redaction in `fakeIndexedTranscript` |
 | `src/Seal/Agent/Loop.hs` | `appendDebugRequest` and `appendDebugResponse` take the set (incl. stream deltas); `buildConfirmationPrompt` redacts. All three read **`secretOpcodes`**, the same constant the handle is seeded from — *not* the registry view; see §4.2.1 |
 | `src/Seal/Session/Search.hs` | route the placeholder through the shared constant (no behaviour change) |
+| `src/Seal/Gateway/Transcript.hs` | add `SECRET_MANAGE` to `userSurfacingOps` so the requirements' web row renders (§5, operator-approved) |
 | `test/Seal/Handles/TranscriptSpec.hs` | rule + entry + property specs |
 | `test/Seal/Agent/Runtime/Delegation/WorkerSpec.hs` | the two committed RED specs (14–17) — already written |
 | `test/Seal/ISA/RegistrySpec.hs` | `secretOpcodes` membership, pinned where it is trivially observable (an unnumbered companion to spec 16, which lives in `WorkerSpec`) |
