@@ -9,6 +9,7 @@ module Seal.Session.Store
   , newSession
   , newSessionMeta
   , saveSessionMeta
+  , saveSessionMetaAt
   , saveChildSessionMeta
   , listSessions
   , listArchivedSessions
@@ -54,10 +55,10 @@ import Seal.Agent.Def.Backend (AgentDefBackend (..), workdirAgentDefBackend)
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText, mkAgentDefId)
 import Seal.Config.File (RuntimeConfig (..))
 import Seal.Config.Paths
-  ( SealPaths, agentSessionDir, sessionArchivedMarkerPath
-  , sessionMetaPath, sessionsRoot )
+  ( SealPaths, SessionLocation (..), locateSession, sessionArchivedMarkerPath
+  , sessionDir, sessionMetaPath, sessionsRoot )
 import Seal.Session.Mark (SessionMark (..), readSessionMark, writeSessionMark)
-import Seal.Core.Types (ModelId (..), SessionId, mkSessionId)
+import Seal.Core.Types (ModelId (..), SessionId, mkSessionId, sessionIdText)
 import Seal.Providers.Registry (resolveDefaultModelForName)
 import Seal.Config.Machines (MachineName)
 import Seal.Session.Meta (SessionMeta (..))
@@ -128,8 +129,30 @@ newSession paths provider model channel mAgent mMachine = do
 -- so concurrent saves from multiple threads (channel loop + gateway API +
 -- /model command) don't collide on a shared @.tmp@ path ("resource busy"
 -- / "does not exist" rename race). The rename is atomic on POSIX.
+-- | Persist a session's @session.json@ to a directory the CALLER resolved.
+--
+-- Use this when the directory is already known (e.g. a nested session's real
+-- home, from 'locateSession'). 'writeMetaFileAtomic' does
+-- @createDirectoryIfMissing True dir@ on whatever path it is handed, so passing
+-- a path derived from a bare 'SessionId' creates a phantom directory — which is
+-- exactly how @state/sessions/<nested-sid>/@ came to exist behind session
+-- 20261213-194258-599.
+saveSessionMetaAt :: FilePath -> SessionMeta -> IO ()
+saveSessionMetaAt dir = writeMetaFileAtomic (dir </> "session.json")
+
+-- | Persist a session's @session.json@, LOCATING its directory first.
+--
+-- 'sessionDir' is correct only for a top-level session; a nested one lives
+-- under an ancestor's @agents/@ tree. This resolves the real directory, so the
+-- ~20 existing call sites become correct without changing.
 saveSessionMeta :: SealPaths -> SessionMeta -> IO ()
-saveSessionMeta paths meta = writeMetaFileAtomic (sessionMetaPath paths (smId meta)) meta
+saveSessionMeta paths meta = do
+  loc <- locateSession paths (smId meta)
+  let dir = case loc of
+        Located d -> d
+        -- A brand-new session has no directory yet: the formula is right.
+        _         -> sessionDir paths (smId meta)
+  saveSessionMetaAt dir meta
 
 -- | Persist a child (sub-agent) session's @session.json@ under
 -- @sessions\/\<parent\>\/agents\/\<child\>@ atomically. The same
@@ -137,9 +160,18 @@ saveSessionMeta paths meta = writeMetaFileAtomic (sessionMetaPath paths (smId me
 -- file, chmod 0600, rename). The child meta is nested one level below
 -- the top-level dirs that 'listSessions' scans, so it never appears in
 -- the SESSION_MANAGE list.
-saveChildSessionMeta :: SealPaths -> SessionId -> SessionId -> SessionMeta -> IO ()
-saveChildSessionMeta paths parentSid childSid =
-  writeMetaFileAtomic (agentSessionDir paths parentSid childSid </> "session.json")
+-- | Persist a child session's @session.json@ given its PARENT's real
+-- directory, at @<parentDir>/agents/<child>/session.json@.
+--
+-- Takes the parent's directory rather than its id deliberately: a
+-- 'SessionId' does not determine a session's directory (a nested parent lives
+-- under ITS parent's @agents/@ tree, not at @sessions/<parent-sid>/@), so the
+-- caller must supply the located path. Passing an id here is what created the
+-- phantom directories behind session 20261213-194258-599.
+saveChildSessionMeta :: SealPaths -> FilePath -> SessionId -> SessionMeta -> IO ()
+saveChildSessionMeta _paths parentDir childSid =
+  writeMetaFileAtomic (parentDir </> "agents" </> T.unpack (sessionIdText childSid)
+                        </> "session.json")
 
 -- | The shared temp-write-chmod-rename body of 'saveSessionMeta' and
 -- 'saveChildSessionMeta': create the containing dir (0700), write a
