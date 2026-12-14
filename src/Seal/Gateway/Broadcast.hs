@@ -16,6 +16,7 @@
 -- can be layered in here without changing the call sites.
 module Seal.Gateway.Broadcast
   ( broadcastListsSnapshot
+  , listsStatusFrame
   , broadcastHarnessStatus
   , broadcastReplyDelivered
   , broadcastTurnFailure
@@ -47,11 +48,12 @@ import Data.Aeson (object, (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString.Lazy qualified as BL
 import Data.Foldable (for_)
 import Control.Monad (unless)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (getCurrentTime)
+import Data.Time (diffUTCTime, getCurrentTime)
 import Data.Set (Set)
 import Data.Set qualified as Set
 
@@ -75,7 +77,7 @@ import Seal.Cron.Store (CronStore (..))
 import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
   , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
-  , failedSessions, needsYouSessions, setFailedSessions, setLeftAsking, setNeedsYou, setSessionFailed, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText
+  , failedSessions, needsYouSessions, setFailedSessions, setLeftAsking, setNeedsYou, setSessionFailed, stopLiveTurns, subscriberCount, thinkingSessions, turnEndText, turnPhaseText
   , workingSessions )
 import Seal.Gateway.Transcript (showIso)
 import Seal.Tabs (ensureTabForSession, snapshotTabs, TabsHandle)
@@ -88,6 +90,7 @@ import Seal.Handles.Tab (TabKind)
 -- web client hydrates its sidebar (mid-turn tabs show Thinking immediately).
 broadcastListsSnapshot :: StreamBroker -> TabsHandle -> SealPaths -> IO ()
 broadcastListsSnapshot broker tabsH paths = do
+  startedAt <- getCurrentTime
   thinkingSids <- thinkingSessions broker
   workingSids <- workingSessions broker
   needsYouSids <- needsYouSessions broker
@@ -99,7 +102,41 @@ broadcastListsSnapshot broker tabsH paths = do
         A.Object o -> o
         other      -> KeyMap.singleton (Key.fromText "snapshot") other
       envelope = A.Object (KeyMap.insert (Key.fromText "type") (A.String "lists") snapObj)
+  builtAt <- getCurrentTime
+  subscribers <- subscriberCount broker
+  globalLogIO InfoS (ls ("[broadcast] lists snapshot built in "
+    <> T.pack (show (round (realToFrac (diffUTCTime builtAt startedAt) * 1000 :: Double) :: Int))
+    <> "ms bytes=" <> T.pack (show (BL.length (A.encode envelope)))
+    <> " subscribers=" <> T.pack (show subscribers)))
   broadcastLists broker envelope
+
+-- | The small status-only @lists@ frame a freshly connected socket gets.
+--
+-- The full snapshot is hundreds of KiB on a large install, and a new
+-- connection used to receive it before its reader loop started. On a slow
+-- peer that send blocked until the broker's 2 s timeout, which pruned and
+-- closed the connection — the reconnect loop. This frame carries only the
+-- state that a client cannot cheaply fetch over HTTP and that the
+-- chat-channel client seeds from (@thinkingSessionIds@); the web app sees
+-- @partial@ and keeps the lists it loads over REST.
+listsStatusFrame :: StreamBroker -> IO A.Value
+listsStatusFrame broker = do
+  thinkingSids <- thinkingSessions broker
+  workingSids <- workingSessions broker
+  needsYouSids <- needsYouSessions broker
+  failedSids <- failedSessions broker
+  pure $ object
+    [ "type" .= ("lists" :: Text)
+    , "partial" .= True
+    , "tabs" .= ([] :: [A.Value])
+    , "recentSessions" .= ([] :: [A.Value])
+    , "archivedSessions" .= ([] :: [A.Value])
+    , "tabSessions" .= ([] :: [A.Value])
+    , "thinkingSessionIds" .= map sessionIdText (Set.toList thinkingSids)
+    , "workingSessionIds" .= map sessionIdText (Set.toList workingSids)
+    , "needsYouSessionIds" .= map sessionIdText (Set.toList needsYouSids)
+    , "failedSessionIds" .= map sessionIdText (Set.toList failedSids)
+    ]
 
 -- | Idempotently give @sid@ a tab, and tell every open page about it.
 --

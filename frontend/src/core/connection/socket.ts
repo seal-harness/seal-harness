@@ -56,11 +56,19 @@ export function createStreamSocket(
   const state = createStore<ConnState>({ s: 'connecting' })
   const frameFns = new Set<(f: Frame) => void>()
   const openFns = new Set<() => void>()
+  // One id for this page's socket, so its reconnects read as one client in
+  // the gateway log (the server's connection id changes every reconnect).
+  const clientId = ports.ids.next()
+  const say = (level: 'debug' | 'info' | 'warn', msg: string) => {
+    ports.log?.(level, `[web:${clientId}] ${msg}`)
+  }
   let sock: SocketPort | null = null
   let isOpen = false
   let failures = 0
   let closed = false
   let lastHeardAt = 0
+  let openedAt = 0
+  let connectStartedAt = 0
   let cancelTimer: (() => void) | null = null
 
   const setTimer = (ms: number, fn: () => void) => {
@@ -87,11 +95,13 @@ export function createStreamSocket(
     }
   }
 
-  const retryLater = () => {
+  const retryLater = (reason: string) => {
+    const wasOpen = isOpen
     drop()
     if (closed) return
     const delay = backoffDelay(failures, opts.backoff)
     failures++
+    say('warn', `retry in ${delay}ms (${reason}) after ${failures} failure(s), wasOpen=${wasOpen}`)
     state.set({ s: 'reconnecting', attempt: failures, nextTryAt: clock.now() + delay })
     setTimer(delay, connect)
   }
@@ -100,27 +110,33 @@ export function createStreamSocket(
   // every message, so a fast stream doesn't churn timers.
   const watchSilence = () => {
     const quietFor = clock.now() - lastHeardAt
-    if (quietFor >= opts.silenceMs) retryLater()
+    if (quietFor >= opts.silenceMs) retryLater(`silent ${quietFor}ms`)
     else setTimer(opts.silenceMs - quietFor, watchSilence)
   }
 
   function connect() {
     if (closed) return
     drop()
+    openedAt = 0
+    connectStartedAt = clock.now()
+    say('info', `connecting attempt=${failures + 1} deadline=${opts.connectDeadlineMs}ms`)
     let s: SocketPort
     try {
       s = ports.openSocket(url)
-    } catch {
-      retryLater()
+    } catch (e) {
+      say('warn', `openSocket threw: ${String(e)}`)
+      retryLater('openSocket threw')
       return
     }
     sock = s
-    setTimer(opts.connectDeadlineMs, retryLater)
+    setTimer(opts.connectDeadlineMs, () => retryLater('connect deadline'))
     s.onOpen(() => {
       if (sock !== s) return
       isOpen = true
+      openedAt = clock.now()
       lastHeardAt = clock.now()
       setTimer(opts.silenceMs, watchSilence)
+      say('info', `open after ${openedAt - connectStartedAt}ms`)
       state.set({ s: 'live' })
       openFns.forEach((fn) => fn())
     })
@@ -130,9 +146,22 @@ export function createStreamSocket(
       const decoded = perf.begin('stream.decode')
       const frame = decodeFrame(text)
       decoded()
-      if (frame === null) return
+      if (frame === null) {
+        say('warn', `undecodable frame bytes=${text.length}`)
+        return
+      }
       // A good frame, not just an open socket, proves the server is healthy.
+      const wasFailures = failures
       failures = 0
+      if (wasFailures > 0) say('info', `frame ${frame.type} reset failures (was ${wasFailures})`)
+      // Control frames are what a stuck connection is missing; entry frames
+      // stream constantly, so only their absence is interesting.
+      if (frame.type === 'hello' || frame.type === 'lists' || frame.type === 'sync' || frame.type === 'replay-end') {
+        say('info', `frame ${frame.type} bytes=${text.length}`)
+      } else if (frame.type !== 'entry' && frame.type !== 'entry-update'
+        && frame.type !== 'heartbeat' && frame.type !== 'lists-status') {
+        say('debug', `frame ${frame.type} bytes=${text.length}`)
+      }
       const handled = perf.enabled() ? perf.begin(`stream.${frame.type}`) : null
       frameFns.forEach((fn) => fn(frame))
       handled?.()
@@ -141,7 +170,9 @@ export function createStreamSocket(
       if (sock !== s) return
       // Closed before it opened: the gateway may have refused this browser's sign-in.
       if (!isOpen) reportSignedOut()
-      retryLater()
+      const lived = isOpen ? clock.now() - openedAt : 0
+      say('warn', `closed wasOpen=${isOpen} lived=${lived}ms`)
+      retryLater('closed')
     })
   }
 
@@ -168,10 +199,12 @@ export function createStreamSocket(
     },
     reconnectNow() {
       if (closed) return
+      say('info', 'reconnect requested by the page')
       state.set({ s: 'connecting' })
       connect()
     },
     close() {
+      say('info', 'closed by the page')
       closed = true
       drop()
       state.set({ s: 'closed' })

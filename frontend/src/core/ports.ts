@@ -70,6 +70,12 @@ export interface Ports {
   upload(req: UploadRequest): Promise<HttpResponse>
   /** A new random id, unique enough to name one request so a retry of it is recognised. */
   ids: { next(): string }
+  /**
+   * A line for the gateway's log, when there is one. Frontend-only trouble
+   * (the socket reconnecting, a frame that never came) otherwise leaves no
+   * trace on the server. Logging must never throw or block the page.
+   */
+  log?(level: 'debug' | 'info' | 'warn', msg: string): void
   openSocket(url: string): SocketPort
   /** This tab only (drafts, positions). */
   tabStore: KeyValuePort

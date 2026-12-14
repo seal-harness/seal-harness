@@ -1,3 +1,4 @@
+{-# LANGUAGE OverloadedStrings #-}
 -- | The wire snapshot for the WS @lists@ frame and the REST @GET /api/lists@
 -- endpoint. Carries the partitioned session lists (mutually exclusive by
 -- construction via 'partitionSessions') plus the set of sessions currently
@@ -21,10 +22,15 @@ module Seal.Gateway.ListsSnapshot
 
 import Data.Set (Set)
 import qualified Data.Set as Set
+import Data.Text qualified as T
+import Data.Time (diffUTCTime, getCurrentTime)
 
 import Control.Concurrent.Async (mapConcurrently)
 
+import Katip (Severity (..), ls)
+
 import Seal.Config.Paths (SealPaths)
+import Seal.Logging.Global (globalLogIO)
 import Seal.Gateway.Types.Core (SessionId, sessionIdText)
 import Seal.Gateway.Types.ListsSnapshot (ListsSnapshotWire (..))
 import Seal.Gateway.SessionJson
@@ -44,6 +50,7 @@ import Seal.Tabs.Types (tlTabs)
 -- the sessions with an unresolved problem.
 buildListsSnapshot :: TabsHandle -> SealPaths -> Set SessionId -> Set SessionId -> Set SessionId -> Set SessionId -> IO ListsSnapshotWire
 buildListsSnapshot tabsH paths thinkingSids workingSids needsYouSids failedSids = do
+  startedAt <- getCurrentTime
   tl <- snapshotTabs tabsH
   let tabsJson = map tabToJson (tlTabs tl)
   recent   <- listSessions paths
@@ -61,6 +68,12 @@ buildListsSnapshot tabsH paths thinkingSids workingSids needsYouSids failedSids 
   recentJson   <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psRecentSessions ps)
   archivedJson <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psArchivedSessions ps)
   tabbedJson   <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psTabSessions ps)
+  finishedAt <- getCurrentTime
+  globalLogIO InfoS (ls ("[lists] buildListsSnapshot sessions recent="
+    <> T.pack (show (length recentJson)) <> " archived=" <> T.pack (show (length archivedJson))
+    <> " tabbed=" <> T.pack (show (length tabbedJson)) <> " in "
+    <> T.pack (show (round (realToFrac (diffUTCTime finishedAt startedAt) * 1000 :: Double) :: Int))
+    <> "ms"))
   pure ListsSnapshotWire
     { lswTabs = tabsJson
     , lswRecentSessions = recentJson

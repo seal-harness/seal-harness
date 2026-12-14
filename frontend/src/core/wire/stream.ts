@@ -54,6 +54,11 @@ export type Frame =
    */
   | { type: 'hello'; serverStartedAt: string; bootId: string | null; features?: string[] }
   | { type: 'heartbeat' }
+  /**
+   * A connect-time liveness/status frame. It is not a full snapshot: the
+   * lists are loaded over REST, so this must not replace them.
+   */
+  | { type: 'lists-status' }
   | ListsFrame
   | ({ type: 'activity'; sessionId: string; activity: Activity } & Seq)
   | ({ type: 'entry'; sessionId: string; entry: WireEntry } & Seq)
@@ -309,7 +314,10 @@ function decodeAsk(a: unknown): Ask | null {
   return { id: a.id, question: a.question, options, kind }
 }
 
-function decodeLists(v: Obj): Decoded<ListsFrame> {
+function decodeLists(v: Obj): Decoded<Frame> {
+  // The connect-time frame carries status ids only; the full lists are
+  // loaded over REST and must not be replaced with empty arrays here.
+  if (v.partial === true) return ok({ type: 'lists-status' })
   const sessions = (x: unknown): (Obj & { id: string })[] | null =>
     Array.isArray(x) && x.every((s) => isObj(s) && isNonEmptyString(s.id)) ? (x as (Obj & { id: string })[]) : null
   const recentSessions = sessions(v.recentSessions)

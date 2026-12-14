@@ -470,12 +470,24 @@ fanOut broker mSeq event = do
              -- handleTabNew -> triggerBroadcast), so a stuck WS would hang
              -- POST /api/tabs/new forever. A timed-out send is treated as a
              -- dead subscriber (pruned + closed, so the client reconnects).
+             sendStartedAt <- getCurrentTime
              sent <- timeout sendTimeoutMicros (subSend s mSeq ev)
-             pure (case sent of
-                     Just () -> True
-                     Nothing -> False)
+             sendFinishedAt <- getCurrentTime
+             let waitedUs = round
+                   (realToFrac (diffUTCTime sendFinishedAt sendStartedAt) * 1e6 :: Double) :: Int
+                 tag = eventTag ev
+             case sent of
+               Just () -> pure True
+               Nothing -> do
+                 globalLogIO WarningS (ls ("[broadcast] send TIMED OUT after "
+                   <> T.pack (show waitedUs) <> "us: event=" <> tag
+                   <> " seq=" <> maybe "none" (T.pack . show) mSeq))
+                 pure False
            else pure True)
-        `catch` \(_e :: SomeException) -> pure False
+        `catch` \(e :: SomeException) -> do
+          globalLogIO InfoS (ls ("[broadcast] send failed: event=" <> eventTag ev
+            <> ": " <> T.pack (show e)))
+          pure False
     -- 2 seconds: generous for a healthy client, short enough that a single
     -- stuck subscriber cannot stall a request thread for long.
     sendTimeoutMicros :: Int
@@ -504,6 +516,23 @@ fanOut broker mSeq event = do
     matchSession s sid = do
       subSid <- readTVarIO (subSessionRef s)
       pure (subSid == sid)
+
+-- | The event's wire name, for the send diagnostics.
+eventTag :: BrokerEvent -> Text
+eventTag = \case
+  BeEntryRecorded _ _ -> "entry"
+  BeEntryUpdate _ _   -> "entry-update"
+  BeAsk _ _           -> "ask"
+  BeAskResolved _ _   -> "ask_resolved"
+  BeActivity _ _      -> "activity"
+  BeHarnessStatus _   -> "harness-status"
+  BeListsSnapshot _   -> "lists"
+  BeAgentDefsChanged  -> "agent-defs-changed"
+  BeSkillsChanged     -> "skills-changed"
+  BeReposChanged      -> "repos-changed"
+  BeChanged _         -> "changed"
+  BeHealth _          -> "health"
+  BeMachinesChanged   -> "machines-changed"
 
 -- | The session a broker event pertains to, if any. Used by 'broadcast'
 -- to refresh the session's last-activity stamp. 'BeListsSnapshot' and the
