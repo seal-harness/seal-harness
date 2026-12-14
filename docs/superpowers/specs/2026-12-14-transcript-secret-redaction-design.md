@@ -1,4 +1,4 @@
-# Transcript secret redaction — Design (revision 5)
+# Transcript secret redaction — Design (revision 6, frozen)
 
 **Requirements**: `docs/superpowers/requirements/2026-12-14-transcript-secret-redaction-requirements.md` (frozen 2026-12-14)
 **Branch**: `security/redact-secret-args-child-381`
@@ -212,8 +212,8 @@ Set.fromList [ opName o | o <- Map.elems m, opName o `Set.member` secretOpcodes 
 
 With the seeded default this resolves cleanly: **`secretOpcodes`
 (`ISA/Registry.hs:99`) is the single place.** Adding a name there makes every
-transcript handle redact it, wired or not. `secretOpNames` remains as the
-registry-scoped view for the debug writers. The design states the one place,
+transcript handle redact it, wired or not. `secretOpNames` keeps its one caller in `TurnEngine`; the debug writers and the
+prompt do **not** use it (§4.2.1). The design states the one place,
 and §7 has a spec that fails if the default is reverted to `Set.empty`.
 
 ### 4.2 Debug files: `requests.jsonl` and `responses.jsonl`
@@ -231,7 +231,9 @@ a secret opcode has its `Value` replaced, and the aggregated response's
 Round 2 security found a **third** copy inside the same line, and it is the one
 that actually leaks in practice: `streamEvents` is written verbatim
 (`Loop.hs:999`), and it contains `StreamToolDelta ToolCallId Text` — "a chunk of
-the tool-call's JSON arguments" (`Class.hs:386`). Concatenated, the deltas *are*
+the tool-call's JSON arguments" (`Class.hs:386`). The opcode name rides on its
+sibling `StreamToolStart ToolCallId OpName` (`Class.hs:382`), which streaming
+providers emit before the deltas (`Ollama.hs:313`). Concatenated, the deltas *are*
 the secret, in cleartext, before `StreamToolEnd` ever carries it.
 
 The drop rule must **fail closed**, which round 3 security showed the obvious
@@ -356,6 +358,18 @@ module-level `secretOpcodes`, redacts results only, and never renders `cbInput`
 (`snippetText (CbToolUse …)` is `"[tool call: <name>]"`, `Search.hs:194`), so a
 guessed secret is not matchable and there is no membership oracle.
 
+### Declined: adding `SECRET_MANAGE` to `userSurfacingOps`
+
+Round 4 raised it twice (PM, CTO) and it is worth naming so it is not silently
+re-proposed. `userSurfacingOps` (`Gateway/Transcript.hs:696-697`) currently
+filters the `SECRET_MANAGE` row out of `reconEntryToFrontend`, so the web view
+never renders it. Adding it would make the row appear — a change to what an
+operator sees, which the frozen requirements do not authorise (the requirements
+describe the transcript view as a reading surface, not as a new row). It is a
+NEW REQUIREMENT, default declined, and recorded here rather than shipped inside
+a security fix. Spec 18b therefore proves the endpoint is safe *if* the row ever
+renders, without editing the filter.
+
 ## 6. Files touched
 
 | file | change |
@@ -365,6 +379,7 @@ guessed secret is not matchable and there is no membership oracle.
 | `src/Seal/Session/Search.hs` | route the placeholder through the shared constant (no behaviour change) |
 | `test/Seal/Handles/TranscriptSpec.hs` | rule + entry + property specs |
 | `test/Seal/Agent/Runtime/Delegation/WorkerSpec.hs` | the two committed RED specs (14–17) — already written |
+| `test/Seal/ISA/RegistrySpec.hs` | `secretOpcodes` membership, pinned where it is trivially observable (spec 16) |
 | `test/Seal/ISA/Ops/SessionSpec.hs` | spec 18 (read path) |
 | `test/Seal/Agent/LoopSpec.hs` | debug-file and prompt specs |
 | `CHANGELOG.md` | user-visible statement, the rotation instruction, the `value`-key change, and the child capability removal |
@@ -451,10 +466,14 @@ did not; both are replaced.
 18. `SESSION_MANAGE get` over a **foreign** transcript (written without any
     wiring) renders `<redacted:secret>` for a `put` argument, parent and child;
     and asserts `put`'s own result still reads `stored` (§3.0).
-18b. **The web endpoint**: with `SECRET_MANAGE` added to `userSurfacingOps`, the
-    row that `reconEntryToFrontend` synthesizes from `entries.jsonl` carries no
-    canary — proving the write-time redaction, not the filter, is what protects
-    `GET /api/sessions/:id/transcript`.
+18b. **The web endpoint**, without touching production behaviour: a unit test
+    runs the pure `reconEntryToFrontend` on an entry written by the real writer
+    and asserts the synthesised payload and its `raw` field carry no canary.
+    `userSurfacingOps` is **not** modified — adding `SECRET_MANAGE` to it would
+    change what the view renders, which no requirement authorises (a NEW
+    REQUIREMENT, default declined). The spec's point is that write-time
+    redaction, not that filter, is what protects the endpoint: today the row is
+    hidden for an unrelated reason, and this proves it would be safe if rendered.
 
 **Other copies (`LoopSpec`)**:
 19. `appendDebugRequest` redacts; `appendDebugResponse` redacts the
@@ -465,10 +484,12 @@ did not; both are replaced.
     handed to `ccPrompt` carries it too.
 21. Non-secret opcodes unchanged in both.
 22. `itwSetSecretOps` is union-only: a narrower set cannot reduce the seed.
-22b. **One set, not two**: every sink — the handle seed, `redactEntryMeta`, both
-    debug writers, and the confirmation prompt — uses `secretOpcodes`. A test
-    asserts set equality across sinks, so a future edit that swaps one to a
-    registry view goes RED.
+22b. **One set, not two**, asserted *behaviourally* rather than by reading the
+    set (the handle exports only the setter, so set equality is unobservable).
+    Two halves: (i) the debug writers and the prompt receive `secretOpcodes` —
+    asserted directly, since each is a function of a `Set OpName` argument;
+    (ii) a test registry that omits `SECRET_MANAGE` must NOT stop the transcript
+    handle redacting, which proves the seed does not come from the registry view.
 23. `entries.jsonl` for `get`/`delete`/`list` carries a redacted input; and an
     entry whose `op.name` is missing or non-string **loses** `input`.
 24. `fakeIndexedTranscript` mirrors all three: the seed (it currently seeds
@@ -492,7 +513,7 @@ The bug is about bytes on disk, so the proof is bytes on disk:
 
 | risk | mitigation |
 |---|---|
-| Over-redaction breaks the transcript as a review surface | Specs 11/21 assert non-secret opcodes byte-identical; the allow-list keeps `action`+`name`; the view keeps the JSON shape so the call still reads as a call |
+| Over-redaction breaks the transcript as a review surface | Specs 11/21 assert non-secret opcodes **unchanged as decoded values**; the allow-list keeps `action`+`name`; the view keeps the JSON shape so the call still reads as a call |
 | A reader confuses "redacted" with "not stored" | The `put` call still pairs with its own result line (`stored`), which the design deliberately does **not** redact for `put`. Round-1 designer flagged that this pairing is load-bearing and unstated; it is stated here so nobody later "fixes" the ambiguity by redacting the result too |
 | Seeding changes parent behaviour | The seed is `⊆`-minimal: `secretOpcodes` is `{SECRET_MANAGE}`, already redacted on the parent path. Specs 11/21 pin that nothing else changes |
 | A future secret opcode is added to the registry but not the constant | §4.1 names `secretOpcodes` as the one place; spec 17 fails if the seeded default is removed |
@@ -573,3 +594,23 @@ substantive defects in revision 2 itself; the rest were precision.
 | 43 | Dangling "spec 12b" cross-reference | CTO d | IN SCOPE | Fixed to spec 23 |
 | 44 | Debug writers are flag-gated and child-disabled; could ship as a follow-up | CTO e | IN SCOPE (declined) | They are the same unredacted-input path; splitting them would ship a known-cleartext copy behind a flag the operator can turn on. Specs 9/12 overlap 23 was accepted as the cost of clarity |
 | 45 | 24 specs is disproportionate for a 3-file change | CTO e | CONSTRAINT CORRECTION | The change touches 7 files and ~12 write sites; the failure mode is silent cleartext, so the coverage is proportionate. Cut accepted: 9 merges into 23 |
+
+---
+
+## 13. Round-4 triage
+
+Round 4 produced the first approvals (security, architect) and precision
+findings from the rest.
+
+| # | Finding | Reviewer | Bucket | Action |
+|---|---|---|---|---|
+| 46 | §4.1 still said `secretOpNames` "remains the view for the debug writers", contradicting §4.2.1 | Designer 1 | IN SCOPE | Sentence corrected |
+| 47 | Risk table still said "byte-identical", contradicting spec 11's decoded comparison | Designer 2 | IN SCOPE | Corrected to "unchanged as decoded values" |
+| 48 | Spec 22b asserted set equality across sinks including the handle seed, which is unobservable | Designer 1, CTO c | IN SCOPE | Rewritten behaviourally, in two halves |
+| 49 | Spec 18b required editing `userSurfacingOps`, an unauthorised user-visible change | PM, CTO b | NEW REQUIREMENT | **Declined**; §5 records it; 18b now unit-tests the pure function instead |
+| 50 | §6 omitted `RegistrySpec`, though spec 16 pins constant membership there | CTO a | IN SCOPE | Row added |
+| 51 | Row 45 claimed "9 merges into 23" but spec 9 remained | CTO d | IN SCOPE | Spec 9 annotated with why it stays |
+| 52 | `StreamToolStart`'s opcode field was uncited, so the delta rule's premise was unverified | Architect 3a | IN SCOPE | Cited (`Class.hs:382`, `Ollama.hs:313`) |
+| 53 | Header still read "revision 5" | Architect 3b | IN SCOPE | Now "revision 6, frozen" |
+| 54 | `put` with `value` absent renders like "no value supplied" | Designer 5 | CONSTRAINT CORRECTION | Frozen: the input either had the key or did not; redaction cannot invent what was not there |
+| 55 | A human approving a `<redacted:secret>` prompt cannot verify what they approve | Designer 4 | PRE-EXISTING | The gate runs only for Untrusted opcodes; `SECRET_MANAGE` is Trusted, so this cannot occur today. Noted, not changed |
