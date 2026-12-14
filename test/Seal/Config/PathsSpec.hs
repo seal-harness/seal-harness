@@ -2,7 +2,9 @@ module Seal.Config.PathsSpec (spec) where
 
 import Control.Exception (bracket)
 import Data.Foldable (for_)
-import System.Directory (doesDirectoryExist, getHomeDirectory)
+import System.Directory
+  ( createDirectoryIfMissing, createFileLink, doesDirectoryExist
+  , getHomeDirectory )
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath ((</>), takeDirectory)
 import System.IO.Temp (withSystemTempDirectory)
@@ -20,11 +22,13 @@ import Seal.Config.Paths
   , sessionConversationPath, sessionConversationIndexPath, sessionEntriesPath, sessionRequestsPath
   , sessionLogPath
   , agentSessionDir
+  , SessionLocation (..), locateSession, isUnderRoot
   , workdirsRoot, sessionWorkdir
   )
-import Seal.Core.Types (mkSessionId)
+import Seal.Core.Types (SessionId, mkSessionId, sessionIdText)
 
 import Data.Text (pack)
+import Data.Text qualified as T
 import Data.Either (fromRight)
 
 spec :: Spec
@@ -159,6 +163,94 @@ spec = describe "Seal.Config.Paths" $ do
       agentSessionDir paths parent child
         `shouldBe` "/h/state/sessions/20260701-120000-042/agents/20260701-120001-999"
 
+  describe "locateSession" $ do
+    -- A session's directory cannot be derived from its id: a top-level session
+    -- lives at sessions/<sid>, but a nested one lives under an ancestor's
+    -- agents/ tree. This is the single resolver that knows the difference, and
+    -- these tests pin each level plus the two ways it must refuse.
+
+    let mkPaths tmp = SealPaths
+          { spHome = tmp, spConfig = tmp </> "config", spState = tmp </> "state"
+          , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        seed :: FilePath -> IO ()
+        seed dir = do
+          createDirectoryIfMissing True dir
+          writeFile (dir </> "session.json") "{}"
+
+    it "finds a top-level session" $ withSystemTempDirectory "paths-locate-l0" $ \tmp -> do
+      let paths = mkPaths tmp
+          l0 = mkSid "20260701-120000-l0"
+      seed (sessionDir paths l0)
+      locateSession paths l0 `shouldReturn` Located (sessionDir paths l0)
+
+    it "finds a level-1 child under its parent's agents/ tree" $
+      withSystemTempDirectory "paths-locate-l1" $ \tmp -> do
+        let paths = mkPaths tmp
+            l0 = mkSid "20260701-120000-l0"
+            l1 = mkSid "20260701-120001-l1"
+            l1Dir = agentSessionDir paths l0 l1
+        seed (sessionDir paths l0)
+        seed l1Dir
+        locateSession paths l1 `shouldReturn` Located l1Dir
+
+    it "finds a level-2 child two agents/ levels down" $
+      -- The case the incident was about. 'max_spawn_depth' defaults to 3, so
+      -- this level is the mainline configuration, not a corner case.
+      withSystemTempDirectory "paths-locate-l2" $ \tmp -> do
+        let paths = mkPaths tmp
+            l0 = mkSid "20260701-120000-l0"
+            l1 = mkSid "20260701-120001-l1"
+            l2 = mkSid "20260701-120002-l2"
+            l2Dir = agentSessionDir paths l0 l1 </> "agents" </> unpackSid l2
+        seed (sessionDir paths l0)
+        seed (agentSessionDir paths l0 l1)
+        seed l2Dir
+        locateSession paths l2 `shouldReturn` Located l2Dir
+
+    it "returns NotFound for an id that exists nowhere" $
+      withSystemTempDirectory "paths-locate-none" $ \tmp -> do
+        let paths = mkPaths tmp
+        createDirectoryIfMissing True (sessionsRoot paths)
+        locateSession paths (mkSid "20260701-120009-nope") `shouldReturn` NotFound
+
+    it "rejects a bare directory holding no session" $
+      -- A mkdir'd ghost — the phantom the old formula created — must not be
+      -- mistaken for a session. This is the assertion that makes the resolver
+      -- correct where a plain doesDirectoryExist is not.
+      withSystemTempDirectory "paths-locate-ghost" $ \tmp -> do
+        let paths = mkPaths tmp
+            ghost = mkSid "20260701-120010-ghost"
+        createDirectoryIfMissing True (sessionDir paths ghost)
+        locateSession paths ghost `shouldReturn` NotFound
+
+    it "rejects a symlink that escapes the sessions root" $
+      -- The resolver's answer becomes an append target, so a symlink under
+      -- agents/ must not be able to redirect a write outside the root.
+      withSystemTempDirectory "paths-locate-symlink" $ \tmp -> do
+        let paths = mkPaths tmp
+            l0 = mkSid "20260701-120000-l0"
+            escaped = mkSid "20260701-120011-esc"
+            outside = tmp </> "outside"
+        seed (sessionDir paths l0)
+        seed outside
+        -- sessions/<l0>/agents/<escaped> -> ../../../outside
+        createDirectoryIfMissing True (sessionsRoot paths </> unpackSid l0 </> "agents")
+        createFileLink outside
+          (sessionsRoot paths </> unpackSid l0 </> "agents" </> unpackSid escaped)
+        locateSession paths escaped `shouldReturn` NotFound
+
+  describe "isUnderRoot" $ do
+    it "accepts a path inside the root" $ withSystemTempDirectory "paths-ur-in" $ \tmp -> do
+      createDirectoryIfMissing True (tmp </> "root" </> "child")
+      isUnderRoot (tmp </> "root") (tmp </> "root" </> "child") `shouldReturn` True
+
+    it "rejects a sibling whose name shares a prefix" $
+      -- Component-wise, so /root/barbaz is not inside /root/bar.
+      withSystemTempDirectory "paths-ur-sib" $ \tmp -> do
+        createDirectoryIfMissing True (tmp </> "root")
+        createDirectoryIfMissing True (tmp </> "rootbarbaz")
+        isUnderRoot (tmp </> "root") (tmp </> "rootbarbaz") `shouldReturn` False
+
   describe "workdir paths" $ do
     it "workdirsRoot is under cache/" $ do
       let paths = SealPaths
@@ -195,3 +287,10 @@ withoutSealHome act =
         pure prev)
     (\prev -> for_ prev (setEnv "SEAL_HOME"))
     (const act)
+
+-- | A validated 'SessionId' from a literal, for the locateSession fixtures.
+mkSid :: String -> SessionId
+mkSid = fromRight (error "invalid test session id") . mkSessionId . pack
+
+unpackSid :: SessionId -> FilePath
+unpackSid = T.unpack . sessionIdText
