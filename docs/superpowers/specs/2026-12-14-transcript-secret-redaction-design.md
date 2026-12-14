@@ -1,15 +1,17 @@
-# Transcript secret redaction — Design (revision 3)
+# Transcript secret redaction — Design (revision 5)
 
 **Requirements**: `docs/superpowers/requirements/2026-12-14-transcript-secret-redaction-requirements.md` (frozen 2026-12-14)
 **Branch**: `security/redact-secret-args-child-381`
 **Issues**: #381 (argument leak), child-session result leak
 **Supersedes**: PR #383 (closed unmerged)
-**Revision 1 → 2 → 3**: two design-review rounds, each returning CHANGES
-REQUIRED from all five reviewers. Round 1 found three missed leak surfaces and
-a wrong anti-recurrence mechanism; round 2 found that the *result* redaction
-blanks `put`'s `stored`, that the allow-list contradicted the frozen rendering,
-that `responses.jsonl` carries a third copy in stream deltas, and that one
-proposed spec was impossible. §10 is the cumulative triage.
+**Revision 1 → 5**: three design-review rounds, each returning CHANGES
+REQUIRED from all five reviewers. Round 1 found three missed leak surfaces and a
+wrong anti-recurrence mechanism. Round 2 found that the *result* redaction blanked
+`put`'s `stored`, that the allow-list contradicted the frozen rendering, that
+`responses.jsonl` carries a third copy in stream deltas, and that one proposed spec
+was impossible. Round 3 found that the delta rule failed *open*, that a second
+secret-op set had silently reappeared, and that two assertions were unobservable.
+§10–§12 are the triage tables, and every round's findings are closed above.
 
 ---
 
@@ -265,7 +267,7 @@ That is an invariant, not a guarantee, so the lookup **fails closed**: when
 `op.name` is absent, non-string, or not an object member, `redactEntryMeta`
 **drops `input` entirely** rather than passing it through. A future producer
 that forgets `op.name` then loses an audit field instead of leaking a secret,
-and spec 12b pins that behaviour.
+and spec 23 pins that behaviour.
 
 ```haskell
 redactEntryMeta :: Set OpName -> EntryRecord -> EntryRecord
@@ -276,6 +278,17 @@ redactEntryMeta :: Set OpName -> EntryRecord -> EntryRecord
 `fakeIndexedTranscript` (`Transcript.hs:684-700`) must mirror this — it pushes
 `itwEntry w` unredacted today, so a spec written against the fake would pass
 while disk still leaked.
+
+**The web transcript view is served from this file.** `Gateway/Transcript.hs:302`
+maps reconstructed entries through `reconEntryToFrontend`, so `GET
+/api/sessions/:id/transcript` reads `entries.jsonl` — not `conversation.jsonl` —
+for the rows it synthesizes. That is why §4.3 must cover the entry path and not
+only the message path. Today the opcode row is dropped before it can render,
+because `userSurfacingOps` (`:696-697`) omits `SECRET_MANAGE`; that single `Set`
+membership is all that stands between the endpoint and the raw argument, and it
+is not a defence anyone chose. Redacting at write time removes the load-bearing
+coincidence: the row may render whenever it is added to that list, and it is
+still safe. Spec 18b asserts it.
 
 ### 4.4 The gate's confirmation prompt
 
@@ -351,6 +364,7 @@ guessed secret is not matchable and there is no membership oracle.
 | `src/Seal/Agent/Loop.hs` | `appendDebugRequest` and `appendDebugResponse` take the set (incl. stream deltas); `buildConfirmationPrompt` redacts. All three read **`secretOpcodes`**, the same constant the handle is seeded from — *not* the registry view; see §4.2.1 |
 | `src/Seal/Session/Search.hs` | route the placeholder through the shared constant (no behaviour change) |
 | `test/Seal/Handles/TranscriptSpec.hs` | rule + entry + property specs |
+| `test/Seal/Agent/Runtime/Delegation/WorkerSpec.hs` | the two committed RED specs (14–17) — already written |
 | `test/Seal/ISA/Ops/SessionSpec.hs` | spec 18 (read path) |
 | `test/Seal/Agent/LoopSpec.hs` | debug-file and prompt specs |
 | `CHANGELOG.md` | user-visible statement, the rotation instruction, the `value`-key change, and the child capability removal |
@@ -417,18 +431,30 @@ did not; both are replaced.
 14. Child `get` leaves no vault value in the child's `conversation.jsonl`.
 15. Child `put` leaves no argument value there; `action`/`name` survive.
 16. **Seeded-default probe**: a handle built with **no** `itwSetSecretOps` call
-    still redacts `SECRET_MANAGE`, and the seed is asserted equal to
-    `secretOpcodes`. (Round-2 security: the round-2 form put a synthetic opcode
-    in a test *registry*, which `secretOpNames` intersects away — so a correct
-    implementation would go RED. The probe must read the constant, not a
-    registry.)
+    still redacts `SECRET_MANAGE` on disk. This is the RED-able assertion, and
+    it is purely behavioural — it needs no accessor. (Round-2 security: the
+    round-2 form put a synthetic opcode in a test *registry*, which
+    `secretOpNames` intersects away, so a correct implementation went RED. Round-3
+    CTO: the follow-on claim "the seed equals `secretOpcodes`" was unobservable,
+    since `IndexedTranscriptHandle` exports only the setter. It is therefore
+    **dropped**: the constant is exported, but asserting set identity through a
+    handle that deliberately exposes no reader would need a new accessor, and
+    the behaviour is what matters. `secretOpcodes` membership is instead pinned
+    directly as a pure assertion in `RegistrySpec`, where it is trivially
+    observable.)
 17. **Mutation**: deleting the seeding line at `Transcript.hs:546` turns 14–16
     RED. Recorded as a mutation run whose output the PR quotes, not as a test.
+    This is the spec that makes §4's "the default, not a call site" claim
+    falsifiable, and it is why 16 is behavioural rather than introspective.
 
 **Read path (`SessionSpec`)**:
 18. `SESSION_MANAGE get` over a **foreign** transcript (written without any
     wiring) renders `<redacted:secret>` for a `put` argument, parent and child;
     and asserts `put`'s own result still reads `stored` (§3.0).
+18b. **The web endpoint**: with `SECRET_MANAGE` added to `userSurfacingOps`, the
+    row that `reconEntryToFrontend` synthesizes from `entries.jsonl` carries no
+    canary — proving the write-time redaction, not the filter, is what protects
+    `GET /api/sessions/:id/transcript`.
 
 **Other copies (`LoopSpec`)**:
 19. `appendDebugRequest` redacts; `appendDebugResponse` redacts the
@@ -496,7 +522,7 @@ explicitly.
 | 9 | §4.3's "latent" framing wrong; spec 13 not RED | CTO 4 | IN SCOPE | §2 — the dispatcher makes it non-latent |
 | 10 | §6 miscounts files (7, stated 6) | CTO 4 | IN SCOPE | §6 |
 | 11 | Design is all mechanism, no before/after behaviour | PM 3 | IN SCOPE | §8 risk 2 states the pairing; PR leads with behaviour |
-| 12 | Web transcript view asserted covered, never named | PM 2 | IN SCOPE | §2, §4.3 (entries → `reconEntryToFrontend`) |
+| 12 | Web transcript view asserted covered, never named | PM 2 | IN SCOPE | §4.3 now names `reconEntryToFrontend` (`Transcript.hs:302`) and pins it with spec 18b |
 | 13 | Other transcript-opening paths unaudited | PM 1 | IN SCOPE | Enumerated: `Model`/`Stop` write `[]` messages, `InFlight` writes a failure notice only; only `TurnEngine` and `Worker` carry a secret turn. §4 then makes all of them safe by default |
 | 14 | `name` is not "provably not-secret by shape" | Security C1 | CONSTRAINT CORRECTION | §3.1 — claim retracted; substance is frozen decision (3) |
 | 15 | "Nothing reads/writes `~/.seal/`" is false | Security Q5 | IN SCOPE | §8 risk row corrected |
@@ -530,3 +556,20 @@ substantive defects in revision 2 itself; the rest were precision.
 | 33 | `appendDebugResponse` only redacted the aggregate; deltas missed | Security B2 | IN SCOPE | §4.2 |
 | 34 | Seeded default is safe for parents; union-only cannot narrow; no caller needs to narrow | Architect 1, Security 5 | CONFIRMED | No change — recorded as verified |
 | 35 | `firstMatchingText` unredacted; placeholder duplicated | Security P1/P2 | PRE-EXISTING / IN SCOPE | Issue filed; §3 routes both sites through the export |
+
+---
+
+## 12. Round-3 triage
+
+| # | Finding | Reviewer | Bucket | Action |
+|---|---|---|---|---|
+| 36 | `value` emitted unconditionally, but requirements:46 renders `get` with no `value` and :34 leaves `delete`/`list` unchanged | Architect 1, Security f2 | IN SCOPE | §3 — emitted **iff present in the input** |
+| 37 | The delta drop failed open: "drop unless Start named a secret opcode" keeps a delta whose Start is missing or reordered | Security a | IN SCOPE | §4.2 — inverted: drop **unless** Start is present and non-secret; spec 19 covers the unknown id |
+| 38 | Two sets reappeared: transcript seeded from `secretOpcodes`, debug writers and prompt from `secretOpNames` (the intersection) | Security f1, Designer b | IN SCOPE | §4.2.1, spec 22b — every sink reads `secretOpcodes` |
+| 39 | §7.13 claimed **byte-identical** preservation, unachievable because a fresh `KeyMap` does not preserve source order; no decode step existed | Designer c/d | IN SCOPE | §7.13, spec 1, spec 11 — equal **as decoded values** |
+| 40 | Triage row 31 claimed a fix that was never made | Designer c | IN SCOPE | The claim is now true; this table records it |
+| 41 | Spec 16's "seed equals `secretOpcodes`" is **unobservable**: the handle exports only the setter | CTO c | IN SCOPE | §7.16 — reduced to the behavioural assertion; constant membership pinned in `RegistrySpec` |
+| 42 | §6 omitted `WorkerSpec`, though specs 14–17 live there | CTO b | IN SCOPE | §6 row added |
+| 43 | Dangling "spec 12b" cross-reference | CTO d | IN SCOPE | Fixed to spec 23 |
+| 44 | Debug writers are flag-gated and child-disabled; could ship as a follow-up | CTO e | IN SCOPE (declined) | They are the same unredacted-input path; splitting them would ship a known-cleartext copy behind a flag the operator can turn on. Specs 9/12 overlap 23 was accepted as the cost of clarity |
+| 45 | 24 specs is disproportionate for a 3-file change | CTO e | CONSTRAINT CORRECTION | The change touches 7 files and ~12 write sites; the failure mode is silent cleartext, so the coverage is proportionate. Cut accepted: 9 merges into 23 |
