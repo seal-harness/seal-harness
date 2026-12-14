@@ -692,6 +692,7 @@ test-suite tests
         Seal.Channels.Chat.FrameSpec
         Seal.Channels.Chat.SignalAdapterSpec
         Seal.Channels.Chat.TelegramAdapterSpec
+        Seal.Channels.Chat.TelegramFetchSpec
         Seal.Channels.Chat.TelegramCommandsSpec
         Seal.Command.HelpSpec
         Seal.Command.ModelSpec

@@ -1859,7 +1859,8 @@ prepareAttachments cfg chan mgr apiBase sid replyTo attachments = do
           -- failure reads "could not retrieve", and the actual reason (a
           -- stale attachment id, an account mismatch, a malformed reply) is
           -- unavailable to whoever has to fix it.
-          Left e -> pure (Left (fetchFailedText (attachmentName a) e))
+          Left e -> pure (Left (fetchFailedText (ccPlatformName chan)
+                                                (attachmentName a) e))
           Right bytes
             | BS.length bytes > maxBytes ->
                 pure (Left (tooLargeText (attachmentName a) (alwMaxFileMb limits)))
@@ -1911,9 +1912,17 @@ tooLargeText :: Text -> Int -> Text
 tooLargeText name mb = "not delivered: " <> name <> " is larger than the "
   <> tshow mb <> " MB limit."
 
-fetchFailedText :: Text -> Text -> Text
-fetchFailedText name reason = "not delivered: could not retrieve " <> name
-  <> " from Signal (" <> boundedReason reason <> ")."
+-- | The refusal for a fetch that failed: the platform, the file, and the
+-- transport's reason.
+--
+-- The platform is a PARAMETER because this helper serves every channel. It
+-- said "from Signal" unconditionally, so a Telegram user was told a Signal
+-- server had refused their photo — which is not the channel saying so in the
+-- conversation (requirement 6), it is the channel saying something false.
+fetchFailedText :: Text -> Text -> Text -> Text
+fetchFailedText platform name reason =
+  "not delivered: could not retrieve " <> name
+    <> " from " <> platform <> " (" <> boundedReason reason <> ")."
 
 -- | A transport error, made safe to put in a chat message.
 --
