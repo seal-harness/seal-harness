@@ -109,12 +109,20 @@ parseCaptureOutput (Just other)      =
 data CaptureSpec = CaptureSpec
   { csCapture :: !CaptureOutput      -- ^ CaptureNone ⇒ today's behaviour
   , csStdin   :: !(Maybe RemotePath) -- ^ file whose bytes become stdin
-  , csNewToken :: IO Text            -- ^ test seam; production = generateToken 4
+  , csToken   :: !(Maybe Text)       -- ^ 'Just': use this token (test seam).
+                                     --   'Nothing': generate one (generateToken 4).
   }
   deriving stock (Eq, Show)
 
 noCapture :: CaptureSpec
-noCapture = CaptureSpec CaptureNone Nothing (generateToken 4)
+noCapture = CaptureSpec CaptureNone Nothing Nothing
+
+-- | The token this call uses: the injected one, or a fresh 4-byte hex token.
+-- IO lives in the executor, never in the record, so 'Eq'/'Show' keep working —
+-- verified: a record field of type @IO Text@ has no 'Eq' or 'Show' instance, so
+-- the earlier @csNewToken :: IO Text@ shape did not compile.
+resolveToken :: CaptureSpec -> IO Text
+resolveToken cs = maybe (generateToken 4) pure (csToken cs)
 
 -- | The role a capture file plays, which fixes its filename prefix. The
 -- scheme is fixed by the requirements, so it lives in one pure function.

@@ -127,6 +127,22 @@ src/ test/` returns exactly these plus `UIO.hs`/`UIO/Internal.hs`/`UntrustedIO.h
 `CaptureSpec`/`noCapture`, `CaptureResult`/`emptyCaptureResult`, `ExecOutput`,
 `relativizeCapturePath`. No IO, no process.
 
+**`renderCapture` is U1's too** (round-4 finding — the function producing every
+user-visible string in Done-when 2-5 and 8 had no owner, so U3's render test
+would have asserted a fake's canned text). It lives in `Capture.hs` beside the
+types it consumes:
+
+```haskell
+renderCapture :: CaptureResult -> Text -> Text -> Int -> Text
+-- replaces each captured stream's slot inside formatExitResult's shape (§6)
+```
+
+RED: the five frozen examples as exact strings, **plus the equal-sizes
+two-file guard** — a `CaptureBoth` whose two files happen to be the same size
+must render **two** lines, which an implementation inferring "combined" from
+`crOut == crErr` gets wrong. Its callers are the executors (U2 local, U4
+remote); neither may edit `Capture.hs`.
+
 **The generated-name scheme is also U1's** (round-3 finding — it had no owner,
 which left Done-when 10 and amendment A1 untestable). `CaptureRole`
 (`RoleOut`/`RoleErr`/`RoleCombined`) plus
@@ -137,7 +153,10 @@ asserted **by shape** (length 8, all `[0-9a-f]`), which catches an accidental
 width change.
 
 **A token seam is required, not optional.** `CaptureSpec` gains
-`csNewToken :: IO Text` (production `generateToken 4`, overridden in tests).
+`csToken :: Maybe Text` — `Nothing` means the executor calls `generateToken 4`;
+`Just t` injects a deterministic token for tests. It is a **plain field, not an
+`IO` action**, because a record field of type `IO Text` has no `Eq` or `Show`
+instance and would break `deriving stock (Eq, Show)` (verified: GHC rejects it).
 Without it neither the collision test (which must pre-create *the exact
 generated name*) nor the pair test is writable — the token is random by
 definition, and `runLocalFixedArgvEnv` is unexported so nothing else can inject
@@ -216,6 +235,11 @@ type, and a widening alone breaks ten files).
   fixture would mask a missing create step by pre-creating the directory.
 - **Local file mode**: the created file's mode is `0600`, read back from the
   filesystem rather than assumed from the `openFd` flags.
+- **Local `CaptureBoth` rollback** (round-4 finding): the second create
+  failing removes the first, so no orphan is left. Pre-create only the `err-`
+  name (the token seam makes it exact), capture `both`, and assert the call
+  errors **and** that no `out-` file for that token exists afterwards. Without
+  this the design's "the first is removed" is unverified on the local arm.
 - Each of `uioBinExec`, `uioBinExecEnv`, `uioBinExecGitEnv` threads a
   `CaptureSpec` through to the local path — including `uioBinExecGitEnv`, whose
   local arm delegates to the env arm (assert the spec survives the delegation).
@@ -318,7 +342,9 @@ change for any existing `BinSpec`/`BinGitSpec`/`BinGhSpec` case.
   assertion rejects `2>&1 > f`.
 - `cwd: "sub"` survives: the composed string contains the subshell `cd` to `sub`,
   and a real local process shows the command ran there (design §5.2).
-- Parsing `seal-capture status=ok code=0 bytes=46\n` ⇒ `(0, 46)`;
+- Parsing `seal-capture status=ok code=0 out=46 err=-1\n` ⇒ `(0, Just 46, Nothing)`,
+  and `out=-1 err=12` ⇒ `(0, Nothing, Just 12)` — the `err` half is what
+  Done-when 3/4 need and what a one-count protocol cannot express;
   `status=collision` ⇒ a collision error, **never** a size (the stale-file defect
   of design rev 4). This is amendment A1's remote half.
 - **Size fidelity on a real run** (round-2 finding): execute the composed string
@@ -326,17 +352,24 @@ change for any existing `BinSpec`/`BinGitSpec`/`BinGhSpec` case.
   the captured file's on-disk length — two reviewers noted the plan only pinned
   the composition, which makes the number true by construction rather than
   observed.
-- **Two sizes in one reply** (round-3 finding): `CaptureStderr` and `CaptureBoth`
-  need their own counts, and revision 6's status line emitted only one
-  (`bytes=%s` for `<out>`). The protocol is therefore
-  `seal-capture status=ok code=N out=<n> err=<n>`, with `-1` for "not captured"
-  — one line, both counts, unambiguous. RED: `CaptureBoth` parses two distinct
-  counts; `CaptureStderr` parses an err count with the out count absent;
-  `CaptureStdout` the reverse.
+- **Two counts in one reply** (round-3 finding): `CaptureStderr` and
+  `CaptureBoth` need their own sizes, which a single `bytes=` could not
+  express. `CaptureBoth` must parse two distinct counts; `CaptureStderr` an err
+  count with out absent; `CaptureStdout` the reverse.
 - **`CaptureBoth` partial failure** (round-3 finding): if `<err>` is refused
   after `<out>` was created, the reply must name the collision and **not**
   advertise a pair. The in-shell guard therefore checks **both** names before
   creating either, and a test pre-creates only `<err>` to prove it.
+- **Hostile `stdin_file`, credential arm** (round-4 finding — the design calls
+  this the fatal class and the plan had no case): with a registered credential
+  repo and a `stdin_file` of `x; $(…)`, an unbalanced quote, and a newline, the
+  composed string is asserted byte for byte (both quoting boundaries) and the
+  captured reply contains **no token**. Dropping the inner `shellQuote` is what
+  the design's §5.1 reproduction shows leaking the PAT, so this guards it.
+- **Remote path form**: `crOut`/`crErr` from a remote capture carry
+  workdir-relative `tmp/out-…` paths, so the reply's path is directly usable by
+  `FILE_READ` — the remote half of design §11.18, previously left to the manual
+  step.
 - A command whose own output contains the literal `seal-capture status=ok` does
   not confuse the parse: the status is matched from the **end** of the outer
   stdout, and the command's output is redirected away from that stream.
