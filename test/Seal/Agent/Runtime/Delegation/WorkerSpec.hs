@@ -542,6 +542,36 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         -- And no phantom sibling exists for L1's id.
         doesDirectoryExist (sessionDir paths l1) `shouldReturn` False
 
+    it "readSessionMeta finds a nested child's meta (defect A's real fix, WU-3)" $
+      -- 'resolveChild' reads the parent's meta through 'readSessionMeta' to
+      -- inherit its provider. For a nested parent that function looked only at
+      -- 'sessions/<sid>/session.json', which holds nothing, so provider
+      -- resolution failed and every depth-3 spawn died before its first turn.
+      withSystemTempDirectory "seal-meta-nested" $ \tmp -> do
+        let paths = samplePaths tmp
+            l0 = sampleSession
+            l1 = mkSystemSessionId "20260701-120001-l1"
+            l1Dir = agentSessionDir paths l0 l1
+        now <- getCurrentTime
+        saveSessionMeta paths (nestedMeta l0 Nothing "anthropic" "claude-opus-4" now True)
+        createDirectoryIfMissing True l1Dir
+        saveChildSessionMeta paths (sessionDir paths l0) l1
+          (nestedMeta l1 (Just l0) "anthropic" "claude-opus-4" now True)
+        -- The nested child's meta must be readable through the id alone.
+        mMeta <- readSessionMeta paths l1
+        fmap smId mMeta `shouldBe` Just l1
+        fmap smProvider mMeta `shouldBe` Just "anthropic"
+
+    it "readSessionMeta returns Nothing for a directory with no session" $
+      -- The phantom holds no session.json. A bare directory must not be
+      -- mistaken for a session, or a stale phantom would shadow a real one.
+      withSystemTempDirectory "seal-meta-phantom" $ \tmp -> do
+        let paths = samplePaths tmp
+            ghost = mkSystemSessionId "20260701-120003-ghost"
+        createDirectoryIfMissing True (sessionDir paths ghost)
+        mMeta <- readSessionMeta paths ghost
+        mMeta `shouldBe` (Nothing :: Maybe SessionMeta)
+
     it "does not create a phantom when re-saving a nested session's meta" $
       -- 'saveSessionMeta' is called on every wake-up turn and on every opcode
       -- dispatch. It used to write to 'sessionMetaPath' (a 'sessionDir'

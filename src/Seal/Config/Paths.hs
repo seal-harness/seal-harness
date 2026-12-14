@@ -1,3 +1,4 @@
+{-# LANGUAGE DerivingStrategies #-}
 module Seal.Config.Paths
   ( SealPaths (..)
   , resolveSealHome
@@ -396,6 +397,7 @@ data SessionLocation
   | LookupFailed Text
     -- ^ The search itself failed (an I/O error while listing). Distinct from
     -- 'NotFound' because the operator action differs.
+  deriving stock (Eq, Show)
 
 -- | Whether @candidate@ resolves to a path inside @root@. Both are
 -- canonicalised first, so a symlink pointing out of @root@ is caught. The

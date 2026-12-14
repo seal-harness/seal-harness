@@ -9,6 +9,11 @@
 module Seal.Agent.Runtime.Delegation.ProviderIdentitySpec (spec) where
 
 import Data.Aeson (Value (..))
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+
+import Seal.Config.Paths (SealPaths (..), agentSessionDir, sessionDir)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Either (isLeft)
@@ -16,7 +21,8 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
+import Data.Time
+  ( UTCTime (..), fromGregorian, getCurrentTime, secondsToDiffTime )
 import Test.Hspec
 import Test.QuickCheck
 import Seal.TestHelpers.Arbitrary ()
@@ -39,7 +45,8 @@ import Seal.Agent.Runtime.Delegation.Worker (resolveChildProvider)
 import Seal.ISA.Ops.Agent (completionMessage, encodeForegroundResults)
 import Seal.ISA.Ops.Agent qualified as Ops
 import Seal.Providers.Registry (providerBaseUrlForName, resolveDefaultModelForName)
-import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
+import Seal.Session.Store (saveChildSessionMeta, saveSessionMeta)
 
 -- ---------------------------------------------------------------------------
 -- Fixtures
@@ -252,6 +259,36 @@ spec = do
       T.pack (show v) `shouldSatisfy` (not . T.isInfixOf "Bearer")
 
   describe "resolveChildProvider: no hardcoded fallback (#374)" $ do
+
+    it "a nested parent's provider is inherited (Done-when 1)" $
+      -- The end-to-end consequence of WU-3: 'resolveChildProvider' layers
+      -- def -> parent meta -> config default, and the parent meta is only
+      -- readable now that 'readSessionMeta' locates nested directories.
+      withSystemTempDirectory "seal-provider-inherit" $ \tmp -> do
+        now <- getCurrentTime
+        let paths = SealPaths
+              { spHome = tmp, spConfig = tmp </> "config", spState = tmp </> "state"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            l0 = mkSystemSessionId "20260701-120000-l0"
+            l1 = mkSystemSessionId "20260701-120001-l1"
+            l1Dir = agentSessionDir paths l0 l1
+            mkMeta sid mp = SessionMeta
+              { smId = sid, smProvider = "anthropic", smModel = "claude-opus-4"
+              , smChannel = "agent", smParent = mp
+              , smAgent = Nothing, smSystemOverride = Nothing, smAgentName = Nothing
+              , smDescription = Nothing, smSealFrontMatter = True, smRepoUrl = Nothing
+              , smMachine = Nothing, smRepoBranch = Nothing, smBranchedFrom = Nothing
+              , smAgentChosen = False, smModelChosen = False
+              , smCreatedAt = now, smLastActive = now }
+        saveSessionMeta paths (mkMeta l0 Nothing)
+        createDirectoryIfMissing True l1Dir
+        saveChildSessionMeta paths (sessionDir paths l0) l1 (mkMeta l1 (Just l0))
+        -- A def with a BLANK provider (like harness-explorer.md) must inherit.
+        mParent <- readSessionMeta paths l1
+        fmap smId mParent `shouldBe` Just l1
+        let cfg = cfgWith Nothing Nothing Map.empty
+        resolveChildProvider cfg (l1Dir </> "session.json") mParent bareDef
+          `shouldBe` Right ("anthropic", ModelId "claude-opus-4")
     let cfg = cfgWith (Just "anthropic") (Just "claude-opus-4-8")
                       (Map.fromList [("anthropic", Just "claude-opus-4-8")])
 
