@@ -6,8 +6,9 @@
 module Seal.Agent.Runtime.Delegation.WorkerSpec (spec) where
 
 import Control.Exception (SomeException, catch, throwIO)
-import Data.Aeson (Value (..), object, withObject, (.:), (.:?))
+import Data.Aeson (Value (..), object, withObject, (.:), (.:?), (.=))
 import Data.Aeson.Types (parseMaybe)
+import Data.ByteString.Char8 qualified as BS8
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Control.Monad (join)
 import Data.List (findIndex)
@@ -700,6 +701,107 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
                           (RepoSpec "https://a/b.git" Nothing) Nothing)
         entries <- readEntries (sessionEntriesPath paths sid)
         entries `shouldBe` []
+
+  describe "a child transcript redacts SECRET_MANAGE like the parent's does" $ do
+    -- The bug this pins: the transcript writer redacts a secret opcode's
+    -- result only when the handle's secret-op set is non-empty, and that set
+    -- starts empty ('Transcript.hs':546). The parent turn populates it with
+    -- 'itwSetSecretOps'; the delegation worker never did. So for every
+    -- sub-agent the redaction was a NO-OP and a 'SECRET_MANAGE get' wrote the
+    -- vault plaintext into the CHILD's conversation.jsonl in cleartext.
+    --
+    -- This drives a whole child turn through the real worker and the real
+    -- on-disk writer, so the assertion is about bytes on disk, not a mock.
+    let -- Drive one whole child turn through the real worker and the real
+        -- on-disk writer, then hand the child's session paths to the
+        -- assertion. The opcode under the name SECRET_MANAGE is supplied by
+        -- the caller, so one helper covers the get (result) and put
+        -- (argument) directions.
+        withChildTurn
+          :: Opcode
+          -> Value
+          -> (SealPaths -> SessionId -> IO ())
+          -> IO ()
+        withChildTurn op input assertion =
+          withSystemTempDirectory "seal-child-secret" $ \tmp -> do
+            let paths = samplePaths tmp
+                childSid = mkSystemSessionId "child"
+            anchorRef <- newIORef Nothing
+            lineageRef <- newIORef Nothing
+            deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
+            providerRef <- newIORef
+              [ CompletionResponse
+                  [ CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE") input ]
+                  StopToolUse
+                  (Usage 0 0)
+              , CompletionResponse [CbText "done"] StopEnd (Usage 0 0)
+              ]
+            let deps = deps0
+                  { dwdResolveProvider = \_def ->
+                      pure (Right ( SomeProvider (ScriptProvider providerRef)
+                                 , ModelId "llama3"
+                                 , ChildProviderInfo "test" Nothing Nothing ))
+                  , dwdChildRegistry = \_lineage _def _depth _role _sid
+                                        (_caps :: ChannelCaps) ->
+                      pure (mkRegistry [op])
+                  }
+                task = ChildTask "a1" "use the secret"
+                                Nothing Nothing False Nothing Nothing
+            hooks <- mkHooks
+            _ <- mkDelegateWorker deps sampleAgentDef childSid task hooks
+                   `catch` \(_e :: SomeException) ->
+                     pure (ChildWorkerOutcome Nothing CerError 0 0 (Just childSid))
+            assertion paths childSid
+
+        -- The child's conversation.jsonl as text.
+        childConv :: SealPaths -> SessionId -> IO String
+        childConv paths childSid =
+          BS8.unpack <$> BS8.readFile
+            (agentSessionDir paths sampleSession childSid </> "conversation.jsonl")
+
+    it "does not write the vault value of a SECRET_MANAGE get to the child's conversation.jsonl" $ do
+      -- A stand-in for SECRET_MANAGE: same opcode name (so the production
+      -- @secretOpcodes@ set matches it) and a @get@ whose result carries a
+      -- canary string. If the child handle's secret-op set is never set, the
+      -- canary lands on disk verbatim.
+      let canary = "CANARYvaultplaintextDONOTPERSIST"
+          secretOp = UntrustedOpcode
+            { uoName = OpName "SECRET_MANAGE"
+            , uoDesc = "test stand-in for SECRET_MANAGE get"
+            , uoInSchema = object []
+            , uoOutSchema = object []
+            , uoAuthorize = const (Right ())
+            , uoRun = \_ -> pure (OpResult [TrpText canary] False (object []))
+            }
+          getInput = object [ "action" .= ("get" :: Text)
+                            , "name"   .= ("GH_TOKEN" :: Text) ]
+      withChildTurn secretOp getInput $ \paths childSid -> do
+        conv <- childConv paths childSid
+        conv `shouldNotContain` T.unpack canary
+        conv `shouldContain` "<redacted:secret>"
+
+    it "does not write the argument of a SECRET_MANAGE put to the child's conversation.jsonl" $ do
+      -- The other direction, and the same root cause: the argument block of a
+      -- secret opcode must be redacted on the child's write path too. The
+      -- child never set the secret-op set, so this leaked independently of
+      -- whether the result arm was redacted.
+      let canary = "CANARYargumentplaintext"
+          secretOp = UntrustedOpcode
+            { uoName = OpName "SECRET_MANAGE"
+            , uoDesc = "test stand-in for SECRET_MANAGE put"
+            , uoInSchema = object []
+            , uoOutSchema = object []
+            , uoAuthorize = const (Right ())
+            , uoRun = \_ -> pure (OpResult [TrpText "stored"] False (object []))
+            }
+          putInput = object [ "action" .= ("put" :: Text)
+                            , "name"   .= ("GH_TOKEN" :: Text)
+                            , "value"  .= (canary :: Text) ]
+      withChildTurn secretOp putInput $ \paths childSid -> do
+        conv <- childConv paths childSid
+        conv `shouldNotContain` T.unpack canary
+        -- The audit trail survives: which action, which key.
+        conv `shouldContain` "GH_TOKEN"
 
   describe "mkDelegateWorker handoff repo checkout ordering" $ do
     it "the SETUP_REPO invocation precedes the first request entry" $
