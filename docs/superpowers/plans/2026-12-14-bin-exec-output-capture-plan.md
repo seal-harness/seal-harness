@@ -16,6 +16,16 @@ updates every call site in the same commit, and its Files list names them.
 
 All three reviewers FAILed. Every blocking finding was verified and fixed:
 
+**Round 2** (fresh reviewers, after the fixes above) found one blocking defect
+that all three independently caught: the call-site table claimed to be exhaustive
+but omitted `test/Seal/ISA/Ops/BinSpec.hs`, whose five fakes the widening breaks —
+so U2 could not be a green commit. Fixed (the table now lists ten files, verified
+with `rg -l`), along with four Completeness gaps: the design's committed
+`fstat` fd-identity check had no work item; local `cwd:`+capture, local
+symlinked `stdin_file`, and local symlinked `tmp/` had no tests. One reviewer also
+showed my `.gitignore` risk note was factually wrong (`*.log` is already
+ignored) and it is corrected below.
+
 1. **The plan contradicted the frozen requirements on collisions** (Scope). The
    requirements said a collision "yields a new name"; the design refused instead.
    That decision was mine and should not have been. Operator approved amendment
@@ -74,12 +84,15 @@ per module registration**, in the unit that introduces that module (U1, U2, U5) 
 one line each. They are rebased before the PR.
 
 The signature widening in U2 breaks every construction and call of the three exec
-methods. Those are, exhaustively (verified by grep):
+methods. Those are, exhaustively — `rg -l 'uioBinExec|uioBinExecEnv|uioBinExecGitEnv'
+src/ test/` returns exactly these plus `UIO.hs`/`UIO/Internal.hs`/`UntrustedIO.hs`
+(the definitions) and `Repo.hs`, which mentions `uioBinExecEnv` only in a comment:
 
 | file | what breaks |
 |---|---|
 | `src/Seal/ISA/Ops/Browser.hs:97` | `uioBinExec` call |
 | `src/Seal/ISA/Ops/Bin.hs` (11 sites: 152, 207, 222, 236-248, 275, 290, 304, 319, 333, 365) | all three |
+| `test/Seal/ISA/Ops/BinSpec.hs:58,70,98,106,111` | record-update fakes (3/4/5-arg lambdas) |
 | `test/Seal/ISA/Ops/BinGitSpec.hs:69,77,82` | record-update fakes |
 | `test/Seal/ISA/Ops/BinGhSpec.hs` | record-update fakes |
 | `test/Seal/Gateway/PatIngestionSpec.hs:129,137,142` | fakes (3/4/5-arg lambdas) |
@@ -128,7 +141,8 @@ mode only, design §4), **`src/Seal/Tools/Exec/Local.hs`**,
 **`src/Seal/Tools/Exec/Remote.hs`** and **`src/Seal/Session/AgentMetaCache.hs`**
 (their `withManagedProcess` call sites adopt the `Just` pattern; `Remote.hs` also
 needs the `runRealStream` adapter),
-**all nine call-site files in the table above**,
+**all TEN call-site files in the table above** (including `BinSpec.hs`, whose
+`fakeUio`/`fakeUioFlat`/`ghFakeUio` are the fakes `Bin.hs` is tested through),
 `test/Seal/Tools/Exec/CaptureLocalSpec.hs` (new), `seal-harness.cabal`
 (`other-modules`, one line), `test/Main.hs` (one line)
 
@@ -140,7 +154,7 @@ signature change; combined needs the `Maybe`.
 
 U2 is deliberately the *widening plus the local implementation* in one commit:
 round 1 showed they cannot be split (U2's assertions need the widened return
-type, and a widening alone breaks nine files).
+type, and a widening alone breaks ten files).
 
 **RED** (`CaptureLocalSpec`, real processes)
 - `printf hello` with `CaptureStdout` ⇒ `crOut = Just ("tmp/out-….log", 5)` **and
@@ -169,12 +183,33 @@ type, and a widening alone breaks nine files).
 - `stdin_file`: `cat` with a fixture returns its contents; a **missing** file
   reports "does not exist" and specifically **not** "not implemented"; a FIFO is
   refused.
+- **`stdin_file` symlinks, local arm** (a Completeness round-2 finding): a
+  symlinked **final component** is refused, and a **symlinked parent directory**
+  pointing outside the workdir is refused. The local validator canonicalizes and
+  prefix-checks (`Path.hs:249-261`), so these must already fail — assert them so
+  a future switch to a lexical validator is caught.
+- **`cwd:` with capture, local arm** (same finding): `capture_output: "stdout"`
+  with `cwd: "sub"` writes into `<workdir>/tmp/`, **not** `<cwd>/tmp/`. Assert
+  the file's absolute path, since this is the defect design §5.2 names.
+- **Local symlinked `tmp/`** (requirement 10, local half): with `tmp/` replaced
+  by a symlink to a directory outside the workdir, the call is refused and
+  nothing is created outside. Without this, requirement 10 is only tested
+  remotely.
 - Each of `uioBinExec`, `uioBinExecEnv`, `uioBinExecGitEnv` threads a
   `CaptureSpec` through to the local path — including `uioBinExecGitEnv`, whose
   local arm delegates to the env arm (assert the spec survives the delegation).
 
 **GREEN**: widen the three record fields; thread `CaptureSpec` through
-`UIO/Internal.hs` and the `UIO.hs` facade; update all nine call-site files plus
+**The fd-identity check the design commits to (design §3) lands here.** After
+`openFd`, `fstat` the descriptor and compare its `(device, inode)` against the
+resolved directory entry; on a mismatch `unlink` and fail. Without it the
+"nothing is written outside `<workdir>/tmp/`" constraint is best-effort under a
+concurrent write. It needs a test: plant a real directory, capture, and assert
+the file's own inode matches the one the check saw — plus the failure path
+(swap `tmp/` for a symlink between resolve and open) refused, which can be
+driven by a seam that makes the swap deterministic rather than by racing.
+
+`UIO/Internal.hs` and the `UIO.hs` facade; update all ten call-site files plus
 `Browser.hs` to pass `noCapture`; `streamToFile :: Handle -> Handle -> IO Integer`
 (`BS.hGetSome`/`BS.hPut`, strict accumulator, 32 KB); capture branches in
 `runLocalFixedArgvEnv`; `O_CREAT|O_EXCL|O_NOFOLLOW` at `0o600` via the `unix`
@@ -255,6 +290,11 @@ change for any existing `BinSpec`/`BinGitSpec`/`BinGhSpec` case.
 - Parsing `seal-capture status=ok code=0 bytes=46\n` ⇒ `(0, 46)`;
   `status=collision` ⇒ a collision error, **never** a size (the stale-file defect
   of design rev 4). This is amendment A1's remote half.
+- **Size fidelity on a real run** (round-2 finding): execute the composed string
+  locally against a fixture directory and assert the reported byte count equals
+  the captured file's on-disk length — two reviewers noted the plan only pinned
+  the composition, which makes the number true by construction rather than
+  observed.
 - A command whose own output contains the literal `seal-capture status=ok` does
   not confuse the parse: the status is matched from the **end** of the outer
   stdout, and the command's output is redirected away from that stream.
@@ -293,7 +333,7 @@ same `machine:` to `FILE_READ`.
 
 ## Final verification
 
-- `make check` green (build + test + lint + frontend).
+- `make check` green (build + test + lint + frontend-test + check-agents).
 - The **full** suite, not only the new specs — several prior units looked done
   until the 5000-example suite disagreed.
 - **Mutation check** (from the multiple-execution-machines learnings): after each
@@ -309,11 +349,12 @@ same `machine:` to `FILE_READ`.
 
 ## Risks carried from the design
 
-- **`tmp/` is not gitignored** here (found during design — my own scratch files
-  were nearly committed). Capture files will appear as untracked files. **Out of
-  scope**: the requirements' Out-of-scope list has no `.gitignore` item and this is
-  not needed for any Done-when. Deserves its own issue; named so a reviewer does
-  not read it as an omission.
+- **`tmp/` itself is not gitignored, but capture files are**: `.gitignore:26,43`
+  already carry `*.log`, so the generated `tmp/out-<token>.log` names are ignored
+  (verified with `git check-ignore`). The earlier note in this plan said they
+  would appear as untracked files — that was **wrong** (my own scratch files that
+  got swept in were `.py`/`.sh`, not `.log`). No `.gitignore` change is needed and
+  none is made.
 - **A capture file is durable**: nothing deletes it, and a child that prints its
   environment can persist a credential into it (design §5.6). Documented, `0600`,
   out of scope to fix.
