@@ -542,6 +542,34 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         -- And no phantom sibling exists for L1's id.
         doesDirectoryExist (sessionDir paths l1) `shouldReturn` False
 
+    it "gives a nested child its own seal.log (WU-4, #398)" $
+      -- Children had 'aeLogPath = Nothing', so 'appendSessionLog' was a no-op
+      -- and no child session ever wrote a log. A child that died of a provider
+      -- error therefore left nothing an operator could read.
+      withSystemTempDirectory "seal-worker-childlog" $ \tmp -> do
+        let paths = samplePaths tmp
+            l0 = sampleSession
+            l1 = mkSystemSessionId "20260701-120001-l1"
+            l1Dir = agentSessionDir paths l0 l1
+        now <- getCurrentTime
+        saveSessionMeta paths (nestedMeta l0 Nothing "anthropic" "claude-opus-4" now True)
+        createDirectoryIfMissing True l1Dir
+        saveChildSessionMeta paths (sessionDir paths l0) l1
+          (nestedMeta l1 (Just l0) "anthropic" "claude-opus-4" now True)
+        anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
+        deps0 <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
+        let deps = deps0 { dwdParentSid = l1, dwdParentLineage = [l1, l0] }
+            worker = mkDelegateWorker deps
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            l2 = mkSystemSessionId "20260701-120002-l2"
+        hooks <- mkHooks
+        _ <- worker sampleAgentDef l2 task hooks
+          `catch` \(_e :: SomeException) ->
+            pure (ChildWorkerOutcome Nothing CerError 0 0 (Just l2))
+        -- The child ran a turn, so its log exists and has content.
+        doesFileExist (l1Dir </> "agents" </> T.unpack (sessionIdText l2) </> "seal.log")
+          `shouldReturn` True
+
     it "readSessionMeta finds a nested child's meta (defect A's real fix, WU-3)" $
       -- 'resolveChild' reads the parent's meta through 'readSessionMeta' to
       -- inherit its provider. For a nested parent that function looked only at

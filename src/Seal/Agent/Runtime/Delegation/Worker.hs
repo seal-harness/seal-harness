@@ -70,6 +70,7 @@ import Seal.ISA.Opcode (localBackend)
 import Seal.ISA.Ops.Repo (setupRepoOp)
 import Seal.ISA.Registry (Registry, mkRegistry)
 import Seal.ISA.RepeatDetect (RepeatTrack)
+import Seal.Logging.Exceptions (mkCorrelationId)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Providers.Class (SomeProvider)
 import Seal.Providers.Registry
@@ -494,7 +495,19 @@ mkDelegateWorker deps agentDef childSid task hooks = do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                     , aeOnDemandSchemas = dwdOnDemand deps
-                    , aeLogPath    = Nothing
+                    -- #398: this was 'Nothing', so 'appendSessionLog' was a
+                    -- no-op and NO child session ever wrote a seal.log at any
+                    -- depth. A child that died of a provider error left no
+                    -- operator-visible record, on disk or anywhere. The child
+                    -- directory exists (created before the turn), so its own
+                    -- log is the right home.
+                    -- #398: this was 'Nothing', so 'appendSessionLog' was a
+                    -- no-op and NO child session ever wrote a seal.log at any
+                    -- depth. A child that died of a provider error left no
+                    -- operator-visible record, on disk or anywhere. The child
+                    -- directory exists (created before the turn), so its own
+                    -- log is the right home.
+                    , aeLogPath    = Just (childDir </> "seal.log")
                      , aeAbortFlag  = childAbortFlag
                      , aeRepeatTrack = childRepeatTrack
                      , aeToolTimeout = dwdToolTimeout deps
@@ -502,7 +515,7 @@ mkDelegateWorker deps agentDef childSid task hooks = do
                     }
               catchChildSync (runApp (dwdAppEnv deps) (runTurn env (ctGoal task))) $ \e -> do
                 writeIORef terminalReasonRef (Just CerError)
-                reportChildFailure childTHandle childSid e
+                reportChildFailure childTHandle childDir childSid e
               summary <- readIORef summaryRef
               fanoutDone <- readIORef stopFanoutDoneRef
               terminalReason <- readIORef terminalReasonRef
@@ -751,9 +764,14 @@ writeHandoffMeta deps childSid agentDef taskRepo mDescription = do
 -- 'Seal.Core.TurnEngine.reportTurnFailure'. Every step is best-effort --
 -- reporting a failure must never take the worker down with it.
 reportChildFailure
-  :: IndexedTranscriptHandle -> SessionId -> SomeException -> IO ()
-reportChildFailure childHandle childSid e = do
-  let failure = classify Nothing e "<worker>"
+  :: IndexedTranscriptHandle -> FilePath -> SessionId -> SomeException -> IO ()
+reportChildFailure childHandle childDir childSid e = do
+  -- A real correlation id, so the transcript entry and the log line can be
+  -- tied to each other. #398: this was the literal "<worker>", which named
+  -- nothing and made a crash uncorrelatable. 'mkCorrelationId' is the
+  -- established helper (Seal.Logging.Exceptions).
+  corr <- mkCorrelationId
+  let failure = classify Nothing e corr
   (do now <- getCurrentTime
       hid <- newHarnessId
       prior <- itwReadConversation childHandle
@@ -775,7 +793,11 @@ reportChildFailure childHandle childSid e = do
       itwRecordAndAck childHandle
         (IndexedTranscriptWrite (prior <> [renderForModel failure]) entry))
     `catch` \(_ :: SomeException) -> pure ()
-  appendSessionLog Nothing "ERROR" (renderForLog failure <> "; child=" <> sessionIdText childSid)
+  -- #398: children had aeLogPath = Nothing, so appendSessionLog was a no-op
+  -- and a crashed child left no operator-visible record anywhere. Log to the
+  -- child's own directory, which the worker created before the turn.
+  appendSessionLog (Just (childDir </> "seal.log"))
+    "ERROR" (renderForLog failure <> "; child=" <> sessionIdText childSid)
 
 
 -- ---------------------------------------------------------------------------
