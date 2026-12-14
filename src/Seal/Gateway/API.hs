@@ -96,8 +96,9 @@ import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntime
 import Katip (Severity (DebugS), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
-  ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
-  , sessionTranscriptPath, sessionWorkdir, vaultFilePath, workdirsRoot )
+  ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionMetaPath
+  , sessionWorkdir, vaultFilePath, workdirsRoot
+  , SessionTranscriptFiles (..), sessionTranscriptDir )
 import Seal.Config.Security
   ( SecurityConfig (scVaultPath), allowLocalhostFromSecurity )
 import Seal.Session.AgentMetaCache
@@ -200,7 +201,7 @@ import Seal.Providers.OllamaReadiness
 import Seal.Security.Adoption
   (AdoptError (..), ConsentChannel, authorizeAdoption)
 import Seal.Session.Machine (machineForSession, renderMachineConfigError)
-import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
+import Seal.Session.Meta (SessionMeta (..), readSessionMeta, readSessionMetaAnywhere)
 import Seal.SourceControl.Repo
   ( RepoCredential (..), RepoId, SourceRepo (..), hostAllowed, mkRepoId
   , parseCredentialKind, parseRepoHost, parseVcsKind, repoCredentialKindText
@@ -4928,10 +4929,17 @@ handleTranscript deps sidTxt req =
     Right sid -> do
       let paths = srPaths (adSessionRuntime deps)
       active <- readIORef (srActive (adSessionRuntime deps))
+      -- The meta of the session ASKED FOR, wherever it lives: a sub-agent's
+      -- session.json is under the parent that started it. Using the focused
+      -- session's meta here rebuilt every session's transcript with whichever
+      -- tab happened to be active.
+      mOwn <- readSessionMetaAnywhere paths sid
+      let activeModel = maybe (smModel active) smModel mOwn
+          activeCreated = maybe (smCreatedAt active) smCreatedAt mOwn
       tReadStart <- getCurrentTime
       let mLimit = parseLimitQuery req
       globalLogIO DebugS $ ls $ "[http] handleTranscript: mLimit=" <> show mLimit
-      (entries, tt0) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid (limitFromMaybe mLimit)
+      (entries, tt0) <- readTranscriptEntriesTimed paths activeModel (showIso activeCreated) sid (limitFromMaybe mLimit)
       tEncStart <- getCurrentTime
       -- When a limit was applied, readTranscriptEntriesTimed already
       -- returned only the last N entries. totalCount comes from the
@@ -4975,10 +4983,21 @@ handleToolResultSlice deps sidTxt req =
       let paths = srPaths (adSessionRuntime deps)
           readPart = do
             active <- readIORef (srActive (adSessionRuntime deps))
-            (entries, _) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid ReadAll
+            -- Same correction as handleTranscript: the requested session's own
+            -- meta, so a slice of a child's tool result is reconstructed with
+            -- the child's model rather than the focused tab's.
+            mOwn <- readSessionMetaAnywhere paths sid
+            let model = maybe (smModel active) smModel mOwn
+                created = maybe (smCreatedAt active) smCreatedAt mOwn
+            (entries, _) <- readTranscriptEntriesTimed paths model (showIso created) sid ReadAll
             pure (listToMaybe [ e | e <- entries, entryIdOf e == Just entryId ] >>= toolResultText blockN partN)
+      -- The sizes must come from the directory the read resolves, not from
+      -- sessions/<sid>: for a child the latter are all absent, so every size
+      -- read 0 and the cache could not tell a grown transcript from the one it
+      -- had already sliced.
+      files <- sessionTranscriptDir paths sid
       size <- sum <$> mapM fileSizeOr0
-        [sessionConversationPath paths sid, sessionEntriesPath paths sid, sessionTranscriptPath paths sid]
+        [stfConversation files, stfEntries files, stfLegacy files]
       found <- case adPartCache deps of
         Just cache -> cachedPart cache (PartKey sidTxt entryId blockN partN size) readPart
         Nothing -> readPart

@@ -13,6 +13,7 @@
 module Seal.Session.Meta
   ( SessionMeta (..)
   , readSessionMeta
+  , readSessionMetaAnywhere
   ) where
 
 import Data.Aeson
@@ -21,10 +22,11 @@ import Data.Aeson.Types (Parser)
 import Data.Text (Text)
 import Data.Time (UTCTime)
 import System.Directory (doesFileExist)
+import System.FilePath ((</>))
 
 import Seal.Agent.Def.Types (AgentDefId (..))
 import Seal.Config.Machines (MachineName, localMachineName, machineNameText, mkMachineName)
-import Seal.Config.Paths (SealPaths, sessionMetaPath)
+import Seal.Config.Paths (SealPaths, sessionMetaPath, sessionReadDir)
 import Seal.Core.Types (SessionId)
 import Seal.Util.StrictIO (decodeFileStrict)
 
@@ -35,6 +37,21 @@ import Seal.Util.StrictIO (decodeFileStrict)
 readSessionMeta :: SealPaths -> SessionId -> IO (Maybe SessionMeta)
 readSessionMeta paths sid = do
   let mp = sessionMetaPath paths sid
+  exists <- doesFileExist mp
+  if exists then decodeFileStrict mp else pure Nothing
+
+-- | Load a session's 'SessionMeta' wherever it lives: its own directory when
+-- it has one there, otherwise the directory of the sub-agent nested under the
+-- parent that started it.
+--
+-- 'readSessionMeta' above only ever looks at @sessions\\/\\<sid\\>@, so a nested
+-- delegated child's meta is invisible to it. The gateway needs the meta of the
+-- session it was asked about — not of whichever session happens to be focused —
+-- to reconstruct that session's transcript with its own model and timestamps.
+readSessionMetaAnywhere :: SealPaths -> SessionId -> IO (Maybe SessionMeta)
+readSessionMetaAnywhere paths sid = do
+  dir <- sessionReadDir paths sid
+  let mp = dir </> "session.json"
   exists <- doesFileExist mp
   if exists then decodeFileStrict mp else pure Nothing
 
