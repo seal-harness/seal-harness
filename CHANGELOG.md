@@ -2,6 +2,33 @@
 
 ## 0.1.0.0 — unreleased
 
+* **A secret the agent handles no longer reaches a transcript.** A vault value
+  used to be written to disk in cleartext: a `SECRET_MANAGE put` stored the
+  secret as the tool call's *argument*, and a `get` wrote the value back as its
+  *result* — and in a sub-agent's session **neither** was redacted at all, so
+  every delegated session that touched the vault left the plaintext on disk.
+  Both are now redacted wherever a tool call outlives its turn:
+  `conversation.jsonl` (what the web view, `SESSION_MANAGE get` and a resumed
+  session read), `entries.jsonl`, the debug `requests.jsonl` and
+  `responses.jsonl`, and the confirmation prompt text.
+
+  A transcript now shows `{"action":"put","name":"GH_TOKEN","value":"<redacted:secret>"}`
+  — what was done and to which key, with the value gone. A `get` shows
+  `{"action":"get","name":"GH_TOKEN"}` with `<redacted:secret>` for the result.
+  The `value` key appears only when one was supplied, so `delete` and `list`
+  read exactly as before.
+
+  Two consequences to know about:
+  - **Rotate any secret that was stored through an agent before this release.**
+    This stops new writes; it cannot unwrite old ones.
+  - A sub-agent that reads a secret no longer sees it on later turns: the
+    loop rebuilds context from the redacted transcript, so the value is gone
+    from the child's own history too.
+
+  The web transcript view now shows the `SECRET_MANAGE` row (it was filtered
+  out entirely), which is safe because the value is redacted before the row is
+  ever written.
+
 * **Delegated sessions now honour `config.toml`.** An agent session you hand
   off (or one an agent spawns) used to run on baked-in loop limits — 90 turns,
   3 model retries, a 1-second first retry — no matter what the file said, so a

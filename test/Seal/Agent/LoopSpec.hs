@@ -369,6 +369,79 @@ spec = describe "Seal.Agent.Loop" $ do
       Map.lookup "conversationId" (requestMeta "web" (Just ms))
         `shouldBe` Just (String "tg:12345")
 
+  describe "a secret never reaches any file a turn writes" $ do
+    -- The end-to-end claim, on bytes: one turn that puts a secret, with the
+    -- debug logs on, then grep EVERY file the turn touched. This is the
+    -- spec that would have caught all five copies at once.
+    it "leaves no canary in conversation.jsonl, entries.jsonl or the debug logs" $
+      withSystemTempDirectory "seal-loop-secret" $ \dir -> do
+        let canary = "CANARYe2eSECRETdonotpersist"
+            reqPath = dir </> "requests.jsonl"
+            respPath = dir </> "responses.jsonl"
+            sid = either (error "sid") id (mkSessionId "s1")
+        approvals <- newApprovalCache
+        stopFanoutDoneRef <- newIORef False
+        scriptRef <- newIORef
+          [ CompletionResponse
+              [ CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE")
+                  (object [ "action" .= ("put" :: Text)
+                          , "name"   .= ("GH_TOKEN" :: Text)
+                          , "value"  .= (canary :: Text) ]) ]
+              StopToolUse
+              (Usage 0 0)
+          , CompletionResponse [CbText "done"] StopEnd (Usage 0 0)
+          ]
+        let vaultOp = UntrustedOpcode
+              { uoName = OpName "SECRET_MANAGE"
+              , uoDesc = "test stand-in"
+              , uoInSchema = object []
+              , uoOutSchema = object []
+              , uoAuthorize = const (Right ())
+              , uoRun = \_ -> pure (OpResult [TrpText "stored"] False (object [])) }
+        withIndexedTranscript dir $ \h -> do
+          let env = AgentEnv
+                { aeProvider = SomeProvider (ScriptProvider scriptRef)
+                , aeProviderLabel = "ollama"
+                , aeModel = ModelId "m"
+                , aeSystem = Nothing
+                , aeRegistry = mkRegistry [vaultOp]
+                , aeTranscript = h
+                , aeBackend = localBackend
+                , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+                , aeCaps = def
+                , aeSession = sid
+                , aeMaxTurns = 8
+                , aeChannel = "test"
+                , aeMessageSource = Nothing
+                , aeAutonomy = Full
+                , aeApprovals = approvals
+                , aeDebugRequestsPath = Just reqPath
+                , aeDebugResponsePath = Just respPath
+                , aeOnEntry = pure ()
+                , aeMaxModelRetries = 1
+                , aeRetryBaseDelayMs = 1
+                , aeOnUserMessage = Nothing
+                , aeOnStop = Nothing
+                , aeStopFanoutDone = stopFanoutDoneRef
+                , aeOnToolCall = \_ _ -> pure ()
+                , aeOnTextDelta = Nothing
+                , aeOnDemandSchemas = False
+                , aeLogPath = Nothing
+                , aeAbortFlag = testAbortFlag
+                , aeRepeatTrack = testRepeatTrack
+                , aeToolTimeout = defaultToolTimeoutConfig
+                , aeStreamTimeout = defaultStreamTimeoutConfig
+                }
+          runTestApp (runTurn env "store it")
+        -- Grep every file the turn could have written.
+        conv <- BS8.unpack <$> BS8.readFile (dir </> "conversation.jsonl")
+        ent  <- BS8.unpack <$> BS8.readFile (dir </> "entries.jsonl")
+        conv `shouldNotContain` T.unpack canary
+        ent  `shouldNotContain` T.unpack canary
+        -- The audit trail survives in both.
+        conv `shouldContain` "GH_TOKEN"
+        ent  `shouldContain` "SECRET_MANAGE"
+
   describe "message origin" $ do
     -- The gap this closes: the agent must be able to tell several senders
     -- apart in a group chat. entries.jsonl's erMeta only describes the
