@@ -109,11 +109,21 @@ parseCaptureOutput (Just other)      =
 data CaptureSpec = CaptureSpec
   { csCapture :: !CaptureOutput      -- ^ CaptureNone ⇒ today's behaviour
   , csStdin   :: !(Maybe RemotePath) -- ^ file whose bytes become stdin
+  , csNewToken :: IO Text            -- ^ test seam; production = generateToken 4
   }
   deriving stock (Eq, Show)
 
 noCapture :: CaptureSpec
-noCapture = CaptureSpec CaptureNone Nothing
+noCapture = CaptureSpec CaptureNone Nothing (generateToken 4)
+
+-- | The role a capture file plays, which fixes its filename prefix. The
+-- scheme is fixed by the requirements, so it lives in one pure function.
+data CaptureRole = RoleOut | RoleErr | RoleCombined
+
+captureBaseName :: CaptureRole -> Text -> Text
+-- RoleOut      t -> "out-"    <> t <> ".log"
+-- RoleErr      t -> "err-"    <> t <> ".log"
+-- RoleCombined t -> "output-" <> t <> ".log"
 
 -- | What the executor reports back.
 data CaptureResult = CaptureResult
@@ -429,7 +439,14 @@ inside the verified `tmp/`, and a machine-readable status line is printed on the
 cd -- "$ROOT/tmp" && [ "$(pwd -P)" = "$ROOT/tmp" ] && umask 077 && set -C \
   && { [ ! -e <out> ] || { echo 'seal-capture status=collision'; exit 0; }; } \
   && { ( cd -- <cwd> && exec <cmd> ) > <out> 2> <err>; rc=$?; } \
-  && { sz=$(wc -c < <out>); printf 'seal-capture status=ok code=%s bytes=%s\n' "$rc" "$sz"; }
+  && { printf 'seal-capture status=ok code=%s out=%s err=%s\n' "$rc" "$o" "$e"; }
+
+`out`/`err` are the counts, with `-1` for a stream that was not captured — so
+`CaptureStderr` and `CaptureBoth` report their own sizes (requirements 3 and 4),
+not just stdout's. One line, both counts, parsed from the end of the outer
+stdout; `-1` cannot be confused with a real size. Where a stream is not
+captured its count is `-1` and the inline text comes from the child's pipe as
+usual.
 ```
 
 Verified end to end, including with a credential prologue and `stdin_file`:
@@ -465,7 +482,7 @@ cd -- "$ROOT" && [ "$(pwd -P)" = "$ROOT" ]              # workdir identity
   && set -C                                             # noclobber (§5.3)
   && { read -r K; export K; }                          # only on credential arms
   && { ( cd -- <cwd> && exec <cmd> ) > <out> 2> <err>; rc=$?; }
-  && { printf 'seal-capture status=ok code=%s bytes=%s\n' "$rc" "$(wc -c < <out>)"; }
+  && { [ -e <out> ] && o=$(wc -c < <out>) || o=-1; [ -e <err> ] && e=$(wc -c < <err>) || e=-1; printf 'seal-capture status=ok code=%s out=%s err=%s\n' "$rc" "$o" "$e"; }
 ```
 
 `umask` sits before `set -C` because both are per-shell options and the mode must

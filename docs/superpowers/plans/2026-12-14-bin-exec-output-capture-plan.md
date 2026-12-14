@@ -127,6 +127,22 @@ src/ test/` returns exactly these plus `UIO.hs`/`UIO/Internal.hs`/`UntrustedIO.h
 `CaptureSpec`/`noCapture`, `CaptureResult`/`emptyCaptureResult`, `ExecOutput`,
 `relativizeCapturePath`. No IO, no process.
 
+**The generated-name scheme is also U1's** (round-3 finding — it had no owner,
+which left Done-when 10 and amendment A1 untestable). `CaptureRole`
+(`RoleOut`/`RoleErr`/`RoleCombined`) plus
+`captureBaseName :: CaptureRole -> Text -> Text` rendering `out-<t>.log`,
+`err-<t>.log`, `output-<t>.log`. RED: each prefix as the requirements' examples
+show; one token produces the three names; and the token is `generateToken 4`
+asserted **by shape** (length 8, all `[0-9a-f]`), which catches an accidental
+width change.
+
+**A token seam is required, not optional.** `CaptureSpec` gains
+`csNewToken :: IO Text` (production `generateToken 4`, overridden in tests).
+Without it neither the collision test (which must pre-create *the exact
+generated name*) nor the pair test is writable — the token is random by
+definition, and `runLocalFixedArgvEnv` is unexported so nothing else can inject
+one.
+
 **DoD**: `make check` green; `CaptureSpec` fails on the pre-change tree (module
 absent); module registered in cabal and `test/Main.hs`.
 
@@ -195,12 +211,17 @@ type, and a widening alone breaks ten files).
   by a symlink to a directory outside the workdir, the call is refused and
   nothing is created outside. Without this, requirement 10 is only tested
   remotely.
+- **No `tmp/` at all** (round-3 finding): in a fresh workdir with no `tmp/`
+  directory, the first capture **succeeds** and creates `tmp/`. Every other
+  fixture would mask a missing create step by pre-creating the directory.
+- **Local file mode**: the created file's mode is `0600`, read back from the
+  filesystem rather than assumed from the `openFd` flags.
 - Each of `uioBinExec`, `uioBinExecEnv`, `uioBinExecGitEnv` threads a
   `CaptureSpec` through to the local path — including `uioBinExecGitEnv`, whose
   local arm delegates to the env arm (assert the spec survives the delegation).
 
-**GREEN**: widen the three record fields; thread `CaptureSpec` through
-**The fd-identity check the design commits to (design §3) lands here.** After
+**GREEN**: widen the three record fields, and **the fd-identity check the design
+commits to (design §3) lands here.** After
 `openFd`, `fstat` the descriptor and compare its `(device, inode)` against the
 resolved directory entry; on a mismatch `unlink` and fail. Without it the
 "nothing is written outside `<workdir>/tmp/`" constraint is best-effort under a
@@ -209,12 +230,15 @@ the file's own inode matches the one the check saw — plus the failure path
 (swap `tmp/` for a symlink between resolve and open) refused, which can be
 driven by a seam that makes the swap deterministic rather than by racing.
 
-`UIO/Internal.hs` and the `UIO.hs` facade; update all ten call-site files plus
-`Browser.hs` to pass `noCapture`; `streamToFile :: Handle -> Handle -> IO Integer`
-(`BS.hGetSome`/`BS.hPut`, strict accumulator, 32 KB); capture branches in
-`runLocalFixedArgvEnv`; `O_CREAT|O_EXCL|O_NOFOLLOW` at `0o600` via the `unix`
-bindings already used for uploads; the **one-pipe + `hDuplicate`** path for
-combined (§4.1); `std_in = UseHandle` for `stdin_file`.
+Also in U2's GREEN: thread `CaptureSpec` through `UIO/Internal.hs` and the
+`UIO.hs` facade; update all ten call-site files plus `Browser.hs` to pass
+`noCapture`; `streamToFile :: Handle -> Handle -> IO Integer`
+(`BS.hGetSome`/`BS.hPut`, strict accumulator, 32 KB); create `<workdir>/tmp` with
+`createDirectoryIfMissing` + `lstat` (refuse a planted symlink) *before*
+resolving the file path, mirroring `writeUploadLocal` (`UntrustedIO.hs:473-478`);
+capture branches in `runLocalFixedArgvEnv`; `O_CREAT|O_EXCL|O_NOFOLLOW` at `0o600`
+via the `unix` bindings already used for uploads; the **one-pipe + `hDuplicate`**
+path for combined (§4.1); `std_in = UseHandle` for `stdin_file`.
 
 `Proc.hs`'s change is the *smallest* one that makes combined capture possible: the
 three handle parameters become `Maybe Handle`, and cleanup closes only the `Just`s.
@@ -226,6 +250,13 @@ unchanged `Just`-with-`CreatePipe` path.
 existing `Proc`-dependent specs (`LocalSpec`, `TimeoutSpec`, `AbortSpec`,
 `RemoteSpec`, `AgentMetaCacheSpec`) pass unchanged, proving the `Maybe`
 generalization is behaviour-preserving for pipes.
+
+**Plus one capture-specific case** (round-3 finding — design §11 item 17 was in
+the design and absent here): a captured command that exceeds its timeout returns
+an error and does **not** advertise a partially-written file as a result. Assert
+only the error and that nothing is reported as captured; the design fixes no
+report format for a timed-out capture, so the test must not lock one in. The
+orphaned file itself is documented, not cleaned (out of scope).
 
 ---
 
@@ -295,6 +326,17 @@ change for any existing `BinSpec`/`BinGitSpec`/`BinGhSpec` case.
   the captured file's on-disk length — two reviewers noted the plan only pinned
   the composition, which makes the number true by construction rather than
   observed.
+- **Two sizes in one reply** (round-3 finding): `CaptureStderr` and `CaptureBoth`
+  need their own counts, and revision 6's status line emitted only one
+  (`bytes=%s` for `<out>`). The protocol is therefore
+  `seal-capture status=ok code=N out=<n> err=<n>`, with `-1` for "not captured"
+  — one line, both counts, unambiguous. RED: `CaptureBoth` parses two distinct
+  counts; `CaptureStderr` parses an err count with the out count absent;
+  `CaptureStdout` the reverse.
+- **`CaptureBoth` partial failure** (round-3 finding): if `<err>` is refused
+  after `<out>` was created, the reply must name the collision and **not**
+  advertise a pair. The in-shell guard therefore checks **both** names before
+  creating either, and a test pre-creates only `<err>` to prove it.
 - A command whose own output contains the literal `seal-capture status=ok` does
   not confuse the parse: the status is matched from the **end** of the outer
   stdout, and the command's output is redirected away from that stream.
