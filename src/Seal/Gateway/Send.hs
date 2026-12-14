@@ -87,8 +87,10 @@ import Seal.Command.Skill (skillCommandSpec)
 
 import Seal.Command.Model (modelCommandSpecForSession, mkModelTranscriptWriter)
 import Seal.Command.Stop (stopCommandSpecForSession, mkStopTranscriptWriter)
+import System.Directory (createDirectoryIfMissing)
+
 import Seal.Command.Spec (CommandAction (..), CommandName (..), CommandSpec (..), Registry, mkRegistry, registrySpecs)
-import Seal.Config.Paths (SealPaths, configFilePath, sessionLogPath)
+import Seal.Config.Paths (SealPaths, configFilePath, sessionDir, sessionLogPath)
 import Seal.Core.TurnEngine
   (TurnDeps (..), TurnAdapter (..), TurnFailureNotice,
    TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
@@ -137,7 +139,9 @@ import Seal.SourceControl.Registry (RepoRegistryHandle)
 import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
 import qualified Seal.Security.Policy as Policy (AutonomyLevel (..))
 import Seal.Session.ExecCache (SessionExecCache)
-import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
+import Seal.Session.Meta
+  ( MetaLookup (..), SessionMeta (..), readSessionMeta
+  , readSessionMetaDetailed )
 import Seal.Session.Store (SessionRuntime (..), reactivateForMessage)
 import Seal.Session.Lock
   ( ReplyRegistry, replyFanout, replyFanoutMessage
@@ -561,10 +565,9 @@ wakeIdleSession deps sid = loop (0 :: Int)
                       <> " consecutive wake-up turns with " <> T.pack (show pending)
                       <> " sub-agent completion(s) still pending; no wake-up is scheduled for them")
                 else do
-                  mMeta <- loadSessionMeta (sdPaths deps) sid
-                  case mMeta of
-                    Nothing -> releaseWake (sdWakeMutex deps) sid
-                    Just meta -> do
+                  mLookup <- readSessionMetaDetailed (sdPaths deps) sid
+                  case mLookup of
+                    MetaFound meta -> do
                       globalLogIO DebugS (ls ("[idle-diag] wakeIdleSession: triggering synthetic turn for sid=" <> sessionIdText sid))
                       caps <- webAskCaps (sdBroker deps) (sdAskReply deps) sid
                       td <- mkWebTurnDepsFor deps sid
@@ -595,6 +598,20 @@ wakeIdleSession deps sid = loop (0 :: Int)
                           <> " sub-agent completion(s) arrived during the wake-up turn: follow-up wake for sid="
                           <> sessionIdText sid))
                         loop (wakeTurns + 1)
+                    MetaMissing -> do
+                      -- #398 / defect D: this path used to release the mutex and
+                      -- return WITHOUT logging, so a session whose meta could
+                      -- not be located stranded its pending completions with no
+                      -- trace. It is the one skip reason that fired in session
+                      -- 20261213-194258-599, and it produced no line at all.
+                      releaseWake (sdWakeMutex deps) sid
+                      logSkipped "no session directory holds a session for this id"
+                    MetaUnreadable e -> do
+                      -- Distinct from 'MetaMissing': the file is there and
+                      -- corrupt, so the operator should fix it rather than
+                      -- wonder why the session vanished.
+                      releaseWake (sdWakeMutex deps) sid
+                      logSkipped ("session meta is unreadable: " <> e)
 
     -- [completion-diag] A skipped wake-up is where a stranding would start
     -- if nothing else delivered the completions (the process can die
@@ -610,6 +627,11 @@ wakeIdleSession deps sid = loop (0 :: Int)
       globalLogIO WarningS
         (ls ("[idle-diag] wakeIdleSession: skipping (" <> reason <> ") sid=" <> sessionIdText sid
           <> " pendingCompletions=" <> T.pack (show pendingCount)))
+      -- The skip may be reported for a session whose directory does not exist
+      -- (that is the MetaMissing case). 'appendSessionLog' opens the file with
+      -- 'withFile', which needs the parent directory, so create it: a skip that
+      -- cannot be written down is exactly the silent failure this closes.
+      createDirectoryIfMissing True (sessionDir (sdPaths deps) sid)
       appendSessionLog (Just (sessionLogPath (sdPaths deps) sid)) "WARN"
         ("[idle-diag] wakeIdleSession: skipping (" <> reason <> "); pendingCompletions="
           <> T.pack (show pendingCount)

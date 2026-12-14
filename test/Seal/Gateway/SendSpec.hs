@@ -26,6 +26,8 @@ import Data.Vector qualified as V
 import Data.Either (isLeft)
 import Data.Default (def)
 import Data.Foldable (for_)
+import Data.List (isInfixOf)
+
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe)
@@ -56,7 +58,9 @@ import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Channel.Cli (newBackends)
 import Seal.Core.Backends (Backends (bRunRecords))
 import Seal.Command.Provider (ProviderRuntime (..))
-import Seal.Config.Paths (SealPaths (..), sessionDir, sessionMarkPath, sessionWorkdir, sshAgentsDir)
+import Seal.Config.Paths
+  ( SealPaths (..), sessionDir, sessionLogPath, sessionMarkPath, sessionWorkdir
+  , sshAgentsDir )
 import Seal.Core.ChannelKind (ChannelKind (..), channelKindFromText)
 import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types
@@ -1770,6 +1774,25 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         wakeIdleSession sendDeps sid
         doesFileExist (sessionMarkPath paths sid) `shouldReturn` True
         readSessionMark paths sid `shouldReturn` MarkDone
+
+    it "wakeIdleSession logs when the session's meta cannot be located" $
+      -- Defect D (#398): this path released the mutex and returned with NO log
+      -- line, so a session whose meta was unlocatable stranded its pending
+      -- completions in silence. It is the skip reason that fired in session
+      -- 20261213-194258-599, and it produced no trace at all.
+      withSystemTempDirectory "seal-wake-nometa" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-209"
+        -- Deliberately NO 'seedSession': the session directory does not exist,
+        -- so 'readSessionMetaDetailed' yields 'MetaMissing'.
+        baseDeps <- mkSendDeps paths =<< newIORef []
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+        wakeIdleSession sendDeps sid
+        -- The skip must be recorded in the session log.
+        doesFileExist (sessionLogPath paths sid) `shouldReturn` True
+        logged <- readFile (sessionLogPath paths sid)
+        logged `shouldSatisfy` ("no session directory" `isInfixOf`)
 
     -- A slash command is not a message: /tab owns its own tab lifecycle.
     it "a slash command to a Done session leaves the mark alone" $
