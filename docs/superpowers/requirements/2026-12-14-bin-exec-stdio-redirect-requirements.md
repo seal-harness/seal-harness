@@ -116,7 +116,11 @@ BIN_EXEC: capture_output must be one of none, stdout, stderr, both, combined
   opcode may ever read or write there. The same applies to `stdin_file`, which
   is confined by the same rule (flagged issue 2).
 - **An existing file is never overwritten.** Generated names are created
-  exclusively; a collision yields a new name, never a clobbered file.
+  exclusively, so a collision can never clobber a file. **Amended 2026-12-14
+  (operator approval; see Amendments):** a collision is *refused* with a clear
+  error naming the argument, not retried under a new name. At 8 hex characters
+  a collision cannot be an accident, and retrying would give a racing process
+  repeated attempts within one call.
 - **Captured output is never truncated.** The existing 50 KB inline cap does not
   apply: the file holds the command's whole output, however large. This is the
   entire point of the feature.
@@ -165,7 +169,8 @@ BIN_EXEC: capture_output must be one of none, stdout, stderr, both, combined
    exit is still visible as a failure.
 9. An invalid `capture_output` value is refused before the command runs, and
    the value is not silently coerced to `"none"`.
-10. Generated names never overwrite an existing file, and always resolve inside
+10. Generated names never overwrite an existing file (a collision is refused
+    with a clear error — see Amendments), and always resolve inside
     `<workdir>/tmp/`.
 11. The behaviour is identical when the call is routed to a remote machine: the
     file is created in that machine's workdir `tmp/`, and the size reported is
@@ -204,3 +209,10 @@ The generated-name scheme — `tmp/out-3f9a2b1c.log`, `tmp/err-3f9a2b1c.log`,
 belongs together — is settled per your instruction and is not a question.
 
 Reply with corrections, or "defaults" to accept all four.
+
+## Amendments
+
+**A1 — a name collision is refused, not retried** (approved 2026-12-14 by the
+operator). The Constraints text above and Done-when 10 are updated to match.
+Full reasoning and scope of the change:
+`2026-12-14-bin-exec-stdio-redirect-requirements-amendments.md`.

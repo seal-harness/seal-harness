@@ -53,7 +53,8 @@ Bin.hs  ── parses capture_output / stdin_file, validates, renders the failur
    └─ uioBinExec* (CaptureSpec, …)      ← capability gains one argument
           │
           ├─ local arm  → pipes stream to the O_EXCL file, counting bytes
-          │                (combined: one shared Handle, sized via hDuplicate)
+          │                (combined: ONE pipe, write end dup'd to both streams,
+          │                 which needs Proc.hs's Maybe Handle — §4)
           └─ remote arm → ONE ssh call: output redirected inside the verified
                           tmp/, status + size printed on the OUTER stdout
 ```
@@ -212,9 +213,12 @@ pure validators do not; that asymmetry is §5.4's subject.
 
 ## 4. The local arm
 
-**`withManagedProcess` and `UseHandle` do not mix, and revision 4 was wrong to
-propose they would.** `process` closes the caller's `UseHandle` in the parent,
-so no handle is left to size. Measured on GHC 9.12.4 / `process-1.6.26.1`:
+**`withManagedProcess` must be generalized — and that was measured, not
+assumed.** Two experiments settle it; revision 4 got the first right and
+revisions 5-6 got the second wrong.
+
+*First:* `process` closes the caller's `UseHandle` in the parent, so no handle
+is left to size. Measured on GHC 9.12.4 / `process-1.6.26.1`:
 
 ```console
 $ h <- openFile "/tmp/out.txt" WriteMode
@@ -228,11 +232,49 @@ $ hFileSize h
 So `hFileSize` is not merely "before the close" — the close already happened,
 inside `createProcess`.
 
+*Second, and this is the correction to revisions 5-6:* `withManagedProcess`
+requires **both** streams to be pipes (`Proc.hs:88-90`), and any `UseHandle`
+makes `createProcess` return `Nothing` for that stream. Reproduced against the
+real create step:
+
+```console
+$ -- one pipe, write end dup'd to both streams (the shape combined needs)
+$ createProcess cp { std_out = UseHandle hW, std_err = UseHandle hW2 }
+  createProcess returned: mOut=Nothing mErr=Nothing
+  => Proc.hs:90 error "pipe creation failed (unreachable)"
+```
+
+`CreateProcess` has no `dup2`-style field (fields are
+`cmdspec/cwd/env/std_in/std_out/std_err/close_fds/create_group/…`), so a single
+shared stream is *necessarily* caller-supplied — which is what `UseHandle`
+means. **Combined capture therefore cannot use the current signature.** The
+callback becomes
+
+```haskell
+  :: (ProcessHandle -> Maybe Handle -> Maybe Handle -> Maybe Handle -> IO a)
+```
+
+with `Nothing` = "the caller supplied this stream". Cleanup already treats stdin
+that way; stdout and stderr become the same, so `Proc.hs:109-110` — the
+unconditional `hClose hOut`/`hClose hErr` — become `Maybe`-aware. Six call sites
+(`UntrustedIO.hs:605`, `Local.hs:124`, `Remote.hs:279/337/384`,
+`AgentMetaCache.hs:543`); five pattern-match on handles they know are `Just`, and
+`Remote.hs:384` (`runRealStream`) needs an adapter because its callback is typed
+`Handle -> IO r`.
+
+Verified with the generalized signature: one pipe, write end `hDuplicate`d to
+both streams, read end streamed once ⇒ `"A\nB\nC\nD\n"`, `counted=8`, exit 0 —
+the child's order, correctly sized, and the process-group bracket intact.
+
+So: **streamed modes change `Proc.hs` not at all** (they keep `CreatePipe`), and
+**combined mode needs the `Maybe` generalization**. That is one small,
+mechanical change to `Proc.hs`, not the whole-arm redesign revision 4 proposed —
+and it is stated here rather than discovered during implementation.
+
 ### 4.1 Capture by streaming the pipes, not by redirecting them
 
 The child's streams stay `CreatePipe`, so **`withManagedProcess`'s signature is
-unchanged**: the six call sites, the `Remote.hs:384` (`runRealStream`) adapter
-and the `Proc.hs:109-110` double-close question all disappear.
+unchanged for these modes** — they need no `UseHandle`, so no call site changes.
 `runLocalFixedArgvEnv` already reads each pipe with `readBounded`; for a captured
 stream it copies the pipe to the `O_EXCL` handle in chunks and counts:
 
@@ -255,12 +297,10 @@ at one 32 KB chunk regardless of size. Nothing is measured through a buffered
 handle the child wrote to, so the flush-ordering hazard revision 4 wrestled with
 does not exist.
 
-**Combined is the one exception, and needs one shared handle.** Two pipes cannot
-preserve interleaving — copying stdout and stderr separately merges them by
-*our* read order, not the child's write order. So `CaptureBothCombined` redirects
-instead of streaming: it opens one file, gives the **same** handle to both
-`std_out` and `std_err`, and sizes it with `hFileSize` before closing. Opening
-the path twice is not equivalent:
+**Combined needs a single stream, and gets one PIPE — not a `UseHandle`.** Two
+separate pipes cannot preserve interleaving: copying stdout and stderr
+independently merges them by *our* read order, not the child's write order.
+Opening one file twice is also wrong:
 
 ```console
 $ sh -c 'exec sh -c "echo A; echo B >&2; echo C; echo D >&2" > s.log 2> s.log'
@@ -272,10 +312,30 @@ $ cat c.log
 A B C D              # interleaved, as requirement 5 demands
 ```
 
-For that one path the handle is duplicated so the original survives
-`createProcess` and can be sized — verified: the child gets the dup, and
-`hFileSize` on the retained original returns 8 for 8 bytes on disk. One
-exception, justified by its requirement, rather than a whole-arm redesign.
+The fix keeps both properties — one kernel object, so writes are ordered by a
+single offset, and pipe-shaped handles, so `withManagedProcess` is untouched.
+Create **one** pipe and give its write end to *both* streams via `hDuplicate`:
+
+```haskell
+(r, w) <- Posix.createPipe
+hR <- fdToHandle r          -- read end: streamed to the O_EXCL file
+hW <- fdToHandle w
+hW2 <- hDuplicate hW        -- second fd onto the SAME pipe
+createProcess cp { std_out = UseHandle hW, std_err = UseHandle hW2 }
+hClose hW                   -- the child holds its own dups now
+-- 'streamToFile' hR the O_EXCL handle, counting as it copies
+```
+
+Verified end to end: `echo A; echo B >&2; echo C; echo D >&2` yields
+`"A\nB\nC\nD\n"` in the file — the child's own write order — with
+`counted=8` and `on-disk=8`.
+
+**This is why the `Maybe Handle` generalization in §4 is needed** — combined is
+the one mode that must hand the child a caller-opened stream, and it keeps the
+bracket (therefore `create_group = True` and the process-group kill on the
+cancel path, `Timeout.hs:105`) intact for **every** mode. Combined is the only
+output-side `UseHandle` in the design; the other is `std_in` for `stdin_file`
+(§4.2), where nothing needs sizing afterwards.
 
 ### 4.2 `stdin_file` on the local arm
 
@@ -695,7 +755,7 @@ use `SHELL_EXEC` for everything else.
 | risk | mitigation |
 |---|---|
 | `process` closes a `UseHandle`, so sizes cannot be stat'ed | Capture **streams** the existing pipes and counts bytes; no `UseHandle` on the output path (§4.1). |
-| Combined output needs one shared offset | One handle for both streams, sized via `hDuplicate`; a negative test rejects `2>&1 > f`. |
+| Combined output needs one shared offset | ONE pipe, write end `hDuplicate`d to both streams and the read end streamed (§4.1), so `withManagedProcess` keeps its bracket; a negative test rejects `2>&1 > f`. |
 | Remote status could be confused with command output | Status is a `seal-capture`-prefixed line on the *outer* stdout, matched from the end; the command's own output never reaches that stream. |
 | `set -C` in the wrong shell | Emitted in the redirecting shell; the test asserts the exact composed string, which a prefix check would pass. |
 | `sh -c` quoting regressions | Two boundaries as an ordered recipe (§5.1), one producer function, exact-byte assertions for a hostile path. |
