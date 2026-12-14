@@ -90,15 +90,20 @@ redactToolInput secretOps name input
 |---|---|
 | `action` | it is a **JSON string** exactly equal to one of `get`/`put`/`delete`/`list` |
 | `name` | it is a JSON string of at most 128 chars |
-| `value` | the key is **retained with `"<redacted:secret>"` as its value, always** — never read from the input |
+| `value` | **iff the input object had a `value` key**: emitted as `"<redacted:secret>", never read from the input. Absent in, absent out |
 | any other key | **dropped** — the key *and* its value are gone |
 | a non-object argument | replaced whole (`String "<redacted:secret>"`) |
 
-`value` is emitted, never copied. That reconciles the two review rounds: the
-frozen requirements' rendering needs the key present, while round-1 security B3
-forbids letting any input key or value through. Synthesising the pair satisfies
-both — a reader sees that a value *was* supplied and is withheld, and no byte of
-the real secret is reachable.
+`value` is emitted, never copied — and only when the input carried one. That
+reconciles three constraints at once. The frozen rendering needs the key present
+for `put` (`{"action":"put","name":"GH_TOKEN","value":"<redacted:secret>"}`,
+requirements:59) and absent for `get` (`{"action":"get","name":"GH_TOKEN"}`,
+requirements:46). Round-1 security B3 forbids letting any input key *or value*
+through. Keying on presence satisfies all three, and it is the only version whose
+justification is honest: the sentence "a reader sees that a value was supplied
+and is withheld" is true only if the key's presence is conditional. A constant
+that always emitted `value` would manufacture a false assertion that `get` was
+handed a secret to store.
 
 Four properties this must have, each of which round 1 found missing:
 
@@ -225,12 +230,18 @@ Round 2 security found a **third** copy inside the same line, and it is the one
 that actually leaks in practice: `streamEvents` is written verbatim
 (`Loop.hs:999`), and it contains `StreamToolDelta ToolCallId Text` — "a chunk of
 the tool-call's JSON arguments" (`Class.hs:386`). Concatenated, the deltas *are*
-the secret, in cleartext, before `StreamToolEnd` ever carries it. Redacting the
-end event and the aggregate is not enough. The writer must drop deltas belonging
-to a call id whose `StreamToolStart` named a secret opcode. Note that Ollama and
-OpenRouter emit no deltas while OpenAI streams them, so a test built only
-against the aggregate passes while disk leaks — the spec must drive a streaming
-provider (spec 19b).
+the secret, in cleartext, before `StreamToolEnd` ever carries it.
+
+The drop rule must **fail closed**, which round 3 security showed the obvious
+phrasing does not. "Drop deltas whose `StreamToolStart` named a secret opcode"
+keeps a delta whose `StreamToolStart` is missing, truncated, or ordered after
+the chunk — and the events are written verbatim precisely because their
+ordering is not guaranteed. The rule is the inverse: **drop a `StreamToolDelta`
+unless its call id has a `StreamToolStart` in the same list that named a
+non-secret opcode.** An unknown call id is dropped. Ollama and OpenRouter emit
+no deltas while OpenAI streams them, so a spec built only against the aggregate
+passes while disk leaks — spec 19 must drive a streaming provider *and* assert
+the unknown-call-id case.
 
 Both are behind debug flags and both are child-disabled today (`Worker.hs:438`
 passes `Nothing`), which is the same argument the first draft used to cover
@@ -284,6 +295,31 @@ The live progress bubble needs no change: `broadcastToolCall` already replaces
 the input for secret opcodes (`Broadcast.hs:204-215`), fed from
 `Send.hs:634-637`. Cited so a reader can see which copies were already handled.
 
+### 4.2.1 One set, not two
+
+Round 3 (security f1, designer b) found revision 3 reintroducing the round-1
+defect through a second source. It had the transcript writer seeded from the
+`secretOpcodes` constant while the debug writers and the confirmation prompt
+read `secretOpNames (aeRegistry env)` — which is the *intersection* of that
+constant with the registry. A registry that diverges by one opcode then redacts
+transcripts and leaks `requests.jsonl`, `responses.jsonl` and the Telegram
+prompt, and nothing in the spec plan would notice.
+
+So every sink reads the same `secretOpcodes` constant:
+
+| sink | source |
+|---|---|
+| transcript handle seed (`Transcript.hs:546`) | `secretOpcodes` |
+| `redactEntryMeta` in `writeOne` | the handle's set (seeded from `secretOpcodes`) |
+| `appendDebugRequest` / `appendDebugResponse` | `secretOpcodes` |
+| `buildConfirmationPrompt` | `secretOpcodes` |
+
+`secretOpNames` stays where it is and keeps its one caller in `TurnEngine`; the
+handle's union-only setter means passing it can only ever confirm the floor, never
+lower it. **Spec 22b** pins that the debug writers and the prompt use the same
+set the transcript does: a test asserts every sink's set equals `secretOpcodes`,
+so a future edit that swaps one sink to a registry view goes RED.
+
 ## 5. What this design does NOT do
 
 Per the frozen requirements' *Out of scope*: no scrub of transcripts already
@@ -312,7 +348,7 @@ guessed secret is not matchable and there is no membership oracle.
 | file | change |
 |---|---|
 | `src/Seal/Handles/Transcript.hs` | seed `secretOpsRef` from `secretOpcodes`; union in `itwSetSecretOps`; action-aware result arm + `CbToolUse` arm in `redactMessages`; `redactEntryMeta` in `writeOne`; export `redactToolInput`, `redactSecretInput`, `redactedSecretPlaceholder`; mirror seed/union/entry redaction in `fakeIndexedTranscript` |
-| `src/Seal/Agent/Loop.hs` | `appendDebugRequest` and `appendDebugResponse` take the set (incl. stream deltas); `buildConfirmationPrompt` redacts. **No handle accessor exists for the set** (`IndexedTranscriptHandle:220-260` has only `itwSetSecretOps`), so both read it from `secretOpNames (aeRegistry env)`, widening the existing `Seal.ISA.Registry` import |
+| `src/Seal/Agent/Loop.hs` | `appendDebugRequest` and `appendDebugResponse` take the set (incl. stream deltas); `buildConfirmationPrompt` redacts. All three read **`secretOpcodes`**, the same constant the handle is seeded from — *not* the registry view; see §4.2.1 |
 | `src/Seal/Session/Search.hs` | route the placeholder through the shared constant (no behaviour change) |
 | `test/Seal/Handles/TranscriptSpec.hs` | rule + entry + property specs |
 | `test/Seal/ISA/Ops/SessionSpec.hs` | spec 18 (read path) |
@@ -335,7 +371,7 @@ Every claim has a spec that fails without the change. Round 1 found two that
 did not; both are replaced.
 
 **Rule (`TranscriptSpec`)** — pure and file-level:
-1. `put` argument written with the value dropped and `action`/`name` intact.
+1. `put` argument written with the value **replaced** (key present, `action`/`name` intact); a `get` argument has **no** `value` key, matching requirements:46. Compared as decoded values, never bytes — aeson key order is not source order.
 2. **Secret used as a field name** is dropped (`{"ghp_canary":1}` → keys ⊆
    {action,name}). *This is the spec round 1 showed the property could not
    express.*
@@ -350,7 +386,8 @@ did not; both are replaced.
 9. Placeholder-shaped input is stable.
 10. A canary needing JSON escaping / containing invalid UTF-8 writes no
     partial leak.
-11. Non-secret opcode argument and result **byte-identical**.
+11. Non-secret opcode argument and result **unchanged** — compared as decoded
+    values, so key order is not load-bearing.
 12. `entries.jsonl`: a `SECRET_MANAGE put` invocation entry carries no canary,
     and keeps `op.name`.
 
@@ -365,12 +402,16 @@ did not; both are replaced.
       form omitted the key literals, making it unsatisfiable by a correct
       implementation.)
     - **preservation, scoped to the surviving case**: when the input is an
-      object whose `action`/`name` are allow-listed they are byte-identical;
-      when they are not, they are absent. (Round-2 CTO B1: an unconditional
+      object whose `action`/`name` are allow-listed, the output carries them
+      **equal as decoded JSON values** (not byte-identical: a fresh `KeyMap`
+      does not preserve source key order, and aeson does not either); when they
+      are not allow-listed they are absent. (Round-2 CTO B1: an unconditional
       clause is satisfied by a copy-everything implementation and failed by a
-      correct one.)
+      correct one. Round-3 designer: "byte-identical" was unachievable and no
+      decode step existed anywhere in §7.)
     - **idempotence**: `redactSecretInput . redactSecretInput == redactSecretInput`;
-    - **shape**: `Object` in ⇒ `Object` out; non-object ⇒ the placeholder.
+    - **shape**: `Object` in ⇒ `Object` out; non-object ⇒ the placeholder;
+      `value` present in the output **iff** present in the input.
 
 **Behaviour (`WorkerSpec`)** — the two committed RED specs, plus:
 14. Child `get` leaves no vault value in the child's `conversation.jsonl`.
@@ -398,10 +439,16 @@ did not; both are replaced.
     handed to `ccPrompt` carries it too.
 21. Non-secret opcodes unchanged in both.
 22. `itwSetSecretOps` is union-only: a narrower set cannot reduce the seed.
+22b. **One set, not two**: every sink — the handle seed, `redactEntryMeta`, both
+    debug writers, and the confirmation prompt — uses `secretOpcodes`. A test
+    asserts set equality across sinks, so a future edit that swaps one to a
+    registry view goes RED.
 23. `entries.jsonl` for `get`/`delete`/`list` carries a redacted input; and an
     entry whose `op.name` is missing or non-string **loses** `input`.
-24. `redactEntryMeta` is exercised through `fakeIndexedTranscript` too, which
-    must mirror the seed and the union (it seeds `Set.empty` at `:684`).
+24. `fakeIndexedTranscript` mirrors all three: the seed (it currently seeds
+    `Set.empty` at `:684`), the union-only setter (`writeIORef` at `:704`), and
+    `redactEntryMeta` on `itwEntry` before it is pushed — without the third, a
+    fake-backed entry spec passes while disk still leaks.
 
 ### Verification beyond `make check`
 
