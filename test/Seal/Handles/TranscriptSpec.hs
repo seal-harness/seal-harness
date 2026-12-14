@@ -3,7 +3,7 @@
 module Seal.Handles.TranscriptSpec (spec) where
 
 import Control.Exception (try, evaluate, throwIO, fromException, SomeException)
-import Data.Aeson (object, (.=))
+import Data.Aeson (Value (..), object, (.=))
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.Either (isLeft)
@@ -183,6 +183,148 @@ spec = describe "Seal.Handles.Transcript" $ do
         -- Shell output passes through verbatim — NOT redacted.
         BS8.unpack convContents `shouldContain` "total used free"
         BS8.unpack convContents `shouldNotContain` "<redacted:secret>"
+
+    it "redacts a SECRET_MANAGE put ARGUMENT so the secret never reaches disk (#381)" $
+      withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
+        e <- mkEntryRecord 1
+        let input = object [ "action" .= ("put" :: Text)
+                           , "name"   .= ("GH_TOKEN" :: Text)
+                           , "value"  .= ("ghp_sup3r_s3cr3t" :: Text) ]
+            toolUse = Message Assistant
+                        [CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE") input]
+        withIndexedTranscript dir $ \h ->
+          itwRecordAndAck h (IndexedTranscriptWrite [toolUse] e)
+        conv <- BS8.unpack <$> BS8.readFile (dir </> "conversation.jsonl")
+        conv `shouldNotContain` "ghp_sup3r_s3cr3t"
+        -- The audit trail survives; the value is what must not be there.
+        conv `shouldContain` "GH_TOKEN"
+        conv `shouldContain` "<redacted:secret>"
+
+    it "emits the value key only when the input had one (get vs put)" $ do
+      -- `get` renders without a value key; `put` renders with the placeholder.
+      -- This is what the operator sees, and it is why the rule is conditional
+      -- rather than always-emit.
+      let getInput = object [ "action" .= ("get" :: Text)
+                            , "name"   .= ("GH_TOKEN" :: Text) ]
+          putInput = object [ "action" .= ("put" :: Text)
+                            , "name"   .= ("GH_TOKEN" :: Text)
+                            , "value"  .= ("s3cr3t" :: Text) ]
+      redactSecretInput getInput
+        `shouldBe` object [ "action" .= ("get" :: Text), "name" .= ("GH_TOKEN" :: Text) ]
+      redactSecretInput putInput
+        `shouldBe` object [ "action" .= ("put" :: Text)
+                          , "name"   .= ("GH_TOKEN" :: Text)
+                          , "value"  .= ("<redacted:secret>" :: Text) ]
+
+    it "redacts a non-object argument whole, whatever the shape" $ do
+      redactSecretInput (String "s3cr3t")
+        `shouldBe` String "<redacted:secret>"
+      redactSecretInput (Number 42)
+        `shouldBe` String "<redacted:secret>"
+      redactSecretInput Null `shouldBe` String "<redacted:secret>"
+
+    it "redacts an action outside SECRET_MANAGE's enum" $ do
+      -- A model that typed the secret into `action` must not keep it merely
+      -- because `action` is an audit field.
+      redactSecretInput (object [ "action" .= ("exfiltrate-s3cr3t" :: Text) ])
+        `shouldBe` object []
+
+    it "redacts a name longer than the bound and keeps one at the bound" $ do
+      let longName = T.replicate 129 "a"
+          atBound  = T.replicate 128 "a"
+      redactSecretInput (object [ "action" .= ("put" :: Text), "name" .= longName ])
+        `shouldBe` object [ "action" .= ("put" :: Text) ]
+      redactSecretInput (object [ "action" .= ("put" :: Text), "name" .= atBound ])
+        `shouldBe` object [ "action" .= ("put" :: Text), "name" .= atBound ]
+
+    it "is idempotent (the writer diffs redacted against redacted)" $ do
+      let input = object [ "action" .= ("put" :: Text)
+                         , "name"   .= ("K" :: Text)
+                         , "value"  .= ("s3cr3t" :: Text) ]
+      redactSecretInput (redactSecretInput input)
+        `shouldBe` redactSecretInput input
+
+    it "does not redact a non-secret opcode's argument" $ do
+      let input = object [ "command" .= ("cat /etc/hostname" :: Text) ]
+      redactToolInput (Set.fromList [OpName "SECRET_MANAGE"]) (OpName "SHELL_EXEC") input
+        `shouldBe` input
+
+    it "keeps only the audit keys, dropping an unknown key AND its value" $
+      withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
+        e <- mkEntryRecord 1
+        let input = object [ "action" .= ("put" :: Text)
+                           , "name"   .= ("K" :: Text)
+                           , "token"  .= ("sideways-s3cr3t" :: Text)
+                           , "ghp_as_a_key" .= (1 :: Int) ]
+            toolUse = Message Assistant
+                        [CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE") input]
+        withIndexedTranscript dir $ \h ->
+          itwRecordAndAck h (IndexedTranscriptWrite [toolUse] e)
+        conv <- BS8.unpack <$> BS8.readFile (dir </> "conversation.jsonl")
+        conv `shouldNotContain` "sideways-s3cr3t"
+        -- A secret used as a field NAME is dropped, not just its value.
+        conv `shouldNotContain` "ghp_as_a_key"
+
+    it "redacts erMeta.input in entries.jsonl, keeping op.name" $
+      -- The dispatcher records every invocation's argument in erMeta."input"
+      -- verbatim, and writeOne is the sole encoder of entry records. This is
+      -- the copy that leaks a put value TODAY in a parent session.
+      withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
+        now <- getCurrentTime
+        let entry = (mkEntryRecordAt now EKHarness 1 Nothing)
+              { erMeta = Map.fromList
+                  [ ("op", object ["name" .= ("SECRET_MANAGE" :: Text)])
+                  , ("input", object [ "action" .= ("put" :: Text)
+                                     , "name"   .= ("GH_TOKEN" :: Text)
+                                     , "value"  .= ("entry-s3cr3t" :: Text) ]) ] }
+        withIndexedTranscript dir $ \h ->
+          itwRecordAndAck h (IndexedTranscriptWrite [] entry)
+        entriesC <- BS8.unpack <$> BS8.readFile (dir </> "entries.jsonl")
+        entriesC `shouldNotContain` "entry-s3cr3t"
+        entriesC `shouldContain` "SECRET_MANAGE"
+
+    it "drops erMeta.input entirely when op.name is absent (fails closed)" $
+      withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
+        now <- getCurrentTime
+        let entry = (mkEntryRecordAt now EKHarness 1 Nothing)
+              { erMeta = Map.fromList
+                  [ ("input", object ["value" .= ("orphan-s3cr3t" :: Text)]) ] }
+        withIndexedTranscript dir $ \h ->
+          itwRecordAndAck h (IndexedTranscriptWrite [] entry)
+        entriesC <- BS8.unpack <$> BS8.readFile (dir </> "entries.jsonl")
+        entriesC `shouldNotContain` "orphan-s3cr3t"
+        entriesC `shouldNotContain` "\"input\""
+
+    it "redacts WITHOUT any itwSetSecretOps call (the seeded default)" $
+      -- The child bug was that the worker never called itwSetSecretOps, so an
+      -- empty default made redaction a no-op. The fix is the default, not a
+      -- call site: a handle nobody wired must still redact. Delete the seeding
+      -- line in Transcript.hs and this spec goes RED.
+      withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
+        e <- mkEntryRecord 1
+        let input = object [ "action" .= ("put" :: Text)
+                           , "name"   .= ("GH_TOKEN" :: Text)
+                           , "value"  .= ("unwired-s3cr3t" :: Text) ]
+            toolUse = Message Assistant
+                        [CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE") input]
+        withIndexedTranscript dir $ \h ->
+          itwRecordAndAck h (IndexedTranscriptWrite [toolUse] e)  -- no setter!
+        conv <- BS8.unpack <$> BS8.readFile (dir </> "conversation.jsonl")
+        conv `shouldNotContain` "unwired-s3cr3t"
+
+    it "itwSetSecretOps only widens, so a narrower set cannot un-redact" $
+      withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
+        e <- mkEntryRecord 1
+        let input = object [ "action" .= ("put" :: Text)
+                           , "name"   .= ("K" :: Text)
+                           , "value"  .= ("still-s3cr3t" :: Text) ]
+            toolUse = Message Assistant
+                        [CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE") input]
+        withIndexedTranscript dir $ \h -> do
+          itwSetSecretOps h Set.empty   -- try to narrow to nothing
+          itwRecordAndAck h (IndexedTranscriptWrite [toolUse] e)
+        conv <- BS8.unpack <$> BS8.readFile (dir </> "conversation.jsonl")
+        conv `shouldNotContain` "still-s3cr3t"
 
     it "readConversation / readEntries round-trip the written data" $
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do

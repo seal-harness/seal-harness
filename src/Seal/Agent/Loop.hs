@@ -28,7 +28,9 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Lazy.Char8 qualified as BLC
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -51,7 +53,9 @@ import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Handles.AskReply
   ( ApprovalScope (..), AskKind (..), checkApproval, recordApproval
   , noPromptReply, parseGateReply, sentinelCancelled, sentinelTimedOut )
-import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..))
+import Seal.Handles.Transcript
+  ( IndexedTranscriptHandle (..), IndexedTranscriptWrite (..)
+  , redactMessages, redactSecretInput, redactToolInput, redactedSecretPlaceholder )
 import Seal.ISA.Dispatch (DispatchError (..), dispatch)
 import Seal.Audit.Log (globalAuditWrite)
 import Seal.Audit.Predicate (shouldAudit, extractAction, extractTargetId)
@@ -59,7 +63,7 @@ import Seal.Tools.Exec.Abort (beginTurn, isAborted)
 import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), renderUntrustedErr)
 import Seal.ISA.Opcode (OpResult (..), Opcode, opTrust, opBlocking)
-import Seal.ISA.Registry (registryToolDefs', lookupOp)
+import Seal.ISA.Registry (registryToolDefs', lookupOp, secretOpcodes)
 import Seal.ISA.RepeatDetect
   (RepeatVerdict (..), recordCall, repeatScope, repeatWarnNote, repeatBlockedMessage)
 import Seal.Providers.Class
@@ -432,7 +436,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
       req <- case eLoaded of
         Left cause -> liftIO (throwIO (ProviderFailed cause Nothing))
         Right r -> pure r
-      liftIO (appendDebugRequest (aeDebugRequestsPath env) req)
+      liftIO (appendDebugRequest (aeDebugRequestsPath env) secretOpcodes req)
       respMeta <- liftIO (ccResponseStart (aeCaps env))
       -- Stream the completion, aggregating events into ContentBlocks. Text
       -- deltas are broadcast live via ccSend (CLI/Telegram/Signal) so the
@@ -546,7 +550,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
           events <- liftIO (readIORef collectedRef)
           let resp = aggregateStreamEvents events outcome
           liftIO (logModelResponse (aeLogPath env) (rsStop resp) (rsContent resp))
-          liftIO (appendDebugResponse (aeDebugResponsePath env) n events outcome resp)
+          liftIO (appendDebugResponse (aeDebugResponsePath env) secretOpcodes n events outcome resp)
           let toolUses = [b | b@CbToolUse{} <- rsContent resp]
               texts = [t | CbText t <- rsContent resp]
               isDegenerate = null toolUses && null texts && rsStop resp /= StopMaxTokens
@@ -884,8 +888,15 @@ runTurnWithCompletions env drainCompletions userText attachments = do
             -- "<OP>: <text>" — the child-policy denial shape.
             opColonText (OpName n) t = n <> ": " <> t
         buildConfirmationPrompt :: OpName -> Value -> Text
+        -- The argument as the human's channel may see it: redacted for a
+        -- secret opcode. The gate runs only for Untrusted ops today, so this
+        -- is latent for SECRET_MANAGE -- but a chat channel is a worse
+        -- surface than disk (it leaves the machine), and one trust-level
+        -- change would otherwise ship the value to a phone.
         buildConfirmationPrompt (OpName n) inp =
-          "Allow " <> n <> " " <> T.pack (BLC.unpack (A.encode inp)) <> "? [y/N] "
+          "Allow " <> n <> " "
+            <> T.pack (BLC.unpack (A.encode (redactToolInput secretOpcodes (OpName n) inp)))
+            <> "? [y/N] "
         -- | Record an EKHarness entry in the transcript carrying the opcode
         -- name, input, and approval scope as evidence of the human's
         -- decision. This is separate from the dispatcher's own entry (which
@@ -978,30 +989,73 @@ backoffDelayMs baseDelay attempt =
 -- as sent to the LLM, including the full 'crMessages' history. When the path
 -- is 'Nothing' (the default), this is a no-op. Best-effort: an IO error is
 -- swallowed (the debug file must never break the agent loop).
-appendDebugRequest :: Maybe FilePath -> CompletionRequest -> IO ()
-appendDebugRequest Nothing _ = pure ()
-appendDebugRequest (Just path) req =
-  let line = BL.toStrict (A.encode req) <> "\n"
+appendDebugRequest :: Maybe FilePath -> Set OpName -> CompletionRequest -> IO ()
+appendDebugRequest Nothing _ _ = pure ()
+appendDebugRequest (Just path) secretOps req =
+  let redacted = redactMessages secretOps (crMessages req) (crMessages req)
+      line = BL.toStrict (A.encode req { crMessages = redacted }) <> "\n"
   in IO.withFile path IO.AppendMode (`BS.hPutStr` line)
      `catch` \(_ :: SomeException) -> pure ()
 
 -- | When the debug-responses flag is set, append the exact raw stream
 -- events + outcome + aggregated response as one JSONL line to
 -- @responses.jsonl@. Best-effort: IO errors are swallowed.
-appendDebugResponse :: Maybe FilePath -> Int -> [StreamEvent]
+appendDebugResponse :: Maybe FilePath -> Set OpName -> Int -> [StreamEvent]
                     -> StreamOutcome -> CompletionResponse -> IO ()
-appendDebugResponse Nothing _ _ _ _ = pure ()
-appendDebugResponse (Just path) turn events outcome resp = do
+appendDebugResponse Nothing _ _ _ _ _ = pure ()
+appendDebugResponse (Just path) secretOps turn events outcome resp = do
   now <- getCurrentTime
-  let line = A.encode (A.object
+  -- The aggregated response's tool-call arguments arrive as
+  -- @CbToolUse@ blocks; redact them the same way the transcript does. Its
+  -- stream events are redacted separately (deltas carry the raw JSON).
+  let respBlocks = map (redactBlockInput secretOps) (rsContent resp)
+      line = A.encode (A.object
         [ "ts" A..= now
         , "turn" A..= turn
-        , "streamEvents" A..= events
+        , "streamEvents" A..= redactStreamEvents secretOps events
         , "outcome" A..= outcome
-        , "aggregated" A..= resp
+        , "aggregated" A..= (resp { rsContent = respBlocks })
         ]) <> "\n"
   IO.withFile path IO.AppendMode (`BS.hPutStr` BL.toStrict line)
     `catch` \(_ :: SomeException) -> pure ()
+
+-- | Redact one content block's tool input, if it is a tool call.
+redactBlockInput :: Set OpName -> ContentBlock -> ContentBlock
+redactBlockInput secretOps (CbToolUse tcid nm input) =
+  CbToolUse tcid nm (redactToolInput secretOps nm input)
+redactBlockInput _ other = other
+
+-- | Redact a turn's stream events for the debug file.
+--
+-- @StreamToolDelta@ chunks concatenate to form the tool-call's JSON
+-- arguments, so for a secret opcode they ARE the secret, in cleartext, before
+-- @StreamToolEnd@ ever carries it. Dropping the end event and the aggregate is
+-- not enough.
+--
+-- The rule FAILS CLOSED: a delta is dropped unless its call id has a
+-- @StreamToolStart@ in the same list that named a NON-secret opcode. An
+-- unknown call id -- start missing, truncated, or ordered after the chunk,
+-- which is why the events are verbatim -- is dropped, because the alternative
+-- is trusting an ordering nobody guarantees.
+redactStreamEvents :: Set OpName -> [StreamEvent] -> [StreamEvent]
+redactStreamEvents secretOps evs =
+  map redact evs
+  where
+    -- call id -> did its Start name a non-secret opcode?
+    starts :: Map ToolCallId Bool
+    starts = Map.fromList
+      [ (tcid, not (nm `Set.member` secretOps))
+      | StreamToolStart tcid nm <- evs ]
+
+    safeId :: ToolCallId -> Bool
+    safeId tcid = Map.findWithDefault False tcid starts
+
+    redact :: StreamEvent -> StreamEvent
+    redact (StreamToolDelta tcid _) | not (safeId tcid) =
+      StreamToolDelta tcid redactedSecretPlaceholder
+    redact (StreamToolEnd tcid nm input)
+      | nm `Set.member` secretOps = StreamToolEnd tcid nm (redactSecretInput input)
+    redact other = other
 
 -- | Error-case variant: log the error text for a failed turn (stream
 -- returned 'Left err'). Best-effort.

@@ -60,6 +60,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Unsafe qualified as BSU
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -78,7 +79,7 @@ import System.IO (SeekMode(..))
 
 import Katip (Severity (..), ls)
 import Seal.Config.Paths (SealPaths, sessionDir)
-import Seal.Core.Types (OpName, ToolCallId, ModelId (..), SessionId)
+import Seal.Core.Types (OpName (..), ToolCallId, ModelId (..), SessionId)
 import Seal.ISA.Registry (secretOpcodes)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Providers.Class
@@ -402,8 +403,10 @@ withIndexedTranscript dir action = do
                   in (entry { erEnvelope = minimal }, Just nextEnv)
                 Nothing -> (entry, itsPriorEnv st)
               _ -> (entry, itsPriorEnv st)
-        -- 3. Append the entry line, fsync.
-        writeFd (itsEntriesFd st) (encodeEntryRecordRaw entry' <> "\n")
+        -- 3. Append the entry line, fsync. The entry's own @input@ is
+        -- redacted here rather than at each producer: this is the sole
+        -- encoder of entry records, so no future site can miss it.
+        writeFd (itsEntriesFd st) (encodeEntryRecordRaw (redactEntryMeta secretOps entry') <> "\n")
         fileSynchronise (itsEntriesFd st)
         let st' = st { itsWritten = itsWritten st <> new, itsPriorEnv = mNextEnv }
         atomically (writeTVar writtenLenTv (length (itsWritten st')))
@@ -819,6 +822,30 @@ redactMessages secretOps allMsgs newMsgs =
 -- the transcript, the search snippet and the web view cannot drift.
 redactedSecretPlaceholder :: Text
 redactedSecretPlaceholder = "<redacted:secret>"
+
+-- | Redact a transcript entry's tool input before it is written to
+-- @entries.jsonl@.
+--
+-- The dispatcher records every invocation's argument in @erMeta."input"@,
+-- verbatim, and the gate's evidence entries carry it too. This is the sole
+-- encoder of entry records, so redacting here covers every producer at once.
+--
+-- The opcode name is read from the entry itself (@erMeta."op"."name"@), which
+-- every producer stamps today. That is an invariant, not a guarantee, so the
+-- lookup FAILS CLOSED: when the name is absent or not a string, @input@ is
+-- dropped entirely. A future producer that forgets the name then loses an
+-- audit field instead of leaking a secret.
+redactEntryMeta :: Set OpName -> EntryRecord -> EntryRecord
+redactEntryMeta secretOps e =
+  case opNameOf (erMeta e) of
+    Nothing -> e { erMeta = Map.delete "input" (erMeta e) }
+    Just nm -> e { erMeta = Map.adjust (redactToolInput secretOps nm) "input" (erMeta e) }
+  where
+    opNameOf meta = case Map.lookup "op" meta of
+      Just (Object o) -> case KeyMap.lookup (Key.fromText "name") o of
+        Just (String n) -> Just (OpName n)
+        _               -> Nothing
+      _ -> Nothing
 
 -- | A tool-call argument on its way into a durable or rendered record:
 -- redacted when the opcode accepts or returns secret material, verbatim

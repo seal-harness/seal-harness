@@ -694,7 +694,16 @@ trpToFrontend blk =
 -- A 'Set' rather than a list to make the shared-state surface
 -- discoverable (see the design doc's §8 risk 2).
 userSurfacingOps :: Set.Set Text
-userSurfacingOps = Set.fromList ["SKILL_LOAD", "SKILL_MANAGE", "SETUP_REPO", "ASK_HUMAN"]
+userSurfacingOps = Set.fromList
+  [ "SKILL_LOAD", "SKILL_MANAGE", "SETUP_REPO", "ASK_HUMAN"
+    -- SECRET_MANAGE is surfaced so the operator can see that a vault secret
+    -- was read or written and to which key. The value is already gone: the
+    -- transcript writer redacts the argument (and a @get@'s result) before
+    -- the entry is written, so what renders is the audit fields plus the
+    -- placeholder. Surfacing the row is safe only because of that
+    -- write-time redaction -- it is not the redaction.
+  , "SECRET_MANAGE"
+  ]
 
 -- | Predicate: does a harness payload's @op.name@ fall in
 -- 'userSurfacingOps'? Returns 'False' for payloads with no @op@ key, a
