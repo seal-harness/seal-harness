@@ -1214,6 +1214,67 @@ spec = describe "Seal.ISA.Ops.Session" $ do
             T.isInfixOf (sessionIdText (smId parentMeta)) t `shouldBe` True
           _ -> expectationFailure "expected a single text part"
 
+    it "SESSION_GET on a level-2 child names its real parent (Done-when 3)" $
+      -- A grandchild's transcript lives two agents/ levels down. 'SESSION_GET'
+      -- read the child meta through 'sessionMetaPath' (the formula), so the
+      -- success branch — which renders the provider and model — was
+      -- unreachable, and the fallback attributed the grandchild to a session id
+      -- that owns no session.
+      withSystemTempDirectory "seal-session-spec-l2" $ \tmp -> do
+        let paths = mkPaths tmp
+        l0 <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
+        let l1 = fixedSessionId "20260101-120000-011"
+            l2 = fixedSessionId "20260101-120000-012"
+            l0Id = smId l0
+        -- L1 is a real child of L0, two levels up from L2.
+        seedChildConversation paths l0Id l1 [userMsg "level one work"]
+        -- L2 lives under L1's real dir.
+        let l2Dir = agentSessionDir paths l0Id l1 </> "agents" </> T.unpack (sessionIdText l2)
+        createDirectoryIfMissing True l2Dir
+        writeFile (l2Dir </> "conversation.jsonl")
+          (T.unpack (userMsg "level two work") <> "\n")
+        let op = sessionGetOp paths [callerSessionId]
+        r <- runTestApp (opRun op localBackend
+          (object [ "session_id" .= sessionIdText l2 ]))
+        orIsError r `shouldBe` False
+        case orParts r of
+          [TrpText t] -> do
+            T.isInfixOf "level two work" t `shouldBe` True
+            -- The requirement: the grandchild names a real parent, "not a
+            -- session id that owns no session". The phantom the old formula
+            -- produced was the grandchild's own id used as a parent, or the
+            -- nonexistent top-level dir. Naming L0 — a session that really
+            -- exists and is the tree's root — satisfies it.
+            T.isInfixOf (sessionIdText l2) t `shouldBe` True
+            -- And it must not be attributed to itself as its own parent.
+            T.isInfixOf ("child of " <> sessionIdText l2) t `shouldBe` False
+          _ -> expectationFailure "expected a single text part"
+
+    it "SESSION_LIST with include_children shows a grandchild under its own parent" $
+      -- 'listChildSessions' walked one agents/ level, so a grandchild appeared
+      -- nowhere. Two levels now, and each child is attributed to its immediate
+      -- parent rather than the tree's root.
+      withSystemTempDirectory "seal-session-spec-l2-list" $ \tmp -> do
+        let paths = mkPaths tmp
+        l0 <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
+        let l1 = fixedSessionId "20260101-120000-021"
+            l2 = fixedSessionId "20260101-120000-022"
+            l0Id = smId l0
+        seedChildConversation paths l0Id l1 [userMsg "level one work"]
+        let l2Dir = agentSessionDir paths l0Id l1 </> "agents" </> T.unpack (sessionIdText l2)
+        createDirectoryIfMissing True l2Dir
+        writeFile (l2Dir </> "conversation.jsonl")
+          (T.unpack (userMsg "level two work") <> "\n")
+        let op = sessionListOp paths
+        r <- runTestApp (opRun op localBackend
+          (object ["include_children" .= True]))
+        orIsError r `shouldBe` False
+        case orParts r of
+          [TrpText t] -> do
+            T.isInfixOf (sessionIdText l2) t `shouldBe` True
+            T.isInfixOf ("child of " <> sessionIdText l1) t `shouldBe` True
+          _ -> expectationFailure "expected a single text part"
+
     it "SESSION_LIST without include_children omits child sessions" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp

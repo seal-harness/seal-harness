@@ -52,7 +52,7 @@ import Seal.Config.File (defaultRuntimeConfig, loadRuntimeConfig)
 import Seal.Config.Machines (MachineName, machineNameText, mkMachineName)
 import Seal.Config.Paths
   ( SealPaths, agentSessionDir, sessionConversationPath, sessionDir
-  , sessionMetaPath, resolveChildSessionPath, configFilePath )
+  , resolveChildSessionPath, configFilePath )
 import Seal.Core.Paging
   ( Page (..), PageParams (..), clamp, paginate, paginateDesc, windowSize )
 import Seal.Core.Types
@@ -63,7 +63,7 @@ import Seal.ISA.Opcode
 import Seal.ISA.Registry (secretOpcodes)
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
-import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Meta (MetaLookup (..), SessionMeta (..), readSessionMetaDetailed)
 import Seal.ISA.Ops.Session.SearchSchema
   ( ArchivedScope (..), SessionSearchInput (..), authorizeSearchInput
   , matchesFilters, parseSearchInput, searchFiltersOf, searchInputProperties
@@ -872,20 +872,26 @@ handleGet paths lineage v = do
           , "ancestor_read" .= True
           ]))
       | otherwise -> do
-      metaExists <- liftIO (doesFileExist (sessionMetaPath paths sid))
-      mMeta <- if not metaExists
-                 then pure Nothing
-                 else liftIO (decodeFileStrict (sessionMetaPath paths sid))
-      case mMeta of
-        Just meta -> do
+      -- Read through the shared reader, not an inline formula. A nested
+      -- session's meta lives under an ancestor's agents/ tree, so
+      -- 'sessionMetaPath' (which re-derives 'sessionDir') misses it — and the
+      -- success branch below never ran for a grandchild, leaving it to the
+      -- fallback's phantom attribution.
+      mLookup <- liftIO (readSessionMetaDetailed paths sid)
+      case mLookup of
+        MetaFound meta -> do
           dir <- liftIO (sessionReadDir paths sid)
           wr <- liftIO (readTranscriptWindow order sessionPageParams offset mLimit mAround dir)
-          pure (renderGetPage (renderSessionMeta meta) order offset mAround
+          let parentLine = case smParent meta of
+                Just p | smChannel meta == "agent" ->
+                  "[child of " <> sessionIdText p <> "] "
+                _ -> ""
+          pure (renderGetPage (parentLine <> renderSessionMeta meta) order offset mAround
             [ "session_id" .= sessionIdText sid
             , "provider" .= smProvider meta
             , "model" .= smModel meta
             ] (redactWindowedRead wr))
-        Nothing -> do
+        _ -> do
           mChild <- liftIO (resolveChildSessionPath paths sid)
           case mChild of
             Nothing -> pure (OpResult

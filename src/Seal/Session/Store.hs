@@ -233,11 +233,14 @@ listArchivedSessions paths = do
         if not ok || not archived then pure Nothing else decodeFileStrict mp
       pure (sortOn (Down . smLastActive) (catMaybes metas))
 
--- | Enumerate all child (sub-agent) sessions across every parent session:
--- @sessions\/\<parent\>\/agents\/\<child\>@. Returns @[(parentSid, childSid)]@
--- for each @agents\/@ subdir whose name parses as a 'SessionId'. Parent dirs
--- without an @agents\/@ subdir are skipped. Order is unspecified (callers
--- sort as needed). A corrupt/invalid child dir name is silently skipped.
+-- | Enumerate child (sub-agent) sessions, at every supported nesting level.
+--
+-- Returns @(parentSid, childSid)@ per child, where @parentSid@ is the child's
+-- own immediate parent. Two @agents/@ levels are walked, matching
+-- @delegation.max_spawn_depth@ (capped at 3): a grandchild is listed with its
+-- level-1 parent, not with the tree's root, so @SESSION_MANAGE list
+-- include_children@ attributes it correctly. Order is unspecified (callers sort
+-- as needed). A corrupt or invalid child dir name is silently skipped.
 listChildSessions :: SealPaths -> IO [(SessionId, SessionId)]
 listChildSessions paths = do
   let root = sessionsRoot paths
@@ -250,20 +253,29 @@ listChildSessions paths = do
       children <- forM dirs $ \e -> do
         case mkSessionId (T.pack e) of
           Left _ -> pure []
-          Right parentSid -> do
-            let agentsDir = root </> e </> "agents"
-            agentsOk <- doesDirectoryExist agentsDir
-            if not agentsOk
-              then pure []
-              else do
-                childEntries <- listDirectory agentsDir
-                childDirs <- filterM (doesDirectoryExist . (agentsDir </>)) childEntries
-                pure
-                  [ (parentSid, childSid)
-                  | ce <- childDirs
-                  , Right childSid <- [mkSessionId (T.pack ce)]
-                  ]
+          Right topSid -> do
+            -- Level 1: sessions/<top>/agents/<child>.
+            l1 <- childrenUnder (root </> e) topSid
+            -- Level 2: sessions/<top>/agents/<child>/agents/<grandchild>.
+            nested <- forM l1 $ \(_, childSid) -> do
+                        let childDir = root </> e </> "agents" </> T.unpack (sessionIdText childSid)
+                        childrenUnder childDir childSid
+            pure (l1 <> concat nested)
       pure (concat children)
+  where
+    -- Children directly under @dir@'s @agents/@ subtree, paired with @parent@.
+    childrenUnder dir parent = do
+      let agentsDir = dir </> "agents"
+      agentsOk <- doesDirectoryExist agentsDir
+      if not agentsOk
+        then pure []
+        else do
+          childEntries <- listDirectory agentsDir
+          childDirs <- filterM (doesDirectoryExist . (agentsDir </>)) childEntries
+          pure [ (parent, childSid)
+               | ce <- childDirs
+               , Right childSid <- [mkSessionId (T.pack ce)]
+               ]
 
 -- | Set or clear the archived flag on a session by creating/removing the
 -- @archived@ marker file. Returns 'False' when the session's @session.json@

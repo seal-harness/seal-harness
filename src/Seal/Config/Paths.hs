@@ -54,10 +54,9 @@ import System.FilePath (splitDirectories, (</>), takeDirectory)
 import System.Posix.Files (setFileMode)
 
 import Control.Exception (try)
-import Control.Monad (filterM, forM)
+import Control.Monad (filterM)
 import Data.Either (fromRight)
 import Data.List (isPrefixOf)
-import Data.Maybe (catMaybes, listToMaybe)
 import Data.Text (Text)
 
 import Data.Text qualified as T
@@ -521,30 +520,35 @@ locateSession paths sid = do
 -- sub-agent transcripts visible to SESSION_GET / SESSION_SEARCH / SESSION_LIST.
 resolveChildSessionPath :: SealPaths -> SessionId -> IO (Maybe (SessionId, FilePath))
 resolveChildSessionPath paths sid = do
+  loc <- locateSession paths sid
+  case loc of
+    Located dir -> do
+      -- The transcript's own directory is known. Derive the ancestor id the
+      -- callers report as the parent: for a level-1 child that is the
+      -- top-level session's id; for a deeper child it is the level-1 ancestor,
+      -- which is the only id a caller can act on.
+      mAncestor <- topAncestorOf paths dir
+      pure $ case mAncestor of
+        Just a  -> Just (a, dir)
+        Nothing -> Nothing
+    _ -> pure Nothing
+
+-- | The top-level session id whose tree contains @dir@, when @dir@ sits under
+-- @sessions/<top>/agents/…@. 'Nothing' when @dir@ is itself top-level or is not
+-- under the sessions root.
+topAncestorOf :: SealPaths -> FilePath -> IO (Maybe SessionId)
+topAncestorOf paths dir = do
   let root = sessionsRoot paths
-      sidText = sessionIdText sid
-  exists <- doesDirectoryExist root
-  if not exists
+  ok <- isUnderRoot root dir
+  if not ok
     then pure Nothing
     else do
-      entries <- listDirectory root
-      dirs <- filterM (doesDirectoryExist . (root </>)) entries
-      matches <- forM dirs $ \e -> do
-        let parentDir = root </> e
-            agentsDir = parentDir </> "agents"
-            childDir = agentsDir </> T.unpack sidText
-            convPath = childDir </> "conversation.jsonl"
-        agentsOk <- doesDirectoryExist agentsDir
-        if not agentsOk
-          then pure Nothing
-          else do
-            convOk <- doesFileExist convPath
-            if not convOk
-              then pure Nothing
-              else case mkSessionId (T.pack e) of
-                Left _ -> pure Nothing
-                Right parentSid -> pure (Just (parentSid, childDir))
-      pure (listToMaybe (catMaybes matches))
+      let rel = drop (length root + 1) dir
+          segs = splitDirectories rel
+      case segs of
+        -- sessions/<top>/... : the first segment names the ancestor.
+        (top : _ : _) -> pure (either (const Nothing) Just (mkSessionId (T.pack top)))
+        _             -> pure Nothing
 
 -- | Root for per-session working directories: @\<cache\>\/workdirs@.
 workdirsRoot :: SealPaths -> FilePath
