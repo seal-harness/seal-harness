@@ -36,7 +36,6 @@ module Seal.Tools.Exec.UntrustedIO
   , mkRemoteUntrustedIOFromRunner
   , mkRemoteUntrustedIOStub
   , mkRemoteUntrustedIOStubWithReason
-  , applyUnifiedDiff
   , lineWindowFromText
   , buildRgCmd
   , shellQuote
@@ -49,7 +48,7 @@ module Seal.Tools.Exec.UntrustedIO
 
 import Control.Exception (IOException, try)
 import Data.ByteString qualified as BS
-import Data.Char (isDigit, isSpace)
+import Data.ByteString (ByteString)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -544,23 +543,109 @@ readUploadRemote sshCfg runner name limit =
           | BS.length bs > limit -> Left (UeBounded limit)
           | otherwise -> Right bs
 
--- | Apply a unified diff to the local file at the validated 'SafePath':
--- read → apply in-process → atomic temp+rename write.
+-- | The argv for @patch(1)@, excluding nothing: the program name, the
+-- flags, and the target path.
+--
+-- Every flag is deliberate and was cross-checked against GNU patch 2.7.6 and
+-- 2.8 and BSD patch 2.0-12u11 (macOS), because CI runs Linux and macOS and the
+-- remote plane may run either:
+--
+--   * @--batch@ — never prompt. Without it, a patch whose header names no
+--     existing file makes @patch@ ask @File to patch:@ on stdin, which for an
+--     opcode is a hang.
+--   * @--fuzz=0@ — no fuzz factor. GNU's default fuzz is 2, which applies a
+--     hunk whose context does NOT match and still exits 0 (verified). That is
+--     precisely the silent-corruption failure this opcode exists to avoid.
+--   * @--ignore-whitespace@ — the one tolerance worth keeping. It costs
+--     nothing and cannot let a hunk land where it does not belong.
+--   * @-p0@ — the diff names the file with no leading path components. The
+--     explicit path argument overrides the header anyway.
+--   * @--no-backup-if-mismatch@ — no @.orig@ litter in the agent's workspace.
+--   * @-r -@ — discard rejects instead of writing @.rej@ files. A failed patch
+--     leaves the target untouched; the reason comes back on stderr.
+--   * @--@ — the target path is user-derived, so end option parsing. This is
+--     what stops a path beginning with @-@ from being read as a flag.
+patchArgv :: FilePath -> [String]
+patchArgv target =
+  [ "patch", "--batch", "--fuzz=0", "--ignore-whitespace"
+  , "-p0", "--no-backup-if-mismatch", "-r", "-", "--", target
+  ]
+
+-- | Reject anything that is not a single file's unified diff.
+--
+-- The explicit target path does confine the edit: @patch@ applies every hunk
+-- to the file it was told about, and a second @--- @ header in the same patch
+-- does NOT reach the file it names (verified on GNU and BSD). Relying on that
+-- would mean depending on @patch@'s argument-precedence rules rather than on
+-- our own check, and a multi-file patch silently applying to one file is
+-- confusing besides. Refuse it up front.
+singleFilePatch :: Text -> Either Text ()
+singleFilePatch patch
+  | T.null (T.strip patch) = Left "the patch is empty"
+  | headers > 1 =
+      Left ("the patch touches " <> T.pack (show headers)
+            <> " files; FILE_PATCH applies one file at a time. Split it into "
+            <> "one patch per file (each needs its own FILE_PATCH call).")
+  | otherwise = Right ()
+  where
+    headers = length [ () | l <- T.lines patch, "--- " `T.isPrefixOf` l ]
+
+-- | Apply a unified diff to the local file at the validated 'SafePath' by
+-- delegating to @patch(1)@ with the diff on stdin.
+--
+-- The file is never read into this process. That matters beyond memory: the
+-- previous in-process applier read the whole file and wrote it back, so any
+-- truncation on the read path silently became file corruption on the write
+-- path. @patch@ edits the file itself and is atomic (temp + rename).
+--
+-- On failure the target is left untouched and @patch@'s own diagnosis is
+-- returned, so the model sees which hunk failed and why instead of a generic
+-- error.
 patchLocal :: SafePath -> Text -> IO (Either UntrustedErr ())
-patchLocal sp patch = do
-  eContent <- try (BS.readFile (getSafePath sp)) :: IO (Either IOException BS.ByteString)
-  case eContent of
-    Left ioErr -> pure (Left (UeIo (T.pack (show ioErr))))
-    Right content -> case applyUnifiedDiff (TE.decodeUtf8Lenient content) patch of
-      Left applyErr -> pure (Left (UeIo applyErr))
-      Right newContent -> do
-        let path = getSafePath sp
-            tmp  = path <> ".seal-patch-tmp"
-        eUnit <- try (BS.writeFile tmp (TE.encodeUtf8 newContent) >> renameFile tmp path)
-                   :: IO (Either IOException ())
-        pure $ case eUnit of
-          Left ioErr -> Left (UeIo (T.pack (show ioErr)))
-          Right _    -> Right ()
+patchLocal sp patch =
+  case singleFilePatch patch of
+    Left err -> pure (Left (UeIo err))
+    Right () -> do
+      res <- runLocalStdin (patchArgv (getSafePath sp)) (TE.encodeUtf8 patch)
+      pure $ case res of
+        Left err                  -> Left err
+        Right (ExitSuccess, _, _) -> Right ()
+        Right (ExitFailure n, out, err) ->
+          Left (UeIo (patchFailure (T.pack (show n)) out err))
+
+-- | Render a failed @patch@ run for the model: its stderr if it said
+-- anything, else its stdout, else just the status.
+patchFailure :: Text -> Text -> Text -> Text
+patchFailure code out err
+  | not (T.null (T.strip err)) = T.strip err
+  | not (T.null (T.strip out)) = T.strip out
+  | otherwise = "patch failed with exit code " <> code
+
+-- | Read the exit status out of the remote arm's formatted output.
+--
+-- 'runRemote' folds a non-zero exit into the text as @[exit code: N]@
+-- ('formatExitResult') rather than returning the status, because most opcodes
+-- only want to show the model what a command printed. @patch@ is different:
+-- its exit status IS the outcome, and a failed hunk still prints
+-- @patching file …@ on stdout. So parse the annotation back out.
+--
+-- @Nothing@ means the remote @patch@ exited 0 (success); @Just msg@ is the
+-- failure to report.
+patchExitAnnotation :: Text -> Maybe Text
+patchExitAnnotation out = case status of
+    Nothing  -> Nothing
+    Just "0" -> Nothing
+    Just n   -> Just (patchFailure n body errText)
+  where
+    marker = "\n[exit code: "
+    (body, rest) = T.breakOn marker out
+    status
+      | T.null rest = Nothing
+      | otherwise   =
+          Just (T.takeWhile (/= ']') (T.drop (T.length marker) rest))
+    -- 'patch' explains failed hunks on stderr, which the remote arm appends
+    -- after stdout; keeping the tail preserves that text.
+    errText = rest
 
 -- | Run a fixed-argv program locally, capturing stdout + stderr as Text.
 -- @treat127AsMissing@: a 127 exit maps to 'Left ExecNotImplemented'
@@ -572,6 +657,46 @@ runLocalFixedArgv
   :: Bool -> [String] -> Maybe String -> IO (Either UntrustedErr Text)
 runLocalFixedArgv treat127AsMissing argv mCwd =
   runLocalFixedArgvEnv treat127AsMissing argv mCwd []
+
+-- | Run a fixed-argv program locally with @stdin@ fed from a 'ByteString',
+-- returning the child's raw 'ExitCode' alongside its stdout and stderr.
+--
+-- This is the local counterpart of the remote arm's @runRemoteStdin@. It
+-- exists for FILE_PATCH: @patch(1)@ reads the diff from stdin, and piping it
+-- means the unified diff never has to be written anywhere -- in particular
+-- never to a temporary file inside the agent's workspace.
+--
+-- Unlike 'runLocalFixedArgvEnv' this reports the 'ExitCode' rather than folding
+-- it into an @[exit code: N]@ annotation, and that difference is load-bearing
+-- for @patch@: a failed hunk exits non-zero while still printing
+-- @patching file …@ on stdout, and a malformed patch exits 2. Treating
+-- "produced some output" as success would report an unpatched file as patched.
+runLocalStdin
+  :: [String] -> ByteString
+  -> IO (Either UntrustedErr (ExitCode, Text, Text))
+runLocalStdin argv stdinBytes = do
+  let (program, args) = case argv of
+        (p : as) -> (p, as)
+        []       -> error "runLocalStdin: empty argv (unreachable)"
+  logExecDebug "[local stdin]" argv Nothing []
+  inherited <- getEnvironment
+  let cp = (proc program args)
+             { std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe
+             , env = Just inherited
+             , create_group = True
+             }
+  res <- try @IOException
+         (withManagedProcess cp $ \ph mIn hOut hErr -> do
+            case mIn of
+              Nothing  -> pure ()
+              Just hIn -> BS.hPut hIn stdinBytes >> hClose hIn
+            out <- readBounded hOut 50_000
+            err <- readBounded hErr 50_000
+            ec  <- waitForProcess ph
+            pure (ec, out, err))
+  pure $ case res of
+    Left ioErr -> Left (UeIo (T.pack (show ioErr)))
+    Right t    -> Right t
 
 -- | Run a fixed-argv program locally with env overrides. The @extras@
 -- are MERGED over the inherited environment ('getEnvironment'): the
@@ -785,26 +910,27 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
       let rel = T.unpack (getRemotePath rp)
       case mkSafePathRemoteAllowAbs (wsRootFromCfg sshCfg) rel of
         Left pe  -> pure (Left (UePath pe))
-        Right sp -> do
-          let absPath = getSafePath sp
-          -- Read remote (cat) → apply diff in-process → write remote via
-          -- a single SSH exec with stdin. The patched content is piped to
-          -- a remote sh -c that writes the temp + mv (atomic).
-          let readCmd = T.pack ("cat " <> shellQuote absPath)
-          rRead <- runRemoteShellText runner sshCfg readCmd
-          case rRead of
-            Left e       -> pure (Left e)
-            Right oldTxt -> case applyUnifiedDiff oldTxt patch of
-              Left applyErr -> pure (Left (UeIo applyErr))
-              Right newContent -> do
-                let tmpPath = absPath <> ".seal-patch-tmp"
-                    remoteSh = T.pack
-                      ("sh -c 'cat > " <> shellQuote tmpPath
-                       <> " && mv " <> shellQuote tmpPath
-                       <> " " <> shellQuote absPath <> "'")
-                    argv = sshExecArgv sshCfg remoteSh
-                res <- runRemoteStdin runner argv (TE.encodeUtf8 newContent)
-                pure (either (Left . UeExec) (const (Right ())) res)
+        Right sp -> case singleFilePatch patch of
+          Left err -> pure (Left (UeIo err))
+          Right () -> do
+            -- Delegate to the remote host's own patch(1), with the diff on
+            -- stdin. The file is never transported: the previous
+            -- cat -> apply-in-process -> tee path put the whole file through
+            -- this process, and the SSH transport caps a command's output at
+            -- 50 kB, so any file above that size was silently truncated,
+            -- patched from the truncated text, and written back corrupt. Now
+            -- the file stays on the remote disk and only the diff crosses the
+            -- wire, so that failure mode is gone rather than guarded against.
+            --
+            -- The command string is built from a fixed flag list plus the
+            -- confined SafePath, never from agent-supplied text.
+            let argv = sshExecArgv sshCfg (T.pack (unwords (patchArgv (getSafePath sp))))
+            res <- runRemoteStdin runner argv (TE.encodeUtf8 patch)
+            pure $ case res of
+              Left e -> Left (UeExec e)
+              Right out -> case patchExitAnnotation out of
+                Nothing  -> Right ()
+                Just msg -> Left (UeIo msg)
   , uioShellExec = \cmd mCwd ->
       let prefixCd p = "cd " <> shellQuote p <> " && "
       in case mCwd of
@@ -1146,224 +1272,6 @@ runRemoteShellStdinEnv runner cfg cdPart extras cmd =
          logExecDebug "[remote ssh -stdin]" argv Nothing extras
          res <- runRemoteStdin runner argv stdinPayload
          pure (either (Left . UeExec) Right res)
-
--- ---------------------------------------------------------------------------
--- Pure diff applier (lifted from Seal.ISA.Ops.File so the local AND remote
--- arms share the same patch logic without an opcode-module import cycle).
--- ---------------------------------------------------------------------------
-
--- | Apply a minimal unified diff to the original content. Returns
--- @Left errMsg@ if the patch is malformed or the context doesn't match;
--- @Right newContent@ on success. This is the same applier that lived in
--- 'Seal.ISA.Ops.File.applyUnifiedDiff' — lifted here so both arms share
--- one implementation.
---
--- The applier is **content-based**, not position-based: for each hunk it
--- extracts the old lines (context @ @ + removed @-@), searches for that
--- sequence in the file starting near the hunk header's line-number hint,
--- and splices in the new lines (context @ @ + added @+@). The line number
--- is a hint to disambiguate duplicate matches, NOT a trusted insertion
--- index — this is the design used by OpenCode (@seek@ in patch.ts) and
--- Hermes (@fuzzy_find_and_replace@). A position-based applier that
--- blindly @splitAt@s at the header's oldStart corrupts the file when:
---   * the model's line number is stale (file changed since it read it),
---   * an earlier hunk in the same patch shifted line numbers, or
---   * the model miscounted lines.
--- All three were observed in session 20260810-123133-477 ("The patch is
--- inserting lines at wrong positions").
-applyUnifiedDiff :: Text -> Text -> Either Text Text
-applyUnifiedDiff original patch =
-  let origLines  = T.lines original
-      patchLines = T.lines patch
-  in go origLines patchLines
-  where
-    -- All hunks apply against the ORIGINAL file's line numbering; we
-    -- thread the already-patched lines through 'go' so successive hunks
-    -- see a consistent view. The search-start hint is carried in the
-    -- accumulator so a later hunk's line-number hint still points into
-    -- the original's coordinate space (we never let an earlier hunk's
-    -- insertions/deletions shift a later hunk's target).
-    go origLines [] = Right (joinLines origLines)
-    go origLines (h : rest)
-      | T.isPrefixOf "@@ " h  = applyHunk origLines h rest
-      | T.isPrefixOf "--- " h = go origLines rest
-      | T.isPrefixOf "+++ " h = go origLines rest
-      | T.null h              = go origLines rest
-      | otherwise             = Left ("unexpected line in patch: " <> h)
-
-    applyHunk origLines header rest =
-      case parseHunkHeader header of
-        Left err -> Left err
-        Right (oldStart, mOldLen) ->
-          let (hunkLines, remainingPatch) = span isHunkLine rest
-              (oldLines, _newLines) = splitHunk hunkLines
-              -- The line-number hint is a 0-based index into the file
-              -- pointing at where the hunk's old lines BEGIN. For a
-              -- normal hunk (oldLen >= 1) that's oldStart-1 (1-based ->
-              -- 0-based). For a PURE-INSERT hunk (oldLen == 0) the
-              -- header's oldStart is the line AFTER which to insert
-              -- (1-based), so the 0-based insertion index is oldStart
-              -- itself (insert after that line). The @@ -0,0 +1,N @@
-              -- form (insert at start of empty file) gives oldStart=0,
-              -- which clamps to index 0.
-              isPureInsert = case mOldLen of
-                Just 0  -> True
-                Nothing -> null oldLines   -- short-form header; infer
-                _       -> False
-              hint = if isPureInsert
-                       then max 0 oldStart        -- insert after line oldStart
-                       else max 0 (oldStart - 1) -- replace starting at oldStart
-          in case findMatch origLines oldLines hint of
-               Left err -> Left err
-               Right idx ->
-                 let (before, atAndAfter) = splitAt idx origLines
-                     matched = take (length oldLines) atAndAfter
-                     after   = drop (length oldLines) atAndAfter
-                     -- Build the replacement: walk the hunk body and the
-                     -- matched file lines in parallel. For context (' ')
-                     -- lines we prefer the FILE's actual text (so a
-                     -- fuzzy match doesn't drag the patch's trailing
-                     -- whitespace into the file); for '+' lines we use
-                     -- the patch's text; '-' lines are dropped.
-                     replacement = spliceHunk hunkLines matched
-                 in go (before ++ replacement ++ after) remainingPatch
-
-    -- | Walk the hunk body and the matched file lines in parallel,
-    -- producing the replacement line list. Context (' ') lines take
-    -- the FILE's line (preserving the file's actual whitespace);
-    -- '+' lines take the patch's text; '-' and '\\' lines are dropped.
-    spliceHunk :: [Text] -> [Text] -> [Text]
-    spliceHunk = go'
-      where
-        go' [] _ = []
-        go' (l : ls) fileLines =
-          case T.uncons l of
-            Just (' ', _) -> case fileLines of
-              (f : fs) -> f : go' ls fs
-              []       -> go' ls []   -- shouldn't happen; findMatch guards
-            Just ('+', body') -> body' : go' ls fileLines
-            Just ('-', _) -> go' ls (drop 1 fileLines)
-            Just ('\\', _) -> go' ls fileLines
-            _ -> go' ls fileLines   -- empty/malformed: skip, keep file pos
-
-    -- | Split hunk body lines into (oldLines, newLines). Context lines
-    -- (' ' prefix) appear in BOTH; removed lines ('-') in old only;
-    -- added lines ('+') in new only. '\\' (no-newline-at-eof) and empty
-    -- lines are ignored.
-    splitHunk :: [Text] -> ([Text], [Text])
-    splitHunk ls =
-      let go' []         = ([], [])
-          go' (l : rest) =
-            case T.uncons l of
-              Just (' ', body) -> let (o, n) = go' rest in (body : o, body : n)
-              Just ('-', body) -> let (o, n) = go' rest in (body : o, n)
-              Just ('+', body) -> let (o, n) = go' rest in (o, body : n)
-              Just ('\\', _)   -> go' rest
-              _                -> go' rest  -- empty or malformed: skip
-      in go' ls
-
-    -- | Find the index in @lines@ where the @pattern@ sequence matches,
-    -- searching near the @hint@ first, then the whole file. Tries four
-    -- comparison strategies in order (exact -> rstrip -> trim ->
-    -- normalized) so trailing-whitespace and Unicode punctuation
-    -- differences don't cause a hard failure — mirrors OpenCode's
-    -- @seek@ fallback ladder. An empty pattern (pure-insert hunk) lands
-    -- at the hint index (insert after the hinted line).
-    findMatch :: [Text] -> [Text] -> Int -> Either Text Int
-    findMatch _    []     hint = Right hint
-    findMatch xs pat    hint =
-      case searchNear xs pat hint of
-        Just idx -> Right idx
-        Nothing  ->
-          case searchAll xs pat of
-            Just idx -> Right idx
-            Nothing  ->
-              Left ("FILE_PATCH: context not found near line "
-                      <> T.pack (show (hint + 1)) <> ":\n"
-                      <> T.intercalate "\n" pat)
-
-    searchNear xs pat hint =
-      let n      = length xs
-          plen   = length pat
-          -- Search outward from the hint: try hint, hint±1, hint±2, ...
-          -- so the closest match to the claimed line wins (disambiguates
-          -- duplicates by proximity to the hint).
-          offsets = concatMap (\d -> [hint + d, hint - d]) [0..(n - 1)]
-          valid  = filter (\i -> i >= 0 && i <= n - plen) offsets
-      in firstMatch xs pat valid
-
-    searchAll xs pat =
-      let n    = length xs
-          plen = length pat
-      in firstMatch xs pat [0 .. n - plen]
-
-    firstMatch _    _   []       = Nothing
-    firstMatch xs pat (i : is) =
-      if matchesAt xs pat i
-        then Just i
-        else firstMatch xs pat is
-
-    matchesAt xs pat i =
-      any (\cmp -> and (zipWith cmp (drop i xs) pat))
-           [exactEq, rstripEq, trimEq, normalizedEq]
-
-    exactEq a b = a == b
-    rstripEq a b = T.dropWhileEnd isSpace a == T.dropWhileEnd isSpace b
-    trimEq a b = T.dropWhile isSpace (T.dropWhileEnd isSpace a)
-              == T.dropWhile isSpace (T.dropWhileEnd isSpace b)
-    normalizedEq a b = normalize (trimLine a) == normalize (trimLine b)
-      where
-        trimLine = T.dropWhile isSpace . T.dropWhileEnd isSpace
-        normalize = T.map (\c -> if c == '\t' then ' ' else c)
-
-    isHunkLine l =
-      T.null l
-      || T.isPrefixOf " " l
-      || T.isPrefixOf "-" l
-      || T.isPrefixOf "+" l
-      || T.isPrefixOf "\\" l
-
-    -- | Join lines back into text, preserving the trailing newline if
-    -- the original had one (T.lines drops it; we re-add it so a file
-    -- ending in a newline round-trips).
-    joinLines [] = ""
-    joinLines ls = T.intercalate "\n" ls <> "\n"
-
-    parseHunkHeader h =
-      case T.stripPrefix "@@ -" h of
-        Nothing -> Left ("malformed hunk header: " <> h)
-        Just rest0 ->
-          let (oldStartStr, afterOld) = breakNum rest0
-              (oldLenStr, afterOldLen) = breakLen afterOld
-              afterPlus0 = T.dropWhile (/= '+') afterOldLen
-              afterPlus  = T.drop 1 afterPlus0
-              (newStartStr, _) = breakNum afterPlus
-              oldStart = readMaybe (T.unpack oldStartStr) :: Maybe Int
-              _newStart = readMaybe (T.unpack newStartStr) :: Maybe Int
-          in case oldStart of
-               Just os_ -> Right (os_, readMaybe (T.unpack oldLenStr) :: Maybe Int)
-               Nothing  -> Left ("malformed hunk header numbers: " <> h)
-      where
-        breakNum :: Text -> (Text, Text)
-        breakNum s =
-          let (digits, rest) = T.span isDigit s
-          in case T.uncons rest of
-               Just (',', rest') -> (digits, T.dropWhile isDigit rest')
-               _                 -> (digits, rest)
-        -- | After the oldStart number, an optional @,len@ may follow.
-        -- Return the len string (empty if the short form was used) and
-        -- the rest after the @,len@ (or after the start number if short
-        -- form). The length is informational (the content search is the
-        -- source of truth); we keep it only for diagnostics.
-        breakLen :: Text -> (Text, Text)
-        breakLen s =
-          case T.uncons s of
-            Just (',', rest) -> T.span isDigit rest
-            _                -> ("", s)
-        readMaybe :: String -> Maybe Int
-        readMaybe s = case reads s :: [(Int, String)] of
-          [(n, _)] -> Just n
-          _        -> Nothing
 
 -- | Build a 'LineWindow' from raw text (the remote arm returns raw
 -- content via @cat@; the opcode renders it just like the local arm).
