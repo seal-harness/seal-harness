@@ -331,9 +331,11 @@ So every sink reads the same `secretOpcodes` constant:
 
 `secretOpNames` stays where it is and keeps its one caller in `TurnEngine`; the
 handle's union-only setter means passing it can only ever confirm the floor, never
-lower it. **Spec 22b** pins that the debug writers and the prompt use the same
-set the transcript does: a test asserts every sink's set equals `secretOpcodes`,
-so a future edit that swaps one sink to a registry view goes RED.
+lower it. **Spec 22b** pins this behaviourally: it inspects the bytes a `Loop.hs` call site
+writes (observable) and checks that a registry omitting `SECRET_MANAGE` does not
+stop the transcript handle redacting (proving the seed is not the registry view).
+An earlier draft said "a test asserts every sink's set equals `secretOpcodes`" —
+unobservable, since the handle exports only a setter, and deleted in round 5.
 
 ## 5. What this design does NOT do
 
@@ -379,7 +381,7 @@ renders, without editing the filter.
 | `src/Seal/Session/Search.hs` | route the placeholder through the shared constant (no behaviour change) |
 | `test/Seal/Handles/TranscriptSpec.hs` | rule + entry + property specs |
 | `test/Seal/Agent/Runtime/Delegation/WorkerSpec.hs` | the two committed RED specs (14–17) — already written |
-| `test/Seal/ISA/RegistrySpec.hs` | `secretOpcodes` membership, pinned where it is trivially observable (spec 16) |
+| `test/Seal/ISA/RegistrySpec.hs` | `secretOpcodes` membership, pinned where it is trivially observable (an unnumbered companion to spec 16, which lives in `WorkerSpec`) |
 | `test/Seal/ISA/Ops/SessionSpec.hs` | spec 18 (read path) |
 | `test/Seal/Agent/LoopSpec.hs` | debug-file and prompt specs |
 | `CHANGELOG.md` | user-visible statement, the rotation instruction, the `value`-key change, and the child capability removal |
@@ -408,11 +410,13 @@ did not; both are replaced.
 4. `action` outside the enum, missing, or non-string → dropped.
 5. `name` at exactly 128 chars survives; 129 is dropped; non-string `name`
    dropped whole.
-6. Non-object input (`null`, number, bool, bare string, `{}`) → placeholder.
+6. Non-object input (`null`, number, bool, bare string) → placeholder. An
+   **empty object** is still an `Object`: `{}` → `{}` (no audit fields survive
+   because there were none), per the shape clause. Round-5 designer caught the
+   earlier grouping of `{}` with non-objects as a contradiction.
 7. Duplicate JSON keys: a canary in the discarded duplicate never reaches disk.
 8. Redaction is **idempotent** (`f . f == f`) — required, because the writer
    diffs redacted-against-redacted.
-9. Placeholder-shaped input is stable.
 10. A canary needing JSON escaping / containing invalid UTF-8 writes no
     partial leak.
 11. Non-secret opcode argument and result **unchanged** — compared as decoded
@@ -482,12 +486,14 @@ did not; both are replaced.
     non-streaming ones emit no deltas and would pass while disk leaked.
 20. Gate evidence carries the redacted input, **and** the confirmation prompt
     handed to `ccPrompt` carries it too.
-21. Non-secret opcodes unchanged in both.
+21. Non-secret opcodes unchanged in both, **including a non-secret *streaming*
+    opcode's `StreamToolDelta` chunks surviving in `responses.jsonl`** — the
+    twin of 19's drop rule, so the inverted rule is proved not to over-drop.
 22. `itwSetSecretOps` is union-only: a narrower set cannot reduce the seed.
 22b. **One set, not two**, asserted *behaviourally* rather than by reading the
     set (the handle exports only the setter, so set equality is unobservable).
-    Two halves: (i) the debug writers and the prompt receive `secretOpcodes` —
-    asserted directly, since each is a function of a `Set OpName` argument;
+    Two halves: (i) a `Loop.hs` call site is driven and the bytes it writes are inspected, so the
+    assertion is on observable output, not on the argument a function was handed;
     (ii) a test registry that omits `SECRET_MANAGE` must NOT stop the transcript
     handle redacting, which proves the seed does not come from the registry view.
 23. `entries.jsonl` for `get`/`delete`/`list` carries a redacted input; and an
