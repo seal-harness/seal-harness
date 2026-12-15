@@ -339,3 +339,44 @@ reported "0 of 472 derivations substitutable" by querying `.drv` hashes. Drv
 paths are almost never on a binary cache; *outputs* are. Always resolve
 `nix-store -q --outputs <drv>` (and note that a derivation may have several
 outputs, each cached independently — `ghc-9.12.4` above is three of them).
+## 10. Status of the plan (as of 2026-12-15 evening)
+
+| # | Item | State |
+|---|---|---|
+| 1 | Test suite via `.#checks` (share the library compile) | **in progress** by a separate session; not landed |
+| 2 | Drop HPC from the PR gate → nightly | **landed**, draft PR #457 |
+| 3 | Nix store population / cache wiring | **in progress** by a separate session; §9 is the diagnosis it is working from |
+| 4 | Split the gate into parallel jobs | not started — blocked on 3 |
+| 5 | Path-filter browser/visual layers | not started |
+
+### What item 2 actually removed
+
+`gate.yml` no longer runs `cabal test --enable-coverage`; it runs
+`cabal test`. The HPC report, job summary and Pages staging moved verbatim into
+`.github/workflows/nightly.yml` (03:17 UTC + `workflow_dispatch`).
+
+This is the smallest of the four levers in absolute terms — it removes the
+instrumentation overhead (+43 % of the test step's compile) rather than the
+step itself — but it was the lowest risk and it unblocks item 1, which replaces
+that same step.
+
+**A latent bug this surfaced, now fixed:** `ci.yml`'s Pages job deleted
+`deploy/coverage/main` *before* testing whether the incoming artifact had a
+`new-coverage/` directory. With coverage removed from the gate, every merge to
+`main` would have wiped the published report and published nothing. The delete
+is now inside the conditional. Worth noting as a pattern: the original code
+would also have wiped the report on any run where the coverage step failed —
+the move just made that the normal case instead of an exception.
+
+### What is deliberately still unknown
+
+- Item 1's sandbox feasibility. The test suite shells out to `git`, `tmux`,
+  `rg`, `ssh-*` and `ps`, and writes to `$HOME`; the `-check` derivation has
+  none of those in its inputs and gets `HOME=/homeless-shelter`. Adding them to
+  the check derivation's `buildInputs` and setting `HOME=$TMPDIR` is the
+  expected fix, but it has not been proven to make the suite pass.
+- Whether §9.1 (`ghc912` vs `ghc9122`) is real. I confirmed the compiler that
+  `ghc912` produces is on our S3 bucket but 404 from `cache.iog.io`, and that
+  haskell.nix's `bootstrap.nix` defines `ghc9121`/`ghc9122`/`ghc9123`/`ghc9124`
+  but no bare `ghc912`. How `ghc912` resolves, and whether switching the pin
+  would substitute from iog, is not yet answered.
