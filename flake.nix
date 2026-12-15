@@ -401,6 +401,146 @@
 
         flake = pkgs.sealHarnessProject.flake { };
 
+        # ─────────────────────────────────────────────────────────────────
+        # Test-suite check derivation, as CI runs it.
+        #
+        # `.#checks.<system>.'seal-harness:test:tests'` depends on the SAME
+        # `seal-harness-lib-*` derivations that `nix build .` produces, so the
+        # library is compiled once per job instead of twice by two build
+        # systems that share nothing (haskell.nix in /nix/store, cabal in
+        # dist-newstyle). Verified by derivation hash:
+        #
+        #   $ nix derivation show $(nix path-info --derivation .) ...
+        #     -> .../4835i0jskbfm8xcgfyzi50d0qi0pkrpp-seal-harness-lib-seal-harness-0.1.0.0.drv
+        #   $ nix build --dry-run .#checks.$system.'seal-harness:test:tests'
+        #     -> ...the same 4835i0j... drv...
+        #
+        # See docs/superpowers/plans/2026-12-15-ci-speed-plan.md §3.
+        # ─────────────────────────────────────────────────────────────────
+        #
+        # The suite shells out to real programs — it is an integration suite,
+        # not a pure unit suite — so the check derivation needs them on PATH.
+        # Without this it does not merely fail: specs that guard with
+        # `findExecutable` and call `pendingWith` would report as *pending*,
+        # which is a silently skipped test. Measured on aarch64-darwin with the
+        # stock derivation: 6553 examples, 154 failures, 94 pending (against
+        # 0 failures / 46 pending under `cabal test`). The 154 broke down as
+        # 18 `git: posix_spawnp: does not exist`, 5 more git through
+        # readCreateProcessWithExitCode, 3 ssh-keygen, 2 ssh-agent, 1 rg, and
+        # 57 `/homeless-shelter: createDirectory: permission denied`.
+        #
+        # `overrideAttrs` (not a fresh derivation) is deliberate: it changes
+        # only this derivation's own inputs, so the library derivations it
+        # depends on — the ones `nix build` already produced — are untouched
+        # and the shared compile is still a cache hit.
+        testCheck = flake.checks."seal-harness:test:tests";
+
+        sealedTestCheck = testCheck.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
+            # Version control: the clone/branch/diff specs run real
+            # `git init --bare`, `git add`, `git commit` in temp dirs.
+            pkgs.git
+            # `gh` for the BIN_EXEC credential-injection specs, and the SSH
+            # transport (`ssh`, `ssh-keygen`, `ssh-agent`, `ssh-keyscan`,
+            # `sshd`) that Seal.Tools.Ssh.Agent, Seal.Session.Workdir and
+            # Seal.TestHelpers.ApiTestHarness drive for real.
+            pkgs.gh
+            pkgs.openssh
+            # `rg` — Seal.Session.Search's ripgrep tier and SEARCH_FILES.
+            pkgs.ripgrep
+            # `ps` — Seal.TestHelpers.SshAgentGuard asks ps whether a leaked
+            # ssh-agent is still alive. Without it the guard degrades to a
+            # no-op instead of failing, which is the wrong way to be silent.
+            pkgs.procps
+            # `tmux` — Seal.Harness.Tmux / TmuxIOSpec and the gateway's
+            # session multiplexing.
+            pkgs.tmux
+            # Vault crypto specs (age, age-keygen, age-plugin-*).
+            pkgs.age
+            pkgs.age-plugin-yubikey
+            # `ollama` — the readiness probe runs the real binary when present.
+            pkgs.ollama
+            # `codegraph` and `engram` are in the dev shell's buildInputs, so
+            # `cabal test` runs with them on PATH and their specs are live.
+            # Leave them out here and five specs silently turn into
+            # `pendingWith "… not found on PATH"` — the exact "silently
+            # skipped test" this step must not introduce. Qualify the
+            # attributes the same way flake.nix's shell.buildInputs does, for
+            # the same recursive-attrset reason documented there.
+            pkgs.seal-codegraph
+            pkgs.engram
+            # Helpers used by ops and scripts under test.
+            pkgs.curl
+            pkgs.jq
+            pkgs.sqlite
+            pkgs.openssl
+            pkgs.rsync
+            pkgs.which
+          ];
+          # `$HOME` in the nix build sandbox is /homeless-shelter, which does
+          # not exist and cannot be created: 57 specs failed with
+          # `createDirectory: permission denied (Read-only file system)`.
+          # They write config/state/vault fixtures under the home directory,
+          # which is exactly what a real run does — so point HOME at the
+          # writable build dir rather than teaching them to avoid it.
+          preCheck = (old.preCheck or "") + ''
+            export HOME="$TMPDIR"
+            mkdir -p "$HOME"
+            # Three specs compare a compile-time `file-embed`ded copy of a
+            # template or skill against the same file on disk, resolving the
+            # tree from `getCurrentDirectory` *at compile time*. Under
+            # `cabal test` that is the repo root and exists; here it is the
+            # nix build directory, deleted when the build ends, so the walk
+            # found nothing and the specs' own anti-vacuity guards failed.
+            # `Seal.TestHelpers.SourceTree` prefers the baked path and falls
+            # back to this variable; pass the unpacked source.
+            export SEAL_TEST_SOURCE_ROOT="$PWD"
+          '';
+          # Run the suite with stderr captured, not inherited.
+          #
+          # Nix streams a builder's stderr straight through, so inside the
+          # sandbox `hIsTerminalDevice stderr` answers True. That is not how
+          # the suite runs under `cabal test` in CI, where stderr is a log
+          # pipe, and three specs depend on the difference: the
+          # `seal access-control enroll` stdout-contract specs set their
+          # expectation from `interactive <- hIsTerminalDevice stderr` and skip
+          # writing the 0600 token file when it looks interactive. Under nix
+          # they then read a token file that was deliberately never written and
+          # fail with `enrollment-token: openFile: does not exist`.
+          #
+          # Redirecting to a file restores the CI-faithful premise (and keeps
+          # every byte of output, which is replayed below). This is a genuine
+          # environment difference between the two runners, not a test to
+          # weaken: the specs are asserting real behaviour — a token is only
+          # spilled to disk when stderr cannot show it to a human.
+          # The substitution keeps haskell.nix's own layout (the `lndir` of
+          # the test binary, which this attrset cannot otherwise name) and
+          # changes only how the suite is invoked.
+          buildPhase = lib.replaceStrings
+            [ " $drv/bin/tests  | tee $out/test-stdout\n" ]
+            [ ''
+               $drv/bin/tests > $out/test-stdout 2> $out/test-stderr || {
+                status=$?
+                cat $out/test-stdout $out/test-stderr
+                exit $status
+              }
+              cat $out/test-stdout $out/test-stderr
+            '' ]
+            (old.buildPhase or "");
+          # The suite streams per-test timings to `test-timings.txt` in its
+          # startup CWD (an absolute path, resolved before any spec changes
+          # directory — see Seal.TestHelpers.TimingFormatter). Under
+          # `cabal test` that file landed in the workspace and gate.yml's
+          # "Post test timing summary" step read it. Here the build directory
+          # is discarded, so export the files with the check result and let the
+          # workflow read them from the store path instead.
+          postCheck = (old.postCheck or "") + ''
+            for f in test-timings.txt currently-running.txt; do
+              [ -f "$f" ] && cp "$f" "$out/$f" || true
+            done
+          '';
+        });
+
       in flake // {
         packages = {
           # `nix build` produces the seal executable.
@@ -431,8 +571,9 @@
           static = staticExe;
         };
 
-        # `nix build .#checks` runs the test suite.
-        checks = flake.checks;
+        checks = flake.checks // {
+          "seal-harness:test:tests" = sealedTestCheck;
+        };
 
         devShells.default = pkgs.sealHarnessShellProject.shell;
       });

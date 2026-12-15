@@ -201,8 +201,25 @@ jobs:
       - name: Lint (hlint)
         run: nix develop --command hlint src/ test/
 
-      - name: Run Haskell tests with coverage
-        run: nix develop --command cabal test --enable-coverage
+      # The suite runs as a Nix check derivation, not through `cabal test`.
+      #
+      # This is the whole point of the step: `.#checks.<system>.'seal-
+      # harness:test:tests'` depends on the SAME `seal-harness-lib-*`
+      # derivations the "Build" step above just produced, so the library is
+      # compiled once per job. `cabal test` compiled the same 256 library
+      # modules a second time, into dist-newstyle, sharing nothing with the
+      # nix store — Linux 1237 s, macOS 1648 s per job. Verified by derivation
+      # hash that the library input is byte-identical between `nix build .` and
+      # the check; see docs/superpowers/plans/2026-12-15-ci-speed-plan.md §3.
+      #
+      # `-o result-tests` rather than the default `./result`: this step must
+      # not clobber the `./result` symlink the Build step created, because the
+      # smoke test and gen-openapi steps below execute ./result/bin/seal.
+      #
+      # The result is a store path, so `push-cache` can substitute it on a
+      # later run instead of re-executing the suite.
+      - name: Run Haskell tests (nix check)
+        run: nix build --print-build-logs -o result-tests '.#checks.${{ inputs.system }}."seal-harness:test:tests"'
 
       # ───────────────────────────────────────────────────────────────────
       # The hardened build (done-when 15: `make check` passes INCLUDING
@@ -346,6 +363,13 @@ jobs:
       - name: Post test timing summary
         if: always()
         run: |
+          # The suite ran inside a Nix build, so its timing files are in the
+          # check result rather than the workspace (see the postCheck hook in
+          # flake.nix). Copy them out so the rest of this step is unchanged.
+          if [ -d result-tests ]; then
+            cp -f result-tests/test-timings.txt result-tests/currently-running.txt . 2>/dev/null || true
+          fi
+
           {
             echo "## Test Case Timing Report"
             echo ""
