@@ -47,24 +47,32 @@ module Seal.Tools.Exec.UntrustedIO
   , redactEnv
   ) where
 
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, bracket, catch, try)
+import Control.Monad (void)
 import Data.ByteString qualified as BS
 import Data.Char (isDigit, isSpace)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (canonicalizePath, createDirectoryIfMissing, renameFile)
+import System.Directory
+  ( canonicalizePath, createDirectoryIfMissing, getFileSize, removeFile
+  , renameFile )
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, (</>))
-import System.IO (hClose, hFileSize)
+import GHC.IO.Handle (hDuplicate)
+import System.IO (Handle, hClose, hFileSize, openBinaryFile, IOMode (ReadMode))
 import System.IO.Error (isAlreadyExistsError)
-import System.Posix.Files (getSymbolicLinkStatus, isDirectory)
+import System.Posix.Files
+  ( getFileStatus, getSymbolicLinkStatus, isDirectory, isRegularFile )
 import System.Posix.IO
-  ( OpenFileFlags (..), OpenMode (..), defaultFileFlags, fdToHandle, openFd )
+  ( OpenFileFlags (..), OpenMode (..), createPipe, defaultFileFlags, fdToHandle
+  , openFd )
 import System.Process
   ( CreateProcess (..), StdStream (..), proc, waitForProcess
   )
@@ -85,7 +93,11 @@ import Seal.Tools.Args
   , mkShellCommand, textBinArg, textBinName, textSearchPattern, textShellCommand
   )
 import Seal.Tools.Exec.Proc
-  ( readBounded, withManagedProcess )
+  ( readBoundedMaybe, withManagedProcess )
+import Seal.Tools.Exec.Capture
+  ( CaptureOutput (..), CaptureResult (..), CaptureRole (..), CaptureSpec (..)
+  , ExecOutput (..), captureBaseName, emptyCaptureResult, noCapture
+  , relativizeCapturePath, renderCapture, resolveToken )
 import Seal.Tools.Exec.Remote
   ( RemoteRunner (..), runRemoteShell
   , runRemoteStdin, sshExecArgv, sshExecArgvForwarding
@@ -135,12 +147,13 @@ data UntrustedIO = UntrustedIO
     -- an optional SafePath-confined cwd. Returns stdout (+ exit
     -- annotation) or a structured error.
 
-  , uioBinExec     :: BinName -> [BinArg] -> Maybe RemotePath
-                   -> IO (Either UntrustedErr Text)
-    -- ^ Run a named binary (no shell, fixed argv) with an optional cwd.
-    -- A relative 'RemotePath' is SafePath-confined to the workspace root;
-    -- an absolute 'RemotePath' is passed through verbatim (not confined).
-    -- Returns stdout or error.
+  , uioBinExec     :: CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath
+                   -> IO (Either UntrustedErr ExecOutput)
+    -- ^ Run a named binary (no shell, fixed argv) with an optional cwd,
+    -- capturing the streams the 'CaptureSpec' names. A relative 'RemotePath'
+    -- is SafePath-confined to the workspace root; an absolute one is passed
+    -- through verbatim (not confined). 'noCapture' reproduces the previous
+    -- behaviour exactly.
 
   , uioProcessList :: IO (Either UntrustedErr Text)
     -- ^ List processes on the untrusted plane (bounded output).
@@ -184,17 +197,17 @@ data UntrustedIO = UntrustedIO
     -- for deploy-key ops (the only credential kind that needs the
     -- agent + known_hosts).
 
-  , uioBinExecEnv :: [(String, String)] -> BinName -> [BinArg]
+  , uioBinExecEnv :: [(String, String)] -> CaptureSpec -> BinName -> [BinArg]
                  -> Maybe RemotePath
-                 -> IO (Either UntrustedErr Text)
+                 -> IO (Either UntrustedErr ExecOutput)
     -- ^ Like 'uioBinExec' but with env overrides (same merge strategy as
     -- 'uioShellExecEnv') and an optional cwd. Used by the PAT clone path
     -- (@http.extraHeader@ is an argv element, but the env override is
     -- still needed for @GIT_TERMINAL_PROMPT=0@).
 
   , uioBinExecGitEnv :: [(String, String)] -> Maybe BS.ByteString
-                   -> BinName -> [BinArg] -> Maybe RemotePath
-                   -> IO (Either UntrustedErr Text)
+                   -> CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath
+                   -> IO (Either UntrustedErr ExecOutput)
     -- ^ Like 'uioBinExecEnv' but with optional @known_hosts@ content for
     -- the REMOTE deploy-key path (mirrors 'uioShellExecGitEnv'). The
     -- local arm delegates to 'uioBinExecEnv' (ignoring the content). The
@@ -350,15 +363,15 @@ mkLocalUntrustedIO wsRoot =
   , uioShellExec = \cmd mCwd ->
       let argv = ["/bin/sh", "-c", T.unpack (textShellCommand cmd)]
       in case mCwd of
-           Nothing -> runLocalFixedArgv False argv (Just wsRootPath)
+           Nothing -> runLocalFixedArgv wsRoot False argv (Just wsRootPath)
            Just rp -> case mkSafePathRemote wsRoot (T.unpack (getRemotePath rp)) of
              Left pe  -> pure (Left (UePath pe))
-             Right sp -> runLocalFixedArgv False argv (Just (getSafePath sp))
-  , uioBinExec = \bin bargs mCwd ->
+             Right sp -> runLocalFixedArgv wsRoot False argv (Just (getSafePath sp))
+  , uioBinExec = \cs bin bargs mCwd ->
       let argv = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
       in case resolveBinCwd wsRoot mCwd of
            Left pe       -> pure (Left (UePath pe))
-           Right cwdAbs -> runLocalFixedArgv True argv (Just cwdAbs)
+           Right cwdAbs -> runLocalFixedArgvEnv wsRoot True cs argv (Just cwdAbs) []
   , uioProcessList =
       case mkShellCommand "ps -o pid=,cmd=" of
         Left _   -> pure (Left (UeExec ExecNotImplemented))
@@ -379,25 +392,25 @@ mkLocalUntrustedIO wsRoot =
   , uioShellExecEnv = \extras cmd mCwd ->
       let argv = ["/bin/sh", "-c", T.unpack (textShellCommand cmd)]
       in case mCwd of
-           Nothing -> runLocalFixedArgvEnv False argv (Just wsRootPath) extras
+           Nothing -> fmap (fmap eoInline) (runLocalFixedArgvEnv wsRoot False noCapture argv (Just wsRootPath) extras)
            Just rp -> case mkSafePathRemote wsRoot (T.unpack (getRemotePath rp)) of
              Left pe  -> pure (Left (UePath pe))
-             Right sp -> runLocalFixedArgvEnv False argv (Just (getSafePath sp)) extras
+             Right sp -> fmap (fmap eoInline) (runLocalFixedArgvEnv wsRoot False noCapture argv (Just (getSafePath sp)) extras)
   , uioShellExecGitEnv = \extras _knownHosts cmd mCwd ->
       -- Local arm: the known_hosts temp file is already written by
       -- resolveCloneTarget (cdIsRemote=False path); ignore the content
       -- + delegate to uioShellExecEnv.
       uioShellExecEnv (mkLocalUntrustedIO wsRoot) extras cmd mCwd
-  , uioBinExecEnv = \extras bin bargs mCwd ->
+  , uioBinExecEnv = \extras cs bin bargs mCwd ->
       let argv = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
       in case resolveBinCwd wsRoot mCwd of
            Left pe       -> pure (Left (UePath pe))
-           Right cwdAbs -> runLocalFixedArgvEnv True argv (Just cwdAbs) extras
-  , uioBinExecGitEnv = \extras _mKnownHosts bin bargs mCwd ->
+           Right cwdAbs -> runLocalFixedArgvEnv wsRoot True cs argv (Just cwdAbs) extras
+  , uioBinExecGitEnv = \extras _mKnownHosts cs bin bargs mCwd ->
       -- Local arm: the known_hosts temp file is already written by
       -- resolveCloneTarget (cdIsRemote=False path); ignore the content
-      -- + delegate to uioBinExecEnv.
-      uioBinExecEnv (mkLocalUntrustedIO wsRoot) extras bin bargs mCwd
+      -- + delegate to uioBinExecEnv (the spec survives the delegation).
+      uioBinExecEnv (mkLocalUntrustedIO wsRoot) extras cs bin bargs mCwd
   , uioWriteUpload = writeUploadLocal wsRoot
   , uioReadUpload = readUploadLocal wsRoot
   }
@@ -569,9 +582,11 @@ patchLocal sp patch = do
 -- annotation. Any 'IOException' becomes 'Left ExecNotImplemented'.
 -- No env overrides — delegates to 'runLocalFixedArgvEnv' with @[]@.
 runLocalFixedArgv
-  :: Bool -> [String] -> Maybe String -> IO (Either UntrustedErr Text)
-runLocalFixedArgv treat127AsMissing argv mCwd =
-  runLocalFixedArgvEnv treat127AsMissing argv mCwd []
+  :: WorkspaceRoot -> Bool -> [String] -> Maybe String
+  -> IO (Either UntrustedErr Text)
+runLocalFixedArgv wsRoot treat127AsMissing argv mCwd =
+  fmap (fmap eoInline)
+       (runLocalFixedArgvEnv wsRoot treat127AsMissing noCapture argv mCwd [])
 
 -- | Run a fixed-argv program locally with env overrides. The @extras@
 -- are MERGED over the inherited environment ('getEnvironment'): the
@@ -582,37 +597,338 @@ runLocalFixedArgv treat127AsMissing argv mCwd =
 -- non-secret values); the secret lives only in the forwarded agent's
 -- memory.
 runLocalFixedArgvEnv
-  :: Bool -> [String] -> Maybe String -> [(String, String)]
-  -> IO (Either UntrustedErr Text)
-runLocalFixedArgvEnv treat127AsMissing argv mCwd extras = do
-  let (program, args) = case argv of
-        (p : as) -> (p, as)
-        []       -> error "runLocalFixedArgvEnv: empty argv (unreachable)"
-  logExecDebug "[local]" argv mCwd extras
-  inherited <- getEnvironment
-  let env' = Just (mergeEnv inherited extras)
-      cp = (proc program args)
-              { std_in = NoStream, std_out = CreatePipe, std_err = CreatePipe
-              , cwd = mCwd, env = env'
-              , create_group = True
-              }
-      -- ^ @create_group = True@ puts the child in its own POSIX process
-      -- group so 'withManagedProcess' can kill the whole group on cleanup
-      -- (SIGTERM → grace → SIGKILL). This prevents orphans when the
-      -- dispatch wrapper cancels the Haskell worker thread.
-      maxOutput = 50_000  -- bounded output cap (Task 4, matches ttcMaxOutputBytes)
-  res <- try @IOException
-         (withManagedProcess cp $ \ph _mIn hOut hErr -> do
-            out <- readBounded hOut maxOutput
-            err <- readBounded hErr maxOutput
-            ec  <- waitForProcess ph
-            pure (ec, out, err))
-  pure $ case res of
-    Left _ioErr                     -> Left (UeExec ExecNotImplemented)
-    Right (ExitSuccess, out, _)    -> Right out
-    Right (ExitFailure 127, _, _)
-      | treat127AsMissing           -> Left (UeExec ExecNotImplemented)
-    Right (ExitFailure n, out, err) -> Right (formatExitResult n out err)
+  :: WorkspaceRoot -> Bool -> CaptureSpec -> [String] -> Maybe String
+  -> [(String, String)]
+  -> IO (Either UntrustedErr ExecOutput)
+runLocalFixedArgvEnv wsRoot treat127AsMissing cs argv mCwd extras
+  | csCapture cs == CaptureNone && isNothing (csStdin cs) = plain
+  | otherwise = capturing
+  where
+    (program, args) = case argv of
+      (p : as) -> (p, as)
+      []       -> error "runLocalFixedArgvEnv: empty argv (unreachable)"
+
+    -- The unchanged path (requirement 13): no capture, no stdin redirection.
+    -- Keeps the bounded reads and the success shape (bare stdout, no exit
+    -- annotation) exactly as before.
+    plain = do
+      logExecDebug "[local]" argv mCwd extras
+      inherited <- getEnvironment
+      let env' = Just (mergeEnv inherited extras)
+          cp = (proc program args)
+                  { std_in = NoStream, std_out = CreatePipe, std_err = CreatePipe
+                  , cwd = mCwd, env = env', create_group = True }
+      res <- try @IOException
+             (withManagedProcess cp $ \ph _mIn mOut mErr -> do
+                out <- readBoundedMaybe mOut 50_000
+                err <- readBoundedMaybe mErr 50_000
+                ec  <- waitForProcess ph
+                pure (ec, out, err))
+      pure $ case res of
+        Left _ioErr                     -> Left (UeExec ExecNotImplemented)
+        Right (ExitSuccess, out, _)     -> Right (ExecOutput out emptyCaptureResult 0)
+        Right (ExitFailure 127, _, _)
+          | treat127AsMissing           -> Left (UeExec ExecNotImplemented)
+        Right (ExitFailure n, out, err) ->
+          Right (ExecOutput (formatExitResult n out err) emptyCaptureResult n)
+
+    capturing = do
+      logExecDebug "[local]" argv mCwd extras
+      inherited <- getEnvironment
+      let env' = Just (mergeEnv inherited extras)
+      eIn <- localStdin wsRoot (csStdin cs)
+      case eIn of
+        Left e -> pure (Left e)
+        Right mInH -> do
+          eFiles <- openCaptureFiles wsRoot cs
+          case eFiles of
+            Left e -> pure (Left e)
+            Right files -> bracket (pure files) closeCaptureFiles $ \fs -> do
+              -- The capture handles are opened before the child runs and closed
+              -- after, so the timeout path (a cancellation path) cannot leak
+              -- them. 'createProcess' returns Nothing for a stream fed by
+              -- UseHandle, which is why withManagedProcess takes Maybe.
+              (stdOutStream, stdErrStream) <- captureStreams cs fs
+              res <- try @IOException
+                     (withManagedProcess
+                        ((proc program args)
+                          { std_in  = maybe NoStream UseHandle mInH
+                          , std_out = stdOutStream
+                          , std_err = stdErrStream
+                          , cwd = mCwd, env = env', create_group = True })
+                        (\ph _mInH mOutH mErrH -> do
+                           -- Order matters, and getting it wrong is silent:
+                           -- the child's writes land only after it exits, so
+                           -- sizes and pipe reads must follow waitForProcess.
+                           -- (Reading first reported 0 bytes for every stream.)
+                           ec <- waitForProcess ph
+                           (outTxt, mOutCr) <- readOne wsRoot cs fs (cfOut fs) mOutH
+                           (errTxt, mErrCr) <-
+                             if cfCombined fs
+                               -- One file holds both streams; naming it once
+                               -- and reporting one size is what the reply shows.
+                               then pure ("", mOutCr)
+                               else readOne wsRoot cs fs (cfErr fs) mErrH
+                           pure (ec, outTxt, mOutCr, errTxt, mErrCr)))
+              pure $ case res of
+                Left _ioErr -> Left (UeExec ExecNotImplemented)
+                Right (ExitFailure 127, _, _, _, _)
+                  | treat127AsMissing -> Left (UeExec ExecNotImplemented)
+                Right (ec, outTxt, mOutCr, errTxt, mErrCr) ->
+                  let code = case ec of ExitSuccess -> 0; ExitFailure n -> n
+                      cr = CaptureResult (csCapture cs) mOutCr mErrCr
+                  in Right (ExecOutput (renderCapture cr outTxt errTxt code) cr code)
+
+-- ---------------------------------------------------------------------------
+-- Local capture: opening, redirecting, reading back
+-- ---------------------------------------------------------------------------
+
+-- | The handles a capturing exec opened, so cleanup closes exactly those.
+data CaptureFiles = CaptureFiles
+  { cfOut :: Maybe (Handle, FilePath)   -- ^ the file this stream is written to
+  , cfErr :: Maybe (Handle, FilePath)   -- ^ stderr's own file (Nothing in
+                                        --   combined mode or when not captured)
+  , cfCombined :: Bool
+  , cfPipe :: Maybe (IORef Handle)      -- ^ combined mode: the shared pipe's
+                                        --   read end, filled in when the streams
+                                        --   are built (it cannot exist before)
+  }
+
+-- | Whether a stream is redirected to a file for this spec.
+capturesOut, capturesErr :: CaptureSpec -> Bool
+capturesOut cs = csCapture cs `elem` [CaptureStdout, CaptureBoth, CaptureBothCombined]
+capturesErr cs = csCapture cs `elem` [CaptureStderr, CaptureBoth, CaptureBothCombined]
+
+-- | Open the capture file(s) this spec needs, creating @<workdir>/tmp@ first.
+--
+-- The order matters: 'mkSafePathForWriteAllowAbs' canonicalizes the parent and
+-- fails with 'PathDoesNotExist' when it is missing, so resolving @tmp/x@ before
+-- @tmp/@ exists fails on the first capture in a fresh workdir.
+--
+-- Each file is opened @O_CREAT|O_EXCL|O_NOFOLLOW@ at @0600@. A collision is a
+-- refusal (requirements amendment A1), never a retry and never a clobber.
+openCaptureFiles :: WorkspaceRoot -> CaptureSpec -> IO (Either UntrustedErr CaptureFiles)
+openCaptureFiles wsRoot cs
+  | not (capturesOut cs) && not (capturesErr cs) =
+      pure (Right (CaptureFiles Nothing Nothing False Nothing))
+  | otherwise = do
+      eTmp <- ensureTmpDir wsRoot
+      case eTmp of
+        Left e -> pure (Left e)
+        Right tmpDir -> do
+          tok <- resolveToken cs
+          let combined = csCapture cs == CaptureBothCombined
+              outRole = if combined then RoleCombined else RoleOut
+              mOutName = if capturesOut cs || combined
+                           then Just (captureBaseName outRole tok) else Nothing
+              mErrName = if capturesErr cs && not combined
+                           then Just (captureBaseName RoleErr tok) else Nothing
+          -- Open stdout's file (if any), then stderr's. A failure on the
+          -- second removes the first, so no orphan names a half-made pair.
+          eOut <- openMaybe tmpDir mOutName
+          case eOut of
+            Left e -> pure (Left e)
+            Right mOut -> do
+              eErr <- openMaybe tmpDir mErrName
+              case eErr of
+                Left e -> do
+                  case mOut of
+                    Nothing      -> pure ()
+                    Just (h, fp) -> hClose h >> removeIfExists fp
+                  pure (Left e)
+                Right mErr -> do
+                  pipeRef <- if combined
+                               then Just <$> newIORef (error "unset")
+                               else pure Nothing
+                  pure (Right (CaptureFiles mOut mErr combined pipeRef))
+  where
+    openMaybe _ Nothing = pure (Right Nothing)
+    openMaybe dir (Just n) = fmap Just <$> openCaptureFile dir n
+
+-- | Read one stream after the child has exited.
+--
+-- Three cases, and they differ in *where the bytes went*, not in formatting:
+--
+--   * combined  — the child wrote into the shared pipe, so stream it into the
+--     capture file and count the bytes as they are copied;
+--   * captured  — the child wrote straight into our file, so its length is the
+--     size (measured now that every write has landed);
+--   * uncaptured — read the pipe, bounded, exactly as before.
+readOne
+  :: WorkspaceRoot -> CaptureSpec -> CaptureFiles
+  -> Maybe (Handle, FilePath) -> Maybe Handle
+  -> IO (Text, Maybe (Text, Integer))
+readOne wsRoot cs fs mTarget mH
+  | cfCombined fs, Just (hTarget, path) <- mTarget = do
+      -- Combined: one pipe, one file, read and counted exactly once. The
+      -- caller runs this for stdout only (see the call site); stderr's fields
+      -- are set from the same values so the record still describes one file.
+      mPipe <- traverse readIORef (cfPipe fs)
+      n <- maybe (pure 0) (`streamToFile` hTarget) mPipe
+      hClose hTarget
+      pure ("", Just (relativizeCapturePath (wsRootPath' wsRoot) path, n))
+  | capturesStream cs mTarget, Just (hTarget, path) <- mTarget = do
+      -- The child wrote through a dup of this handle; close ours (flushing
+      -- anything still buffered) and stat the path, which is the file the
+      -- reply will name. Reading the size from the path rather than the handle
+      -- also means a later writer (a backgrounded grandchild) cannot make our
+      -- number disagree with the path the model will open.
+      hClose hTarget
+      n <- getFileSize path
+      pure ("", Just (relativizeCapturePath (wsRootPath' wsRoot) path, n))
+  | otherwise = do
+      txt <- readBoundedMaybe mH 50_000
+      pure (txt, Nothing)
+
+-- | Is this stream redirected for this spec? 'mTarget' is 'Just' exactly when
+-- the executor opened a file for it.
+capturesStream :: CaptureSpec -> Maybe (Handle, FilePath) -> Bool
+capturesStream _ (Just _) = True
+capturesStream _ Nothing  = False
+
+wsRootPath' :: WorkspaceRoot -> FilePath
+wsRootPath' (WorkspaceRoot r) = r
+
+-- | @<workdir>/tmp@, created if absent, refusing a symlinked directory.
+ensureTmpDir :: WorkspaceRoot -> IO (Either UntrustedErr FilePath)
+ensureTmpDir (WorkspaceRoot root) = do
+  e <- try @IOException $ do
+    canonRoot <- canonicalizePath root
+    let dir = canonRoot </> "tmp"
+    createDirectoryIfMissing True dir
+    st <- getSymbolicLinkStatus dir
+    pure (dir, isDirectory st)
+  pure $ case e of
+    Left ioErr -> Left (UeIo (T.pack (show ioErr)))
+    Right (dir, True)  -> Right dir
+    Right (dir, False) -> Left (UePath (PathEscapesWorkspace dir))
+
+-- | Open one capture file exclusively at @0600@.
+openCaptureFile :: FilePath -> Text -> IO (Either UntrustedErr (Handle, FilePath))
+openCaptureFile tmpDir name = do
+  let path = tmpDir </> T.unpack name
+      flags = defaultFileFlags { exclusive = True, nofollow = True, creat = Just 0o600 }
+  e <- try @IOException $ do
+    fd <- openFd path WriteOnly flags
+    h <- fdToHandle fd
+    pure (h, path)
+  pure $ case e of
+    Left ioErr
+      | isAlreadyExistsError ioErr ->
+          Left (UeIo ("could not create the capture file in tmp/ (name collision); "
+                      <> "nothing was overwritten"))
+      | otherwise -> Left (UeIo (T.pack (show ioErr)))
+    Right ok -> Right ok
+
+removeIfExists :: FilePath -> IO ()
+removeIfExists p = void (removeFile p `catch` \(_ :: IOException) -> pure ())
+
+closeCaptureFiles :: CaptureFiles -> IO ()
+closeCaptureFiles fs = do
+  let close (h, _) = hClose h `catch` \(_ :: IOException) -> pure ()
+  maybe (pure ()) close (cfOut fs)
+  maybe (pure ()) close (cfErr fs)
+
+-- | The child's stdout/stderr streams. Combined mode points BOTH at one
+-- handle: one file offset, so the child's own interleaving survives (two pipes
+-- merged by our read order would not).
+-- | The child's stdout/stderr streams.
+--
+-- Two modes redirect to a file we opened: 'CaptureStdout'/'CaptureStderr'/
+-- 'CaptureBoth' give the child our file handle directly, so it writes at full
+-- speed and the size is the file's length at exit.
+--
+-- 'CaptureBothCombined' is different, and cannot reuse that route: it needs
+-- ONE stream shared by both fds, so the two write through a single offset and
+-- the child's own interleaving survives. That stream is a pipe — the child
+-- writes to it, we stream it into the file and count the bytes as we copy.
+-- | The child's two stream settings, built together because combined mode must
+-- give BOTH fds the SAME pipe.
+--
+-- Combined cannot use two pipes: copying each separately preserves *our* read
+-- order, not the child's write order, so @echo A; echo B >&2@ would come back
+-- as "AB" or "BA" rather than "A\nB". One pipe means one offset, so the
+-- interleaving the child produced is what the file contains. We then stream
+-- that single pipe into the capture file and count the bytes.
+--
+-- (Verified during design: the one-pipe form yields "A\nB\nC\nD\n" and counts
+-- 8 for 8 bytes; giving both fds the same *file* handle yields only the stderr
+-- bytes, because stdout is lost to the second open.)
+captureStreams :: CaptureSpec -> CaptureFiles -> IO (StdStream, StdStream)
+captureStreams cs fs
+  | cfCombined fs, Just _ <- cfOut fs = do
+      -- One pipe: hand the child a dup of the write end for each fd, keep the
+      -- read end for 'readOne' to stream into the capture file.
+      (r, w) <- createPipe
+      hRead <- fdToHandle r
+      hWrite <- fdToHandle w
+      hWrite2 <- hDuplicate hWrite
+      maybe (pure ()) (`writeIORef` hRead) (cfPipe fs)
+      pure (UseHandle hWrite, UseHandle hWrite2)
+  | otherwise = do
+      outS <- if capturesOut cs then streamTo (cfOut fs) else pure CreatePipe
+      errS <- if capturesErr cs then streamTo (cfErr fs) else pure CreatePipe
+      pure (outS, errS)
+
+-- | Hand the child a dup of the capture file, keeping the original open so it
+-- can be sized after the child exits (createProcess closes what it is given).
+streamTo :: Maybe (Handle, FilePath) -> IO StdStream
+streamTo Nothing = pure CreatePipe
+streamTo (Just (h, _)) = UseHandle <$> hDuplicate h
+
+-- | Copy a handle to EOF, counting the bytes copied. The count is what was
+-- written, not what a later @stat@ hopes agrees.
+streamToFile :: Handle -> Handle -> IO Integer
+streamToFile hIn hOut = go 0
+  where
+    go !n = do
+      chunk <- BS.hGetSome hIn 32768
+      if BS.null chunk
+        then pure n
+        else BS.hPut hOut chunk >> go (n + fromIntegral (BS.length chunk))
+
+-- | Open @stdin_file@, requiring it to exist and be a regular file.
+-- | Open @stdin_file@, resolved against the workdir.
+--
+-- Two properties matter and both are tested: the path is workdir-relative (a
+-- bare "in.txt" means @<workdir>/in.txt@, not the harness's own cwd), and it
+-- must be a REGULAR file — a FIFO or a device would be read unboundedly into a
+-- capture file, and @/dev/fd/N@ would read a descriptor the caller never
+-- opened.
+localStdin :: WorkspaceRoot -> Maybe Text -> IO (Either UntrustedErr (Maybe Handle))
+localStdin _ Nothing = pure (Right Nothing)
+localStdin wsRoot (Just p) = do
+  eSafe <- try @IOException (mkSafePathAllowAbs wsRoot (T.unpack p))
+  case eSafe of
+    Left ioErr -> pure (Left (UeIo (T.pack (show ioErr))))
+    Right (Left pe) -> pure (Left (UePath pe))
+    Right (Right sp) -> do
+      e <- try @IOException $ do
+        st <- getFileStatus (getSafePath sp)
+        if isRegularFile st
+          then Just <$> openBinaryFile (getSafePath sp) ReadMode
+          else pure Nothing
+      pure $ case e of
+        Left ioErr -> Left (UeIo (T.pack (show ioErr)))
+        Right Nothing -> Left (UePath (PathDoesNotExist (T.unpack p)))
+        Right (Just h) -> Right (Just h)
+
+-- | Adapt a plain remote exec to the capture-returning signature.
+--
+-- Remote capture (the one-call status protocol) is wired by U4. Until then a
+-- capturing call is refused explicitly rather than silently running without
+-- capture: silently returning inline output for a call that asked for a file
+-- would fill the context window the feature exists to protect, and the model
+-- would have no way to tell.
+remotePlain
+  :: CaptureSpec -> IO (Either UntrustedErr Text)
+  -> IO (Either UntrustedErr ExecOutput)
+remotePlain cs act
+  | csCapture cs == CaptureNone && isNothing (csStdin cs) =
+      fmap (fmap (\t -> ExecOutput t emptyCaptureResult 0)) act
+  | otherwise =
+      pure (Left (UeExec (ExecNotImplementedReason
+        "remote output capture is not implemented yet")))
 
 -- | Merge env overrides over the inherited environment. The @overrides@
 -- WIN on collision (per-op auth env must shadow any ambient value — e.g.
@@ -818,14 +1134,14 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
               let cdCmd = "cd " <> shellQuote (getSafePath sp)
                           <> " && " <> T.unpack (textShellCommand cmd)
               in runRemoteShellText runner sshCfg (T.pack cdCmd)
-  , uioBinExec = \bin bargs mCwd ->
+  , uioBinExec = \cs bin bargs mCwd ->
       let argv' = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
       in case resolveBinCwd (wsRootFromCfg sshCfg) mCwd of
            Left pe  -> pure (Left (UePath pe))
            Right cwdPath ->
              let cmd = T.pack ("cd " <> shellQuote cwdPath <> " && "
                              <> T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
-             in runRemoteShellText runner sshCfg cmd
+             in remotePlain cs (runRemoteShellText runner sshCfg cmd)
   , uioProcessList =
       runRemoteShellText runner sshCfg "ps -o pid=,cmd="
    , uioProcessKill = \pid -> do
@@ -882,17 +1198,18 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
                 let cdCmd = "cd " <> shellQuote (getSafePath sp) <> " && "
                     fullCmd = T.pack cdCmd <> remoteEnvPrefix <> T.pack (T.unpack (textShellCommand cmd))
                 in runRemoteShellForwardingEnvText runner sshCfg localEnv fullCmd
-     , uioBinExecEnv = \extras bin bargs mCwd ->
+     , uioBinExecEnv = \extras cs bin bargs mCwd ->
          let argv' = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
          in case resolveBinCwd (wsRootFromCfg sshCfg) mCwd of
             Left pe  -> pure (Left (UePath pe))
             Right cwdPath ->
               let cdPart = T.pack ("cd " <> shellQuote cwdPath <> " && ")
                   cmd = T.pack (T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
-              in if hasSecretExtras extras
-                   then runRemoteShellStdinEnv runner sshCfg cdPart extras cmd
-                   else runRemoteShellTextEnv runner sshCfg cdPart extras cmd
-    , uioBinExecGitEnv = \extras _mKnownHosts bin bargs mCwd ->
+              in remotePlain cs
+                   (if hasSecretExtras extras
+                      then runRemoteShellStdinEnv runner sshCfg cdPart extras cmd
+                      else runRemoteShellTextEnv runner sshCfg cdPart extras cmd)
+    , uioBinExecGitEnv = \extras _mKnownHosts cs bin bargs mCwd ->
         -- Remote deploy-key path: mirrors uioShellExecGitEnv. Strip
         -- SSH_AUTH_SOCK/SSH_AGENT_PID from the REMOTE env prefix (the
         -- forwarded agent replaces them). Keep them in the LOCAL ssh -A
@@ -911,7 +1228,9 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
            Right cwdPath ->
              let cdPart = T.pack ("cd " <> shellQuote cwdPath <> " && ")
                  cmd = T.pack (T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
-             in runRemoteShellForwardingEnvText runner sshCfg localEnv (cdPart <> remoteEnvPrefix <> cmd)
+             in remotePlain cs
+                  (runRemoteShellForwardingEnvText runner sshCfg localEnv
+                     (cdPart <> remoteEnvPrefix <> cmd))
     , uioWriteUpload = writeUploadRemote sshCfg runner
     , uioReadUpload = readUploadRemote sshCfg runner
    }
@@ -926,14 +1245,14 @@ mkRemoteUntrustedIOStub = UntrustedIO
   , uioWriteFile   = \_ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
   , uioPatchFile   = \_ _      -> pure (Left (UeExec ExecNotImplemented))
   , uioShellExec   = \_ _      -> pure (Left (UeExec ExecNotImplemented))
-  , uioBinExec     = \_ _ _  -> pure (Left (UeExec ExecNotImplemented))
+  , uioBinExec     = \_ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
   , uioProcessList =             pure (Left (UeExec ExecNotImplemented))
   , uioProcessKill = \_         -> pure (Left (UeExec ExecNotImplemented))
   , uioSearchFiles = \_ _ _     -> pure (Left (UeExec ExecNotImplemented))
   , uioShellExecEnv = \_ _ _    -> pure (Left (UeExec ExecNotImplemented))
   , uioShellExecGitEnv = \_ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
-  , uioBinExecEnv   = \_ _ _ _  -> pure (Left (UeExec ExecNotImplemented))
-  , uioBinExecGitEnv = \_ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
+  , uioBinExecEnv   = \_ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
+  , uioBinExecGitEnv = \_ _ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
   , uioWriteUpload = \_ _       -> pure (Left (UeExec ExecNotImplemented))
   , uioReadUpload  = \_ _       -> pure (Left (UeExec ExecNotImplemented))
   }
@@ -951,14 +1270,14 @@ mkRemoteUntrustedIOStubWithReason reason =
   , uioWriteFile   = \_ _ _ _ -> pure (Left err)
   , uioPatchFile   = \_ _      -> pure (Left err)
   , uioShellExec   = \_ _      -> pure (Left err)
-  , uioBinExec     = \_ _ _  -> pure (Left err)
+  , uioBinExec     = \_ _ _ _ -> pure (Left err)
   , uioProcessList =             pure (Left err)
   , uioProcessKill = \_         -> pure (Left err)
   , uioSearchFiles = \_ _ _     -> pure (Left err)
   , uioShellExecEnv = \_ _ _    -> pure (Left err)
   , uioShellExecGitEnv = \_ _ _ _ -> pure (Left err)
-  , uioBinExecEnv   = \_ _ _ _  -> pure (Left err)
-  , uioBinExecGitEnv = \_ _ _ _ _ -> pure (Left err)
+  , uioBinExecEnv   = \_ _ _ _ _ -> pure (Left err)
+  , uioBinExecGitEnv = \_ _ _ _ _ _ -> pure (Left err)
   , uioWriteUpload = \_ _       -> pure (Left err)
   , uioReadUpload  = \_ _       -> pure (Left err)
   }

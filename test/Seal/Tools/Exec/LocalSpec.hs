@@ -18,6 +18,7 @@ import Seal.Tools.Args
   ( mkShellCommand, mkBinName, mkBinArg )
 import Seal.Tools.Exec.Local (mkLocalExecHandle)
 import Seal.Tools.Exec.Types (ExecError (..), LocalExecHandle (..))
+import Seal.Tools.Exec.Capture (ExecOutput (..), noCapture)
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), mkLocalUntrustedIO)
 #endif
 
@@ -156,9 +157,9 @@ spec = describe "Seal.Tools.Exec.Local" $ do
       withSystemTempDirectory "seal-wsroot" $ \wd -> do
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
         bin <- requireRight "fixture" (mkBinName "pwd")
-        res <- uioBinExec uio bin [] Nothing
+        res <- uioBinExec uio noCapture bin [] Nothing
         case res of
-          Right out -> T.strip out `shouldBe` T.pack wd
+          Right out -> T.strip (eoInline out) `shouldBe` T.pack wd
           Left e    -> expectationFailure ("expected Right, got Left " ++ show e)
 
   describe "withManagedProcess (process-group killing)" $ do

@@ -30,6 +30,8 @@ module Seal.Tools.Exec.Proc
   , killProcessGroup
   , readBounded
   , readBoundedBytes
+  , readBoundedMaybe
+  , readBoundedBytesMaybe
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -69,9 +71,15 @@ defaultKillGraceMicros = 5_000_000
 -- The stdin handle is 'Maybe Handle' — 'Nothing' if @std_in = NoStream@,
 -- 'Just' if @std_in = CreatePipe@. The caller is responsible for writing
 -- the payload and closing the stdin handle (so the child sees EOF).
+--
+-- Stdout and stderr are 'Maybe Handle' too. 'Nothing' means the caller supplied
+-- that stream itself with @UseHandle@ — combined capture hands the child one
+-- shared stream so both fds write through a single offset, the only way to
+-- preserve the child's own interleaving — or discarded it with @NoStream@.
+-- Cleanup closes only the handles it received.
 withManagedProcess
   :: CreateProcess
-  -> (ProcessHandle -> Maybe Handle -> Handle -> Handle -> IO a)
+  -> (ProcessHandle -> Maybe Handle -> Maybe Handle -> Maybe Handle -> IO a)
   -> IO a
 withManagedProcess cp action = bracket create cleanup runAction
   where
@@ -85,10 +93,8 @@ withManagedProcess cp action = bracket create cleanup runAction
         OpenHandle pid -> writeIORef pidRef (Just (fromIntegral pid :: Int))
         _              -> pure ()
       mPid <- readIORef pidRef
-      case (mOut, mErr) of
-        (Just hOut, Just hErr) -> pure (ph, mIn, hOut, hErr, mPid)
-        _                      -> error "withManagedProcess: pipe creation failed (unreachable)"
-    cleanup (ph, mIn, hOut, hErr, mPid) = do
+      pure (ph, mIn, mOut, mErr, mPid)
+    cleanup (ph, mIn, mOut, mErr, mPid) = do
       -- Fast path: if the child ALREADY exited (the common success path),
       -- there is nothing to kill. Killing here would (a) tax every
       -- successful exec with the full SIGTERM→SIGKILL grace wait and
@@ -102,18 +108,20 @@ withManagedProcess cp action = bracket create cleanup runAction
         Nothing -> case mPid of
           Nothing   -> pure ()
           Just pid  -> killProcessGroup ph pid defaultKillGraceMicros
-      -- Close the stdin (if open), stdout, stderr handles.
-      case mIn of
-        Nothing -> pure ()
-        Just hIn -> hClose hIn `catch` \(_ :: IOException) -> pure ()
-      hClose hOut `catch` \(_ :: IOException) -> pure ()
-      hClose hErr `catch` \(_ :: IOException) -> pure ()
+      -- Close only the streams we own: a caller-supplied @UseHandle@ is
+      -- already closed by 'createProcess', and double-closing it would throw.
+      let closeIfOpen :: Maybe Handle -> IO ()
+          closeIfOpen Nothing  = pure ()
+          closeIfOpen (Just h) = hClose h `catch` \(_ :: IOException) -> pure ()
+      closeIfOpen mIn
+      closeIfOpen mOut
+      closeIfOpen mErr
       -- Reap the zombie with a BOUNDED wait (non-blocking poll, 1s deadline).
       -- If the child is stuck in an uninterruptible state, don't hang
       -- cleanup forever — the OS init process reaps it eventually.
       reapBounded ph
-    -- Run the action with (ph, mIn, hOut, hErr).
-    runAction (ph, mIn, hOut, hErr, _) = action ph mIn hOut hErr
+    -- Run the action with (ph, mIn, mOut, mErr).
+    runAction (ph, mIn, mOut, mErr, _) = action ph mIn mOut mErr
 
 -- | Reap a zombie with a bounded wait. Polls 'getProcessExitCode' every
 -- 10ms for up to 1s; if the child hasn't exited, gives up (the OS init
@@ -222,3 +230,18 @@ readBoundedBytes h maxBytes = do
     else do
       hClose h
       pure (BS.take maxBytes bs, True)
+
+-- | 'readBounded' for a stream that may be absent.
+--
+-- 'Nothing' means the caller supplied that stream itself (combined capture)
+-- or discarded it (@NoStream@), so there is nothing to read and the result is
+-- empty. This exists so the six 'withManagedProcess' call sites do not each
+-- spell the same @maybe (pure "")@ out.
+readBoundedMaybe :: Maybe Handle -> Int -> IO Text
+readBoundedMaybe Nothing _        = pure ""
+readBoundedMaybe (Just h) maxBytes = readBounded h maxBytes
+
+-- | 'readBoundedBytes' for a stream that may be absent.
+readBoundedBytesMaybe :: Maybe Handle -> Int -> IO (BS.ByteString, Bool)
+readBoundedBytesMaybe Nothing _          = pure (BS.empty, False)
+readBoundedBytesMaybe (Just h) maxBytes  = readBoundedBytes h maxBytes

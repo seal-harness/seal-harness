@@ -766,6 +766,7 @@ test-suite tests
         Seal.SourceControl.RefAdvertSpec
         Seal.Text.LineFileSpec
          Seal.Tools.Ssh.AgentSpec
+         Seal.Tools.Exec.CaptureLocalSpec
          Seal.Tools.Exec.CaptureSpec
          Seal.Tools.Exec.TypesSpec
          Seal.Tools.Exec.UntrustedSpec

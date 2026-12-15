@@ -3,6 +3,7 @@ module Seal.ISA.Ops.BinSpec (spec) where
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as BS
 import Data.Maybe (fromMaybe)
+import Seal.Tools.Exec.Capture (ExecOutput (..), emptyCaptureResult)
 import Seal.Tools.Exec.UIO (runUIOWithEnv)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (CloneDeps (..), stubCloneDeps)
@@ -55,11 +56,11 @@ runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig;
 -- Other methods are the fail-closed stub.
 fakeUio :: IORef [(Text, [Text], Maybe Text)] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
-  { uioBinExec = \bin args mCwd -> do
+  { uioBinExec = \_cs bin args mCwd -> do
       modifyIORef' seen (++ [( textBinName bin
                              , map textBinArg args
                              , fmap getRemotePath mCwd )])
-      pure (Right canned)
+      pure (Right (ExecOutput canned emptyCaptureResult 0))
   }
 
 -- | A fake 'UntrustedIO' that records the binary invocation as a flat
@@ -67,9 +68,9 @@ fakeUio seen canned = mkRemoteUntrustedIOStub
 -- command line.
 fakeUioFlat :: IORef [Text] -> Text -> UntrustedIO
 fakeUioFlat seen canned = mkRemoteUntrustedIOStub
-  { uioBinExec = \bin args _mCwd -> do
+  { uioBinExec = \_cs bin args _mCwd -> do
       modifyIORef' seen (++ [textBinName bin <> " " <> T.intercalate " " (map textBinArg args)])
-      pure (Right canned)
+      pure (Right (ExecOutput canned emptyCaptureResult 0))
   }
 
 ----------------------------------------------------------------------------
@@ -95,24 +96,24 @@ data GhRecordedExec = GhRecordedExec
 ghFakeUio :: IORef [GhRecordedExec] -> Text -> Text -> UntrustedIO
 ghFakeUio seen remoteUrl finalOutput =
   mkRemoteUntrustedIOStub
-    { uioBinExec = \bin args mCwd -> do
+    { uioBinExec = \_cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
             output = if binText == "git" && "config" `elem` argTexts
                        then remoteUrl
                        else finalOutput
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) [] False False True])
-        pure (Right output)
-    , uioBinExecEnv = \extras bin args mCwd -> do
+        pure (Right (ExecOutput output emptyCaptureResult 0))
+    , uioBinExecEnv = \extras _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras False True False])
-        pure (Right finalOutput)
-    , uioBinExecGitEnv = \extras _mKnownHosts bin args mCwd -> do
+        pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
+    , uioBinExecGitEnv = \extras _mKnownHosts _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras True True False])
-        pure (Right finalOutput)
+        pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
     }
 
 -- | Build a fake 'RepoRegistryHandle' that returns the given repos.

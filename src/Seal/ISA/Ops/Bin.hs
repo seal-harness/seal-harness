@@ -67,6 +67,7 @@ import Seal.Security.Policy (SecurityPolicy (..), AutonomyLevel (..))
 import Seal.SourceControl.Clone (CloneEnv (..), renderCloneError)
 import Seal.SourceControl.Repo (lookupRepoByUrl, RepoRegistry (..), SourceRepo (srId))
 import Seal.Tools.Args (BinArg, BinName, mkBinName, mkBinArg, textBinArg, textBinName)
+import Seal.Tools.Exec.Capture (ExecOutput (..), noCapture)
 import Seal.Tools.Exec.UIO
   ( UIO, renderUntrustedErr, uioBinExec, uioBinExecEnv, uioBinExecGitEnv
   )
@@ -149,10 +150,10 @@ binExecOp wsRoot policy mAllowList selectable = UntrustedOpcode
                                       ] True recorded)
                                   _ -> runGhWithCredentials bin args mCwdPath recorded
                                else do
-                                 res <- uioBinExec bin args mCwdPath
+                                 res <- uioBinExec noCapture bin args mCwdPath
                                  pure $ case res of
                                    Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                                   Right out -> OpResult [TrpText out] False recorded
+                                   Right out -> OpResult [TrpText (eoInline out)] False recorded
   }
 
 binExecSchema :: [Selectable] -> Value
@@ -204,10 +205,10 @@ runGitWithCredentials bin args mCwdPath recorded = do
     Left err -> pure (OpResult [TrpText err] True recorded)
     Right Nothing -> do
       -- Not a git repo (or no remote) — fall through to plain exec.
-      res <- uioBinExec bin args mCwdPath
+      res <- uioBinExec noCapture bin args mCwdPath
       pure $ case res of
         Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-        Right out -> OpResult [TrpText out] False recorded
+        Right out -> OpResult [TrpText (eoInline out)] False recorded
     Right (Just remoteUrl) -> do
       -- Look up the URL in the repo registry.
       eRepos <- uioCdRepoRegList
@@ -219,10 +220,10 @@ runGitWithCredentials bin args mCwdPath recorded = do
           case mRepo of
             Nothing -> do
               -- URL not registered — fall through to plain exec (public repo).
-              res <- uioBinExec bin args mCwdPath
+              res <- uioBinExec noCapture bin args mCwdPath
               pure $ case res of
                 Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                Right out -> OpResult [TrpText out] False recorded
+                Right out -> OpResult [TrpText (eoInline out)] False recorded
             Just repo -> do
               -- Resolve the credential via the clone seam.
               eTarget <- uioResolveClone repo
@@ -244,11 +245,11 @@ runGitWithCredentials bin args mCwdPath recorded = do
                         -- don't.
                         hasAgent = any (\(k, _) -> k == "SSH_AUTH_SOCK") envExtras
                     res <- if hasAgent
-                             then uioBinExecGitEnv envExtras mKnownHosts bin args mCwdPath
-                             else uioBinExecEnv envExtras bin args mCwdPath
+                             then uioBinExecGitEnv envExtras mKnownHosts noCapture bin args mCwdPath
+                             else uioBinExecEnv envExtras noCapture bin args mCwdPath
                     pure $ case res of
                       Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                      Right out -> OpResult [TrpText out] False recorded
+                      Right out -> OpResult [TrpText (eoInline out)] False recorded
 
 -- | Run a @gh@ binary with credential injection when the cwd is inside a
 -- registered repo with a PAT/MachineUser credential. Mirrors
@@ -272,11 +273,11 @@ runGhWithCredentials bin args mCwdPath recorded =
       -- origin. Skip injection (plain exec) + surface a non-secret NOTE
       -- so the agent learns the skip was deliberate (not an opaque auth
       -- failure).
-      res <- uioBinExec bin args mCwdPath
+      res <- uioBinExec noCapture bin args mCwdPath
       pure $ case res of
         Left err -> OpResult [TrpText (renderUntrustedErr err)] True recorded
         Right out -> OpResult
-          [ TrpText out
+          [ TrpText (eoInline out)
           , TrpText "BIN_EXEC: gh -R/--repo detected — credential injection skipped (gh uses ambient auth). Run gh from the target repo's workdir for credential injection."
           ] False recorded
     Nothing -> do
@@ -287,10 +288,10 @@ runGhWithCredentials bin args mCwdPath recorded =
         Left err -> pure (OpResult [TrpText err] True recorded)
         Right Nothing -> do
           -- Not a git repo (or no origin) — fall through to plain exec.
-          res <- uioBinExec bin args mCwdPath
+          res <- uioBinExec noCapture bin args mCwdPath
           pure $ case res of
             Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-            Right out -> OpResult [TrpText out] False recorded
+            Right out -> OpResult [TrpText (eoInline out)] False recorded
         Right (Just remoteUrl) -> do
           eRepos <- uioCdRepoRegList
           case eRepos of
@@ -301,10 +302,10 @@ runGhWithCredentials bin args mCwdPath recorded =
               case mRepo of
                 Nothing -> do
                   -- URL not registered — fall through to plain exec.
-                  res <- uioBinExec bin args mCwdPath
+                  res <- uioBinExec noCapture bin args mCwdPath
                   pure $ case res of
                     Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                    Right out -> OpResult [TrpText out] False recorded
+                    Right out -> OpResult [TrpText (eoInline out)] False recorded
                 Just repo -> do
                   eTarget <- uioResolveClone repo
                   case eTarget of
@@ -316,10 +317,10 @@ runGhWithCredentials bin args mCwdPath recorded =
                           Nothing -> do
                             -- Deploy key: gh can't use SSH. Fall through
                             -- to plain exec (gh surfaces its own auth error).
-                            res <- uioBinExec bin args mCwdPath
+                            res <- uioBinExec noCapture bin args mCwdPath
                             pure $ case res of
                               Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                              Right out -> OpResult [TrpText out] False recorded
+                              Right out -> OpResult [TrpText (eoInline out)] False recorded
                           Just tokenBytes -> do
                             -- PAT/MachineUser: inject GH_TOKEN (byte-accurate
                             -- — map each Word8 to the Char with that
@@ -330,10 +331,10 @@ runGhWithCredentials bin args mCwdPath recorded =
                             let token = map (toEnum . fromIntegral) (BS.unpack tokenBytes)
                                 envExtras = ("GH_TOKEN", token)
                                           : ceEnvExtras cloneEnv
-                            res <- uioBinExecEnv envExtras bin args mCwdPath
+                            res <- uioBinExecEnv envExtras noCapture bin args mCwdPath
                             pure $ case res of
                               Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                              Right out -> OpResult [TrpText out] False recorded
+                              Right out -> OpResult [TrpText (eoInline out)] False recorded
   where
     -- The pre-flight always runs `git` (not `gh`) — gh doesn't expose
     -- `git config`. The literal "git" always parses as a valid BinName.
@@ -362,11 +363,11 @@ resolveRemoteUrl bin args mCwdPath = do
       preflightArgs = case mGitDir of
         Just dir -> [arg "-C", arg dir, arg "config", arg "--get", arg "remote.origin.url"]
         Nothing  -> [arg "config", arg "--get", arg "remote.origin.url"]
-  res <- uioBinExec bin preflightArgs mCwdPath
+  res <- uioBinExec noCapture bin preflightArgs mCwdPath
   pure $ case res of
     Left err -> Left ("BIN_EXEC: pre-flight git config failed: " <> renderUntrustedErr err)
     Right out ->
-      let trimmed = T.strip (T.filter (/= '\n') out)
+      let trimmed = T.strip (T.filter (/= '\n') (eoInline out))
       in if T.null trimmed
            then Right Nothing
            else Right (Just trimmed)
