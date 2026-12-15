@@ -190,6 +190,11 @@ single-action opcodes (e.g. `MEMORY_WRITE`, `SKILL_LOAD`) still exist for
 backward-compatibility transcript replay but are hidden from the model's
 tool catalog, superseded by the consolidated `*_MANAGE` opcodes.
 
+Three opcodes are registered but withheld from this catalog: `HARNESS_LIST`,
+`HARNESS_START` and `HARNESS_STOP`. They remain dispatchable (a transcript
+that calls one still replays) but are not advertised, because the harness
+backend they drive is not wired yet — see the roadmap's Phase 6.
+
 | Group | Visible Opcodes | Trust |
 |---|---|---|
 | **Memory** | `MEMORY_MANAGE` | Trusted |
@@ -199,7 +204,6 @@ tool catalog, superseded by the consolidated `*_MANAGE` opcodes.
 | **Sessions** | `SESSION_MANAGE`, `SESSION_NEW` | Trusted |
 | **Secrets** | `SECRET_MANAGE` | Trusted |
 | **Human Interaction** | `ASK_HUMAN`, `SHOW_HUMAN` | Trusted |
-| **Harnesses** | `HARNESS_LIST`, `HARNESS_START`, `HARNESS_STOP` | Trusted |
 | **Execution** | `SHELL_EXEC`, `BIN_EXEC`, `PROCESS_MANAGE`, `SETUP_REPO` | Untrusted |
 | **Files** | `FILE_READ`, `FILE_WRITE`, `FILE_PATCH`, `SEARCH_FILES` | Untrusted |
 | **Web** | `WEB_FETCH`, `WEB_SEARCH` | Untrusted |
