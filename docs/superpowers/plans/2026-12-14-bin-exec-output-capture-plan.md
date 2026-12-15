@@ -298,6 +298,13 @@ orphaned file itself is documented, not cleaned (out of scope).
 
 ## U3 — the opcode: schema, authorize, render
 
+**STATUS: DONE** (`5460f61`). 10 RED failures became 0; `Seal.ISA.Ops.Bin` 95
+examples, `DispatchSpec` 21, `BinGitSpec` 13, `BinGhSpec` 23 — all passing.
+`make check` green. Mutation-checked three ways, each after confirming the
+mutant was present: rendering in `plainResult` (26 failures, the doubled exit
+line), dropping `combined` from the enum, and coercing an unknown
+`capture_output` to `none`.
+
 **Files**: `src/Seal/ISA/Ops/Bin.hs`, `test/Seal/ISA/Ops/BinSpec.hs`,
 `test/Seal/ISA/Ops/BinGitSpec.hs`, `test/Seal/ISA/Ops/BinGhSpec.hs`,
 `test/Seal/ISA/DispatchSpec.hs`
@@ -336,6 +343,28 @@ change for any existing `BinSpec`/`BinGitSpec`/`BinGhSpec` case.
 ---
 
 ## U4 — the remote arm: one SSH call
+
+**STATUS: DONE** (`c363b6f`). 30 RED failures became 0; `CaptureRemoteSpec`
+92 examples. Full suite 6634 examples, 0 failures, 44 pending; hlint No hints.
+Mutation-checked six ways — and one of them found a **vacuous test**, the exact
+trap the plan names: the first `set -C` assertion searched for the string
+before the redirect and PASSED on the mutant that moved `set -C` into the
+subshell (textually still "before"). It now asserts position relative to the
+subshell opening. The others: a constant size, no collision guard, a zero
+count reported as not-captured, a no-op stdin guard (the FIFO case then hangs —
+an unbounded read, confirming the guard is load-bearing), and dropping the
+`pwd -P` identity checks.
+
+**Two design details settled during implementation, worth recording:**
+
+1. **An uncaptured stream is not redirected**, so its bytes arrive on the outer
+   stdout and the status line is the last thing there. The blob belongs in the
+   slot of whichever stream was NOT captured (`(Just _, Nothing)` ⇒ stderr), and
+   `parseRemoteStatus` reads the status from the END of the output, which is
+   why a command printing the same literal cannot confuse it.
+2. **`stdin_file` and the credential payload do not compete for stdin**: the
+   `read -r K` prologue runs OUTSIDE the command's subshell, and the command's
+   stdin is always explicit (`< file`, or `</dev/null`).
 
 **Files**: `src/Seal/Tools/Exec/UntrustedIO.hs` (remote constructor),
 `test/Seal/Tools/Exec/CaptureRemoteSpec.hs` (new), `seal-harness.cabal`
@@ -403,6 +432,13 @@ exactly one `runRemote*` call recorded per captured exec.
 ---
 
 ## U5 — docs and the usage skill
+
+**STATUS: DONE** (`37bccab`). The `BIN_EXEC` section gained a "Large output"
+section documenting both arguments, the `FILE_READ` round trip with the
+`machine:` reminder, and when to prefer `SHELL_EXEC`. Hand-verified against
+shipped behaviour with real runs rather than from the design: a 48893-byte
+capture at mode `0600`, a failing capture that keeps its diagnostic inline, and
+an invalid `capture_output` refused before dispatch.
 
 **Files**: `config/skills/core/seal-usage.md`
 
