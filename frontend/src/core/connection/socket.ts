@@ -12,6 +12,7 @@ import { createStore, type Store } from '../store'
 import { decodeFrame, type Frame } from '../wire/stream'
 import { perf } from '../perf/perf'
 import { backoffDelay, defaultBackoff, type BackoffOptions } from './backoff'
+import { createLogSink, type LogLevel, type LogSink } from './log'
 
 export type ConnState =
   | { s: 'connecting' }
@@ -50,17 +51,24 @@ export function createStreamSocket(
   ports: Ports,
   url: string,
   options: Partial<SocketOptions> = {},
+  /**
+   * Where this page's lines go, joined into one request per window. The page
+   * makes the request. A caller that also reports lines of its own (the live
+   * connection does) passes the same sink, so one window is one request.
+   */
+  sink: LogSink | null = null,
 ): StreamSocket {
   const opts = { ...defaultSocketOptions, ...options }
   const { clock } = ports
+  const lines = sink ?? (ports.log === undefined ? null : createLogSink({ clock, send: (level, msg) => ports.log?.(level, msg) }))
   const state = createStore<ConnState>({ s: 'connecting' })
   const frameFns = new Set<(f: Frame) => void>()
   const openFns = new Set<() => void>()
   // One id for this page's socket, so its reconnects read as one client in
   // the gateway log (the server's connection id changes every reconnect).
   const clientId = ports.ids.next()
-  const say = (level: 'debug' | 'info' | 'warn', msg: string) => {
-    ports.log?.(level, `[web:${clientId}] ${msg}`)
+  const say = (level: LogLevel, msg: string) => {
+    lines?.log(level, `[web:${clientId}] ${msg}`)
   }
   let sock: SocketPort | null = null
   let isOpen = false
@@ -97,11 +105,14 @@ export function createStreamSocket(
 
   const retryLater = (reason: string) => {
     const wasOpen = isOpen
+    const lived = wasOpen ? clock.now() - openedAt : 0
     drop()
     if (closed) return
     const delay = backoffDelay(failures, opts.backoff)
     failures++
-    say('warn', `retry in ${delay}ms (${reason}) after ${failures} failure(s), wasOpen=${wasOpen}`)
+    // One line for the whole failed attempt: what ended, how long it lasted,
+    // which try this was, and when the next one starts.
+    say('warn', `attempt ${failures} failed after ${lived}ms (${reason}); retrying in ${delay}ms`)
     state.set({ s: 'reconnecting', attempt: failures, nextTryAt: clock.now() + delay })
     setTimer(delay, connect)
   }
@@ -119,7 +130,6 @@ export function createStreamSocket(
     drop()
     openedAt = 0
     connectStartedAt = clock.now()
-    say('info', `connecting attempt=${failures + 1} deadline=${opts.connectDeadlineMs}ms`)
     let s: SocketPort
     try {
       s = ports.openSocket(url)
@@ -170,8 +180,6 @@ export function createStreamSocket(
       if (sock !== s) return
       // Closed before it opened: the gateway may have refused this browser's sign-in.
       if (!isOpen) reportSignedOut()
-      const lived = isOpen ? clock.now() - openedAt : 0
-      say('warn', `closed wasOpen=${isOpen} lived=${lived}ms`)
       retryLater('closed')
     })
   }
@@ -205,6 +213,9 @@ export function createStreamSocket(
     },
     close() {
       say('info', 'closed by the page')
+      // The page is going away: send the window's line now rather than
+      // leaving it for a timer that will never fire.
+      lines?.flush()
       closed = true
       drop()
       state.set({ s: 'closed' })

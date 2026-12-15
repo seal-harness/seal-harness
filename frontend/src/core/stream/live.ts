@@ -49,6 +49,7 @@
 import type { Ports } from '../ports'
 import { createFrameStore, createStore, type Store, type WritableStore } from '../store'
 import { createStreamSocket, type ConnState, type SocketOptions } from '../connection/socket'
+import { createLogSink, type LogLevel, type LogSend, type LogSink } from '../connection/log'
 import { getTurnRunning } from '../api/sessions'
 import { PREVIEW_BYTES, getTranscript, getWholeTranscript } from '../transcript/load'
 import { focusMessage, type Frame } from '../wire/stream'
@@ -103,10 +104,15 @@ export function createLiveConnection(
   ports: Ports,
   url: string,
   options: Partial<SocketOptions> = {},
+  /** Joins this page's lines into one request per window; the page makes the request. */
+  logSend: LogSend | null = ports.log === undefined ? null : (level, msg) => ports.log?.(level, msg),
 ): LiveConnection {
-  const socket = createStreamSocket(ports, url, options)
-  const say = (level: 'debug' | 'info' | 'warn', msg: string) => {
-    ports.log?.(level, `[web] live ${msg}`)
+  // One sink for this page, shared with the socket, so a burst that spans
+  // both leaves as a single request.
+  const sink: LogSink | null = logSend === null ? null : createLogSink({ clock: ports.clock, send: logSend })
+  const socket = createStreamSocket(ports, url, options, sink)
+  const say = (level: LogLevel, msg: string) => {
+    sink?.log(level, `[web] live ${msg}`)
   }
   const sessions = new Map<string, SessionStore>()
   const catchingUp = createStore(false)

@@ -2,7 +2,8 @@ import type { AuthStatus } from '../api/auth'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import { reportSignedOut } from './signedOut'
-import { createGate, gateScreen, passkeysElsewhere, wrongAddress, type DeviceResult, type GateState, type PasskeyDevice } from './gate'
+import { createGate, gateScreen, passkeysElsewhere, wrongAddress, GATE_RETRY, type DeviceResult, type GateState, type PasskeyDevice } from './gate'
+import { backoffDelay } from '../connection/backoff'
 
 const status = (p: Partial<AuthStatus> = {}): AuthStatus => ({
   state: 'passkey', authenticated: false, origin: null, rp_id: 'seal.test',
@@ -58,7 +59,8 @@ it('tries again by itself after the server gave no answer', async () => {
   expect(gate.get().checking).toBe(true)
   await vi.waitFor(() => expect(gate.get().checking).toBe(false))
   up = true
-  fake.advance(2000)
+  // Two failed refreshes have queued the second retry, so let that one come due.
+  fake.advance(backoffDelay(1, GATE_RETRY))
   await vi.waitFor(() => expect(gate.get().load).toBe('ready'))
   expect(gateScreen(gate.get())).toEqual({ kind: 'sign-in' })
 })

@@ -1,5 +1,11 @@
 import { createFakePorts } from '../connection/fakePorts'
 import { createLiveConnection } from './live'
+import { defaultSocketOptions } from '../connection/socket'
+import { backoffDelay } from '../connection/backoff'
+
+// How long the socket waits before its first retry: advancing this makes a
+// reconnect happen, without a literal that a timing change would leave stale.
+const RETRY1 = backoffDelay(0, defaultSocketOptions.backoff)
 
 const entry = (id: string, direction: 'request' | 'response', text: string) => ({
   id,
@@ -29,7 +35,7 @@ it('focuses the open session, and again after a reconnect from the newest entry'
 
   t.lastSocket().push({ type: 'entry', sessionId: 's1', entry: entry('5', 'request', 'hi') })
   t.lastSocket().drop()
-  t.advance(250)
+  t.advance(RETRY1)
   t.lastSocket().open()
   expect(JSON.parse(t.lastSocket().sent[0]!)).toEqual({ op: 'focus', sessionId: 's1', since: '5' })
   t.flushFrames()
@@ -90,7 +96,7 @@ it('after a reconnect, sends its position, and reloads every missed entry once w
   // Eighty entries arrive while the stream is down; the replay can only hold the newest 50.
   t.lastSocket().drop()
   last = 89
-  t.advance(250)
+  t.advance(RETRY1)
   t.lastSocket().open()
   expect(sent(t)[0]).toEqual({ op: 'focus', sessionId: 's1', since: '9', bootId: 'b1', afterSeq: 7 })
   t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1' })
@@ -142,7 +148,7 @@ it('a restarted server reloads the session; a failed reload says so and can be t
   t.lastSocket().open()
   t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1' })
   t.lastSocket().drop()
-  t.advance(250)
+  t.advance(RETRY1)
   t.lastSocket().open()
   // No event was numbered yet, so the focus has no position to send.
   expect(sent(t)[0]).toEqual({ op: 'focus', sessionId: 's1', since: '0' })
@@ -168,7 +174,7 @@ it("after switching sessions, a reconnect doesn't send the first session's posit
   t.lastSocket().push({ type: 'activity', sessionId: 'a', seq: 40, activity: { kind: 'harness-status', status: 'idle' } })
   t.live.openSession('b')
   t.lastSocket().drop()
-  t.advance(250)
+  t.advance(RETRY1)
   t.lastSocket().open()
   // b has nothing of its own yet, so it is asked for from its first event.
   expect(sent(t)[0]).toEqual({ op: 'focus', sessionId: 'b', bootId: 'b1', afterSeq: 0 })
@@ -241,7 +247,7 @@ it('one reconnect loads the session once, however many signals say to and howeve
   t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1' })
   t.lastSocket().push({ type: 'replay-end', sessionId: 's1', lastReplayedEntryId: null })
   t.lastSocket().drop()
-  t.advance(250)
+  t.advance(RETRY1)
   t.lastSocket().open()
   // The reconnect has no position to send, so it loads at once; that load is done
   // before the hello says the server restarted, and before the replay says to resync.
@@ -283,7 +289,7 @@ it('asks for shortened tool results once the server offers them, and remembers t
   expect(t.live.previews()).toBe(true)
 
   t.lastSocket().drop()
-  t.advance(250)
+  t.advance(RETRY1)
   t.lastSocket().open()
   expect(sent(t)[0]).toMatchObject({ op: 'focus', sessionId: 's1', previewBytes: 16384 })
   t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1', features: ['seq', 'previews'] })
@@ -310,7 +316,7 @@ it('keeps what the server offers from its latest hello, for pages opened later',
   t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1', features: ['seq', 'fork'] })
   expect(t.live.features.get()).toEqual(['seq', 'fork'])
   t.lastSocket().drop()
-  t.advance(250)
+  t.advance(RETRY1)
   t.lastSocket().open()
   t.lastSocket().push({ type: 'hello', serverStartedAt: 't', bootId: 'b1' })
   expect(t.live.features.get()).toEqual([])
