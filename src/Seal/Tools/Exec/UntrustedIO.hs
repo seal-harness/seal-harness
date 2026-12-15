@@ -705,8 +705,8 @@ runLocalStdin argv stdinBytes = do
             case mIn of
               Nothing  -> pure ()
               Just hIn -> BS.hPut hIn stdinBytes >> hClose hIn
-            out <- readBounded hOut 50_000
-            err <- readBounded hErr 50_000
+            out <- readBoundedMaybe hOut 50_000
+            err <- readBoundedMaybe hErr 50_000
             ec  <- waitForProcess ph
             pure (ec, out, err))
   pure $ case res of
