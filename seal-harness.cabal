@@ -767,6 +767,7 @@ test-suite tests
         Seal.Text.LineFileSpec
          Seal.Tools.Ssh.AgentSpec
          Seal.Tools.Exec.CaptureLocalSpec
+        Seal.Tools.Exec.CaptureRemoteSpec
          Seal.Tools.Exec.CaptureSpec
          Seal.Tools.Exec.TypesSpec
          Seal.Tools.Exec.UntrustedSpec

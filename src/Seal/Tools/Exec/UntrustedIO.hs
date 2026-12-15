@@ -52,7 +52,7 @@ import Control.Monad (void)
 import Data.ByteString qualified as BS
 import Data.Char (isDigit, isSpace)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (catMaybes, isJust, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
@@ -913,13 +913,275 @@ localStdin wsRoot (Just p) = do
         Right Nothing -> Left (UePath (PathDoesNotExist (T.unpack p)))
         Right (Just h) -> Right (Just h)
 
+-- | Does this call need the one-call capture protocol?
+wantsRemoteCapture :: CaptureSpec -> Bool
+wantsRemoteCapture cs = csCapture cs /= CaptureNone || isJust (csStdin cs)
+
+-- | The bytes piped on stdin for a credential call.
+--
+-- The remote credential paths already transport secrets this way (they never
+-- appear in the command string); the capture path reuses the same payload so
+-- there is one shape, not two. 'Nothing' when nothing secret is present, in
+-- which case the command's own @stdin_file@ owns stdin.
+credentialPayload :: [(String, String)] -> Maybe BS.ByteString
+credentialPayload extras
+  | hasSecretExtras extras =
+      Just (BS.intercalate (BS.singleton 10)
+              (map (TE.encodeUtf8 . T.pack . snd) extras) <> BS.singleton 10)
+  | otherwise = Nothing
+
+-- ---------------------------------------------------------------------------
+-- Remote capture: one SSH call
+-- ---------------------------------------------------------------------------
+
+-- | The streams a remote capture writes to files, resolved from the spec and
+-- one shared token.
+data RemoteCaptureNames = RemoteCaptureNames
+  { rcnOut :: Maybe Text   -- ^ basename for stdout, if captured
+  , rcnErr :: Maybe Text   -- ^ basename for stderr, if captured
+  , rcnShared :: Bool      -- ^ both streams into ONE file (combined)
+  }
+
+-- | Resolve the file names a capture writes. One token for the pair, so an
+-- @out-@/@err-@ pair visibly belongs together.
+remoteCaptureNames :: CaptureSpec -> Text -> RemoteCaptureNames
+remoteCaptureNames cs tok = case csCapture cs of
+  CaptureNone         -> RemoteCaptureNames Nothing Nothing False
+  CaptureStdout       -> RemoteCaptureNames (Just (captureBaseName RoleOut tok)) Nothing False
+  CaptureStderr       -> RemoteCaptureNames Nothing (Just (captureBaseName RoleErr tok)) False
+  CaptureBoth         -> RemoteCaptureNames (Just (captureBaseName RoleOut tok))
+                                            (Just (captureBaseName RoleErr tok)) False
+  CaptureBothCombined -> RemoteCaptureNames (Just (captureBaseName RoleCombined tok)) Nothing True
+
+-- | The in-shell containment check for a remote @stdin_file@.
+--
+-- @test -f@ is not a confinement check: it follows symlinks, so it confirms
+-- nothing about location (design §5.4). The check runs on the execution
+-- machine, in the same shell that then execs the command, so a refusal means
+-- the command never ran.
+--
+-- @pwd -P@ is used rather than @realpath -f@, which is GNU-only.
+stdinGuardSh :: Text -> Text -> Text
+stdinGuardSh root p =
+  let qp    = T.pack (shellQuote (T.unpack p))
+      qroot = T.pack (shellQuote (T.unpack root))
+  in T.concat
+       [ "{ d=$(cd -- $(dirname -- ", qp, ") && pwd -P) || exit 1; "
+       , "case $d in ", qroot, "|", qroot, "/*) ;; *) exit 1 ;; esac; "
+       , "[ ! -L $d/$(basename -- ", qp, ") ] || exit 1; "
+       , "[ -f $d/$(basename -- ", qp, ") ] || exit 1; }"
+       ]
+
+-- | The one shell payload a remote capture runs.
+--
+-- __Everything happens in one shell.__ A second round trip that sizes the file
+-- cannot distinguish "our output" from "a stale file at the same name" — the
+-- defect design §5.2 records, where a refused redirect left the command
+-- un-run and a @wc -c@ probe measured somebody else's bytes. So the status
+-- line is printed on the OUTER stdout and matched from its END.
+--
+-- __An uncaptured stream is not redirected.__ It flows to the outer stdout,
+-- so it arrives in the reply exactly as today; the status line is the last
+-- thing the shell prints, and everything before it is the inline text. (That
+-- is why the shell's own exit status is 0 even when the command failed: the
+-- @printf@ is last, so the text reaching us is not wrapped by
+-- 'formatExitResult'. The command's code travels in the status line.)
+--
+-- The order of the prefix is load-bearing, and each position was verified
+-- against a real shell:
+--
+--   * @mkdir -p@ first: a missing @tmp/@ is not a noclobber refusal.
+--   * @cd@ to the workdir, then @pwd -P@: @mkdir -p@ does not refuse a SYMLINKED
+--     @tmp/@, so the identity of the directory is checked in this shell and the
+--     redirect is then relative to it — checking one path and using another
+--     would be a different bug.
+--   * @stdin_guard@ next, still before the command runs.
+--   * @umask 077@ before @set -C@: both are per-shell, and the mode must apply
+--     to the file @set -C@ then guards.
+--   * The collision guard checks BOTH names before either is created, so a
+--     pair never collapses after one file exists.
+--   * The command runs in a SUBSHELL: the flat form would run it in @tmp/@,
+--     silently discarding @cwd:@.
+--   * The counts are read back in the same shell, with @-1@ for a stream that
+--     was not captured — one line carries both, which a single @bytes=@ could
+--     not.
+remoteCaptureSh
+  :: Text          -- ^ workdir root (absolute, on the execution machine)
+  -> Text          -- ^ the command's cwd (absolute)
+  -> [String]      -- ^ argv, already shell-quoted tokens
+  -> RemoteCaptureNames
+  -> Maybe Text    -- ^ absolute stdin_file path
+  -> Bool          -- ^ does the command read a credential from stdin?
+  -> Text
+remoteCaptureSh root cwd argv names mStdin readCredential =
+  T.concat
+    [ "mkdir -p ", q(root <> "/tmp")
+    , " && cd -- ", q root, " && [ \"$(pwd -P)\" = ", q root, " ]"
+    , maybe "" (\p -> " && " <> stdinGuardSh root p) mStdin
+    , " && cd -- ", q(root <> "/tmp"), " && [ \"$(pwd -P)\" = ", q(root <> "/tmp"), " ]"
+    , " && umask 077 && set -C"
+    , if readCredential then " && { read -r K; export K; }" else ""
+    , " && ", collisionGuard
+    , " && { ( cd -- ", q cwd, " && exec ", T.unwords (map T.pack argv)
+    , stdinRedirect, " )", redirect, "; rc=$?; }"
+    , " && { ", counts
+    , "printf 'seal-capture status=ok code=%s out=%s err=%s\\n' \"$rc\" \"$o\" \"$e\"; }"
+    ]
+  where
+    q t = T.pack (shellQuote (T.unpack t))
+    -- @read -r@ must consume the credential payload; @< <file>@ binds to the
+    -- exec'd command, so the two do not compete for stdin.
+    -- Deterministic stdin: a real file when asked for, otherwise /dev/null.
+    -- The credential read happens OUTSIDE the subshell, so closing the
+    -- command's stdin does not starve it (design §5.6).
+    stdinRedirect = case mStdin of
+      Nothing -> " </dev/null"
+      Just p  -> " < " <> q p
+    -- Only CAPTURED streams are redirected. An uncaptured stream falls
+    -- through to the outer stdout, which is how it reaches the reply.
+    redirect = case (rcnShared names, rcnOut names, rcnErr names) of
+      (True, Just o, _)   -> " > " <> q o <> " 2>&1"
+      (_, Just o, Just e) -> " > " <> q o <> " 2> " <> q e
+      (_, Just o, Nothing) -> " > " <> q o
+      (_, Nothing, Just e) -> " 2> " <> q e
+      (_, Nothing, Nothing) -> ""
+    collisionGuard =
+      case catMaybes [rcnOut names, rcnErr names] of
+        [] -> "true"
+        ns -> "{ "
+              <> T.intercalate "; " [ "if [ -e " <> q n
+                                       <> " ]; then printf 'seal-capture status=collision\\n'; exit 0; fi"
+                                    | n <- ns ]
+              <> "; }"
+    counts = case (rcnOut names, rcnErr names) of
+      (Just o, Just e)   -> "o=$(wc -c < " <> q o <> "); e=$(wc -c < " <> q e <> "); "
+      (Just o, Nothing)  -> "o=$(wc -c < " <> q o <> "); e=-1; "
+      (Nothing, Just e)  -> "o=-1; e=$(wc -c < " <> q e <> "); "
+      (Nothing, Nothing) -> "o=-1; e=-1; "
+
+-- | What a @seal-capture@ status line says.
+data RemoteStatus
+  = RemoteCaptureDone !Int !(Maybe Integer) !(Maybe Integer)
+    -- ^ exit code, stdout bytes, stderr bytes ('Nothing' = not captured)
+  | RemoteCaptureCollision
+
+-- | Parse the status line from the END of the outer stdout.
+--
+-- Matching from the end is what makes a command that prints the same literal
+-- harmless: the shell's line is the last thing emitted.
+parseRemoteStatus :: Text -> Maybe RemoteStatus
+parseRemoteStatus txt =
+  case [ l | l <- reverse (T.lines txt), statusPrefix `T.isPrefixOf` l ] of
+    (l : _) -> parseLine l
+    []      -> Nothing
+  where
+    statusPrefix = "seal-capture "
+    parseLine l
+      | l == "seal-capture status=collision" = Just RemoteCaptureCollision
+      | Just rest <- T.stripPrefix "seal-capture status=ok " l =
+          case T.words rest of
+            [kw, ow, ew] -> do
+              codeS <- T.stripPrefix "code=" kw
+              outS  <- T.stripPrefix "out=" ow
+              errS  <- T.stripPrefix "err=" ew
+              code  <- readInt codeS
+              pure (RemoteCaptureDone code (count outS) (count errS))
+            _ -> Nothing
+      | otherwise = Nothing
+    readInt s = case reads (T.unpack s) of
+      [(n, "")] -> Just n
+      _         -> Nothing
+    count s
+      | s == "-1" = Nothing
+      | otherwise = case reads (T.unpack s) of
+          [(n, "")] -> Just n
+          _         -> Nothing
+
+-- | Run a capture on the remote arm: one SSH call, status on the outer stdout.
+--
+-- Paths in the reply are workdir-relative (@tmp/out-...@), so the model can
+-- pass them straight to @FILE_READ@ — the remote half of design §11.18.
+runRemoteCapture
+  :: RemoteRunner
+  -> SshConfig
+  -> CaptureSpec
+  -> FilePath            -- ^ the command's cwd (absolute, on the remote machine)
+  -> [String]            -- ^ argv, unquoted
+  -> [(String, String)]  -- ^ env extras (the credential arms)
+  -> Maybe BS.ByteString -- ^ stdin payload (the credential payload), if any
+  -> IO (Either UntrustedErr ExecOutput)
+runRemoteCapture runner cfg cs cwd argv extras mPayload = do
+  tok <- resolveToken cs
+  let root = getRemotePath (scWorkspace cfg)
+      names = remoteCaptureNames cs tok
+      readCredential = isJust mPayload
+      payload = remoteCaptureSh root (T.pack cwd) (map shellQuote argv) names
+                                 (csStdin cs) readCredential
+      fullCmd | readCredential, Just _ <- mPayload =
+                  let keys = map fst extras
+                      readCmds = T.intercalate "; " (map (\k -> T.pack ("read -r " <> k)) keys)
+                      exportList = T.unwords (map T.pack keys)
+                      escaped = T.replace "'" "'\\''" payload
+                  in "sh -c '" <> readCmds <> "; export " <> exportList <> "; " <> escaped <> "'"
+              | otherwise = payload
+  case shellCmd fullCmd of
+    Left e -> pure (Left e)
+    Right cmd -> do
+      let sshArgv = sshExecArgv cfg (textShellCommand cmd)
+      logExecDebug "[remote ssh]" sshArgv Nothing
+        (if null extras then [] else redactEnv extras)
+      res <- case mPayload of
+        Just bs | readCredential -> runRemoteStdin runner sshArgv bs
+        _ -> runRemote runner sshArgv
+      pure $ case res of
+        Left e -> Left (UeExec e)
+        Right out -> case parseRemoteStatus out of
+          Just RemoteCaptureCollision ->
+            -- Named, never sized: a stale file would otherwise be measured as
+            -- this call's output (design §5.2's whole reason for one shell).
+            Left (UeExec (ExecNotImplementedReason
+              "could not create the capture file in tmp/ (name collision); nothing was overwritten"))
+          Just (RemoteCaptureDone code mOut mErr) ->
+            let outRole = if csCapture cs == CaptureBothCombined
+                            then RoleCombined else RoleOut
+                cr = CaptureResult (csCapture cs)
+                       (fmap (capturedPath (captureBaseName outRole tok)) mOut)
+                       (fmap (capturedPath (captureBaseName RoleErr tok)) mErr)
+                -- Whatever was NOT redirected arrives on the outer stdout. It
+                -- is one blob holding one stream's bytes, and which stream that
+                -- is follows from which one was captured: stdout captured means
+                -- the blob is stderr, and vice versa.
+                blob = inlineFromStatus out
+                (inlineOut, inlineErr) = case (mOut, mErr) of
+                  (Just _, Nothing) -> ("", blob)   -- stderr fell through
+                  (Nothing, Just _) -> (blob, "")   -- stdout fell through
+                  _                 -> (blob, blob)
+            in Right (ExecOutput (renderCapture cr inlineOut inlineErr code) cr code)
+          Nothing ->
+            Left (UeExec (ExecNotImplementedReason
+              "the remote capture did not report a status line"))
+
+-- | A captured stream as the reply reports it: a workdir-relative @tmp/@ path
+-- and the byte count the remote shell measured.
+capturedPath :: Text -> Integer -> (Text, Integer)
+capturedPath base n = ("tmp/" <> base, n)
+
+-- | The command's own output, stripped of the status line the shell appended.
+--
+-- An uncaptured stream arrives here verbatim; the trailing status line is the
+-- shell's, not the command's, so it is removed before the text reaches the
+-- reply.
+inlineFromStatus :: Text -> Text
+inlineFromStatus txt =
+  case reverse (T.lines txt) of
+    (l : rest)
+      | "seal-capture " `T.isPrefixOf` l -> T.intercalate "\n" (reverse rest)
+    _ -> txt
+
 -- | Adapt a plain remote exec to the capture-returning signature.
 --
--- Remote capture (the one-call status protocol) is wired by U4. Until then a
--- capturing call is refused explicitly rather than silently running without
--- capture: silently returning inline output for a call that asked for a file
--- would fill the context window the feature exists to protect, and the model
--- would have no way to tell.
+-- 'CaptureNone' with no @stdin_file@ is today's behaviour, unchanged: the
+-- caller has already run the command and 'eoInline' is its output.
 remotePlain
   :: CaptureSpec -> IO (Either UntrustedErr Text)
   -> IO (Either UntrustedErr ExecOutput)
@@ -927,8 +1189,12 @@ remotePlain cs act
   | csCapture cs == CaptureNone && isNothing (csStdin cs) =
       fmap (fmap (\t -> ExecOutput t emptyCaptureResult 0)) act
   | otherwise =
+      -- The caller should have used 'runRemoteCapture' instead. Reaching here
+      -- means a capture was requested on a path that cannot serve it, and
+      -- running without capture would fill the context window silently -- so
+      -- refuse rather than degrade.
       pure (Left (UeExec (ExecNotImplementedReason
-        "remote output capture is not implemented yet")))
+        "remote output capture was requested on an exec path that does not implement it")))
 
 -- | Merge env overrides over the inherited environment. The @overrides@
 -- WIN on collision (per-op auth env must shadow any ambient value — e.g.
@@ -1139,9 +1405,11 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
       in case resolveBinCwd (wsRootFromCfg sshCfg) mCwd of
            Left pe  -> pure (Left (UePath pe))
            Right cwdPath ->
-             let cmd = T.pack ("cd " <> shellQuote cwdPath <> " && "
-                             <> T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
-             in remotePlain cs (runRemoteShellText runner sshCfg cmd)
+             if wantsRemoteCapture cs
+               then runRemoteCapture runner sshCfg cs cwdPath argv' [] Nothing
+               else let cmd = T.pack ("cd " <> shellQuote cwdPath <> " && "
+                                    <> T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
+                    in remotePlain cs (runRemoteShellText runner sshCfg cmd)
   , uioProcessList =
       runRemoteShellText runner sshCfg "ps -o pid=,cmd="
    , uioProcessKill = \pid -> do
@@ -1203,12 +1471,15 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
          in case resolveBinCwd (wsRootFromCfg sshCfg) mCwd of
             Left pe  -> pure (Left (UePath pe))
             Right cwdPath ->
-              let cdPart = T.pack ("cd " <> shellQuote cwdPath <> " && ")
-                  cmd = T.pack (T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
-              in remotePlain cs
-                   (if hasSecretExtras extras
-                      then runRemoteShellStdinEnv runner sshCfg cdPart extras cmd
-                      else runRemoteShellTextEnv runner sshCfg cdPart extras cmd)
+              if wantsRemoteCapture cs
+                then runRemoteCapture runner sshCfg cs cwdPath argv' extras
+                       (credentialPayload extras)
+                else let cdPart = T.pack ("cd " <> shellQuote cwdPath <> " && ")
+                         cmd = T.pack (T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
+                     in remotePlain cs
+                          (if hasSecretExtras extras
+                             then runRemoteShellStdinEnv runner sshCfg cdPart extras cmd
+                             else runRemoteShellTextEnv runner sshCfg cdPart extras cmd)
     , uioBinExecGitEnv = \extras _mKnownHosts cs bin bargs mCwd ->
         -- Remote deploy-key path: mirrors uioShellExecGitEnv. Strip
         -- SSH_AUTH_SOCK/SSH_AGENT_PID from the REMOTE env prefix (the
@@ -1228,7 +1499,10 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
            Right cwdPath ->
              let cdPart = T.pack ("cd " <> shellQuote cwdPath <> " && ")
                  cmd = T.pack (T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
-             in remotePlain cs
+             in if wantsRemoteCapture cs
+                  then runRemoteCapture runner sshCfg cs cwdPath argv' remoteExtras
+                         (credentialPayload extras)
+                  else remotePlain cs
                   (runRemoteShellForwardingEnvText runner sshCfg localEnv
                      (cdPart <> remoteEnvPrefix <> cmd))
     , uioWriteUpload = writeUploadRemote sshCfg runner

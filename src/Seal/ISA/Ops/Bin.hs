@@ -161,8 +161,8 @@ binExecOp wsRoot policy mAllowList selectable = UntrustedOpcode
                                       [ TrpText ("BIN_EXEC: `gh auth " <> sub <> "` is blocked — it writes secrets to disk on the untrusted machine (gh auth login stores a token in ~/.config/gh/hosts.yml; gh auth token prints the token to stdout → transcript). The harness injects GH_TOKEN from the vault automatically. Use gh pr create / gh repo clone / etc. directly — they authenticate via the injected GH_TOKEN.")
                                       ] True recorded)
                                   _ -> runGhWithCredentials capSpec bin args mCwdPath recorded
-                               else pure . plainResult recorded
-                                      =<< uioBinExec capSpec bin args mCwdPath
+                               else plainResult recorded
+                                      <$> uioBinExec capSpec bin args mCwdPath
   }
 
 -- | The result for a call that ran (or failed to run) without the capture
