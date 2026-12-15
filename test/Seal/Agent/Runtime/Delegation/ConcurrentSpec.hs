@@ -562,7 +562,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Concurrent" $ do
           onSpawn _sid _def _childSid tid = modifyIORef' spawnedRef (tid :)
           task = ChildTask "test-def" "async kill" Nothing Nothing False Nothing Nothing
       eSpawned <- runDelegateAsync defaultDelegationConfig pauseFlag (Just (asActivity spy)) 0
-                    (DiSingle task) resolver onDone onSpawn minter
+                    (DiSingle task) resolver onDone onSpawn minter (const (pure ()))
       case eSpawned of
         Left err -> expectationFailure ("expected Right, got Left: " <> T.unpack err)
         Right sis -> length sis `shouldBe` 1

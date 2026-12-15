@@ -105,7 +105,9 @@ import Seal.Agent.Runtime.Registry
   , registerCompletedAgentResult, registerRunningAgent, registerRunningPeer, stopAgent )
 import Seal.Agent.Runtime.RunRecord qualified as RunRecord
   ( RunRecordRegistry, shouldDeferDelivery )
-import Seal.Config.Paths (SealPaths)
+import Seal.Agent.Runtime.AgentRecord (settleRunRecord)
+import System.Directory (doesDirectoryExist)
+import Seal.Config.Paths (SealPaths, agentSessionDir, sessionDir)
 import Seal.Core.GroupName (checkOptionalGroup, groupFieldProblem)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, TrustLevel (..), sessionIdText)
 import Seal.Handles.Transcript (appendCompletionToSidecar)
@@ -1030,7 +1032,8 @@ handleStartBackground wiring _v di = do
                                             (aswWorker wiring))
                                callback
                                spawnCb
-                               (aswMintSession wiring))
+                               (aswMintSession wiring)
+                               (settleRecord paths parentSid))
       case eSpawnInfos of
         Left err -> pure (OpResult [TrpText err] True (object []))
         Right spawnInfos ->
@@ -1125,7 +1128,8 @@ handleHandoff wiring handoffDeps v = do
                                                 (ahdWorker handoffDeps))
                                    callback
                                    spawnCb
-                                   (aswMintSession wiring))
+                                   (aswMintSession wiring)
+                                   (settleRecord (aswPaths wiring) parentSid))
           case eSpawnInfos of
             Left err -> pure (OpResult [TrpText err] True (object []))
             Right spawnInfos -> do
@@ -1642,3 +1646,24 @@ completionMessage r =
         _ -> ""
   in header <> providerLine <> sessionLine <> summaryLine
      <> "\n\nIf you have already sent your final answer, reply with NO_REPLY."
+
+-- | Record how one sub-agent run ended, in the child's own durable record.
+--
+-- Called with the finished 'ChildResult' from the delegating fork, which is
+-- the only place that can distinguish a timeout from a kill: the child's own
+-- worker thread sees both as the same async exception. A handoff child is a
+-- top-level session of its own, so its record lives in its own directory; every
+-- other child's lives under the parent that started it.
+settleRecord :: SealPaths -> SessionId -> ChildResult -> IO ()
+settleRecord paths parentSid result =
+  case crChildSession result of
+    Nothing -> pure ()
+    Just childSid -> do
+      dir <- recordDir paths parentSid childSid
+      settleRunRecord dir (crStatus result) (crExitReason result)
+  where
+    -- Match where the worker wrote the spawn record: a nested child under its
+    -- parent, a top-level (handoff) child in its own session directory.
+    recordDir p parent child = do
+      nested <- doesDirectoryExist (agentSessionDir p parent child)
+      pure (if nested then agentSessionDir p parent child else sessionDir p child)

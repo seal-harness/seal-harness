@@ -344,6 +344,7 @@ library
         Seal.Agent.Runtime.Registry
         Seal.Agent.Runtime.Delegation
         Seal.Agent.Runtime.Delegation.Worker
+        Seal.Agent.Runtime.AgentRecord
         Seal.Agent.Runtime.RunRecord
         Seal.ISA.Dispatch
         Seal.ISA.Opcode
@@ -656,6 +657,7 @@ test-suite tests
         Seal.Agent.Runtime.RegistrySpec
         Seal.Agent.Runtime.Delegation.WorkerSpec
         Seal.Agent.Runtime.Delegation.ConcurrentSpec
+        Seal.Agent.Runtime.AgentRecordSpec
         Seal.Agent.Runtime.RunRecordSpec
         Seal.ISA.Ops.MemorySpec
         Seal.ISA.Ops.SkillsSpec

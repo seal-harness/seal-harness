@@ -810,8 +810,12 @@ runDelegateAsync
   -> IO SessionId
      -- ^ mint a fresh 'SessionId' for each child (called before forking
      -- so the session is available in 'SpawnInfo' immediately).
+  -> (ChildResult -> IO ())
+     -- ^ record how the run ended. Called from the forked thread with the
+     -- finished 'ChildResult' — the only place that can tell a timeout from
+     -- a kill, which is what the durable record's state depends on.
   -> IO (Either Text [SpawnInfo])
-runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask callback spawnCallback mintSession = do
+runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask callback spawnCallback mintSession settle = do
   paused <- isSpawnPaused pauseFlag
   if paused
     then pure (Left "Delegation spawning is paused. Clear the pause via the TUI or the AGENT_INTERRUPT RPC before retrying.")
@@ -873,7 +877,7 @@ runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask cal
                 end <- getCurrentTime
                 let dur = realToFrac (end `diffUTCTime` start) :: Double
                     result = mkErrorResult idx subagentId dur err Nothing
-                void (forkIO (callback result))
+                void (forkIO (settle result >> callback result))
               Right (def, worker) -> do
                 -- Fork the worker execution (async). The spawn callback
                 -- (which registers the child in the runtime) is called
@@ -942,6 +946,11 @@ runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask cal
                 , crChildSession = cwoChildSession outcome
                 , crProvider = providerInfo
                 }
+          -- Settle the child's durable record here, where the ChildResult
+          -- exists. The worker cannot: it sees a timeout and a kill as the
+          -- same async exception. This is the only place that can tell them
+          -- apart, so it decides what the panel's row says.
+          settle result
           callback result
 
     -- Acquire / release the counting semaphore around an IO action.

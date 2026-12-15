@@ -23,6 +23,7 @@ import Test.Hspec
 import Test.QuickCheck
 
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText)
+import Seal.Agent.Runtime.AgentRecord (AgentRecord (..), AgentState (..), readAgentRecord)
 import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
   , ChildProviderInfo (..)
   , ChildRunHooks (..)
@@ -187,6 +188,49 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
     it "a fanoutDone text that happens to contain an abort marker is STILL CerCompleted (crash reason absent — real answers win)" $ do
       resolveExitReason (Just "I did the work, then typed (stopped) as part of my answer") True Nothing
         `shouldBe` CerCompleted
+
+  describe "the child's durable run record is written before the provider resolves" $ do
+    it "still records the run when the provider fails to resolve" $
+      -- The case the record exists for: a sub-agent that never starts has no
+      -- transcript at all (the worker returns before opening one), so without
+      -- a record written ahead of resolution this child leaves an empty
+      -- directory and the operator is told nothing.
+      withSystemTempDirectory "seal-worker-record" $ \tmp -> do
+        anchorRef <- newIORef Nothing
+        lineageRef <- newIORef Nothing
+        deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
+        let deps = deps0 { dwdResolveProvider = \_def -> pure (Left "no provider key") }
+            childSid = mkSystemSessionId "child"
+            parentSid = dwdParentSid deps
+        hooks <- mkHooks
+        _ <- mkDelegateWorker deps sampleAgentDef childSid
+               (ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing) hooks
+        mRec <- readAgentRecord (agentSessionDir (dwdPaths deps) parentSid childSid)
+        case mRec of
+          Nothing -> expectationFailure "no run record was written"
+          Just rec -> do
+            arState rec `shouldBe` AgentRunning
+            arAgent rec `shouldBe` agentDefIdText (adId sampleAgentDef)
+            arParentSession rec `shouldBe` parentSid
+
+    it "records the child's own provider and model" $
+      withSystemTempDirectory "seal-worker-record" $ \tmp -> do
+        anchorRef <- newIORef Nothing
+        lineageRef <- newIORef Nothing
+        deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
+        ref <- newIORef []
+        let deps = deps0
+              { dwdResolveProvider = \_def ->
+                  pure (Right (SomeProvider (ScriptProvider ref), ModelId "glm-5"
+                             , ChildProviderInfo "ollama-cloud" Nothing Nothing))
+              }
+            childSid = mkSystemSessionId "child"
+            parentSid = dwdParentSid deps
+        hooks <- mkHooks
+        _ <- mkDelegateWorker deps sampleAgentDef childSid
+               (ChildTask "a1" "go" Nothing Nothing False Nothing Nothing) hooks
+        mRec <- readAgentRecord (agentSessionDir (dwdPaths deps) parentSid childSid)
+        (mRec >>= arModel) `shouldBe` Just "glm-5"
 
   describe "dwdOnEntry receives the child's session id (WU-5)" $ do
     it "the on-entry hook is called with the child's sid, not the parent's" $ do
