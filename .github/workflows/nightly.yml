@@ -1,0 +1,205 @@
+name: Nightly
+
+# The checks that publish a *report* rather than guard a commit. Moving them
+# off the per-PR gate is the single largest saving in
+# docs/superpowers/plans/2026-12-15-ci-speed-plan.md: the HPC coverage run is
+# +43 % compile time on the gate's longest step, and the Haskell coverage
+# figure gates nothing (.coverage-thresholds.json: "haskell": {"gated": false}).
+#
+# Nothing here is skipped — it runs on a schedule, and on demand.
+#
+# Deliberately NOT here: the hardened build (-f remote-only-untrusted). That
+# one answers "does the artifact link", changes only when an import or the flag
+# does, and is already exercised for every tag by release.yml.
+
+on:
+  schedule:
+    # 03:17 UTC — off the hour, so it does not queue behind the many projects
+    # that all ask for 00:00.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pages: write
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────
+  # HPC coverage over the Haskell library. Linux only: the figure is
+  # architecture-independent for our purposes, and one runner is enough to
+  # publish it.
+  # ─────────────────────────────────────────────────────────────────────────
+  coverage:
+    name: Haskell coverage (HPC)
+    runs-on: ubuntu-latest
+    env:
+      NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+      NIX_CACHE_AWS_ACCESS_KEY_ID: ${{ secrets.NIX_CACHE_AWS_ACCESS_KEY_ID }}
+      NIX_CACHE_AWS_SECRET_ACCESS_KEY: ${{ secrets.NIX_CACHE_AWS_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            accept-flake-config = true
+            max-jobs = auto
+
+      # Reuses the same cache entries the gate writes, so this normally
+      # substitutes the whole toolchain instead of rebuilding it.
+      - name: Restore Nix store cache
+        uses: nix-community/cache-nix-action/restore@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+
+      - name: Populate Nix store with dependencies
+        run: nix develop --command true
+
+      # The run that moved off the gate, unchanged.
+      - name: Run Haskell tests with coverage
+        run: nix develop --command cabal test --enable-coverage
+
+      - name: Generate coverage report
+        run: |
+          nix develop --command bash -c '
+          TIX=$(find dist-newstyle -name "tests.tix" 2>/dev/null | head -1)
+          if [ -z "$TIX" ]; then
+            echo "No .tix file found — coverage report skipped."
+            exit 0
+          fi
+          MIXDIRS=$(find dist-newstyle -path "*/hpc/vanilla/mix" -type d 2>/dev/null)
+          HPCDIR_ARGS=""
+          for d in $MIXDIRS; do
+            HPCDIR_ARGS="$HPCDIR_ARGS --hpcdir=$d"
+          done
+          echo "=== HPC Coverage Report ==="
+          REPORT=$(hpc report "$TIX" $HPCDIR_ARGS \
+            --exclude=Main \
+            --exclude=Paths_seal_harness \
+            2>&1)
+          echo "$REPORT"
+          echo "$REPORT" > coverage-report.txt
+          echo ""
+          echo "=== Per-Module Coverage ==="
+          MODULE_REPORT=$(hpc report "$TIX" $HPCDIR_ARGS \
+            --exclude=Main \
+            --exclude=Paths_seal_harness \
+            --per-module \
+            2>&1)
+          echo "$MODULE_REPORT"
+          echo "$MODULE_REPORT" > coverage-per-module.txt
+          '
+
+      - name: Post coverage to job summary
+        if: always()
+        run: |
+          if [ ! -f coverage-report.txt ]; then
+            echo "No coverage report found." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "## Code Coverage (HPC, nightly)"
+            echo ""
+            echo '```'
+            cat coverage-report.txt
+            echo '```'
+            echo ""
+            echo "<details>"
+            echo "<summary>Per-module breakdown</summary>"
+            echo ""
+            echo '```'
+            cat coverage-per-module.txt
+            echo '```'
+            echo ""
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stage coverage HTML for Pages
+        if: always()
+        run: |
+          HTML_DIR=$(find dist-newstyle -path "*/hpc/vanilla/html" -type d 2>/dev/null | head -1)
+          if [ -n "$HTML_DIR" ]; then
+            mkdir -p new-coverage
+            cp -r "$HTML_DIR"/* new-coverage/
+            [ -f coverage-report.txt ] && cp coverage-report.txt new-coverage/summary.txt
+          fi
+
+      # Same artifact name the gate used to upload, so the Pages job in this
+      # workflow (and anything else that reads it) needs no changes.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-docs-x86_64-linux
+          path: |
+            coverage-report.txt
+            coverage-per-module.txt
+            new-coverage
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Publish the nightly coverage to gh-pages.
+  #
+  # ci.yml's `pages` job is the other writer of this branch, so the two must
+  # not clobber each other: this job carries the existing API docs forward and
+  # only replaces coverage/, while ci.yml carries coverage forward and only
+  # replaces api/. `force_orphan: true` rewrites the branch either way, which
+  # is why each one reads the current branch first.
+  # ─────────────────────────────────────────────────────────────────────────
+  pages:
+    name: Deploy nightly coverage to Pages
+    needs: coverage
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download coverage artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: gate-docs-x86_64-linux
+          path: gate-docs
+        continue-on-error: true
+
+      - name: Fetch existing gh-pages content
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: gh-pages-current
+        continue-on-error: true
+
+      - name: Assemble Pages content
+        run: |
+          set -eu
+          mkdir -p deploy/coverage deploy/api
+
+          # Carry the API docs and the site index forward untouched; ci.yml
+          # owns those.
+          if [ -d gh-pages-current/api ]; then
+            cp -r gh-pages-current/api/* deploy/api/ 2>/dev/null || true
+          fi
+          if [ -f gh-pages-current/index.html ]; then
+            cp gh-pages-current/index.html deploy/index.html
+          fi
+
+          # Replace only the coverage report, and only if this run produced one.
+          if [ -d gate-docs/new-coverage ]; then
+            rm -rf deploy/coverage/main
+            mkdir -p deploy/coverage/main
+            cp -r gate-docs/new-coverage/* deploy/coverage/main/
+          elif [ -d gh-pages-current/coverage ]; then
+            cp -r gh-pages-current/coverage/* deploy/coverage/ 2>/dev/null || true
+          fi
+
+      - name: Deploy to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./deploy
+          force_orphan: true
+          commit_message: "Nightly: update HPC coverage report"
