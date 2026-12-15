@@ -281,9 +281,13 @@ sessionToolNames = map OpName
   [ "SHOW_HUMAN", "ASK_HUMAN", "SECRET_MANAGE", "MEMORY_MANAGE", "SKILL_MANAGE"
   , "CRON_MANAGE", "AGENT_DEF_MANAGE", "AGENT_MANAGE", "SEARCH_FILES", "FILE_READ"
   , "FILE_WRITE", "FILE_PATCH", "SHELL_EXEC", "SETUP_REPO", "BIN_EXEC"
-  , "PROCESS_MANAGE", "BROWSER_MANAGE", "WEB_FETCH", "WEB_SEARCH", "HARNESS_LIST"
-  , "HARNESS_START", "HARNESS_STOP", "SESSION_MANAGE", "SESSION_SEND", "OPCODE_DESCRIBE", "OPCODE_LIST"
+  , "PROCESS_MANAGE", "BROWSER_MANAGE", "WEB_FETCH", "WEB_SEARCH"
+  , "SESSION_MANAGE", "SESSION_SEND", "OPCODE_DESCRIBE", "OPCODE_LIST"
   ]
+-- The harness opcodes are deliberately absent here and hidden in
+-- 'buildSessionRegistry' ('unusableHidden'): registered, so a transcript
+-- naming one still replays, but not offered, because none of the three can
+-- do its job yet and they cost every session's tool catalog to advertise.
 
 -- | Build the ISA registry for a session turn. This is the **single**
 -- implementation — used by all four surfaces (Web, TUI, Telegram, Signal).
@@ -373,7 +377,19 @@ buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorC
       , OpName "AGENT_INSTANCES", OpName "AGENT_START", OpName "AGENT_STATUS"
       , OpName "AGENT_STOP", OpName "AGENT_INTERRUPT"
       , OpName "SESSION_LIST", OpName "SESSION_SEARCH", OpName "SESSION_GET"
-      ]
+      ] <> unusableHidden
+    -- Registered but NOT offered to the model: they stay dispatchable (a
+    -- transcript that calls one still replays) while costing nothing in the
+    -- per-turn tool catalog. The harness group is here because none of the
+    -- three can do its job yet, so they were pure token cost for every
+    -- session, harness owner or not: HARNESS_START opens a bare tmux window
+    -- and never launches the tool it was asked for; HARNESS_LIST can only
+    -- report what HARNESS_START inserted (the reconcile sweep has no
+    -- production caller); HARNESS_STOP kills a fixed window rather than the
+    -- one it was given. Restore them here and in 'sessionToolNames' once the
+    -- backend is wired.
+    unusableHidden = fromList
+      [ OpName "HARNESS_LIST", OpName "HARNESS_START", OpName "HARNESS_STOP" ]
     securityPolicy = Policy.SecurityPolicy Policy.AllowAll autonomy
     binAllowList = Nothing
     webSearchCfg = WebSearchConfig
