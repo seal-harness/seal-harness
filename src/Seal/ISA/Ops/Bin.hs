@@ -67,9 +67,10 @@ import Seal.Security.Policy (SecurityPolicy (..), AutonomyLevel (..))
 import Seal.SourceControl.Clone (CloneEnv (..), renderCloneError)
 import Seal.SourceControl.Repo (lookupRepoByUrl, RepoRegistry (..), SourceRepo (srId))
 import Seal.Tools.Args (BinArg, BinName, mkBinName, mkBinArg, textBinArg, textBinName)
-import Seal.Tools.Exec.Capture (ExecOutput (..), noCapture)
+import Seal.Tools.Exec.Capture
+  ( CaptureSpec (..), ExecOutput (..), noCapture, parseCaptureOutput )
 import Seal.Tools.Exec.UIO
-  ( UIO, renderUntrustedErr, uioBinExec, uioBinExecEnv, uioBinExecGitEnv
+  ( UIO, UntrustedErr, renderUntrustedErr, uioBinExec, uioBinExecEnv, uioBinExecGitEnv
   )
 import Seal.Tools.Exec.UIOGit (uioCdRepoRegList, uioResolveClone, uioWithClone)
 import Seal.Tools.Exec.Types (RemotePath, getRemotePath, mkRemotePath)
@@ -89,7 +90,7 @@ binExecOp
   -> Opcode
 binExecOp wsRoot policy mAllowList selectable = UntrustedOpcode
   { uoName = OpName "BIN_EXEC"
-  , uoDesc = "Run a named binary with argv args (no shell, optional allow-list). Git and gh binaries get credential injection from registered repos."
+  , uoDesc = "Run a named binary with argv args (no shell, optional allow-list). Git and gh binaries get credential injection from registered repos. Optionally write stdout/stderr to a file in the workdir's tmp/ with capture_output, and feed the command a file on stdin with stdin_file."
   , uoInSchema = binExecSchema selectable
   , uoOutSchema = object []
   , uoAuthorize = \v ->
@@ -106,7 +107,7 @@ binExecOp wsRoot policy mAllowList selectable = UntrustedOpcode
                      Left _err -> Left "BIN_EXEC: invalid binary name"
                      Right _   -> case traverse mkBinArg <$> mArgsText of
                                     Just (Left _err) -> Left "BIN_EXEC: invalid arg"
-                                    _                -> authorizeCwd wsRoot v
+                                    _ -> authorizeCwd wsRoot v >> authorizeCapture wsRoot v
   , uoRun = \v -> do
       let mBin  = binaryField v
           mArgs = argsField v
@@ -125,12 +126,23 @@ binExecOp wsRoot policy mAllowList selectable = UntrustedOpcode
               case traverse mkBinArg (fromMaybe [] mArgs) of
                    Left err -> pure (OpResult [TrpText ("BIN_EXEC: invalid arg: " <> err)] True recorded)
                    Right args ->
-                      case resolveCwd wsRoot mCwd of
-                        Left _err ->
-                          pure (OpResult [TrpText "BIN_EXEC: invalid cwd"] True recorded)
-                        Right mCwdPath -> do
+                    -- Defensive re-validation: uoRun is reachable without
+                    -- uoAuthorize in tests, so a bad argument must not reach an
+                    -- executor that would then have to guess.
+                    case captureSpecFor v of
+                     Left capErr ->
+                       pure (OpResult [TrpText ("BIN_EXEC: " <> capErr)] True recorded)
+                     Right capSpec ->
+                      case authorizeCapture wsRoot v of
+                       Left capErr ->
+                         pure (OpResult [TrpText capErr] True recorded)
+                       Right () ->
+                        case resolveCwd wsRoot mCwd of
+                         Left _err ->
+                           pure (OpResult [TrpText "BIN_EXEC: invalid cwd"] True recorded)
+                         Right mCwdPath -> do
                            if textBinName bin == "git"
-                             then runGitWithCredentials bin args mCwdPath recorded
+                             then runGitWithCredentials capSpec bin args mCwdPath recorded
                               else if textBinName bin == "gh"
                                 then case args of
                                   -- Block dangerous `gh auth` subcommands
@@ -148,13 +160,21 @@ binExecOp wsRoot policy mAllowList selectable = UntrustedOpcode
                                       pure (OpResult
                                       [ TrpText ("BIN_EXEC: `gh auth " <> sub <> "` is blocked — it writes secrets to disk on the untrusted machine (gh auth login stores a token in ~/.config/gh/hosts.yml; gh auth token prints the token to stdout → transcript). The harness injects GH_TOKEN from the vault automatically. Use gh pr create / gh repo clone / etc. directly — they authenticate via the injected GH_TOKEN.")
                                       ] True recorded)
-                                  _ -> runGhWithCredentials bin args mCwdPath recorded
-                               else do
-                                 res <- uioBinExec noCapture bin args mCwdPath
-                                 pure $ case res of
-                                   Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                                   Right out -> OpResult [TrpText (eoInline out)] False recorded
+                                  _ -> runGhWithCredentials capSpec bin args mCwdPath recorded
+                               else pure . plainResult recorded
+                                      =<< uioBinExec capSpec bin args mCwdPath
   }
+
+-- | The result for a call that ran (or failed to run) without the capture
+-- machinery adding anything: the executor's 'eoInline' is already final.
+--
+-- __This is the one place the opcode renders.__ It never calls 'renderCapture':
+-- the executor applied it when it wrote the files, so rendering again here
+-- would emit a second @[exit code: N]@ line.
+plainResult :: Value -> Either UntrustedErr ExecOutput -> OpResult
+plainResult recorded res = case res of
+  Left err  -> OpResult [TrpText (renderUntrustedErr err)] True recorded
+  Right out -> OpResult [TrpText (eoInline out)] False recorded
 
 binExecSchema :: [Selectable] -> Value
 binExecSchema selectable =
@@ -178,6 +198,15 @@ binExecSchema selectable =
             [ "type" .= ("integer" :: Text)
             , "description" .= ("Per-call timeout in seconds; if the tool doesn't finish in this time, it's killed. Default 120, max 600." :: Text)
             ]
+        , "capture_output" .= object
+            [ "type" .= ("string" :: Text)
+            , "enum" .= (["none", "stdout", "stderr", "both", "combined"] :: [Text])
+            , "description" .= ("Which streams to write to a generated file instead of returning inline. \"stdout\" writes standard output to tmp/out-<token>.log; \"stderr\" writes standard error to tmp/err-<token>.log; \"both\" writes two separate files sharing one token; \"combined\" writes both streams, interleaved in the command's own write order, to one tmp/output-<token>.log. \"none\" (the default) returns both streams inline. Captured output is never truncated, and the reply names each file and its size in bytes. Read the file with FILE_READ (add \"offset\" to page through a large one) - and if you used a machine: above, pass the same machine: to FILE_READ, because the file is on that machine." :: Text)
+            ]
+        , "stdin_file" .= object
+            [ "type" .= ("string" :: Text)
+            , "description" .= ("File whose contents become the command's standard input. A relative path is resolved against the session workdir; an absolute path is used verbatim. Must be a regular file on the machine that runs the command." :: Text)
+            ]
         , "machine" .= machinePropertySchema selectable
         ]
     , "required" .= (["binary"] :: [Text])
@@ -193,8 +222,9 @@ binExecSchema selectable =
 -- from the pre-flight or credential resolution are surfaced (not
 -- silently swallowed).
 runGitWithCredentials
-  :: BinName -> [BinArg] -> Maybe RemotePath -> Value -> UIO OpResult
-runGitWithCredentials bin args mCwdPath recorded = do
+  :: CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath -> Value
+  -> UIO OpResult
+runGitWithCredentials capSpec bin args mCwdPath recorded = do
   -- Pre-flight: resolve the remote URL from the cwd's .git/config.
   -- `git config --get remote.origin.url` reads local config only — no
   -- network, no auth needed. Parse -C <path> / --git-dir=<path> from the
@@ -205,10 +235,7 @@ runGitWithCredentials bin args mCwdPath recorded = do
     Left err -> pure (OpResult [TrpText err] True recorded)
     Right Nothing -> do
       -- Not a git repo (or no remote) — fall through to plain exec.
-      res <- uioBinExec noCapture bin args mCwdPath
-      pure $ case res of
-        Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-        Right out -> OpResult [TrpText (eoInline out)] False recorded
+      plainResult recorded <$> uioBinExec capSpec bin args mCwdPath
     Right (Just remoteUrl) -> do
       -- Look up the URL in the repo registry.
       eRepos <- uioCdRepoRegList
@@ -220,10 +247,7 @@ runGitWithCredentials bin args mCwdPath recorded = do
           case mRepo of
             Nothing -> do
               -- URL not registered — fall through to plain exec (public repo).
-              res <- uioBinExec noCapture bin args mCwdPath
-              pure $ case res of
-                Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                Right out -> OpResult [TrpText (eoInline out)] False recorded
+              plainResult recorded <$> uioBinExec capSpec bin args mCwdPath
             Just repo -> do
               -- Resolve the credential via the clone seam.
               eTarget <- uioResolveClone repo
@@ -244,12 +268,11 @@ runGitWithCredentials bin args mCwdPath recorded = do
                         -- Deploy keys have SSH_AUTH_SOCK in ceEnvExtras; PATs
                         -- don't.
                         hasAgent = any (\(k, _) -> k == "SSH_AUTH_SOCK") envExtras
-                    res <- if hasAgent
-                             then uioBinExecGitEnv envExtras mKnownHosts noCapture bin args mCwdPath
-                             else uioBinExecEnv envExtras noCapture bin args mCwdPath
-                    pure $ case res of
-                      Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                      Right out -> OpResult [TrpText (eoInline out)] False recorded
+                    (if hasAgent
+                       then plainResult recorded
+                              <$> uioBinExecGitEnv envExtras mKnownHosts capSpec bin args mCwdPath
+                       else plainResult recorded
+                              <$> uioBinExecEnv envExtras capSpec bin args mCwdPath)
 
 -- | Run a @gh@ binary with credential injection when the cwd is inside a
 -- registered repo with a PAT/MachineUser credential. Mirrors
@@ -265,15 +288,16 @@ runGitWithCredentials bin args mCwdPath recorded = do
 -- swallowed). The pre-flight always runs @git@ (not @gh@) — @gh@ doesn't
 -- expose @git config@.
 runGhWithCredentials
-  :: BinName -> [BinArg] -> Maybe RemotePath -> Value -> UIO OpResult
-runGhWithCredentials bin args mCwdPath recorded =
+  :: CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath -> Value
+  -> UIO OpResult
+runGhWithCredentials capSpec bin args mCwdPath recorded =
   case extractGhRepoFlag (map textBinArg args) of
     Just _ -> do
       -- -R/--repo present: gh acts on a different repo than the cwd's
       -- origin. Skip injection (plain exec) + surface a non-secret NOTE
       -- so the agent learns the skip was deliberate (not an opaque auth
       -- failure).
-      res <- uioBinExec noCapture bin args mCwdPath
+      res <- uioBinExec capSpec bin args mCwdPath
       pure $ case res of
         Left err -> OpResult [TrpText (renderUntrustedErr err)] True recorded
         Right out -> OpResult
@@ -288,10 +312,7 @@ runGhWithCredentials bin args mCwdPath recorded =
         Left err -> pure (OpResult [TrpText err] True recorded)
         Right Nothing -> do
           -- Not a git repo (or no origin) — fall through to plain exec.
-          res <- uioBinExec noCapture bin args mCwdPath
-          pure $ case res of
-            Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-            Right out -> OpResult [TrpText (eoInline out)] False recorded
+          plainResult recorded <$> uioBinExec capSpec bin args mCwdPath
         Right (Just remoteUrl) -> do
           eRepos <- uioCdRepoRegList
           case eRepos of
@@ -302,10 +323,7 @@ runGhWithCredentials bin args mCwdPath recorded =
               case mRepo of
                 Nothing -> do
                   -- URL not registered — fall through to plain exec.
-                  res <- uioBinExec noCapture bin args mCwdPath
-                  pure $ case res of
-                    Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                    Right out -> OpResult [TrpText (eoInline out)] False recorded
+                  plainResult recorded <$> uioBinExec capSpec bin args mCwdPath
                 Just repo -> do
                   eTarget <- uioResolveClone repo
                   case eTarget of
@@ -317,10 +335,7 @@ runGhWithCredentials bin args mCwdPath recorded =
                           Nothing -> do
                             -- Deploy key: gh can't use SSH. Fall through
                             -- to plain exec (gh surfaces its own auth error).
-                            res <- uioBinExec noCapture bin args mCwdPath
-                            pure $ case res of
-                              Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                              Right out -> OpResult [TrpText (eoInline out)] False recorded
+                            plainResult recorded <$> uioBinExec capSpec bin args mCwdPath
                           Just tokenBytes -> do
                             -- PAT/MachineUser: inject GH_TOKEN (byte-accurate
                             -- — map each Word8 to the Char with that
@@ -331,10 +346,7 @@ runGhWithCredentials bin args mCwdPath recorded =
                             let token = map (toEnum . fromIntegral) (BS.unpack tokenBytes)
                                 envExtras = ("GH_TOKEN", token)
                                           : ceEnvExtras cloneEnv
-                            res <- uioBinExecEnv envExtras noCapture bin args mCwdPath
-                            pure $ case res of
-                              Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                              Right out -> OpResult [TrpText (eoInline out)] False recorded
+                            plainResult recorded <$> uioBinExecEnv envExtras capSpec bin args mCwdPath
   where
     -- The pre-flight always runs `git` (not `gh`) — gh doesn't expose
     -- `git config`. The literal "git" always parses as a valid BinName.
@@ -392,6 +404,67 @@ argsField v =
   <|> case parseMaybe (withObject "in" (.: "args")) v :: Maybe Text of
         Just s  -> A.decode (BL.fromStrict (TE.encodeUtf8 s))
         Nothing -> Nothing
+
+-- | Extract the optional @capture_output@ string. 'Nothing' when absent, so
+-- the default (no capture) is the absence of the key rather than a value.
+captureOutputField :: Value -> Maybe Text
+captureOutputField v =
+  case parseMaybe (withObject "in" (.:? "capture_output")) v of
+    Just (Just t) -> Just t
+    _             -> Nothing
+
+-- | Extract the optional @stdin_file@ string. 'Nothing' when absent.
+stdinFileField :: Value -> Maybe Text
+stdinFileField v =
+  case parseMaybe (withObject "in" (.:? "stdin_file")) v of
+    Just (Just t) -> Just t
+    _             -> Nothing
+
+-- | The 'CaptureSpec' this call asks the executor for.
+--
+-- __The token is not set here.__ @csToken = Nothing@ tells the executor to
+-- generate one; the opcode has no way to make a random name, and the name must
+-- be generated on the machine that writes the file.
+--
+-- A parse failure is impossible at this point (the authorize gate refused it),
+-- but the function is total: 'uoRun' is reachable without 'uoAuthorize' in
+-- tests, so it re-validates rather than trusting the gate.
+captureSpecFor :: Value -> Either Text CaptureSpec
+captureSpecFor v = do
+  mode <- parseCaptureOutput (captureOutputField v)
+  pure (CaptureSpec mode (stdinFileField v) Nothing)
+
+-- | Validate @capture_output@ and @stdin_file@ at the authorize gate.
+--
+-- Both checks are lexical and pure, which is the whole of what can be decided
+-- before an execution machine exists: whether the file behind @stdin_file@
+-- exists, and whether it is a regular file on the machine, is the executor's
+-- business (the local arm canonicalizes and stat's; the remote arm does its
+-- check in-shell before the command runs).
+authorizeCapture :: WorkspaceRoot -> Value -> Either Text ()
+authorizeCapture wsRoot v = do
+  _ <- either (\e -> Left ("BIN_EXEC: " <> e)) Right (parseCaptureOutput (captureOutputField v))
+  case stdinFileField v of
+    Nothing -> Right ()
+    Just p  ->
+      case mkRemotePath p of
+        Left _err -> Left "BIN_EXEC: stdin_file must not start with '-'"
+        Right rp  ->
+          let rel = T.unpack (getRemotePath rp)
+          in if isAbsolute rel
+               then Right ()
+               else case mkSafePathRemote wsRoot rel of
+                      Left pe  -> Left (stdinEscapeErr pe)
+                      Right _  -> Right ()
+
+-- | Render a 'PathError' from @stdin_file@ validation. Separate from
+-- 'cwdEscapeErr' so the refusal names the argument the model actually sent —
+-- a message about @cwd@ would send it looking in the wrong place.
+stdinEscapeErr :: PathError -> Text
+stdinEscapeErr (PathEscapesWorkspace _) = "BIN_EXEC: stdin_file escapes the workspace"
+stdinEscapeErr (PathIsBlocked _)        = "BIN_EXEC: stdin_file touches a blocked location"
+stdinEscapeErr (PathDoesNotExist _)     = "BIN_EXEC: stdin_file does not exist"
+stdinEscapeErr (PathInsecureMode _)     = "BIN_EXEC: stdin_file has insecure mode"
 
 -- | Extract the optional @cwd@ string. Returns 'Nothing' when the field
 -- is absent.
