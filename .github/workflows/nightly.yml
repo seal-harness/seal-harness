@@ -25,7 +25,6 @@ concurrency:
 
 permissions:
   contents: write
-  pages: write
 
 jobs:
   # ─────────────────────────────────────────────────────────────────────────
@@ -154,7 +153,6 @@ jobs:
   pages:
     name: Deploy nightly coverage to Pages
     needs: coverage
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
