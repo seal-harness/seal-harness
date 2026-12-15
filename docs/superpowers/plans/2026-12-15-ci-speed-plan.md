@@ -1,5 +1,9 @@
 # CI speed plan — 2026-12-15
 
+> **Update (same day, after measurement).** §4's diagnosis was too vague, and
+> the correction makes item 3 both bigger and cheaper. Read §9 before acting
+> on §4.
+
 Target: **5 minutes or less** for the regular PR gate. Today's median is
 **61 minutes** (p90: 76, worst: 86). This document is the assessment and the
 ordered plan; §7 records what was started immediately.
@@ -261,3 +265,77 @@ does not support (`Nixpkgs 26.11 has dropped support for x86_64-darwin`), and
   the check derivation may need a toolchain added, or a few specs excluded from
   the sandboxed run and kept in the cabal run. That is the main unknown in
   item 1 and it is why item 2 is sequenced first.
+## 8. Caveats
+
+- CI step medians are over 6 successful PR runs; the run-level median (61 min)
+  is over all 28 successful runs in the last 100. Per-step counts are small
+  enough that individual figures could move ±10 %.
+- Local compile measurements are aarch64-darwin, 14 cores, load average ~5, so
+  absolute times are optimistic against a 3–4 vCPU runner. The *ratios* — the
+  test component being 18–30 s of a 351 s build, execution being ~93 s of a
+  1237 s step — are the load-bearing part and are not sensitive to that.
+- The `-O0` figures (§2.1) are one run per configuration on one platform. The
+  direction is unambiguous (the lever has no room to act: the test modules are
+  a rounding error either way), but this is why it is *dropped* rather than
+  argued about.
+- I did not verify that `.#checks` passes in a nix sandbox. The tests shell out
+  to `git`, `tmux`, `rg` and `ollama`, and several clone from local fixtures;
+  the check derivation may need a toolchain added, or a few specs excluded from
+  the sandboxed run and kept in the cabal run. That is the main unknown in
+  item 1 and it is why item 2 is sequenced first.
+
+## 9. Correction to §4: the cache is not merely cold, it is mis-wired
+
+§4 said the 984 s was "a cold store downloading 7.6 GB". Direct measurement
+says something more specific and more fixable: **the caches serve the wrong
+subsets, and one pin is probably wrong.**
+
+Measured per cache, querying each derivation's *output* narinfo (not its
+`.drv` — a common mistake that makes everything look uncached):
+
+| Path | cache.iog.io | cache.nixos.org | our S3 |
+|---|---|---|---|
+| `nix-tools` | **200** | 404 | 404 |
+| `bash-5.3p9` | **200** | **200** | 404 |
+| `ghc-9.12.4` | 404 | 404 | **200** |
+| `ghc-9.12.4-doc` | 404 | 404 | **200** |
+| `ghc-9.12.4-generated` | 404 | 404 | **404** |
+
+Three findings, in order of value:
+
+**9.1 The GHC we compile with is not on `cache.iog.io` at all.** It is on our
+own S3 bucket only. But `flake.nix` line 12 says:
+
+> `# compiler-nix-name below: ghc9122 is prebuilt and cached there.`
+
+while lines 107 and 312 set `compiler-nix-name = "ghc912"`. That comment was
+written when the alias was `ghc9122`; the code has drifted, and the resulting
+compiler is not cached where the comment claims. Either the alias should go
+back to `ghc9122` (cheap to test: evaluate the project's GHC, query its
+narinfo) or the comment is stale and the S3 bucket is load-bearing. **This is
+the cheapest high-value experiment in the plan.**
+
+**9.2 One GHC output is on no cache at all.** `ghc-9.12.4-generated` returns
+404 from all three. It may be trivial, or it may be what forces a local build
+of a large part of the GHC chain on every cold runner. Establish which before
+assuming it is harmless.
+
+**9.3 The GitHub Actions cache is capped below the closure size.**
+`gate.yml` sets `gc-max-store-size-linux: 5G` / `gc-max-store-size-macos: 5G`,
+but the dev-shell closure measures **7.6 GB**. If the action evicts at save
+time to fit that cap, the restored cache can never hold the whole closure and
+every run must repopulate the remainder — which would explain why a "cache
+hit" still costs 204 s to restore and 984 s to populate. **Verify the action's
+eviction semantics before relying on this**, then raise or remove the cap for
+macOS (whose runner has more disk than Linux's). The S3 cache has no such cap,
+which is why 9.1's S3 path matters more than the GH Actions cache.
+
+Net effect on the plan: item 3 keeps its size (≤ 60 s target) but the work is
+now three specific, checkable defects rather than a vague "warm the cache".
+Findings 9.1 and 9.3 are each plausibly worth minutes per run on their own.
+
+**Method note, because it produced a wrong answer once.** An audit script
+reported "0 of 472 derivations substitutable" by querying `.drv` hashes. Drv
+paths are almost never on a binary cache; *outputs* are. Always resolve
+`nix-store -q --outputs <drv>` (and note that a derivation may have several
+outputs, each cached independently — `ghc-9.12.4` above is three of them).
