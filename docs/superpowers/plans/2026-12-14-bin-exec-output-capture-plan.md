@@ -177,6 +177,10 @@ absent); module registered in cabal and `test/Main.hs`.
 
 ## U2 — the three exec methods carry `CaptureSpec`, and local capture by streaming
 
+**STATUS: DONE** (`ec97b12`). 18 new examples; the full suite reports 6575
+examples with the same 24 pre-existing failures as the pre-change tree (verified
+by stashing), so zero new failures. hlint clean.
+
 **Files**: `src/Seal/Tools/Exec/UntrustedIO.hs`, `src/Seal/Tools/Exec/UIO/Internal.hs`,
 `src/Seal/Tools/Exec/UIO.hs`, `src/Seal/ISA/Ops/Browser.hs`,
 **`src/Seal/Tools/Exec/Proc.hs`** (the `Maybe Handle` generalization — combined
