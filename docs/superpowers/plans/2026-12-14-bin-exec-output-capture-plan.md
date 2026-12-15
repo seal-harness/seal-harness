@@ -105,6 +105,14 @@ src/ test/` returns exactly these plus `UIO.hs`/`UIO/Internal.hs`/`UntrustedIO.h
 
 ## U1 — the capture vocabulary (pure)
 
+**STATUS: DONE** (`e351121`). 28 examples, 0 failures; `make check` green
+(6557 examples); hlint clean. Mutation-checked: the unknown-`capture_output`
+coercion, the payload-equality mode inference, and the naive prefix check each
+turn the suite red. Two real bugs were caught by the RED phase —
+`relativizeCapturePath` assembled segments in reverse, and an earlier version
+of the combined-mode guard was vacuous (it compared `crOut` to `crErr`, which
+can never be equal when the paths differ).
+
 **Files**: `src/Seal/Tools/Exec/Capture.hs` (new),
 `test/Seal/Tools/Exec/CaptureSpec.hs` (new), `seal-harness.cabal`
 (`exposed-modules`, `other-modules` — one line each), `test/Main.hs` (one line)
