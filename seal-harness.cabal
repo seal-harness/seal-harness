@@ -810,6 +810,7 @@ test-suite tests
         Seal.TestHelpers.SshAgentGuardSpec
         Seal.Scripts.InstallScriptSpec
         Seal.TestHelpers.TimingFormatter
+        Seal.TestHelpers.SourceTree
         Seal.TestHelpers.FixtureRepo
         Seal.TestHelpers.FreePort
         Seal.TestHelpers.RawHttpServer
