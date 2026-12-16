@@ -805,6 +805,7 @@ test-suite tests
         Seal.Security.Vault.AgeSpec
         Seal.Security.VaultSpec
         Seal.TestHelpers.Arbitrary
+        Seal.TestHelpers.ArbitraryGuardSpec
         Seal.TestHelpers.CompileFail
         Seal.TestHelpers.FakeCaps
         Seal.TestHelpers.FakeRegistry
