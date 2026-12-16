@@ -318,12 +318,44 @@ Do NOT add your own criteria. Do NOT interpret the DoD items loosely. Check exac
 
 ### Step A3: Review Diff Against Contract
 
-For each DoD item:
+Work the DoD items **in the order given** (the orchestrator orders them
+cheapest-first). For each item:
 
 1. **Search the diff** for the implementation
 2. **Search the diff** for tests that verify the behavior
 3. **Cite evidence**: `file:line` for both implementation and test
 4. **Verdict per item**: PASS (with evidence) or FAIL (with expected vs found)
+
+#### Reading budget (hard limits)
+
+The diff is your primary evidence, and most DoD items are decidable from it
+alone. When a hunk cannot be settled from the diff:
+
+- Read **only the enclosing declaration** — the function, instance, class, or
+  case arm containing the hunk. Never the whole file.
+- Navigate with codegraph rather than reading or scrolling:
+  `codegraph explore "<symbol>"` returns a symbol's source and call paths in one
+  call.
+- Never read a file over 500 lines in full — `rg -n` the anchor and read a
+  bounded window around it.
+- Read a test only when the DoD item requires one, and then only the covering
+  test case.
+
+#### Early exit
+
+The first BLOCKING issue ends the review: report it and stop. Any single
+BLOCKING issue means overall FAIL, so further coverage cannot change the
+verdict.
+
+#### Budget and partial reviews
+
+You have **600 seconds** of wall clock (or whatever the spawn brief states) and
+the spawn timeout is 1200s. When the budget is close, report rather than running
+out: give the verdict for every item you reached, and list every item you did
+not reach under `### Not Reached`. An unchecked DoD item is unverified, not
+passing — if you did not reach every item, your verdict is FAIL, and the
+`### Not Reached` list tells the orchestrator the failure is coverage, not a
+defect.
 
 ### Step A4: Check File Scope
 
@@ -335,9 +367,17 @@ git diff main..HEAD --name-only
 
 Any file outside scope → BLOCKING issue.
 
+Run this **before** working the DoD items. It is one name-only call and the
+cheapest BLOCKING finding available, so an out-of-scope change ends the review
+immediately under the early-exit rule instead of after a full pass. The step
+numbers here follow the rubric's structure, not a required execution order.
+
 ### Step A5: Produce Adversarial Output
 
-Use this exact format:
+Use this exact format, capped at **5 findings** ordered by severity (BLOCKING
+before WARNING), each a single `file:line` plus a one-sentence reason. No
+preamble, no prose summary, no suggested fixes. Add `### Not Reached` only if
+you stopped before covering every DoD item.
 
 ```markdown
 ## Adversarial Review: Work Unit <wu-id>
