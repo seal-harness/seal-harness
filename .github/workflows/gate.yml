@@ -496,10 +496,34 @@ jobs:
             exit 0
           fi
 
+          # Drop paths that are not valid in the local store or whose store
+          # object is missing. A store restored from the Actions cache can
+          # have a validity record for a path whose NAR is absent; handing
+          # that to `nix copy` makes Nix try to substitute it from the
+          # configured substituters — including the S3 cache being pushed
+          # to — and a failed download fails the whole push.
+          xargs nix-store --check-validity --print-invalid < /tmp/all-paths.txt \
+            > /tmp/invalid-paths.txt 2>/dev/null || true
+          while IFS= read -r p; do
+            if [ ! -e "$p" ]; then printf '%s\n' "$p"; fi
+          done < /tmp/all-paths.txt >> /tmp/invalid-paths.txt
+          sort -u -o /tmp/invalid-paths.txt /tmp/invalid-paths.txt
+          SKIPPED=$(wc -l < /tmp/invalid-paths.txt)
+          if [ "$SKIPPED" -gt 0 ]; then
+            echo "Skipping $SKIPPED paths not present in the local store."
+          fi
+          comm -23 /tmp/all-paths.txt /tmp/invalid-paths.txt > /tmp/valid-paths.txt
+          mv /tmp/valid-paths.txt /tmp/all-paths.txt
+
+          if [ ! -s /tmp/all-paths.txt ]; then
+            echo "No local store paths to push."
+            exit 0
+          fi
+
           TOTAL=$(wc -l < /tmp/all-paths.txt)
           echo "Signing and pushing $TOTAL store paths..."
           nix store sign --stdin --key-file "$KEY" < /tmp/all-paths.txt
-          nix copy --stdin --to "$S3_CACHE" < /tmp/all-paths.txt
+          nix copy --stdin --to "$S3_CACHE" --option substitute false < /tmp/all-paths.txt
           echo "Cache push complete: $TOTAL paths."
 
       - name: Generate OpenAPI spec
