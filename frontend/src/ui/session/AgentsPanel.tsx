@@ -95,9 +95,9 @@ function activityLine(a: Subagent): string {
   return 'Finished.'
 }
 
-function Row({ row: a, children, archived, onOpen, onStop, onAgain, busy }: {
+function Row({ row: a, nested, archived, onOpen, onStop, onAgain, busy }: {
   row: Subagent
-  children?: Nested[]
+  nested?: Nested[]
   archived: boolean
   onOpen: (childSession: string) => void
   onStop: (childSession: string) => void
@@ -143,8 +143,8 @@ function Row({ row: a, children, archived, onOpen, onStop, onAgain, busy }: {
           ? <span className="t-meta clip" style={{ color: 'var(--warn)' }}>Its transcript is no longer on disk.</span>
           : null}
       </div>
-      {children?.map((c) => (
-        <Row key={c.row.childSession} row={c.row} children={c.children} archived={archived} onOpen={onOpen} onStop={onStop} onAgain={onAgain} busy={busy} />
+      {nested?.map((c) => (
+        <Row key={c.row.childSession} row={c.row} nested={c.children} archived={archived} onOpen={onOpen} onStop={onStop} onAgain={onAgain} busy={busy} />
       ))}
     </>
   )
@@ -188,7 +188,7 @@ export function AgentsPanel({ panel, id, onClose, onOpen, archived }: {
             <section>
               <h3 className="t-meta strong" style={{ margin: '12px 16px 4px' }}>Running <span style={{ float: 'right' }}>{groups.running.length}</span></h3>
               {running.map((n) => (
-                <Row key={n.row.childSession} row={n.row} children={n.children} archived={archived} onOpen={onOpen} onStop={(c) => act(() => panel.stop(c))} onAgain={(c) => act(() => panel.again(c))} busy={busy} />
+                <Row key={n.row.childSession} row={n.row} nested={n.children} archived={archived} onOpen={onOpen} onStop={(c) => act(() => panel.stop(c))} onAgain={(c) => act(() => panel.again(c))} busy={busy} />
               ))}
             </section>
           )
@@ -198,7 +198,7 @@ export function AgentsPanel({ panel, id, onClose, onOpen, archived }: {
             <section>
               <h3 className="t-meta strong" style={{ margin: '12px 16px 4px' }}>Finished <span style={{ float: 'right' }}>{groups.finished.length}</span></h3>
               {finished.map((n) => (
-                <Row key={n.row.childSession} row={n.row} children={n.children} archived={archived} onOpen={onOpen} onStop={(c) => act(() => panel.stop(c))} onAgain={(c) => act(() => panel.again(c))} busy={busy} />
+                <Row key={n.row.childSession} row={n.row} nested={n.children} archived={archived} onOpen={onOpen} onStop={(c) => act(() => panel.stop(c))} onAgain={(c) => act(() => panel.again(c))} busy={busy} />
               ))}
             </section>
           )
