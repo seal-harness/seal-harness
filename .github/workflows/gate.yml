@@ -212,6 +212,14 @@ jobs:
       # hash that the library input is byte-identical between `nix build .` and
       # the check; see docs/superpowers/plans/2026-12-15-ci-speed-plan.md §3.
       #
+      # No HPC instrumentation here either. `--enable-coverage` is +43 % compile
+      # time on the longest step, and the Haskell figure gates nothing
+      # (.coverage-thresholds.json: "haskell": {"gated": false}) — it is a
+      # published report, not a check. It now runs nightly
+      # (.github/workflows/nightly.yml), which keeps the Pages report current
+      # without paying for it on every PR. The frontend's coverage *is* gated
+      # and stays in this gate (previous step).
+      #
       # `-o result-tests` rather than the default `./result`: this step must
       # not clobber the `./result` symlink the Build step created, because the
       # smoke test and gen-openapi steps below execute ./result/bin/seal.
@@ -411,61 +419,10 @@ jobs:
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Generate coverage report
-        if: always()
-        run: |
-          nix develop --command bash -c '
-          TIX=$(find dist-newstyle -name "tests.tix" 2>/dev/null | head -1)
-          if [ -z "$TIX" ]; then
-            echo "No .tix file found — coverage report skipped."
-            exit 0
-          fi
-          MIXDIRS=$(find dist-newstyle -path "*/hpc/vanilla/mix" -type d 2>/dev/null)
-          HPCDIR_ARGS=""
-          for d in $MIXDIRS; do
-            HPCDIR_ARGS="$HPCDIR_ARGS --hpcdir=$d"
-          done
-          echo "=== HPC Coverage Report ==="
-          REPORT=$(hpc report "$TIX" $HPCDIR_ARGS \
-            --exclude=Main \
-            --exclude=Paths_seal_harness \
-            2>&1)
-          echo "$REPORT"
-          echo "$REPORT" > coverage-report.txt
-          echo ""
-          echo "=== Per-Module Coverage ==="
-          MODULE_REPORT=$(hpc report "$TIX" $HPCDIR_ARGS \
-            --exclude=Main \
-            --exclude=Paths_seal_harness \
-            --per-module \
-            2>&1)
-          echo "$MODULE_REPORT"
-          echo "$MODULE_REPORT" > coverage-per-module.txt
-          '
-
-      - name: Post coverage to job summary
-        if: always()
-        run: |
-          if [ ! -f coverage-report.txt ]; then
-            echo "No coverage report found." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          {
-            echo "## Code Coverage (HPC)"
-            echo ""
-            echo '```'
-            cat coverage-report.txt
-            echo '```'
-            echo ""
-            echo "<details>"
-            echo "<summary>Per-module breakdown</summary>"
-            echo ""
-            echo '```'
-            cat coverage-per-module.txt
-            echo '```'
-            echo ""
-            echo "</details>"
-          } >> "$GITHUB_STEP_SUMMARY"
+      # The HPC report and its Pages staging moved to nightly.yml, together
+      # with the --enable-coverage run that produced them. Nothing in this
+      # gate reads a .tix file any more, so there is nothing to generate or
+      # post here.
 
       # ───────────────────────────────────────────────────────────────────
       # Optional: push built store paths to the S3 Nix binary cache so the
@@ -508,16 +465,6 @@ jobs:
           echo "$ALL_PATHS" | xargs nix copy --to "$S3_CACHE"
           echo "Cache push complete: $TOTAL paths."
 
-      - name: Stage coverage HTML for Pages
-        if: always()
-        run: |
-          HTML_DIR=$(find dist-newstyle -path "*/hpc/vanilla/html" -type d 2>/dev/null | head -1)
-          if [ -n "$HTML_DIR" ]; then
-            mkdir -p new-coverage
-            cp -r "$HTML_DIR"/* new-coverage/
-            [ -f coverage-report.txt ] && cp coverage-report.txt new-coverage/summary.txt
-          fi
-
       - name: Generate OpenAPI spec
         if: always()
         run: |
@@ -533,9 +480,6 @@ jobs:
         with:
           name: gate-docs-${{ inputs.system }}
           path: |
-            coverage-report.txt
-            coverage-per-module.txt
-            new-coverage
             openapi.json
           if-no-files-found: ignore
           retention-days: 7
