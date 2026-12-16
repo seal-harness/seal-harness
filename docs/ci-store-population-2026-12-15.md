@@ -103,7 +103,7 @@ arguments below `seal-harness-src` are the source hash, the `out`/`data`/
 `buildInputs` paths derived from it, and `SEAL_GIT_COMMIT` (which differs
 because a stashed tree is a clean tree). No build input changes.
 
-## 3. The finding that matters more than the trim: the cache is probably empty
+## 3. The finding that matters more than the trim: the shell is never rooted
 
 The three steps are:
 
@@ -150,9 +150,11 @@ store was touched:
 That last row is what makes a fix possible: the shell's output is a
 manifest of its `buildInputs`, so one root on the output keeps the toolchain.
 
-**Proposed fix (commit 2):** replace the `nix develop --command true` populate
-step with a build that leaves a root, and root it outside the workspace so it
-does not show up as an untracked file:
+**Shipped fix (commit 2):** build the shell so it leaves a root, and root it
+outside the workspace so it does not show up as an untracked file. The
+committed version additionally keeps a `nix develop --command true` afterwards
+(that is what exercises the shellHook, and it is nearly free once the closure
+above is realised); the essential part is:
 
 ```yaml
 - name: Populate Nix store with dependencies
