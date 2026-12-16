@@ -70,7 +70,7 @@ spec = describe "Seal.Version" $ do
       offenders `shouldBe` []
 
     it "Seal.Version takes its version from Cabal's macro, not Paths_" $ do
-      src <- readSrcOrFail =<< ((</> ("Seal" </> "Version.hs")) <$> srcDir)
+      src <- readSrcOrFail . (</> ("Seal" </> "Version.hs")) =<< srcDir
       T.isInfixOf "CURRENT_PACKAGE_VERSION" src `shouldBe` True
       -- Import lines only: the module header quotes the old import in prose,
       -- and that explanation is the point of the guard.
