@@ -29,6 +29,8 @@ import qualified Seal.Gateway.ApiIntegrationSpec
 import qualified Seal.Gateway.AgentIntegrationSpec
 import qualified Seal.Gateway.ApiSpec
 import qualified Seal.Gateway.ApiFilesSpec
+import qualified Seal.Gateway.SubagentsSpec
+import qualified Seal.Gateway.ApiTranscriptOwnMetaSpec
 import qualified Seal.Gateway.MediaTypeSpec
 import qualified Seal.Gateway.AttachmentsSpec
 import qualified Seal.Gateway.AttachmentSettingsSpec
@@ -91,6 +93,7 @@ import qualified Seal.Media.ImageSpec
 import qualified Seal.Media.TtsSpec
 import qualified Seal.ConfigSpec
 import qualified Seal.Config.PathsSpec
+import qualified Seal.Config.PathsReadDirSpec
 import qualified Seal.Config.TemplatesSpec
 import qualified Seal.Security.CryptoSpec
 import qualified Seal.Security.WebAuthnSpec
@@ -223,6 +226,7 @@ import qualified Seal.Agent.Runtime.RegistrySpec
 import qualified Seal.Agent.Runtime.Delegation.WorkerSpec
 import qualified Seal.Agent.Runtime.Delegation.ProviderIdentitySpec
 import qualified Seal.Agent.Runtime.Delegation.ConcurrentSpec
+import qualified Seal.Agent.Runtime.AgentRecordSpec
 import qualified Seal.Agent.Runtime.RunRecordSpec
 import qualified Seal.ISA.Ops.MemorySpec
 import qualified Seal.ISA.Ops.SkillsSpec
@@ -348,6 +352,12 @@ specs = do
   Seal.Command.AccessControlSpec.spec
   Seal.Gateway.ApiSpec.spec
   Seal.Gateway.ApiFilesSpec.spec
+  -- NOTE: ApiTranscriptSpec exports specWith (it needs a shared state dir)
+  -- and is not wired into this runner — a pre-existing gap, unrelated to the
+  -- transcript-resolution change. Tracked separately rather than changed here.
+  Seal.Gateway.SubagentsSpec.spec
+  Seal.Gateway.SubagentsSpec.routeSpec
+  Seal.Gateway.ApiTranscriptOwnMetaSpec.spec
   Seal.Gateway.MediaTypeSpec.spec
   Seal.Gateway.AttachmentsSpec.spec
   Seal.Gateway.AttachmentSettingsSpec.spec
@@ -413,6 +423,7 @@ specs = do
   Seal.Media.TtsSpec.spec
   Seal.ConfigSpec.spec
   Seal.Config.PathsSpec.spec
+  Seal.Config.PathsReadDirSpec.spec
   Seal.Config.TemplatesSpec.spec
   Seal.Security.CryptoSpec.spec
   Seal.Security.WebAuthnSpec.spec
@@ -545,6 +556,7 @@ specs = do
   Seal.Agent.Runtime.Delegation.WorkerSpec.spec
   Seal.Agent.Runtime.Delegation.ProviderIdentitySpec.spec
   Seal.Agent.Runtime.Delegation.ConcurrentSpec.spec
+  Seal.Agent.Runtime.AgentRecordSpec.spec
   Seal.Agent.Runtime.RunRecordSpec.spec
   Seal.ISA.Ops.MemorySpec.spec
   Seal.ISA.Ops.SkillsSpec.spec

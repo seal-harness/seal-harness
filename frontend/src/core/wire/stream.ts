@@ -20,6 +20,13 @@ export type Activity =
   | { kind: 'turn-error'; headline: string; ref: string; timestamp: string | null }
   | { kind: 'turn'; turnId: string; state: TurnState; outcome: string | null }
   | { kind: 'needs-you'; questions: number; approvals: number }
+  /**
+   * A sub-agent's state changed, keyed on the CHILD's session id. Carries no
+   * state: the record on the server is the one that survives a restart, so the
+   * answer to either kind is to read the list again.
+   */
+  | { kind: 'subagent-changed' }
+  | { kind: 'subagent-settled' }
 
 export type AskOption = { label: string; description?: string }
 export type Ask = { id: string; question: string; options: AskOption[]; kind: string | null }
@@ -280,6 +287,9 @@ function decodeActivity(a: unknown): Activity | null {
       if (state !== 'starting' && state !== 'running' && state !== 'stopping' && state !== 'ended') return null
       return { kind: a.kind, turnId, state, outcome }
     }
+    case 'subagent-changed':
+    case 'subagent-settled':
+      return { kind: a.kind }
     case 'needs-you': {
       const { questions, approvals } = a
       return typeof questions === 'number' && typeof approvals === 'number' ? { kind: a.kind, questions, approvals } : null

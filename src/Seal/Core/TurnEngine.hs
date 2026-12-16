@@ -92,6 +92,7 @@ import Seal.Core.MessageSource (MessageSource)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, sessionIdText)
 import Seal.Gateway.Broadcast
   (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastListsSnapshot,
+   broadcastSubagentChanged, broadcastSubagentSettled,
    broadcastReplyDelivered, broadcastTurnEnded, broadcastTurnFailure, broadcastTurnPhase, broadcastTurnStarting,
    ensureTabAndAnnounce, noteLastTurnOutcome, wrapCapsForAskStatus)
 import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, takeNewEntries)
@@ -1600,6 +1601,11 @@ buildStartWiring td sessionBackends parentSid appEnv eCfg operatorCeiling channe
     , aswParentSession = parentSid
     , aswRunRecords = Just (bRunRecords (tdBaseBackends td))
     , aswOnIdleCompletion = ($ parentSid) <$> tdOnIdleCompletion td
+    -- Live frames for the sub-agent panel. Closed over this turn's broker, so
+    -- the ISA layer stays ignorant of the gateway (the trust split): the opcode
+    -- calls a callback and never learns what a broker is.
+    , aswOnSubagentSpawn = Just (broadcastSubagentChanged (tdBroker td))
+    , aswOnSubagentSettle = Just (broadcastSubagentSettled (tdBroker td))
     }
 
 -- | Mint a fresh 'SessionId' for a forked agent instance (mirrors the three
@@ -1888,6 +1894,11 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
           , aswParentSession = childSid
           , aswRunRecords = Just (bRunRecords (tdBaseBackends td))
           , aswOnIdleCompletion = ($ childSid) <$> tdOnIdleCompletion td
+          -- A grandchild's spawn must reach a listener too, and it carries no
+          -- parent tool-call to piggyback on, so the nested wiring gets the
+          -- same frames.
+          , aswOnSubagentSpawn = Just (broadcastSubagentChanged (tdBroker td))
+          , aswOnSubagentSettle = Just (broadcastSubagentSettled (tdBroker td))
           }
       nestedWorker = case tdMkWorker td of
         Just stub

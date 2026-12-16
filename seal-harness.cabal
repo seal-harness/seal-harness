@@ -318,6 +318,7 @@ library
          Seal.Gateway.Stream
          Seal.Gateway.StreamBroker
          Seal.Gateway.ToolResultPreview
+         Seal.Gateway.Subagents
          Seal.Gateway.Transcript
         Seal.Tui
         Seal.Types.App
@@ -345,6 +346,7 @@ library
         Seal.Agent.Runtime.Registry
         Seal.Agent.Runtime.Delegation
         Seal.Agent.Runtime.Delegation.Worker
+        Seal.Agent.Runtime.AgentRecord
         Seal.Agent.Runtime.RunRecord
         Seal.ISA.Dispatch
         Seal.ISA.Opcode
@@ -572,6 +574,7 @@ test-suite tests
         Seal.Gateway.ApiHarnessSpec
         Seal.Gateway.ApiSessionsSpec
         Seal.Gateway.ApiTranscriptSpec
+        Seal.Gateway.ApiTranscriptOwnMetaSpec
         Seal.Gateway.ApiListsSpec
         Seal.Gateway.ApiSessionSettingsSpec
         Seal.Gateway.ApiAgentsSpec
@@ -646,6 +649,7 @@ test-suite tests
         Seal.Cron.SchedulerSpec
         Seal.Gateway.HealthSpec
         Seal.Gateway.ToolResultPreviewSpec
+        Seal.Gateway.SubagentsSpec
         Seal.VersionSpec
         Seal.Skills.PromptSpec
         Seal.Skills.BuiltinsSpec
@@ -656,6 +660,7 @@ test-suite tests
         Seal.Agent.Runtime.RegistrySpec
         Seal.Agent.Runtime.Delegation.WorkerSpec
         Seal.Agent.Runtime.Delegation.ConcurrentSpec
+        Seal.Agent.Runtime.AgentRecordSpec
         Seal.Agent.Runtime.RunRecordSpec
         Seal.ISA.Ops.MemorySpec
         Seal.ISA.Ops.SkillsSpec
@@ -730,6 +735,7 @@ test-suite tests
         Seal.ISA.Ops.MachineSpec
         Seal.ISA.DispatchMachineSpec
         Seal.Config.PathsSpec
+        Seal.Config.PathsReadDirSpec
         Seal.Config.TemplatesSpec
         Seal.ConfigSpec
         Seal.IngestSpec

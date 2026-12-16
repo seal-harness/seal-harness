@@ -36,6 +36,9 @@ module Seal.Config.Paths
   , sessionLogPath
   , agentSessionDir
   , resolveChildSessionPath
+  , sessionReadDir
+  , SessionTranscriptFiles (..)
+  , sessionTranscriptDir
   , SessionLocation (..)
   , locateSession
   , isUnderRoot
@@ -545,6 +548,59 @@ resolveChildSessionPath paths sid = do
                 Left _ -> pure Nothing
                 Right parentSid -> pure (Just (parentSid, childDir))
       pure (listToMaybe (catMaybes matches))
+
+-- | Where a session's transcript files live: the directory 'locateSession'
+-- resolves for it, falling back to the session's own directory when the
+-- session cannot be located.
+--
+-- This is the single rule the transcript readers share —
+-- 'Seal.ISA.Ops.Session', 'Seal.Session.Search' and 'Seal.Gateway.Transcript'
+-- all read through here — so the gateway and the opcodes cannot disagree about
+-- where a child's transcript is.
+--
+-- It delegates to 'locateSession' rather than scanning for
+-- @conversation.jsonl@ itself, so there is one answer to "where does this
+-- session live" in the whole tree, and it is the same one the writers use.
+-- 'locateSession' also verifies every hit with 'isUnderRoot', so a symlink
+-- cannot redirect a transcript read outside the sessions root.
+--
+-- The fallback to the session's own directory is what a missing session has
+-- always resolved to, and every reader already handles it (it finds no file
+-- and reports 'TSMissing'), so a nonexistent or unlocatable session reads as
+-- empty rather than erroring.
+sessionReadDir :: SealPaths -> SessionId -> IO FilePath
+sessionReadDir paths sid = do
+  loc <- locateSession paths sid
+  pure $ case loc of
+    Located dir -> dir
+    NotFound    -> sessionDir paths sid
+    LookupFailed _ -> sessionDir paths sid
+
+-- | The four transcript files of a session, all resolved from ONE directory.
+--
+-- The four paths must not disagree about which directory they live in: when
+-- the reader derived each from the session id it looked in
+-- @sessions\/\<child\>@ for a child that lives under its parent, so a child's
+-- transcript read found nothing and its conversation index pointed at the
+-- wrong place. One record built from one directory makes that disagreement
+-- unrepresentable.
+data SessionTranscriptFiles = SessionTranscriptFiles
+  { stfLegacy       :: !FilePath  -- ^ @transcript.jsonl@ (the pre-index format)
+  , stfConversation :: !FilePath  -- ^ @conversation.jsonl@
+  , stfEntries      :: !FilePath  -- ^ @entries.jsonl@
+  , stfIndex        :: !FilePath  -- ^ @conversation.idx@
+  } deriving stock (Eq, Show)
+
+-- | Resolve a session's transcript files wherever they live.
+sessionTranscriptDir :: SealPaths -> SessionId -> IO SessionTranscriptFiles
+sessionTranscriptDir paths sid = do
+  dir <- sessionReadDir paths sid
+  pure SessionTranscriptFiles
+    { stfLegacy       = dir </> "transcript.jsonl"
+    , stfConversation = dir </> "conversation.jsonl"
+    , stfEntries      = dir </> "entries.jsonl"
+    , stfIndex        = dir </> "conversation.idx"
+    }
 
 -- | Root for per-session working directories: @\<cache\>\/workdirs@.
 workdirsRoot :: SealPaths -> FilePath
