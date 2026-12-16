@@ -12,8 +12,9 @@
 -- cycles.
 module Seal.Session.Meta
   ( SessionMeta (..)
+  , MetaLookup (..)
   , readSessionMeta
-  , readSessionMetaAnywhere
+  , readSessionMetaDetailed
   ) where
 
 import Data.Aeson
@@ -26,34 +27,74 @@ import System.FilePath ((</>))
 
 import Seal.Agent.Def.Types (AgentDefId (..))
 import Seal.Config.Machines (MachineName, localMachineName, machineNameText, mkMachineName)
-import Seal.Config.Paths (SealPaths, sessionMetaPath, sessionReadDir)
+
+import Data.Text qualified as T
+
+import Seal.Config.Paths
+  ( SealPaths, SessionLocation (..), locateSession, sessionDir, sessionMetaPath )
 import Seal.Core.Types (SessionId)
 import Seal.Util.StrictIO (decodeFileStrict)
 
--- | Load a session's 'SessionMeta' from
--- @\<state\>\/sessions\/\<sid\>\/session.json@. Returns 'Nothing' when the
--- file is missing or undecodable. The existence check is required:
--- 'decodeFileStrict' reads with @sourceFile@, which throws on a missing path.
+-- | The outcome of looking up a session's metadata.
+--
+-- 'MetaUnreadable' is distinct from 'MetaMissing' because the operator action
+-- differs: a missing session means the spawn cannot be placed, whereas an
+-- unreadable one means the file is corrupt and wants fixing. Collapsing both
+-- into 'Nothing' is what made a corrupt @session.json@ indistinguishable from a
+-- nonexistent session.
+data MetaLookup
+  = MetaFound SessionMeta
+  | MetaMissing
+    -- ^ No readable directory for this id, or one without a @session.json@
+    -- (a phantom: a @mkdir@'d directory holding no session).
+  | MetaUnreadable Text
+    -- ^ A @session.json@ exists and did not decode.
+  deriving stock (Eq, Show)
+
+-- | Load a session's 'SessionMeta', locating its directory first.
+--
+-- 'sessionDir' is correct only for a top-level session; a nested child lives
+-- under an ancestor's @agents/@ tree, so the meta is resolved with
+-- 'locateSession'. Without this, @TurnEngine.resolveChild@ read @Nothing@ for
+-- every nested parent and provider inheritance failed — the defect behind
+-- session 20261213-194258-599.
+--
+-- The existence check is required: 'decodeFileStrict' reads with @sourceFile@,
+-- which throws on a missing path.
+readSessionMetaDetailed :: SealPaths -> SessionId -> IO MetaLookup
+readSessionMetaDetailed paths sid = do
+  let top = sessionMetaPath paths sid
+  topExists <- doesFileExist top
+  mDir <- if topExists
+            then pure (Just (sessionDir paths sid))
+            else do
+              loc <- locateSession paths sid
+              pure $ case loc of
+                Located d      -> Just d
+                NotFound       -> Nothing
+                LookupFailed _ -> Nothing
+  case mDir of
+    Nothing -> pure MetaMissing
+    Just d  -> do
+      let mp = d </> "session.json"
+      exists <- doesFileExist mp
+      if not exists
+        then pure MetaMissing              -- a directory, but no session in it
+        else do
+          m <- decodeFileStrict mp
+          pure $ case m of
+            Just meta -> MetaFound meta
+            Nothing   -> MetaUnreadable (T.pack ("could not decode " <> mp))
+
+-- | Load a session's 'SessionMeta'. 'Nothing' when the session does not exist
+-- or its meta will not decode; use 'readSessionMetaDetailed' where the
+-- distinction matters. Signature unchanged, so every existing caller works.
 readSessionMeta :: SealPaths -> SessionId -> IO (Maybe SessionMeta)
 readSessionMeta paths sid = do
-  let mp = sessionMetaPath paths sid
-  exists <- doesFileExist mp
-  if exists then decodeFileStrict mp else pure Nothing
-
--- | Load a session's 'SessionMeta' wherever it lives: its own directory when
--- it has one there, otherwise the directory of the sub-agent nested under the
--- parent that started it.
---
--- 'readSessionMeta' above only ever looks at @sessions\\/\\<sid\\>@, so a nested
--- delegated child's meta is invisible to it. The gateway needs the meta of the
--- session it was asked about — not of whichever session happens to be focused —
--- to reconstruct that session's transcript with its own model and timestamps.
-readSessionMetaAnywhere :: SealPaths -> SessionId -> IO (Maybe SessionMeta)
-readSessionMetaAnywhere paths sid = do
-  dir <- sessionReadDir paths sid
-  let mp = dir </> "session.json"
-  exists <- doesFileExist mp
-  if exists then decodeFileStrict mp else pure Nothing
+  r <- readSessionMetaDetailed paths sid
+  pure $ case r of
+    MetaFound m -> Just m
+    _           -> Nothing
 
 data SessionMeta = SessionMeta
   { smId         :: SessionId

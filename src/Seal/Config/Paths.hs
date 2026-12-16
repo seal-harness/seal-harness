@@ -1,3 +1,4 @@
+{-# LANGUAGE DerivingStrategies #-}
 module Seal.Config.Paths
   ( SealPaths (..)
   , resolveSealHome
@@ -38,6 +39,9 @@ module Seal.Config.Paths
   , sessionReadDir
   , SessionTranscriptFiles (..)
   , sessionTranscriptDir
+  , SessionLocation (..)
+  , locateSession
+  , isUnderRoot
   , workdirsRoot
   , sessionWorkdir
   , tabListPath
@@ -46,14 +50,18 @@ module Seal.Config.Paths
   ) where
 
 import System.Directory
-  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist
-  , getHomeDirectory, listDirectory )
+  ( canonicalizePath, createDirectoryIfMissing, doesDirectoryExist
+  , doesFileExist, getHomeDirectory, listDirectory )
 import System.Environment (lookupEnv)
-import System.FilePath ((</>), takeDirectory)
+import System.FilePath (splitDirectories, (</>), takeDirectory)
 import System.Posix.Files (setFileMode)
 
+import Control.Exception (try)
 import Control.Monad (filterM, forM)
+import Data.Either (fromRight)
+import Data.List (isPrefixOf)
 import Data.Maybe (catMaybes, listToMaybe)
+import Data.Text (Text)
 
 import Data.Text qualified as T
 
@@ -376,6 +384,138 @@ agentSessionDir :: SealPaths -> SessionId -> SessionId -> FilePath
 agentSessionDir paths parentSid childSid =
   sessionDir paths parentSid </> "agents" </> T.unpack (sessionIdText childSid)
 
+-- | Where a session's files actually live.
+--
+-- 'sessionDir' assumes a TOP-LEVEL session: @<root>/<sid>@. A nested child
+-- lives at @<root>/<ancestor>/agents/[<child>/agents/]<sid>@, which no formula
+-- over a bare 'SessionId' can recover. 'locateSession' is the single place that
+-- knows the difference, and callers must use it instead of 'sessionDir' when
+-- they need a session's real home.
+data SessionLocation
+  = Located FilePath
+    -- ^ The session's own directory, canonical and verified under
+    -- 'sessionsRoot'.
+  | NotFound
+    -- ^ No directory for this id holds a session. The session does not exist.
+  | LookupFailed Text
+    -- ^ The search itself failed (an I/O error while listing). Distinct from
+    -- 'NotFound' because the operator action differs.
+  deriving stock (Eq, Show)
+
+-- | Whether @candidate@ resolves to a path inside @root@. Both are
+-- canonicalised first, so a symlink pointing out of @root@ is caught. The
+-- comparison is component-wise, so @/ws/barbaz@ is correctly rejected as not
+-- inside @/ws/bar@. Reused from the idiom in "Seal.Session.Workdir".
+isUnderRoot :: FilePath -> FilePath -> IO Bool
+isUnderRoot root candidate = do
+  eCanon <- tryBoth root candidate
+  pure $ case eCanon of
+    (Just cRoot, Just cCand) ->
+      splitDirectories cRoot `isPrefixOf` splitDirectories cCand
+    _ -> False
+  where
+    tryBoth r c = do
+      a <- catchIO (canonicalizePath r)
+      b <- catchIO (canonicalizePath c)
+      pure (a, b)
+    catchIO x = do
+      r <- tryIO x
+      pure (either (const Nothing) Just r)
+    tryIO :: IO a -> IO (Either IOError a)
+    tryIO = try
+
+-- | The markers that make a directory a *session* rather than an empty ghost.
+-- A directory that is merely present (a @mkdir@'d child dir whose spawn then
+-- failed, or the phantom a bare formula invents) holds neither, and must not
+-- be mistaken for a session.
+hasSessionFiles :: FilePath -> IO Bool
+hasSessionFiles dir = do
+  meta <- doesFileExist (dir </> "session.json")
+  conv <- doesFileExist (dir </> "conversation.jsonl")
+  pure (meta || conv)
+
+-- | Locate a session's real directory from its id alone.
+--
+-- Search order, cheapest first, so the common case is one @stat@:
+--
+--   1. @<root>/<sid>@ — a top-level session.
+--   2. @<root>/<top>/agents/<sid>@ — a level-1 child.
+--   3. @<root>/<top>/agents/<mid>/agents/<sid>@ — a level-2 child.
+--
+-- Three levels because @delegation.max_spawn_depth@ caps the spawn chain at
+-- @[1,3]@ and the gate reads the spawning session's depth, so @agents/@ can
+-- nest at most three deep.
+--
+-- Every hit is verified by 'isUnderRoot' before it is returned; a hit that
+-- escapes is treated as 'NotFound' (fail-closed). A directory counts as a
+-- session only if 'hasSessionFiles' is true, so a bare @mkdir@'d ghost is
+-- rejected — that is what makes this correct where a plain
+-- @doesDirectoryExist@ is not.
+locateSession :: SealPaths -> SessionId -> IO SessionLocation
+locateSession paths sid = do
+  let root = sessionsRoot paths
+      sidText = T.unpack (sessionIdText sid)
+  rootExists <- doesDirectoryExist root
+  if not rootExists
+    then pure (LookupFailed (T.pack ("sessions root does not exist: " <> root)))
+    else do
+      -- 1. Top-level.
+      top <- check (sessionDir paths sid)
+      case top of
+        Just d  -> pure (Located d)
+        Nothing -> do
+          -- 2 + 3. Bounded breadth-first over agents/ subtrees.
+          eTops <- try (listDirectory root) :: IO (Either IOError [FilePath])
+          case eTops of
+            Left e -> pure (LookupFailed (T.pack (show e)))
+            Right tops -> do
+              dirs <- filterM (doesDirectoryExist . (root </>)) tops
+              found <- searchLevels root sidText dirs
+              case found of
+                Just d  -> pure (Located d)
+                Nothing -> pure NotFound
+  where
+    -- A candidate is a session only if it holds session files AND resolves
+    -- inside sessionsRoot.
+    check dir = do
+      isDir <- doesDirectoryExist dir
+      if not isDir
+        then pure Nothing
+        else do
+          files <- hasSessionFiles dir
+          if not files
+            then pure Nothing
+            else do
+              ok <- isUnderRoot (sessionsRoot paths) dir
+              pure (if ok then Just dir else Nothing)
+
+    -- Level 1: <root>/<top>/agents/<sid>. Level 2:
+    -- <root>/<top>/agents/<mid>/agents/<sid>. Both are tried for each top-level
+    -- ancestor before moving on, so the shallow hit wins.
+    searchLevels root sidText = tryAll
+      where
+        tryAll [] = pure Nothing
+        tryAll (t : ts) = do
+          let ag = root </> t </> "agents"
+          -- Level 1.
+          l1 <- check (ag </> sidText)
+          case l1 of
+            Just d  -> pure (Just d)
+            Nothing -> do
+              -- Level 2: enumerate this top-level's level-1 children.
+              eMids <- try (listDirectory ag) :: IO (Either IOError [FilePath])
+              let mids = fromRight [] eMids
+              l2 <- firstHit [ ag </> m </> "agents" </> sidText | m <- mids ]
+              case l2 of
+                Just d  -> pure (Just d)
+                Nothing -> tryAll ts
+        firstHit [] = pure Nothing
+        firstHit (c : cs) = do
+          hit <- check c
+          case hit of
+            Just d  -> pure (Just d)
+            Nothing -> firstHit cs
+
 -- | Locate a child session's directory by scanning every parent session's
 -- @agents\/@ subtree: @\<state\>\/sessions\/\<parent\>\/agents\/\<sid\>@.
 -- Returns the first @parentSid@ whose @agents\/\<sid\>\/conversation.jsonl@
@@ -409,35 +549,32 @@ resolveChildSessionPath paths sid = do
                 Right parentSid -> pure (Just (parentSid, childDir))
       pure (listToMaybe (catMaybes matches))
 
--- | Where a session's transcript files live.
+-- | Where a session's transcript files live: the directory 'locateSession'
+-- resolves for it, falling back to the session's own directory when the
+-- session cannot be located.
 --
--- A session's own directory when it has a transcript there, otherwise the
--- directory of the sub-agent nested under whichever parent started it. The
--- own-directory check accepts either format, so a legacy session (which has
--- only @transcript.jsonl@) resolves without scanning every parent's
--- @agents\/@ subtree.
+-- This is the single rule the transcript readers share —
+-- 'Seal.ISA.Ops.Session', 'Seal.Session.Search' and 'Seal.Gateway.Transcript'
+-- all read through here — so the gateway and the opcodes cannot disagree about
+-- where a child's transcript is.
 --
--- This is the single rule for the whole tree: 'Seal.ISA.Ops.Session',
--- 'Seal.Session.Search' and 'Seal.Gateway.Transcript' all read through here,
--- so the gateway and the opcodes cannot disagree about where a child's
--- transcript is.
+-- It delegates to 'locateSession' rather than scanning for
+-- @conversation.jsonl@ itself, so there is one answer to "where does this
+-- session live" in the whole tree, and it is the same one the writers use.
+-- 'locateSession' also verifies every hit with 'isUnderRoot', so a symlink
+-- cannot redirect a transcript read outside the sessions root.
 --
--- The scan in 'resolveChildSessionPath' looks one level down
--- (@sessions\/\<parent\>\/agents\/\<sid\>@), which is enough to resolve any
--- nested child: a nested child's own directory is directly under @sessions\/@,
--- so the level below it is where its children live.
+-- The fallback to the session's own directory is what a missing session has
+-- always resolved to, and every reader already handles it (it finds no file
+-- and reports 'TSMissing'), so a nonexistent or unlocatable session reads as
+-- empty rather than erroring.
 sessionReadDir :: SealPaths -> SessionId -> IO FilePath
 sessionReadDir paths sid = do
-  let ownDir = sessionDir paths sid
-  hasOwn <- hasTranscriptIn ownDir
-  if hasOwn
-    then pure ownDir
-    else maybe (pure ownDir) (pure . snd) =<< resolveChildSessionPath paths sid
-  where
-    hasTranscriptIn dir = do
-      conv <- doesFileExist (dir </> "conversation.jsonl")
-      legacy <- doesFileExist (dir </> "transcript.jsonl")
-      pure (conv || legacy)
+  loc <- locateSession paths sid
+  pure $ case loc of
+    Located dir -> dir
+    NotFound    -> sessionDir paths sid
+    LookupFailed _ -> sessionDir paths sid
 
 -- | The four transcript files of a session, all resolved from ONE directory.
 --

@@ -695,6 +695,7 @@ test-suite tests
         Seal.Channels.Chat.FrameSpec
         Seal.Channels.Chat.SignalAdapterSpec
         Seal.Channels.Chat.TelegramAdapterSpec
+        Seal.Channels.Chat.TelegramFetchSpec
         Seal.Channels.Chat.TelegramCommandsSpec
         Seal.Command.HelpSpec
         Seal.Command.ModelSpec
@@ -804,6 +805,7 @@ test-suite tests
         Seal.Security.Vault.AgeSpec
         Seal.Security.VaultSpec
         Seal.TestHelpers.Arbitrary
+        Seal.TestHelpers.ArbitraryGuardSpec
         Seal.TestHelpers.CompileFail
         Seal.TestHelpers.FakeCaps
         Seal.TestHelpers.FakeRegistry
@@ -812,6 +814,7 @@ test-suite tests
         Seal.TestHelpers.SshAgentGuardSpec
         Seal.Scripts.InstallScriptSpec
         Seal.TestHelpers.TimingFormatter
+        Seal.TestHelpers.SourceTree
         Seal.TestHelpers.FixtureRepo
         Seal.TestHelpers.FreePort
         Seal.TestHelpers.RawHttpServer

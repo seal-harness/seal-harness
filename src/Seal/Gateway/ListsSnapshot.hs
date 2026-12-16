@@ -31,8 +31,16 @@ import Seal.Gateway.SessionJson
   (resolveFallbackMachine, sessionInfoJsonWithSnippet, tabToJson)
 import Seal.Session.Store (listArchivedSessions, listSessions)
 import Seal.Tabs (snapshotTabs, TabsHandle)
-import Seal.Tabs.Partition (PartitionedSessions (..), partitionSessions)
+import Seal.Tabs.Partition (PartitionedSessions (..), limitSessions, partitionSessions)
 import Seal.Tabs.Types (tlTabs)
+
+-- | How many sessions the snapshot sends per group. The lists used to carry
+-- every session on disk (hundreds, ~290 KB once), which made every WS
+-- connect send a frame big enough to stall. The sidebar only needs the
+-- recent ones; sessions that are still active (working, waiting on a person,
+-- or failed) are kept regardless of age by 'limitSessions'.
+sentSessionLimit :: Int
+sentSessionLimit = 100
 
 -- | Build the partitioned snapshot. Takes the components directly (not
 -- 'ApiDeps') so this module stays free of a cycle with 'Seal.Gateway.API'.
@@ -49,18 +57,23 @@ buildListsSnapshot tabsH paths thinkingSids workingSids needsYouSids failedSids 
   recent   <- listSessions paths
   archived <- listArchivedSessions paths
   let ps = partitionSessions tl recent archived
+      -- Keep the snapshot bounded: at most 'sentSessionLimit' recent and
+      -- archived sessions, plus any that are still active. Tab sessions are
+      -- already a separate, open-tab-sized list.
+      keep = Set.unions [thinkingSids, workingSids, needsYouSids, failedSids]
+      bounded = ps
+        { psRecentSessions = limitSessions keep sentSessionLimit (psRecentSessions ps)
+        , psArchivedSessions = limitSessions keep sentSessionLimit (psArchivedSessions ps)
+        }
   -- Resolve the display fallback once for the whole snapshot: a session that
   -- recorded no machine shows the registry default (e.g. `arrakis`), not the
   -- hardcoded `local`, which can be forbidden by allow_localhost = false.
   machineFallback <- resolveFallbackMachine paths
   -- Parallelize the per-session JSON construction (each session reads its
-  -- transcript files). With 700+ sessions this turns ~10s of sequential
-  -- I/O into ~0.6s of 16-way concurrent I/O. 'mapConcurrently' spawns one
-  -- thread per session; for the expected single-user scale (hundreds, not
-  -- millions) this is fine — the OS scheduler handles the concurrency.
-  recentJson   <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psRecentSessions ps)
-  archivedJson <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psArchivedSessions ps)
-  tabbedJson   <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psTabSessions ps)
+  -- transcript files). Only the sessions kept above are read.
+  recentJson   <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psRecentSessions bounded)
+  archivedJson <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psArchivedSessions bounded)
+  tabbedJson   <- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psTabSessions bounded)
   pure ListsSnapshotWire
     { lswTabs = tabsJson
     , lswRecentSessions = recentJson

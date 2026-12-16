@@ -182,6 +182,16 @@ class ChatChannel c where
   ccLastChatId :: c -> IO (Maybe Text)
   ccLastChatId _ = pure Nothing
 
+  -- | The platform's name as it appears in a sentence to a person:
+  -- @"Signal"@, @"Telegram"@. Used where the channel itself authors a line
+  -- about a message it could not deliver, so the person is told about their
+  -- own medium rather than another one.
+  --
+  -- Default: the channel label, which is already the platform's lowercase
+  -- name and is what a channel with no override should say.
+  ccPlatformName :: c -> Text
+  ccPlatformName = ccLabel
+
   -- | Send a message to an explicit target rather than to the channel's last
   -- sender.
   --

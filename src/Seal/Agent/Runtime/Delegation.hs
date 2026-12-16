@@ -550,6 +550,19 @@ data ChildRunHooks = ChildRunHooks
 -- NOT fill @crTaskIndex@ / @crSubagentId@ / @crDurationSeconds@ — those are
 -- filled in by the orchestrator. It DOES fill in the summary, tokens, exit
 -- reason, and child session id it observed.
+-- | The error text a crashed child should report, or 'Nothing' for a clean
+-- exit. #398: the reason a child stopped is carried in 'cwoSummary' (the
+-- worker's catch handler puts @show e@ there, and the provider-resolution path
+-- puts its message there too), while 'crError' was left 'Nothing'.
+-- 'registerCompletedAgentResult' renders 'Crashed' from 'crError', so every
+-- provider failure surfaced as @crashed: unknown error@ — and the parent, and
+-- the operator, learned nothing. Carrying the summary across fixes the display
+-- without a second source of truth.
+errorFromOutcome :: ChildWorkerOutcome -> Maybe Text
+errorFromOutcome o = case cwoExitReason o of
+  CerError -> cwoSummary o
+  _        -> Nothing
+
 data ChildWorkerOutcome = ChildWorkerOutcome
   { cwoSummary      :: !(Maybe Text)
     -- ^ The final text response from the child (or an error message).
@@ -772,7 +785,7 @@ runDelegate cfg pauseFlag mParentActivity parentDepth input resolveTask = do
                   , crTokensInput = cwoTokensInput outcome
                   , crTokensOutput = cwoTokensOutput outcome
                   , crToolTrace = reverse traceList
-                  , crError = Nothing
+                  , crError = errorFromOutcome outcome
                   , crFilesRead = reverse filesRead
                   , crFilesWritten = reverse filesWritten
                   , crChildSession = cwoChildSession outcome
@@ -940,7 +953,7 @@ runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask cal
                 , crTokensInput = cwoTokensInput outcome
                 , crTokensOutput = cwoTokensOutput outcome
                 , crToolTrace = reverse traceList
-                , crError = Nothing
+                , crError = errorFromOutcome outcome
                 , crFilesRead = reverse filesRead
                 , crFilesWritten = reverse filesWritten
                 , crChildSession = cwoChildSession outcome

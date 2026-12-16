@@ -201,7 +201,7 @@ import Seal.Providers.OllamaReadiness
 import Seal.Security.Adoption
   (AdoptError (..), ConsentChannel, authorizeAdoption)
 import Seal.Session.Machine (machineForSession, renderMachineConfigError)
-import Seal.Session.Meta (SessionMeta (..), readSessionMeta, readSessionMetaAnywhere)
+import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.SourceControl.Repo
   ( RepoCredential (..), RepoId, SourceRepo (..), hostAllowed, mkRepoId
   , parseCredentialKind, parseRepoHost, parseVcsKind, repoCredentialKindText
@@ -4933,7 +4933,7 @@ handleTranscript deps sidTxt req =
       -- session.json is under the parent that started it. Using the focused
       -- session's meta here rebuilt every session's transcript with whichever
       -- tab happened to be active.
-      mOwn <- readSessionMetaAnywhere paths sid
+      mOwn <- readSessionMeta paths sid
       let activeModel = maybe (smModel active) smModel mOwn
           activeCreated = maybe (smCreatedAt active) smCreatedAt mOwn
       tReadStart <- getCurrentTime
@@ -4986,7 +4986,7 @@ handleToolResultSlice deps sidTxt req =
             -- Same correction as handleTranscript: the requested session's own
             -- meta, so a slice of a child's tool result is reconstructed with
             -- the child's model rather than the focused tab's.
-            mOwn <- readSessionMetaAnywhere paths sid
+            mOwn <- readSessionMeta paths sid
             let model = maybe (smModel active) smModel mOwn
                 created = maybe (smCreatedAt active) smCreatedAt mOwn
             (entries, _) <- readTranscriptEntriesTimed paths model (showIso created) sid ReadAll

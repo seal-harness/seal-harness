@@ -27,10 +27,9 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
-import Language.Haskell.TH (litE, stringL)
-import Language.Haskell.TH qualified as TH (runIO)
+import Seal.TestHelpers.SourceTree qualified as SourceTree
 import System.Directory
-  ( createDirectoryIfMissing, doesFileExist, getCurrentDirectory, getFileSize )
+  ( createDirectoryIfMissing, doesFileExist, getFileSize )
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (fileMode, getFileStatus, intersectFileModes)
@@ -97,7 +96,8 @@ spec = describe "Seal.Config.Templates" $ do
       $ \(label, path, embedded) ->
           it ("matches " <> path) $
             withSystemTempDirectory "seal-templates" $ \_ -> do
-              onDisk <- TIO.readFile (buildRoot </> path)
+              root <- SourceTree.sourceRootFor "Seal.Config.Templates"
+              onDisk <- TIO.readFile (root </> path)
               if onDisk == embedded
                 then pure ()
                 else expectationFailure
@@ -402,11 +402,6 @@ serveSource, tuiSource, accessControlSource :: Text
 serveSource = TE.decodeUtf8 $(embedFile "src/Seal/Command/Serve.hs")
 tuiSource = TE.decodeUtf8 $(embedFile "src/Seal/Tui.hs")
 accessControlSource = TE.decodeUtf8 $(embedFile "src/Seal/Command/AccessControl.hs")
-
--- | The package root at compile time. Embedding it keeps the staleness checks
--- independent of the test process's working directory (other specs move it).
-buildRoot :: FilePath
-buildRoot = $((litE . stringL) =<< TH.runIO getCurrentDirectory)
 
 -- | Key names of the template's /active/ assignment lines: not a comment, not
 -- a table header.

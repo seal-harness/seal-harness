@@ -664,6 +664,11 @@ instance ChatChannel SignalChatChannel where
   -- Channel-authored lines (refusals, "not attached") go to an explicit
   -- target for the same reason. This is what stops a refusal for one
   -- conversation being delivered to another.
+  -- The word Signal's refusals have always used. Kept explicit so the
+  -- rendered text stays byte-identical now that it travels through a
+  -- parameter.
+  ccPlatformName _ = "Signal"
+
   ccSendTo ch target t =
     mapM_ (\chunk -> sctSend (sccTransport ch) target chunk)
           (chunkMessage (sccChunkLimit ch) t)
