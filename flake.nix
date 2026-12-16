@@ -113,6 +113,32 @@
                   ghcid = { };
                   hlint = { };
                 };
+                # ─────────────────────────────────────────────────────────
+                # No Hoogle index, no Haddock docs, in the dev shell.
+                #
+                # haskell.nix defaults `shell.withHoogle` to true, and
+                # `withHaddock` defaults to `withHoogle` — so by default the
+                # shell's `propagatedBuildInputs` name the *documentation*
+                # output of every dependency. Measured on x86_64-linux that
+                # pulls 190 extra store paths into the shell's closure,
+                # 1.34 GB uncompressed, the largest being `ghc-9.12.4-doc`
+                # (775 MB) and Hoogle plus its prebuilt index (124 MB).
+                # Nothing in this repository reads either: no .nix, .yml,
+                # Makefile or script mentions hoogle, and `make check` never
+                # invokes it.
+                #
+                # CI pays for that twice: as download in "Populate Nix store
+                # with dependencies", and again in "Save Nix store cache",
+                # where the 5 GB budget is partly spent on docs and so evicts
+                # paths the build steps go on to need.
+                #
+                # This affects only `devShells`. `shellFor` is a separate call
+                # from the `cabalProject'` that `packages` and `checks` use, so
+                # no build output changes — verified structurally (the
+                # derivation arguments below `seal-harness-src` are identical
+                # with the flag on and off) rather than by comparing .drvPath,
+                # which any edit to this file perturbs via the source hash.
+                shell.withHoogle = false;
                 # Runtime toolchain. Everything here exists because Seal shells
                 # out to it by name; without it in the shell, `nix develop` on a
                 # clean machine is missing the binary and the corresponding
