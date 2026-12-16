@@ -67,6 +67,10 @@ data SubagentRow = SubagentRow
   , srRunStartedAt  :: !UTCTime
   , srRunEndedAt    :: !(Maybe UTCTime)
   , srRunCause      :: !(Maybe Text)
+  , srRunProvider   :: !(Maybe Text)
+    -- ^ what it ran on: known from spawn onward, and what a failed row must
+    -- name so a person can act on it
+  , srRunModel      :: !(Maybe Text)
   , srRunActivity   :: !(Maybe Activity)
   , srRunTranscript :: !Bool
     -- ^ whether the child's transcript is still on disk. A row whose transcript
@@ -141,6 +145,8 @@ subagentListing paths root = go 1 [root] []
                   , srRunStartedAt  = arStartedAt rec
                   , srRunEndedAt    = arEndedAt rec
                   , srRunCause      = arCause rec
+                  , srRunProvider   = arProvider rec
+                  , srRunModel      = arModel rec
                   , srRunActivity   = arActivity rec
                   , srRunTranscript = hasTranscript
                   })

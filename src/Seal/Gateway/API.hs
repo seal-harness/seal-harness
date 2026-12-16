@@ -5219,6 +5219,8 @@ handleSessionSubagents deps sid = do
 subagentRowJson :: Map.Map SessionId AgentStatus -> SubagentRow -> Value
 subagentRowJson liveStates r = object
   [ "agent" .= srRunAgent r
+  , "provider" .= srRunProvider r
+  , "model" .= srRunModel r
   , "childSession" .= sessionIdText (srRunChild r)
   , "parentSession" .= sessionIdText (srRunParent r)
   , "depth" .= srRunDepth r

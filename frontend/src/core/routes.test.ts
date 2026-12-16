@@ -107,3 +107,16 @@ it('the Sessions area returns to the session that was open last', () => {
   expect(sessionsReturn(open, start)).toEqual(start)
   expect(sessionsReturn(open, { page: 'fork', id: 's1', at: 3 })).toEqual({ page: 'fork', id: 's1', at: 3 })
 })
+
+it('a sub-agent page round-trips, and keeps both ids distinct', () => {
+  const r: Route = { page: 'child', id: 'parent-1', child: 'w-8c1e' }
+  const address = format(r)
+  expect(address).toBe('/sessions/parent-1/subagents/w-8c1e')
+  expect(parse(address)).toEqual(r)
+})
+
+it('a sub-agent page refuses a missing or malformed half', () => {
+  for (const p of ['/sessions/a/subagents', '/sessions/a/subagents/', '/sessions/a/subagents/b/c', '/sessions/%E0%A4%A/subagents/x']) {
+    expect(parse(p)).not.toMatchObject({ page: 'child' })
+  }
+})
