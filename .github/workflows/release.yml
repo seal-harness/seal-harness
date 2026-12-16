@@ -166,7 +166,17 @@ jobs:
           restore-prefixes-first-match: nix-${{ runner.os }}-
 
       - name: Populate Nix store with dependencies
-        run: nix develop --command true
+        run: |
+          # Same reasoning as gate.yml: build the shell with an out-link so it
+          # is GC-rooted, then enter it. This job does not save a store cache,
+          # so the rooting is not what this leg needs — it is here to keep the
+          # two workflows doing the same thing, so a change to one is a change
+          # to both. (release.yml restores the cache gate.yml saved, so it
+          # depends on gate.yml's copy being correct, not on this one.)
+          mkdir -p "$RUNNER_TEMP/nix-roots"
+          nix build --out-link "$RUNNER_TEMP/nix-roots/dev-shell" --print-build-logs \
+            .#devShells.${{ matrix.system }}.default
+          nix develop --command true
 
       - name: Build portable artifact
         run: nix build --print-build-logs .#dist

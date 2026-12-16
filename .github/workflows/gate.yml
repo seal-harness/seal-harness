@@ -95,7 +95,27 @@ jobs:
           restore-prefixes-first-match: nix-${{ runner.os }}-
 
       - name: Populate Nix store with dependencies
-        run: nix develop --command true
+        run: |
+          # `nix build` instead of a bare `nix develop`, so the shell is
+          # GC-ROOTED. `nix develop --command true` realises the closure and
+          # then exits having left no root behind, and the next step
+          # (`cache-nix-action/save`, which runs `nix store gc --max 5G`
+          # first) then deletes the whole thing before saving. Measured in an
+          # isolated store: an unrooted path is collected by `nix store gc`,
+          # the same path behind a `--out-link` root survives.
+          #
+          # The root lives in $RUNNER_TEMP, not the workspace, so it does not
+          # appear as an untracked file. The shell's output is a manifest of
+          # its buildInputs, so rooting it roots the toolchain with it.
+          mkdir -p "$RUNNER_TEMP/nix-roots"
+          nix build --out-link "$RUNNER_TEMP/nix-roots/dev-shell" --print-build-logs \
+            .#devShells.${{ inputs.system }}.default
+
+          # Still enter the shell: `--command true` is the only thing that
+          # exercises the shellHook and proves the tools resolve on PATH. It
+          # is nearly free now that the closure above is realised, and it
+          # keeps the property this step had before.
+          nix develop --command true
 
       - name: Save Nix store cache
         uses: nix-community/cache-nix-action/save@v7
