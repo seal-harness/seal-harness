@@ -93,7 +93,7 @@ import Seal.Skills.Backend (SkillBackend (..))
 import Seal.Skills.Types (Skill (..), SkillId (..), bareSkillIdText, mkSkillId, skillIdText)
 -- SealLogger/logIO removed: audit logging deferred (design §4.4 is SHOULD not MUST)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerBaseUrl, providerDefaultModel, providerModels, updateRuntimeConfig, upsertProvider, deleteProvider, deleteChannel)
-import Katip (Severity (DebugS), ls)
+import Katip (Severity (DebugS, InfoS, WarningS), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
   ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionMetaPath
@@ -485,6 +485,15 @@ dispatchApi deps req respond =
     (m', ["api", "health", "checks"]) | m' == methodGet -> case adHealth deps of
       Nothing -> respond (errJson status503 "health checks are not available")
       Just hd -> respond . jsonOk . healthJson =<< runHealthChecks (_healthDeps_sources hd)
+    -- POST /api/client-log -> a line from the browser, written to the
+    -- gateway's log with a [web] prefix. Frontend-only failures (the live
+    -- socket reconnecting, a frame that never arrived) otherwise leave no
+    -- trace on the server, which is where the gateway's own diagnostics
+    -- live. The body is tiny and bounded; the route is behind the same
+    -- access control as every other /api route. It carries no secrets: the
+    -- frontend only sends connection lifecycle facts.
+    (m', ["api", "client-log"]) | m' == methodPost ->
+      respond =<< handleClientLog req
     (m', ["api", "lists"]) | m' == methodGet -> do
       thinkingSids <- case adBroker deps of
         Just broker -> thinkingSessions broker
@@ -1408,6 +1417,34 @@ parseCronUpdateInput v = case parseMaybe parser v of
         , CronOps.cuProvider = mProv, CronOps.cuModel = mModel
         , CronOps.cuEnabled = mEnabled, CronOps.cuOneShot = mOneShot }
 
+
+-- | The largest client-log body accepted: enough for a line and a few
+-- fields, small enough that the sink can never be used to buffer anything.
+maxClientLogBytes :: Int
+maxClientLogBytes = 8192
+
+-- | Write one browser log line to the gateway's log. The body is
+-- @{"level": "info"|"warn"|"debug", "msg": "..."}@; the message is capped
+-- and stripped of line breaks so a client cannot forge extra log lines.
+handleClientLog :: Request -> IO Response
+handleClientLog req = do
+  ebody <- collectBodyLimited maxClientLogBytes req
+  case ebody of
+    Left () -> pure (errJson status413 "client log body too large")
+    Right raw -> case A.eitherDecodeStrict' raw :: Either String Value of
+      Right (Object o) -> do
+        let field k = case KeyMap.lookup (Key.fromText k) o of
+              Just (String t) -> Just t
+              _               -> Nothing
+            level = fromMaybe "info" (field "level")
+            severity = case level of
+              "warn"  -> WarningS
+              "debug" -> DebugS
+              _       -> InfoS
+            clean = T.filter (not . isControl) (T.take 2000 (fromMaybe "" (field "msg")))
+        globalLogIO severity (ls ("[web] " <> clean))
+        pure (responseLBS status204 [] "")
+      _ -> pure (errJson status400 "invalid client log")
 
 -- | Read the entire request body (collect chunks until empty).
 collectBody :: Request -> IO BL.ByteString
