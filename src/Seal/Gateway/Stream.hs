@@ -73,7 +73,7 @@ import Katip (Severity (..), ls)
 import Seal.Config.Paths (SealPaths)
 import Seal.Core.Types (mkSessionId, sessionIdText, SessionId)
 import Seal.Core.TurnEngine (loadSessionMeta)
-import Seal.Gateway.Broadcast (broadcastListsSnapshot)
+import Seal.Gateway.Broadcast (sendListsSnapshotTo)
 import Seal.Gateway.StreamBroker
   ( BrokerEvent (..), StreamBroker (..), subscribeSeq, unsubscribe, updateSubscriberSession
   , withSessionSendLock )
@@ -280,7 +280,12 @@ streamApp guard broker pending = do
       -- Without this, the snapshot is broadcast to zero subscribers, the
       -- frontend never flips wsLive, and REST /api/lists polling stays on.
       (do
-        broadcastListsSnapshot broker (sgTabsHandle guard) (sgPaths guard)
+        -- To THIS connection only, never a fan-out. A new tab must not make
+        -- every other subscriber pay for it: the all-subscriber broadcast
+        -- here ran on the new connection's own handler thread, and when it
+        -- timed out the timeout was read as death, closing the very socket
+        -- that had just connected. See 'sendListsSnapshotTo'.
+        sendListsSnapshotTo conn broker (sgTabsHandle guard) (sgPaths guard)
         -- Keep-alives, at one interval: the protocol-level PING ('withPingThread')
         -- so intermediaries and dead-peer detection stay honest, and the
         -- application-level heartbeat frame ('heartbeatLoop') because that is
@@ -327,8 +332,8 @@ streamApp guard broker pending = do
             (readerLoop `catch` \(_e :: SomeException) -> pure ()))
         -- Remove the subscriber however this ends: clean close, reader
         -- exception, or a throw from the connect-side work above
-        -- ('broadcastListsSnapshot' walks every subscriber and reads the
-        -- session tree, so it can throw). Scoping 'finally' to just the
+        -- ('sendListsSnapshotTo' builds the snapshot from the session tree,
+        -- so it can throw). Scoping 'finally' to just the
         -- 'withPingThread' block would leak on any of those.
         `finally` unsubscribe broker subSessionRef
 

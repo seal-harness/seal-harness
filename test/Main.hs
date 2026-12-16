@@ -60,6 +60,9 @@ import qualified Seal.Session.LogSpec
 import qualified Seal.Session.LockSpec
 import qualified Seal.Session.LockFocusSpec
 import qualified Seal.Text.LineFileSpec
+import qualified Seal.Tools.Exec.CaptureLocalSpec
+import qualified Seal.Tools.Exec.CaptureRemoteSpec
+import qualified Seal.Tools.Exec.CaptureSpec
 import qualified Seal.Tools.Exec.TypesSpec
 import qualified Seal.Tools.Exec.UntrustedSpec
 import qualified Seal.Tools.Exec.UntrustedIORemoteSpec
@@ -379,6 +382,9 @@ specs = do
   Seal.Session.LockSpec.spec
   Seal.Session.LockFocusSpec.spec
   Seal.Text.LineFileSpec.spec
+  Seal.Tools.Exec.CaptureLocalSpec.spec
+  Seal.Tools.Exec.CaptureRemoteSpec.spec
+  Seal.Tools.Exec.CaptureSpec.spec
   Seal.Tools.Exec.TypesSpec.spec
   Seal.Tools.Exec.UntrustedSpec.spec
   Seal.Tools.Exec.UntrustedIORemoteSpec.spec
