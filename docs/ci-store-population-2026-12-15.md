@@ -274,7 +274,7 @@ rather than debugged in place.
 | of those, need compiling | **213** | **14 (−93 %)** |
 | compressed download | 597 MB | 472 MB (−21 %) |
 | on-disk closure | 5.91 GB | 4.68 GB (−21 %) |
-| is the shell in the saved cache? | no (unrooted, GC'd at 5G) | **yes** (rooted) |
+| is the shell in the saved cache? | depends on the 5G GC cap (unrooted) | **yes, by construction** (rooted) |
 | measured wall time, Linux | **not measured** | **not measured** |
 | measured wall time, macOS | **not measured** | **not measured** |
 
