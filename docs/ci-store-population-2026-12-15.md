@@ -421,9 +421,24 @@ closure can not be substituted today, and 186 of those are the `-haddock`
 derivations §2 removes. After §2 the residue is **14** — so the S3 push's
 omissions stopped being the dominant cost once the docs were gone.
 
-What the push *should* cover, and does not, is `.#checks`. That is the
-derivation item 1 is about to make the expensive one, and it is exactly the
-one the cache we own never receives.
+**Measured: is the push enough for a later run?** Partly, and the gap is a
+category error rather than a missing list.
+
+- `nix-store -qR ./result` is the **runtime** closure of the binary. GHC is a
+  *build* input, so it is not in it — nor are `cabal-install`, `hlint`, or any
+  other tool. Of the 196 derivations the Build step must realise, 185 are also
+  in the dev-shell closure, so the push's second half covers the toolchain
+  *provided* it runs after the tools are realised.
+- Only **11** derivations are in the build closure but not the shell closure,
+  and all 11 are this project's own packages (`seal-harness-lib-*`,
+  `openapi-hs`, `trasa-*`, `topaz`, `quantification`, `openai`, the exe).
+  Those *are* covered by `nix-store -qR ./result`, being linked into it.
+- **For the Build step the push is therefore adequate.** What it cannot cover
+  is the shell half when the toolchain was never rooted: §3's bug. The push
+  re-lists paths that the save step may already have GC'd, so the two sections
+  are the same defect seen from opposite ends.
+- **What is genuinely missing is `.#checks`** — not because the list is wrong,
+  but because nothing builds it before the push on the current gate.
 
 Pushing `.#checks` becomes worth doing once item 1 lands (the test suite as a
 `.#checks` derivation). I did not change this: it cannot be measured here
