@@ -700,6 +700,19 @@ data AgentStartWiring = AgentStartWiring
     -- turn so the sidecar completions are read and processed. 'Nothing' in
     -- test wirings. The action is closed over the parent session id at
     -- wiring time.
+  , aswOnSubagentSpawn :: Maybe (SessionId -> IO ())
+    -- ^ Called with the CHILD's session id once a spawn is registered, so a
+    -- live listener learns a sub-agent started. 'Nothing' in test wirings.
+    --
+    -- A callback rather than a broker field: nothing under @src/Seal/ISA@@
+    -- imports @Seal.Gateway@, and that trust split is the point. The wiring
+    -- site inside the turn engine closes over its own broker, exactly as
+    -- 'aswOnIdleCompletion' already does.
+  , aswOnSubagentSettle :: Maybe (SessionId -> IO ())
+    -- ^ Called with the CHILD's session id when its run ends, however it ends,
+    -- so a live listener learns the state changed. The listener reads the
+    -- child's settled record for what the new state is; passing it here would
+    -- duplicate the projection.
   }
 
 -- | Handoff-specific dependencies for @AGENT_MANAGE action=handoff@.
@@ -980,6 +993,12 @@ handleStartBackground wiring _v di = do
           callback :: AgentCompletionCallback
           callback result = do
             registerCompletedAgentResult runtime (crSubagentId result) result
+            -- Tell a live listener the run ended. Fired here rather than at
+            -- the end of the body so it happens on EVERY completion path —
+            -- deferred delivery, a crash, a stop — because every one of them
+            -- registers a completed result first.
+            forM_ (crChildSession result) $ \cs ->
+              forM_ (aswOnSubagentSettle wiring) ($ cs)
             globalLogIO DebugS (ls ("[idle-diag] completion callback fired: subagent=" <> subagentIdText (crSubagentId result)
               <> " parentSid=" <> sessionIdText parentSid))
             -- WU-5: descendant settle — if the child has pending
@@ -1017,8 +1036,12 @@ handleStartBackground wiring _v di = do
                 globalLogIO DebugS (ls ("[idle-diag] firing onIdleCompletion hook: subagent=" <> subagentIdText (crSubagentId result)))
                 forM_ (aswOnIdleCompletion wiring) id
           spawnCb :: SpawnCallback
-          spawnCb sid def childSid =
-            registerRunningAgent runtime (adId def) sid parentSid childSid (aswParentDepth wiring + 1)
+          spawnCb sid def childSid tid = do
+            registerRunningAgent runtime (adId def) sid parentSid childSid (aswParentDepth wiring + 1) tid
+            -- Tell a live listener a sub-agent started. Fired AFTER the
+            -- registry gains the entry, so anything reacting can already see
+            -- the child rather than racing its registration.
+            forM_ (aswOnSubagentSpawn wiring) ($ childSid)
       eSpawnInfos <- liftIO (runDelegateAsync
                                cfg
                                (aswPauseFlag wiring)
@@ -1094,6 +1117,8 @@ handleHandoff wiring handoffDeps v = do
               callback :: AgentCompletionCallback
               callback result = do
                 registerCompletedAgentResult runtime (crSubagentId result) result
+                forM_ (crChildSession result) $ \cs ->
+                  forM_ (aswOnSubagentSettle wiring) ($ cs)
                 globalLogIO DebugS (ls ("[handoff] completion registered: subagent=" <> subagentIdText (crSubagentId result)
                   <> " session=" <> maybe "none" sessionIdText (crChildSession result)))
                 -- WU-4: the handoff's caller is the parent session —
@@ -1113,8 +1138,9 @@ handleHandoff wiring handoffDeps v = do
               -- WU-4: register the SPAWNING session as the parent. The
               -- session is a peer though, so it does not keep the caller
               -- from going idle ('hasRunningChildren').
-              spawnCb sid def childSid =
-                registerRunningPeer runtime (adId def) sid parentSid childSid 0
+              spawnCb sid def childSid tid = do
+                registerRunningPeer runtime (adId def) sid parentSid childSid 0 tid
+                forM_ (aswOnSubagentSpawn wiring) ($ childSid)
           eSpawnInfos <- liftIO (runDelegateAsync
                                    cfg
                                    (aswPauseFlag wiring)

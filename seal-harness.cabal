@@ -317,6 +317,7 @@ library
          Seal.Gateway.Stream
          Seal.Gateway.StreamBroker
          Seal.Gateway.ToolResultPreview
+         Seal.Gateway.Subagents
          Seal.Gateway.Transcript
         Seal.Tui
         Seal.Types.App
@@ -647,6 +648,7 @@ test-suite tests
         Seal.Cron.SchedulerSpec
         Seal.Gateway.HealthSpec
         Seal.Gateway.ToolResultPreviewSpec
+        Seal.Gateway.SubagentsSpec
         Seal.VersionSpec
         Seal.Skills.PromptSpec
         Seal.Skills.BuiltinsSpec

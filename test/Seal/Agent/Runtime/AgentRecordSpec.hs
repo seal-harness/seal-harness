@@ -139,4 +139,6 @@ spec = describe "the durable agent record" $ do
       , arState = AgentRunning
       , arCause = Nothing
       , arActivity = Just (Activity "SHELL_EXEC" "rg \"listProviderModels\"")
+      , arGoal = Just "find the tests"
+      , arContext = Nothing
       }

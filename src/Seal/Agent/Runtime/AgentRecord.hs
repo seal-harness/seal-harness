@@ -112,6 +112,14 @@ data AgentRecord = AgentRecord
     -- ^ the closed vocabulary of 'Seal.Transcript.TurnFailure.causeWire', never
     -- exception text: a message can carry a vault value or a path under ~/.seal
   , arActivity      :: !(Maybe Activity)
+  , arGoal          :: !(Maybe Text)
+    -- ^ The goal the run was given, so "Send again" can start a new run of the
+    -- same agent with the SAME goal. 'Nothing' for a record written before this
+    -- field existed, or for a run whose goal was never captured — a re-run then
+    -- refuses rather than inventing an empty task.
+  , arContext       :: !(Maybe Text)
+    -- ^ The optional context that came with the goal, preserved for the same
+    -- reason.
   } deriving stock (Eq, Show, Generic)
 
 -- | Every field defaults on decode, so a record written before a field was
@@ -129,6 +137,8 @@ instance ToJSON AgentRecord where
     , "state"          .= arState r
     , "cause"          .= arCause r
     , "activity"       .= arActivity r
+    , "goal"           .= arGoal r
+    , "context"        .= arContext r
     ]
 
 instance FromJSON AgentRecord where
@@ -144,6 +154,8 @@ instance FromJSON AgentRecord where
     <*> o .:? "state" .!= AgentRunning
     <*> o .:? "cause"
     <*> o .:? "activity"
+    <*> o .:? "goal"
+    <*> o .:? "context"
 
 -- | The record's file, inside the child's own directory.
 agentRecordPath :: FilePath -> FilePath

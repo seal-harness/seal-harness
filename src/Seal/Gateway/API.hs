@@ -98,7 +98,8 @@ import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
   ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionMetaPath
   , sessionWorkdir, vaultFilePath, workdirsRoot
-  , SessionTranscriptFiles (..), sessionTranscriptDir )
+  , SessionTranscriptFiles (..), sessionTranscriptDir
+  , SessionLocation (Located), locateSession )
 import Seal.Config.Security
   ( SecurityConfig (scVaultPath), allowLocalhostFromSecurity )
 import Seal.Session.AgentMetaCache
@@ -144,10 +145,10 @@ import Seal.Cron.Types (CronJob (..), mkCronJobId, cronJobIdText, computeNextFir
 import Seal.Handles.AskReply
   ( askIdText, pendingForSession, PendingQuestionInfo (..) )
 import Seal.Core.Backends (Backends (bRunRecords, bRuntime))
-import Seal.Agent.Runtime.Registry (AgentInstance (..), AgentStatus (..), listAgents)
+import Seal.Agent.Runtime.Registry (AgentInstance (..), AgentStatus (..), listAgents, stopAgent)
 import Seal.Agent.Runtime.RunRecord (cancelRunsForParent)
 import Seal.Gateway.Send
-  ( SendDeps (..), handleSendTurnWithAttachments, parseSendAttachments, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
+  ( SendDeps (..), sendSubagentAgain, handleSendTurnWithAttachments, parseSendAttachments, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
   , handleAskCancel, handleSetupRepo, sendOutcomeJsonForTurn, cancelSessionQuestions )
 import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged, broadcastTurnsStopping, broadcastMachinesChanged)
@@ -182,6 +183,10 @@ import Seal.Gateway.MachineKeys
 import Seal.Gateway.Health (HealthDeps (..), ProviderOutcome (..), healthJson, providerOutcomeOf, runHealthChecks)
 import Seal.Transcript.TurnFailure (FailureCause)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
+import Seal.Agent.Runtime.AgentRecord
+  ( Activity (..), AgentRecord (..), AgentState (..), readAgentRecord )
+import Seal.Gateway.Subagents
+  ( SubagentList (..), SubagentRow (..), subagentListing )
 import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
 import Seal.Gateway.Transcript
   (ReadLimit (..), readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
@@ -625,6 +630,26 @@ dispatchApi deps req respond =
       case mkSessionId sid of
         Left e -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionAgents deps sId
+    -- GET /api/sessions/:id/subagents — the sub-agents this session started,
+    -- as the panel lists them. Read from each child's agent.json, bounded.
+    (m', ["api", "sessions", sid, "subagents"]) | m' == methodGet ->
+      case mkSessionId sid of
+        Left e -> respond (errJson status400 ("invalid session id: " <> e))
+        Right sId -> respond =<< handleSessionSubagents deps sId
+    -- POST /api/sessions/:id/subagents/:child/again — start a new run of the
+    -- same agent with the same goal.
+    (m', ["api", "sessions", sid, "subagents", child, "again"]) | m' == methodPost ->
+      case (mkSessionId sid, mkSessionId child) of
+        (Left e, _) -> respond (errJson status400 ("invalid session id: " <> e))
+        (_, Left e) -> respond (errJson status400 ("invalid child session id: " <> e))
+        (Right sId, Right cId) -> respond =<< handleSubagentAgain deps sId cId
+    -- POST /api/sessions/:id/subagents/:child/stop — stop one sub-agent and
+    -- its descendants, and nothing else.
+    (m', ["api", "sessions", sid, "subagents", child, "stop"]) | m' == methodPost ->
+      case (mkSessionId sid, mkSessionId child) of
+        (Left e, _) -> respond (errJson status400 ("invalid session id: " <> e))
+        (_, Left e) -> respond (errJson status400 ("invalid child session id: " <> e))
+        (Right sId, Right cId) -> respond =<< handleSubagentStop deps sId cId
     -- GET /api/sessions/:id/workdir — returns the session's workdir
     -- absolute path as JSON: {"path": "<path>"}. The path is computed
     -- from the security config: local mode →
@@ -5073,6 +5098,163 @@ questionJson info =
         [] -> withMeta
         os -> withMeta ++ ["options" .= os]
   in object withOptions
+
+-- | POST /api/sessions/:id/subagents/:child/stop — stop ONE sub-agent and
+-- everything it started, and nothing else.
+--
+-- Scoped to the child rather than to the parent on purpose: stopping the parent
+-- is @\/stop@ on the parent's own route, and the panel's Stop belongs to the
+-- row it was pressed on. The cascade ("and everything it started") is the run
+-- record registry's existing 'cancelRunsForParent', which walks the same
+-- parent/child linkage the panel renders.
+--
+-- The child is checked to be a descendant of @:id@ first. Without that, any
+-- child id would be stoppable through any parent's path, and the breadcrumb the
+-- page shows would not describe what the request actually did.
+--
+-- Stopping an already-settled child is a no-op SUCCESS: the operator asked for
+-- a state it is already in, and a 404 there would be a lie about the world.
+handleSubagentStop :: ApiDeps -> SessionId -> SessionId -> IO Response
+handleSubagentStop deps parentSid childSid = do
+  let paths = srPaths (adSessionRuntime deps)
+  listing <- subagentListing paths parentSid
+  if not (any ((== childSid) . srRunChild) (slRows listing))
+    then pure (errJson status404 "no such sub-agent under this session")
+    else do
+      now <- getCurrentTime
+      case adSend deps of
+        Nothing -> pure (jsonOk (object ["stopped" .= True, "cascaded" .= (0 :: Int)]))
+        Just sendDeps -> do
+          insts <- listAgents (bRuntime (sdBackends sendDeps))
+          -- Kill the child's own thread(s), if any is still running.
+          let mine = [i | i <- insts, aiSession i == childSid]
+          let stopOne = void . stopAgent (bRuntime (sdBackends sendDeps)) . aiSubagentId
+          mapM_ stopOne mine
+          -- Then cascade to its descendants through the run-record linkage.
+          cancelled <- cancelRunsForParent
+            (bRunRecords (sdBackends sendDeps)) childSid now "stopped"
+          pure (jsonOk (object
+            [ "stopped" .= True
+            , "cascaded" .= length cancelled
+            ]))
+
+-- | POST /api/sessions/:id/subagents/:child/again — start a NEW run of the same
+-- agent with the SAME goal the child was given.
+--
+-- The goal comes from the child's own @agent.json@, which is why that record
+-- carries it. A record written before the field existed has no goal, and this
+-- REFUSES rather than starting a run with an empty task: a button that silently
+-- re-runs an agent with nothing to do is worse than one that says it cannot.
+--
+-- The new run is an ordinary spawn of the parent, so it lands under the parent
+-- the panel is reading and appears there like any other child, with a fresh
+-- child session. The previous session is history and is not reused.
+handleSubagentAgain :: ApiDeps -> SessionId -> SessionId -> IO Response
+handleSubagentAgain deps parentSid childSid = do
+  let paths = srPaths (adSessionRuntime deps)
+  listing <- subagentListing paths parentSid
+  case [ r | r <- slRows listing, srRunChild r == childSid ] of
+    [] -> pure (errJson status404 "no such sub-agent under this session")
+    (row : _) -> do
+      mGoal <- goalOfChild paths parentSid childSid
+      case mGoal of
+        Nothing -> pure (errJson status409
+          "this run recorded no goal (it predates goal capture), so it cannot be sent again")
+        Just goal -> case adSend deps of
+          Nothing -> pure (errJson status503 "spawning is unavailable")
+          Just sendDeps -> do
+            r <- sendSubagentAgain sendDeps parentSid (srRunAgent row) goal
+            pure $ case r of
+              Left err -> errJson status400 err
+              Right () -> jsonOk (object
+                [ "sentAgain" .= True
+                , "agent" .= srRunAgent row
+                ])
+
+-- | The goal a child was given, read from its own @agent.json@.
+goalOfChild :: SealPaths -> SessionId -> SessionId -> IO (Maybe Text)
+goalOfChild paths parentSid childSid = do
+  loc <- locateSession paths parentSid
+  case loc of
+    Located pdir -> do
+      mRec <- readAgentRecord (pdir </> "agents" </> T.unpack (sessionIdText childSid))
+      pure (mRec >>= arGoal)
+    _ -> pure Nothing
+
+-- | GET /api/sessions/:id/subagents — the sub-agents a session started, as the
+-- panel lists them.
+--
+-- Read from disk (each child's @agent.json@), not from the in-memory registry:
+-- the registry is empty after a restart, and a run that finished yesterday must
+-- still be listed. The live registry is joined in only to give a STILL-RUNNING
+-- child the state the registry knows and the disk record cannot (the record is
+-- written at spawn and settled at the end, so between those it says
+-- @running@ — which is right, but a crash that never settled the record would
+-- otherwise read as running forever).
+--
+-- Answers 404 for a session with no @session.json@, matching every other
+-- per-session read. An unknown-but-valid id is not a 404 here: the walk simply
+-- finds no children, which is the honest answer.
+handleSessionSubagents :: ApiDeps -> SessionId -> IO Response
+handleSessionSubagents deps sid = do
+  let paths = srPaths (adSessionRuntime deps)
+  exists <- doesFileExist (sessionMetaPath paths sid)
+  if not exists
+    then pure (errJsonCode status404 ErrSessionNotFound "session not found")
+    else do
+      listing <- subagentListing paths sid
+      liveStates <- case adSend deps of
+        Nothing -> pure []
+        Just sendDeps -> do
+          insts <- listAgents (bRuntime (sdBackends sendDeps))
+          pure [ (aiSession i, aiStatus i) | i <- insts ]
+      pure (jsonOk (object
+        [ "agents" .= map (subagentRowJson (Map.fromList liveStates)) (slRows listing)
+        , "truncated" .= slTruncated listing
+        ]))
+
+-- | One row. @state@ is the projection the requirements' five words come from:
+-- the disk record's state, refined by the live registry when the child is still
+-- running.
+subagentRowJson :: Map.Map SessionId AgentStatus -> SubagentRow -> Value
+subagentRowJson liveStates r = object
+  [ "agent" .= srRunAgent r
+  , "childSession" .= sessionIdText (srRunChild r)
+  , "parentSession" .= sessionIdText (srRunParent r)
+  , "depth" .= srRunDepth r
+  , "state" .= stateWord r
+  , "startedAt" .= srRunStartedAt r
+  , "endedAt" .= srRunEndedAt r
+  , "cause" .= srRunCause r
+  , "activity" .= fmap activityJson (srRunActivity r)
+  , "transcript" .= (if srRunTranscript r then ("available" :: Text) else "missing")
+  ]
+  where
+    -- Disk wins once it has settled: a settled record is history, and the
+    -- registry entry it may still have is a leftover of the same run.
+    stateWord :: SubagentRow -> Text
+    stateWord row = case (srRunEndedAt row, Map.lookup (srRunChild row) liveStates) of
+      (Just _, _)        -> settledWord (srRunState row)
+      (Nothing, Just st) -> liveWord st
+      (Nothing, Nothing) -> settledWord (srRunState row)
+    settledWord :: AgentState -> Text
+    settledWord = \case
+      AgentStarting -> "starting"
+      AgentRunning  -> "running"
+      AgentDone     -> "done"
+      AgentFailed   -> "failed"
+      AgentStopped  -> "stopped"
+    liveWord :: AgentStatus -> Text
+    liveWord = \case
+      Starting    -> "starting"
+      Running     -> "running"
+      Idle        -> "running"
+      Stopped     -> "stopped"
+      Interrupted -> "stopped"
+      Crashed _   -> "failed"
+
+activityJson :: Activity -> Value
+activityJson a = object ["tool" .= aTool a, "line" .= aLine a]
 
 -- | GET /api/sessions/:id/state. The turn, the streamed reply and the open
 -- questions are read while the session's send lock is held, so together

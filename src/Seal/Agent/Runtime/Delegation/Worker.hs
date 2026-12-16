@@ -396,7 +396,7 @@ mkDelegateWorker deps agentDef childSid task hooks = do
       -- needs to show a row is known here, and the provider-resolution failure
       -- below returns without ever reaching the turn — which is exactly the case
       -- (a sub-agent that failed to start) a panel must still be able to show.
-      writeSpawnRecord deps childDir agentDef childSid depth
+      writeSpawnRecord deps childDir agentDef task childSid depth
       let resolve = case dwdResolveProviderOverride deps of
             Just testResolve -> testResolve agentDef
             Nothing          -> dwdResolveProvider deps agentDef
@@ -952,8 +952,9 @@ resolveChildProvider cfg metaPath mParentMeta agentDef = do
 -- child whose provider never resolves must still appear (it is the failure a
 -- person most wants to see).
 writeSpawnRecord
-  :: DelegationWorkerDeps -> FilePath -> AgentDef -> SessionId -> Int -> IO ()
-writeSpawnRecord deps childDir agentDef childSid depth = do
+  :: DelegationWorkerDeps -> FilePath -> AgentDef -> ChildTask -> SessionId -> Int
+  -> IO ()
+writeSpawnRecord deps childDir agentDef task childSid depth = do
   now <- getCurrentTime
   let mLabel = defNamedProvider agentDef
   writeAgentRecord childDir AgentRecord
@@ -968,9 +969,15 @@ writeSpawnRecord deps childDir agentDef childSid depth = do
     , arState         = AgentRunning
     , arCause         = Nothing
     , arActivity      = Nothing
+    -- The goal and its context, so "Send again" can start a new run of this
+    -- agent with the SAME goal. Written at spawn because this is the only
+    -- place and moment they are known.
+    , arGoal          = nonEmpty (ctGoal task)
+    , arContext       = ctContext task >>= nonEmpty
     }
   where
     modelOf d = let ModelId m = adModel d in if T.null m then Nothing else Just m
+    nonEmpty t = if T.null (T.strip t) then Nothing else Just t
 
 -- | Record what the child is doing now, keeping every other field. Writes only
 -- when the (tool, input) pair actually changed, so a long tool-heavy turn costs

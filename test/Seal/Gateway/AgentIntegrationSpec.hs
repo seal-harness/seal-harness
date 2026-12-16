@@ -1107,6 +1107,8 @@ gateTestWiring gate = do
     , aswParentSession = mkSystemSessionId "gate-parent"
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
     }
 
 -- | AGENT_DEF_WRITE args with a role.

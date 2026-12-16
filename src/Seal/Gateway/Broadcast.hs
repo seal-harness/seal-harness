@@ -18,6 +18,8 @@ module Seal.Gateway.Broadcast
   ( broadcastListsSnapshot
   , sendListsSnapshotTo
   , broadcastHarnessStatus
+  , broadcastSubagentChanged
+  , broadcastSubagentSettled
   , broadcastReplyDelivered
   , broadcastTurnFailure
   , ensureTabAndAnnounce
@@ -173,6 +175,40 @@ broadcastHarnessStatus mBroker sid status =
         [ "kind" .= ("harness-status" :: Text)
         , "status" .= status
         ]))
+
+-- | Tell live listeners that a sub-agent's state changed, so the panel does
+-- not have to poll.
+--
+-- Sent as the all-subscriber 'BeActivity' frame keyed on the CHILD's session id.
+-- That is deliberate: the panel renders agents of the session it is showing,
+-- and a subscriber focused on the parent must receive a frame about a child.
+-- 'BeActivity' is the one frame the broker does not filter by focus, which is
+-- why this reuses it rather than inventing a filtered event.
+--
+-- The frame carries no state: it is a NOTIFICATION, and the listener answers it
+-- by re-reading the child's record. Sending the state here would give two
+-- sources for the same fact, and they would drift — the record is the one that
+-- survives a restart.
+--
+-- 'Nothing' broker (tests) is a no-op.
+broadcastSubagentChanged :: Maybe StreamBroker -> SessionId -> IO ()
+broadcastSubagentChanged mBroker childSid =
+  broadcastSubagentEvent mBroker childSid "subagent-changed"
+
+-- | The settle half of 'broadcastSubagentChanged', a distinct kind so a client
+-- can tell "it started" from "it ended" without a read. Both still mean
+-- "re-read this child".
+broadcastSubagentSettled :: Maybe StreamBroker -> SessionId -> IO ()
+broadcastSubagentSettled mBroker childSid =
+  broadcastSubagentEvent mBroker childSid "subagent-settled"
+
+broadcastSubagentEvent :: Maybe StreamBroker -> SessionId -> Text -> IO ()
+broadcastSubagentEvent mBroker childSid kind =
+  case mBroker of
+    Nothing -> pure ()
+    Just broker ->
+      broadcast broker (BeActivity childSid (object
+        [ "kind" .= (kind :: Text) ]))
 
 -- | Push a per-session @reply-delivered@ activity signal to every WS
 -- subscriber focused on the session. Marks the last assistant reply as
