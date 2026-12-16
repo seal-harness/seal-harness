@@ -301,9 +301,13 @@ spec = describe "Seal.Agent.Runtime.Delegation.Concurrent" $ do
           crStatus (results !! 1) `shouldBe` CsError
           crStatus (results !! 2) `shouldBe` CsCompleted
           -- The exception text goes into crSummary (runDelegate's catch
-          -- handler puts show e there), not crError (that's for resolver
-          -- failures only).
+          -- handler puts show e there) AND into crError: #398. Without the
+          -- latter, `registerCompletedAgentResult` renders the crash from an
+          -- empty crError, so AGENT_INSTANCES showed "crashed: unknown error"
+          -- for every provider failure — the incident in session
+          -- 20261213-194258-599.
           crSummary (results !! 1) `shouldSatisfy` maybe False ("kaboom" `T.isInfixOf`)
+          crError (results !! 1) `shouldSatisfy` maybe False ("kaboom" `T.isInfixOf`)
           -- The successful children have correct summaries
           crSummary (safeHead results) `shouldBe` Just "done: normal-a"
           crSummary (results !! 2) `shouldBe` Just "done: normal-b"
@@ -562,7 +566,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Concurrent" $ do
           onSpawn _sid _def _childSid tid = modifyIORef' spawnedRef (tid :)
           task = ChildTask "test-def" "async kill" Nothing Nothing False Nothing Nothing
       eSpawned <- runDelegateAsync defaultDelegationConfig pauseFlag (Just (asActivity spy)) 0
-                    (DiSingle task) resolver onDone onSpawn minter
+                    (DiSingle task) resolver onDone onSpawn minter (const (pure ()))
       case eSpawned of
         Left err -> expectationFailure ("expected Right, got Left: " <> T.unpack err)
         Right sis -> length sis `shouldBe` 1

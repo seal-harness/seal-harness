@@ -16,13 +16,15 @@ import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (diffUTCTime, getCurrentTime)
-import System.Directory (createDirectoryIfMissing, doesFileExist)
+import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
+import System.Directory
+  ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist )
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import Test.QuickCheck
 
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText)
+import Seal.Agent.Runtime.AgentRecord (AgentRecord (..), AgentState (..), readAgentRecord)
 import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
   , ChildProviderInfo (..)
   , ChildRunHooks (..)
@@ -39,7 +41,9 @@ import Seal.Config.File
   ( defaultMaxTurns, defaultMaxModelRetries, defaultModelRetryBaseDelayMs )
 import Seal.Config.Paths
   ( SealPaths (..), agentSessionDir, sessionDir, sessionEntriesPath, sessionMetaPath )
-import Seal.Core.Types (ModelId (..), OpName (..), SessionId, ToolCallId (..), mkSystemSessionId)
+import Seal.Core.Types
+  ( ModelId (..), OpName (..), SessionId, ToolCallId (..), mkSystemSessionId
+  , sessionIdText )
 import Seal.Handles.AskReply (AskKind (..), newApprovalCache, noPromptReply)
 import Seal.Handles.Transcript (readEntries, withIndexedTranscript)
 import Seal.ISA.Opcode (Opcode (..), OpResult (..))
@@ -51,7 +55,7 @@ import Seal.Providers.Class
   , StopReason (..), ToolResultPart (..), Usage (..) )
 import Seal.Security.Policy (AllowList (..), AutonomyLevel (..))
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
-import Seal.Session.Store (saveSessionMeta)
+import Seal.Session.Store (saveChildSessionMeta, saveSessionMeta)
 import Seal.SourceControl.Clone (stubCloneDeps)
 import Seal.TestHelpers.Arbitrary ()
 import Seal.TestHelpers.ScriptProvider (ScriptProvider (..))
@@ -188,6 +192,49 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
       resolveExitReason (Just "I did the work, then typed (stopped) as part of my answer") True Nothing
         `shouldBe` CerCompleted
 
+  describe "the child's durable run record is written before the provider resolves" $ do
+    it "still records the run when the provider fails to resolve" $
+      -- The case the record exists for: a sub-agent that never starts has no
+      -- transcript at all (the worker returns before opening one), so without
+      -- a record written ahead of resolution this child leaves an empty
+      -- directory and the operator is told nothing.
+      withSystemTempDirectory "seal-worker-record" $ \tmp -> do
+        anchorRef <- newIORef Nothing
+        lineageRef <- newIORef Nothing
+        deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
+        let deps = deps0 { dwdResolveProvider = \_def -> pure (Left "no provider key") }
+            childSid = mkSystemSessionId "child"
+            parentSid = dwdParentSid deps
+        hooks <- mkHooks
+        _ <- mkDelegateWorker deps sampleAgentDef childSid
+               (ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing) hooks
+        mRec <- readAgentRecord (agentSessionDir (dwdPaths deps) parentSid childSid)
+        case mRec of
+          Nothing -> expectationFailure "no run record was written"
+          Just rec -> do
+            arState rec `shouldBe` AgentRunning
+            arAgent rec `shouldBe` agentDefIdText (adId sampleAgentDef)
+            arParentSession rec `shouldBe` parentSid
+
+    it "records the child's own provider and model" $
+      withSystemTempDirectory "seal-worker-record" $ \tmp -> do
+        anchorRef <- newIORef Nothing
+        lineageRef <- newIORef Nothing
+        deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
+        ref <- newIORef []
+        let deps = deps0
+              { dwdResolveProvider = \_def ->
+                  pure (Right (SomeProvider (ScriptProvider ref), ModelId "glm-5"
+                             , ChildProviderInfo "ollama-cloud" Nothing Nothing))
+              }
+            childSid = mkSystemSessionId "child"
+            parentSid = dwdParentSid deps
+        hooks <- mkHooks
+        _ <- mkDelegateWorker deps sampleAgentDef childSid
+               (ChildTask "a1" "go" Nothing Nothing False Nothing Nothing) hooks
+        mRec <- readAgentRecord (agentSessionDir (dwdPaths deps) parentSid childSid)
+        (mRec >>= arModel) `shouldBe` Just "glm-5"
+
   describe "dwdOnEntry receives the child's session id (WU-5)" $ do
     it "the on-entry hook is called with the child's sid, not the parent's" $ do
       withSystemTempDirectory "seal-worker-onentry" $ \tmp -> do
@@ -256,7 +303,15 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         cursor <- readEntryCursor broker childSid
         cursor `shouldSatisfy` (> 0)
 
-    it "a nested child's entries are NOT broadcast by the top-level hook (recorded limitation)" $ do
+    it "a nested child's entries ARE broadcast, because the reader resolves the child dir" $ do
+      -- This was a recorded limitation: 'broadcastSessionEntries' looked the
+      -- session's meta up with a top-level-only reader and read its transcript
+      -- from @sessions/<sid>@, so a nested child's entries were never
+      -- broadcast and the cursor stayed 0. Both halves were fixed —
+      -- 'readSessionMeta' locates the session, and the transcript reader
+      -- resolves the child dir — so a nested child now behaves like any other
+      -- session. Pinned in the positive direction so a regression to the old
+      -- behaviour is caught rather than silently restoring the limitation.
       withSystemTempDirectory "seal-wu5-nested" $ \tmp -> do
         broker <- newStreamBroker 4
         let paths = samplePaths tmp
@@ -273,11 +328,8 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         _ <- worker sampleAgentDef childSid task hooks
                   `catch` \(_e :: SomeException) ->
                     pure (ChildWorkerOutcome Nothing CerError 0 0 (Just childSid))
-        -- The nested child's meta lives under the parent's agents/ dir,
-        -- so the top-level meta lookup misses and the broadcast is a
-        -- no-op — the cursor stays 0. (Follow-up work, recorded.)
         cursor <- readEntryCursor broker childSid
-        cursor `shouldBe` 0
+        cursor `shouldSatisfy` (> 0)
 
   describe "loop limits come from config, not from the worker (#160)" $ do
     -- The bug: the worker built the child's AgentEnv from literals —
@@ -492,6 +544,136 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         fmap smChannel mMeta `shouldBe` Just "agent"
         fmap smProvider mMeta `shouldBe` Just "anthropic"
         fmap smModel mMeta `shouldBe` Just "claude-opus-4"
+
+  describe "nested child placement (nested-session-meta WU-1)" $ do
+    -- The defect: a child's directory was derived from
+    -- @agentSessionDir paths parentSid childSid@, which is correct only when
+    -- the PARENT is top-level. For a nested parent the formula invents a
+    -- phantom @state/sessions/<parent-sid>/@ that no session owns. Observed in
+    -- session 20261213-194258-599: three explorers were mkdir'd under
+    -- @sessions/20261214-113836-230-abad/agents/@, a directory belonging to no
+    -- session, and then abandoned when provider resolution failed.
+    --
+    -- These tests pin the corrected placement: a nested child lands under its
+    -- grandparent's tree, and no phantom directory is created.
+
+    it "places a level-2 child under its grandparent's tree, with no phantom" $
+      withSystemTempDirectory "seal-worker-nested-placement" $ \tmp -> do
+        let paths = samplePaths tmp
+        -- L0: a top-level session with real files, at state/sessions/<L0>/
+        let l0 = sampleSession
+        now <- getCurrentTime
+        saveSessionMeta paths
+          (nestedMeta l0 Nothing "anthropic" "claude-opus-4" now True)
+        -- L1: a nested child of L0, at state/sessions/<L0>/agents/<L1>/
+        let l1 = mkSystemSessionId "20260701-120001-l1"
+            l1Dir = agentSessionDir paths l0 l1
+        createDirectoryIfMissing True l1Dir
+        saveChildSessionMeta paths (sessionDir paths l0) l1
+          (nestedMeta l1 (Just l0) "anthropic" "claude-opus-4" now True)
+        -- Spawn L2 from L1. The fixture's default is dwdTopLevel = False.
+        anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
+        deps0 <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
+        let deps = deps0 { dwdParentSid = l1, dwdParentLineage = [l1, l0] }
+            worker = mkDelegateWorker deps
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            l2 = mkSystemSessionId "20260701-120002-l2"
+        hooks <- mkHooks
+        _ <- worker sampleAgentDef l2 task hooks
+          `catch` \(_e :: SomeException) ->
+            pure (ChildWorkerOutcome Nothing CerError 0 0 (Just l2))
+        -- The child's files are under L0's tree, two agents/ levels down.
+        let expectedDir = l1Dir </> "agents" </> T.unpack (sessionIdText l2)
+        doesFileExist (expectedDir </> "session.json") `shouldReturn` True
+        doesFileExist (expectedDir </> "conversation.jsonl") `shouldReturn` True
+        -- 'seal.log' is WU-4's job (aeLogPath), not the placement fix; it is
+        -- asserted in that work unit's test instead.
+        -- And no phantom sibling exists for L1's id.
+        doesDirectoryExist (sessionDir paths l1) `shouldReturn` False
+
+    it "gives a nested child its own seal.log (WU-4, #398)" $
+      -- Children had 'aeLogPath = Nothing', so 'appendSessionLog' was a no-op
+      -- and no child session ever wrote a log. A child that died of a provider
+      -- error therefore left nothing an operator could read.
+      withSystemTempDirectory "seal-worker-childlog" $ \tmp -> do
+        let paths = samplePaths tmp
+            l0 = sampleSession
+            l1 = mkSystemSessionId "20260701-120001-l1"
+            l1Dir = agentSessionDir paths l0 l1
+        now <- getCurrentTime
+        saveSessionMeta paths (nestedMeta l0 Nothing "anthropic" "claude-opus-4" now True)
+        createDirectoryIfMissing True l1Dir
+        saveChildSessionMeta paths (sessionDir paths l0) l1
+          (nestedMeta l1 (Just l0) "anthropic" "claude-opus-4" now True)
+        anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
+        deps0 <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
+        let deps = deps0 { dwdParentSid = l1, dwdParentLineage = [l1, l0] }
+            worker = mkDelegateWorker deps
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            l2 = mkSystemSessionId "20260701-120002-l2"
+        hooks <- mkHooks
+        _ <- worker sampleAgentDef l2 task hooks
+          `catch` \(_e :: SomeException) ->
+            pure (ChildWorkerOutcome Nothing CerError 0 0 (Just l2))
+        -- The child ran a turn, so its log exists and has content.
+        doesFileExist (l1Dir </> "agents" </> T.unpack (sessionIdText l2) </> "seal.log")
+          `shouldReturn` True
+
+    it "readSessionMeta finds a nested child's meta (defect A's real fix, WU-3)" $
+      -- 'resolveChild' reads the parent's meta through 'readSessionMeta' to
+      -- inherit its provider. For a nested parent that function looked only at
+      -- 'sessions/<sid>/session.json', which holds nothing, so provider
+      -- resolution failed and every depth-3 spawn died before its first turn.
+      withSystemTempDirectory "seal-meta-nested" $ \tmp -> do
+        let paths = samplePaths tmp
+            l0 = sampleSession
+            l1 = mkSystemSessionId "20260701-120001-l1"
+            l1Dir = agentSessionDir paths l0 l1
+        now <- getCurrentTime
+        saveSessionMeta paths (nestedMeta l0 Nothing "anthropic" "claude-opus-4" now True)
+        createDirectoryIfMissing True l1Dir
+        saveChildSessionMeta paths (sessionDir paths l0) l1
+          (nestedMeta l1 (Just l0) "anthropic" "claude-opus-4" now True)
+        -- The nested child's meta must be readable through the id alone.
+        mMeta <- readSessionMeta paths l1
+        fmap smId mMeta `shouldBe` Just l1
+        fmap smProvider mMeta `shouldBe` Just "anthropic"
+
+    it "readSessionMeta returns Nothing for a directory with no session" $
+      -- The phantom holds no session.json. A bare directory must not be
+      -- mistaken for a session, or a stale phantom would shadow a real one.
+      withSystemTempDirectory "seal-meta-phantom" $ \tmp -> do
+        let paths = samplePaths tmp
+            ghost = mkSystemSessionId "20260701-120003-ghost"
+        createDirectoryIfMissing True (sessionDir paths ghost)
+        mMeta <- readSessionMeta paths ghost
+        mMeta `shouldBe` (Nothing :: Maybe SessionMeta)
+
+    it "does not create a phantom when re-saving a nested session's meta" $
+      -- 'saveSessionMeta' is called on every wake-up turn and on every opcode
+      -- dispatch. It used to write to 'sessionMetaPath' (a 'sessionDir'
+      -- formula) and 'writeMetaFileAtomic' mkdir'd that path, so a nested
+      -- session's wake-up and its tool calls each recreated the phantom. This
+      -- pins the locate-first behaviour.
+      withSystemTempDirectory "seal-worker-nested-resave" $ \tmp -> do
+        let paths = samplePaths tmp
+            l0 = sampleSession
+            l1 = mkSystemSessionId "20260701-120001-l1"
+            l1Dir = agentSessionDir paths l0 l1
+        now <- getCurrentTime
+        saveSessionMeta paths (nestedMeta l0 Nothing "anthropic" "claude-opus-4" now True)
+        createDirectoryIfMissing True l1Dir
+        saveChildSessionMeta paths (sessionDir paths l0) l1
+          (nestedMeta l1 (Just l0) "anthropic" "claude-opus-4" now True)
+        -- Re-saving L1's meta must land in L1's REAL dir, not the phantom.
+        saveSessionMeta paths (nestedMeta l1 (Just l0) "anthropic" "claude-opus-4" now True)
+        doesFileExist (l1Dir </> "session.json") `shouldReturn` True
+        doesDirectoryExist (sessionDir paths l1) `shouldReturn` False
+        -- Diagnostic: today the child lands in the PHANTOM instead. This
+        -- assertion documents the defect and must keep failing until the
+        -- placement is fixed; it is not part of the corrected contract.
+        doesDirectoryExist (sessionDir paths l1 </> "agents")
+          `shouldReturn` False
 
   describe "mkDelegateWorker lineage threading (WU3)" $ do
     it "passes childSid : dwdParentLineage to the child-registry seam" $ do
@@ -778,6 +960,21 @@ sampleAgentDef = AgentDef
 -- The provider resolver returns a 'ScriptProvider' that immediately
 -- yields @\"done\"@ so runTurn completes (or at least reaches the
 -- dwdMkUIOEnv call before any failure).
+-- | Build a 'SessionMeta' for the nested-placement tests without repeating the
+-- fifteen fields at every call site. 'sealFrontMatter' is a parameter because
+-- one test exercises the non-front-matter path.
+nestedMeta :: SessionId -> Maybe SessionId -> Text -> Text -> UTCTime -> Bool
+           -> SessionMeta
+nestedMeta sid mParent prov mdl now frontMatter = SessionMeta
+  { smId = sid, smProvider = prov, smModel = mdl, smChannel = "agent"
+  , smParent = mParent
+  , smAgent = Nothing, smSystemOverride = Nothing, smAgentName = Nothing
+  , smDescription = Nothing
+  , smSealFrontMatter = frontMatter
+  , smRepoUrl = Nothing, smMachine = Nothing, smRepoBranch = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
+  , smCreatedAt = now, smLastActive = now }
+
 mkWorkerDepsIO
   :: FilePath -> IORef (Maybe (Maybe FilePath)) -> IORef (Maybe [SessionId])
   -> IO DelegationWorkerDeps
@@ -786,8 +983,21 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
   appEnv <- mkEnv logger defaultConfig
   approvals <- newApprovalCache
   repeatReg <- newSessionRepeatRegistry
+  -- A nested child is now placed under its PARENT's real directory, which the
+  -- worker resolves with 'locateSession'. Seed the parent so the lookup
+  -- succeeds: a fixture whose parent has no directory would (correctly) refuse
+  -- to place the child at all.
+  let paths' = samplePaths tmp
+  -- Seed the parent ONLY when nothing is there yet: several tests write their
+  -- own parent meta (repo, provider) before building deps, and must win.
+  parentExists <- doesFileExist (sessionDir paths' sampleSession </> "session.json")
+  now <- getCurrentTime
+  if parentExists
+    then pure ()
+    else saveSessionMeta paths'
+           (nestedMeta sampleSession Nothing "test" "llama3" now True)
   pure DelegationWorkerDeps
-    { dwdPaths = samplePaths tmp
+    { dwdPaths = paths'
     , dwdParentSid = sampleSession
     , dwdParentLineage = [sampleSession, grandparentSid]
     , dwdAppEnv = appEnv

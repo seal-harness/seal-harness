@@ -27,7 +27,7 @@ import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Cron.Types (CronJob (..), mkCronJobId)
 import Seal.Core.TurnEngine (buildSessionRegistry)
 import Seal.ISA.Ops.Session (SessionSendDeps (..))
-import Seal.ISA.Registry (registryToolDefs)
+import Seal.ISA.Registry (lookupOp, registryToolDefs)
 import Seal.Providers.Class (ToolDefinition (..))
 import Seal.Security.Policy qualified as Policy (AutonomyLevel (Full))
 import Seal.TestHelpers.FakeVault (makeFakeVaultRuntime)
@@ -260,6 +260,33 @@ toolsSpec = describe "the tools list" $ do
     st `shouldBe` 200
     A.decode b `shouldBe` Just (map (\n -> A.object [ "name" .= n ]) offered)
     offered `shouldContain` ["SHELL_EXEC"]
+
+  it "does not offer the harness opcodes: they cannot do anything until the backend ships" $ do
+    let unused :: String -> a
+        unused what = error ("not needed for tool names: " <> what)
+        registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
+          (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
+          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+        offered = [ n | ToolDefinition (OpName n) _ _ <- registryToolDefs registry ]
+    -- HARNESS_START only opens a bare tmux window (it never launches the
+    -- tool it is asked for), HARNESS_LIST can only show what HARNESS_START
+    -- inserted, and HARNESS_STOP kills a fixed window. So every session of
+    -- every user paid the catalog tokens for three tools that could not do
+    -- the job. They stay REGISTERED (a transcript naming one still
+    -- replays), they are just no longer advertised.
+    offered `shouldNotContain` ["HARNESS_LIST", "HARNESS_START", "HARNESS_STOP"]
+    -- Not a blanket removal: the neighbour in the same list stays.
+    offered `shouldContain` ["WEB_SEARCH"]
+
+  it "still dispatches a harness opcode a transcript names, though it is not advertised" $ do
+    let unused :: String -> a
+        unused what = error ("not needed for tool names: " <> what)
+        registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
+          (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
+          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+    -- Hiding is not unregistering: 'hideOpcodes' leaves the dispatch map
+    -- intact, so an old transcript that called HARNESS_LIST still replays.
+    isJust (lookupOp registry (OpName "HARNESS_LIST")) `shouldBe` True
 
 markSpec :: Spec
 markSpec = describe "PUT /api/sessions/:id/mark" $ do

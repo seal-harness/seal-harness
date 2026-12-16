@@ -17,7 +17,10 @@
 module Seal.Gateway.Broadcast
   ( broadcastListsSnapshot
   , listsStatusFrame
+  , sendListsSnapshotTo
   , broadcastHarnessStatus
+  , broadcastSubagentChanged
+  , broadcastSubagentSettled
   , broadcastReplyDelivered
   , broadcastTurnFailure
   , ensureTabAndAnnounce
@@ -56,6 +59,7 @@ import Data.Text qualified as T
 import Data.Time (diffUTCTime, getCurrentTime)
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Network.WebSockets (Connection, sendTextData)
 
 import Seal.Transcript.TurnFailure (TurnFailure (..))
 import Control.Exception (SomeException, catch, onException)
@@ -85,11 +89,13 @@ import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs)
 import Seal.Handles.Tab (TabKind)
 
 -- | Build the WS @lists@ envelope (@{"type": "lists", ...}@) from the
--- current state and push it to every WS subscriber via 'broadcastLists'.
+-- current state. The callers choose where it goes: 'broadcastListsSnapshot'
+-- fans it out to every subscriber, 'sendListsSnapshotTo' gives it to one.
+--
 -- Includes the broker's current thinking-session set so a freshly-connected
 -- web client hydrates its sidebar (mid-turn tabs show Thinking immediately).
-broadcastListsSnapshot :: StreamBroker -> TabsHandle -> SealPaths -> IO ()
-broadcastListsSnapshot broker tabsH paths = do
+buildListsEnvelope :: StreamBroker -> TabsHandle -> SealPaths -> IO A.Value
+buildListsEnvelope broker tabsH paths = do
   startedAt <- getCurrentTime
   thinkingSids <- thinkingSessions broker
   workingSids <- workingSessions broker
@@ -108,6 +114,11 @@ broadcastListsSnapshot broker tabsH paths = do
     <> T.pack (show (round (realToFrac (diffUTCTime builtAt startedAt) * 1000 :: Double) :: Int))
     <> "ms bytes=" <> T.pack (show (BL.length (A.encode envelope)))
     <> " subscribers=" <> T.pack (show subscribers)))
+  pure envelope
+
+broadcastListsSnapshot :: StreamBroker -> TabsHandle -> SealPaths -> IO ()
+broadcastListsSnapshot broker tabsH paths = do
+  envelope <- buildListsEnvelope broker tabsH paths
   broadcastLists broker envelope
 
 -- | The small status-only @lists@ frame a freshly connected socket gets.
@@ -137,6 +148,22 @@ listsStatusFrame broker = do
     , "needsYouSessionIds" .= map sessionIdText (Set.toList needsYouSids)
     , "failedSessionIds" .= map sessionIdText (Set.toList failedSids)
     ]
+
+-- | The @lists@ snapshot for ONE newly-connected client, sent as a plain
+-- frame rather than fanned out to every subscriber.
+--
+-- A connection used to call 'broadcastListsSnapshot' on startup, which made
+-- every other subscriber pay for it: a new tab meant an all-subscriber
+-- fan-out, from that connection's own handler thread, on the same socket
+-- write lock the eviction path uses. When that fan-out timed out, the
+-- timeout was read as death and the socket was closed — so the snapshot was
+-- both the trigger for the storm and the thing that evicted a healthy
+-- client. Sending it to the one connection that needs it removes the
+-- per-connect cost entirely.
+sendListsSnapshotTo :: Connection -> StreamBroker -> TabsHandle -> SealPaths -> IO ()
+sendListsSnapshotTo conn broker tabsH paths = do
+  envelope <- buildListsEnvelope broker tabsH paths
+  sendTextData conn (A.encode envelope)
 
 -- | Idempotently give @sid@ a tab, and tell every open page about it.
 --
@@ -186,6 +213,40 @@ broadcastHarnessStatus mBroker sid status =
         [ "kind" .= ("harness-status" :: Text)
         , "status" .= status
         ]))
+
+-- | Tell live listeners that a sub-agent's state changed, so the panel does
+-- not have to poll.
+--
+-- Sent as the all-subscriber 'BeActivity' frame keyed on the CHILD's session id.
+-- That is deliberate: the panel renders agents of the session it is showing,
+-- and a subscriber focused on the parent must receive a frame about a child.
+-- 'BeActivity' is the one frame the broker does not filter by focus, which is
+-- why this reuses it rather than inventing a filtered event.
+--
+-- The frame carries no state: it is a NOTIFICATION, and the listener answers it
+-- by re-reading the child's record. Sending the state here would give two
+-- sources for the same fact, and they would drift — the record is the one that
+-- survives a restart.
+--
+-- 'Nothing' broker (tests) is a no-op.
+broadcastSubagentChanged :: Maybe StreamBroker -> SessionId -> IO ()
+broadcastSubagentChanged mBroker childSid =
+  broadcastSubagentEvent mBroker childSid "subagent-changed"
+
+-- | The settle half of 'broadcastSubagentChanged', a distinct kind so a client
+-- can tell "it started" from "it ended" without a read. Both still mean
+-- "re-read this child".
+broadcastSubagentSettled :: Maybe StreamBroker -> SessionId -> IO ()
+broadcastSubagentSettled mBroker childSid =
+  broadcastSubagentEvent mBroker childSid "subagent-settled"
+
+broadcastSubagentEvent :: Maybe StreamBroker -> SessionId -> Text -> IO ()
+broadcastSubagentEvent mBroker childSid kind =
+  case mBroker of
+    Nothing -> pure ()
+    Just broker ->
+      broadcast broker (BeActivity childSid (object
+        [ "kind" .= (kind :: Text) ]))
 
 -- | Push a per-session @reply-delivered@ activity signal to every WS
 -- subscriber focused on the session. Marks the last assistant reply as
