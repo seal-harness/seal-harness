@@ -23,18 +23,66 @@ not be measured on the machine this was done on.
 | On disk, uncompressed (`NarSize`) | **5.91 GB** |
 
 A derivation is only substitutable when *every* one of its outputs is in a
-cache, so the per-output check matters:
+cache, so the per-output check matters. Measured per output (1 313 outputs),
+against all three caches Nix would consult:
 
-- `cache.iog.io` alone: 168 of 472 fully substitutable.
-- plus our S3 bucket: 259. The two are complementary — the S3 bucket covers
-  the Hackage library set the pinned `nixpkgs` does not carry.
-- **213 still have to be built**, i.e. 45 % of the closure is compiled on a
-  store that has neither cache. That is not "download only", and it is a
-  major contributor to the 383 s / 984 s.
+| caches counted as trustworthy | fully substitutable | built |
+|---|---:|---:|
+| our S3 bucket only | 201 | 271 |
+| S3 + `cache.nixos.org` | 201 | 271 |
+| S3 + `cache.nixos.org` + `cache.iog.io` | **259** | **213** |
+
+Two facts fall out of that table, and they matter more than the total:
+
+- **`cache.nixos.org` contributes exactly zero.** None of the 1 313 outputs is
+  served by it. (Control: a `bash` from the default pin *is* fetched from
+  `cache.nixos.org`, so this is a property of the closure, not of the probe.)
+  The pinned `nixpkgs-unstable` moves ahead of the official cache's build
+  coverage, and the Hackage set is not in it at all.
+- **`cache.iog.io` is worth 58 derivations** — and, per §1a, CI probably cannot
+  use it.
+
+**213 still have to be built**, i.e. 45 % of the closure is compiled on a
+store that has neither cache. That is not "download only", and it is a major
+contributor to the 383 s / 984 s.
 
 **186 of those 213 are `-haddock` documentation derivations**, plus Hoogle
 itself and its index — so §2 removes the bulk of the compilation, not just
 some download.
+
+### 1a. `cache.iog.io` is very likely not trusted by CI, by key **name**
+
+`flake.nix` declares:
+
+```nix
+extra-trusted-public-keys = [ "hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=" ... ];
+```
+
+but `cache.iog.io` signs its narinfos under the key name **`cache.iog.io`**.
+Sampled 135 signed narinfos from the closure: all 135 use `cache.iog.io`; none
+use `hydra.iohk.io`. Nix matches `trusted-public-keys` *by name* — a signature
+whose name is not in the list "is not signed by any of the keys in
+`trusted-public-keys`", which is the documented failure mode and the exact
+warning reported by other consumers of this cache.
+
+So CI, running as a trusted user with `accept-flake-config = true`, plausibly
+rejects every `cache.iog.io` substitution and builds those 58 derivations from
+source.
+
+**Not proven here.** As an unprivileged user I cannot set
+`trusted-public-keys`, so I could not run the trust decision end to end. The
+evidence is: the key names in the narinfos (measured), the trust-by-name rule
+(documented), and prior reports of this cache failing exactly this way. The
+one-line check on a CI run is whether the log contains
+`not signed by any of the keys in 'trusted-public-keys'` while populating.
+
+**Caveat on the fix.** Re-declaring the same base64 bytes under the name
+`cache.iog.io` *does not verify* against today's signatures (checked
+cryptographically), so that edit alone is not enough. Either
+`hydra.iohk.io:f/Ea+…` is still the right line and iog accepts signatures under
+both names for the paths we need, or the key material has rotated and the
+currently-published `cache.iog.io` key must be used. I could not settle which
+from here, so I did not change it.
 
 Two consequences worth stating, because they shaped what follows:
 
@@ -81,10 +129,16 @@ because haskell.nix puts it there by default.
 | | before | after | Δ |
 |---|---:|---:|---:|
 | derivations wanted | 472 | 249 | **−223 (−47 %)** |
-| **must actually be built** | **213** | **14** | **−199 (−93 %)** |
+| **must be built — iog trusted** | **213** | **14** | **−199 (−93 %)** |
+| **must be built — iog rejected (§1a)** | **271** | **60** | **−211 (−78 %)** |
 | `-haddock` outputs | 186 | 0 | −186 |
 | download, compressed | 597 MB | 472 MB | **−125 MB (−21 %)** |
 | on disk, uncompressed | 5.91 GB | 4.68 GB | **−1.23 GB (−21 %)** |
+
+Two rows, because the honest answer depends on whether `cache.iog.io` is
+usable (§1a). **The change helps either way, and helps more if it is not.**
+Without iog, 60 derivations are still built after the change — a real
+remaining cost, and the target of an iog key fix rather than of this commit.
 
 The build row is the one that matters: on a runner whose store is cold and
 whose caches do not cover a path, that path is *compiled*, not downloaded.
@@ -102,6 +156,35 @@ instead: with the flag on and off, the package derivation's only differing
 arguments below `seal-harness-src` are the source hash, the `out`/`data`/
 `buildInputs` paths derived from it, and `SEAL_GIT_COMMIT` (which differs
 because a stashed tree is a clean tree). No build input changes.
+
+### 2a. The `ghc912` / `ghc9122` contradiction: `ghc912` is the better name
+
+`flake.nix` contradicts itself. Line 12 says:
+
+> `ghc9122` is prebuilt and cached there [cache.iog.io]
+
+while line 104 says:
+
+> The bare "ghc912" alias resolved to an uncached GHC, forcing a source build
+
+and the code uses `compiler-nix-name = "ghc912"`. One of the two comments is
+stale. Measured, they resolve differently:
+
+| `compiler-nix-name` | GHC | cache status of the GHC output |
+|---|---|---|
+| `ghc912` (what the code uses) | 9.12.4 | **on `cache.iog.io`** (200) and `cache.nixos.org` (200) |
+| `ghc9122` | 9.12.2 | on `cache.iog.io` only |
+
+So switching to `ghc9122` would **not** rescue a from-source GHC build; if
+anything it makes things worse, because `ghc9122`'s GHC is absent from our S3
+bucket while `ghc912`'s is present in both of the other two. Measured
+consequence of switching: 249 → 270 derivations, and with iog rejected,
+270 of 270 would be unsubstitutable versus 60 of 249 today.
+
+**Conclusion: keep `ghc912`; fix the line-12 comment.** I did not change the
+comment in this branch, because it is a one-line cosmetic fix that would
+re-derive every store path for a sentence — worth folding into whichever
+commit next touches `flake.nix` for real.
 
 ## 3. The finding that matters more than the trim: the shell is never rooted
 
@@ -242,6 +325,18 @@ partly but not fully warm):
 - the flake evaluation cost quoted in §4;
 - a single-nar download rate of **16.2 MB/s** (214 MB in 13.2 s from the S3
   cache), which is *this machine's* link and says nothing about a runner.
+- the signature **key names** in `cache.iog.io` narinfos (135/135 sample) and
+  the S3 bucket's signature verified cryptographically against the key
+  `flake.nix` declares — the S3 bucket is correctly trusted, only iog's name
+  is in doubt (§1a).
+- `compiler-nix-name` resolution and cache status for both `ghc912` and
+  `ghc9122` (§2a).
+
+**Machine state, stated because it affects any timing.** Load average was
+**8.98** at the start of this work and **6.56** during it, with an external
+`hadrian`/GHC build running under a different uid. **No timing figure in this
+document was collected under that load** — there are none. Any end-to-end
+number has to come from CI.
 
 **Not measured, and not extrapolated:**
 - **Any end-to-end timing of the populate step.** As an unprivileged user on
@@ -259,6 +354,10 @@ partly but not fully warm):
 - **Whether §3 is correct in CI.** Argued from documented action behaviour
   and a store experiment, not from a green run. It is the highest-value change
   here and the least certain; it is a separate commit for that reason.
+- **Whether §1a's key-name mismatch actually blocks substitution in CI.**
+  I could not exercise Nix's trust decision as an unprivileged user, and
+  re-declaring the published bytes under the name `cache.iog.io` did not
+  verify, so the correct key line is itself unknown to me.
 
 **What I would check on the first run after this lands:** the save step's
 reported cache size (it should jump from near-nothing to ~4.7 GB), and the
@@ -271,7 +370,8 @@ rather than debugged in place.
 | store-population cost | before | after |
 |---|---:|---:|
 | derivations to realise | 472 | 249 (−47 %) |
-| of those, need compiling | **213** | **14 (−93 %)** |
+| need compiling, if iog is trusted | **213** | **14 (−93 %)** |
+| need compiling, if iog is rejected | **271** | **60 (−78 %)** |
 | compressed download | 597 MB | 472 MB (−21 %) |
 | on-disk closure | 5.91 GB | 4.68 GB (−21 %) |
 | is the shell in the saved cache? | depends on the 5G GC cap (unrooted) | **yes, by construction** (rooted) |
@@ -281,13 +381,20 @@ rather than debugged in place.
 The plan's target for this step is **≤ 60 s on a cache hit**. I am not
 claiming that. What the change buys, in the order the evidence supports it:
 
-1. **93 % less compilation in this step.** This is the largest and best
-   measured effect: 199 of the 213 derivations that had to be built here are
-   documentation outputs, and they are now out of the closure entirely.
+1. **78–93 % less compilation in this step**, depending on §1a. This is the
+   largest and best measured effect: of the derivations that had to be built,
+   186 were `-haddock` documentation outputs plus Hoogle, and they are now out
+   of the closure entirely.
 2. **The shell can actually be cached** (§3), which is the difference between
    paying (1) every run and paying it once per `flake.lock` state.
 3. 21 % less to download and store, which helps the restore step's 50 s /
    204 s and the save step's budget as well.
+
+**The largest single lever is not in this branch.** If §1a is right, trusting
+`cache.iog.io` correctly is worth 58 of the remaining 60 builds *and* it is
+what makes `ghc912`'s GHC a substitution — and the GHC is the one item in the
+closure whose from-source build is measured in hours, not seconds. That
+should be chased before anything else here.
 
 If (2) is right, a cache *hit* should be a no-op and the step's cost collapses
 to the restore step's, which is already 50 s on Linux — plausibly inside the
