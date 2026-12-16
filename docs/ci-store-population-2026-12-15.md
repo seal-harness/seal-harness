@@ -34,13 +34,18 @@ against all three caches Nix would consult:
 
 Two facts fall out of that table, and they matter more than the total:
 
-- **`cache.nixos.org` contributes exactly zero.** None of the 1 313 outputs is
-  served by it. (Control: a `bash` from the default pin *is* fetched from
-  `cache.nixos.org`, so this is a property of the closure, not of the probe.)
-  The pinned `nixpkgs-unstable` moves ahead of the official cache's build
-  coverage, and the Hackage set is not in it at all.
-- **`cache.iog.io` is worth 58 derivations** — and, per §1a, CI probably cannot
-  use it.
+- **`cache.nixos.org` contributes nothing to the *dev shell*.** None of the
+  1 313 outputs is served by it (control: a `bash` from the default pin *is*
+  fetched from it, so this is the closure, not the probe). Scope matters:
+  the same cache serves **37 of 40** sampled outputs of the *`nix build`
+  closure*. So nixos.org is healthy and useful — it simply does not carry the
+  haskell.nix dev-shell toolchain.
+- **`cache.iog.io` is worth 58 derivations** — and, per §1a, may not be
+  trusted by CI.
+
+  The pinned `nixpkgs-unstable` runs ahead of the official cache's build
+  coverage for the shell's tool set, and the Hackage `-haddock` tree is not in
+  it at all.
 
 **213 still have to be built**, i.e. 45 % of the closure is compiled on a
 store that has neither cache. That is not "download only", and it is a major
@@ -94,6 +99,28 @@ Two consequences worth stating, because they shaped what follows:
   be downloaded" overstates the transfer by ~10×; the actual compressed
   download is 597 MB. The 5.91 GB is what lands in the store, which matters
   for the *cache save* budget, not for the download.
+
+### 1b. Is our S3 cache actually usable by CI? Yes, and it carries the GHC
+
+This is the load-bearing trust question: if the S3 bucket were rejected, GHC
+would be built from source, which is hours on a 3-vCPU runner, not 984 s. It
+is not rejected. Two independent checks:
+
+1. **The signature verifies cryptographically.** The S3 narinfo for a path in
+   our closure carries `Sig: seal-harness-cache-1:...`, and that Ed25519
+   signature verifies against the exact key `flake.nix` declares. Verified
+   with an independent implementation, with a control against
+   `cache.nixos.org`'s well-known key to prove the verifier itself is right.
+2. **It is the only cache carrying part of the compiler we use.** The
+   `ghc-9.12.4` output in `buildInputs` (`vqn65...`) is on our S3 bucket and on
+   `cache.iog.io`; the other GHC instance's `-generated` and `-doc` outputs are
+   *not* on S3. So a working population step is already consuming S3 paths.
+
+**The 984 s macOS figure is itself evidence this works.** A rejected
+substituter would mean compiling GHC, which is hours; 984 s is the wrong order
+of magnitude for that and the right order for downloading a closure. That is
+inference, not measurement, but it is the reason to believe the S3 read path
+is fine and to spend effort elsewhere.
 
 ## 2. Defect (c): 1.34 GB of the closure is documentation nothing reads
 
@@ -170,16 +197,34 @@ while line 104 says:
 and the code uses `compiler-nix-name = "ghc912"`. One of the two comments is
 stale. Measured, they resolve differently:
 
-| `compiler-nix-name` | GHC | cache status of the GHC output |
-|---|---|---|
-| `ghc912` (what the code uses) | 9.12.4 | **on `cache.iog.io`** (200) and `cache.nixos.org` (200) |
-| `ghc9122` | 9.12.2 | on `cache.iog.io` only |
+| `compiler-nix-name` | GHC | closure size | GHC output: iog / nixos / S3 |
+|---|---|---:|---|
+| `ghc912` (what the code uses) | 9.12.4 | 249 drvs | **hit** / miss / **hit** |
+| `ghc9122` | 9.12.2 | 270 drvs | **hit** / miss / **miss** |
 
-So switching to `ghc9122` would **not** rescue a from-source GHC build; if
-anything it makes things worse, because `ghc9122`'s GHC is absent from our S3
-bucket while `ghc912`'s is present in both of the other two. Measured
+One subtlety worth recording, because a review exchange turned on it: a GHC
+appears **twice** in a haskell.nix closure, as two derivations with different
+hashes. For `ghc912` they are `6z338c…` and `cfj17j…`, and they have
+*different* cache coverage:
+
+| GHC output | served by |
+|---|---|
+| `vqn65…-ghc-9.12.4` (the one in `buildInputs`) | cache.iog.io **and** our S3 |
+| `g9ah2…-ghc-9.12.4-doc` | cache.iog.io **and** our S3 |
+| `qz7qz…-ghc-9.12.4` (the other instance) | cache.iog.io only |
+| `7sy6v…-ghc-9.12.4-generated` | cache.iog.io only |
+
+So "is GHC cached?" has no single answer; it depends which instance you probe.
+A measurement on a different pin sees a different `ghc-9.12.4.drv` hash with
+different coverage, which is why two people probing "GHC" can legitimately
+disagree. The rows above are for *this* `flake.lock`.
+
+So switching to `ghc9122` would **not** rescue a from-source GHC build; it
+makes things worse, because `ghc9122`'s GHC is absent from our S3 bucket while
+the `ghc912` output that is actually used is present there. Measured
 consequence of switching: 249 → 270 derivations, and with iog rejected,
-270 of 270 would be unsubstitutable versus 60 of 249 today.
+270 of 270 unsubstitutable versus 60 of 249 today. The experiment therefore
+settles *against* what the line-12 comment implies.
 
 **Conclusion: keep `ghc912`; fix the line-12 comment.** I did not change the
 comment in this branch, because it is a one-line cosmetic fix that would
@@ -218,6 +263,38 @@ so before §2 it *is* over the cap and GC collects the unrooted shell; after §2
 it is under it and nothing is collected. Either way the shell is unrooted, so
 whether it lands in the cache depends on the cap rather than on intent. That
 is the actual defect: the cache contents are a side effect of a size threshold.
+
+### 3a. The cap arithmetic, and a limit that raising the cap cannot fix
+
+`gc-max-store-size: 5G` is 5 x 2^30 = 5,368,709,120 bytes (the action's own
+docs define the suffix). Against the measured closure:
+
+| | bytes | GiB | vs 5 GiB cap |
+|---|---:|---:|---|
+| closure **with** docs (§2 before) | 6,200,649,318 | 5.77 | **over by 832 MB** |
+| closure **without** docs (§2 after) | 4,905,972,531 | 4.57 | under by 463 MB |
+
+So before §2 the closure did not fit the cap at all. But the more important
+number is GitHub's own limit: **10 GB of cache per repository, LRU-evicted**
+(stated in the action's README). Two platforms, one closure each:
+
+| | per platform | both platforms | vs 10 GB repo limit |
+|---|---:|---:|---|
+| with docs | 5.77 GiB | **11.55 GiB** | **over** |
+| without docs | 4.57 GiB | **9.14 GiB** | fits |
+
+**This is the strongest argument for §2, and it is one that raising the cap
+cannot make.** Taking docs out of the closure does not merely shrink one
+cache; it is what lets *both* platforms' caches co-exist under the repo limit
+at all. A bigger `gc-max-store-size` would make each cache hold more and push
+the pair further past 10 GB, evicting the other platform's cache, which is the
+reverse of the intent. If the cap is raised, it should be raised *after* §2
+and with the 10 GB total in mind, not independently of it.
+
+On GC semantics: `nix store gc --max n` stops after freeing `n` bytes
+(`--help`), and the collector chooses victims by unrootedness and age, not by
+usefulness. That is precisely why the fix is to *root* the shell (§3) rather
+than to reason about what GC will pick.
 
 Measured on this machine, isolated to a scratch store so nothing in the real
 store was touched:
@@ -390,11 +467,22 @@ claiming that. What the change buys, in the order the evidence supports it:
 3. 21 % less to download and store, which helps the restore step's 50 s /
    204 s and the save step's budget as well.
 
-**The largest single lever is not in this branch.** If §1a is right, trusting
-`cache.iog.io` correctly is worth 58 of the remaining 60 builds *and* it is
-what makes `ghc912`'s GHC a substitution — and the GHC is the one item in the
-closure whose from-source build is measured in hours, not seconds. That
-should be chased before anything else here.
+**Where the remaining cost is, in priority order** (this is the honest
+summary, and it is a different ranking from the one this document opened
+with):
+
+1. **Whether `cache.iog.io` is trusted (§1a).** Worth 58 of the remaining 60
+   builds. Not proven; a one-line check on a CI log settles it. This is
+   first because it is cheap to check and large if true.
+2. **The 5 GiB cap and GitHub's 10 GB repo limit (§3a).** Rooting the shell
+   (§3) plus dropping docs (§2) is what makes a cache *hittable* at all. Note
+   the direction: the win here is **not** raising the cap, it is making the
+   closure small enough that both platforms fit under 10 GB.
+3. **The monolithic key (§4).** Real, but `restore-prefixes-first-match`
+   already softens it, and it cannot pay until (2) is fixed.
+4. **A mis-pinned GHC name (§2a).** Investigated and **dismissed**:
+   `ghc912` is the better of the two, and switching would cost 270
+   derivations with none substitutable.
 
 If (2) is right, a cache *hit* should be a no-op and the step's cost collapses
 to the restore step's, which is already 50 s on Linux — plausibly inside the
