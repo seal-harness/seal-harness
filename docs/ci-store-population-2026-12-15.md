@@ -290,6 +290,24 @@ is the actual defect: the cache contents are a side effect of a size threshold.
 `gc-max-store-size: 5G` is 5 x 2^30 = 5,368,709,120 bytes (the action's own
 docs define the suffix). Against the measured closure:
 
+**Two measures of "the closure size", and both agree it does not fit.** Sum
+of `NarSize` is what a cache stores; `du -sb` on a real path runs ~33 % higher
+because NAR padding and directory entries become real blocks on disk.
+Measured on one GHC: `du` 2,702,089,122 vs `NarSize` 2,031,173,592 (x1.33).
+
+| measure | with docs | without docs | vs 5 GiB cap |
+|---|---:|---:|---|
+| sum of `NarSize` (cache's own accounting) | 5.77 GiB | 4.57 GiB | 5.77 **over** / 4.57 fits |
+| on-disk (`du`, x1.33) | **7.68 GiB** | 6.06 GiB | **both over** |
+| GitHub 10 GB repo, both platforms, on-disk | **15.36 GiB** | 12.1 GiB | **over** |
+
+A 7.6 GB figure quoted elsewhere reconciles exactly with the on-disk row, and
+a 5.9 GB figure with the `NarSize` row. **Answer to "can the cap hold the
+closure": no, on either measure, and no after §2 on the on-disk measure
+either.** So the cap must rise *or* the closure must shrink a lot more than
+§2 manages; §2 alone is not sufficient, which is a correction to what this
+document said before.
+
 | | bytes | GiB | vs 5 GiB cap |
 |---|---:|---:|---|
 | closure **with** docs (§2 before) | 6,200,649,318 | 5.77 | **over by 832 MB** |
