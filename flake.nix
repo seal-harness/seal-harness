@@ -516,6 +516,22 @@
           # The substitution keeps haskell.nix's own layout (the `lndir` of
           # the test binary, which this attrset cannot otherwise name) and
           # changes only how the suite is invoked.
+          #
+          # The assertion is the point: if a haskell.nix bump changes that
+          # line, `replaceStrings` would quietly match nothing, the suite
+          # would run with the builder's stderr inherited, and the three
+          # `enroll` specs would fail in the same confusing way this fix
+          # exists to prevent. Fail the derivation instead.
+          preBuild = (old.preBuild or "") + ''
+            
+            case ${lib.escapeShellArg (old.buildPhase or "")} in
+              *'$drv/bin/tests  | tee $out/test-stdout'*) ;;
+              *) echo "flake.nix: the test buildPhase no longer matches the" >&2
+                 echo "  expected '| tee' invocation; update the replaceStrings" >&2
+                 echo "  pattern that redirects stderr. See the tests check." >&2
+                 exit 1 ;;
+            esac
+          '';
           buildPhase = lib.replaceStrings
             [ " $drv/bin/tests  | tee $out/test-stdout\n" ]
             [ ''
