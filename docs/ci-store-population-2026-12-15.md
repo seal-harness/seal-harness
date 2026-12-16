@@ -219,12 +219,33 @@ A measurement on a different pin sees a different `ghc-9.12.4.drv` hash with
 different coverage, which is why two people probing "GHC" can legitimately
 disagree. The rows above are for *this* `flake.lock`.
 
-So switching to `ghc9122` would **not** rescue a from-source GHC build; it
-makes things worse, because `ghc9122`'s GHC is absent from our S3 bucket while
-the `ghc912` output that is actually used is present there. Measured
-consequence of switching: 249 → 270 derivations, and with iog rejected,
-270 of 270 unsubstitutable versus 60 of 249 today. The experiment therefore
-settles *against* what the line-12 comment implies.
+**The `ghc9122` experiment, run rather than reasoned about.** narinfo codes for
+each compiler's core output, body-checked (a `200` alone was not trusted,
+see §6):
+
+| `compiler-nix-name` | GHC | closure | core output: iog / nixos / our S3 |
+|---|---|---:|---|
+| `ghc912` (current) | 9.12.4 | 249 drvs | **200** / 404 / **200** |
+| `ghc9122` | 9.12.2 | 270 drvs | **200** / 404 / **404** |
+
+and the closure end to end, as derivations that must be *built*:
+
+| `compiler-nix-name` | drvs | S3 only | S3+nixos | S3+nixos+iog |
+|---|---:|---:|---:|---:|
+| `ghc912` (current) | 249 | 60 | 60 | **14** |
+| `ghc9122` | 270 | **270** | **270** | 85 |
+
+`ghc9122` is strictly worse: 21 more derivations, and if iog is untrusted,
+*nothing* is substitutable for it, because its GHC is absent from our S3
+bucket while `ghc912`'s core output is present. The experiment settles against
+what the line-12 comment implies.
+
+**How the name resolves, which the comment obscures.** `ghc912` is a real
+nixpkgs attr, not a haskell.nix-only alias, and in nixpkgs `ghc912` and
+`ghc9122` are the *same* compiler (9.12.2). haskell.nix resolves `ghc912` to
+9.12.4. So the bare name is not uncached by construction; the two comments
+disagree about two different compilers that share a prefix. Reading
+`pkgs.haskell.compiler.ghc912.version` does not predict what haskell.nix uses.
 
 **Conclusion: keep `ghc912`; fix the line-12 comment.** I did not change the
 comment in this branch, because it is a one-line cosmetic fix that would
