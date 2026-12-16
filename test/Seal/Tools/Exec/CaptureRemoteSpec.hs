@@ -217,9 +217,11 @@ spec = describe "Seal.Tools.Exec.Capture (remote arm)" $ do
                              (captureSpec CaptureStdout) "make" ["all"]
       composedOf (onlyCall calls) `shouldBe` T.unpack (T.concat
         [ "mkdir -p '/srv/agent-workspace/tmp'"
-        , " && cd -- '/srv/agent-workspace' && [ \"$(pwd -P)\" = '/srv/agent-workspace' ]"
-        , " && cd -- '/srv/agent-workspace/tmp' && [ \"$(pwd -P)\" = '/srv/agent-workspace/tmp' ]"
-        , " && umask 077 && set -C"
+        -- The root is resolved ONCE into $R and every check compares against
+        -- it, so a symlinked workdir root is not mistaken for an escape.
+        , " && R=$(cd -- '/srv/agent-workspace' && pwd -P) || exit 1"
+        , " && [ \"$(cd -- '/srv/agent-workspace/tmp' && pwd -P)\" = \"$R/tmp\" ]"
+        , " && cd -- \"$R/tmp\" && umask 077 && set -C"
         , " && { if [ -e 'out-3f9a2b1c.log' ]; then printf 'seal-capture status=collision\\n'; exit 0; fi; }"
         , " && { ( cd -- '/srv/agent-workspace' && exec 'make' 'all' </dev/null )"
         , " > 'out-3f9a2b1c.log'; rc=$?; }"
@@ -543,6 +545,39 @@ spec = describe "Seal.Tools.Exec.Capture (remote arm)" $ do
               Left _  -> pure ()
             leaked <- listDirectory outside
             leaked `shouldBe` []
+
+  -- Regression: the identity check compared @$(pwd -P)@ (physically resolved)
+  -- with the LITERAL workdir root, so a workdir reached through a symlink was
+  -- refused outright -- every capture on macOS (where @TMPDIR@ is
+  -- @/var/folders/...@ behind a symlink) and on any Linux host with a
+  -- symlinked home. The suite missed it because 'withSystemTempDirectory' on
+  -- the development machine happened to return an unresolved-friendly path,
+  -- so the check passed by luck. This test makes the symlink explicit.
+  --
+  -- A symlinked ROOT is legitimate; a symlinked @tmp/@ is not (the test above).
+  it "accepts a workdir root reached through a symlink" $ do
+    withSystemTempDirectory "seal-real" $ \real ->
+      withSystemTempDirectory "seal-link" $ \linkParent -> do
+        let linkRoot = linkParent </> "ws"
+        ok <- makeSymlink real linkRoot
+        if not ok
+          then pendingWith "symlink creation unavailable"
+          else do
+            (_, r) <- runRemoteReal linkRoot (captureSpec CaptureStdout)
+                                     "sh" ["-c", "printf hello"] Nothing
+            case r of
+              Left e -> expectationFailure
+                ("a symlinked workdir root must not be refused: "
+                 <> T.unpack (renderUntrustedErr e))
+              Right (ExecOutput _ cr code) -> do
+                code `shouldBe` 0
+                case crOut cr of
+                  Nothing -> expectationFailure "expected a captured stdout"
+                  Just (path, n) -> do
+                    n `shouldBe` 5
+                    -- The file is written on the real side of the link.
+                    onDisk <- getFileSize (real </> T.unpack path)
+                    onDisk `shouldBe` n
 
   it "writes the capture file at mode 0600 (umask 077, not the 0644 default)" $
     withSystemTempDirectory "seal-remote" $ \root -> do

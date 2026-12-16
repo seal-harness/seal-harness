@@ -1038,6 +1038,13 @@ localStdin wsRoot (Just p) = do
         Right Nothing -> Left (UePath (PathDoesNotExist (T.unpack p)))
         Right (Just h) -> Right (Just h)
 
+-- | A @stdin_file@ as an absolute path: unchanged when already absolute,
+-- prefixed with the workdir root otherwise (the local arm's rule).
+absoluteStdin :: Text -> Text -> Text
+absoluteStdin root p
+  | "/" `T.isPrefixOf` p = p
+  | otherwise            = root <> "/" <> p
+
 -- | Does this call need the one-call capture protocol?
 wantsRemoteCapture :: CaptureSpec -> Bool
 wantsRemoteCapture cs = csCapture cs /= CaptureNone || isJust (csStdin cs)
@@ -1086,13 +1093,19 @@ remoteCaptureNames cs tok = case csCapture cs of
 -- the command never ran.
 --
 -- @pwd -P@ is used rather than @realpath -f@, which is GNU-only.
-stdinGuardSh :: Text -> Text -> Text
-stdinGuardSh root p =
-  let qp    = T.pack (shellQuote (T.unpack p))
-      qroot = T.pack (shellQuote (T.unpack root))
+stdinGuardSh :: Text -> Text
+stdinGuardSh p =
+  let qp = T.pack (shellQuote (T.unpack p))
   in T.concat
+       -- @p@ is ABSOLUTE by the time it reaches here (the caller resolves a
+       -- relative @stdin_file@ against the workdir), so this never depends on
+       -- the shell's cwd -- which matters, because the command may run from
+       -- any @cwd:@.
        [ "{ d=$(cd -- $(dirname -- ", qp, ") && pwd -P) || exit 1; "
-       , "case $d in ", qroot, "|", qroot, "/*) ;; *) exit 1 ;; esac; "
+       -- Compare against the PHYSICAL root ($R), not the literal one: a path
+       -- under a symlinked root is still inside the workdir, and comparing to
+       -- the literal would refuse it.
+       , "case $d in \"$R\"|\"$R\"/*) ;; *) exit 1 ;; esac; "
        , "[ ! -L $d/$(basename -- ", qp, ") ] || exit 1; "
        , "[ -f $d/$(basename -- ", qp, ") ] || exit 1; }"
        ]
@@ -1141,10 +1154,22 @@ remoteCaptureSh
 remoteCaptureSh root cwd argv names mStdin readCredential =
   T.concat
     [ "mkdir -p ", q(root <> "/tmp")
-    , " && cd -- ", q root, " && [ \"$(pwd -P)\" = ", q root, " ]"
-    , maybe "" (\p -> " && " <> stdinGuardSh root p) mStdin
-    , " && cd -- ", q(root <> "/tmp"), " && [ \"$(pwd -P)\" = ", q(root <> "/tmp"), " ]"
-    , " && umask 077 && set -C"
+    -- Resolve the workdir root ONCE into $R and compare against it.
+    --
+    -- __Not against the literal root.__ @$(pwd -P)@ is physically resolved, so
+    -- comparing it with the literal path refuses every workdir reached through
+    -- a symlink -- @TMPDIR@ on macOS, a symlinked home on Linux -- which is a
+    -- real bug this test suite did not catch (it passed by luck on a machine
+    -- whose temp dir happened to be unresolved). The thing to catch is a
+    -- symlinked @tmp/@, not a symlinked root, so the check below compares
+    -- against @$R/tmp@: the physical root plus a literal @tmp@.
+    , " && R=$(cd -- ", q root, " && pwd -P) || exit 1"
+    -- A relative stdin_file means <workdir>/<it> -- the local arm's rule -- so
+    -- it is made absolute HERE (in Haskell, where we know whether it is
+    -- relative) and never depends on the shell's cwd.
+    , maybe "" (\p -> " && " <> stdinGuardSh (absoluteStdin root p)) mStdin
+    , " && [ \"$(cd -- ", q(root <> "/tmp"), " && pwd -P)\" = \"$R/tmp\" ]"
+    , " && cd -- \"$R/tmp\" && umask 077 && set -C"
     , if readCredential then " && { read -r K; export K; }" else ""
     , " && ", collisionGuard
     , " && { ( cd -- ", q cwd, " && exec ", T.unwords (map T.pack argv)
@@ -1161,7 +1186,7 @@ remoteCaptureSh root cwd argv names mStdin readCredential =
     -- command's stdin does not starve it (design §5.6).
     stdinRedirect = case mStdin of
       Nothing -> " </dev/null"
-      Just p  -> " < " <> q p
+      Just p  -> " < " <> q (absoluteStdin root p)
     -- Only CAPTURED streams are redirected. An uncaptured stream falls
     -- through to the outer stdout, which is how it reaches the reply.
     redirect = case (rcnShared names, rcnOut names, rcnErr names) of
