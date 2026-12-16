@@ -43,7 +43,7 @@ module Seal.Tools.Exec.Remote
   , mkFakeRemoteRunnerRecording
   ) where
 
-import Control.Exception (try)
+import Control.Exception (throwIO, try)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IORef
@@ -65,7 +65,8 @@ import System.Process
   )
 
 import Seal.Tools.Args (ShellCommand, textShellCommand)
-import Seal.Tools.Exec.Proc (readBounded, readBoundedBytes, withManagedProcess)
+import Seal.Tools.Exec.Proc
+  ( readBoundedMaybe, readBoundedBytesMaybe, withManagedProcess )
 import Seal.Tools.Exec.Types
 import Seal.Logging.Global (globalLogIO)
 
@@ -276,7 +277,7 @@ mkRealRemoteRunner = RemoteRunner
       let cp = cp1 { env = mEnv }
           maxOutput = 50_000  -- bounded output cap (Task 4)
       res <- try @IOError
-             (withManagedProcess cp $ \ph mIn hOut hErr -> do
+             (withManagedProcess cp $ \ph mIn mOut mErr -> do
                 -- Pipe the stdin payload (if any) to the process and close
                 -- the write end so the remote @cat@/@tee@ sees EOF.
                 case (mIn, mStdin) of
@@ -284,8 +285,8 @@ mkRealRemoteRunner = RemoteRunner
                     BS.hPut hIn bs
                     hClose hIn
                   _ -> pure ()
-                out <- readBounded hOut maxOutput
-                err <- readBounded hErr maxOutput
+                out <- readBoundedMaybe mOut maxOutput
+                err <- readBoundedMaybe mErr maxOutput
                 ec  <- waitForProcess ph
                 pure (ec, out, err))
       case res of
@@ -334,14 +335,15 @@ mkRealRemoteRunner = RemoteRunner
       let cp = cp1 { env = mEnv }
           maxOutput = 50_000
       res <- try @IOError
-             (withManagedProcess cp $ \ph mIn hOut hErr -> do
+             (withManagedProcess cp $ \ph mIn mOut mErr -> do
                 case (mIn, mStdin) of
                   (Just hIn, Just bs) -> do
                     BS.hPut hIn bs
                     hClose hIn
                   _ -> pure ()
-                (outBytes, outTruncated) <- readBoundedBytes hOut maxOutput
-                _errText <- readBounded hErr maxOutput
+                (outBytes, outTruncated) <-
+                  readBoundedBytesMaybe mOut maxOutput
+                _errText <- readBoundedMaybe mErr maxOutput
                 ec <- waitForProcess ph
                 pure (ec, outBytes, outTruncated, _errText))
       case res of
@@ -381,14 +383,20 @@ mkRealRemoteRunner = RemoteRunner
         xs -> Just <$> mergeEnvReal xs
       let cp = cp1 { env = mEnv }
       res <- try @IOError
-             (withManagedProcess cp $ \ph mIn hOut hErr -> do
+             (withManagedProcess cp $ \ph mIn mOut mErr -> do
                 case (mIn, mStdin) of
                   (Just hIn, Just bs) -> do
                     BS.hPut hIn bs
                     hClose hIn
                   _ -> pure ()
-                r <- action hOut
-                _errText <- readBounded hErr 50_000
+                -- This runner always sets std_out = CreatePipe, so the handle
+                -- is present; the Maybe shape is for capture's caller-supplied
+                -- combined stream. Absence is reported as a transport failure
+                -- rather than silently returning no bytes.
+                r <- case mOut of
+                       Just hOut -> action hOut
+                       Nothing   -> throwIO (userError "runRealStream: stdout not piped")
+                _errText <- readBoundedMaybe mErr 50_000
                 ec <- waitForProcess ph
                 pure (ec, r, _errText))
       case res of

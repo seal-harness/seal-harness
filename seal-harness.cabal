@@ -275,6 +275,7 @@ library
            Seal.Tools.Exec.HostKeyAdoption.Internal
            Seal.Tools.Exec.Remote
           Seal.Tools.Exec.Timeout
+          Seal.Tools.Exec.Capture
           Seal.Tools.Exec.Types
           Seal.Tools.Exec.Untrusted
           Seal.Tools.Exec.UntrustedIO
@@ -765,6 +766,9 @@ test-suite tests
         Seal.SourceControl.RefAdvertSpec
         Seal.Text.LineFileSpec
          Seal.Tools.Ssh.AgentSpec
+         Seal.Tools.Exec.CaptureLocalSpec
+        Seal.Tools.Exec.CaptureRemoteSpec
+         Seal.Tools.Exec.CaptureSpec
          Seal.Tools.Exec.TypesSpec
          Seal.Tools.Exec.UntrustedSpec
          Seal.Tools.Exec.UntrustedIORemoteSpec

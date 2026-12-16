@@ -235,6 +235,24 @@ spec = describe "Seal.ISA.Dispatch" $ do
           KeyMap.member (Key.fromText "timeout") ps `shouldBe` True
         _ -> expectationFailure "expected properties object"
 
+    it "BIN_EXEC schema declares capture_output (with its enum) and stdin_file" $ do
+      -- Requirement 1: the schema offered to the model must declare both
+      -- arguments and enumerate the five capture values, or the feature is
+      -- invisible to its only user.
+      let schema = binExecSchema []
+          props = case schema of
+            A.Object o -> KeyMap.lookup (Key.fromText "properties") o
+            _ -> Nothing
+      case props of
+        Just (A.Object ps) -> do
+          KeyMap.member (Key.fromText "stdin_file") ps `shouldBe` True
+          case KeyMap.lookup (Key.fromText "capture_output") ps of
+            Just (A.Object co) ->
+              KeyMap.lookup (Key.fromText "enum") co
+                `shouldBe` Just (A.toJSON (["none", "stdout", "stderr", "both", "combined"] :: [Text]))
+            _ -> expectationFailure "expected a capture_output property object"
+        _ -> expectationFailure "expected properties object"
+
   describe "recordSkillLoadResult" $ do
     -- | Regression: /skill load displays the "Command output" box but the
     -- skill body never reaches the model's context. The agent loop builds

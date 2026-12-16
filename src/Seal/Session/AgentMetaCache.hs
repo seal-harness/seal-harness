@@ -79,7 +79,7 @@ import Seal.Logging.Global (globalLogIO)
 import Seal.Security.Crypto (sha256Hash)
 import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Tools.Args (mkShellCommand)
-import Seal.Tools.Exec.Proc (readBounded, withManagedProcess)
+import Seal.Tools.Exec.Proc (readBoundedMaybe, withManagedProcess)
 import Seal.Tools.Exec.Remote (RemoteRunner (..), runRemoteShell)
 import Seal.Tools.Exec.Types
   ( ExecError (..), RemotePath, SshConfig (..), authOptions, getRemotePath
@@ -540,9 +540,9 @@ rsyncTransferIO cfg argv _destTmp = case argv of
 runManagedRsync :: SshConfig -> CreateProcess -> IO (Either ExecError ())
 runManagedRsync cfg cp = do
   res <- try @IOException $
-    withManagedProcess cp $ \ph _mIn hOut hErr -> do
-      out <- readBounded hOut agentMetaMaxFileSize
-      err <- readBounded hErr agentMetaMaxFileSize
+    withManagedProcess cp $ \ph _mIn mOut mErr -> do
+      out <- readBoundedMaybe mOut agentMetaMaxFileSize
+      err <- readBoundedMaybe mErr agentMetaMaxFileSize
       ec  <- waitForProcess ph
       pure (ec, out, err)
   case res of
