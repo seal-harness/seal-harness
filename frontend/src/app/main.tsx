@@ -34,6 +34,7 @@ import { ForkDraftPage } from '../ui/session/ForkDraftPage'
 import { NewSessionPage } from '../ui/session/NewSessionPage'
 import { SessionPage } from '../ui/session/SessionPage'
 import { SettingsPage } from '../ui/settings/SettingsPage'
+import { RecorderProvider } from '../ui/recording/context'
 import { AccessGate } from '../ui/setup/AccessGate'
 import { SetupGate } from '../ui/setup/SetupGate'
 import { AppShell } from '../ui/shell/AppShell'
@@ -104,9 +105,13 @@ const gate = createGate(browserPorts, browserPasskeys)
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <PortsProvider ports={browserPorts}>
+      {/* Above the shell, so a resize that swaps the top bar's two markups cannot
+          remake the recorder and lose a recording in progress. */}
+      <RecorderProvider>
       <AccessGate gate={gate} support={browserPasskeys.support()}>
         {(access) => <SetupGate isProtected={access.protected}><Live /></SetupGate>}
       </AccessGate>
+      </RecorderProvider>
     </PortsProvider>
   </StrictMode>,
 )

@@ -5,6 +5,10 @@ import { AppLink } from '../kit/AppLink'
 import { WarnTriangle } from '../kit/icons'
 import { Logo } from '../kit/Logo'
 import { HealthButton } from '../health/HealthButton'
+import { RecorderButton } from '../recording/RecorderButton'
+import { RecorderNote, RecordingPreview } from '../recording/RecordingPreview'
+import { useRecorder } from '../recording/context'
+import { useStore } from '../bind/core'
 import { useAccess } from './access'
 import { useLayout } from './layout'
 
@@ -63,6 +67,8 @@ function SignOut({ signOut }: { signOut: NonNullable<ReturnType<typeof useAccess
 }
 
 export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark' }) {
+  const { recorder, address } = useRecorder()
+  const recState = useStore(recorder)
   const { narrow } = useLayout()
   const access = useAccess()
   // Sessions leads back to the session open last, as long as this page lives.
@@ -71,9 +77,17 @@ export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark'
   const brand = (
     <div className="brand"><Logo theme={theme} />Seal Harness{narrow ? null : <span className="t-meta brand-version">{VERSION}</span>}</div>
   )
-  const signOut = access.signOut ? <SignOut signOut={access.signOut} /> : null
+  // The recorder sits immediately left of Sign out in both layouts, and is there
+  // when protection is off and Sign out is not (Done-when 1).
+  const trailing = (
+    <span className="push"><span className="row">
+      <RecorderButton />
+      {access.signOut ? <SignOut signOut={access.signOut} /> : null}
+    </span></span>
+  )
   return (
-    <header className="topbar">
+    <>
+      <header className="topbar">
       {narrow ? (
         <div className="topbar-line">
           {showsSessions(route) ? <SessionListButton /> : null}
@@ -97,13 +111,21 @@ export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark'
           )
         })}
       </nav>
-      {narrow ? signOut : (
+      {narrow ? trailing : (
         <>
           <HealthButton />
           {access.open ? <AccessOff /> : null}
-          {signOut ? <span className="push">{signOut}</span> : null}
+          {trailing}
         </>
       )}
-    </header>
+      </header>
+      {/* The band is a sibling of the header, not a child of it: the wide bar is a
+          52px flex row with no wrap (seal.css:180), so a full-width row inside it
+          would clip itself and push the status items past the edge. */}
+      <RecorderNote recorder={recorder} address={address} />
+      {/* The preview is modal, so it is opened here, above the page, rather than by
+          each page that might be showing when a recording ends. */}
+      {recState.s === 'ready' ? <RecordingPreview recorder={recorder} onClose={() => recorder.discard()} /> : null}
+    </>
   )
 }
