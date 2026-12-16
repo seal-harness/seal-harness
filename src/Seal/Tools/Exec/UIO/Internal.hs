@@ -59,6 +59,7 @@ import Seal.Tools.Exec.Machine
 import Seal.Text.LineFile (LineWindow)
 import Seal.Tools.Args (BinArg, BinName, SearchPattern, ShellCommand)
 import Seal.Tools.Exec.Types (RemotePath)
+import Seal.Tools.Exec.Capture (CaptureSpec, ExecOutput)
 import Seal.Tools.Exec.UntrustedIO
   ( UntrustedIO  -- the type only; record fields accessed via UIORec.*
   , WriteMode (..)
@@ -184,12 +185,13 @@ uioShellExec cmd mCwd = UIO $ do
   env <- ask
   liftIO' (UIORec.uioShellExec (uieUntrustedIO env) cmd mCwd)
 
--- | Run a named binary (no shell, fixed argv) with an optional cwd.
-uioBinExec :: BinName -> [BinArg] -> Maybe RemotePath
-           -> UIO (Either UntrustedErr Text)
-uioBinExec bin bargs mCwd = UIO $ do
+-- | Run a named binary (no shell, fixed argv) with an optional cwd, capturing
+-- the streams the 'CaptureSpec' names.
+uioBinExec :: CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath
+           -> UIO (Either UntrustedErr ExecOutput)
+uioBinExec cs bin bargs mCwd = UIO $ do
   env <- ask
-  liftIO' (UIORec.uioBinExec (uieUntrustedIO env) bin bargs mCwd)
+  liftIO' (UIORec.uioBinExec (uieUntrustedIO env) cs bin bargs mCwd)
 
 -- | List processes on the untrusted plane (bounded output).
 uioProcessList :: UIO (Either UntrustedErr Text)
@@ -212,21 +214,22 @@ uioSearchFiles pat mPath limit = UIO $ do
 
 -- | Like 'uioBinExec' but with env overrides + an optional cwd. Used by
 -- the PAT clone path.
-uioBinExecEnv :: [(String, String)] -> BinName -> [BinArg] -> Maybe RemotePath
-              -> UIO (Either UntrustedErr Text)
-uioBinExecEnv extras bin bargs mCwd = UIO $ do
+uioBinExecEnv :: [(String, String)] -> CaptureSpec -> BinName -> [BinArg]
+              -> Maybe RemotePath -> UIO (Either UntrustedErr ExecOutput)
+uioBinExecEnv extras cs bin bargs mCwd = UIO $ do
   env <- ask
-  liftIO' (UIORec.uioBinExecEnv (uieUntrustedIO env) extras bin bargs mCwd)
+  liftIO' (UIORec.uioBinExecEnv (uieUntrustedIO env) extras cs bin bargs mCwd)
 
 -- | Like 'uioBinExecEnv' but with optional @known_hosts@ content for the
 -- REMOTE deploy-key path (mirrors 'uioShellExecGitEnv'). Used by BIN_EXEC
 -- when @binary == "git"@ and the cwd is inside a registered repo with a
 -- deploy-key credential.
-uioBinExecGitEnv :: [(String, String)] -> Maybe ByteString -> BinName -> [BinArg]
-                 -> Maybe RemotePath -> UIO (Either UntrustedErr Text)
-uioBinExecGitEnv extras mKnownHosts bin bargs mCwd = UIO $ do
+uioBinExecGitEnv :: [(String, String)] -> Maybe ByteString -> CaptureSpec
+                 -> BinName -> [BinArg] -> Maybe RemotePath
+                 -> UIO (Either UntrustedErr ExecOutput)
+uioBinExecGitEnv extras mKnownHosts cs bin bargs mCwd = UIO $ do
   env <- ask
-  liftIO' (UIORec.uioBinExecGitEnv (uieUntrustedIO env) extras mKnownHosts bin bargs mCwd)
+  liftIO' (UIORec.uioBinExecGitEnv (uieUntrustedIO env) extras mKnownHosts cs bin bargs mCwd)
 
 -- | Internal: lift an 'IO' action into the 'ReaderT' carrier. This is the
 -- ONE place 'liftIO' is used in this module — it is NOT exposed to opcode

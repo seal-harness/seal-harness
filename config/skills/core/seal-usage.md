@@ -76,6 +76,50 @@ Use `SHELL_EXEC` only for shell features: pipes, redirects, `&&`, globs, env
 expansion. Give it a workdir-relative `cwd` rather than chaining
 `cd … && …`; `cwd` resets on the next call.
 
+## Large output: `capture_output` and `stdin_file`
+
+`BIN_EXEC` returns its output inline, capped at 50 KB. When a command is
+going to print more than you want to read — a build log, `git push`, a test
+run — ask for it to be written to a file instead:
+
+```
+BIN_EXEC { "binary": "git", "args": ["push"], "capture_output": "stdout" }
+→ [stdout → tmp/out-3f9a2b1c.log, 48123 bytes]
+  [exit code: 0]
+```
+
+`capture_output` takes `"none"` (the default), `"stdout"`, `"stderr"`,
+`"both"` (two files, one token so they pair up) or `"combined"` (one file,
+both streams interleaved in the command's own write order, like `2>&1`). The
+file is never truncated, and the reply states its name and size — plus the
+exit code, even on success, because the code matters when the output you
+would have read as the success signal is in a file.
+
+Read it back with `FILE_READ`, which paginates:
+
+```
+FILE_READ { "path": "tmp/out-3f9a2b1c.log", "offset": 0, "limit": 200 }
+```
+
+**On a `machine:` call, pass the same `machine:` to `FILE_READ`.** The file
+is on the machine that ran the command, not on yours.
+
+`stdin_file` names a file whose contents become the command's standard input,
+so you can feed a commit message or a patch without a heredoc:
+
+```
+BIN_EXEC { "binary": "git", "args": ["commit", "-F", "-"], "stdin_file": "tmp/msg.txt" }
+```
+
+**When not to use it.** `SHELL_EXEC` already does `> file`, and for anything
+needing no credentials that is simpler — it gives you a shell and you choose
+the name. Reach for `capture_output` when you need the credentials
+`BIN_EXEC` injects (`git`, `gh`): those are the cases where `SHELL_EXEC` gets
+no token and fails with an opaque auth error. The file lives in
+`<workdir>/tmp/`, is created fresh (a name collision is refused, never an
+overwrite), and is never deleted — it is an ordinary workdir file, so treat
+anything a command prints as persisting there.
+
 ## GitHub
 
 `gh` has no `-C` flag (that is git's). Scope it with `cwd`:

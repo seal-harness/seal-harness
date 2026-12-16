@@ -3,10 +3,16 @@ module Seal.ISA.Ops.BinSpec (spec) where
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as BS
 import Data.Maybe (fromMaybe)
+import Seal.Tools.Exec.Capture
+  ( CaptureOutput (..), CaptureResult (..), CaptureSpec (..), ExecOutput (..)
+  , emptyCaptureResult, noCapture, renderCapture )
 import Seal.Tools.Exec.UIO (runUIOWithEnv)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (CloneDeps (..), stubCloneDeps)
 import Data.Aeson (Value, object, (.=))
+import Data.Aeson qualified as A
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.IORef
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -18,7 +24,7 @@ import Test.Hspec
 import Test.QuickCheck (property)
 
 import Seal.Core.AllowList (AllowList (..))
-import Seal.ISA.Opcode (OpResult (..), Opcode, uoRun, uoAuthorize)
+import Seal.ISA.Opcode (OpResult (..), Opcode, opDesc, uoRun, uoAuthorize)
 import Seal.ISA.Ops.Bin
 import Seal.Providers.Class (ToolResultPart (..))
 import Seal.Security.Policy (SecurityPolicy (..), AutonomyLevel (..))
@@ -53,13 +59,16 @@ runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig;
 -- | A fake 'UntrustedIO' that records the binary invocation (binary, args,
 -- and the cwd 'RemotePath' the opcode resolved) and returns canned output.
 -- Other methods are the fail-closed stub.
-fakeUio :: IORef [(Text, [Text], Maybe Text)] -> Text -> UntrustedIO
+--
+-- Also records the 'CaptureSpec' the opcode threaded, so a test can assert
+-- that @capture_output@ / @stdin_file@ reached the exec method unchanged.
+fakeUio :: IORef [(Text, [Text], Maybe Text, CaptureSpec)] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
-  { uioBinExec = \bin args mCwd -> do
+  { uioBinExec = \cs bin args mCwd -> do
       modifyIORef' seen (++ [( textBinName bin
                              , map textBinArg args
-                             , fmap getRemotePath mCwd )])
-      pure (Right canned)
+                             , fmap getRemotePath mCwd, cs )])
+      pure (Right (ExecOutput canned emptyCaptureResult 0))
   }
 
 -- | A fake 'UntrustedIO' that records the binary invocation as a flat
@@ -67,9 +76,9 @@ fakeUio seen canned = mkRemoteUntrustedIOStub
 -- command line.
 fakeUioFlat :: IORef [Text] -> Text -> UntrustedIO
 fakeUioFlat seen canned = mkRemoteUntrustedIOStub
-  { uioBinExec = \bin args _mCwd -> do
+  { uioBinExec = \_cs bin args _mCwd -> do
       modifyIORef' seen (++ [textBinName bin <> " " <> T.intercalate " " (map textBinArg args)])
-      pure (Right canned)
+      pure (Right (ExecOutput canned emptyCaptureResult 0))
   }
 
 ----------------------------------------------------------------------------
@@ -83,6 +92,7 @@ data GhRecordedExec = GhRecordedExec
   , greArgs       :: [Text]
   , greCwd        :: Maybe Text
   , greEnvExtras  :: [(String, String)]
+  , greCapture    :: CaptureSpec
   , greUsedGitEnv :: Bool
   , greUsedEnv    :: Bool
   , greUsedPlain  :: Bool
@@ -95,24 +105,24 @@ data GhRecordedExec = GhRecordedExec
 ghFakeUio :: IORef [GhRecordedExec] -> Text -> Text -> UntrustedIO
 ghFakeUio seen remoteUrl finalOutput =
   mkRemoteUntrustedIOStub
-    { uioBinExec = \bin args mCwd -> do
+    { uioBinExec = \cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
             output = if binText == "git" && "config" `elem` argTexts
                        then remoteUrl
                        else finalOutput
-        modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) [] False False True])
-        pure (Right output)
-    , uioBinExecEnv = \extras bin args mCwd -> do
+        modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) [] cs False False True])
+        pure (Right (ExecOutput output emptyCaptureResult 0))
+    , uioBinExecEnv = \extras cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
-        modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras False True False])
-        pure (Right finalOutput)
-    , uioBinExecGitEnv = \extras _mKnownHosts bin args mCwd -> do
+        modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras cs False True False])
+        pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
+    , uioBinExecGitEnv = \extras _mKnownHosts cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
-        modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras True True False])
-        pure (Right finalOutput)
+        modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras cs True True False])
+        pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
     }
 
 -- | Build a fake 'RepoRegistryHandle' that returns the given repos.
@@ -359,7 +369,7 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
       _ <- runTestApp (runOp uio Nothing op (object
         [ "binary" .= ("pwd" :: String)
         ]))
-      readIORef seen `shouldReturn` [("pwd", [], Nothing)]
+      readIORef seen `shouldReturn` [("pwd", [], Nothing, noCapture)]
 
     it "passes a relative cwd as a RemotePath (workspace-relative)" $ do
       seen <- newIORef []
@@ -369,7 +379,7 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
         [ "binary" .= ("pwd" :: String)
         , "cwd" .= ("subdir" :: String)
         ]))
-      readIORef seen `shouldReturn` [("pwd", [], Just "subdir")]
+      readIORef seen `shouldReturn` [("pwd", [], Just "subdir", noCapture)]
 
     it "passes an absolute cwd as a RemotePath (not workspace-confined)" $ do
       seen <- newIORef []
@@ -379,7 +389,7 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
         [ "binary" .= ("pwd" :: String)
         , "cwd" .= ("/tmp/seal-test" :: String)
         ]))
-      readIORef seen `shouldReturn` [("pwd", [], Just "/tmp/seal-test")]
+      readIORef seen `shouldReturn` [("pwd", [], Just "/tmp/seal-test", noCapture)]
 
     it "rejects a @..@ cwd at the authorize gate (escape before execution)" $ do
       let op = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
@@ -631,6 +641,284 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
       let recordedStr = T.pack (show (orRecorded result))
       "GH_TOKEN" `T.isInfixOf` recordedStr `shouldBe` False
       "ghp_FAKE_TOKEN_12345" `T.isInfixOf` recordedStr `shouldBe` False
+
+  --------------------------------------------------------------------
+  -- U3: output capture — schema, authorize, thread, render
+  --------------------------------------------------------------------
+
+  describe "capture_output / stdin_file schema (requirement 1)" $ do
+
+    it "declares both keys; capture_output enumerates exactly the five values" $ do
+      let schema = binExecSchema []
+          props  = fieldOf "properties" schema
+      props `shouldSatisfy` (/= Nothing)
+      -- Decoded JSON, not a substring of 'show': the enum must be exactly the
+      -- five wire values, so a sixth value or a typo'd entry fails.
+      (props >>= fieldOf "capture_output" >>= fieldOf "enum")
+        `shouldBe` Just (A.toJSON (["none", "stdout", "stderr", "both", "combined"] :: [Text]))
+      (props >>= fieldOf "stdin_file") `shouldSatisfy` (/= Nothing)
+
+    it "tells the model to read the file with FILE_READ and to repeat the machine" $ do
+      let desc = fieldOf "properties" (binExecSchema [])
+                   >>= fieldOf "capture_output" >>= fieldOf "description"
+      case desc of
+        Just (A.String t) -> do
+          "FILE_READ" `T.isInfixOf` t `shouldBe` True
+          "machine"   `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "capture_output must carry a description"
+
+    it "the opcode description mentions capture" $ do
+      let d = opDesc (binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing [])
+      "capture" `T.isInfixOf` T.toLower d `shouldBe` True
+
+  describe "capture_output authorize gate (requirement 9)" $ do
+
+    it "refuses an unknown value, naming the legal set and the offending value" $ do
+      let op = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+      case uoAuthorize op (object
+             [ "binary" .= ("ls" :: Text)
+             , "capture_output" .= ("all" :: Text) ]) of
+        Right () -> expectationFailure "expected an unknown capture_output to be refused"
+        Left msg -> do
+          -- The frozen requirement's sentence, verbatim, as the message's head.
+          msg `shouldSatisfy` T.isPrefixOf
+            "BIN_EXEC: capture_output must be one of none, stdout, stderr, both, combined"
+          -- ...and the offending value, so the model can see what it sent.
+          msg `shouldSatisfy` T.isInfixOf "\"all\""
+
+    it "uoRun re-validates defensively: unknown value errors before any exec" $ do
+      seen <- newIORef []
+      let uio = fakeUio seen "SHOULD NOT RUN"
+          op  = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+      r <- runTestApp (runOp uio Nothing op (object
+             [ "binary" .= ("ls" :: Text)
+             , "capture_output" .= ("nope" :: Text) ]))
+      orIsError r `shouldBe` True
+      -- Non-vacuous: the refusal happens before dispatch, so nothing ran.
+      readIORef seen `shouldReturn` []
+
+    it "refuses a stdin_file that escapes the workspace, with zero exec calls" $ do
+      seen <- newIORef []
+      let uio = fakeUio seen "SHOULD NOT RUN"
+          op  = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+          input = object
+            [ "binary" .= ("cat" :: Text)
+            , "stdin_file" .= ("../x" :: Text) ]
+      uoAuthorize op input `shouldBe` Left "BIN_EXEC: stdin_file escapes the workspace"
+      r <- runTestApp (runOp uio Nothing op input)
+      orIsError r `shouldBe` True
+      readIORef seen `shouldReturn` []
+
+    it "refuses a stdin_file under a blocked location, with zero exec calls" $ do
+      seen <- newIORef []
+      let uio = fakeUio seen "SHOULD NOT RUN"
+          op  = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+          input = object
+            [ "binary" .= ("cat" :: Text)
+            , "stdin_file" .= (".seal/x" :: Text) ]
+      uoAuthorize op input `shouldBe` Left "BIN_EXEC: stdin_file touches a blocked location"
+      r <- runTestApp (runOp uio Nothing op input)
+      orIsError r `shouldBe` True
+      readIORef seen `shouldReturn` []
+
+    it "accepts a workdir-relative stdin_file and an absolute one" $ do
+      let op = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+      uoAuthorize op (object
+        [ "binary" .= ("cat" :: Text)
+        , "stdin_file" .= ("notes/in.txt" :: Text) ]) `shouldBe` Right ()
+      uoAuthorize op (object
+        [ "binary" .= ("cat" :: Text)
+        , "stdin_file" .= ("/tmp/in.txt" :: Text) ]) `shouldBe` Right ()
+
+  describe "the CaptureSpec the opcode threads" $ do
+
+    it "carries capture_output and stdin_file to the exec method" $ do
+      seen <- newIORef []
+      let uio = fakeUio seen "done\n"
+          op  = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+      _ <- runTestApp (runOp uio Nothing op (object
+        [ "binary" .= ("cat" :: Text)
+        , "args" .= ([] :: [Text])
+        , "capture_output" .= ("stdout" :: Text)
+        , "stdin_file" .= ("in.txt" :: Text) ]))
+      recorded <- readIORef seen
+      case recorded of
+        [(_, _, _, cs)] -> do
+          csCapture cs `shouldBe` CaptureStdout
+          csStdin cs   `shouldBe` Just "in.txt"
+          -- The executor generates the token; the opcode never invents one.
+          csToken cs   `shouldBe` Nothing
+        _ -> expectationFailure "expected exactly one exec call"
+
+    it "stdin_file alone leaves capture at none (requirement 13)" $ do
+      seen <- newIORef []
+      let uio = fakeUio seen "done\n"
+          op  = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+      _ <- runTestApp (runOp uio Nothing op (object
+        [ "binary" .= ("cat" :: Text)
+        , "args" .= ([] :: [Text])
+        , "stdin_file" .= ("in.txt" :: Text) ]))
+      recorded <- readIORef seen
+      case recorded of
+        [(_, _, _, cs)] -> do
+          csCapture cs `shouldBe` CaptureNone
+          csStdin cs   `shouldBe` Just "in.txt"
+        _ -> expectationFailure "expected exactly one exec call"
+
+  describe "rendering (the executor's text is final)" $ do
+
+    it "emits eoInline verbatim, so the exit-code line appears exactly once" $ do
+      -- The executor already applied renderCapture; the opcode must not do it
+      -- again. Feeding renderCapture's own output back through uoRun and
+      -- asserting byte equality is what catches a second render.
+      seen <- newIORef []
+      let cr       = CaptureResult CaptureStdout (Just ("tmp/out-3f9a2b1c.log", 48123)) Nothing
+          expected = renderCapture cr "" "" 0
+          uio      = fakeUio seen expected
+          op       = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+      r <- runTestApp (runOp uio Nothing op (object
+        [ "binary" .= ("make" :: Text)
+        , "args" .= (["all"] :: [Text])
+        , "capture_output" .= ("stdout" :: Text) ]))
+      orParts r `shouldBe` [TrpText expected]
+      -- A re-render would emit a second exit line.
+      case [t | TrpText t <- orParts r] of
+        [t] -> T.count "[exit code:" t `shouldBe` 1
+        _   -> expectationFailure "expected exactly one text part"
+
+    it "a failing capture still shows one exit line and is not re-rendered" $ do
+      seen <- newIORef []
+      let cr       = CaptureResult CaptureStdout (Just ("tmp/out-3f9a2b1c.log", 48123)) Nothing
+          expected = renderCapture cr "" "error: cannot find symbol" 1
+          uio      = fakeUio seen expected
+          op       = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+      r <- runTestApp (runOp uio Nothing op (object
+        [ "binary" .= ("make" :: Text)
+        , "args" .= (["all"] :: [Text])
+        , "capture_output" .= ("stdout" :: Text) ]))
+      orParts r `shouldBe` [TrpText expected]
+      case [t | TrpText t <- orParts r] of
+        [t] -> T.count "[exit code:" t `shouldBe` 1
+        _   -> expectationFailure "expected exactly one text part"
+
+  --------------------------------------------------------------------
+  -- Requirement 12: capturing does not weaken credential injection
+  --
+  -- This is the assertion the plan's round 1 found missing: the existing
+  -- credential tests all ran with capture OFF, so a change that dropped the
+  -- env extras whenever a capture was requested would have passed them.
+  --------------------------------------------------------------------
+
+  describe "requirement 12: capture ON still injects the credential" $ do
+
+    it "PAT repo: captured gh call still reaches uioBinExecEnv with GH_TOKEN" $ do
+      deps <- ghMkPatDeps [ghPatRepo]
+      seen <- newIORef []
+      let uio = ghFakeUio seen "git@github.com:owner/test-repo.git\n" "done\n"
+          input = object
+            [ "binary" .= ("gh" :: Text)
+            , "args" .= (["pr", "create", "--title", "x"] :: [Text])
+            , "capture_output" .= ("stdout" :: Text) ]
+      result <- ghRunOp uio deps ghTestOp input
+      orIsError result `shouldBe` False
+      ghAssertCount seen 2
+      ghExec <- ghGetExec seen 1
+      greBinary ghExec `shouldBe` "gh"
+      -- The credentialed arm, not the plain one.
+      greUsedEnv ghExec `shouldBe` True
+      greUsedPlain ghExec `shouldBe` False
+      -- ...and the credential is still there.
+      lookup "GH_TOKEN" (greEnvExtras ghExec) `shouldBe` Just "ghp_FAKE_TOKEN_12345"
+      -- ...and the capture request survived the credential machinery.
+      csCapture (greCapture ghExec) `shouldBe` CaptureStdout
+
+    it "deploy-key repo: captured git call still reaches uioBinExecGitEnv with the agent" $
+      withSystemTempDirectory "seal-keyfiles" $ \keyfilesDir -> do
+        deps <- ghMkDeployKeyDeps [ghDeployKeyRepo] keyfilesDir
+        seen <- newIORef []
+        let uio = ghFakeUio seen "git@github.com:owner/test-repo.git\n" "done\n"
+            input = object
+              [ "binary" .= ("git" :: Text)
+              , "args" .= (["push"] :: [Text])
+              , "capture_output" .= ("stdout" :: Text) ]
+        result <- ghRunOp uio deps ghTestOp input
+        orIsError result `shouldBe` False
+        ghAssertCount seen 2
+        gitExec <- ghGetExec seen 1
+        greBinary gitExec `shouldBe` "git"
+        greArgs gitExec `shouldBe` ["push"]
+        greUsedGitEnv gitExec `shouldBe` True
+        greEnvExtras gitExec `shouldSatisfy` any (\(k, _) -> k == "SSH_AUTH_SOCK")
+        csCapture (greCapture gitExec) `shouldBe` CaptureStdout
+
+    it "routing does not change with capture_output none either (requirement 13)" $ do
+      deps <- ghMkPatDeps [ghPatRepo]
+      seen <- newIORef []
+      let uio = ghFakeUio seen "git@github.com:owner/test-repo.git\n" "done\n"
+          input = object
+            [ "binary" .= ("gh" :: Text)
+            , "args" .= (["pr", "create", "--title", "x"] :: [Text])
+            , "capture_output" .= ("none" :: Text) ]
+      _ <- ghRunOp uio deps ghTestOp input
+      ghAssertCount seen 2
+      ghExec <- ghGetExec seen 1
+      greUsedEnv ghExec `shouldBe` True
+      lookup "GH_TOKEN" (greEnvExtras ghExec) `shouldBe` Just "ghp_FAKE_TOKEN_12345"
+      csCapture (greCapture ghExec) `shouldBe` CaptureNone
+
+  describe "requirement 13: neither argument behaves exactly as today" $ do
+
+    it "succeeding command: bare stdout, no exit line, noCapture threaded" $ do
+      seen <- newIORef []
+      let uio = fakeUio seen "42\n"
+          op  = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+      r <- runTestApp (runOp uio Nothing op (object
+        [ "binary" .= ("sh" :: Text), "args" .= (["-c", "echo 42"] :: [Text]) ]))
+      orParts r `shouldBe` [TrpText "42\n"]
+      orIsError r `shouldBe` False
+      "exit code" `T.isInfixOf` T.concat [t | TrpText t <- orParts r] `shouldBe` False
+      readIORef seen `shouldReturn` [("sh", ["-c", "echo 42"], Nothing, noCapture)]
+
+    it "failing command: the executor's formatted text, unchanged, one exit line" $ do
+      seen <- newIORef []
+      let failing = "ls: cannot access 'nope': No such file or directory\n[exit code: 2]"
+          uio = fakeUio seen failing
+          op  = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+      r <- runTestApp (runOp uio Nothing op (object
+        [ "binary" .= ("ls" :: Text), "args" .= (["nope"] :: [Text]) ]))
+      orParts r `shouldBe` [TrpText failing]
+      T.count "[exit code:" (T.concat [t | TrpText t <- orParts r]) `shouldBe` 1
+      readIORef seen `shouldReturn` [("ls", ["nope"], Nothing, noCapture)]
+
+    it "the 50 KB truncation marker passes through untouched" $ do
+      seen <- newIORef []
+      let marker = "\n[output truncated at 50000 bytes - read more with FILE_READ]"
+          uio = fakeUio seen marker
+          op  = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+      r <- runTestApp (runOp uio Nothing op (object
+        [ "binary" .= ("rg" :: Text), "args" .= (["x"] :: [Text]) ]))
+      orParts r `shouldBe` [TrpText marker]
+
+    it "stdin_file with capture_output none: same un-forced rendering" $ do
+      seen <- newIORef []
+      let uio = fakeUio seen "line-one\nline-two\n"
+          op  = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
+      r <- runTestApp (runOp uio Nothing op (object
+        [ "binary" .= ("cat" :: Text)
+        , "args" .= ([] :: [Text])
+        , "stdin_file" .= ("in.txt" :: Text) ]))
+      orParts r `shouldBe` [TrpText "line-one\nline-two\n"]
+      orIsError r `shouldBe` False
+      "exit code" `T.isInfixOf` T.concat [t | TrpText t <- orParts r] `shouldBe` False
+      readIORef seen `shouldReturn`
+        [("cat", [], Nothing, CaptureSpec CaptureNone (Just "in.txt") Nothing)]
+
+-- | Look up a key in a decoded JSON object; 'Nothing' for a non-object or a
+-- missing key. Lets a schema assertion read the decoded JSON rather than a
+-- substring of 'show', which would pass on a key that only appears nested.
+fieldOf :: Text -> A.Value -> Maybe A.Value
+fieldOf k (A.Object o) = KeyMap.lookup (Key.fromText k) o
+fieldOf _ _            = Nothing
 
 ----------------------------------------------------------------------------
 -- QuickCheck helper (top-level — avoids where-clause layout issues)
