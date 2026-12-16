@@ -428,6 +428,26 @@ jobs:
       # Optional: push built store paths to the S3 Nix binary cache so the
       # next run (and the release job) substitutes instead of rebuilding.
       # Gated on secrets, which GitHub withholds from fork PRs.
+      #
+      # What is pushed is the **build** closure of the derivations the gate
+      # actually builds, not the runtime closure. `nix-store -qR ./result`
+      # follows *runtime* references only, so it omits every build-only
+      # input — GHC, the Hackage libraries, the compiler's own deps. Those
+      # are exactly the paths a later run has to compile, and they were
+      # never sent: measured on aarch64-darwin, of the 379 outputs in the
+      # shell+exe+check build closure that no cache serves, 0 were in the
+      # list the old step produced. `-qR --include-outputs <drv>` expands
+      # the derivation's inputs to their outputs, which closes the gap: 377
+      # of those 379 are in the list this step now builds.
+      #
+      # `nix copy` skips paths the destination already holds, so re-pushing
+      # an unchanged closure costs a round trip rather than a re-upload.
+      #
+      # We do NOT filter out paths cache.nixos.org already serves (1373 of
+      # the 2428 outputs on aarch64-darwin). Doing so would need a
+      # `nix path-info --store https://cache.nixos.org` probe over the whole
+      # list — measured at ~17 ms per path, ~40 s per run on the critical
+      # path — to save a one-time upload into a bucket that is ours.
       # ───────────────────────────────────────────────────────────────────
       - name: Push to S3 Nix cache
         if: inputs.push-cache && env.NIX_CACHE_SIGNING_KEY != '' && env.NIX_CACHE_AWS_ACCESS_KEY_ID != ''
@@ -439,30 +459,47 @@ jobs:
           KEY=/tmp/nix-cache-priv-key.pem
           echo "$NIX_CACHE_SIGNING_KEY" > "$KEY"
 
+          SYSTEM='${{ inputs.system }}'
+
+          # The build closure of one installable: the derivation's inputs,
+          # expanded to their output paths. A failed evaluation or an
+          # unbuildable attribute must not take the push down with it, so
+          # both failures are swallowed and the rest of the list still goes.
+          closure_of() {
+            local drv
+            drv=$(nix eval --accept-flake-config --raw "$1.drvPath" 2>/dev/null) || return 0
+            nix-store -qR --include-outputs "$drv" 2>/dev/null || true
+          }
+
           echo "Collecting store paths..."
-          RESULT_PATHS=""
-          if [ -e ./result ]; then
-            RESULT_PATHS=$(nix-store -qR ./result)
-          else
-            echo "No ./result found, pushing dev shell only."
-          fi
+          {
+            closure_of ".#devShells.$SYSTEM.default"
+            closure_of ".#packages.$SYSTEM.default"
+            closure_of ".#checks.$SYSTEM.\"seal-harness:test:tests\""
+            # Whatever `nix build` left in ./result — the plain exe on an
+            # ordinary PR, the portable dist tree on a release candidate.
+            # Asked through the deriver so this step needs no knowledge of
+            # which installable produced it.
+            if [ -e ./result ]; then
+              RESULT_DRV=$(nix-store -q --deriver ./result 2>/dev/null) || RESULT_DRV=""
+              if [ -n "$RESULT_DRV" ]; then
+                nix-store -qR --include-outputs "$RESULT_DRV" 2>/dev/null || true
+              fi
+            fi
+          } | grep -v '\.drv$' | sort -u > /tmp/all-paths.txt || true
+          # The `|| true` is for the runner's `bash -eo pipefail`: an empty
+          # result would otherwise fail at the `grep` before the emptiness
+          # check below gets to report it.
 
-          DEVSHELL_OUT=$(nix build .#devShells.${{ inputs.system }}.default --print-out-paths --no-link 2>/dev/null || true)
-          DEVSHELL_PATHS=""
-          if [ -n "$DEVSHELL_OUT" ]; then
-            DEVSHELL_PATHS=$(nix-store -qR $DEVSHELL_OUT)
-          fi
-
-          ALL_PATHS=$(echo -e "${RESULT_PATHS}\n${DEVSHELL_PATHS}" | sort -u | grep -v '^$')
-          if [ -z "$ALL_PATHS" ]; then
+          if [ ! -s /tmp/all-paths.txt ]; then
             echo "No store paths to push."
             exit 0
           fi
 
-          TOTAL=$(echo "$ALL_PATHS" | wc -l)
+          TOTAL=$(wc -l < /tmp/all-paths.txt)
           echo "Signing and pushing $TOTAL store paths..."
-          echo "$ALL_PATHS" | xargs nix store sign --key-file "$KEY"
-          echo "$ALL_PATHS" | xargs nix copy --to "$S3_CACHE"
+          nix store sign --stdin --key-file "$KEY" < /tmp/all-paths.txt
+          nix copy --stdin --to "$S3_CACHE" < /tmp/all-paths.txt
           echo "Cache push complete: $TOTAL paths."
 
       - name: Generate OpenAPI spec
