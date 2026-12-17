@@ -815,7 +815,7 @@ this reason.
 
 **WU0 — the field (no behaviour yet)**
 
-0. The 27 `ProviderConfig` constructions compile with `pcProviderType = Nothing`
+0. The 21 `ProviderConfig` constructions compile with `pcProviderType = Nothing`
    (the sweep is the test: `make check` fails before it).
 
 **Pure / registry**
@@ -970,11 +970,11 @@ terminal; the setup wizard's cards (they cover built-ins only).
 
 | WU | What | Why this order |
 |---|---|---|
-| **WU0** | `pcProviderType` + codec + the 27-site fixture sweep | the only unit that must land alone: the build is red until every construction has the field |
+| **WU0** | `pcProviderType` + codec + the 21-site fixture sweep (§9) | the only unit that must land alone: the build is red until every construction has the field |
 | **WU1** | `instanceKind` / `instanceKindError` / `resolvedKind` / `kindLabel`; remove `providerTypeForName`; `resolveDefaultModelForName` | pure, no HTTP; tests 1-4d |
 | **WU2** | `resolveOllamaInstance`; `resolveProviderByName` dispatch; `configuredCustomProviderNames` kind-aware | tests 5-9 |
 | **WU3** | the probe: `csEntries` keyed by NAME + `csProbedUrl` (§5.1), per-key in-flight slots, `oprReadiness :: Text -> IO …`, `ollamaSectionNames`, `oprRefresh`, `ramFor`, the kind gate, the built-in-default rule (§5.2), the stale invariant comments | tests 10-13d; this is where `oprReadiness`/`prOllamaReadiness`/`adOllamaReadiness` and their test fan-out change together |
 | **WU4** | the gateway: `customProviderDetailJson`, `handleProvidersAll` (per-name readiness), the create/update replies' per-name readiness (§5.3, five sites), `readinessFields`, `providerAuthStatusByName`, `resolveExistingTarget`, `resolveCreateTarget`, `seedCfg`, `customInfos` | tests 14-20 |
-| **WU5** | the frontend: `offerable` + label arm, form value, placeholder, hints, `hasAddress`/`isCustom`, remove dialog | tests 21-23 |
+| **WU5** | the frontend: `offerable` + label arm, form value, per-kind `COPY` table, `hasAddress`/`isCustom`, `changeProblem`, and the `ProviderEditor` fixes (`:91`, the six `keyless` branches, `:103`/`:106`/`:145`) | tests 21-23d |
 
 `make check` after each WU.
