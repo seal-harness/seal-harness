@@ -4,6 +4,10 @@ import { isVaultLocked } from '../../core/api/client'
 import {
   addressWarning, emptyNewProvider, newProviderProblem, offerable, providerLabel, OLLAMA_INSTANCE, type NewProviderForm, type ProvidersPage,
 } from '../../core/settings/providers'
+import { usePorts, useStore } from '../bind/core'
+import { SaveFailed, SaveStatus } from './results'
+import { VaultLocked } from './VaultLocked'
+import { BackToList } from './steps'
 
 /** Per-kind form copy: the placeholder, the key hint and the model hint. */
 const COPY: Record<string, { placeholder: string; keyHint: string; modelHint: string }> = {
@@ -18,10 +22,6 @@ const COPY: Record<string, { placeholder: string; keyHint: string; modelHint: st
     modelHint: '',
   },
 }
-import { usePorts, useStore } from '../bind/core'
-import { SaveFailed, SaveStatus } from './results'
-import { VaultLocked } from './VaultLocked'
-import { BackToList } from './steps'
 
 /** The New provider form. Nothing typed here is kept anywhere but this form. */
 export function NewProviderEditor({ page, onTyped, onCancel }: {

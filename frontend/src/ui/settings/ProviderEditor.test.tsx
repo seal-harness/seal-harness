@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { Provider } from '../../core/api/providers'
 import { createFakePorts } from '../../core/connection/fakePorts'
 import type { HttpRequest } from '../../core/ports'
@@ -44,13 +44,19 @@ it('23b: the instance editor Address field carries the non-/v1 placeholder and t
   expect(screen.getByText('Where Ollama answers.')).toBeVisible()
 })
 
-it('23c: the instance\'s destructive button reads Remove provider, its dialog is Remove {name}?, and its settings are removed too', () => {
-  setup(inst)
+it('23c: the instance\'s destructive button reads Remove provider, its dialog is Remove {name}?, and its settings are removed too', async () => {
+  const { page } = setup(inst)
+  page.selection.choose({ kind: 'item', id: 'arrakis-ollama' })
   const btn = screen.getByRole('button', { name: 'Remove provider' })
   expect(btn).toBeVisible()
   fireEvent.click(btn)
   expect(screen.getByRole('dialog')).toHaveTextContent('Remove arrakis-ollama?')
   expect(screen.getByRole('dialog')).toHaveTextContent('and its settings')
+  // confirming takes the REMOVE path (page.remove), which clears the selection
+  // — the reset path would leave it dangling on a provider that is gone
+  const dialog = screen.getByRole('dialog')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Remove provider' }))
+  await waitFor(() => expect(page.selection.get().kind).toBe('none'))
 })
 
 it('23d: the built-in ollama keeps its keyless sentence and its Reset to defaults dialog', () => {
