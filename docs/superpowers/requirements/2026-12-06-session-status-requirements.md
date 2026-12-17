@@ -11,6 +11,12 @@ human sign-off, not review fixes.
 **Amended 2026-12-06 by the operator**: the control moved from the LEFT of the
 age to the RIGHT of it (decision 8). Everything else in this document stands.
 
+**Amended by the operator (2026-12-17)**: the control is no longer Active tabs
+only. **On hold** rows carry the same chevron and the same drop-down, except
+that **On hold** is not one of its items — a row already in On hold offers
+**Done** and **Abandoned** only (decision 5, restated below). Everything else
+in this document stands.
+
 ### Decisions taken at approval (all defaults, accepted by the operator)
 
 1. The **Idle** heading is renamed **Recent**; each row's own idle state mark is
@@ -20,7 +26,9 @@ age to the RIGHT of it (decision 8). Everything else in this document stands.
    expanded on first load.
 4. The menu also opens on keyboard focus, and a tap opens it rather than
    navigating.
-5. The control is on **Active tabs rows only**.
+5. The control is on **Active tabs and On hold rows only**; the On hold
+   row's menu lists Done and Abandoned (On hold is where the row already is).
+   *(Amended by the operator, 2026-12-17.)*
 6. Done and Abandoned differ only in their label.
 7. Stored words: `active`, `on_hold`, `done`, `abandoned`.
 8. *(Amended after implementation)* The control sits to the **right** of the age,
@@ -67,18 +75,20 @@ are finished, both leave the working list.
 
 ### The control
 
-In the **Active tabs** section, immediately to the **right of the age** on each
-row, there is a small chevron control.
+In the **Active tabs** and **On hold** sections, immediately to the **right of the
+age** on each row, there is a small chevron control.
 
 - It sits right of the age, on the age's own line; the unread count and the tab
   character keep their places below. Because the control is the rightmost thing
   on that line, the age now sits one control width further from the row's right
   edge than it did — an accepted consequence of the control's side.
 - Hovering it opens a small drop-down menu listing **On hold**, **Done** and
+  **Abandoned**. On an **On hold** row the same control opens the same menu
+  minus **On hold** — the row is already there — so it lists **Done** and
   **Abandoned**.
 - **Choosing one sets that session's status.** The menu closes.
-- The control appears on Active tabs rows only. Harness rows, Recent rows and
-  On hold rows do not carry it.
+- The control appears on Active tabs and On hold rows. Harness rows, Recent
+  rows and Archived rows do not carry it.
 
 ### What choosing a status does
 
@@ -172,8 +182,9 @@ Stated so they are not re-litigated during design review.
 
 ## Done when
 
-1. Hovering the control left of a row's age in Active tabs shows On hold, Done
-   and Abandoned; choosing one closes the menu and applies it.
+1. Hovering the control right of a row's age in Active tabs shows On hold, Done
+   and Abandoned, and on an On hold row shows Done and Abandoned; choosing one
+   closes the menu and applies it.
 2. Choosing any of the three closes the session's tab and removes the row from
    Active tabs, including when the session was working, waiting on a person, or
    failed.
@@ -209,7 +220,8 @@ Stated so they are not re-litigated during design review.
    and tapping the control on a touch screen opens it instead of opening the
    session.*
 5. **Which rows get the control.** → *Default: Active tabs rows only — that is
-   the section the feature exists to shorten.*
+   the section the feature exists to shorten.* *(Amended by the operator,
+   2026-12-17: On hold rows carry it too, without the On hold item.)*
 6. **Done and Abandoned differ only in their label** — same tab closure, same
    destination, same way back. → *Default: yes.*
 7. **The stored words.** → *Default: `on_hold`, `done`, `abandoned`, with

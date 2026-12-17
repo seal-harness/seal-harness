@@ -3,7 +3,7 @@ import { AppLink } from '../kit/AppLink'
 import { groupSessions, sessionKind, type SessionKind } from '../../core/sessions/list'
 import { applyMarks, createMarkRegistry, MARK_LABELS, type MarkRegistry } from '../../core/sessions/mark'
 import { setMark } from '../../core/api/sessions'
-import { SessionMarkMenu } from './SessionMarkMenu'
+import { CHOSEN_MARKS, ON_HOLD_MARKS, SessionMarkMenu } from './SessionMarkMenu'
 import type { ApiError } from '../../core/api/client'
 import { createRowFields, rowParts, type RowField } from '../../core/sessions/rowFields'
 import type { Store } from '../../core/store'
@@ -57,10 +57,10 @@ function RowLine({ s, fields }: { s: SessionInfo; fields: readonly RowField[] })
  * the reply count (`aria-label="3 new replies"`) and the tab badge
  * (`role="img"`) from the accessibility tree.
  */
-function SessionRow({ s, kind, active, unread, count, fields, now, tab, canMark, pending, onChoose }: {
+function SessionRow({ s, kind, active, unread, count, fields, now, tab, marks, pending, onChoose }: {
   s: SessionInfo; kind: Kind; active: boolean; unread: boolean; count: number; fields: readonly RowField[]; now: number; tab: OpenTab | undefined
-  /** Active-tabs rows carry the control; no other row does. */
-  canMark: boolean
+  /** The marks this row's control offers; undefined on a row that carries no control (Recent, Archived). */
+  marks: readonly SessionMark[] | undefined
   pending: SessionMark | null
   onChoose: (mark: SessionMark) => void
 }) {
@@ -89,7 +89,7 @@ function SessionRow({ s, kind, active, unread, count, fields, now, tab, canMark,
       <AppLink to={{ page: 'session', id: s.id }} className="srow-end" tabIndex={-1}>
         <span className="srow-end-top">
           <span className="srow-age">{formatAge(now, s.lastActive)}</span>
-          {canMark ? <SessionMarkMenu title={title} pending={pending} onChoose={onChoose} /> : null}
+          {marks ? <SessionMarkMenu title={title} pending={pending} onChoose={onChoose} marks={marks} /> : null}
         </span>
         <span className="srow-marks">
           {s.mark !== 'active' && s.mark !== 'on_hold'
@@ -112,13 +112,14 @@ type RowLook = {
   choose: (id: string, mark: SessionMark) => void
 }
 
-function Group({ label, rows, kind, look, headRef, collapsible, open, onToggle, canMark = false }: {
+function Group({ label, rows, kind, look, headRef, collapsible, open, onToggle, marks }: {
   label: string; rows: SessionInfo[]; kind: (s: SessionInfo) => Kind; look: RowLook; headRef?: Ref<HTMLDivElement>
   /** On hold and Archived have button headings; the rest are plain. */
   collapsible?: boolean
   open?: boolean
   onToggle?: () => void
-  canMark?: boolean
+  /** The marks the section's rows carry a control for; absent on a section whose rows carry none. */
+  marks?: readonly SessionMark[]
 }) {
   if (rows.length === 0) return null
   // Every heading is a focus target, so the collapsed-section focus fallback
@@ -134,7 +135,7 @@ function Group({ label, rows, kind, look, headRef, collapsible, open, onToggle, 
       {!collapsible || open ? rows.map((s) => (
         <SessionRow key={s.id} s={s} kind={kind(s)} active={s.id === look.activeId} unread={s.id !== look.activeId && look.unread(s)}
           count={look.counts[s.id] ?? 0} fields={look.fields} now={look.now} tab={look.tabOf(s)}
-          canMark={canMark} pending={look.pending(s.id)} onChoose={(m) => look.choose(s.id, m)} />
+          marks={marks} pending={look.pending(s.id)} onChoose={(m) => look.choose(s.id, m)} />
       )) : null}
     </>
   )
@@ -318,8 +319,8 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
         <p className="hint" style={{ padding: '12px 8px' }}>No sessions yet. Your sessions appear here, grouped by what needs you.</p>
       ) : (
         <div className="rail-scroll" ref={scroller}>
-          <Group label="Active tabs" rows={g.active} kind={kindOf} look={look} canMark />
-          <Group label="On hold" rows={g.onHold} kind={kindOf} look={look}
+          <Group label="Active tabs" rows={g.active} kind={kindOf} look={look} marks={CHOSEN_MARKS} />
+          <Group label="On hold" rows={g.onHold} kind={kindOf} look={look} marks={ON_HOLD_MARKS}
             collapsible open={onHoldOpen} onToggle={() => setOnHoldOpen((o) => !o)} />
           <HarnessGroup lists={shownLists} activeIndex={harnessIndex} look={look} />
           <Group label="Recent" rows={g.idle} kind={idle} look={look} />

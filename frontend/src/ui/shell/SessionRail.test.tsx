@@ -194,12 +194,62 @@ it('the rail shows Active tabs, On hold, Harnesses and Recent in that order', ()
   expect(headings).toEqual(['Active tabs', 'On hold', 'Harnesses', 'Recent'])
 })
 
-it('only Active tabs rows carry the control', () => {
+it('Active tabs and On hold rows carry the control; Recent rows do not', () => {
   showLists(withMarks([m('h', 'on_hold'), m('r', 'done')], { tabSessions: [m('a', 'active')] }))
-  expect(screen.getAllByRole('button', { name: /Session status:/ })).toHaveLength(1)
+  expect(screen.getAllByRole('button', { name: /Session status:/ })).toHaveLength(2)
   expect(within(rowBox('a')).getByRole('button', { name: /Session status:/ })).toBeInTheDocument()
-  expect(within(rowBox('h')).queryByRole('button', { name: /Session status:/ })).toBeNull()
+  expect(within(rowBox('h')).getByRole('button', { name: /Session status:/ })).toBeInTheDocument()
   expect(within(rowBox('r')).queryByRole('button', { name: /Session status:/ })).toBeNull()
+})
+
+it('an On hold row offers Done and Abandoned only: it is already On hold', () => {
+  showLists(withMarks([m('h', 'on_hold')]))
+  const control = within(rowBox('h')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  const panel = screen.getByRole('group', { name: 'Set session status' })
+  expect(Array.from(panel.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Done', 'Abandoned'])
+})
+
+it('choosing Done on an On hold row calls the route once and moves it to Recent before any answer', async () => {
+  const fake = createFakePorts()
+  const calls: string[] = []
+  fake.ports.http = async (req) => {
+    calls.push(`${req.method} ${req.path}`)
+    return new Promise(() => {})
+  }
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={withMarks([m('a', 'active'), m('h', 'on_hold')], { tabSessions: [m('a', 'active')] })} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('h')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(calls).toEqual(['PUT /api/sessions/h/mark'])
+  // The row has left On hold for Recent before Seal answered.
+  const head = Array.from(document.querySelectorAll<HTMLElement>('.rail-group'))
+    .find((h) => h.textContent?.startsWith('Recent'))
+  expect(head).toBeTruthy()
+  // Focus followed it to the moved row.
+  expect(document.activeElement).toBe(document.querySelector('[data-session-id="h"] .srow-main'))
+  await Promise.resolve()
+})
+
+it('a refused mark on an On hold row returns it to On hold and says what went wrong', async () => {
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 404, body: { error: 'session not found' } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={withMarks([m('h', 'on_hold')])} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('h')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Abandoned' }))
+  const notice = await screen.findByRole('status')
+  expect(notice).toHaveTextContent(/Could not set Abandoned/)
+  expect(within(rowBox('h')).queryByText('Done')).toBeNull()
+  expect(within(rowBox('h')).queryByText('Abandoned')).toBeNull()
 })
 
 it('the On hold section shows its count, starts expanded, and collapses and re-opens', () => {
