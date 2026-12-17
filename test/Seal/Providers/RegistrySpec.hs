@@ -24,8 +24,11 @@ import Seal.Providers.Registry
   , configuredCustomProviderNames
   , customProviderNames
   , defaultModelFor
+  , instanceKind
+  , kindLabel
   , knownProviders
   , listSome
+  , resolvedKind
   , parseProvider
   , providerBaseUrlFor
   , providerId
@@ -675,3 +678,78 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
         `shouldBe` ModelId "my-model"
       resolveDefaultModelForName defaultRuntimeConfig "local-vllm"
         `shouldBe` defaultModelFor OpenAICompatibleProvider
+
+  describe "instanceKind (design tests 1-4d, 8b) — WU1" $ do
+    -- A custom section whose provider_type is set, else absent.
+    let kindCfg name mType mUrl = defaultRuntimeConfig
+          { rcProviders = Map.fromList
+              [ (name, ProviderConfig { pcDefaultModel = Nothing
+                                      , pcBaseUrl = mUrl
+                                      , pcModels = Nothing
+                                      , pcProviderType = mType }) ] }
+
+    it "1: a built-in name fixes its own kind, whatever provider_type says" $ do
+      instanceKind (kindCfg "ollama" (Just "openai-compatible") Nothing) "ollama"
+        `shouldBe` Right OllamaProvider
+      and [ instanceKind defaultRuntimeConfig (providerLabel p) == Right p
+          | p <- knownProviders ] `shouldBe` True
+
+    it "2: an untyped custom name is an OpenAI-compatible instance" $
+      instanceKind (kindCfg "local-vllm" Nothing (Just "http://localhost:8000/v1")) "local-vllm"
+        `shouldBe` Right OpenAICompatibleProvider
+
+    it "3: provider_type = ollama makes it an Ollama instance" $
+      instanceKind (kindCfg "arrakis-ollama" (Just "ollama") (Just "http://arrakis.local:11434")) "arrakis-ollama"
+        `shouldBe` Right OllamaProvider
+
+    it "4: an unknown provider_type is Left, naming the value, the key and the legal set" $
+      case instanceKind (kindCfg "x" (Just "foo") Nothing) "x" of
+        Right kp -> expectationFailure ("expected Left, got " <> show kp)
+        Left e   -> do
+          e `shouldSatisfy` ("foo" `T.isInfixOf`)
+          e `shouldSatisfy` ("x" `T.isInfixOf`)
+          e `shouldSatisfy` ("ollama" `T.isInfixOf`)
+          e `shouldSatisfy` ("openai-compatible" `T.isInfixOf`)
+
+    it "4b: provider_type = empty string is Left, not absent" $
+      instanceKind (kindCfg "x" (Just "") Nothing) "x" `shouldSatisfy` isLeft
+
+    it "4c: provider_type is compared exactly — wrong case is Left" $
+      instanceKind (kindCfg "x" (Just "Ollama") Nothing) "x" `shouldSatisfy` isLeft
+
+    it "4d: resolvedKind collapses a Left to Nothing" $ do
+      resolvedKind (kindCfg "x" (Just "foo") Nothing) "x" `shouldBe` Nothing
+      resolvedKind (kindCfg "arrakis-ollama" (Just "ollama") Nothing) "arrakis-ollama"
+        `shouldBe` Just OllamaProvider
+
+    it "8b: a section key that fails the name grammar is Left, never a default" $
+      -- my_endpoint is excluded from customProviderNames by the grammar, so a
+      -- raw Map.lookup must not let it fall through to openai-compatible.
+      instanceKind (kindCfg "my_endpoint" (Just "ollama") (Just "http://h:1")) "my_endpoint"
+        `shouldSatisfy` isLeft
+
+    it "kindLabel names the kind, and is unknown for a Left" $ do
+      kindLabel (kindCfg "arrakis-ollama" (Just "ollama") Nothing) "arrakis-ollama"
+        `shouldBe` "ollama"
+      kindLabel (kindCfg "x" (Just "foo") Nothing) "x" `shouldBe` "unknown"
+
+    -- Design §2.4: the kind picks the fallback default model, and a Left
+    -- still returns a ModelId rather than crashing.
+    it "§2.4: an Ollama instance falls back to the Ollama default model" $ do
+      resolveDefaultModelForName (kindCfg "arrakis-ollama" (Just "ollama") Nothing) "arrakis-ollama"
+        `shouldBe` defaultModelFor OllamaProvider
+      resolveDefaultModelForName (kindCfg "local-vllm" Nothing Nothing) "local-vllm"
+        `shouldBe` defaultModelFor OpenAICompatibleProvider
+
+    it "§2.4: a Left (bad provider_type) still returns a ModelId, never a crash" $ do
+      resolveDefaultModelForName (kindCfg "x" (Just "foo") Nothing) "x"
+        `shouldBe` defaultModelFor OpenAICompatibleProvider
+
+    it "§2.4: a configured default model wins over the kind's fallback" $ do
+      let cfg = defaultRuntimeConfig
+            { rcProviders = Map.fromList
+                [ ("arrakis-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                                    , pcBaseUrl = Nothing
+                                                    , pcModels = Nothing
+                                                    , pcProviderType = Just "ollama" }) ] }
+      resolveDefaultModelForName cfg "arrakis-ollama" `shouldBe` ModelId "qwen4"

@@ -14,7 +14,10 @@ module Seal.Providers.Registry
   , parseProvider
   , validateProviderName
   , isProviderName
-  , providerTypeForName
+  , instanceKind
+  , instanceKindError
+  , resolvedKind
+  , kindLabel
   , vaultKeyName
   , vaultKeyNameForName
   , defaultModelFor
@@ -44,7 +47,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Network.HTTP.Client (Manager)
 
-import Seal.Config.File (RuntimeConfig (..), providerBaseUrl, providerDefaultModel)
+import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), providerBaseUrl, providerDefaultModel)
 import Seal.Core.Types (ModelId (..), ProviderId (..))
 import Seal.Providers.Anthropic
   ( OAuthSession (..), ensureFresh, mkAnthropic, mkAnthropicOAuth )
@@ -144,11 +147,46 @@ isProviderName name =
   isJust (parseProvider name)
     || either (const False) (const True) (validateProviderName name)
 
--- | The implementation a name resolves to. An unknown (custom) name is an
--- OpenAI-compatible endpoint: that is the only provider type whose endpoint
--- and name are operator-supplied.
-providerTypeForName :: Text -> KnownProvider
-providerTypeForName name = fromMaybe OpenAICompatibleProvider (parseProvider name)
+-- | The implementation a provider name resolves to, or why it cannot be
+-- resolved.
+--
+-- A built-in name fixes its own kind, whatever its section says. A named
+-- (custom) instance reads @provider_type@ from its own section; absent means
+-- @openai-compatible@, which is the pre-existing meaning of a custom name.
+--
+-- A section key that fails 'validateProviderName' is refused rather than
+-- resolved: the grammar is what makes 'vaultKeyNameForName' injective
+-- (@my-endpoint@ and @my_endpoint@ would collide), so a hand-written
+-- @[providers.my_endpoint]@ must not reach it.
+instanceKind :: RuntimeConfig -> Text -> Either Text KnownProvider
+instanceKind cfg name = case parseProvider name of
+  Just kp -> Right kp
+  Nothing -> case validateProviderName name of
+    Left e -> Left e
+    Right () -> case T.strip <$> (pcProviderType =<< Map.lookup name (rcProviders cfg)) of
+      Nothing                     -> Right OpenAICompatibleProvider
+      Just t | t == "ollama"            -> Right OllamaProvider
+             | t == "openai-compatible" -> Right OpenAICompatibleProvider
+             | otherwise -> Left (instanceKindError name t)
+
+-- | The refusal a bad @provider_type@ produces: the key, the value, and the
+-- two values that work.
+instanceKindError :: Text -> Text -> Text
+instanceKindError name t =
+  "unknown provider_type \"" <> t <> "\" for provider \"" <> name
+    <> "\" — expected \"ollama\" or \"openai-compatible\""
+
+-- | The kind a Bool site should treat a name as. An unresolvable kind is
+-- @Nothing@: callers decide what that means, and none of them may turn it
+-- into a usable provider.
+resolvedKind :: RuntimeConfig -> Text -> Maybe KnownProvider
+resolvedKind cfg name = either (const Nothing) Just (instanceKind cfg name)
+
+-- | The kind's display label. An unresolvable kind is @\"unknown\"@ — never
+-- @openai-compatible@, which would make the frontend treat the row as a
+-- configured custom instance.
+kindLabel :: RuntimeConfig -> Text -> Text
+kindLabel cfg name = either (const "unknown") providerLabel (instanceKind cfg name)
 
 -- | The vault secret name under which this provider's API key is stored.
 vaultKeyName :: KnownProvider -> Text
@@ -193,13 +231,16 @@ resolveDefaultModel Nothing  lbl =
   maybe (defaultModelFor AnthropicProvider) defaultModelFor (parseProvider lbl)
 
 -- | The default model for a provider *name*: the configured value if given,
--- else the implementation's hardcoded default. Custom names are
--- OpenAI-compatible instances.
+-- else the implementation's hardcoded default for that name's kind
+-- ('instanceKind'). The configured default wins first, so the kind only
+-- decides an absent field.
 resolveDefaultModelForName :: RuntimeConfig -> Text -> ModelId
 resolveDefaultModelForName cfg name =
   case providerDefaultModel cfg name of
     Just m  -> ModelId m
-    Nothing -> defaultModelFor (providerTypeForName name)
+    Nothing -> case instanceKind cfg name of
+      Right kp -> defaultModelFor kp
+      Left _   -> defaultModelFor OpenAICompatibleProvider
 
 -- | Build a live provider. For Anthropic, stored OAuth tokens take precedence
 -- over an API key; a present-but-corrupt OAuth blob fails loudly (the user must
