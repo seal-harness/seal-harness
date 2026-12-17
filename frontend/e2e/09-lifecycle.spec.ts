@@ -7,6 +7,7 @@ import { GOOD_KEY, startFakeOpenAI, type FakeOpenAI } from './fake-openai'
 import { freePort, ownGateway, type OwnGateway } from './lifecycleGateway'
 import { addVirtualPasskey } from './passkey'
 import { allRows, expectSameFacts, openSession, settled } from './sameFacts'
+import { expectStatus, statusSettled } from './status'
 
 /**
  * The gateway's life while a page is open: a restart (sign-in lost, or kept),
@@ -135,14 +136,13 @@ test.describe('without passkeys: the sign-in survives a restart', () => {
     const id = await sessionWithReply(page, `Restart reconnect ${stamp()}`)
     await openSession(page, id)
     await box(page).fill('half a thought')
-    const status = page.locator('.topbar .health')
     await gw.stop()
-    await expect(status).toHaveText('Reconnecting')
+    await expectStatus(page, 'Reconnecting')
     await gw.start()
     // Written after the restart, before the page is back: the page must catch up on it.
     expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'After the restart' } })).ok()).toBe(true)
     await turnEnded(page, id)
-    await expect(status).not.toHaveText(/^(Reconnecting|Connecting)/, { timeout: 60_000 })
+    await statusSettled(page)
     await expect(page.locator('section.transcript article')).toHaveCount(4)
     await expect(page.locator('section.transcript article').last()).toContainText(/Received: (\[web\] )?After the restart/)
     await expect(box(page)).toHaveValue('half a thought')
@@ -159,7 +159,7 @@ test.describe('without passkeys: the sign-in survives a restart', () => {
     await expect(page.locator('section.transcript [aria-busy="true"]')).toHaveCount(1)
     await gw.kill()
     await gw.start()
-    await expect(page.locator('.topbar .health')).not.toHaveText(/^(Reconnecting|Connecting)/, { timeout: 60_000 })
+    await statusSettled(page)
     // The gateway knows of no running turn after the crash.
     await turnEnded(page, id)
     return id
@@ -228,13 +228,12 @@ test.describe('without passkeys: the sign-in survives a restart', () => {
     try {
       await openSession(page, id)
       await expect(page.locator('section.transcript article')).toHaveCount(2)
-      const status = page.locator('.topbar .health')
       // The gateway restarts while the page cannot hear it, then writes more
       // than the stream replays (the newest 50 entries). A /stop with nothing
       // running writes one notice without a model call.
       refuse = true
       await gw.stop()
-      await expect(status).toHaveText('Reconnecting')
+      await expectStatus(page, 'Reconnecting')
       await gw.start()
       expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'Gap 1' } })).ok()).toBe(true)
       await turnEnded(page, id)
@@ -246,7 +245,7 @@ test.describe('without passkeys: the sign-in survives a restart', () => {
       refuse = false
       // The page may reconnect by itself first; then the button is gone and the click is not needed.
       await page.getByRole('button', { name: 'Reconnect now' }).click({ timeout: 2_000 }).catch(() => {})
-      await expect(status).not.toHaveText(/^(Reconnecting|Connecting)/, { timeout: 60_000 })
+      await statusSettled(page)
       await expect(page.locator('.topline')).toHaveCount(0, { timeout: 20_000 })
       const fresh = await context.newPage()
       try {

@@ -32,14 +32,14 @@ test('a failed session is marked Failed in Active tabs live and its head says Fa
   await expect(page.locator('.page-head .pill', { hasText: 'Failed' })).toBeVisible()
 })
 
-test('the status page lists the checks and the top bar shows the health summary', async ({ page }) => {
+test('the status page lists the checks and the top bar shows the status summary', async ({ page }) => {
   await page.goto('/')
-  const health = page.getByRole('link', { name: /^System health: / })
-  await expect(health).toBeVisible()
-  await expect(health).toHaveAttribute('href', '/health')
-  await health.click()
-  await expect(page).toHaveURL(/\/health(\?|$)/)
-  const main = page.getByRole('main', { name: 'System health' })
+  const status = page.getByRole('link', { name: /^Status: / })
+  await expect(status).toBeVisible()
+  await expect(status).toHaveAttribute('href', '/status')
+  await status.click()
+  await expect(page).toHaveURL(/\/status(\?|$)/)
+  const main = page.getByRole('main', { name: 'Status', exact: true })
   for (const label of ['Access', 'Vault', 'Provider', 'Channels', 'Schedules', 'Live updates']) {
     await expect(main.getByLabel(label, { exact: true })).toBeVisible()
   }

@@ -12,15 +12,24 @@ function show(conn: ConnState, health: HealthSummary | null) {
   render(<LiveProvider live={live}><HealthProvider store={createStore(health)}><HealthButton /></HealthProvider></LiveProvider>)
 }
 
-it('shows the server health once known, but Reconnecting always wins', () => {
+it('shows the server status once known, but Reconnecting always wins', () => {
   show({ s: 'live' }, { overall: 'ok', attention: 0, reasons: [] })
-  expect(screen.getByRole('link')).toHaveTextContent('All systems ready')
+  expect(screen.getByRole('link', { name: 'Status: All systems ready' })).toBeInTheDocument()
+})
+
+it('is one icon with the words in its label and tooltip, so the bar stays narrow', () => {
+  show({ s: 'live' }, { overall: 'attention', attention: 1, reasons: ['vault_locked'] })
+  const link = screen.getByRole('link', { name: 'Status: Vault is locked' })
+  // The words are the link's label and tooltip; nothing wider is drawn in the bar.
+  expect(link).toHaveAttribute('title', 'Vault is locked')
+  expect(link).toHaveTextContent('')
+  expect(link.querySelector('svg')).not.toBeNull()
 })
 
 it('keeps the connection state visible while reconnecting', () => {
   show({ s: 'reconnecting', attempt: 1, nextTryAt: 0 }, { overall: 'ok', attention: 0, reasons: [] })
   expect(screen.getByRole('status')).toHaveTextContent('Reconnecting')
-  expect(screen.queryByText('All systems ready')).toBeNull()
+  expect(screen.queryByRole('link', { name: /^Status: / })).toBeNull()
 })
 
 it('before the summary is known it says only that it is connected', () => {
@@ -33,22 +42,22 @@ it('"Vault is locked" goes as soon as the server says the vault is open, and "Al
   const health = createStore<HealthSummary | null>({ overall: 'attention', attention: 1, reasons: ['vault_locked'] })
   const live = { state: conn, catchingUp: createStore(false), onFrame: () => () => {} } as unknown as LiveConnection
   render(<LiveProvider live={live}><HealthProvider store={health}><HealthButton /></HealthProvider></LiveProvider>)
-  expect(screen.getByRole('link')).toHaveTextContent('Vault is locked')
+  expect(screen.getByRole('link', { name: 'Status: Vault is locked' })).toBeInTheDocument()
   act(() => health.set({ overall: 'ok', attention: 0, reasons: [] }))
-  expect(screen.getByRole('link')).toHaveTextContent('All systems ready')
-  expect(screen.queryByText('Vault is locked')).toBeNull()
+  expect(screen.getByRole('link', { name: 'Status: All systems ready' })).toBeInTheDocument()
+  expect(screen.queryByTitle('Vault is locked')).toBeNull()
   act(() => conn.set({ s: 'reconnecting', attempt: 1, nextTryAt: 0 }))
   expect(screen.getByRole('status')).toHaveTextContent('Reconnecting')
-  expect(screen.queryByText('All systems ready')).toBeNull()
+  expect(screen.queryByRole('link', { name: /^Status: / })).toBeNull()
 })
 
-it('once known, the health is a link to the health page', () => {
+it('once known, the status is a link to the status page', () => {
   window.history.replaceState(null, '', '/')
   show({ s: 'live' }, { overall: 'ok', attention: 0, reasons: [] })
-  const health = screen.getByRole('link', { name: 'System health: All systems ready' })
-  expect(health).toHaveAttribute('href', '/health')
-  expect(fireEvent.click(health, { ctrlKey: true })).toBe(true)
+  const status = screen.getByRole('link', { name: 'Status: All systems ready' })
+  expect(status).toHaveAttribute('href', '/status')
+  expect(fireEvent.click(status, { ctrlKey: true })).toBe(true)
   expect(window.location.pathname).toBe('/')
-  expect(fireEvent.click(health)).toBe(false)
-  expect(window.location.pathname).toBe('/health')
+  expect(fireEvent.click(status)).toBe(false)
+  expect(window.location.pathname).toBe('/status')
 })

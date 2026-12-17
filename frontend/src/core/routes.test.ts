@@ -11,8 +11,7 @@ it('each route survives a trip to its path and back', () => {
     { page: 'settings' },
     { page: 'settings', section: 'repositories' },
     { page: 'settings', section: 'appearance' },
-    { page: 'health' },
-    { page: 'machines' },
+    { page: 'status' },    { page: 'machines' },
     { page: 'files' },
     { page: 'files', path: '/' },
     { page: 'files', path: '/home/user/repo/README.md' },
@@ -82,7 +81,7 @@ it('the session list shows only on the start, session and fork pages', () => {
   const hidden: Route[] = [
     { page: 'settings' }, { page: 'settings', section: 'providers' },
     { page: 'automation' }, { page: 'automation', section: 'channels' },
-    { page: 'files' }, { page: 'health' }, { page: 'machines' },
+    { page: 'files' }, { page: 'status' }, { page: 'machines' },
   ]
   for (const r of shown) expect(showsSessions(r)).toBe(true)
   for (const r of hidden) expect(showsSessions(r)).toBe(false)

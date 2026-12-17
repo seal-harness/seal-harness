@@ -138,8 +138,14 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal button.rail-group > span:first-of-type { flex: 1; }
 .seal .srow.harness-dim { opacity: 0.6; }
 
-/* The top bar's health is a link to the health page, styled like the button it was. */
+/* The top bar's status is a link to the status page, styled like the button it was. */
 .seal a.health { text-decoration: none; }
+/* Once the summary is known the status is one icon, whose words are its label and tooltip, so
+   nothing in the bar is as wide as a sentence. An icon has nothing to shorten, so it keeps its
+   size where the words would have given way. */
+.seal .health.is-icon { width: 32px; padding: 0; gap: 0; justify-content: center; flex-shrink: 0; }
+/* Shell: the access warning, the status and Sign out sit together at the far right. */
+.seal .topbar-end { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
 /* Files: rows are links; a file row's own Download sits over its right end; the download line spans the page. */
 .seal a.files-tree-row, .seal .files a.lrow { text-decoration: none; }

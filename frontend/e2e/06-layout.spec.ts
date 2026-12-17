@@ -210,7 +210,7 @@ test('in a wide window the session list stands beside the page and there is no l
   await expect(page.getByRole('button', { name: 'Session list', exact: true })).toHaveCount(0)
 })
 
-test('the session list stands beside start, session and fork pages, and not beside settings, automation, files, machines or health', async ({ page }) => {
+test('the session list stands beside start, session and fork pages, and not beside settings, automation, files, machines or status', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const id = await session(page, 'Rail check')
   const rail = page.getByRole('navigation', { name: 'Sessions', exact: true })
@@ -219,7 +219,7 @@ test('the session list stands beside start, session and fork pages, and not besi
     await expect(page.getByRole('main')).toBeVisible()
     await expect(rail).toBeVisible()
   }
-  for (const path of ['/settings/agents', '/settings/appearance', '/automation/schedules', '/automation/channels', '/files', '/machines', '/health']) {
+  for (const path of ['/settings/agents', '/settings/appearance', '/automation/schedules', '/automation/channels', '/files', '/machines', '/status']) {
     await page.goto(`${path}`)
     await expect(page.getByRole('main')).toBeVisible()
     await expect(rail).toHaveCount(0)
@@ -324,11 +324,11 @@ test.describe('390 px phone', () => {
       })
       expect(out).toEqual([])
       // Under 800 px the whole page scrolls, and a session opens at its latest message: back at the top,
-      // the health button is whole.
-      const health = page.locator('.topbar .health')
+      // the status control is whole.
+      const status = page.locator('.topbar .health')
       await expect(async () => {
-        await health.scrollIntoViewIfNeeded()
-        await expect(health).toBeInViewport({ ratio: 1, timeout: 500 })
+        await status.scrollIntoViewIfNeeded()
+        await expect(status).toBeInViewport({ ratio: 1, timeout: 500 })
       }).toPass()
     }
   })
