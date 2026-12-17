@@ -1,6 +1,6 @@
 # Tool availability and missing-tool alerts — Design
 
-**Status**: revision 3, for the design review gate.
+**Status**: revision 3.5, for the design review gate.
 **Requirements**: `docs/superpowers/requirements/2026-12-17-tool-availability-requirements.md`
 (approved 2026-12-17, **frozen**).
 **Branch**: `docs/tool-availability-requirements`
@@ -293,11 +293,12 @@ data ToolState
   | ToolUnknown       -- the probe ran but this tool's line could not be read
 
 data ToolStatus = ToolStatus
-  { tsTool    :: !ToolId
-  , tsState   :: !ToolState
-  , tsWhere   :: !(Maybe Text)    -- the resolved path, when ToolOk
-  , tsFoundAt :: !(Maybe Text)    -- where it WAS found, when ToolMissingOnPath
-  , tsMessage :: !(Maybe Text)    -- the server-rendered sentence, when not ToolOk
+  { tsTool      :: !ToolId
+  , tsState     :: !ToolState
+  , tsWhere     :: !(Maybe Text)   -- the resolved path, when ToolOk
+  , tsFoundAt   :: !(Maybe Text)   -- where it WAS found, when ToolMissingOnPath
+  , tsMessage   :: !(Maybe Text)   -- the server-rendered sentence, when not ToolOk
+  , tsCheckedAt :: !UTCTime        -- WHEN this tool's state was learned
   }
   deriving stock (Eq, Show)
 
@@ -325,15 +326,21 @@ The mapping is total by a catch-all: `ExecNotImplementedReason e` (which
 `probeCommandFor`'s `Left` produces at the existing call site,
 MachineProbe.hs:197) and every other unmapped arm become `UrProbeFailed`.
 
-The JSON keys are exactly `tool`, `state`, `where`, `found_at`, `message`, and
-each path key has one meaning: `where` is present only for `ok`; `found_at` only
-for `missing_on_path`. `message` is present for every non-`ok` state and carries
-the sentence already rendered (§7), so a client never needs `found_at` to
-compose anything — `found_at` is for a future reader and for the record.
+The JSON keys are exactly `tool`, `state`, `where`, `found_at`, `message`,
+`checked_at`, and each path key has one meaning: `where` is present only for
+`ok`; `found_at` only for `missing_on_path`. `message` is present for every
+non-`ok` state and carries the sentence already rendered (§7), so a client never
+needs `found_at` to compose anything — `found_at` is for a future reader and for
+the record. **`tsCheckedAt` is per tool**, which is what makes the per-tool merge
+(§8.3) expressible: one tool's fact must not re-date the others, and the
+machine's `tpCheckedAt` is the newest of its tools'.
 
-`tsMessage` is filled by **`probeTools`** — not by the parser — calling
+`tsMessage` is filled by **`probeTools`** — not by the parser — for every
+non-`ToolOk` row. For `ToolMissing`/`ToolMissingOnPath` it is
 `renderMissingTool` (§7) with `tpMachine`, which is why the probe takes the
-machine name. **No client composes the sentence.** Every field is strict and
+machine name. For `ToolUnknown` it is the fixed line *"Could not be read."* — a
+`MissingTool` has no state, so `renderMissingTool` cannot produce it and is not
+asked to. **No client composes the sentence.** Every field is strict and
 every record derives `Eq`/`Show`, so §11's assertions can compare values
 directly (the house pattern: `ConnectionTest` MachineProbe.hs:74-84, `Check`
 Health.hs:69-73, `ExecOutput` Capture.hs:156-157).
@@ -443,9 +450,11 @@ holds `tabs.json`, `ui_state.json` and `cursors.json` with the same lifecycle.
                "unreachable": null,
                "tools": [ { "tool": "gh", "state": "missing_on_path",
                             "found_at": "/usr/local/bin/gh",
+                            "checked_at": "2026-12-17T06:10:02Z",
                             "message": "`gh` is not on tokyo's PATH. …" }
                         , { "tool": "git", "state": "ok",
-                            "where": "/usr/bin/git" } ] },
+                            "where": "/usr/bin/git",
+                            "checked_at": "2026-12-17T06:10:02Z" } ] },
     "local": { … }
   } }
 ```
@@ -593,8 +602,11 @@ seconds, so a second press is the obvious thing to do. Pinned behaviour:
 - The button reads *"Checking…"* and is disabled, on both the row and the
   editor, with the house `.result.is-working` treatment (no new spinner
   vocabulary — the same class the health page uses).
-- A concurrent call for the same machine answers **429**, rendered *"A check is
-  already running on tokyo."* in the same exact-text style as §7.
+- A concurrent call for the same machine answers **429**, rendered *"A tools
+  probe is already running on tokyo."* — worded for the shared slot, because the
+  loser may be a failed op's locate probe (§8.2) rather than a check. The
+  `local` variant reads *"A tools probe is already running on this machine."*,
+  pinned in the same exact-text test.
 - A generic failure (500, network) renders *"Could not check tokyo: …"* and
   **keeps the previous result visible** — the list never blanks to `?` on a
   transport error.
@@ -607,10 +619,11 @@ rendered sentence:
 
 ```
 ✓ git        /usr/bin/git
-✗ gh         Not on tokyo's PATH — found at /usr/local/bin/gh
-             Cloning a repository that signs in with a token needs it.
-             Add /usr/local/bin to the PATH a non-interactive SSH session
-             gets, or install gh somewhere on it.
+✗ gh         `gh` is not on tokyo's PATH. Seal found it at /usr/local/bin/gh
+             but cannot reach it from the shell it uses.
+             Cloning a repository that signs in with a token needs it. Add
+             /usr/local/bin to the PATH a non-interactive SSH session gets,
+             or install gh somewhere on it.
 ? rg         Could not be read.
 ```
 
@@ -897,8 +910,9 @@ not listed.
   updates; `unreachable` round-trips.
 - **`recordToolFact` (the per-tool merge)** — a one-tool fact for `gh` updates
   `gh` in a machine that already has a 5-tool result and leaves the other four
-  untouched, with **their** `checked_at` preserved (CTO Q1); a fact for a tool
-  the machine had no entry for adds it.
+  untouched, with **their** `tsCheckedAt` preserved; the machine's `tpCheckedAt`
+  is the newest of its tools'; a fact for a tool the machine had no entry for
+  adds it.
 - **`toolFactFromRecorded` (pure)** — reads `missing_tool` out of `orRecorded`;
   an `orRecorded` without it yields `Nothing`.
 - **Exit 127 (remote)** — `runReal` returns `Right` with `[exit code: 127]` (the
@@ -918,6 +932,9 @@ not listed.
   (asserted with a runner that would fail the test if called); Test connection
   carries `tools` on success and `null` on failure; an unsaved machine is not
   recorded.
+- **Frontend, the in-flight and 429 copy** — the Check tools button reads
+  "Checking…" and is disabled while a check runs; the 429 renders the pinned
+  sentence verbatim; a failed check keeps the previous result on screen.
 - **Frontend, nothing is disabled (Done #9)** — with a missing tool in the list,
   `Save changes` stays enabled and a session still starts on that machine.
 - **Frontend** — the Tools list renders ✓ / ✗ / ? per state with the rendered
@@ -955,19 +972,21 @@ never-checked machine is *unknown*. No summary wording is changed.
 | 1 (rev 1) | NEEDS_REVISION | NEEDS_REVISION | timed out | timed out | errored |
 | 2 (rev 2) | — | — | NEEDS_REVISION | NEEDS_REVISION | errored |
 | 3 (rev 3, alone) | — | — | — | — | **APPROVED** |
-| 4 (rev 3.1) | **APPROVED** | NEEDS_REVISION (2, fixed) | NEEDS_REVISION (1, fixed) | errored (keyfile) | — |
-| 5 (rev 3.2, alone) | — | — | — | NEEDS_REVISION (5, fixed here) | — |
+| 4 (rev 3.1) | **APPROVED** | NEEDS_REVISION | NEEDS_REVISION | errored (keyfile) | — |
+| 5 (rev 3.2, alone) | — | — | — | NEEDS_REVISION | — |
+| 6 (rev 3.3–3.4, alone) | — | — | — | **APPROVED** | — |
 
-**The gate has not passed yet.** Security and the PM have approved; revision
-3.2's Architecture/Design findings were fixed in this revision and the CTO's
-five blockers are fixed here. What is outstanding is a **confirming verdict from
-the Designer, Architect and CTO on revision 3.3** — each has returned
-NEEDS_REVISION on the immediately preceding revision and not yet re-reviewed.
+**Two of five have approved: the CTO and Security.** The PM approved at
+revision 3.1. The Designer's round-6 blocker (per-tool `checked_at` had no home
+in the type) is fixed in this revision, and the Architect's round-4 blocker
+(the `parseToolProbe` signature contradiction) was fixed in 3.2 and re-checked.
+
+Still outstanding: a confirming Designer verdict on the fix above, and a
+confirming Architect verdict since revision 3.2.
 
 The pattern is worth recording: **running one reviewer at a time is what
 works.** Every parallel round lost at least one agent to the same locked
-keyfile (`~/.seal/keys/machines/askpass`); the two solo runs (Security, CTO)
-both returned verdicts.
+keyfile (`~/.seal/keys/machines/askpass`); every solo run returned a verdict.
 
 ## 15. Not designed (declared, not hidden)
 
