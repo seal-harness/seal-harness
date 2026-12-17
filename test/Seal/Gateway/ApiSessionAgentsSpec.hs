@@ -11,7 +11,9 @@ import Data.Text qualified as T
 import Data.Time (UTCTime(..), fromGregorian)
 import Data.Vector qualified as V
 import Network.HTTP.Types (methodGet)
+#if !defined(REMOTE_ONLY_UNTRUSTED)
 import Network.Wai (Application)
+#endif
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)

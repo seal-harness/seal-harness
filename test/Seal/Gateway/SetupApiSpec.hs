@@ -395,6 +395,18 @@ spec = describe "Seal.Gateway.Setup API" $ do
 
   describe "POST /api/setup/local-execution" $ do
 
+#if defined(REMOTE_ONLY_UNTRUSTED)
+    -- A hardened build can only record "no local": allow=true is refused.
+    it "200: records allow_localhost false with the marker" $
+      withHarness defaultHarness { hcReached = 1 } $ \h -> do
+        (status, _, body) <- runAppBody (hApp h)
+          =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": false}"
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` hasBoolField "allow_localhost" False
+        body `shouldSatisfy` hasBoolField "local_execution_recorded" True
+        Right sec <- loadSecurityConfig (securityFilePath (hPaths h))
+        scUntrustedExec sec `shouldBe` Just (UntrustedExecFileConfig False True)
+#else
     it "200: records allow_localhost true with the marker" $
       withHarness defaultHarness $ \h -> do
         (status, _, body) <- runAppBody (hApp h)
@@ -404,6 +416,7 @@ spec = describe "Seal.Gateway.Setup API" $ do
         body `shouldSatisfy` hasBoolField "local_execution_recorded" True
         Right sec <- loadSecurityConfig (securityFilePath (hPaths h))
         scUntrustedExec sec `shouldBe` Just (UntrustedExecFileConfig True True)
+#endif
 
 #if defined(REMOTE_ONLY_UNTRUSTED)
     -- A hardened build has no local executor, so asking for local execution is
@@ -470,12 +483,12 @@ spec = describe "Seal.Gateway.Setup API" $ do
         statusCode (responseStatus r2) `shouldBe` 400
 
     it "409: the second call is refused and the file is unchanged" $
-      withHarness defaultHarness $ \h -> do
-        r1 <- runApp (hApp h) =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": true}"
+      withHarness defaultHarness { hcReached = 1 } $ \h -> do
+        r1 <- runApp (hApp h) =<< postJson "/api/setup/local-execution" [] firstBody
         statusCode (responseStatus r1) `shouldBe` 200
         wasOnDisk <- TIO.readFile (securityFilePath (hPaths h))
         (status2, _, body2) <- runAppBody (hApp h)
-          =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": false}"
+          =<< postJson "/api/setup/local-execution" [] secondBody
         statusCode status2 `shouldBe` 409
         body2 `shouldSatisfy` contains "\"code\":\"setup_recorded\""
         body2 `shouldSatisfy` contains "security.toml"
@@ -494,7 +507,7 @@ spec = describe "Seal.Gateway.Setup API" $ do
     it "500: a write failure answers with a fixed sentence carrying no path" $
       withHarness defaultHarness { hcRecordFails = True } $ \h -> do
         (status, _, body) <- runAppBody (hApp h)
-          =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": true}"
+          =<< postJson "/api/setup/local-execution" [] firstBody
         statusCode status `shouldBe` 500
         body `shouldSatisfy` (not . contains (T.pack (spHome (hPaths h))))
         body `shouldSatisfy` contains "could not be written"
@@ -1214,3 +1227,19 @@ recordLocalExecution config paths secRef allow
                 Right fresh -> writeIORef secRef (Right fresh)
                 Left _ -> pure ()
               pure (Right (Right value))
+
+-- | The answer a build can record: a hardened build refuses @true@.
+#if defined(REMOTE_ONLY_UNTRUSTED)
+firstBody :: ByteString
+firstBody = "{\"allow_localhost\": false}"
+#else
+firstBody :: ByteString
+firstBody = "{\"allow_localhost\": true}"
+#endif
+
+-- | A second, DIFFERENT answer for the 409 case. It is @false@ in BOTH builds:
+-- a hardened build cannot even ask for @true@ (422 hardened_build precedes the
+-- marker check), and in the default build the first call recorded @true@, so
+-- @false@ is still a change the marker must refuse.
+secondBody :: ByteString
+secondBody = "{\"allow_localhost\": false}"
