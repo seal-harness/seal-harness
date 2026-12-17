@@ -24,6 +24,7 @@ import Seal.Config.Security
   , VaultKeyFields (..), WriteMode (..), hasLegacyLayout, loadSecurityConfig
   , gatewayConfigFromSecurity, openUniqueTemp, saveSecurityConfig, tomlKeyPaths
   , untrustedExecConfigFromSecurity, updateAccessControlSection
+  , LocalExecutionRefusal (..), updateAllowLocalhostSection
   , updateSecurityConfig, updateVaultKeySection )
 import Seal.Gateway.Config
   ( GatewayConfig (..), PartialGatewayConfig (..), defaultGatewayConfig )
@@ -364,6 +365,53 @@ spec = describe "Seal.Config.Security" $ do
         hClose h2
         removeFile p1
         removeFile p2
+
+  describe "updateAllowLocalhostSection" $ do
+
+    it "records allow_localhost and the marker in one write" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        TIO.writeFile path "vault_key_type = \"x25519\"\n"
+        result <- updateAllowLocalhostSection path (\_ -> Right False)
+        result `shouldBe` Right (Right False)
+        Right cfg <- loadSecurityConfig path
+        scUntrustedExec cfg `shouldBe` Just (UntrustedExecFileConfig False True)
+
+    it "a refusal writes nothing (byte-identical file)" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        let original = "[untrusted_execution]\nallow_localhost = false\nlocal_execution_recorded = true\n"
+        TIO.writeFile path original
+        result <- updateAllowLocalhostSection path (\_ -> Left LocalExecutionRecorded)
+        result `shouldBe` Right (Left LocalExecutionRecorded)
+        TIO.readFile path `shouldReturn` original
+
+    it "keeps every other section intact (round-trip assertion)" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        let cfg = defaultSecurityConfig
+              { scUntrustedExec = Just (UntrustedExecFileConfig True False)
+              , scAccessControl = Just (AccessControlFileConfig (Just "passkey") Nothing Nothing)
+              }
+        saveSecurityConfig path cfg PreserveCredentials `shouldReturn` Right ()
+        result <- updateAllowLocalhostSection path (\_ -> Right False)
+        result `shouldBe` Right (Right False)
+        Right back <- loadSecurityConfig path
+        scAccessControl back `shouldBe` scAccessControl cfg
+        scVaultPath back `shouldBe` scVaultPath cfg
+        scUntrustedExec back `shouldBe` Just (UntrustedExecFileConfig False True)
+
+    it "the marker survives a second load, so a second call can refuse" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        TIO.writeFile path "vault_key_type = \"x25519\"\n"
+        _ <- updateAllowLocalhostSection path (\_ -> Right True)
+        -- The second callback decides from what is on disk: the marker is set.
+        result <- updateAllowLocalhostSection path $ \cfg ->
+          case scUntrustedExec cfg of
+            Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
+            _ -> Right False
+        result `shouldBe` Right (Left LocalExecutionRecorded)
 
   describe "updateVaultKeySection" $ do
 
