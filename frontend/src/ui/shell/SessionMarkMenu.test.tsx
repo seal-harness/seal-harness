@@ -26,6 +26,13 @@ it('opens on a mouse pointer entering the control, and closes when it leaves', (
   expect(screen.queryByRole('group', { name: 'Set session status' })).toBeNull()
 })
 
+it('shows the marks it is given: a row already On hold offers Done and Abandoned only', () => {
+  const { button } = show({ marks: ['done', 'abandoned'] })
+  enter(button, 'mouse')
+  const panel = screen.getByRole('group', { name: 'Set session status' })
+  expect(Array.from(panel.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Done', 'Abandoned'])
+})
+
 // Plan Gate round 1: the pointer crosses from the control DOWN INTO the panel.
 it('stays open while the pointer moves from the control into the panel', () => {
   const { button } = show()
