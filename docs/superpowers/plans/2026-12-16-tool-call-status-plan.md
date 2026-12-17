@@ -4,7 +4,7 @@
 **Requirements**: `docs/superpowers/requirements/2026-12-16-tool-call-status-requirements.md` (frozen, operator-approved 2026-12-16)
 **Branch**: `web/tool-call-status-464`
 **Date**: 2026-12-16
-**Plan Review Gate**: pending (round 1 not yet run — see "Gate status" at the end)
+**Plan Review Gate**: round 1 — 1 FAIL (fixed), 2 reviewers never completed; see "Gate status" at the end
 
 Method: strict TDD per unit. Each unit's RED test is written and **run against
 the pre-unit tree, with the recorded failure in the commit message**, before its
@@ -106,7 +106,10 @@ the pair `(ContentBlock, Bool)` — the block, and whether the call was
 interrupted: `True` when the dispatch error is `ExecFailed txt` with
 `txt == renderToolError name ToolAborted` (`Seal.Tools.Timeout:151`, built at
 `Dispatch.hs:146`/`:196`), `False` otherwise. `results` keeps its list of
-blocks for the conversation; `interrupted` is the set of ids so marked.
+blocks for the conversation (`fst`-ing the pairs at `Loop.hs:684`, `:706`, and
+the second clause `dispatchOne other = pure other` at `Loop.hs:948` becomes
+`pure (other, False)` — the change is local to this module, no other caller);
+`interrupted` is the set of ids so marked.
 
 Both results writes then build the entry's meta with
 `withTally (tallyOf interrupted toolUses results) Map.empty` in place of
@@ -173,7 +176,8 @@ the results entry, not to the request envelope.
   `GET /api/sessions` carries `"toolCalls": {"ok":…,"failed":…}`; `null` when
   none. No `SessionJson` spec exists, so this is its home.
 
-**GREEN**: the field, the projection, the `noFacts` line.
+**GREEN**: the field, the projection, the `noFacts` line and the positional
+`Nothing Nothing …` at `Transcript.hs:1072`.
 
 **DoD**: `make check` green; red-first per case; a second read of
 `entries.jsonl` is **not** added (grep the diff for `readFileTextStrict`).
@@ -305,4 +309,12 @@ design's §7).
 | Completeness | timed out (600 s) | orchestrator pass, after the Scope fix: found the **second** construction site of `SessionEntryFacts` (`Transcript.hs:1072`, positional `Nothing Nothing …`), added the Done-when → plan mapping table, and noted the repeat-blocked test needs a fresh `aeRepeatTrack` and four identical in-scope calls (`RepeatDetect:93-94`) |
 
 Round 1 therefore has **no PASS from an independent reviewer**. Completeness
-was re-spawned on the revised plan; its verdict is pending.
+was re-spawned on the revised plan and **timed out again at 600 s**; the
+sub-agent runtime is not usable in this session (two different failure modes:
+the `askpass` host lock and 600 s timeouts). The three axes were each covered
+by an orchestrator pass instead, with the findings above.
+
+**The gate has not passed.** Its independent-completeness and
+independent-feasibility verdicts are still owed; the operator has chosen to
+proceed on the orchestrator's own passes, which is recorded here rather than
+papered over.
