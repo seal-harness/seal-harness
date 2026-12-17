@@ -49,6 +49,13 @@ The target is `/files?path=` followed by the file's path. Two rules:
 Link the file you want opened, and name it in the link text. A path you
 merely read, or one inside an error message, is better as inline code.
 
+Writing the bare path as the target — `[report.md](/Users/you/work/report.md)`
+— is still wrong to write, though it now opens too: a reply drawn in the
+web app turns a root-relative link that is not an app address into the Files
+page's address for it. Write the `/files?path=` form anyway; it says what
+you meant, and it also works where a reply is not drawn (a file's own
+Markdown shows links as text).
+
 The page shows the file but not its folder: the folder tree is rooted at `/`
 and won't open into `~/.seal/`, where workdirs live. It also warns the
 directory "contains sensitive files" — that is the `.seal` in the path, not
