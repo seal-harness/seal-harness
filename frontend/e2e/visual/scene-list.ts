@@ -211,20 +211,10 @@ scenes.push(
     },
     ready: heading('Seal Harness is almost ready'),
   },
-  {
-    name: 'Onb5Machines.light',
-    path: '/',
-    api: { ...connectAnswers({ status: 200, body: {} }, { ok: true, cause: null, models: 38, verified: true, latencyMs: 212 }), 'GET /api/repos': [] },
-    stream: {},
-    act: async (page) => {
-      await saveKey(page)
-      // The repository step's Continue leads to the optional machine step.
-      await page.getByRole('button', { name: 'Not now' }).click()
-      await expect(page.getByRole('heading', { level: 1, name: 'Add a machine' })).toBeVisible({ timeout: 20_000 })
-    },
-    ready: heading('Add a machine'),
-  },
 )
+// No scene draws the optional machine step (step 5 of 5): a scene is compared
+// with a reference drawn from the design, and the design's pages end at the
+// final check.
 
 // The narrow layouts: under 1,100 px the session list opens from the top bar; under 800 px list and editor are two steps.
 const agentsApi = {
