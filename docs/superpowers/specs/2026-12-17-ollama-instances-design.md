@@ -692,19 +692,42 @@ shows the calm line for readability.
 
 ### 7.3 `ProviderEditor.tsx` — the instance's own editor
 
-This file has the same defect and the design must say so explicitly (an
-earlier draft only named the label/kind and the Remove dialog):
+**The predicate for "is the built-in Ollama" is `p.name === 'ollama'`, never
+`p.type === 'ollama'`.** An instance has `type: 'ollama'` *and* its own name,
+so a type test gives the built-in the instance's sentence and the instance the
+built-in's. Every branch below uses the name.
+
+This file has the same defect as the Add form and the design must say so
+explicitly (an earlier draft only named the label/kind and the Remove dialog):
 
 - `:104` chooses `placeholder="https://models.example.com/v1"` when
   `p.requiresBaseUrl` is true — which is **true for an Ollama instance** — so
-  the `/v1` placeholder shows in the editor too. It must pick on the instance's
-  kind (`p.type === 'ollama'` → `http://arrakis.local:11434`).
+  the `/v1` placeholder shows in the editor too. Pick on the instance's kind
+  (`p.type === 'ollama'` → `http://arrakis.local:11434`; the built-in keeps its
+  own branch).
 - **`:91` says `Ollama on this machine needs no key.` whenever
   `p.auth === 'keyless'`** — which is exactly an instance at a non-cloud
-  address (§4.3), so its editor would name the wrong machine (found while
-  checking the Designer round-3 findings; reachable, and in scope). For an
-  instance the line reads `This Ollama needs no key.`; the built-in keeps the
-  existing sentence.
+  address (§4.3). For an instance the line reads `This Ollama needs no key.`;
+  the built-in keeps the existing sentence.
+- **The whole `keyless` branch is wrong for an instance, not just `:91`.**
+  `keyless` is `p.auth === 'keyless'` (`:50`), true for an instance too, so:
+  - `:131` labels its only destructive button **`Reset to defaults`** and
+    `:52` calls `page.reset` — which (`providers.ts:247`) leaves the selection
+    pointing at the provider it just removed — instead of the remove path
+    (`page.remove`, `:252`, which clears the selection). An instance must take
+    the **remove** path: its button reads `Remove provider`, the dialog is
+    `Remove {name}?`, and its section goes with it (§6.3).
+  - `:136`'s dialog says Seal "uses Ollama **on this machine** with its own
+    default model again" — the same wrong-machine claim as `:91`, and it is
+    also *false*: the built-in's Reset keeps `[providers.ollama]`'s section and
+    resets its address, whereas an instance has no built-in to fall back to.
+
+  So the predicate for **all six** `keyless` branches — `:52` (which path),
+  `:58` (whether the form re-reads after), `:121` (the failure title),
+  `:131` (the button label), `:133` and `:136` (the dialog) — becomes
+  `p.name === 'ollama'` rather than `keyless`. `p.auth === 'keyless'` stays
+  what it is for the keyless note at `:91` (an instance at a non-cloud address
+  genuinely needs no key — only the *sentence* changes).
 - `:106` gives the hint `Where your server answers.` when `requiresBaseUrl`.
   The contract fixes no string for the editor, so this is a design choice: for
   an Ollama instance it reads `Where Ollama answers.` — the word "server" is
@@ -771,7 +794,7 @@ this reason.
 | `frontend/src/core/settings/providers.ts` | form value, `offerable`, `newProviderProblem`, `newProviderBody`, `hasAddress`, `isCustom` |
 | `frontend/src/core/api/providers.ts` | `NewProvider.type` union |
 | `frontend/src/ui/settings/NewProviderEditor.tsx` | option ternary, per-kind `COPY` record (§7.2: placeholder, key hint, model hint), `custom` kept for the Name field only |
-| `frontend/src/ui/settings/ProviderEditor.tsx` | `:91` keyless sentence, `:104` placeholder per kind, `:106` editor hint, `:145` remove-dialog clause (§7.3) |
+| `frontend/src/ui/settings/ProviderEditor.tsx` | `:91` keyless sentence; the `keyless` branches `:52,58,121,131,133,136` re-predicated on `p.name === 'ollama'`; `:104` placeholder per kind; `:106` editor hint; `:145` remove-dialog clause (§7.3) |
 | `src/Seal/Providers/OllamaReadinessProbe.hs` (comments) | rule 3 at `:19-23` ("at most one in-flight probe /globally/") — per-key now (§5.1) |
 | `test/Seal/Providers/OllamaReadinessProbeSpec.hs` (comments) | `:101` and `:179` "caps in-flight probes at one GLOBALLY" — per-key now |
 | **tests: 17 files touch `adOllamaReadiness`, 7 touch `prOllamaReadiness`, 1 file (9 sites) touches `oprReadiness`** | the harness helpers `noOllamaReadiness` (`test/Seal/TestHelpers/ApiTestHarness.hs:149-150`) and `prOllamaReadiness` defaults become `\_ -> pure RdPending`, which absorbs 37 of 40 `adOllamaReadiness` and all `prOllamaReadiness` sites with **no per-test edit**; the remaining: `ApiProvidersReadinessSpec.hs:36,174,193` (`\_ -> pure r` etc.), `ProviderSpec.hs:119,129,146`, and `OllamaReadinessProbeSpec.hs` (9 `oprReadiness probes` sites: 144, 151, 164, 200, 230, 255, 263, 454, 456) |
@@ -887,11 +910,19 @@ this reason.
      `base_url: 'http://arrakis.local:11434'`, with no `/v1` appended (a stray
      `/v1` is the specific failure the requirements cite for the generic path).
 22c. `changeProblem` refuses an empty address for a `requiresBaseUrl` provider
-     (the instance), so Save cannot be a silent no-op.
+     — asserted for **both** an Ollama instance and a generic
+     `openai-compatible` instance, since §7.1 widens the rule to cover the
+     kind it was found on.
 23. A provider row with `type: 'ollama'` and a readiness badge renders it.
 23b. An Ollama instance's editor says `This Ollama needs no key.` (not
      "on this machine"), and its Address field carries the non-`/v1`
      placeholder.
+23c. An Ollama instance's only destructive button reads **`Remove provider`**
+     (not `Reset to defaults`), its dialog is `Remove {name}?`, and after it
+     the selection is cleared — the predicate on every `keyless` branch is
+     `p.name === 'ollama'`. The built-in still shows `Reset to defaults`.
+23d. The built-in `ollama` keeps its existing keyless sentence and Reset
+     dialog (guards for the name-vs-type predicate).
 
 **Guards (pass today, must stay green)**
 

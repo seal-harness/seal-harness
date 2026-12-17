@@ -155,3 +155,29 @@ closed).
 
 Round 4 re-runs the two reviewers that returned NEEDS_REVISION against the
 revised text.
+
+---
+
+# Round 4 triage
+
+| Reviewer | Verdict | Findings |
+|---|---|---|
+| Product Manager | **APPROVED** | 1 suggestion |
+| Designer | NEEDS_REVISION | 1 blocker, 1 suggestion |
+
+| # | Finding | Reviewer | Bucket | Action |
+|---|---|---|---|---|
+| 1 | The whole `keyless` branch is wrong for an instance, not just `:91`: `:131` labels its only destructive button `Reset to defaults`, `:52` calls `page.reset` (leaving the selection dangling), `:136` says "uses Ollama on this machine with its own default model again" | Designer B1 | IN SCOPE | §7.3 — all six `keyless` branches (`:52,58,121,131,133,136`) re-predicated on `p.name === 'ollama'` |
+| 2 | The `:91` fix is only correctly scoped if the predicate is `p.name === 'ollama'` (an instance also has `p.type === 'ollama'`) | Designer S2 | IN SCOPE | §7.3 — the predicate is stated once, at the top |
+| 3 | Nothing pins the widened `changeProblem` rule for the generic kind | PM S1 | IN SCOPE | §10 test 22c asserts both kinds |
+
+## Round 4 counts
+
+| Bucket | Count |
+|---|---|
+| IN SCOPE — design defect | 3 |
+| CONSTRAINT CORRECTION | 0 |
+| PRE-EXISTING | 0 |
+| NEW REQUIREMENT | 0 |
+
+Product Manager APPROVED round 4. Round 5 re-runs the Designer only.
