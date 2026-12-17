@@ -4,7 +4,7 @@
 <!-- design: docs/superpowers/specs/2026-12-17-setup-wizard-machines-step-design.md (rev 5, design gate PASSED 5/5) -->
 <!-- plan: docs/superpowers/plans/2026-12-17-setup-wizard-machines-step-plan.md (rev 4, plan gate PASSED 3/3) -->
 <!-- branch: feat/setup-machines-step -->
-<!-- status: in-progress -->
+<!-- status: completed -->
 <!-- approved: 2026-12-17 (operator: executed via orchestrated execution) -->
 
 ## Canonical documents

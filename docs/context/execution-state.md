@@ -21,7 +21,7 @@
 | WU-4 | COMPLETE | 3f8b3cf | frontend flow + API client (tolerant decode, machines page, setLocalAllowed) |
 | WU-5 | COMPLETE | 01455b3 | the machine page, the local-execution card, 5-step rail/eyebrows/bar, DoneStep Machines row |
 | WU-6 | COMPLETE | c1b91a1 | e2e 43 + walkers; Onb5Machines scene; visual refs are linux-only |
-| WU-7 | IN-PROGRESS | — | docs, issues (#470, #471 filed), hardened build running, PR |
+| WU-7 | COMPLETE | 30d3b56 + 64defa5 + docs | docs, issues (#470, #471, #472), hardened green, PR #474 (draft) |
 
 ## Verified at HEAD (before WU-7)
 - Haskell: 6759 examples, 0 failures; hlint No hints; `make build` green.
