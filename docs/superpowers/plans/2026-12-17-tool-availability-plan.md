@@ -69,6 +69,8 @@ probeCommand' src/ test/`):
 |---|---|
 | `src/Seal/Tools/Exec/MachineProbe.hs:92` | `probeCommand` CAF → `probeCommandFor` |
 | `src/Seal/Tools/Exec/MachineProbe.hs:132,196` | `mkShellCommand probeCommand` call sites |
+| `src/Seal/Tools/Exec/MachineProbe.hs:130-138` | `probeOperatingSystem` — keeps **no** need list (it asks the OS only, `probeCommandFor []`), so `MachineProbeSpec.hs:61,65,69` stay compiling |
+| `test/Seal/Tools/Exec/MachineProbeSpec.hs:61,65,69` | only if `probeOperatingSystem` changes arity (it does not) |
 | `src/Seal/Tools/Exec/MachineProbe.hs:168` | `probeMachineConnection` signature |
 | `src/Seal/Gateway/API.hs:2921` | the one production call |
 | `test/Seal/Tools/Exec/MachineProbeSpec.hs:15,46,50,51,57,72,74` | imports + `probeCommand` tests (incl. `:57`) + the one test call |
@@ -82,15 +84,18 @@ homes without touching its 38 construction sites:
 | need | home | precedent |
 |---|---|---|
 | the per-machine single-flight slot | a module-level `MVar (Set MachineName)` via `unsafePerformIO` + `{-# NOINLINE #-}`; the name is **removed in a `finally`**, so a leaked slot cannot 429 forever | `machinesWriteLock` (API.hs:2060-2062), `machineKeysLock` (MachineKeys.hs:54-56) |
-| `InstallFacts` | computed by one `IO InstallFacts` helper *inside* `API.hs`, reading `adRepoRegistry` → `rrhList`, `loadRuntimeConfig (srConfigPath (adSessionRuntime deps))` → `rcChannels`, `adSecurityConfig` → `scVaultKeyType`, and `loadMachinesConfig (adPaths deps)` → `ifRemoteMachine` | those fields already exist on `ApiDeps` (API.hs:266, 282, 358) and `loadMachinesConfig` is already called by the machine handlers (API.hs:2840) |
+| `InstallFacts` | computed by one `IO InstallFacts` helper *inside* `API.hs`, from: `adRepoRegistry` → `rrhList` → `ifRepoCreds`; `loadMachinesConfig (adPaths deps)` → `ifRemoteMachine` (already called at API.hs:2840); `loadRuntimeConfig (srConfigPath (adSessionRuntime deps))` → `rcChannels` → `ifSignalChannel` **and** `rcWeb` → `ifWebSearchDocker` (the searxng provider is the configured one with a `Nothing`/localhost `wscSearXngUrl`, as TurnEngine.hs:396-405 derives it); `adSecurityConfig` → `scVaultKeyType` | those fields already exist on `ApiDeps` (API.hs:266, 282, 358) |
 | **the remote probe runner (the test seam)** | `fromMaybe mkRealRemoteRunner (sdRemoteRunner =<< adSend deps)` — the **existing** test seam; `ApiTestHarness`'s `atoFakeRemoteRunner` already sets it (ApiTestHarness.hs:659) | `sdRemoteRunner :: Maybe RemoteRunner` (Send.hs:259-263) |
-| **the local probe runner (the test seam)** | **exported `handleMachineToolsWith :: ApiDeps -> MachineName -> ToolProbeRunner -> …`**, with `handleMachineToolsPost deps n = handleMachineToolsWith deps n mkRealProbeRunner`; unit tests call `…With` directly with a fake | the same shape as `handleMachineToolsPost`; no `ApiDeps` change |
+| **the local probe runner (the test seam)** | **exported `handleMachineToolsWith :: ApiDeps -> MachineName -> ToolProbeRunner -> …`**, with `handleMachineToolsPost deps n = handleMachineToolsWith deps n (mkLocalProbeRunner root)`; unit tests call `…With` directly with a fake | the same shape as `handleMachineToolsPost`; no `ApiDeps` change |
+| **where the local runner's `WorkspaceRoot` comes from** | `mkLocalProbeRunner :: WorkspaceRoot -> ToolProbeRunner` builds it with `mkLocalUntrustedIO` (UntrustedIO.hs:290) + `uioShellExec` — the untrusted-plane executor, NOT `Local.runFixedArgv`. The root is obtained the way `handleSessionAgents` already does it: `cachedSessionExec … → seWorkspaceRoot` (Workdir.hs:236; API.hs:3220). **`runLocalFixedArgvEnv` is not exported** (UntrustedIO.hs:26-46), so this is the only route | `seWorkspaceRoot` on `SessionExec` |
 
-**So the injection seams need no new field.** The remote path reuses
-`sdRemoteRunner` (route-level tests with a fake harness get it for free); the
-local path is injected through the exported `…With` function. `apiApp`-level
-tests for `local` therefore see the real local runner and assert only the
-response shape.
+**So the injection seams need no new `ApiDeps` field.** The remote path reuses
+`sdRemoteRunner` — **only when the harness opts in** (`atoFakeRemoteRunner =
+True`; it defaults `False`, ApiTestHarness.hs:273/626, so a new spec must set it
+or the route builds `mkRealRemoteRunner` and really sshs). The local path is
+injected through the exported `…With` function, whose production runner is
+`mkLocalProbeRunner root` above. `apiApp`-level tests for `local` see that real
+runner and assert only the response shape.
 
 `ApiDeps` is **not** changed by this plan. (If it were, 38 construction sites —
 3 in `src/`, 35 in `test/`, incl. `ApiTestHarness.hs:677` — would all need the
@@ -108,7 +113,11 @@ plus any exhaustive match).
 
 ### U1 — a remote exit 127 is the remote command's exit code, not "unreachable"
 
-**Files**: `src/Seal/Tools/Exec/Remote.hs`, `test/Seal/Tools/Exec/RemoteSpec.hs`
+**Files**: `src/Seal/Tools/Exec/Remote.hs`, `src/Seal/Tools/Exec/Types.hs`
+(`exitCodeOf`), `src/Seal/Tools/Exec/FileExplorer.hs` (the five guarded sites +
+`remoteResolveHome`), `src/Seal/Session/Workdir.hs` (the mkdir arm),
+`test/Seal/Tools/Exec/RemoteSpec.hs`, `test/Seal/Tools/Exec/FileExplorerSpec.hs`,
+`test/Seal/Config/WorkdirSpec.hs`
 
 **RED**: rewrite `RemoteSpec.hs:244` to assert the *correct* behaviour and watch
 it fail on the current tree:
@@ -134,23 +143,36 @@ through to `ExitFailure n → Right (formatExitResult n out err)` — what
 **Do not touch** `runRealBytes` / `runRealStream` (Remote.hs:350-356, 403-410):
 the design scopes this to `runReal` only.
 
-**One caller does not tolerate a non-zero exit — U1 must fix it.**
-`ensureRemoteSessionWorkdir` (`src/Seal/Session/Workdir.hs:181-187`) matches
-`Right _ -> Right remoteWd`, `Left e -> Left (WdRemoteMkdirFailed …)`. Deleting
-the 127 arm flips a remote `mkdir -p` that exits 127 from `Left` to `Right`, so
-the session would proceed believing the workdir exists. **U1 adds a test in
-`test/Seal/Config/WorkdirSpec.hs`** (the existing file: `describe
-"ensureRemoteSessionWorkdir"` is at :153; a fake runner answering 127 on the mkdir
-command must still refuse the session — `Left (WdRemoteMkdirFailed _)`) and makes
-that arm reject a 127 (`Right out -> if "[exit code: 127]" `T.isInfixOf` out then
-Left … else Right remoteWd` — the same substring idiom `patchExitAnnotation`
-already uses at UntrustedIO.hs:646-655; there is no structured exit code on this
-path). The design's §8.1 was already corrected (it now names this caller as
-the one that does NOT tolerate it).
+### U1 has a wider blast radius — it must cover every `runRemoteShell` caller
 
-The other two named callers really do tolerate it: `uioProcessKill`
-(UntrustedIO.hs:1567-1569) discards via `const (Right ())`, and
-`tryCodegraphInit`'s gate (Repo.hs:601-604) only checks `Left`/`Right`.
+`runRemoteShell` has **21 `src/` callers**, and at least seven consume `Right out`
+as *content*, not as an exit annotation. Deleting the 127 arm hands them a
+stripped `[exit code: 127]` line where they used to get `Left`:
+
+| caller | what a 127 now becomes | verdict |
+|---|---|---|
+| `FileExplorer.hs:554,589,649,737,906` | the annotation is parsed as file names / paths | **must guard** |
+| `FileExplorer.hs:714` (`remoteResolveHome`) | **caches `[exit code: 127]` as `$HOME`** — a wrong answer that persists | **must guard** |
+| `Session/Workdir.hs:181-187` (`ensureRemoteSessionWorkdir`) | `Right remoteWd` — the session proceeds believing the workdir exists | **must guard** |
+
+**U1's shape changes: it adds ONE shared helper, not seven patches.**
+
+```haskell
+-- in Seal.Tools.Exec.Types (beside formatExitResult):
+-- the exit code formatExitResult annotates, read back out of the text.
+exitCodeOf :: Text -> Maybe Int     -- "[exit code: N]" → Just N
+```
+
+Every one of those seven sites gets `Right out | exitCodeOf out == Just 127 →
+Left …` (FileExplorer: `FeExec "command not found on the machine"`;
+Workdir: `WdRemoteMkdirFailed`). U1's Files list therefore also names
+**`src/Seal/Tools/Exec/FileExplorer.hs`** and
+**`test/Seal/Tools/Exec/FileExplorerSpec.hs`**, and its RED includes one case
+per guarded site. The two callers that genuinely tolerate a 127 stay as they are:
+`uioProcessKill` (UntrustedIO.hs:1567-1569, `const (Right ())`) and
+`tryCodegraphInit`'s `command -v` gate (Repo.hs:601-604).
+
+The design's §8.1 is corrected to match (it said "one caller").
 
 **DoD**: `make check` green; the rewritten `RemoteSpec` case fails before the
 change and passes after; 255 still classified; a spawn `IOError` still
@@ -320,10 +342,18 @@ ceiling (per machine slot), the OpenApi arms.
 ### U8 — `SETUP_REPO` says which tool, and records what it learned
 
 **Files**: `src/Seal/ISA/Ops/Repo.hs`, `src/Seal/Core/TurnEngine.hs`,
+**`src/Seal/Tools/Exec/UIOGit.hs`** (a `uioCdMachine :: UIO MachineName`
+accessor on the `uioCdCloneDeps` pattern — `CloneDeps` has no machine field and
+`Seal.Tools.Exec.UIO` exports no machine accessor, so this is the one new seam),
 `test/Seal/ISA/Ops/RepoSpec.hs`, `test/Seal/ISA/DispatchSpec.hs`
-(**existing** — the `SETUP_REPO` transcript/hook assertions live there; there is
-no `test/Seal/Core/TurnEngineSpec.hs`), `test/Seal/Tools/StateSpec.hs` (U5's,
-for the merge the hook calls)
+(**existing** — the `SETUP_REPO` transcript/hook assertions live at :429-454;
+there is no `test/Seal/Core/TurnEngineSpec.hs`), `test/Seal/Tools/StateSpec.hs`
+(U5's, for the merge the hook calls)
+
+**The machine name comes from `uioCdMachine`** (§8.2's text says "`gh` is not on
+**tokyo's** PATH", so `CloneMissingTool` needs the name and `cloneRepoIO` has
+none). `uioCdMachine = UIO $ asks (rtSession . uieMachines)` sits beside
+`uioCdCloneDeps` (UIOGit.hs:64-65).
 
 **RED**:
 - a fake runner answering 127 on the `gh` branch yields `CloneMissingTool`,
@@ -352,8 +382,13 @@ naming tool and machine with the rendered message; optional needs excluded from
 `overallOf` reads `attention`.
 
 **GREEN**: `_healthSources_tools :: IO (Maybe (Map MachineName ToolProbe))` at
-the three construction sites (Serve.hs:444, HealthSpec.hs:33,
+the three construction sites (Serve.hs:445, HealthSpec.hs:33-34,
 SetupApiSpec.hs:708), `toolsCheck`.
+
+**The existing `HealthSpec` `"ok"` fixture breaks** — `sources` (:34) would read
+`tools_not_checked` → `CheckNotChecked` and the assertions at :55/:68/:69 fail.
+U9 updates that fixture to a `Just` map whose every needed tool is `ToolOk`
+(so `tools_ok`), and the field must be in every `HealthSources` literal.
 
 ---
 
