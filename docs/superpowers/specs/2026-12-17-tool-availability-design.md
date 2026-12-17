@@ -755,13 +755,22 @@ remedy — so the named remedy is the clone path's, below.
 The callers that read `Right _` as success and will now read a 127 that way are
 named here so the change is stated, not discovered:
 
-- **`ensureRemoteSessionWorkdir` (Session/Workdir.hs:181-187) does NOT tolerate
-  it, and PR 1 must fix it.** It matches `Right _ -> Right remoteWd`, so a failed
-  remote `mkdir -p` that exits 127 would flip from an error to success and the
-  session would proceed believing the workdir exists. PR 1 makes that arm reject
-  a 127 (and adds the WorkdirSpec test). *An earlier revision of this section
-  claimed all three callers tolerated a non-zero exit; that was wrong for this
-  one — caught by the plan review gate.*
+- **Seven callers do NOT tolerate it — PR 1 fixes all seven with one shared
+  helper.** `runRemoteShell` has 21 `src/` callers; these consume `Right out` as
+  content, so deleting the 127 arm hands them a `[exit code: 127]` line where
+  they used to get `Left`:
+  - `FileExplorer.hs:554,589,649,737,906` — the annotation would be parsed as
+    file names / paths;
+  - **`FileExplorer.hs:714` (`remoteResolveHome`) — would cache
+    `[exit code: 127]` as `$HOME`**, a wrong answer that persists;
+  - `Session/Workdir.hs:181-187` (`ensureRemoteSessionWorkdir`) — `Right
+    remoteWd`, so the session proceeds believing the workdir exists.
+
+  PR 1 adds `exitCodeOf :: Text -> Maybe Int` beside `formatExitResult` and
+  guards each of the seven (`Left …` on 127). *An earlier revision of this
+  section named only `ensureRemoteSessionWorkdir` and said the other callers
+  tolerated it; the plan review gate found the other six — the gate exists for
+  exactly this.*
 - `uioProcessKill` (UntrustedIO.hs:1567-1569) discards via `const (Right ())`,
   and `tryCodegraphInit`'s gate (Repo.hs:601-604) only checks `Left`/`Right` —
   both genuinely tolerate it.
