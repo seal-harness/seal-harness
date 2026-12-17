@@ -237,23 +237,27 @@ meta included, so a fork's tally is exactly the calls in its own transcript.
 
 ## 5. Test plan
 
-**Haskell (red first)**
+### Wiring first (blocks red-first)
 
-| File | What it asserts |
-|---|---|
-| `test/Seal/Transcript/ToolTallySpec.hs` (new) | ok/failed pairing in order; `ASK_HUMAN`/`SHOW_HUMAN` not counted; `is_error` fails; `[exit code: 2]` fails and `[exit code: 0]` does not; trailing whitespace; `withTally` writes nothing for an uncounted batch; `tallyFromMeta` on good, missing, wrong-typed and negative input; `exitCodeAt` cases |
-| `test/Seal/Gateway/TranscriptSpec.hs` | `sefToolCalls` sums the tallies of several entries; `Nothing` with no tally and with no `entries.jsonl` |
-| `test/Seal/Agent/LoopSpec.hs` | a turn with two tool calls, one failing, records `{"ok":1,"failed":1}` on the results request entry; **a turn aborted mid-flight records no tally on the stopped entry** (§1, §6), while the turn's own earlier batches keep theirs; a turn with only `ASK_HUMAN` records none; a denied call and a repeat-blocked call each record as a failure (`Loop.hs:768-775` maps both to `CbToolResult … True`) |
-| `test/Seal/Gateway/ApiSessionsSpec.hs` (or the `SessionJson` spec) | `"toolCalls": {"ok":…,"failed":…}` on the session JSON; `null` when none |
+`Seal.Transcript.ToolTally` must be in the library's **exposed-modules**
+(`seal-harness.cabal:156-167`, beside `Seal.Transcript.Entries:159`), not
+other-modules: the test-suite depends on the library, so an unexposed module
+cannot be imported by `ToolTallySpec`. `ToolTallySpec` goes in the test-suite
+other-modules (`cabal:625`, beside `Seal.Transcript.ToolPairingSpec`), and
+`test/Main.hs` gains its `import qualified` (beside `:177`) and its `spec` entry
+(beside `:499`). `-Wall -Werror` (`cabal:41`) makes an unlisted home module
+fatal. The frontend needs no registration: its modules are imported by path.
 
-**Frontend (red first)**
+### Work units, in order (each red before green)
 
-| File | What it asserts |
-|---|---|
-| `src/core/sessions/toolCalls.test.ts` (new) | `shareText` at 0, whole, `1/300` (`<1%` — note `1/200` rounds to `1%`, since `Math.round(0.5) = 1`), `199/200` (`>99%`), middle values; `toolCallFigures` null for `null` and for `{ok:0,failed:0}`; the tooltip text |
-| `src/core/wire/session.test.ts` | `toolCalls` decoded; absent → `null` (old gateway); wrong type throws |
-| `src/ui/session/StatusBar.test.tsx` | both figures rendered with their text and colour class, in **both** render branches (normal and offline); nothing when `toolCalls` is null or zero; the tooltips; **a session whose only figure is the tally still renders the bar** (the `:34` guard); the bar still empty when nothing at all was sent |
-| `e2e/22-composer.spec.ts` | a `tool:` turn (the fake provider's one good + one failing call) shows `50% succeeded` and `50% failed` in the status bar, and keeps them after a reload |
+| WU | Files | Red-first assertions |
+|---|---|---|
+| **WU-1** `ToolTally` (pure, Haskell) | `src/Seal/Transcript/ToolTally.hs` (new) + cabal exposed-modules; `test/Seal/Transcript/ToolTallySpec.hs` (new) + cabal other-modules + `test/Main.hs` | ok/failed pairing by `cbId`; `ASK_HUMAN`/`SHOW_HUMAN` not counted; a result with no matching use is not counted; `is_error` fails; `[exit code: 2]` fails and `[exit code: 0]` does not; trailing whitespace; `withTally` writes nothing for an uncounted batch; `tallyFromMeta` on good, missing, non-object, non-integer, negative; `exitCodeAt` cases |
+| **WU-2** the loop records it | `src/Seal/Agent/Loop.hs`; `test/Seal/Agent/LoopSpec.hs` | a turn with two calls, one failing, records `{"ok":1,"failed":1}` on the **results request entry's** `erMeta`; **an aborted turn's stopped entry has `Map.notMember "toolCalls"`** (§1) while its earlier batches keep theirs; a turn with only `ASK_HUMAN` records none; a denied call and a repeat-blocked call each count as failed (`Loop.hs:768-775`); `requestMeta` is untouched (existing `LoopSpec.hs:364` asserts its exact map) |
+| **WU-3** the gateway reads and sends it | `src/Seal/Gateway/Transcript.hs`, `src/Seal/Gateway/SessionJson.hs`; `test/Seal/Gateway/TranscriptSpec.hs`, `test/Seal/Gateway/MachineDisplaySpec.hs`, `test/Seal/Gateway/ApiSessionsSpec.hs` | `sefToolCalls` sums several entries' tallies; `Nothing` with no tally and with no `entries.jsonl`; **`reconEntryToFrontend`/`harnessPayload` does not surface `toolCalls`** (§6 claim, beside `TranscriptSpec.hs:273-285`); `MachineDisplaySpec.hs:120`'s `noFacts` gains the field as `Nothing`; `GET /api/sessions` carries `"toolCalls": {"ok":…,"failed":…}` and `null` when none (beside the `tokensTotal` cases at `ApiSessionsSpec.hs:229-230`, `:313` — `SessionJson.hs` has no spec of its own) |
+| **WU-4** the frontend wire + arithmetic | `frontend/src/core/wire/session.ts`, `frontend/src/core/sessions/toolCalls.ts` (new); their tests | `toolCalls` decoded; absent → `null`; wrong type throws; **`count` rejects `-1`, `2.5`, `'3'`, `NaN`**; `shareText` at 0, whole, `1/300` → `<1%` (note `1/200` rounds to `1%`, `Math.round(0.5) = 1`), `199/200` → `>99%`, middle values; **all-failed `{ok:0, failed:n}` → `0% succeeded` / `100% failed`**; `toolCallFigures` null for `null` and for `{ok:0,failed:0}`; both tooltips |
+| **WU-5** the bar | `frontend/src/ui/session/StatusBar.tsx`, `SessionPage.tsx`, `styles/app.css`; `StatusBar.test.tsx` | both figures with text and colour class in **both** render branches (normal at `:35-42`, offline at `:30`); nothing when `toolCalls` is null or zero; the tooltips; **a session whose only figure is the tally still renders the bar** (`:34` guard); the bar still empty when nothing was sent; **the figure is unchanged with >50 entries loaded** (Done-when 2 — the page's `FIRST_LOAD = 50` window does not move it) |
+| **WU-6** end to end | `frontend/e2e/22-composer.spec.ts` | a `tool:` turn (the fake provider's one good + one failing call) shows `50% succeeded` and `50% failed`, and keeps them after a reload |
 
 **Gates**: `make check` (build, Haskell tests, hlint, frontend test + lint) and
 `npm run coverage` (the core threshold is gated).
@@ -367,5 +371,21 @@ A1 is the one that would have produced a wrong number; it is fixed above.
 | O1 | `num` (`core/decode.ts:13`) accepts any finite number, so a gateway sending `-3` or `2.5` renders `-50%`/`250%` | Security, Designer | IN SCOPE | §3 — a stricter `count` decoder (non-negative integer) beside it |
 | O2 | `StatusBar` has **two** render branches (`:30` offline, `:35-42` normal) and an early `return null` at `:34`; adding the tally in one place only would make a connected fresh session with a few tool calls render **no bar at all** | Designer | IN SCOPE | §3 — both branches carry it; the guard gains `&& !tally`; §5 adds the test |
 
-**Still missing:** the Designer, Security and CTO reviews — those sub-agents
-failed on the host lock (`askpass: resource busy`) and have not completed.
+### CTO review (round 1, completed)
+
+| # | Finding | Bucket | Resolution |
+|---|---|---|---|
+| C1 | **BLOCKER** — §5 never wired the new Haskell module: exposed-modules (`cabal:156-167`), test-suite other-modules (`cabal:625`), `test/Main.hs` import and spec list (`:177`, `:499`); `-Wall -Werror` makes an unlisted home module fatal, so red-first cannot start | IN SCOPE | §5 — "Wiring first" section with the exact lines |
+| C2 | **BLOCKER** — the stricter `count` decoder had no test row; negative and non-integer rejection would be untested | IN SCOPE | §5 WU-4 — asserts `-1`, `2.5`, `'3'`, `NaN` all throw |
+| C3 | §5 was a per-file table, not a work-unit sequence | IN SCOPE | §5 — six work units in dependency order, each red before green |
+| C4 | The all-failed case (`0%` / `100%`) was missing from the tests | IN SCOPE | §5 WU-4 |
+| C5 | Nothing exercised the >50-entry window (Done-when 2) | IN SCOPE | §5 WU-5 — a figure unchanged with >50 entries loaded |
+| C6 | The §6 claim that `harnessPayload` does not surface the new key is untested | IN SCOPE | §5 WU-3 — a `TranscriptSpec` case beside `:273-285` |
+| C7 | Coverage: frontend-core is gated (90 lines / 76 branches); the new module's branches must all be exercised | IN SCOPE | §5 WU-4 — every `shareText` branch and the `count` throw path has a case |
+| C8 | Keep `withTally` out of `requestMeta` — `LoopSpec.hs:364` asserts its exact map | IN SCOPE | §5 WU-2 names that assertion |
+| C9 | CTO verified no other breakage: `SendSpec.hs:3372-3385` and `ApiSendSpec.hs:352-358` read the first request's meta (untouched); no test `toEqual`s a whole `SessionInfo`; `sameFacts.ts:148` and `10-same-facts.spec.ts:87` are unanchored; `22-composer`'s `tool:` turn is exactly 1 ok + 1 failed → 50%/50% | — | noted |
+| C10 | Should the JSON assertion live in `ApiSessionsSpec` (no `SessionJson` spec exists)? | — | §5 WU-3 — yes, beside the `tokensTotal` cases |
+
+**Still missing:** the Designer and Security reviews — those sub-agents failed
+on the host lock (`askpass: resource busy`) and have not completed. Their axes
+were covered by the orchestrator's own pass 2 (O1, O2 above).
