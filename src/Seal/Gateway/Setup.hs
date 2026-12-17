@@ -42,12 +42,13 @@ module Seal.Gateway.Setup
   , handleVaultReopen
   , handleVaultUseKey
   , handleVaultStartOver
+  , handleSetupLocalExecution
   , handleProviderTest
   ) where
 
 import Control.Monad (void, when)
 import Control.Exception (SomeException, try)
-import Data.Aeson (Value, object, withObject, (.:?), (.=))
+import Data.Aeson (Value, object, withObject, (.:), (.:?), (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Types (Parser, parseMaybe)
 import Data.Aeson.Key qualified as Key
@@ -76,7 +77,8 @@ import Seal.Config.File
   ( RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig )
 import Seal.Gateway.ApiError (ApiErrorCode (..), codeForStatus)
 import Seal.Config.Machines
-  ( MachinesConfig (..), loadMachinesConfig, reachedMachines, resolveMachines )
+  ( MachinesConfig (..), machineNameText, loadMachinesConfig
+  , reachedMachines, resolveMachines, saveMachinesConfig )
 import Seal.Gateway.Setup.Build (hardenBuild)
 import Seal.Gateway.MachineKeys
   ( machineKeysLock, recoverPendingMachineKeyPromotions, sweepPendingMachineKeys )
@@ -602,6 +604,93 @@ reopenConfigured env sec recipient identity = do
                 , "key_type" .= keyType
                 , "locked" .= (False :: Bool)
                 ])))
+
+-- ---------------------------------------------------------------------------
+-- POST /api/setup/local-execution
+-- ---------------------------------------------------------------------------
+
+-- | Record the one-time local-execution choice. Body @{"allow_localhost":
+-- bool}@.
+--
+-- 200 @{allow_localhost, local_execution_recorded, default_machine}@; 400 a
+-- malformed body; 403 a non-person caller — the access-control middleware
+-- refuses the per-run service token on this path (@personOnlyPaths@), and the
+-- @none@-mode gateway has no middleware at all; 409 already recorded; 422 no
+-- reached machine for @false@; 422 the hardened build for @true@; 500 a write
+-- failure, with a FIXED sentence (never the writer's text, which names a path).
+--
+-- Turning local execution off with no machine the default makes the
+-- lowest-named reached machine the default, in the same request: with no
+-- default and no @local@ a new session would fail with 'MachineDefaultUnset'.
+handleSetupLocalExecution :: SetupEnv -> Request -> IO Response
+handleSetupLocalExecution env req
+  | not (isJsonRequest req) =
+      pure (setupErr status415 "content type must be application/json" Nothing)
+  | otherwise = do
+      body <- collectBodyLimited maxSetupBodyBytes req
+      case body of
+        Left () -> pure (setupErr status413 "request body exceeds 8 KiB" Nothing)
+        Right raw -> case A.eitherDecodeStrict' raw of
+          Left _ -> pure (setupErr status400 "request body is not valid JSON" Nothing)
+          Right value -> case parseMaybe (withObject "local execution" (.: "allow_localhost")) value of
+            Nothing -> pure (setupErr status400 "send {\"allow_localhost\": true|false}" Nothing)
+            Just allow
+              | allow && hardenBuild ->
+                  pure (setupErrCode status422 ErrHardenedBuild
+                    "this build has no local executor (remote-only-untrusted): commands can only run on machines you add"
+                    Nothing)
+              | otherwise -> do
+                  result <- sdRecordLocalExecution (seDeps env) allow
+                  case result of
+                    Left _ -> pure (setupErrCode status500 ErrInternal
+                      "the local-execution choice could not be written"
+                      (Just "check that ~/.seal/security.toml is writable, then try again"))
+                    Right (Left LocalExecutionRecorded) ->
+                      pure (setupErrCode status409 ErrSetupRecorded
+                        "the local-execution choice has already been recorded"
+                        (Just "change allow_localhost in ~/.seal/security.toml and restart seal serve"))
+                    Right (Left LocalExecutionNoMachine) ->
+                      pure (setupErrCode status422 ErrNoWorkingMachine
+                        "add a machine and test it first: with local execution off, sessions can only run on a machine Seal has reached"
+                        Nothing)
+                    Right (Right recorded) -> do
+                      promoted <- if recorded then pure (Right Nothing)
+                        else promoteDefault (sePaths env)
+                      pure $ case promoted of
+                        Left _ -> setupJsonNoStore status200 (object
+                          [ "allow_localhost" .= recorded
+                          , "local_execution_recorded" .= True
+                          , "default_machine" .= (Nothing :: Maybe Text)
+                          , "default_error" .= True
+                          ])
+                        Right mdef -> setupJsonNoStore status200 (object
+                          [ "allow_localhost" .= recorded
+                          , "local_execution_recorded" .= True
+                          , "default_machine" .= mdef
+                          ])
+
+-- | With local execution turned off and no machine the default, name the
+-- lowest-named REACHED machine the default so new sessions have somewhere to
+-- run. A default already set is left alone; so is an install with no reached
+-- machine (the writer refuses that case before this runs).
+promoteDefault :: SealPaths -> IO (Either Text (Maybe Text))
+promoteDefault paths = do
+  loaded <- loadMachinesConfig paths
+  case loaded of
+    Left err -> pure (Left err)
+    Right cfg
+      | isJust (mcDefault cfg) -> pure (Right Nothing)
+      | otherwise -> do
+          let reg = resolveMachines False paths cfg
+              picks = reachedMachines cfg reg
+          case picks of
+            [] -> pure (Right Nothing)
+            (nm : _) -> do
+              let named = machineNameText nm
+              written <- saveMachinesConfig paths cfg { mcDefault = Just named }
+              pure $ case written of
+                Left err -> Left err
+                Right () -> Right (Just named)
 
 -- ---------------------------------------------------------------------------
 -- POST /api/providers/:name/test

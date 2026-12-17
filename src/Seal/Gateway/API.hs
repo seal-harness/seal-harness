@@ -173,6 +173,7 @@ import Seal.Gateway.Attachments
   , lookupAttachment )
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), collectBodyLimited, handleProviderTest, handleSetupState
+  , handleSetupLocalExecution
   , handleVaultCreate, handleVaultReopen, handleVaultStartOver, handleVaultUseKey )
 import Seal.Providers.ListedModels (Listed (..), ListedModels (..))
 import Seal.Gateway.StreamBroker
@@ -429,6 +430,12 @@ dispatchApi deps req respond =
     (m', ["api", "setup", "vault", "start-over"]) | m' == methodPost -> do
       r <- handleVaultStartOver (setupEnv deps) req
       for_ (adHealth deps) _healthDeps_changed
+      respond r
+    -- POST /api/setup/local-execution -> record the one-time local-execution
+    -- choice. 409 once recorded; the middleware refuses the service token.
+    (m', ["api", "setup", "local-execution"]) | m' == methodPost -> do
+      r <- handleSetupLocalExecution (setupEnv deps) req
+      broadcastMachinesChanged (adBroker deps)
       respond r
     (m', ["api", "providers", name, "test"]) | m' == methodPost ->
       respond =<< handleProviderTest (setupEnv deps) (providerTested deps) name req
