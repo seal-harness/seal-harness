@@ -197,6 +197,21 @@ build still passes (`grep -rn providerTypeForName src/ test/` → no hits),
   is an existential; the pattern `OllamaSpec`/`OpenRouterSpec` already use).
 - [design 6] `resolveProviderByName` for an Ollama instance with no `base_url` →
   `Left` naming the address requirement, and no HTTP request is made.
+- [design 6b] **A stored key IS sent for a non-cloud instance** (Constraint 1,
+  second clause). With `PROVIDER_APIKEY_ARRAKIS_OLLAMA` in the vault and a
+  **LAN** address, `resolveProviderByName` resolves **with** the key: drive a
+  completion against a local listener and assert an
+  `Authorization: Bearer <key>` header arrives. Negative control is [design 5]
+  (no key stored → no header).
+- [design 6c] A stored key at a cloud host (`hostKindFor == OhCloud`) is sent
+  (guard).
+- [design 6d] A cloud host with **no** usable key is still a `Left` ("Ollama
+  Cloud needs an API key") — never a keyless client pointed at `ollama.com`.
+- [design 6e] A `VaultLocked` (or no vault handle) on a non-cloud address
+  resolves **keyless** rather than erroring.
+- [design 6f] `providerAuthStatusByName` probes first: key present → `"api-key"`
+  (both host kinds); locked → `"vault-locked"`; no key → `"keyless"` on a
+  non-cloud host and `"none"` on a cloud host.
 - [design 7] `resolveProviderByName` for an OpenAI-compatible instance is
   unchanged (guard: still requires a key) — the existing test stays green.
 - [design 8] Vault injectivity: an Ollama instance reads
@@ -213,13 +228,18 @@ build still passes (`grep -rn providerTypeForName src/ test/` → no hits),
   and no key is configured; an OpenAI-compatible instance with a base URL and no
   key is not (guard, existing test); a `Left` kind is never configured.
 
-**GREEN**: add `resolveOllamaInstance` (mirrors `resolveProvider … OllamaProvider`
-but reads `providerBaseUrl cfg name` and `vaultKeyNameForName name`, and tests
-cloud-ness with `hostKindFor baseUrl == OhCloud` — **not** `ollamaNeedsKey`);
-dispatch in `resolveProviderByName` on `instanceKind`; make
-`configuredCustomProviderNames` kind-aware.
+**GREEN**: add `resolveOllamaInstance` — reads the vault **first**
+(`vaultKeyNameForName name`) and passes the key to `mkOllama` when one is
+stored, on **any** host (design §4.2: a stored key IS sent — `withHeaders`,
+`Ollama.hs:614-617`, puts it on the wire). Only when no key is available does
+the host decide: `hostKindFor baseUrl == OhCloud` → `Left` ("needs an API key");
+otherwise keyless. The cloud test is `hostKindFor` — **not** `ollamaNeedsKey`;
+a `VaultLocked` on a non-cloud address degrades to keyless rather than
+erroring. Then dispatch in `resolveProviderByName` on `instanceKind`, make
+`configuredCustomProviderNames` kind-aware, and make `providerAuthStatusByName`
+probe-first (§4.3).
 
-**Done when**: design tests 5-9 (incl. 8b, 8c) are green, existing `resolveProviderByName` tests green,
+**Done when**: design tests 5-9 (incl. 6b-6f, 8b, 8c) are green, existing `resolveProviderByName` tests green,
 `make check` green.
 
 ---
@@ -343,9 +363,11 @@ and the tests named in File-scope discipline.
 `frontend/src/ui/settings/NewProviderEditor.tsx`,
 `frontend/src/ui/settings/ProviderEditor.tsx`,
 `frontend/src/core/settings/providers.test.ts`,
-and a new `frontend/src/ui/settings/ProviderEditor.test.tsx` (the UI test that
-covers the name-vs-type predicate and the placeholder — there is no existing
-ProviderEditor UI test).
+and two **new** UI test files: `frontend/src/ui/settings/ProviderEditor.test.tsx`
+(the name-vs-type predicate and the placeholder) and
+`frontend/src/ui/settings/NewProviderEditor.test.tsx` (the form renders Name,
+Address, key and model for the instance kind — Done-when 1 at the UI level).
+There is no existing UI test for either component.
 
 **RED** (`providers.test.ts`) — design test numbers in brackets:
 
@@ -357,11 +379,20 @@ ProviderEditor UI test).
 - [design 22b] `newProviderBody` on the instance branch sends the typed address
   **verbatim** — `http://arrakis.local:11434` comes back unchanged, with no
   `/v1` appended.
-- [design 22c] `changeProblem` refuses an empty address for a
-  `requiresBaseUrl` provider, asserted for **both** an Ollama instance and a
-  generic `openai-compatible` instance.
+- [design 22c] `changeProblem` refuses an empty address **for an Ollama
+  instance** (scoped: `p.type === 'ollama' && p.name !== 'ollama'`), and a
+  generic `openai-compatible` instance's behaviour is **unchanged** (guard —
+  Constraint 6 is frozen: its empty-address Save still does nothing, as today).
 - [design 23] A provider row with `type: 'ollama'` and a readiness renders its
   badge.
+
+**RED** (`NewProviderEditor.test.tsx`, new) — no UI test for this form exists:
+
+- [design 23a] Choosing the instance kind renders **Name, Address (with the
+  non-`/v1` placeholder), API key and Default model** — the fields are gated by
+  `custom` today (`NewProviderEditor.tsx:50-65`), which the per-kind change must
+  open for the instance kind. This is the test that covers Done-when 1 at the UI
+  level, not only at the pure-function level.
 
 **RED** (`ProviderEditor.test.tsx`, new) — design test numbers in brackets:
 
@@ -383,7 +414,9 @@ ProviderEditor UI test).
 - `providers.ts`: `OLLAMA_INSTANCE` form value; `offerable` shape
   `[...builtIns.filter(n => n !== 'ollama'), OLLAMA_INSTANCE, CUSTOM]`;
   `newProviderProblem`/`newProviderBody` branch; `isCustom` widened;
-  `changeProblem` refuses an empty address for `requiresBaseUrl`.
+  `changeProblem` refuses an empty address **for the instance kind only**
+  (`p.type === 'ollama' && p.name !== 'ollama'`) — **not** on
+  `requiresBaseUrl`, which would change the generic kind against Constraint 6.
 - `api/providers.ts`: `NewProvider.type` union.
 - `NewProviderEditor.tsx`: the option label arm (ternary, **not** a `NAMES`
   entry — that would reserve the word), a per-kind `COPY` record for the
@@ -392,7 +425,7 @@ ProviderEditor UI test).
   (`:52,58,121,131,133,136`) re-predicated on `p.name === 'ollama'`; `:125`
   stays; `:103` placeholder per kind; `:106` hint; `:145` remove-dialog clause.
 
-**Done when**: design tests 21-23d green; `npm test` (vitest) and `npm run lint` clean;
+**Done when**: design tests 21-23d (incl. 23a) green; `npm test` (vitest) and `npm run lint` clean;
 `make check` green.
 
 ---
@@ -429,6 +462,11 @@ ProviderEditor UI test).
 - **`vaultKeyNameForName` maps `-` → `_`**, so two names can collide — guarded
   by `validateProviderName` running first (WU1's `instanceKind` refuses a
   non-grammar key).
+- **`changeProblem` allows an empty address for the generic OpenAI-compatible
+  kind** — clearing the box and pressing Save is a silent no-op today
+  (`providers.ts:178-180`). **PRE-EXISTING**, and Constraint 6 is frozen, so
+  WU5 scopes the check to the instance kind and leaves the generic kind's
+  behaviour byte-identical (design §7.1, test 22c). Filed separately.
 
 ## Deliberately not done
 
@@ -442,3 +480,8 @@ ProviderEditor UI test).
   no setup-wizard change.
 - No config migration; no `provider_type` for a built-in section; no
   `provider_type` write on PUT.
+- No change to the generic OpenAI-compatible kind's empty-address behaviour
+  (Constraint 6) — the same gap there is pre-existing and filed separately.
+- No change to the built-in `ollama`'s keyless rule: it stays keyless on a
+  non-cloud address however the vault looks; only an **instance** probes the
+  vault first (§4.3).

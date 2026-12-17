@@ -1,3 +1,23 @@
+- **`changeProblem` must refuse an empty address, for the INSTANCE KIND ONLY.**
+  Today it checks only a *non-empty* address (`providers.ts:178-180`), and
+  `changeOf`/`addressCleared` (`:146,153-154`) send no `base_url` when the
+  field is empty and `requiresBaseUrl` is true — so clearing the box and
+  pressing Save is a silent no-op. The requirement makes Address required and
+  Done-when 6 promises it is editable. The check is scoped:
+
+  ```ts
+  if (p.type === 'ollama' && p.name !== 'ollama' && !f.address.trim())
+    return addressProblem(f.address)   // 'Use an address that starts with https:// or http://.'
+  ```
+
+  **Not** `p.requiresBaseUrl` — that predicate also matches a generic
+  OpenAI-compatible instance, and requirement **Constraint 6** is frozen:
+  "Nothing changes for an OpenAI-compatible instance … its behaviour." A
+  design note cannot correct a frozen baseline; scoping the check to the
+  instance kind leaves the generic kind byte-identical. The same defect exists
+  there today and is a **pre-existing** one — filed separately (see §12), not
+  fixed here.
+
 # Ollama instances — Design
 
 **Status**: round 2 (revised after the round-1 Design Review Gate; see
@@ -206,7 +226,7 @@ implementation. Every site is in §9.
 | # | Site | Today | Becomes |
 |---|---|---|---|
 | 1 | `configuredCustomProviderNames` `Registry.hs:469` | needs vault key **and** base_url | kind-aware: an Ollama instance is configured when its base URL is non-empty — no vault key required; an unresolvable kind is never configured |
-| 2 | `providerAuthStatusByName` `API.hs:5538` | `Nothing` → probe vault | kind-aware: an Ollama instance at a non-cloud host is `keyless`; unresolvable → `"none"` |
+| 2 | `providerAuthStatusByName` `API.hs:5538` | `Nothing` → probe vault | kind-aware and **probe-first**: a stored key is `api-key` on any host; with no key a non-cloud host is `keyless`, a cloud host `none`; unresolvable → `"none"` (§4.3) |
 | 3 | `providerDetailJsonFor` `API.hs:5508` | `typeId /= "openai-compatible" \|\| name == "ollama"` gates readiness | gated on the instance's **kind** (the new `typeId` is that kind); the `\|\| name == "ollama"` special case is deleted |
 | 4 | `readinessFields` `API.hs:5440` | `n == "ollama"` | takes an `isOllama :: Bool` the caller computed from the kind |
 | 5 | `resolveProviderByName` `Registry.hs:301` | `Nothing` → `resolveOpenAICompatible` | `Nothing` → dispatch on `instanceKind`; a new `resolveOllamaInstance` (§4.2) |
@@ -268,15 +288,30 @@ resolveOllamaInstance mvh mgr cfg name model counter =
     Nothing -> pure (Left ("the Ollama provider \"" <> name
                    <> "\" needs an address — set [providers." <> name
                    <> "] base_url"))
-    Just baseUrl
-      | hostKindFor baseUrl /= OhCloud ->
+    Just baseUrl -> do
+      eKey <- case mvh of
+        Nothing -> pure (Left (VaultKeyNotFound (vaultKeyNameForName name)))
+        Just vh -> vhGet vh (vaultKeyNameForName name)
+      case (hostKindFor baseUrl == OhCloud, eKey) of
+        (True, Left _) ->
+          pure (Left ("Ollama Cloud needs an API key — run /vault setup then "
+                      <> "/provider add " <> name))
+        (_, Right kb) ->
+          Right . SomeProvider <$> mkOllama mgr baseUrl (Just (mkApiKey kb)) model counter
+        (False, Left _) ->
+          -- no key stored, a locked vault, or no vault handle: the daemon
+          -- needs none. Never an error — Constraint 1.
           Right . SomeProvider <$> mkOllama mgr baseUrl Nothing model counter
-      | otherwise -> case mvh of
-          Nothing -> pure (Left (...))
-          Just vh -> do
-            eKey <- vhGet vh (vaultKeyNameForName name)
-            ...
 ```
+
+**A key that is stored IS sent** — on any host, not only a cloud one. That is
+requirement Constraint 1's second clause ("A key typed in the form is stored and
+sent as a bearer token"): an operator running a daemon behind a reverse proxy
+with auth stores a key, and `withHeaders` (`Ollama.hs:614-617`) puts it on the
+wire as `Authorization: Bearer …` whenever `olApiKey` is `Just`. An earlier
+draft passed `Nothing` on the non-cloud branch, which stored the key and then
+never sent it — and reported the instance `keyless`. Both halves are fixed
+here.
 
 **The cloud test is `hostKindFor baseUrl == OhCloud` (exact host equality,
 `OllamaReadiness.hs:344`), not `ollamaNeedsKey`.** `ollamaNeedsKey` is
@@ -291,12 +326,16 @@ between "is it cloud" for the key and for the probe.
 
 The resolver otherwise mirrors `resolveProvider … OllamaProvider`
 (`Registry.hs:234-246`) deliberately: the same `mkOllama`, the only difference
-being which section and which vault key it reads. The requirement "an address
-and a key belong to one instance" is satisfied by construction: this function
-never mentions `"ollama"` or `vaultKeyName OllamaProvider`.
+being which section and which vault key it reads — plus the keyed/ keyless rule
+above. The requirement "an address and a key belong to one instance" is
+satisfied by construction: this function never mentions `"ollama"` or
+`vaultKeyName OllamaProvider`.
 
-A daemon with no key configured resolves with `Nothing` for the key — the
-keyless path requirement Constraint 1 asks for.
+**Fail-closed stays on the cloud path.** A `hostKindFor == OhCloud` address
+with no usable key is still a `Left` ("Ollama Cloud needs an API key"), and
+*not* a keyless client pointed at `ollama.com`. A `VaultLocked` on a non-cloud
+address degrades to keyless rather than erroring: the daemon needs no key, and
+a locked vault must not break an instance that was working.
 
 ### 4.3 configured-ness and auth status
 
@@ -308,11 +347,21 @@ keyless path requirement Constraint 1 asks for.
 | `OpenAICompatibleProvider` | vault key present **and** `base_url` non-empty — today's rule, unchanged |
 | `Left` (bad/absent `provider_type`) | never |
 
-`providerAuthStatusByName`: for an Ollama instance, `keyless` when
-`hostKindFor baseUrl /= OhCloud`, else the vault probe on
-`vaultKeyNameForName name`; `Left` → `"none"`. That is
-`providerAuthStatus … OllamaProvider` (`API.hs:5551`) with the instance's own
-two names.
+`providerAuthStatusByName`: for an Ollama instance, **probe the vault first** —
+a stored key is `api-key` (the key IS sent, §4.2); with no key stored, a
+non-cloud address is `keyless` and a cloud address is `"none"`. `Left` → `"none"`.
+Concretely:
+
+| vault state | non-cloud host | cloud host (`hostKindFor == OhCloud`) |
+|---|---|---|
+| key present | `api-key` | `api-key` |
+| locked | `vault-locked` | `vault-locked` |
+| missing / no handle | `keyless` | `none` |
+
+That is `providerAuthStatus … OllamaProvider` (`API.hs:5551`) with the
+instance's own name, **plus** the probe-first ordering — the built-in's branch
+returns `keyless` on a non-cloud address without looking, which is right for
+the local daemon it is and wrong for an instance whose operator typed a key.
 
 ---
 
@@ -706,9 +755,12 @@ explicitly (an earlier draft only named the label/kind and the Remove dialog):
   (`p.type === 'ollama'` → `http://arrakis.local:11434`; the built-in keeps its
   own branch).
 - **`:91` says `Ollama on this machine needs no key.` whenever
-  `p.auth === 'keyless'`** — which is exactly an instance at a non-cloud
-  address (§4.3). For an instance the line reads `This Ollama needs no key.`;
-  the built-in keeps the existing sentence.
+  `p.auth === 'keyless'`**. With the probe-first auth status (§4.3) that is now
+  only an instance with **no key stored**, so the claim is true; but its
+  wording still names the wrong machine. For an instance the line reads
+  `This Ollama needs no key.`; the built-in keeps the existing sentence. (An
+  instance **with** a key is `api-key`, so `:91` does not render for it at
+  all.)
 - **The whole `keyless` branch is wrong for an instance, not just `:91`.**
   `keyless` is `p.auth === 'keyless'` (`:50`), true for an instance too, so:
   - `:131` labels its only destructive button **`Reset to defaults`** and
@@ -726,8 +778,9 @@ explicitly (an earlier draft only named the label/kind and the Remove dialog):
   `:58` (whether the form re-reads after), `:121` (the failure title),
   `:131` (the button label), `:133` and `:136` (the dialog) — becomes
   `p.name === 'ollama'` rather than `keyless`. `p.auth === 'keyless'` stays
-  what it is for the keyless note at `:91` (an instance at a non-cloud address
-  genuinely needs no key — only the *sentence* changes).
+  what it is for the keyless note at `:91` — which now fires only when the
+  instance has **no key stored** (§4.3 probes first), so the sentence it shows
+  is true; the wording changes from "on this machine" to "This Ollama".
 
   **`:125` is the seventh `keyless` use and it must NOT be changed.**
   `<ProviderTestResult keyless={p.auth === 'keyless'} …>` (inline, not the
@@ -835,6 +888,21 @@ this reason.
    arrives — the pattern `OllamaSpec`/`OpenRouterSpec` already use.
 6. `resolveProviderByName` for an Ollama instance with no `base_url` → `Left`,
    and no HTTP request is made.
+6b. **A stored key IS sent for a non-cloud instance** (Constraint 1, second
+    clause). With `PROVIDER_APIKEY_ARRAKIS_OLLAMA` in the vault and a **LAN**
+    address, `resolveProviderByName` resolves **with** the key: drive a
+    completion against a local listener and assert an
+    `Authorization: Bearer <key>` header arrives. The negative control is test
+    5 (no key stored → no header).
+6c. A stored key at a cloud host (`hostKindFor == OhCloud`) is sent (guard).
+6d. A cloud host with **no** usable key is still a `Left` ("Ollama Cloud needs
+    an API key") — `hostKindFor == OhCloud` never becomes a keyless client.
+6e. A **`VaultLocked`** (or no vault handle) on a non-cloud address resolves
+    **keyless** rather than erroring — a locked vault must not break an
+    instance that was working.
+6f. `providerAuthStatusByName` probes first: key present → `"api-key"` (both
+    host kinds); locked → `"vault-locked"`; no key → `"keyless"` on a non-cloud
+    host and `"none"` on a cloud host.
 7. `resolveProviderByName` for an OpenAI-compatible instance is unchanged
    (guard: still needs a key).
 8. Vault injectivity: `vaultKeyNameForName name` is what the instance reads —
@@ -916,11 +984,15 @@ this reason.
      **verbatim** — `http://arrakis.local:11434` comes back as
      `base_url: 'http://arrakis.local:11434'`, with no `/v1` appended (a stray
      `/v1` is the specific failure the requirements cite for the generic path).
-22c. `changeProblem` refuses an empty address for a `requiresBaseUrl` provider
-     — asserted for **both** an Ollama instance and a generic
-     `openai-compatible` instance, since §7.1 widens the rule to cover the
-     kind it was found on.
+22c. `changeProblem` refuses an empty address **for an Ollama instance**, and
+     a generic `openai-compatible` instance's behaviour is **unchanged** (guard:
+     Constraint 6 — its empty-address Save still does nothing, as today).
 23. A provider row with `type: 'ollama'` and a readiness badge renders it.
+23a. **The New provider form renders Name, Address (with the non-`/v1`
+     placeholder), API key and Default model when the instance kind is chosen**
+     — the fields are gated by `custom` today (`NewProviderEditor.tsx:50-65`),
+     which the per-kind change must open for the instance kind. Asserted in a
+     new `NewProviderEditor.test.tsx` (no such UI test exists today).
 23b. An Ollama instance's editor says `This Ollama needs no key.` (not
      "on this machine"), and its Address field carries the non-`/v1`
      placeholder.
@@ -963,6 +1035,7 @@ terminal; the setup wizard's cards (they cover built-ins only).
 | The probe cache grows as instances come and go | Bounded by the number of `[providers.*]` sections an install has. Recorded, not solved: a deleted instance's entry is never read again. A bound belongs with the TTL sweep, not here |
 | **The SSRF floor runs only in the probe**, never on the chat/`/test` path | **PRE-EXISTING**: `probeTargetFor` refuses non-http(s), userinfo and metadata endpoints (`OllamaReadiness.hs:298-315`), but `mkOllama`'s chat and `listTags` build their request with bare `parseRequest` (`Ollama.hs:402,445`) and no such check. True today for `[providers.ollama]`; this change widens it to N operator-created instances. Not this change's to close — an operator-supplied endpoint is the same trust level as an operator-supplied OpenAI-compatible `base_url` today. Filed separately; one line here |
 | The `default_model` for an instance falls back to `llama3.2` | §6.1 — the create path does not seed it; the fallback only applies at resolution for a hand-edited section with none, exactly as the built-in |
+| **`changeProblem` allows an empty address for a `requiresBaseUrl` provider** | **PRE-EXISTING** for the generic OpenAI-compatible kind: clearing the box and pressing Save is a silent no-op (`providers.ts:178-180`). Requirement Constraint 6 is frozen, so this change does **not** touch the generic kind — the check is scoped to the instance kind (§7.1). Filed separately |
 
 ---
 
