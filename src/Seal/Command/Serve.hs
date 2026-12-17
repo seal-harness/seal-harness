@@ -89,8 +89,9 @@ import Seal.Config.BootPlan
   ( BindCoordinates (..), BootPlan (bpOrigin, bpMintGrant), bootPlan, bootRefusalMessage, preflight )
 import Seal.Security.EnrollmentGrant (GrantSource (..))
 import Seal.Config.Security
-  ( AccessControlFileConfig (..), SecurityConfig (..), loadSecurityConfig
-  , allowLocalhostFromSecurity, gatewayConfigFromSecurity )
+  ( AccessControlFileConfig (..), SecurityConfig (..), UntrustedExecFileConfig (..)
+  , LocalExecutionRefusal (..), allowLocalhostFromSecurity, gatewayConfigFromSecurity
+  , loadSecurityConfig, updateAllowLocalhostSection )
 #if defined(REMOTE_ONLY_UNTRUSTED)
 -- Only the hardened boot path runs the check (see its call site), so these are
 -- unused — and unused imports are errors under -Werror — in a default build.
@@ -98,7 +99,8 @@ import Seal.Config.Security (untrustedExecConfigFromSecurity)
 import Seal.Tools.Exec.Untrusted (enforceRemoteOnly)
 #endif
 import Seal.Config.Machines
-  ( MachineTarget (..), resolveRegistryForSecurity )
+  ( MachineTarget (..), loadMachinesConfig, reachedMachines, resolveMachines
+  , resolveRegistryForSecurity )
 import Seal.Tools.Exec.Machine (resolveRegistryTarget)
 import Seal.Config.Paths (SealPaths (..), auditDir, configFilePath, cursorMapPath, ensureSealDirs, getSealPaths, repoKeysDir, reposFilePath, securityFilePath, serveLockPath, sessionMetaPath, sessionsRoot, sshAgentsDir, tabListPath, tlsCertPath, tlsKeyPath, vaultFilePath, watchMapPath)
 import Seal.Security.DaemonLock (ServeLock, acquireServeLock)
@@ -240,6 +242,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       ioError (userError ("security.toml could not be parsed; refusing to start. "
                           <> T.unpack err))
     Right c  -> pure c
+  -- The setup wizard records allow_localhost ONCE, through
+  -- sdRecordLocalExecution; this ref is the running gateway's view of the
+  -- file, so the new-machine picker stops offering `local` without a restart.
+  -- Only that one route writes it; a hand edit still needs a restart.
+  secRef <- newIORef (Right secCfg)
   -- The @-f remote-only-untrusted@ startup check (design §8 step 3, WU-16).
   --
   -- __CPP-gated on the flag, and it MUST be.__ A DEFAULT build has the local
@@ -915,6 +922,32 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         -- Test-connection ping actually reaches).
         , adSetup = SetupDeps
             { sdProvision = defaultProvisionDeps paths
+            , sdRecordLocalExecution = \allow -> do
+                mc <- loadMachinesConfig paths
+                let reached = case mc of
+                      Left _ -> 0
+                      Right c ->
+                        length (reachedMachines c
+                          (resolveMachines (allowLocalhostFromSecurity secCfg) paths c))
+                    -- The record and the reached check are both inside the
+                    -- writer's callback, so the check and the write are one
+                    -- critical section.
+                    decide secCfg0 = case scUntrustedExec secCfg0 of
+                      Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
+                      _ | not allow && reached == 0 -> Left LocalExecutionNoMachine
+                      _ -> Right allow
+                written <- updateAllowLocalhostSection (securityFilePath paths) decide
+                case written of
+                  Left err -> pure (Left err)
+                  Right (Left refusal) -> pure (Right (Left refusal))
+                  Right (Right value) -> do
+                    -- The running gateway's view, so the new-machine picker
+                    -- stops offering `local` without a restart.
+                    loaded <- loadSecurityConfig (securityFilePath paths)
+                    case loaded of
+                      Right fresh -> writeIORef secRef (Right fresh)
+                      Left _ -> pure ()
+                    pure (Right (Right value))
             , sdResolveProvider = \name model -> do
                 mh' <- readIORef (vrHandleRef rt)
                 cfg' <- loadRuntimeConfig cfgPath
@@ -927,7 +960,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             }
         , adPaths            = paths
         , adWsHealth         = readIORef wsHealthRef
-        , adSecurityConfig   = secCfg
+        , adSecurityConfig   = readIORef secRef
         , adMkSessionExec    = Nothing
         , adAbortReg         = cdAbortReg chanDeps
         , adCronStore        = bCronStore backends

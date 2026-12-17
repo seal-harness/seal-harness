@@ -290,7 +290,7 @@ mkVaultDeps vr tmp = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-        , adSecurityConfig   = defaultSecurityConfig
+        , adSecurityConfig   = pure (Right defaultSecurityConfig)
         , adMkSessionExec    = Nothing
         }
   pure (deps, repoRegH)

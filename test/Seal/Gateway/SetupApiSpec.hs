@@ -50,10 +50,10 @@ import Seal.Config.File
 import Seal.Config.Paths
   ( SealPaths (..), configFilePath, securityFilePath, sshAgentsDir, vaultFilePath )
 import Seal.Config.Security
-  ( CredentialFileConfig (..), SecurityConfig (..), defaultSecurityConfig
-  , saveSecurityConfig, updateVaultKeySection, WriteMode (..) )
+  ( CredentialFileConfig (..), SecurityConfig (..), allowLocalhostFromSecurity
+  , defaultSecurityConfig, saveSecurityConfig, updateVaultKeySection, WriteMode (..) )
 import Seal.Core.Types (ModelId (..), mkSessionId)
-import Seal.Gateway.API (ApiDeps (..), apiApp)
+import Seal.Gateway.API (ApiDeps (..), apiApp, unreadableSecurityConfig)
 import Seal.Gateway.AccessControl
   ( NewAccess (..), accessControlMiddleware, newAccessControlHandle )
 import Seal.Gateway.Setup.Build (hardenBuild)
@@ -221,6 +221,28 @@ spec = describe "Seal.Gateway.Setup API" $ do
         (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/setup" []
         statusCode status `shouldBe` 200
         body `shouldSatisfy` contains "blocked"
+
+  describe "fail-closed on an unreadable security config" $ do
+
+    -- A security config the gateway cannot read must answer as the boot
+    -- refusal does — local execution NOT permitted, the registry unresolved —
+    -- never the permissive default.
+    it "GET /api/machines lists no machine (the registry does not resolve)" $
+      withHarness defaultHarness { hcSecurityUnreadable = True } $ \h -> do
+        (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/machines" []
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` contains "\"machines\":[]"
+
+    -- The sites that take a VALUE (session exec, vaultNotOpen) read through
+    -- readSecurityConfigOr, which answers with `local` refused on a failed read:
+    -- never the permissive default. A resolved registry from that value has no
+    -- `local`, so nothing can be offered or run on this machine.
+    it "a failed read yields a config that refuses local execution" $
+      withHarness defaultHarness { hcSecurityUnreadable = True } $ \_h -> do
+        allowLocalhostFromSecurity unreadableSecurityConfig `shouldBe` False
+        -- ...and the default config it is derived from WOULD permit it, so the
+        -- assertion above is not vacuous.
+        allowLocalhostFromSecurity defaultSecurityConfig `shouldBe` True
 
   describe "the passkey middleware" $
     it "the setup routes sit behind the passkey middleware" $
@@ -590,6 +612,8 @@ data HarnessConfig = HarnessConfig
   , hcKeyCheck         :: KeyCheck
   , hcRepos            :: Either Text [SourceRepo]
     -- ^ What the repo registry handle answers. 'Left' is an unreadable file.
+  , hcSecurityUnreadable :: Bool
+    -- ^ The gateway's security config read answers 'Left' (fail-closed test).
   }
 
 defaultHarness :: HarnessConfig
@@ -606,6 +630,7 @@ defaultHarness = HarnessConfig
   , hcListed = Nothing
   , hcKeyCheck = KeyProvenByList
   , hcRepos = Right []
+  , hcSecurityUnreadable = False
   }
 
 data Harness = Harness
@@ -700,9 +725,13 @@ harnessAppWith config paths ref calls tested = do
             , sdListedModels = listedStore
             , sdCheckRepo = sdCheckRepo stubSetupDeps
             , sdRepoBranches = sdRepoBranches stubSetupDeps
+            , sdRecordLocalExecution = sdRecordLocalExecution stubSetupDeps
             }
         , adWsHealth = pure (StreamHealth "up" 8081)
-        , adSecurityConfig = defaultSecurityConfig
+        , adSecurityConfig =
+            pure (if hcSecurityUnreadable config
+                    then Left "security.toml could not be parsed"
+                    else Right defaultSecurityConfig)
         , adMkSessionExec = Nothing
         , adAbortReg = testAbortReg
         , adCronStore = stubCronStore

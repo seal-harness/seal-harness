@@ -82,8 +82,8 @@ import Seal.Gateway.MachineKeys
   ( machineKeysLock, recoverPendingMachineKeyPromotions, sweepPendingMachineKeys )
 import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security
-  ( SecurityConfig (..), UntrustedExecFileConfig (..), allowLocalhostFromSecurity
-  , defaultSecurityConfig, loadSecurityConfig )
+  ( SecurityConfig (..), UntrustedExecFileConfig (..), LocalExecutionRefusal (..)
+  , allowLocalhostFromSecurity, defaultSecurityConfig, loadSecurityConfig )
 import Seal.Core.Types (ModelId (..))
 import Seal.Providers.Class
   ( KeyCheck (..), Provider (checkKey, modelListAsksProvider), SomeProvider (..) )
@@ -134,6 +134,11 @@ data SetupDeps = SetupDeps
     -- (@POST \/api\/repos\/:id\/check@). 'Left' when nothing could be
     -- checked. Real wiring sends one probe on the provider TLS manager.
   , sdRepoBranches    :: SourceRepo -> IO (Either VaultError BranchesResult)
+  , sdRecordLocalExecution :: Bool -> IO (Either Text (Either LocalExecutionRefusal Bool))
+    -- ^ The only writer of the setup wizard's one-time local-execution record:
+    -- 'updateAllowLocalhostSection' with the reached-machine check inside its
+    -- callback, plus the running gateway's view of the new value. 'Left' is a
+    -- write failure; 'Right (Left refusal)' is the callback's refusal.
     -- ^ The branches of a repository and its default one
     -- (@GET \/api\/repos\/:id\/branches@), from the same probe. 'Left'
     -- when nothing could be sent.
@@ -185,6 +190,7 @@ stubSetupDeps = SetupDeps
   , sdListedModels = noListedModels
   , sdCheckRepo = \_ -> pure (Left VaultLocked)
   , sdRepoBranches = \_ -> pure (Left VaultLocked)
+  , sdRecordLocalExecution = \_ -> pure (Right (Left LocalExecutionNoMachine))
   }
   where
     stubError = ProvisionInvalidInput "stub setup deps"

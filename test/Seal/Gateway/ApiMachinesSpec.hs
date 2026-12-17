@@ -293,8 +293,9 @@ specWith sharedStateDir = do
         createDirectoryIfMissing True (tmp </> "state" </> "sessions")
         baseDeps <- mkDepsFor paths
         let deps = baseDeps
-              { adSecurityConfig = defaultSecurityConfig
-                  { scUntrustedExec = Just (UntrustedExecFileConfig False False) } }
+              { adSecurityConfig =
+                  pure (Right (defaultSecurityConfig
+                    { scUntrustedExec = Just (UntrustedExecFileConfig False False) })) }
         req <- testPost ["api", "machines"] (A.encode (A.object
           [ "name" .= ("only" :: T.Text)
           , "host" .= ("only.example.com" :: T.Text)

@@ -134,7 +134,7 @@ spec = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
                 }
           pure (apiApp deps, sidTxt)
@@ -290,7 +290,7 @@ spec = do
         , adAgentRegistry    = fakeAgentRegH
             , adVault = fakeLockedVaultRuntime, adCanonicalOrigin = Nothing, adSetup = stubSetupDeps, adPaths = fakePaths
             , adWsHealth = pure (StreamHealth "up" 8081)
-            , adSecurityConfig = defaultSecurityConfig
+            , adSecurityConfig = pure (Right defaultSecurityConfig)
             , adMkSessionExec = Just (const (pure stubExec))
             , adAbortReg = testAbortReg
             , adCronStore = stubCronStore
