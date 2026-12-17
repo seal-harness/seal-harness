@@ -129,7 +129,12 @@ the results entry, not to the request envelope.
   completed call counts, the interrupted one is not counted at all (not even as
   a failure).
 - A denied call (autonomy `Supervised` + rejection) counts as failed.
-- A repeat-blocked call (4th identical call) counts as failed.
+- A repeat-blocked call counts as failed. What that takes: `repeatScope` is only
+  `SESSION_MANAGE` and `SESSION_GET` (`Seal.ISA.RepeatDetect:93-94`) and the
+  4th identical call is the one blocked (`Loop.hs:767-769`), so the script needs
+  four identical in-scope calls with a fresh `aeRepeatTrack`. No LoopSpec case
+  exists for this path today — this is the first, so it may need a small
+  fixture of its own.
 
 **GREEN**: the two `withTally` calls (`Loop.hs:721`, `Loop.hs:699`).
 
@@ -150,8 +155,13 @@ the results entry, not to the request envelope.
   file read**.
 - `sessionInfoJson` emits `"toolCalls" .= sefToolCalls facts` (`null` when
   `Nothing`).
-- `MachineDisplaySpec.hs:120`'s `noFacts` gains `sefToolCalls = Nothing` (the
-  record literal stops compiling otherwise).
+- **Two construction sites stop compiling** when `SessionEntryFacts` gains a
+  sixth field, and both are in scope for U3:
+  - `test/Seal/Gateway/MachineDisplaySpec.hs:120` — the `noFacts` record literal;
+  - `src/Seal/Gateway/Transcript.hs:1072` — the **positional**
+    `SessionEntryFacts Nothing Nothing Nothing Nothing Nothing` on the
+    no-`entries.jsonl` branch. It gains a sixth `Nothing`, and the plan's U3
+    File list already names `Transcript.hs`.
 
 **RED**
 - `TranscriptSpec`: two entries carrying tallies sum; one entry with none →
@@ -250,6 +260,21 @@ passing).
 
 ---
 
+## Done-when → plan item
+
+| Requirements Done-when | Covered by |
+|---|---|
+| 1 — both figures with the check/cross, green/red | U5 (`StatusBar.test.tsx`: text + colour class) |
+| 2 — the whole session's; scrolling/reloading/loading earlier does not move them | U3 (`sefToolCalls` sums **every** entry's tally from the full `entries.jsonl` read, not a window) + U5 (the bar's figures come from the `toolCalls` prop alone) |
+| 3 — a session with no tool calls shows neither | U5 (`toolCalls` `null` / `{ok:0,failed:0}`) |
+| 4 — all succeeded `100%/0%`; all failed `0%/100%` | U4 (`shareText` at `n === total` and at `0`) |
+| 5 — a non-zero exit counts as failure | U1 (`exitCodeAt`, `[exit code: 2]` fails, `[exit code: 0]` does not) |
+| 6 — `ASK_HUMAN`/`SHOW_HUMAN` not counted | U1 (skipped by name) |
+| 7 — `<1%` and `>99%` edges | U4 (`1/300`, `199/200`) |
+| 8 — tooltip gives the percentage and the counts | U4 (the strings), U5 (rendered as `title`) |
+| 9 — a gateway that sends no tally leaves the bar unchanged | U4 (absent → `null`, lenient decoder), U5 |
+| 10 — no new per-session read | U3 DoD (one `foldl'` over the existing parse; the diff adds no `readFileTextStrict`) |
+
 ## Verification
 
 - `make check` (build + Haskell tests + hlint + frontend test + lint) green.
@@ -269,4 +294,15 @@ entries simply lack the key. Nothing is migrated, so nothing has to be undone.
 The Design Review Gate did not complete (3 of 5 reviewers ran: Architect, PM,
 CTO — all NEEDS_REVISION, all blockers fixed; Designer and Security crashed on
 the host `askpass` lock, their axes covered by the orchestrator — see the
-design's §7). The Plan Review Gate for this document has not been run yet.
+design's §7).
+
+**Plan Review Gate, round 1** (three fresh reviewers):
+
+| Reviewer | Verdict | Outcome |
+|---|---|---|
+| Scope & Alignment | **FAIL** | one blocker: the aborted batch was dropped whole, contradicting "Counted: every tool call the agent made". Fixed — `dispatchOne` reports `ToolAborted`, `tallyOf` skips exactly that id, the completed calls still count (§1, U1, U2) |
+| Feasibility | crashed (`askpass: resource busy`) | orchestrator pass: two citations in these docs were wrong (`FIRST_LOAD` is `load.ts:7`, the failure rule is `tools.ts:140`) — corrected |
+| Completeness | timed out (600 s) | orchestrator pass, after the Scope fix: found the **second** construction site of `SessionEntryFacts` (`Transcript.hs:1072`, positional `Nothing Nothing …`), added the Done-when → plan mapping table, and noted the repeat-blocked test needs a fresh `aeRepeatTrack` and four identical in-scope calls (`RepeatDetect:93-94`) |
+
+Round 1 therefore has **no PASS from an independent reviewer**. Completeness
+was re-spawned on the revised plan; its verdict is pending.
