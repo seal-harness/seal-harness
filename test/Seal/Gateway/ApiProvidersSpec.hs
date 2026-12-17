@@ -1220,7 +1220,10 @@ specWith sharedStateDir = do
                                              , pcBaseUrl = Just "http://h:1"
                                              , pcModels = Nothing
                                              , pcProviderType = Just "foo" }) ] }
-      vault <- makeFakeVaultRuntime []
+      -- the vault HOLDS the name-derived key, so a fall-through to the generic
+      -- probe (vaultKeyNameForName broken-kind -> PROVIDER_APIKEY_BROKEN_KIND)
+      -- would report "api-key" instead of "none"
+      vault <- makeFakeVaultRuntime [("PROVIDER_APIKEY_BROKEN_KIND", "sk-x")]
       deps <- mkProviderTestDeps tmp cfgRoot vault
       (_, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "providers", "all"])
       let arr = fromMaybe [] (A.decode body :: Maybe [A.Value])
@@ -1270,7 +1273,11 @@ specWith sharedStateDir = do
         -- the test reports the daemon's own model list
         let bodyT = TE.decodeUtf8 (BL.toStrict body)
         bodyT `shouldSatisfy` ("\"ok\":true" `T.isInfixOf`)
+        -- qwen4 is also the configured default_model; llama3.2 is ONLY
+        -- obtainable from the daemon's /api/tags body, so it proves the
+        -- listing came from the daemon.
         bodyT `shouldSatisfy` ("qwen4" `T.isInfixOf`)
+        bodyT `shouldSatisfy` ("llama3.2" `T.isInfixOf`)
         hits <- readIORef seen
         hits `shouldSatisfy` (> 0)
 
