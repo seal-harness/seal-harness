@@ -444,6 +444,7 @@ runtimeFor url = defaultRuntimeConfig
       { pcDefaultModel = Nothing
       , pcBaseUrl      = Just url
       , pcModels       = Nothing
+      , pcProviderType = Nothing
       }
   }
 

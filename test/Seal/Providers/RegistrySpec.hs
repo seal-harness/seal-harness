@@ -70,7 +70,7 @@ ollamaCfg mUrl = defaultRuntimeConfig
   { rcProviders =
       maybe Map.empty
         (\u -> Map.fromList
-          [("ollama", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing })])
+          [("ollama", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing, pcProviderType = Nothing })])
         mUrl
   }
 
@@ -80,7 +80,7 @@ openRouterCfg mUrl = defaultRuntimeConfig
   { rcProviders =
       maybe Map.empty
         (\u -> Map.fromList
-          [("openrouter", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing })])
+          [("openrouter", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing, pcProviderType = Nothing })])
         mUrl
   }
 
@@ -91,7 +91,7 @@ openAICfg mUrl = defaultRuntimeConfig
   { rcProviders =
       maybe Map.empty
         (\u -> Map.fromList
-          [("openai-compatible", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing })])
+          [("openai-compatible", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing, pcProviderType = Nothing })])
         mUrl
   }
 
@@ -100,7 +100,7 @@ customCfg :: T.Text -> Maybe T.Text -> RuntimeConfig
 customCfg name mUrl = defaultRuntimeConfig
   { rcProviders =
       Map.fromList
-        [(name, ProviderConfig { pcDefaultModel = Just "my-model", pcBaseUrl = mUrl, pcModels = Nothing })]
+        [(name, ProviderConfig { pcDefaultModel = Just "my-model", pcBaseUrl = mUrl, pcModels = Nothing, pcProviderType = Nothing })]
   }
 
 spec :: Spec
@@ -372,7 +372,8 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
             { rcProviders = Map.fromList
                 [("openai", ProviderConfig { pcDefaultModel = Nothing
                                            , pcBaseUrl = Just "http://localhost:8000/v1"
-                                           , pcModels = Nothing })] }
+                                           , pcModels = Nothing
+                                           , pcProviderType = Nothing })] }
       r <- resolveProvider (Just vh) mgr cfg OpenAIProvider (ModelId "m") counter
       case r of
         Right _ -> pure ()
@@ -388,7 +389,8 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
             { rcProviders = Map.fromList
                 [("openai", ProviderConfig { pcDefaultModel = Nothing
                                            , pcBaseUrl = Just ""
-                                           , pcModels = Nothing })] }
+                                           , pcModels = Nothing
+                                           , pcProviderType = Nothing })] }
       r <- resolveProvider (Just vh) mgr cfg OpenAIProvider (ModelId "m") counter
       case r of
         Left e  -> e `shouldSatisfy` ("base URL" `T.isInfixOf`)
@@ -405,7 +407,8 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
             { rcProviders = Map.fromList
                 [("ollama-cloud", ProviderConfig { pcDefaultModel = Nothing
                                                  , pcBaseUrl = Just ""
-                                                 , pcModels = Nothing })] }
+                                                 , pcModels = Nothing
+                                                 , pcProviderType = Nothing })] }
       r <- resolveProvider (Just vh) mgr cfg OllamaCloudProvider (ModelId "m") counter
       case r of
         Left e  -> e `shouldSatisfy` ("base URL" `T.isInfixOf`)
@@ -576,7 +579,8 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
             { rcProviders = Map.fromList
                 [ ("ollama", ProviderConfig { pcDefaultModel = Nothing
                                             , pcBaseUrl = Just "https://ollama.com"
-                                            , pcModels = Nothing }) ]
+                                            , pcModels = Nothing
+                                            , pcProviderType = Nothing }) ]
             }
       ps <- configuredProviders (Just vh) cfg
       ps `shouldNotSatisfy` elem OllamaProvider
@@ -587,7 +591,8 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
             { rcProviders = Map.fromList
                 [ ("ollama", ProviderConfig { pcDefaultModel = Nothing
                                             , pcBaseUrl = Just "https://ollama.com"
-                                            , pcModels = Nothing }) ]
+                                            , pcModels = Nothing
+                                            , pcProviderType = Nothing }) ]
             }
       ps <- configuredProviders (Just vh) cfg
       ps `shouldSatisfy` elem OllamaProvider

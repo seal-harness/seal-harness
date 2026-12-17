@@ -379,7 +379,7 @@ specWith sharedStateDir = do
       createDirectoryIfMissing True cfgRoot
       ensureConfigRepo cfgRoot
       saveRuntimeConfig cfgPath defaultRuntimeConfig { rcProviders = Map.fromList
-        [("team-llm", ProviderConfig { pcDefaultModel = Just "m", pcBaseUrl = Just "http://localhost:8000/v1", pcModels = Nothing })] }
+        [("team-llm", ProviderConfig { pcDefaultModel = Just "m", pcBaseUrl = Just "http://localhost:8000/v1", pcModels = Nothing, pcProviderType = Nothing })] }
       vault <- makeFakeVaultRuntime []
       deps <- mkProviderTestDeps tmp cfgRoot vault
       let app = apiApp deps
@@ -465,7 +465,7 @@ specWith sharedStateDir = do
     withSystemTempDirectory "seal-prov" $ \tmp -> do
       let cfgRoot = tmp </> "config"
           cfgPath = cfgRoot </> "config.toml"
-          section = ProviderConfig { pcDefaultModel = Just "qwen3", pcBaseUrl = Just "http://gpu-box:11434", pcModels = Just ["qwen3"] }
+          section = ProviderConfig { pcDefaultModel = Just "qwen3", pcBaseUrl = Just "http://gpu-box:11434", pcModels = Just ["qwen3"], pcProviderType = Nothing }
       createDirectoryIfMissing True cfgRoot
       ensureConfigRepo cfgRoot
       saveRuntimeConfig cfgPath defaultRuntimeConfig
@@ -695,7 +695,8 @@ specWith sharedStateDir = do
         defaultRuntimeConfig { rcProviders = Map.fromList
           [("local-vllm", ProviderConfig { pcDefaultModel = Nothing
                                          , pcBaseUrl = Just "http://localhost:8000/v1"
-                                         , pcModels = Nothing })] }
+                                         , pcModels = Nothing
+                                         , pcProviderType = Nothing })] }
       vault <- makeFakeVaultRuntime []
       deps <- mkProviderTestDeps tmp cfgRoot vault
       let app = apiApp deps
@@ -734,7 +735,8 @@ specWith sharedStateDir = do
         , rcProviders = Map.fromList
             [("local-vllm", ProviderConfig { pcDefaultModel = Nothing
                                            , pcBaseUrl = Just "http://localhost:8000/v1"
-                                           , pcModels = Nothing }) ]
+                                           , pcModels = Nothing
+                                           , pcProviderType = Nothing }) ]
         }
       vault <- makeFakeVaultRuntime [("PROVIDER_APIKEY_LOCAL_VLLM", "sk-local")]
       deps <- mkProviderTestDeps tmp cfgRoot vault
