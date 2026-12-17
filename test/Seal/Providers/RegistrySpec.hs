@@ -814,6 +814,9 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
           Right p -> do
             _ <- completeSome p completion
             hs <- readIORef seen
+            -- The request did reach the listener: without this the "no
+            -- Authorization" assertion below would pass on an empty list.
+            length hs `shouldSatisfy` (> 0)
             authHeaders hs `shouldSatisfy` all (== Nothing)
 
     it "6: an Ollama instance with no base_url is Left and no request is made" $ do
@@ -865,6 +868,7 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
           Right p -> do
             _ <- completeSome p completion
             hs <- readIORef seen
+            length hs `shouldSatisfy` (> 0)
             authHeaders hs `shouldSatisfy` all (== Nothing)
 
     -- The DISCRIMINATING form: an EMPTY vault at a host whose name merely
@@ -930,3 +934,51 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
                                        , pcProviderType = Just "foo" }) ] }
       none <- configuredCustomProviderNames (Just vh) bad
       none `shouldBe` []
+
+    -- §4.1 / §8: resolveProviderByName's Left dispatch is the ONLY thing that
+    -- refuses a bad provider_type on a chat turn. The vault is seeded and a
+    -- base URL is set, so a Left that fell through to the generic
+    -- OpenAI-compatible path would resolve Right -- this pin fails on the
+    -- Right/Left answer, not on the message wording.
+    it "§4.1: a Left kind is refused by resolveProviderByName (never the generic path)" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault [("PROVIDER_APIKEY_X", "sk-x")]
+      let bad = defaultRuntimeConfig
+            { rcProviders = Map.fromList
+                [ ("x", ProviderConfig { pcDefaultModel = Nothing
+                                       , pcBaseUrl = Just "http://127.0.0.1:11434"
+                                       , pcModels = Nothing
+                                       , pcProviderType = Just "foo" }) ] }
+      r <- ask (Just vh) mgr bad "x"
+      case r of
+        Right _ -> expectationFailure "expected Left for a bad provider_type, got Right"
+        Left e  -> do
+          e `shouldSatisfy` ("foo" `T.isInfixOf`)
+          e `shouldSatisfy` ("provider_type" `T.isInfixOf`)
+
+    -- Design test 7 (guard, Constraint 6): an OpenAI-compatible instance is
+    -- UNCHANGED -- it still requires a key. Discriminates: a dispatch that
+    -- sent every custom name to resolveOllamaInstance would resolve this
+    -- keyless (address present, no key, loopback host) and return Right.
+    it "7: a custom OpenAI-compatible instance still requires a key" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault []
+      r <- ask (Just vh) mgr
+             (customCfg "local-vllm" (Just "http://localhost:8000/v1"))
+             "local-vllm"
+      case r of
+        Right _ -> expectationFailure "expected Left (no key) for a generic instance"
+        -- The generic path's own refusal, verbatim shape: named, actionable.
+        Left e  -> e `shouldSatisfy` ("no credential for local-vllm" `T.isInfixOf`)
+
+    -- 6e, the second half: NO vault handle at all on a non-cloud address is
+    -- also keyless, not an error.
+    it "6e: no vault handle at all on a non-cloud address resolves keyless" $ do
+      mgr <- newManager defaultManagerSettings
+      r <- ask Nothing mgr
+             (ollamaInstance "arrakis-ollama" (Just "http://127.0.0.1:11434"))
+             "arrakis-ollama"
+      case r of
+        Right _ -> pure ()
+        Left e  -> expectationFailure
+          ("expected Right (keyless, no vault), got Left: " <> show e)
