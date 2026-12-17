@@ -59,6 +59,7 @@ import Data.CaseInsensitive qualified as CI
 import Data.IORef (IORef, readIORef, writeIORef)
 import Control.Concurrent.MVar (withMVar)
 import Data.Either (fromRight)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -74,11 +75,15 @@ import System.FilePath (takeDirectory, takeFileName)
 import Seal.Config.File
   ( RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig )
 import Seal.Gateway.ApiError (ApiErrorCode (..), codeForStatus)
+import Seal.Config.Machines
+  ( MachinesConfig (..), loadMachinesConfig, reachedMachines, resolveMachines )
+import Seal.Gateway.Setup.Build (hardenBuild)
 import Seal.Gateway.MachineKeys
   ( machineKeysLock, recoverPendingMachineKeyPromotions, sweepPendingMachineKeys )
 import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security
-  ( SecurityConfig (..), defaultSecurityConfig, loadSecurityConfig )
+  ( SecurityConfig (..), UntrustedExecFileConfig (..), allowLocalhostFromSecurity
+  , defaultSecurityConfig, loadSecurityConfig )
 import Seal.Core.Types (ModelId (..))
 import Seal.Providers.Class
   ( KeyCheck (..), Provider (checkKey, modelListAsksProvider), SomeProvider (..) )
@@ -96,8 +101,8 @@ import Seal.SourceControl.AccessCheck (AccessResult, BranchesResult)
 import Seal.SourceControl.Registry (RepoRegistryHandle (..))
 import Seal.SourceControl.Repo (SourceRepo)
 import Seal.Setup.State
-  ( ProviderCard (..), SetupInputs (..), SetupState (..), SetupStep (..)
-  , StepStatus (..), deriveSetupState )
+  ( LocalExecution (..), ProviderCard (..), SetupInputs (..), SetupState (..)
+  , SetupStep (..), StepStatus (..), deriveSetupState )
 import Seal.Vault.Backend (parseUnlockMode)
 import Seal.Vault.IdentityPath (mkVaultIdentityPath)
 import Seal.Vault.Provision
@@ -213,6 +218,14 @@ handleSetupState env = do
   let (repoCount, repoProblem) = case repos of
         Right (Right rs) -> (length rs, False)
         _                -> (0, True)
+  -- The machines list, read fresh: the file is the authority, as for config.toml.
+  eMachines <- loadMachinesConfig (sePaths env)
+  let (machineCount, reachedCount, machinesUnreadable) = case eMachines of
+        Left _ -> (0, 0, True)
+        Right mc ->
+          let reg = resolveMachines (allowLocalhostFromSecurity sec) (sePaths env) mc
+          in (Map.size (mcMachines mc), length (reachedMachines mc reg), False)
+      localRecorded = maybe False uefcLocalExecutionRecorded (scUntrustedExec sec)
   state <- deriveSetupState SetupInputs
     { siPaths = sePaths env
     , siRuntime = rt
@@ -226,6 +239,12 @@ handleSetupState env = do
     , siOllamaReadiness = readiness
     , siRepoCount = repoCount
     , siRepoProblem = repoProblem
+    , siMachineCount = machineCount
+    , siReachedMachines = reachedCount
+    , siMachinesUnreadable = machinesUnreadable
+    , siLocalExecutionRecorded = localRecorded
+    , siAllowLocalhost = allowLocalhostFromSecurity sec
+    , siHardenedBuild = hardenBuild
     -- The seal home's parent is the user's home for the default ~/.seal
     -- layout, which is what the tilde form in a detail is measured from.
     , siHome = takeDirectory (spHome (sePaths env))
@@ -282,6 +301,12 @@ setupStateJson state = object
   [ "required_complete" .= ssRequiredComplete state
   , "steps" .= map stepJson (ssSteps state)
   , "providers" .= map cardJson (ssProviders state)
+  , "machine_count" .= ssMachineCount state
+  , "reached_machines" .= ssReachedMachines state
+  , "machines_unreadable" .= ssMachinesUnreadable state
+  , "local_execution_recorded" .= leRecorded (ssLocalExecution state)
+  , "allow_localhost" .= leAllow (ssLocalExecution state)
+  , "hardened_build" .= ssHardenedBuild state
   ]
   where
     stepJson step = object

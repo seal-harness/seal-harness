@@ -56,6 +56,7 @@ import Seal.Core.Types (ModelId (..), mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.AccessControl
   ( NewAccess (..), accessControlMiddleware, newAccessControlHandle )
+import Seal.Gateway.Setup.Build (hardenBuild)
 import Seal.Gateway.Setup (SetupDeps (..), stubSetupDeps)
 import Seal.Gateway.Health (HealthDeps (..), HealthSources (..), ProviderOutcome (..))
 import Seal.Gateway.Stream (StreamHealth (..))
@@ -139,6 +140,22 @@ spec = describe "Seal.Gateway.Setup API" $ do
         body `shouldSatisfy` contains "\"provider\""
         -- Path-free: the temp home never appears in a web-readable body.
         body `shouldSatisfy` (not . contains (T.pack (spHome (hPaths h))))
+
+    it "WU-1: reports the machines step and the five local/machine facts" $
+      withHarness defaultHarness $ \h -> do
+        (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/setup" []
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` contains "\"id\":\"machines\""
+        body `shouldSatisfy` contains "\"code\":\"no_machines\""
+        body `shouldSatisfy` contains "\"machine_count\":0"
+        body `shouldSatisfy` contains "\"reached_machines\":0"
+        body `shouldSatisfy` contains "\"machines_unreadable\":false"
+        body `shouldSatisfy` contains "\"local_execution_recorded\":false"
+        body `shouldSatisfy` contains "\"allow_localhost\":true"
+        -- The build flag is the build's own answer: true in a
+        -- remote-only-untrusted build, false in the default one.
+        body `shouldSatisfy` contains
+          (if hardenBuild then "\"hardened_build\":true" else "\"hardened_build\":false")
 
     it "A1: reports the optional repository step, marked not required" $
       withHarness defaultHarness $ \h -> do
