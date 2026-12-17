@@ -13,12 +13,14 @@ export function LookIcon({ look }: { look: HealthLook }) {
   return <WarnTriangle />
 }
 
-const TONE: Record<HealthLook['tone'], string> = { ok: 'health', neutral: 'health', warn: 'health is-warn', bad: 'health is-bad' }
+const TONE: Record<HealthLook['tone'], string> = { ok: 'health is-icon', neutral: 'health is-icon', warn: 'health is-warn is-icon', bad: 'health is-bad is-icon' }
 
 /**
- * The top bar's status. While live updates are down, or before the server's
- * health summary is known, it shows the connection state as before; once
- * both are known it shows the server's health and opens the health page.
+ * The top bar's status. Once the server's summary is known it is one icon
+ * whose words are its label and tooltip, so nothing in the bar is as wide as
+ * a sentence; its link opens the status page. While live updates are down, or
+ * before the summary is known, the connection state is shown in words: a lost
+ * connection must not read as a mere triangle.
  */
 export function HealthButton(): ReactNode {
   const conn = useConnection()
@@ -26,8 +28,8 @@ export function HealthButton(): ReactNode {
   if (conn.s !== 'live' || summary === null) return <ConnectionStatus />
   const look = healthLook(summary)
   return (
-    <AppLink to={{ page: 'health' }} className={TONE[look.tone]} aria-label={`System health: ${look.text}`} title={look.text}>
-      <LookIcon look={look} /><span className="clip">{look.text}</span>
+    <AppLink to={{ page: 'status' }} className={TONE[look.tone]} aria-label={`Status: ${look.text}`} title={look.text}>
+      <LookIcon look={look} />
     </AppLink>
   )
 }

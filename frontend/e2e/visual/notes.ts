@@ -27,6 +27,7 @@ export const NOTES: NoteSection[] = [
     items: [
       '**Top bar: "Problems" and its count left out.** This app has no Problems page.',
       '**Top bar: "Report a problem" button left out.** Postponed by the owner.',
+      '**Top bar: the status icon at the far right has no equivalent in the design.** The design has no such control; Seal draws one 32 px icon for what it can see of its own parts, with the words in its tooltip and label.',
       '**Top bar menu: "Sessions, Files, Settings", not "Sessions, Automation, Settings".** Files has its own page; Schedules and Channels moved into the Settings menu.',
     ],
   },

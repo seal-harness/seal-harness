@@ -60,8 +60,8 @@ test('while access control is off, a passkey offers no sign-out and the status p
   await expect(settings(page).getByRole('button', { name: 'Remove passkey' })).toBeVisible()
   await expect(settings(page).getByText('Sign out of this browser')).toHaveCount(0)
 
-  await page.goto('/health')
-  const access = page.getByRole('main', { name: 'System health' }).getByLabel('Access', { exact: true })
+  await page.goto('/status')
+  const access = page.getByRole('main', { name: 'Status', exact: true }).getByLabel('Access', { exact: true })
   await expect(access).toContainText('Off')
   await expect(access).toContainText('Access control is off')
   await expect(access).not.toContainText('Working')

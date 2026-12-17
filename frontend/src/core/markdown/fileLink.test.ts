@@ -28,8 +28,7 @@ describe('filesPageHref', () => {
   })
 
   it('leaves the places in the app alone', () => {
-    for (const href of ['/', '/sessions/1', '/settings/agents', '/files?path=/a', '/health', '/automation', '/machines', '/sessions/harness/0']) {
-      expect(filesPageHref(href), href).toBeNull()
+    for (const href of ['/', '/sessions/1', '/settings/agents', '/files?path=/a', '/status', '/automation', '/machines', '/sessions/harness/0']) {      expect(filesPageHref(href), href).toBeNull()
     }
   })
 

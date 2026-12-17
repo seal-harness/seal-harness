@@ -57,7 +57,7 @@ routes on the harness's own origin.
 
 ```
 /                      /settings/agents
-/health                /settings/skills
+/status                /settings/skills
 /automation            /settings/appearance
 ```
 

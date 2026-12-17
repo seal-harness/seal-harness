@@ -98,11 +98,11 @@ export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark'
         })}
       </nav>
       {narrow ? signOut : (
-        <>
-          <HealthButton />
+        <span className="push topbar-end">
           {access.open ? <AccessOff /> : null}
-          {signOut ? <span className="push">{signOut}</span> : null}
-        </>
+          <HealthButton />
+          {signOut}
+        </span>
       )}
     </header>
   )
