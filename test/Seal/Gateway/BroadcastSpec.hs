@@ -8,6 +8,7 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM (TVar, newTVarIO)
 import Control.Exception (catch, SomeException, ErrorCall (..), throwIO, try)
 import Control.Monad (void)
+import Data.List (sort)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -19,12 +20,13 @@ import Test.Hspec
 
 import Data.Default (def)
 import Data.Aeson qualified as A
+import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Handles.AskReply (AskKind (..))
 import Seal.Core.Types (mkSessionId, OpName (..), SessionId, sessionIdText)
 import Seal.Config.Paths (SealPaths (..))
-import Seal.Gateway.Broadcast (announceAgentDefWrites, announceAudited, announceCronWrites, announceSkillWrites, broadcastToolCall, ensureTabAndAnnounce, wrapCapsForAskStatus)
+import Seal.Gateway.Broadcast (announceAgentDefWrites, announceAudited, announceCronWrites, announceSkillWrites, broadcastSubagentChanged, broadcastSubagentSettled, broadcastToolCall, ensureTabAndAnnounce, wrapCapsForAskStatus)
 import Seal.Gateway.Types.Stream (ChangedArea (..))
 import Seal.Handles.Tab (TabKind (..))
 import Seal.Tabs (newTabsHandle, snapshotTabs)
@@ -90,6 +92,16 @@ activityKind (BeActivity _ payload) =
       _ -> Nothing
     _ -> Nothing
 activityKind _ = Nothing
+
+-- | The session id a BeActivity event is keyed on.
+eventSession :: BrokerEvent -> Maybe SessionId
+eventSession (BeActivity sid _) = Just sid
+eventSession _ = Nothing
+
+-- | The keys of an object payload, sorted.
+keysOf :: A.Value -> [T.Text]
+keysOf (A.Object o) = sort (map Key.toText (KM.keys o))
+keysOf _ = []
 
 -- | Extract the tool name from a BeActivity tool-call event payload.
 activityToolName :: BrokerEvent -> Maybe Text
@@ -447,3 +459,50 @@ spec = describe "Seal.Gateway.Broadcast" $ do
         tl <- snapshotTabs tabsH
         length (tlTabs tl) `shouldBe` 1
         map tKind (tlTabs tl) `shouldBe` [KindAi]
+
+-- ---------------------------------------------------------------------------
+-- Sub-agent frames
+-- ---------------------------------------------------------------------------
+
+  describe "broadcastSubagentChanged / broadcastSubagentSettled" $ do
+    it "sends a subagent-changed frame keyed on the CHILD, to a parent-focused subscriber" $ do
+      -- The property the panel depends on: a person watching session A must
+      -- receive a frame about A's child. 'BeActivity' is the one frame the
+      -- broker does not filter by focus, so this is the frame these use.
+      broker <- newStreamBroker 10
+      let parent = mkSid "parent-1"
+          childSid = mkSid "child-1"
+      (_, ref) <- collectEvents broker parent
+      broadcastSubagentChanged (Just broker) childSid
+      threadDelay 100000
+      events <- readIORef ref
+      map activityKind events `shouldBe` [Just "subagent-changed"]
+      -- And the envelope names the CHILD, not the subscriber's focus.
+      map eventSession events `shouldBe` [Just childSid]
+
+    it "sends a subagent-settled frame, distinguishable from the spawn frame" $ do
+      broker <- newStreamBroker 10
+      let parent = mkSid "parent-2"
+          childSid = mkSid "child-2"
+      (_, ref) <- collectEvents broker parent
+      broadcastSubagentSettled (Just broker) childSid
+      threadDelay 100000
+      events <- readIORef ref
+      map activityKind events `shouldBe` [Just "subagent-settled"]
+
+    it "is a no-op with no broker" $ do
+      -- Test wirings pass Nothing; the emitters must not throw.
+      broadcastSubagentChanged Nothing (mkSid "child-3")
+      broadcastSubagentSettled Nothing (mkSid "child-3")
+      True `shouldBe` True
+
+    it "carries no state, only the kind" $ do
+      -- A frame that carried the state would be a second source of truth for
+      -- it; the record is the one that survives a restart. The client re-reads.
+      broker <- newStreamBroker 10
+      let parent = mkSid "parent-4"
+      (_, ref) <- collectEvents broker parent
+      broadcastSubagentSettled (Just broker) (mkSid "child-4")
+      threadDelay 100000
+      events <- readIORef ref
+      [ keysOf payload | BeActivity _ payload <- events ] `shouldSatisfy` all (== ["kind"])

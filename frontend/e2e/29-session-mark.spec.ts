@@ -90,6 +90,28 @@ test('a Done mark survives a reload, a gateway restart, and shows in a second cl
   await second.close()
 })
 
+test('an On hold row carries the control, offering Done and Abandoned only', async () => {
+  const created = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
+  const id = created.session_id as string
+  expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'park me' } })).ok()).toBe(true)
+  await page.goto(`/?session=${id}`)
+  await expect(row(page, id)).toBeVisible({ timeout: 20_000 })
+
+  // Park it through the Active tabs control.
+  const control = row(page, id).getByRole('button', { name: /Session status:/ })
+  await control.hover()
+  await page.getByRole('button', { name: 'On hold', exact: true }).click()
+  const onHold = page.locator('.rail-group').filter({ hasText: 'On hold' })
+  await expect(onHold).toBeVisible({ timeout: 20_000 })
+  await expect(row(page, id).getByRole('button', { name: /Session status:/ })).toBeVisible()
+
+  // The same control, and the same drop-down minus the item it already is.
+  await row(page, id).getByRole('button', { name: /Session status:/ }).hover()
+  const panel = row(page, id).locator('.srow-mark-panel')
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('.srow-mark-item')).toHaveText(['Done', 'Abandoned'])
+})
+
 test('a message brings a Done session back to Active tabs with a tab', async () => {
   const created = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
   const id = created.session_id as string
@@ -103,8 +125,8 @@ test('a message brings a Done session back to Active tabs with a tab', async () 
   await page.reload()
   const active = page.locator('.rail-group').filter({ hasText: 'Active tabs' })
   await expect(active).toBeVisible({ timeout: 20_000 })
-  // Not labelled Done any more, it carries the control again (Active-tabs rows
-  // are the only ones that do), and it sits before the Recent heading.
+  // Not labelled Done any more, it carries the control again (Active tabs and
+  // On hold rows do; Recent rows do not), and it sits before the Recent heading.
   await expect(row(page, id)).not.toContainText('Done')
   await expect(row(page, id).getByRole('button', { name: /Session status:/ })).toBeVisible()
   const inActive = await page.evaluate((sid) => {

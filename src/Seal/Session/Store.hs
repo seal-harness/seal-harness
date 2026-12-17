@@ -6,6 +6,7 @@
 -- between the /session and /model commands and the chat handler.
 module Seal.Session.Store
   ( formatSessionId
+  , writeJsonFileAtomic
   , newSession
   , newSessionMeta
   , saveSessionMeta
@@ -32,7 +33,7 @@ module Seal.Session.Store
   ) where
 
 import Control.Monad (filterM, forM, forM_, unless, when)
-import Data.Aeson (encode)
+import Data.Aeson (ToJSON, encode)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef)
 import Data.List (sortOn)
@@ -179,12 +180,22 @@ saveChildSessionMeta _paths parentDir childSid =
 -- file is unique per call (via 'openBinaryTempFile') so concurrent
 -- saves don't collide; the rename is atomic on POSIX.
 writeMetaFileAtomic :: FilePath -> SessionMeta -> IO ()
-writeMetaFileAtomic path meta = do
+writeMetaFileAtomic = writeJsonFileAtomic
+
+-- | Write any JSON value to @path@ with the durability @session.json@ gets:
+-- the containing directory created 0700, a unique temp file (never a fixed
+-- @path.tmp@, which a hostile writer could pre-plant as a symlink), chmod 0600
+-- before the rename, then an atomic rename over the destination.
+--
+-- Parameterised rather than copied so a new record cannot silently lose one of
+-- those three guarantees, which are not visible in the shape of the code.
+writeJsonFileAtomic :: ToJSON a => FilePath -> a -> IO ()
+writeJsonFileAtomic path value = do
   let dir = takeDirectory path
   createDirectoryIfMissing True dir
   setFileMode dir 0o700
   (tmp, h) <- openBinaryTempFile dir (takeBaseName path <> ".tmp")
-  BL.hPut h (encode meta)
+  BL.hPut h (encode value)
   hClose h
   setFileMode tmp 0o600
   renameFile tmp path

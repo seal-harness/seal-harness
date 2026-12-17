@@ -130,7 +130,7 @@ import Seal.Gateway.Types.Core
   (SessionId, mkSessionId, sessionIdText)
 import Seal.Gateway.Types.Stream (ServerEvent (..))
 import Seal.Gateway.Types.MessageSource (MessageSource)
-import Seal.Gateway.Types.Tab (TabIndex, mkTabIndex, tabIndexToInt, tabIndexToChar)
+import Seal.Gateway.Types.Tab (TabIndex, mkTabIndex, tabIndexToInt, tabIndexToText)
 import Seal.Gateway.Types.NewArgs
   (NewArgs (..), parseNewArgs, renderNewSessionConfirmation)
 
@@ -650,7 +650,7 @@ handleFocus cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchSta
                 -- Ensure a WS connection exists for this conversation.
                 ensureWsConn cfg chan wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key sid
                 -- Send "focused tab N" confirmation.
-                ccSend chan ("focused tab " <> T.singleton (tabIndexToChar idx))
+                ccSend chan ("focused tab " <> tabIndexToText idx)
                 -- Then the same block /last would give for this tab, so the
                 -- user lands knowing what state it is in. LastEmpty and a
                 -- fetch failure stay silent: the focus succeeded, and a
@@ -698,7 +698,7 @@ handleInject cfg chan mSrc idx payload = do
                   -- question that has since expired.
                   Right sr | srKind sr == "assistant"
                           , isAnswerShaped payload ->
-                      ccSend chan ("/last " <> T.singleton (tabIndexToChar idx)
+                      ccSend chan ("/last " <> tabIndexToText idx
                                    <> " has no question waiting \8212 that message started a new turn")
                   Right _ -> pure ()  -- assistant response comes via WS
                   Left e -> ccSend chan ("error: " <> e)
@@ -1213,7 +1213,7 @@ watchHeader cfg sid suffix = do
     pure $ case eTabs of
       Right tabs -> case [ t | t <- tabs, tjSessionId t == Just sidText ] of
         (t : _) -> case mkTabIndex (tjIndex t) of
-          Right idx -> T.singleton (tabIndexToChar idx)
+          Right idx -> tabIndexToText idx
           Left _    -> T.pack (show (tjIndex t))
         [] -> "?"
       Left _ -> "?"
@@ -1250,7 +1250,7 @@ sendWatchNotification cfg chan sid = do
       Right tabs ->
         case [ t | t <- tabs, tjSessionId t == Just sidText ] of
           (t : _) -> pure (case mkTabIndex (tjIndex t) of
-            Right idx -> T.singleton (tabIndexToChar idx)
+            Right idx -> tabIndexToText idx
             Left _    -> T.pack (show (tjIndex t)))
           []      -> pure "?"
       Left _ -> pure "?"
@@ -2689,7 +2689,7 @@ handleLast cfg chan mFocusedSid _key args
           Right lj -> case resolveTarget lj parsed mFocusedSid of
             Left e -> ccSend chan (renderLastError e)
             Right (idx, sid) -> do
-              let tabChar = tabIndexToChar idx
+              let tabChar = tabIndexToText idx
               eEntries <- cccGetTranscript cfg mgr apiBase sid
               case eEntries of
                 Left _ -> ccSend chan (renderLastError (LETranscript tabChar))
@@ -2727,11 +2727,11 @@ handleLast cfg chan mFocusedSid _key args
     -- need to find which tab points at it.
     resolveTarget lj parsed mSid = case laTab parsed of
       Just idx -> case findTab lj idx of
-        Nothing -> Left (LENoSuchTab (T.singleton (tabIndexToChar idx)))
+        Nothing -> Left (LENoSuchTab (tabIndexToText idx))
         Just t -> case tjSessionId t of
-          Nothing -> Left (LENoSession (tabIndexToChar idx))
+          Nothing -> Left (LENoSession (tabIndexToText idx))
           Just sidText -> case mkSessionId sidText of
-            Left _ -> Left (LENoSession (tabIndexToChar idx))
+            Left _ -> Left (LENoSession (tabIndexToText idx))
             Right sid -> Right (idx, sid)
       Nothing -> case mSid of
         Nothing -> Left LENoCurrentTab
@@ -2750,6 +2750,6 @@ handleLast cfg chan mFocusedSid _key args
     -- One structured line per invocation: tab char, view, and whether a
     -- question was shown. NEVER item text, question text, or the title.
     traceLast idx view =
-      hPutStrLn stderr ("[last] tab=" <> [tabIndexToChar idx]
+      hPutStrLn stderr ("[last] tab=" <> T.unpack (tabIndexToText idx)
         <> " view=" <> T.unpack (viewTag view)
         <> " question=" <> (case view of LastQuestion {} -> "true"; _ -> "false"))

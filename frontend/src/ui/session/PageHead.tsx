@@ -7,6 +7,8 @@ import { stopTurn, type SessionStatus } from '../../core/sessions/status'
 import { titleChange } from '../../core/sessions/title'
 import { clockTime } from '../../core/transcript/messages'
 import type { Detail } from '../../core/transcript/detail'
+import type { Tally } from '../../core/subagents/panel'
+import { AgentTally } from './AgentTally'
 import { sessionTitle, type OpenTab, type SessionInfo } from '../../core/wire/session'
 import { ChatAddress } from '../harness/ChatAddress'
 import { usePorts, useStore } from '../bind/core'
@@ -23,6 +25,18 @@ const Cross = () => (
 )
 
 export type FilesToggle = { open: boolean; panelId: string; buttonRef: Ref<HTMLButtonElement>; toggle(): void }
+
+/**
+ * The Sub-agents control: whether its panel is open, and the three counters.
+ *
+ * Absent — not drawn disabled or empty — when the session started no agents,
+ * which `tally` decides: every counter zero and no unknown rows draws nothing.
+ * The button sits immediately before Files.
+ */
+export type AgentsToggle = FilesToggle & { tally: Tally }
+
+/** Whether the Sub-agents button is drawn at all: any counter, or an unknown row. */
+const drawn = (t: Tally): boolean => t.running + t.done + t.failed + t.unknown > 0
 
 /** Whether the session is archived, and the way to archive it. */
 export type ArchiveControl = { archived: boolean; state: ArchiveState; archive(): void }
@@ -99,7 +113,7 @@ function CopyId({ sessionId }: { sessionId: string }) {
 
 const Ring = () => <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="5" cy="5" r="4" /></svg>
 
-export function PageHead({ sessionId, session, original, status, offlineSince = null, onStopped, files, archive, tab, detail }: {
+export function PageHead({ sessionId, session, original, status, offlineSince = null, onStopped, files, agents, archive, tab, detail }: {
   sessionId: string
   session: SessionInfo | undefined
   /** The tab the session is in, if any: a chat channel reaches it by its character. */
@@ -111,6 +125,7 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
   offlineSince?: string | null
   onStopped: (turnId: string | null) => void
   files: FilesToggle
+  agents: AgentsToggle
   archive: ArchiveControl
   /** How much of the transcript to show. A view setting, so it is offered here and used even in an archived session. */
   detail: Detail
@@ -157,6 +172,21 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
           <span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />Stopping…
         </button>
       )}
+      {drawn(agents.tally)
+        ? (
+            <button
+              ref={agents.buttonRef}
+              type="button"
+              className={['btn btn-sm', files.open ? 'push' : '', agents.open ? 'is-current' : ''].filter(Boolean).join(' ')}
+              aria-expanded={agents.open}
+              aria-controls={agents.open ? agents.panelId : undefined}
+              onClick={agents.toggle}
+            >
+              Sub-agents
+              <AgentTally counts={agents.tally} />
+            </button>
+          )
+        : null}
       <button
         ref={files.buttonRef}
         type="button"

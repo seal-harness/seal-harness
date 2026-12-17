@@ -24,6 +24,7 @@ import Test.Hspec
 import Test.QuickCheck
 
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText)
+import Seal.Agent.Runtime.AgentRecord (AgentRecord (..), AgentState (..), readAgentRecord)
 import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
   , ChildProviderInfo (..)
   , ChildRunHooks (..)
@@ -191,6 +192,49 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
       resolveExitReason (Just "I did the work, then typed (stopped) as part of my answer") True Nothing
         `shouldBe` CerCompleted
 
+  describe "the child's durable run record is written before the provider resolves" $ do
+    it "still records the run when the provider fails to resolve" $
+      -- The case the record exists for: a sub-agent that never starts has no
+      -- transcript at all (the worker returns before opening one), so without
+      -- a record written ahead of resolution this child leaves an empty
+      -- directory and the operator is told nothing.
+      withSystemTempDirectory "seal-worker-record" $ \tmp -> do
+        anchorRef <- newIORef Nothing
+        lineageRef <- newIORef Nothing
+        deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
+        let deps = deps0 { dwdResolveProvider = \_def -> pure (Left "no provider key") }
+            childSid = mkSystemSessionId "child"
+            parentSid = dwdParentSid deps
+        hooks <- mkHooks
+        _ <- mkDelegateWorker deps sampleAgentDef childSid
+               (ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing) hooks
+        mRec <- readAgentRecord (agentSessionDir (dwdPaths deps) parentSid childSid)
+        case mRec of
+          Nothing -> expectationFailure "no run record was written"
+          Just rec -> do
+            arState rec `shouldBe` AgentRunning
+            arAgent rec `shouldBe` agentDefIdText (adId sampleAgentDef)
+            arParentSession rec `shouldBe` parentSid
+
+    it "records the child's own provider and model" $
+      withSystemTempDirectory "seal-worker-record" $ \tmp -> do
+        anchorRef <- newIORef Nothing
+        lineageRef <- newIORef Nothing
+        deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
+        ref <- newIORef []
+        let deps = deps0
+              { dwdResolveProvider = \_def ->
+                  pure (Right (SomeProvider (ScriptProvider ref), ModelId "glm-5"
+                             , ChildProviderInfo "ollama-cloud" Nothing Nothing))
+              }
+            childSid = mkSystemSessionId "child"
+            parentSid = dwdParentSid deps
+        hooks <- mkHooks
+        _ <- mkDelegateWorker deps sampleAgentDef childSid
+               (ChildTask "a1" "go" Nothing Nothing False Nothing Nothing) hooks
+        mRec <- readAgentRecord (agentSessionDir (dwdPaths deps) parentSid childSid)
+        (mRec >>= arModel) `shouldBe` Just "glm-5"
+
   describe "dwdOnEntry receives the child's session id (WU-5)" $ do
     it "the on-entry hook is called with the child's sid, not the parent's" $ do
       withSystemTempDirectory "seal-worker-onentry" $ \tmp -> do
@@ -259,7 +303,15 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         cursor <- readEntryCursor broker childSid
         cursor `shouldSatisfy` (> 0)
 
-    it "a nested child's entries are NOT broadcast by the top-level hook (recorded limitation)" $ do
+    it "a nested child's entries ARE broadcast, because the reader resolves the child dir" $ do
+      -- This was a recorded limitation: 'broadcastSessionEntries' looked the
+      -- session's meta up with a top-level-only reader and read its transcript
+      -- from @sessions/<sid>@, so a nested child's entries were never
+      -- broadcast and the cursor stayed 0. Both halves were fixed —
+      -- 'readSessionMeta' locates the session, and the transcript reader
+      -- resolves the child dir — so a nested child now behaves like any other
+      -- session. Pinned in the positive direction so a regression to the old
+      -- behaviour is caught rather than silently restoring the limitation.
       withSystemTempDirectory "seal-wu5-nested" $ \tmp -> do
         broker <- newStreamBroker 4
         let paths = samplePaths tmp
@@ -276,11 +328,8 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         _ <- worker sampleAgentDef childSid task hooks
                   `catch` \(_e :: SomeException) ->
                     pure (ChildWorkerOutcome Nothing CerError 0 0 (Just childSid))
-        -- The nested child's meta lives under the parent's agents/ dir,
-        -- so the top-level meta lookup misses and the broadcast is a
-        -- no-op — the cursor stays 0. (Follow-up work, recorded.)
         cursor <- readEntryCursor broker childSid
-        cursor `shouldBe` 0
+        cursor `shouldSatisfy` (> 0)
 
   describe "loop limits come from config, not from the worker (#160)" $ do
     -- The bug: the worker built the child's AgentEnv from literals —

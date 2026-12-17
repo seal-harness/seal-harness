@@ -141,6 +141,25 @@ spec = describe "Seal.Gateway.Stream" $ do
   -- The assertion runs AFTER 'withStreamServer' returns, deliberately: that
   -- helper converts ConnectionException/IOException into 'pendingWith', so a
   -- disconnect asserted inside it could pass as "pending" instead of failing.
+  -- The connect path used to broadcast the full lists snapshot (hundreds of
+  -- KiB on a large install) before the reader loop started. A peer that did
+  -- not drain it blocked until the broker's 2 s timeout and was pruned, so
+  -- the client reconnected forever. It must get only a small status frame.
+  it "a new connection gets a status-only lists frame, not the full snapshot" $ do
+    broker <- newStreamBroker 10
+    tabsH <- newTabsHandle
+    let guard = StreamGuard { sgAllowedOrigins = ["http://localhost:8080"], sgGlobalCap = 10, sgTabsHandle = tabsH, sgPaths = fakePaths, sgHeartbeatSeconds = 3600, sgAccessControl = Nothing }
+    withStreamServer guard broker $ \_port conn -> do
+      _hello <- receiveData conn :: IO BL.ByteString
+      lists <- receiveData conn :: IO BL.ByteString
+      case A.decode lists :: Maybe A.Value of
+        Just v -> do
+          jsonField "type" v `shouldBe` Just (A.String "lists")
+          jsonField "partial" v `shouldBe` Just (A.Bool True)
+          jsonField "recentSessions" v `shouldBe` Just (A.toJSON ([] :: [A.Value]))
+          jsonField "tabSessions" v `shouldBe` Just (A.toJSON ([] :: [A.Value]))
+        Nothing -> expectationFailure "expected a status lists frame"
+
   it "unsubscribes the connection when the client disconnects" $ do
     broker <- newStreamBroker 10
     tabsH <- newTabsHandle

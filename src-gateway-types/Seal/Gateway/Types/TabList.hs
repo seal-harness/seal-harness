@@ -33,12 +33,13 @@ module Seal.Gateway.Types.TabList
 
 import Data.Aeson (FromJSON, ToJSON)
 import Data.Text (Text)
+import Data.Text qualified as T
 import GHC.Generics (Generic)
 
 import Seal.Gateway.Types.ChannelKind (ChannelKind)
 import Seal.Gateway.Types.MessageSource (ConversationId)
 import Seal.Gateway.Types.Core (SessionId)
-import Seal.Gateway.Types.Tab (TabIndex (..), TabKind, mkTabIndex)
+import Seal.Gateway.Types.Tab (TabIndex (..), TabKind, mkTabIndex, maxTabCount)
 import Seal.Gateway.Types.HarnessId (HarnessId)
 
 -- | A tab's reference to ground truth: a live session OR a harness.
@@ -78,7 +79,8 @@ data CursorState = CursorState
   } deriving stock (Eq, Show)
 
 -- | The tab list. I1 (contiguous 0..n-1, removal compacts) + I2 (no two tabs
--- share a 'TabRef') are enforced by the smart constructors. Hard 36-slot cap.
+-- share a 'TabRef') are enforced by the smart constructors. Hard slot cap
+-- ('maxTabCount' — one per addressable tab id).
 newtype TabList = TabList { tlTabs :: [Tab] }
   deriving stock (Eq, Show, Generic)
   deriving anyclass (ToJSON, FromJSON)
@@ -91,23 +93,23 @@ emptyTabList = TabList []
 tabCount :: TabList -> Int
 tabCount = length . tlTabs
 
--- | The maximum number of tabs (the hard 36-slot cap).
+-- | The maximum number of tabs (the hard slot cap: one per tab id).
 maxTabs :: Int
-maxTabs = 36
+maxTabs = maxTabCount
 
 -- | Insert a tab at the lowest free slot (I1). 'Left' if the 'TabRef' is
--- already present (I2) or the list is full (36).
+-- already present (I2) or the list is full.
 insertTab :: TabRef -> TabKind -> Maybe Text -> TabList -> Either Text TabList
 insertTab ref kind label (TabList ts)
   | ref `elem` map tRef ts = Left "tab ref already bound"
-  | length ts >= maxTabs   = Left "tab list full (36 slots)"
+  | length ts >= maxTabs   = Left ("tab list full (" <> T.pack (show maxTabs) <> " slots)")
   | otherwise =
       -- The index is the lowest free slot. Since the list is contiguous
       -- (I1), that's just `length ts` (the next slot after the last).
       let idx = mkTabIndex (length ts)
       in case idx of
            Right i -> Right (TabList (ts <> [Tab i ref kind label Live]))
-           Left e  -> Left e  -- unreachable: length < 36 implies idx < 36
+           Left e  -> Left e  -- unreachable: length < maxTabs implies in range
 
 -- | Look up a tab by index. 'Nothing' if the index is out of range.
 lookupTab :: TabList -> TabIndex -> Maybe Tab

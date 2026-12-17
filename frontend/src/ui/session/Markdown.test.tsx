@@ -56,3 +56,15 @@ it('with inert links, shows every link as text with its target and makes none cl
   expect(page).toHaveTextContent('See the guide (https://example.com/guide) and')
   expect(page.querySelector('[title="https://example.com/guide"]')).toHaveTextContent('the guide')
 })
+
+it('opens a bare host path in the Files page, and leaves an in-app place and another host alone', () => {
+  const page = show('[notes](/Users/you/work/notes.md) [a session](/sessions/1) [outside](https://example.com/x)')
+  const links = [...page.querySelectorAll('a')].map((a) => a.getAttribute('href'))
+  expect(links).toEqual([
+    '/files?path=%2FUsers%2Fyou%2Fwork%2Fnotes.md',
+    '/sessions/1',
+    'https://example.com/x',
+  ])
+  expect(page.querySelector('a')).toHaveAttribute('target', '_blank')
+  expect(page).toHaveTextContent('notes')
+})

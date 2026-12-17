@@ -92,6 +92,7 @@ import Seal.Core.MessageSource (MessageSource)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, sessionIdText)
 import Seal.Gateway.Broadcast
   (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastListsSnapshot,
+   broadcastSubagentChanged, broadcastSubagentSettled,
    broadcastReplyDelivered, broadcastTurnEnded, broadcastTurnFailure, broadcastTurnPhase, broadcastTurnStarting,
    ensureTabAndAnnounce, noteLastTurnOutcome, wrapCapsForAskStatus)
 import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, takeNewEntries)
@@ -183,7 +184,7 @@ import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), snapIsDirectoryAt, snapTopDirs )
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
-import Seal.Tabs (TabsHandle, ensureTabUnlessClosed)
+import Seal.Tabs (TabsHandle)
 import Seal.Tools.Args (branchNameText)
 import Seal.Types.App (runApp)
 import Seal.Types.Config (defaultConfig)
@@ -682,6 +683,16 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
       -- web + channel paths).
       broadcastHarnessStatus (tdBroker td) sid "thinking"
       globalLogIO K2.DebugS (K2.ls ("[idle-diag] turn start: broadcast thinking for sid=" <> sessionIdText sid))
+      -- [engine] Give the session its tab when the turn STARTS, not only when
+      -- it ends. A turn blocked on an ASK_HUMAN is already "needs you", so it
+      -- shows in Active tabs while it runs; with the tab granted only at turn
+      -- end that row had no tab id — no chat address, and a /watch
+      -- notification reading "Tab ?" — for the whole life of the question.
+      -- Same guard as the post-turn call (shouldAutoTab; the archived/mark
+      -- check lives in ensureTabUnlessClosed), so a /bg or filed session
+      -- still gets none.
+      when (shouldAutoTab meta) $
+        ensureTabAndAnnounce (tdBroker td) paths (tdTabsHandle td) KindAi sid
       -- Whether the agent loop's stop branch already fanned out the final
       -- reply via 'aeOnStop' (see 'Seal.Agent.Loop.notifyStop'). The loop
       -- sets this ONLY in the final-answer stop branch (the normal
@@ -776,7 +787,7 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
       -- tab: a chat message to it still runs and is recorded, but the session
       -- stays where the operator filed it.
       when (shouldAutoTab meta) $
-        ensureTabUnlessClosed (tdPaths td) (tdTabsHandle td) KindAi sid
+        ensureTabAndAnnounce (tdBroker td) paths (tdTabsHandle td) KindAi sid
       -- [adapter] Post-turn (e.g. /bg lists refresh).
       taPostTurn adapter sid meta
       pure (TurnOutcome mErr)
@@ -1600,6 +1611,11 @@ buildStartWiring td sessionBackends parentSid appEnv eCfg operatorCeiling channe
     , aswParentSession = parentSid
     , aswRunRecords = Just (bRunRecords (tdBaseBackends td))
     , aswOnIdleCompletion = ($ parentSid) <$> tdOnIdleCompletion td
+    -- Live frames for the sub-agent panel. Closed over this turn's broker, so
+    -- the ISA layer stays ignorant of the gateway (the trust split): the opcode
+    -- calls a callback and never learns what a broker is.
+    , aswOnSubagentSpawn = Just (broadcastSubagentChanged (tdBroker td))
+    , aswOnSubagentSettle = Just (broadcastSubagentSettled (tdBroker td))
     }
 
 -- | Mint a fresh 'SessionId' for a forked agent instance (mirrors the three
@@ -1888,6 +1904,11 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
           , aswParentSession = childSid
           , aswRunRecords = Just (bRunRecords (tdBaseBackends td))
           , aswOnIdleCompletion = ($ childSid) <$> tdOnIdleCompletion td
+          -- A grandchild's spawn must reach a listener too, and it carries no
+          -- parent tool-call to piggyback on, so the nested wiring gets the
+          -- same frames.
+          , aswOnSubagentSpawn = Just (broadcastSubagentChanged (tdBroker td))
+          , aswOnSubagentSettle = Just (broadcastSubagentSettled (tdBroker td))
           }
       nestedWorker = case tdMkWorker td of
         Just stub
