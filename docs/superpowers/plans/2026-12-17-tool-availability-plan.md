@@ -1,0 +1,316 @@
+# Tool availability and missing-tool alerts — Implementation Plan
+
+**Design**: `docs/superpowers/specs/2026-12-17-tool-availability-design.md` (revision 3.6, **approved by all five reviewers**)
+**Requirements**: `docs/superpowers/requirements/2026-12-17-tool-availability-requirements.md` (frozen 2026-12-17)
+**Branch**: `docs/tool-availability-requirements`
+**Date**: 2026-12-17
+
+Method: strict TDD per unit. Each unit's RED test is written and **run against the
+pre-unit tree, with the failure recorded in the commit message**, before its
+implementation. A unit's commit is green: any unit that widens a signature also
+updates every call site in the same commit, and its Files list names them.
+
+The plan is **four PRs**, matching the design's §10 rollout exactly:
+PR 1 = U1 (the 127 fix, stands alone), PR 2 = U2–U5, PR 3 = U6–U9,
+PR 4 = U10–U11. PR 3 depends on PR 1 and PR 2.
+
+## File-scope discipline
+
+Each unit declares every file it may touch, including the call sites a signature
+change forces. Anything outside is a scope violation.
+
+`seal-harness.cabal` and `test/Main.hs` are merge hotspots. Each gets **one edit
+per module registration**, in the unit that introduces that module — one line
+each. They are rebased before the PR.
+
+The signature changes U6 makes break every caller of `probeMachineConnection`
+and `probeCommand`. Those are, exhaustively (`rg -n 'probeMachineConnection|
+probeCommand' src/ test/`):
+
+| file | what breaks |
+|---|---|
+| `src/Seal/Tools/Exec/MachineProbe.hs:92` | `probeCommand` CAF → `probeCommandFor` |
+| `src/Seal/Tools/Exec/MachineProbe.hs:132,196` | `mkShellCommand probeCommand` call sites |
+| `src/Seal/Tools/Exec/MachineProbe.hs:168` | `probeMachineConnection` signature |
+| `src/Seal/Gateway/API.hs:2921` | the one production call |
+| `test/Seal/Tools/Exec/MachineProbeSpec.hs:15,46,50,51,72,74` | imports + `probeCommand` tests + the one test call |
+| `src/Seal/Tools/Exec/MachineProbe.hs:172,184,187,189` | the four `ConnectionTest` constructions (new `ctTools` field) |
+| `src/Seal/Gateway/API.hs:2905-2913, 2925-2932` | the two response payloads (new `"tools"` field) |
+
+`CloneResult` gains a constructor. Its users are exactly two files:
+`src/Seal/ISA/Ops/Repo.hs` (the type, `runSetupRepo` at :556-565,
+`renderCloneResult` at :518-533) and `test/Seal/ISA/Ops/RepoSpec.hs` (:605-624
+plus any exhaustive match).
+
+---
+
+## PR 1 — the 127 fix (stands alone)
+
+### U1 — a remote exit 127 is the remote command's exit code, not "unreachable"
+
+**Files**: `src/Seal/Tools/Exec/Remote.hs`, `test/Seal/Tools/Exec/RemoteSpec.hs`
+
+**RED**: rewrite `RemoteSpec.hs:244` to assert the *correct* behaviour and watch
+it fail on the current tree:
+
+```haskell
+it "exit 127 (remote command's own exit code) → Right with formatted output" $ do
+  res <- runRealSh 127 "" "sh: gh: command not found"
+  case res of
+    Right out -> do
+      out `shouldSatisfy` ("[exit code: 127]" `T.isInfixOf`)
+      out `shouldSatisfy` ("command not found" `T.isInfixOf`)
+    Left e -> expectationFailure ("a remote command's 127 must not be unreachable: " <> show e)
+```
+
+Also update the comment block at `RemoteSpec.hs:194-208` (it documents the old
+rule) and `logRemoteResult`'s "(launch fail, exit 255, exit 127)" at
+`Remote.hs:516`.
+
+**GREEN**: delete the `ExitFailure 127` arm at `Remote.hs:305-307` so 127 falls
+through to `ExitFailure n → Right (formatExitResult n out err)` — what
+`runShell = runFixedArgv False` already does (Local.hs:90-91).
+
+**Do not touch** `runRealBytes` / `runRealStream` (Remote.hs:350-356, 403-410):
+the design scopes this to `runReal` only.
+
+**DoD**: `make check` green; the rewritten `RemoteSpec` case fails before the
+change and passes after; 255 still classified; a spawn `IOError` still
+`ExecRemoteUnreachable`.
+
+---
+
+## PR 2 — the catalog, the probe, the message, the state
+
+### U2 — `Seal.Tools.Inventory`: the closed catalog (pure)
+
+**Files**: `src/Seal/Tools/Inventory.hs` (new),
+`test/Seal/Tools/InventorySpec.hs` (new), `seal-harness.cabal` (one line each),
+`test/Main.hs` (one line)
+
+**RED** (`InventorySpec`):
+- `requiredTools` with no Signal channel ⇒ `signal-cli` absent from the list;
+  with no repo ⇒ `gh` absent; a deploy-key repo ⇒ `git` + `ssh` + `ssh-add`
+  present and `gh` absent; a `CredPat` repo ⇒ `gh` present.
+- an optional tool whose fact is `False` is **absent** (not a dash).
+- every `ToolNeed` carries a non-empty `tnScopes`.
+- **`needsFor`**: a remote machine keeps only `ScopeWorkspace` tools —
+  `age`, `docker`, `signal-cli`, `tmux`, `ssh-keygen`, `rsync` all absent from
+  `tokyo`'s list; `git` and `ssh` (both-scope) **are** in it; `local` keeps
+  everything and lists a both-scope tool **once**.
+- `toolCommand` is total and non-empty for every `ToolId`; `toolCapability` likewise.
+
+**GREEN**: `ToolId` (17 constructors, `Enum`/`Bounded`), `ToolScope`,
+`ToolNeed` (strict fields, `deriving stock (Eq, Show)`), `InstallFacts` (strict,
+deriving), `requiredTools :: InstallFacts -> [ToolNeed]`,
+`needsFor :: MachineTarget -> [ToolNeed] -> [ToolNeed]`, `toolCommand`,
+`toolCapability`. No IO.
+
+### U3 — `probeCommandFor`, `parseToolProbe`, `probeTools` (the probe)
+
+**Files**: `src/Seal/Tools/ToolProbe.hs` (new),
+`test/Seal/Tools/ToolProbeSpec.hs` (new), `seal-harness.cabal`, `test/Main.hs`
+
+**RED**:
+- `probeCommandFor :: [ToolId] -> Either Text ShellCommand` returns `Right` for
+  any catalog input; the text contains only `command -v` / `-x` and catalog
+  command names; an empty need list yields a command that asks nothing.
+- `parseToolProbe :: Text -> [ToolId] -> [ToolStatus]`: reachable
+  (`git=/usr/bin/git`), absent with a find (`gh=` + `found:gh=/usr/local/bin/gh`
+  → `ToolMissingOnPath` with `tsFoundAt`), absent without one (`ToolMissing`),
+  an unknown line ignored, **empty output ⇒ every tool `ToolUnknown`**, never
+  `ToolMissing`.
+- `probeTools` with a **fake runner** (`tprRun = \_ -> pure (Right ...)`): after
+  parsing, every non-`ToolOk` row has `tsMessage` naming the machine it was given
+  (and for `ToolUnknown` the fixed line *"Could not be read."*, not
+  `renderMissingTool`), and every row has `tsCheckedAt == tpCheckedAt`.
+- `probeTools` with a runner that returns `Left` ⇒ `tpUnreachable = Just …`,
+  every tool `ToolUnknown`, no `ToolMissing`.
+
+**GREEN**: `ToolState`, `ToolStatus` (strict, `tsCheckedAt`), `ToolProbe` (strict,
+`tpMachine :: MachineName`), `UnreachableReason` mapping (reuse
+`Seal.Tools.Exec.Machine`'s nullary type; unmapped → `UrProbeFailed`),
+`ToolProbeRunner { tprRun :: ShellCommand -> IO (Either Text Text) }`,
+`probeCommandFor`, `parseToolProbe`, `probeTools`.
+
+**DoD**: the probe never composes a sentence in the parser; `probeCommandFor`
+returns `Either` (no partial `error`).
+
+### U4 — `Seal.Tools.Missing`: the one renderer
+
+**Files**: `src/Seal/Tools/Missing.hs` (new),
+`test/Seal/Tools/MissingSpec.hs` (new), `seal-harness.cabal`, `test/Main.hs`
+
+**RED** — the two exact sentences, as frozen strings:
+- present elsewhere: `` `gh` is not on tokyo's PATH. Seal found it at
+  /usr/local/bin/gh but cannot reach it from the shell it uses. `` + capability +
+  fix (add the directory to the PATH a non-interactive SSH session gets).
+- not installed: `` `gh` is not installed on tokyo. `` + capability + fix
+  (install the tool).
+- the `local` variant (`mtMachine = Nothing`) reads **"this machine"**.
+- each sentence carries all four parts (tool, machine, capability, fix).
+
+**GREEN**: `MissingTool` (strict, `deriving stock (Eq, Show)`,
+`mtMachine :: Maybe MachineName`), `renderMissingTool`.
+
+### U5 — `Seal.Tools.State`: the recorded result
+
+**Files**: `src/Seal/Tools/State.hs` (new), `test/Seal/Tools/StateSpec.hs` (new),
+`seal-harness.cabal`, `test/Main.hs`, `src/Seal/Config/Paths.hs`
+(`toolChecksPath`)
+
+**RED**:
+- `recordToolCheck` for one machine does not disturb another's;
+  `readToolChecks` round-trips; a corrupt file reads as empty; the file is
+  **0600** (assert the mode, not the umask); `tpCheckedAt` updates;
+  `tpUnreachable` round-trips.
+- **`recordToolFact`** (the per-tool merge): a one-tool fact for `gh` updates
+  `gh` in a machine that already has a 5-tool result and leaves the other four
+  **with their `tsCheckedAt` preserved**; the machine's `tpCheckedAt` becomes the
+  newest of its tools'; a fact for a tool with no entry adds it.
+- `toolFactFromRecorded :: Value -> Maybe (ToolId, ToolStatus)` reads
+  `missing_tool` out of `orRecorded`; an `orRecorded` without it yields `Nothing`;
+  a tool name outside the catalog yields `Nothing` (validation).
+
+**GREEN**: `toolChecksPath`, `recordToolCheck`, `recordToolFact`,
+`readToolChecks`, `toolFactFromRecorded`, the JSON codec.
+
+**DoD**: file mode is set explicitly (`setFileMode`), not inherited.
+
+---
+
+## PR 3 — the routes, the health check, and §8.2/§8.3
+
+### U6 — `ConnectionTest` carries the probe; `handleMachineTest` wires it
+
+**Files**: `src/Seal/Tools/Exec/MachineProbe.hs`, `src/Seal/Gateway/API.hs`,
+`test/Seal/Tools/Exec/MachineProbeSpec.hs`
+
+**RED**: with a fake runner answering `os=Linux\n` + a tools section,
+`probeMachineConnection` returns `ctTools = Just …`; an unreachable machine
+returns `ctTools = Nothing` and the existing `ctFailure`. All four
+`ConnectionTest` constructions carry the new field (compile-time).
+
+**GREEN**: `probeCommandFor` replaces the `probeCommand` CAF;
+`probeMachineConnection :: RemoteRunner -> SshConfig -> MachineName -> [ToolNeed]
+-> IO ConnectionTest`; the two payloads at API.hs:2905-2913, 2925-2932 carry
+`"tools"`; `recordToolCheck` runs right after `recordDiscoveredOs` (API.hs:2925),
+for a saved machine only.
+
+### U7 — the two `/api/machines/:name/tools` routes
+
+**Files**: `src/Seal/Gateway/API.hs`, `src/Seal/Gateway/OpenApi.hs`,
+`test/Seal/Gateway/MachineToolsApiSpec.hs` (new), `seal-harness.cabal`, `test/Main.hs`
+
+**RED**:
+- `POST .../tools` for `local` → 200 with a fake runner; for a named machine →
+  200; unknown name → 404; **no body required**.
+- `GET .../tools` returns the record and **runs nothing** (a runner that would
+  fail the test if called); an unchecked machine → `null`.
+- neither mutates `machines.toml`; `"local"` is special-cased to
+  `localMachineName` before `mkMachineName` parsing (which refuses `local`).
+- a second concurrent POST for the same machine → **429** with the pinned text.
+- an unsaved machine is not recorded.
+
+**GREEN**: `handleMachineToolsPost` / `handleMachineToolsGet`, the single-flight
+ceiling (per machine slot), the OpenApi arms.
+
+### U8 — `SETUP_REPO` says which tool, and records what it learned
+
+**Files**: `src/Seal/ISA/Ops/Repo.hs`, `src/Seal/Core/TurnEngine.hs`,
+`test/Seal/ISA/Ops/RepoSpec.hs`, `test/Seal/Core/TurnEngineSpec.hs` (or the
+existing hook spec)
+
+**RED**:
+- a fake runner answering 127 on the `gh` branch yields `CloneMissingTool`,
+  whose rendered text names `gh` and contains neither "unreachable" nor
+  "connection failed".
+- `runSetupRepo` returns `("", "missing_tool", True)` for `CloneMissingTool`;
+  `renderCloneResult` renders it.
+- `toolFactFromRecorded` on the resulting `orRecorded` gives `(TGh, ToolMissing…)`;
+  the post-call hook records one fact for that machine without re-probing.
+
+**GREEN**: `CloneMissingTool MissingTool` (needs `Eq`/`Show` from U4), the
+`runSetupRepo` branch, the `renderCloneResult` branch, the TurnEngine hook call
+to `recordToolFact`.
+
+### U9 — the health check
+
+**Files**: `src/Seal/Gateway/Health.hs`, `src/Seal/Command/Serve.hs`,
+`test/Seal/Gateway/HealthSpec.hs`, `test/Seal/Gateway/SetupApiSpec.hs`
+
+**RED**: `tools_not_checked` on an empty state; `tools_ok` with `total`/`needed`
+(only non-optional counted); `tools_missing` (**`attention`, not `failed`**)
+naming tool and machine with the rendered message; optional needs excluded from
+`missing[]`; `checkedAt` is the newest of the machine's tools' `tsCheckedAt`;
+`overallOf` reads `attention`.
+
+**GREEN**: `_healthSources_tools :: IO (Maybe (Map MachineName ToolProbe))` at
+the three construction sites (Serve.hs:444, HealthSpec.hs:33,
+SetupApiSpec.hs:708), `toolsCheck`.
+
+---
+
+## PR 4 — the frontend
+
+### U10 — `core`: the Tools list state and the health row
+
+**Files**: `frontend/src/core/machines/tools.ts` (new), its spec,
+`frontend/src/core/health/checks.ts`, `frontend/src/core/health/checks.test.ts`
+
+**RED**: `detailFor` for the three codes with the pinned strings; `ORDER`/`LABELS`
+gain `tools`; the Tools list store maps `ToolStatus` → a row (mark ✓/✗/? ,
+command name, message) and has **no "Not in use" row**.
+
+**GREEN**: the store, the decoders, the three `detailFor` cases.
+
+### U11 — the views: MachineRow, Check tools, the health row link
+
+**Files**: `frontend/src/ui/machines/MachineRow.tsx` (new),
+`frontend/src/ui/machines/MachinesPage.tsx`,
+`frontend/src/ui/machines/MachineEditor.tsx`,
+`frontend/src/ui/machines/MachineFields.tsx`,
+`frontend/src/ui/health/HealthPage.tsx`, plus their tests
+
+**RED**:
+- a machine row's **Check tools** does not open the machine (the `div.lrow`
+  shape, no `data-owns-clicks` needed);
+- `local`'s editor has Check tools; the list renders ✓/✗/? and the rendered
+  sentence on a non-ok row;
+- the button reads "Checking…" and is disabled in flight; the 429 renders the
+  pinned sentence (both variants); a failed check keeps the previous result;
+- **nothing is disabled** with a missing tool (Save changes stays enabled);
+- the health row's three codes and its link to Settings › Machines;
+- no `setInterval` anywhere.
+
+**GREEN**: `MachineRow`, the `Check tools` button, the list, the health link,
+`appLink` for the row link.
+
+---
+
+## Final verification
+
+1. `make check` green on each PR.
+2. Each unit's RED failure recorded in its commit message.
+3. The two rewritten tests (`RemoteSpec:244`, and the `parseToolProbe` bullet
+   that moved) fail on the pre-change tree and pass after.
+4. A live run on a machine without `gh` shows the missing-tool message, not
+   "unreachable" — the reproduction from the requirements.
+5. Contrast measured on the shipped `styles/app.css`, both themes (the design's
+   §11).
+
+## Risks carried from the design
+
+- The probe is a shell command on a machine the operator may not have vouched
+  for — closed catalog, fixed names, `command -v`/`-x` only, one round trip.
+- Folding the tools section into the OS probe must not break `parseOsProbe` —
+  it looks up by key.
+- Removing the 127 arm changes other opcodes' output — callers named in the
+  design §8.1; `runRealBytes`/`runRealStream` untouched.
+- The state file can go stale — every surface shows `checked_at`.
+
+## Deliberately not done
+
+Tool versions; installing anything; a Tools row in the setup wizard; a
+notification outside the browser; a scheduled check; a check on opening the
+health page.
