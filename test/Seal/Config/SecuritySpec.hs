@@ -136,7 +136,7 @@ spec = describe "Seal.Config.Security" $ do
           , "allow_localhost = true"
           ]
         Right cfg <- loadSecurityConfig path
-        scUntrustedExec cfg `shouldBe` Just (UntrustedExecFileConfig True)
+        scUntrustedExec cfg `shouldBe` Just (UntrustedExecFileConfig True False)
 
     it "parses allow_localhost = false" $
       withSystemTempDirectory "seal-sec-test" $ \dir -> do
@@ -146,7 +146,7 @@ spec = describe "Seal.Config.Security" $ do
           , "allow_localhost = false"
           ]
         Right cfg <- loadSecurityConfig path
-        scUntrustedExec cfg `shouldBe` Just (UntrustedExecFileConfig False)
+        scUntrustedExec cfg `shouldBe` Just (UntrustedExecFileConfig False False)
 
     -- Design 2.3's decode rule, and the guard against T-MIG-5's silent
     -- downgrade: a section that is PRESENT but carries no allow_localhost is a
@@ -177,11 +177,59 @@ spec = describe "Seal.Config.Security" $ do
           Right _ -> expectationFailure
             "an empty [untrusted_execution] section decoded successfully"
 
+    -- The setup wizard's one-time record. An operator's hand-written section
+    -- predates the key, so its absence must decode as "not recorded" — never
+    -- as a decode failure, which would refuse boot.
+    it "an old section without the marker decodes as not recorded" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        TIO.writeFile path $ T.unlines
+          [ "[untrusted_execution]"
+          , "allow_localhost = false"
+          ]
+        Right cfg <- loadSecurityConfig path
+        scUntrustedExec cfg `shouldBe`
+          Just (UntrustedExecFileConfig False False)
+
+    it "parses local_execution_recorded = true" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        TIO.writeFile path $ T.unlines
+          [ "[untrusted_execution]"
+          , "allow_localhost = false"
+          , "local_execution_recorded = true"
+          ]
+        Right cfg <- loadSecurityConfig path
+        scUntrustedExec cfg `shouldBe`
+          Just (UntrustedExecFileConfig False True)
+
+    -- Absence means "not recorded", so a rewrite of an operator's document
+    -- must not GAIN a `local_execution_recorded = false` line.
+    it "writes no marker line when the choice is not recorded" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        let cfg = defaultSecurityConfig
+              { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
+        saveSecurityConfig path cfg PreserveCredentials `shouldReturn` Right ()
+        TIO.readFile path >>= \raw ->
+          T.isInfixOf "local_execution_recorded" raw `shouldBe` False
+
+    it "round-trips the recorded marker through save/load" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        let cfg = defaultSecurityConfig
+              { scUntrustedExec = Just (UntrustedExecFileConfig False True) }
+        saveSecurityConfig path cfg PreserveCredentials `shouldReturn` Right ()
+        result <- loadSecurityConfig path
+        case result of
+          Left err -> expectationFailure ("reload failed: " <> T.unpack err)
+          Right back -> scUntrustedExec back `shouldBe` scUntrustedExec cfg
+
     it "round-trips an untrusted_execution section through save/load" $
       withSystemTempDirectory "seal-sec-test" $ \dir -> do
         let path = dir </> "security.toml"
         let cfg = defaultSecurityConfig
-              { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+              { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
         saveSecurityConfig path cfg PreserveCredentials `shouldReturn` Right ()
         result <- loadSecurityConfig path
         case result of
@@ -285,12 +333,12 @@ spec = describe "Seal.Config.Security" $ do
 
     it "allow_localhost = true resolves to a permitting config" $
       let cfg = defaultSecurityConfig
-            { scUntrustedExec = Just (UntrustedExecFileConfig True) }
+            { scUntrustedExec = Just (UntrustedExecFileConfig True False) }
       in untrustedExecConfigFromSecurity cfg `shouldBe` UntrustedExecConfig True
 
     it "allow_localhost = false resolves to a non-permitting config" $
       let cfg = defaultSecurityConfig
-            { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+            { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
       in untrustedExecConfigFromSecurity cfg `shouldBe` UntrustedExecConfig False
 
     it "allowLocalhostFromSecurity is the same projection" $
@@ -430,7 +478,7 @@ genSecurityConfig :: Gen SecurityConfig
 genSecurityConfig = do
   uefc <- oneof
        [ pure Nothing
-       , Just . UntrustedExecFileConfig <$> elements [True, False]
+       , Just <$> (UntrustedExecFileConfig <$> elements [True, False] <*> elements [True, False])
        ]
   pure SecurityConfig
     { scVaultPath      = Nothing

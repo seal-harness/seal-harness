@@ -163,9 +163,14 @@ data SecurityConfig = SecurityConfig
 -- A @Bool@ also closes a silent-coercion hole the old field had: it resolved
 -- anything that was not literally @\"remote\"@ to local mode, so a typo
 -- (@mode = \"remtoe\"@) quietly permitted local execution.
-newtype UntrustedExecFileConfig = UntrustedExecFileConfig
-  { uefcAllowLocalhost :: Bool
+data UntrustedExecFileConfig = UntrustedExecFileConfig
+  { uefcAllowLocalhost         :: !Bool
     -- ^ Whether @local@ is a selectable execution machine.
+  , uefcLocalExecutionRecorded :: !Bool
+    -- ^ The setup wizard's one-time record: this choice was made, once, and may
+    -- not be changed from the web app again. Written only by
+    -- 'updateAllowLocalhostSection'; absent in a hand-written section, which
+    -- decodes as 'False' (not recorded).
   } deriving stock (Eq, Show)
 
 -- | The @[access_control]@ section (design §4). @mode@ is @\"passkey\"@ or
@@ -459,8 +464,15 @@ securityConfigCodec = SecurityConfig
 -- one in 'Toml.dioptional', so an absent section yields 'Nothing' and the
 -- default @True@ applies.
 untrustedExecConfigCodec :: Toml.TomlCodec UntrustedExecFileConfig
-untrustedExecConfigCodec = UntrustedExecFileConfig
-  <$> Toml.bool "allow_localhost" .= uefcAllowLocalhost
+untrustedExecConfigCodec =
+  (\allow recorded -> UntrustedExecFileConfig allow (fromMaybe False recorded))
+    <$> (Toml.bool "allow_localhost" .= uefcAllowLocalhost)
+    <*> (Toml.dioptional (Toml.bool "local_execution_recorded")
+           .= recordMarker)
+  where
+    -- The marker is written ONLY when it is set: absence means "not recorded",
+    -- so a rewrite of an operator's document must not gain a line saying so.
+    recordMarker mfc = if uefcLocalExecutionRecorded mfc then Just True else Nothing
 
 -- ---------------------------------------------------------------------------
 -- Public API

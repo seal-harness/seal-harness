@@ -294,7 +294,7 @@ specWith sharedStateDir = do
         baseDeps <- mkDepsFor paths
         let deps = baseDeps
               { adSecurityConfig = defaultSecurityConfig
-                  { scUntrustedExec = Just (UntrustedExecFileConfig False) } }
+                  { scUntrustedExec = Just (UntrustedExecFileConfig False False) } }
         req <- testPost ["api", "machines"] (A.encode (A.object
           [ "name" .= ("only" :: T.Text)
           , "host" .= ("only.example.com" :: T.Text)

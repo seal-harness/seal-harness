@@ -561,7 +561,7 @@ stripRetiredSection sourcePath secPath = do
             Right sec -> do
               written <- saveSecurityConfig secPath
                            (sec { scUntrustedExec =
-                                    Just (UntrustedExecFileConfig (not flag)) })
+                                    Just (UntrustedExecFileConfig (not flag) False) })
                            PreserveCredentials
               case written of
                 Left err -> warnStripFailed secPath err

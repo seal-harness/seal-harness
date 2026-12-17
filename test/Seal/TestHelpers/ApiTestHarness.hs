@@ -884,7 +884,7 @@ ghMarkerLines url effEnv = T.unpack (T.concat
 buildRemoteSecurityConfig :: SecurityConfig
 buildRemoteSecurityConfig =
   defaultSecurityConfig
-    { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+    { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
 
 -- | The @machines.toml@ half of the remote fixture: one machine named
 -- @default@, whose coordinates point at the local sshd the fixture starts.
