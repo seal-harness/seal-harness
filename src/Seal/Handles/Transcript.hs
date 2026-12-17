@@ -40,6 +40,11 @@ module Seal.Handles.Transcript
   , readAndClearCompletions
   , readEntries
   , redactMessages
+  , redactToolInput
+  , redactSecretInput
+  , collectSecretValues
+  , scrubTextValues
+  , redactedSecretPlaceholder
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -50,12 +55,17 @@ import Control.Concurrent.STM
   , takeTMVar, tryPutTMVar, tryReadTQueue, writeTQueue, writeTVar )
 import Control.Exception (bracket, catch, IOException, SomeException, throwIO)
 import Control.Monad (void, foldM, unless, when)
-import Data.Aeson (decode)
+import Data.Aeson (Value (..), decode)
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Unsafe qualified as BSU
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.List (mapAccumL, sortOn)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Ord (Down (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -73,7 +83,8 @@ import System.IO (SeekMode(..))
 
 import Katip (Severity (..), ls)
 import Seal.Config.Paths (SealPaths, sessionDir)
-import Seal.Core.Types (OpName, ToolCallId, ModelId (..), SessionId)
+import Seal.Core.Types (OpName (..), ToolCallId, ModelId (..), SessionId)
+import Seal.ISA.Registry (secretOpcodes)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Providers.Class
   ( ContentBlock (..), Message (msgContent), pattern Message, Role (..)
@@ -396,8 +407,10 @@ withIndexedTranscript dir action = do
                   in (entry { erEnvelope = minimal }, Just nextEnv)
                 Nothing -> (entry, itsPriorEnv st)
               _ -> (entry, itsPriorEnv st)
-        -- 3. Append the entry line, fsync.
-        writeFd (itsEntriesFd st) (encodeEntryRecordRaw entry' <> "\n")
+        -- 3. Append the entry line, fsync. The entry's own @input@ is
+        -- redacted here rather than at each producer: this is the sole
+        -- encoder of entry records, so no future site can miss it.
+        writeFd (itsEntriesFd st) (encodeEntryRecordRaw (redactEntryMeta secretOps entry') <> "\n")
         fileSynchronise (itsEntriesFd st)
         let st' = st { itsWritten = itsWritten st <> new, itsPriorEnv = mNextEnv }
         atomically (writeTVar writtenLenTv (length (itsWritten st')))
@@ -543,7 +556,14 @@ withIndexedTranscript dir action = do
         done <- newEmptyTMVarIO
         shutdown convFd entriesFd idxFd done)
     $ \(convFd, entriesFd, idxFd) -> do
-        secretOpsRef <- newIORef Set.empty
+        -- Seeded, not empty: an unwired handle must still redact the
+        -- opcodes the codebase knows to be secret. The child worker never
+        -- called 'itwSetSecretOps', so an empty default made redaction a
+        -- no-op for every sub-agent -- a vault plaintext reached disk in
+        -- both directions. A default that is safe without being wired means
+        -- the failure mode of forgetting is over-redaction, not a leak.
+        -- 'itwSetSecretOps' only ever widens it.
+        secretOpsRef <- newIORef secretOpcodes
         -- Set by the daemon's handler BEFORE it flips aliveRef, so any caller
         -- that observes the death also sees the cause (no torn read).
         lastFailureTv <- newTVarIO Nothing
@@ -655,7 +675,11 @@ withIndexedTranscript dir action = do
               checkVisibility msgs
               pure msgs
           , itwReadEntries     = readEntries entriesPath
-          , itwSetSecretOps    = writeIORef secretOpsRef
+          -- Union, never replace: a caller may widen the redaction set
+          -- (adding a secret opcode it learned about) but may never narrow
+          -- below the seeded floor. Narrowing would silently un-redact an
+          -- opcode the codebase already declared secret.
+          , itwSetSecretOps    = \ops -> modifyIORef' secretOpsRef (<> ops)
           , itwCloseTranscript = closeHandle
           , itwIsAlive = readTVarIO aliveRef
           , itwDiagnostics = readTVarIO diagTv
@@ -681,7 +705,10 @@ fakeIndexedTranscript :: IO (IndexedTranscriptHandle, IO ([Message], [EntryRecor
 fakeIndexedTranscript = do
   convRef    <- newMVar ([] :: [Message])
   entriesRef <- newMVar ([] :: [EntryRecord])
-  secretOpsRef <- newIORef Set.empty
+  -- Mirrors the real handle's seeded default (see 'withIndexedTranscript'):
+  -- a fake that started empty would let fake-backed specs pass while the
+  -- real default diverged.
+  secretOpsRef <- newIORef secretOpcodes
   let pushConv m = modifyMVar_ convRef (pure . (++ [m]))
       pushEntry e = modifyMVar_ entriesRef (pure . (++ [e]))
       handle w = do
@@ -701,7 +728,7 @@ fakeIndexedTranscript = do
         , itwRecordAsync  = handle
         , itwReadConversation = readMVar convRef
         , itwReadEntries     = readMVar entriesRef
-        , itwSetSecretOps    = writeIORef secretOpsRef
+        , itwSetSecretOps    = \ops -> modifyIORef' secretOpsRef (<> ops)
         , itwCloseTranscript = pure ()
         , itwIsAlive = pure True
         , itwDiagnostics = pure emptyTranscriptDiagnostics
@@ -734,45 +761,248 @@ pendingCompletionCount paths sid =
         pure 0
     )
 
--- | Redact tool-result parts that may carry secret values. Only results from
--- secret-producing opcodes (those whose name is in the provided set) are
--- redacted — Untrusted opcodes (SHELL_EXEC, FILE_READ, etc.) produce non-secret
--- output that passes through verbatim so the frontend can display it.
+-- | Redact secret material from a transcript before it is written (or handed
+-- back on a read).
 --
--- The @allMsgs@ list (the full conversation) is scanned for 'CbToolUse' blocks
--- whose 'cbName' is in the secret-opcode-name set; their 'cbId's form the set
--- of tool-call ids whose results should be redacted. Only the @newMsgs@ are
--- returned (after redaction); @allMsgs@ is only used for the scan.
+-- Three rules, all reading the same set of opcode names:
+--
+-- * a 'CbToolUse' argument to a secret opcode keeps only its audit fields
+--   ('redactToolInput');
+-- * a 'CbToolResult' of a secret @get@ is replaced by the marker;
+-- * the model's own prose -- 'CbText' and 'CbThinking' -- and every other
+--   text part are scrubbed of the values the model has actually seen this
+--   turn ('collectSecretValues'), so a model that reads a secret and then
+--   repeats it cannot persist it (#127).
+--
+-- The @allMsgs@ list is the raw conversation -- the copy the model is working
+-- with -- and is where the known values are harvested from. Only @newMsgs@
+-- are returned, redacted. Harvesting from the conversation rather than from
+-- the vault means the write path needs no vault handle (and no cache): the
+-- only values that can leak are the ones the model was given, and those are
+-- here.
 redactMessages :: Set OpName -> [Message] -> [Message] -> [Message]
 redactMessages secretOps allMsgs newMsgs =
   let secretIds = buildSecretIds secretOps allMsgs
-  in map (redactMessage secretIds) newMsgs
+      -- Values accumulate left to right: a message is redacted with the values
+      -- the model had seen by the time it produced that message. That keeps a
+      -- fixed prefix redacting identically as the conversation grows -- the
+      -- invariant the writer's positional diff relies on -- and is sound
+      -- because a value can only be repeated after it was read.
+      prefixLen = max 0 (length allMsgs - length newMsgs)
+      valuesAtTail = foldl' (collect secretIds) Set.empty
+                       (concatMap msgContent (take prefixLen allMsgs))
+      (_, redactedNew) = mapAccumL (step secretIds) valuesAtTail newMsgs
+  in redactedNew
   where
-    buildSecretIds :: Set OpName -> [Message] -> Set ToolCallId
-    buildSecretIds ops = foldr go mempty
-      where
-        go (Message _ blocks) acc = acc <> foldr goBlock mempty blocks
-          where
-            goBlock (CbToolUse tcid name _) a
-              | name `Set.member` ops = tcid `Set.insert` a
-              | otherwise             = a
-            goBlock _ a = a
+    step ids values m@(Message _ blocks) =
+      let values' = foldl' (collect ids) values blocks
+      in (values', redactMessage secretOps ids (Set.toList values') m)
 
-    -- Redaction rewrites the content blocks only: the message's origin and
-    -- role ride through untouched, so a redacted user message still records
-    -- who sent it.
-    redactMessage :: Set ToolCallId -> Message -> Message
-    redactMessage secretIds m@(Message _ blocks) =
-      m { msgContent = map (redactBlock secretIds) blocks }
-      where
-        redactBlock ids (CbToolResult tcid parts isErr)
-          | tcid `Set.member` ids = CbToolResult tcid (map redactPart parts) isErr
-          | otherwise             = CbToolResult tcid parts isErr
-        redactBlock _ other = other
+    collect ids values block =
+      values <> Set.fromList (secretValuesInBlock secretOps ids block)
 
-        redactPart (TrpText t)
-          | not (T.null t) = TrpText "<redacted:secret>"
-          | otherwise      = TrpText t
+-- | The tool-call ids whose RESULT may carry a vault value: a secret opcode
+-- whose argument selected @get@.
+--
+-- Only @get@ returns vault plaintext (@put@ returns "stored", @delete@
+-- "deleted", @list@ key names), and blanking those would destroy the reader's
+-- ability to tell "recorded but withheld" from "not stored". When the action
+-- cannot be discerned the call is treated as secret-bearing and redacted:
+-- over-redacting is a nuisance, under-redacting is a leak.
+buildSecretIds :: Set OpName -> [Message] -> Set ToolCallId
+buildSecretIds ops = foldr go mempty
+  where
+    go (Message _ blocks) acc = acc <> foldr goBlock mempty blocks
+      where
+        goBlock (CbToolUse tcid name input) a
+          | name `Set.member` ops
+          , returnsSecretValue input = tcid `Set.insert` a
+          | otherwise                = a
+        goBlock _ a = a
+
+-- | Did the argument name the action @get@? Anything else (absent,
+-- non-string, unknown) is treated as secret-bearing.
+returnsSecretValue :: Value -> Bool
+returnsSecretValue (Object o) =
+  case KeyMap.lookup (Key.fromText "action") o of
+    Just (String act) -> act == "get"
+    _                 -> True
+returnsSecretValue _ = True
+
+-- | The vault values one content block reveals to the model: the text of a
+-- secret @get@ result, and the @value@ of a secret @put@ argument. These are
+-- the bytes that can reappear in the model's own prose, which no structural
+-- rule can locate.
+--
+-- Values shorter than 'minSecretValueLength' are left out: a 1-3 character
+-- string would shred ordinary words and could not be told from them anyway
+-- (the same bound 'Seal.Security.Scrub' uses).
+secretValuesInBlock :: Set OpName -> Set ToolCallId -> ContentBlock -> [Text]
+secretValuesInBlock secretOps getIds block = case block of
+  CbToolUse _ name input
+    | name `Set.member` secretOps -> putValue input
+    | otherwise                   -> []
+  CbToolResult tcid parts isErr
+    | not isErr
+    , tcid `Set.member` getIds -> [ t | TrpText t <- parts, longEnough t ]
+    | otherwise                -> []
+  _ -> []
+  where
+    putValue (Object o) =
+      case ( KeyMap.lookup (Key.fromText "action") o
+           , KeyMap.lookup (Key.fromText "value") o ) of
+        (Just (String "put"), Just (String v)) | longEnough v -> [v]
+        _ -> []
+    putValue _ = []
+
+    longEnough t = T.length t >= minSecretValueLength
+
+-- | Every known value in @msgs@. Used by the debug-response sink, which scrubs
+-- one response against the whole conversation that preceded it.
+collectSecretValues :: Set OpName -> [Message] -> [Text]
+collectSecretValues secretOps msgs =
+  let ids = buildSecretIds secretOps msgs
+  in Set.toList (foldl' (collect ids) Set.empty (concatMap msgContent msgs))
+  where
+    collect ids values block =
+      values <> Set.fromList (secretValuesInBlock secretOps ids block)
+
+-- | The shortest value worth looking for. Mirrors 'Seal.Security.Scrub'.
+minSecretValueLength :: Int
+minSecretValueLength = 4
+
+-- | Replace every known secret value in @t@ with the transcript marker. A
+-- text with no value is returned unchanged, byte for byte. Values are applied
+-- longest-first so a value that contains another is not left half-replaced.
+scrubTextValues :: [Text] -> Text -> Text
+scrubTextValues values t =
+  foldl' (\acc v -> T.replace v redactedSecretPlaceholder acc)
+         t (sortOn (Down . T.length) values)
+
+-- | Redaction rewrites the content blocks only: the message's origin and role
+-- ride through untouched, so a redacted user message still records who sent
+-- it.
+redactMessage :: Set OpName -> Set ToolCallId -> [Text] -> Message -> Message
+redactMessage secretOps secretIds values m@(Message _ blocks) =
+  m { msgContent = map (redactBlock secretIds) blocks }
+  where
+    redactBlock ids (CbToolResult tcid parts isErr)
+      | tcid `Set.member` ids =
+          CbToolResult tcid (map blankPart parts) isErr
+      | otherwise =
+          CbToolResult tcid (map scrubPart parts) isErr
+    -- The ARGUMENT to a secret opcode: the model passes the secret as
+    -- @value@, so persisting @cbInput@ verbatim wrote it in cleartext.
+    redactBlock _ (CbToolUse tcid name input) =
+      CbToolUse tcid name (redactToolInput secretOps name input)
+    redactBlock _ (CbText t) = CbText (scrubTextValues values t)
+    redactBlock _ (CbThinking t) = CbThinking (scrubTextValues values t)
+    redactBlock _ other = other
+
+    blankPart (TrpText t)
+      | not (T.null t) = TrpText redactedSecretPlaceholder
+      | otherwise      = TrpText t
+
+    scrubPart (TrpText t) = TrpText (scrubTextValues values t)
+
+-- | The marker that replaces secret material in any record. One literal, so
+-- the transcript, the search snippet and the web view cannot drift.
+redactedSecretPlaceholder :: Text
+redactedSecretPlaceholder = "<redacted:secret>"
+
+-- | Redact a transcript entry's tool input before it is written to
+-- @entries.jsonl@.
+--
+-- The dispatcher records every invocation's argument in @erMeta."input"@,
+-- verbatim, and the gate's evidence entries carry it too. This is the sole
+-- encoder of entry records, so redacting here covers every producer at once.
+--
+-- The opcode name is read from the entry itself (@erMeta."op"."name"@), which
+-- every producer stamps today. That is an invariant, not a guarantee, so the
+-- lookup FAILS CLOSED: when the name is absent or not a string, @input@ is
+-- dropped entirely. A future producer that forgets the name then loses an
+-- audit field instead of leaking a secret.
+redactEntryMeta :: Set OpName -> EntryRecord -> EntryRecord
+redactEntryMeta secretOps e =
+  case opNameOf (erMeta e) of
+    Nothing -> e { erMeta = Map.delete "input" (erMeta e) }
+    Just nm -> e { erMeta = Map.adjust (redactToolInput secretOps nm) "input" (erMeta e) }
+  where
+    opNameOf meta = case Map.lookup "op" meta of
+      Just (Object o) -> case KeyMap.lookup (Key.fromText "name") o of
+        Just (String n) -> Just (OpName n)
+        _               -> Nothing
+      _ -> Nothing
+
+-- | A tool-call argument on its way into a durable or rendered record:
+-- redacted when the opcode accepts or returns secret material, verbatim
+-- otherwise. Every copy of a tool call that outlives the turn goes through
+-- this one rule.
+redactToolInput :: Set OpName -> OpName -> Value -> Value
+redactToolInput secretOps name input
+  | name `Set.member` secretOps = redactSecretInput input
+  | otherwise                   = input
+
+-- | The argument fields that may survive redaction: what was done, to which
+-- key, and (when the model supplied one) the withheld value.
+--
+-- This is a CONSTRUCTION, not a map over the input: the output is a fresh
+-- object holding only allow-listed pairs. Mapping and keeping the input's
+-- keys would let a model persist a secret as a field NAME
+-- (@{"ghp_canary": 1}@), which no value-level redaction can catch.
+--
+-- The set is an allow-list on purpose. Deny-listing @value@ would mean the
+-- next field added to SECRET_MANAGE -- or invented by the model -- silently
+-- becomes a new leak.
+secretInputAuditKeys :: Set Text
+secretInputAuditKeys = Set.fromList ["action", "name", "value"]
+
+-- | The @action@ values SECRET_MANAGE accepts ('Seal.ISA.Ops.Secret'). An
+-- @action@ outside this set is redacted: a model that typed the secret into
+-- the wrong field must not have it preserved because the field is trusted.
+secretInputActions :: Set Text
+secretInputActions = Set.fromList ["get", "put", "delete", "list"]
+
+-- | Longest @name@ kept verbatim. Vault key names are short; a very long
+-- string is not a key name.
+secretInputMaxNameChars :: Int
+secretInputMaxNameChars = 128
+
+-- | Redact a secret opcode's tool-call argument for persistence.
+--
+-- Keeps 'secretInputAuditKeys' when their values are plausible audit values,
+-- and drops every other key entirely. @value@ is emitted as the placeholder
+-- and only when the input had one, so @get@ renders without it and @put@
+-- renders with it -- matching what the operator sees.
+redactSecretInput :: Value -> Value
+redactSecretInput v =
+  case v of
+    Object o -> Object (KeyMap.fromList (concatMap keep (KeyMap.toList o)))
+    -- A bare string could be the secret itself.
+    _        -> String redactedSecretPlaceholder
+  where
+    hadValue = case v of
+      Object o -> KeyMap.member (Key.fromText "value") o
+      _        -> False
+
+    keep :: (Key.Key, Value) -> [(Key.Key, Value)]
+    keep (k, fieldValue) =
+      let keyName = Key.toText k
+      in case (keyName, asText fieldValue) of
+           ("value", _) | hadValue -> [(k, String redactedSecretPlaceholder)]
+           (name, Just t)
+             | name `Set.member` secretInputAuditKeys
+             , plausible name t -> [(k, String t)]
+           _ -> []
+
+    plausible :: Text -> Text -> Bool
+    plausible "action" t = t `Set.member` secretInputActions
+    plausible "name"   t = T.length t <= secretInputMaxNameChars
+    plausible _        _ = False
+
+    asText :: Value -> Maybe Text
+    asText (String t) = Just t
+    asText _          = Nothing
 
 -- | A neutral baseline envelope used when no prior envelope exists (the
 -- first request). Mirrors 'Seal.Transcript.Reconstruct.defaultEnv'.

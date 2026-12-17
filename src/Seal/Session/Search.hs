@@ -79,6 +79,7 @@ import Seal.Config.Paths
   ( SealPaths, resolveChildSessionPath, sessionConversationIndexPath
   , sessionConversationPath, sessionDir, sessionsRoot )
 import Seal.Core.Types (OpName (..), SessionId, ToolCallId, mkSessionId)
+import Seal.Handles.Transcript (redactedSecretPlaceholder)
 import Seal.ISA.Registry (secretOpcodes)
 import Seal.Memory.Embedding (EmbeddingBackend (..))
 import Seal.Providers.Class
@@ -365,7 +366,7 @@ redactWith ids m = m { msgContent = map redactBlock (msgContent m) }
       | tcid `Set.member` ids = CbToolResult tcid (map redactPart parts) isErr
       | otherwise = CbToolResult tcid parts isErr
     redactBlock b = b
-    redactPart (TrpText t) | not (T.null t) = TrpText "<redacted:secret>"
+    redactPart (TrpText t) | not (T.null t) = TrpText redactedSecretPlaceholder
     redactPart p = p
 
 -- ---------------------------------------------------------------------------
