@@ -18,16 +18,17 @@ tally of tool calls that feeds it.
 
 ## Behaviour
 
-The status bar at the bottom of a session page gains two figures: the percent
-of the session's tool calls that succeeded, and the percent that failed.
+The status bar at the bottom of a session page gains one group: the label
+`Tools`, then the **count** of the session's tool calls that succeeded, then
+the count that failed. **(Amendment A1, 2026-12-17 — the first cut showed
+percentages.)**
 
 ```
-Context 4.1k / 8.2k (50%)   12.3k used in total   Session 01:05   ✓ 97% succeeded   ✗ 3% failed
+Context 4.1k / 8.2k (50%)   12.3k used in total   Session 01:05   Tools ✓ 33, ✗ 1
 ```
 
-- Each figure carries a compact icon — a check for succeeded, a cross for
-  failed — and its own colour: succeeded in the theme's green, failed in its
-  red.
+- The success count carries a compact green check and the failure count a
+  compact red cross (a count of zero is still shown, as `0`).
 - Both figures cover the **whole session**, not the messages currently loaded
   in the viewer. Scrolling, reloading, or loading earlier messages never
   changes them.
@@ -36,8 +37,8 @@ Context 4.1k / 8.2k (50%)   12.3k used in total   Session 01:05   ✓ 97% succee
 - As a session's work proceeds the figures update; the value shown is always
   one the gateway computed from the whole session (never a count the page
   assembled from what it happens to have loaded).
-- Hovering a figure says what it counts, with the numbers behind it, e.g.
-  "97% of tool calls succeeded (33 of 34)".
+- Hovering a count says what it counts, with the percentage behind it, e.g.
+  "33 of 34 tool calls succeeded (97%)".
 
 ## Which calls are counted
 
@@ -57,14 +58,18 @@ One tool call is one tool use the agent made and got an answer for.
 
 Succeeded and failed always account for every counted call between them.
 
-## How the percent is written
+## How the figures are written
 
-- Whole numbers: `97%`, `3%`, `100%`, `0%`.
-- A share that is not zero but rounds to none reads `<1%`; a share that is
-  not the whole but rounds to all of it reads `>99%`. A non-zero count never
-  reads as `0%`, and a real failure never reads as `100%` succeeded.
-- The two figures are rounded independently, so they can add up to 99, 100 or
-  101.
+*(Amendment A1, 2026-12-17.)*
+
+- **Counts, not shares**, in the bar: `Tools ✓ 33, ✗ 1`. One percentage tells
+  you the other, so a count is what a reader can act on (amendment A1).
+- The percentage is in the tooltip, as whole numbers (`97%`, `100%`, `0%`). A
+  share that is not zero but rounds to none reads `<1%`; a share that is not
+  the whole but rounds to all of it reads `>99%`. The two are rounded
+  independently.
+- The accessible name of each count says what it counts: "33 tool calls
+  succeeded", "1 tool call failed".
 
 ## Constraints
 
@@ -97,12 +102,12 @@ Succeeded and failed always account for every counted call between them.
 2. The figures are the whole session's: loading earlier messages, scrolling,
    or reloading does not change them.
 3. A session with no tool calls shows neither figure.
-4. A session of calls that all succeeded shows `100%` succeeded and `0%`
-   failed; one where every call failed shows `0%` and `100%`.
+4. *(A1)* A session of calls that all succeeded shows the count with a `0`
+   beside it; one where every call failed shows a `0` and the count.
 5. A command that exited non-zero counts as a failure, matching the transcript.
 6. `ASK_HUMAN` and `SHOW_HUMAN` calls are not counted.
-7. A share that rounds to zero reads `<1%`, and one that rounds to the whole
-   reads `>99%`.
+7. *(A1)* In the tooltip, a share that rounds to zero reads `<1%`, and one
+   that rounds to the whole reads `>99%`.
 8. Each figure's tooltip gives the percentage and the counts behind it.
 9. A gateway that sends no tally leaves the status bar unchanged.
 10. The gateway's per-session cost does not grow: the tally comes out of the
@@ -122,7 +127,24 @@ Succeeded and failed always account for every counted call between them.
 3. **When the figures update.** Default: when a turn ends — the same moment
    the token total updates. *Consequence:* during a long turn the figure is the
    one from the turn before; it does not tick with every tool call.
-4. **Wording in the bar.** Default: `✓ 97% succeeded` and `✗ 3% failed` (words
-   visible, counts in the tooltip). *Consequence:* the bar is a little wider
-   than with bare `✓ 97%  ✗ 3%`, in exchange for being readable without a
-   hover.
+4. **Wording in the bar.** Settled by amendment A1 after the operator tried
+   the first cut in a running app: `Tools ✓ 33, ✗ 1`, the counts themselves.
+
+## Amendments
+
+**A1 — the figures are counts under a `Tools` label, not percentages** (approved
+2026-12-17 by the operator, after trying the percentages in a running app).
+The operator's words: *"it doesn't say anything about what specifically we're
+talking about that failed. Also, I think using % makes it a little bit less
+informative, because if you know one percentage, you know the other is going to
+be one minus that."* The requested format is `Tools ✓ A, ✗ B` — *"where A is the
+number of successes in green, and B is the number of failures in red"*.
+
+The Behaviour, "How the figures are written", Done-when 4 and 7, and
+"Needs your call" 4 above are updated to match. Full reasoning:
+`2026-12-17-tool-call-status-requirements-amendments.md`.
+
+Unchanged: everything under "Which calls are counted", every Constraint (whole
+session, from the gateway, no new read, an older gateway shows nothing) and
+"Out of scope". The gateway side needs no change — the wire already carries
+the two counts.

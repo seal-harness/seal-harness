@@ -29,26 +29,31 @@ describe('toolCallFigures', () => {
     expect(toolCallFigures({ ok: 0, failed: 0 })).toBeNull()
   })
 
-  it('gives both figures and the counts behind them', () => {
+  it('gives the counts themselves, not shares of them', () => {
     const f = toolCallFigures({ ok: 33, failed: 1 })
-    expect(f?.ok.text).toBe('97%')
-    expect(f?.failed.text).toBe('3%')
-    expect(f?.ok.title).toBe('97% of tool calls succeeded (33 of 34)')
-    expect(f?.failed.title).toBe('3% of tool calls failed (1 of 34)')
+    expect(f?.ok.text).toBe('33')
+    expect(f?.failed.text).toBe('1')
   })
 
-  it('reads all-succeeded as 100% / 0% and all-failed as 0% / 100%', () => {
+  it('puts the count and the share behind it in each tooltip', () => {
+    const f = toolCallFigures({ ok: 33, failed: 1 })
+    expect(f?.ok.title).toBe('33 of 34 tool calls succeeded (97%)')
+    expect(f?.failed.title).toBe('1 of 34 tool calls failed (3%)')
+  })
+
+  it('keeps a zero count visible on both sides', () => {
     const allOk = toolCallFigures({ ok: 4, failed: 0 })
-    expect(allOk?.ok.text).toBe('100%')
-    expect(allOk?.failed.text).toBe('0%')
+    expect(allOk?.ok.text).toBe('4')
+    expect(allOk?.failed.text).toBe('0')
     const allFailed = toolCallFigures({ ok: 0, failed: 4 })
-    expect(allFailed?.ok.text).toBe('0%')
-    expect(allFailed?.failed.text).toBe('100%')
+    expect(allFailed?.ok.text).toBe('0')
+    expect(allFailed?.failed.text).toBe('4')
   })
 
   it('uses the <1% / >99% edges in the tooltip too', () => {
     const f = toolCallFigures({ ok: 1, failed: 299 })
-    expect(f?.ok.text).toBe('<1%')
-    expect(f?.ok.title).toBe('<1% of tool calls succeeded (1 of 300)')
+    expect(f?.ok.text).toBe('1')
+    expect(f?.failed.text).toBe('299')
+    expect(f?.ok.title).toBe('1 of 300 tool calls succeeded (<1%)')
   })
 })

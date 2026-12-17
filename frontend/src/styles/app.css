@@ -350,6 +350,11 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
   font-size: 12px; line-height: 16px; color: var(--faint); }
 .seal .msg-foot > :first-child { margin-left: auto; }
 
-/* The status bar's tool-call figures: a compact icon and its percentage, the
-   check green and the cross red, tighter than the bar's own 16px gap. */
+/* The status bar's tool-call counts: one group so the bar's own 16px gap does
+   not fall between the label, the check and the cross. The counts are tight
+   beside their icons, and the group stays together when the bar wraps. */
+.seal .statusbar .tally-group { display: inline-flex; align-items: center; white-space: nowrap; }
 .seal .statusbar .tally { display: inline-flex; align-items: center; gap: 4px; }
+.seal .statusbar .tally-label { color: var(--faint); margin-right: 6px; }
+/* The comma belongs to the count before it, so only the space after it. */
+.seal .statusbar .tally-sep { margin-right: 4px; }

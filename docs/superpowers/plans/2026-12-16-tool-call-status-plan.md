@@ -199,6 +199,10 @@ the results entry, not to the request envelope.
 - A **lenient** `toolCalls` decoder: two non-negative integers, anything else
   `null` — never a throw (§3).
 - `shareText(n, total)` and `toolCallFigures(t)` in `core/sessions/toolCalls.ts`.
+- **Amendment A1 (2026-12-17): the bar shows counts.** `ToolCount.text` is the
+  count (`String(n)`), the count and share live in the tooltip —
+  `${n} of ${total} tool calls succeeded (${pct})`. `shareText` is unchanged and
+  now feeds the tooltip.
 
 **RED**
 - `session.test.ts`: decoded; absent → `null`; **`-1`, `2.5`, `'3'`, `NaN`, a
@@ -207,8 +211,8 @@ the results entry, not to the request envelope.
   the others intact.
 - `toolCalls.test.ts`: `shareText` — `0` → `0%`; `n === total` → `100%`; `1/300`
   → `<1%` (not `1/200`, which is `1%`); `199/200` → `>99%`; a middle value;
-  the all-failed `{ok:0, failed:n}` → `0%` / `100%`; `toolCallFigures` `null`
-  for `null` and for `{ok:0, failed:0}`; both tooltip strings.
+  `toolCallFigures` gives the counts as text, the count-with-share tooltips, a
+  zero count on either side, and `null` for `null` and for `{ok:0, failed:0}`.
 
 **GREEN**: the type, the decoder, the two functions.
 
@@ -225,15 +229,19 @@ every `shareText` branch and the lenient decoder's reject path have a case.
 
 **Change**:
 - `StatusBar` gains `toolCalls?: ToolCalls | null`; when `toolCallFigures` is
-  non-null it renders `<span className="ok tally" title="…"><Check />97% succeeded</span>`
-  and the red counterpart.
+  non-null it renders one group: the `Tools` label, a green check with the
+  success count, a comma, a red cross with the failure count — `Tools ✓ 33, ✗ 1`
+  (amendment A1). Each count carries an `aria-label` saying what it counts.
 - **Both** render branches carry them (`:30` offline, `:35-42` normal), and the
   `:34` guard gains `&& !tally`.
 - `SessionPage` passes `toolCalls={session?.toolCalls ?? null}`.
-- `app.css`: `.seal .statusbar .tally { display: inline-flex; align-items: center; gap: 4px; }`
+- `app.css`: `.tally-group` (one nowrap inline-flex group so the bar's 16px gap
+  does not split it), `.tally` (icon beside its number), `.tally-label`,
+  `.tally-sep`.
 
 **RED** (`StatusBar.test.tsx`)
-- Both figures render with their text and colour class, in the normal branch.
+- Both counts render, green and red, under the `Tools` label, in the normal
+  branch; no `%` appears in the bar.
 - The same in the **offline** branch (`offlineSince` set).
 - `toolCalls` `null` or `{ok:0,failed:0}` → neither figure, and the bar is as
   before.
@@ -254,8 +262,8 @@ every `shareText` branch and the lenient decoder's reject path have a case.
 **Files**: `frontend/e2e/22-composer.spec.ts`
 
 **RED**: a `tool:` turn (the fake provider answers with `HARNESS_LIST` and
-`NO_SUCH_TOOL`, i.e. 1 ok + 1 failed) shows `50% succeeded` and `50% failed` in
-`.statusbar`, and both survive a `page.reload()`.
+`NO_SUCH_TOOL`, i.e. 1 ok + 1 failed) shows `Tools ✓ 1, ✗ 1` in `.statusbar`
+(the counts as amendment A1 asks), and both survive a `page.reload()`.
 
 **GREEN**: no production change expected — this verifies U2–U5 across the wire.
 
@@ -272,11 +280,12 @@ passing).
 | 1 — both figures with the check/cross, green/red | U5 (`StatusBar.test.tsx`: text + colour class) |
 | 2 — the whole session's; scrolling/reloading/loading earlier does not move them | U3 (`sefToolCalls` sums **every** entry's tally from the full `entries.jsonl` read, not a window) + U5 (the bar's figures come from the `toolCalls` prop alone) |
 | 3 — a session with no tool calls shows neither | U5 (`toolCalls` `null` / `{ok:0,failed:0}`) |
-| 4 — all succeeded `100%/0%`; all failed `0%/100%` | U4 (`shareText` at `n === total` and at `0`) |
+| 4 — all succeeded shows the count with a `0`; all failed shows `0` and the count | U4 (`toolCallFigures` counts, amended by A1) |
 | 5 — a non-zero exit counts as failure | U1 (`exitCodeAt`, `[exit code: 2]` fails, `[exit code: 0]` does not) |
 | 6 — `ASK_HUMAN`/`SHOW_HUMAN` not counted | U1 (skipped by name) |
-| 7 — `<1%` and `>99%` edges | U4 (`1/300`, `199/200`) |
+| 7 — `<1%` and `>99%` edges (now in the tooltip) | U4 (`shareText` at `1/300`, `199/200`) |
 | 8 — tooltip gives the percentage and the counts | U4 (the strings), U5 (rendered as `title`) |
+| A1 — the bar shows `Tools` and the two counts | U4 (`ToolCount.text`), U5 (the group and label) |
 | 9 — a gateway that sends no tally leaves the bar unchanged | U4 (absent → `null`, lenient decoder), U5 |
 | 10 — no new per-session read | U3 DoD (one `foldl'` over the existing parse; the diff adds no `readFileTextStrict`) |
 

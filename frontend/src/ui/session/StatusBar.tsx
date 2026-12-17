@@ -6,6 +6,9 @@ import { clockTime, tokensText } from '../../core/transcript/messages'
 import { usePorts } from '../bind/core'
 import { Check, Cross } from '../kit/icons'
 
+/** "tool call" for one, "tool calls" otherwise — for the screen-reader labels. */
+const callWord = (n: string) => (n === '1' ? 'tool call' : 'tool calls')
+
 /** How long the session has existed, counting each second. */
 function SessionAge({ createdAt }: { createdAt: string }) {
   const ports = usePorts()
@@ -31,11 +34,15 @@ export function StatusBar({ status, offlineSince = null, tokensTotal = null, con
   const window = context && <span title="The last request against the model's context window">Context {contextText(context.used, context.window ?? 0)}</span>
   const age = createdAt && <SessionAge createdAt={createdAt} />
   const figures = toolCallFigures(toolCalls)
+  // The counts themselves, not shares: one percent tells you the other, and a
+  // count is what a reader can act on. The label says what is counted.
   const tally = figures && (
-    <>
-      <span className="ok tally" title={figures.ok.title}><Check />{figures.ok.text} succeeded</span>
-      <span className="bad tally" title={figures.failed.title}><Cross />{figures.failed.text} failed</span>
-    </>
+    <span className="tally-group">
+      <span className="tally-label">Tools</span>
+      <span className="ok tally" role="img" aria-label={`${figures.ok.text} ${callWord(figures.ok.text)} succeeded`} title={figures.ok.title}><Check />{figures.ok.text}</span>
+      <span className="tally-sep">,</span>
+      <span className="bad tally" role="img" aria-label={`${figures.failed.text} ${callWord(figures.failed.text)} failed`} title={figures.failed.title}><Cross />{figures.failed.text}</span>
+    </span>
   )
   if (offlineSince) {
     return <div className="statusbar">{window}{tokens}{age}{tally}<span className="push">Disconnected since <time dateTime={offlineSince}>{clockTime(offlineSince)}</time></span></div>

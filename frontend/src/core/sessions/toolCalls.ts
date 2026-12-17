@@ -1,23 +1,23 @@
 /**
- * The status bar's tool-call figures: the share of the session's tool calls
- * that succeeded and the share that failed, written as whole percentages.
+ * The status bar's tool-call figures: how many of the session's tool calls
+ * succeeded and how many failed.
  *
  * The counts come from the gateway (`SessionInfo.toolCalls`), summed over the
  * whole session's entries, so they never depend on how much of the transcript
- * a browser has loaded. Only the arithmetic is here.
+ * a browser has loaded. Only the presentation is here.
  */
 
 /** The counts the gateway sends, or null when it sent none. */
 export type ToolCalls = { ok: number; failed: number }
 
-export type Share = {
-  /** "97%", "100%", "0%", "<1%", ">99%". */
+export type ToolCount = {
+  /** The count itself: "33". */
   text: string
-  /** The share and the counts behind it, for the figure's tooltip. */
+  /** The count, what it counts, and the share behind it, for the tooltip. */
   title: string
 }
 
-export type ToolCallFigures = { ok: Share; failed: Share; total: number }
+export type ToolCallFigures = { ok: ToolCount; failed: ToolCount; total: number }
 
 /**
  * "97%", "100%", "0%", "<1%", ">99%".
@@ -25,8 +25,9 @@ export type ToolCallFigures = { ok: Share; failed: Share; total: number }
  * Whole numbers. A share that is not zero but rounds to none reads `<1%`, and
  * one that is not the whole but rounds to all of it reads `>99%` — a non-zero
  * count never reads as `0%`, and a real failure never reads as `100%`
- * succeeded. The two percentages are rounded independently, so they can add
- * to 99, 100 or 101.
+ * succeeded. The two shares are rounded independently, so they can add to 99,
+ * 100 or 101. The figures show the counts themselves; this is what the
+ * tooltip adds, and what keeps the two comparable once the counts grow.
  */
 export function shareText(n: number, total: number): string {
   if (total <= 0) return '0%'
@@ -38,14 +39,14 @@ export function shareText(n: number, total: number): string {
   return `${p}%`
 }
 
-/** Both figures and their tooltips, or null when no call was counted. */
+/** Both counts and their tooltips, or null when no call was counted. */
 export function toolCallFigures(t: ToolCalls | null): ToolCallFigures | null {
   if (t === null) return null
   const total = t.ok + t.failed
   if (total <= 0) return null
-  const share = (n: number, what: string): Share => {
-    const pct = shareText(n, total)
-    return { text: pct, title: `${pct} of tool calls ${what} (${n} of ${total})` }
-  }
-  return { ok: share(t.ok, 'succeeded'), failed: share(t.failed, 'failed'), total }
+  const count = (n: number, what: string): ToolCount => ({
+    text: String(n),
+    title: `${n} of ${total} tool calls ${what} (${shareText(n, total)})`,
+  })
+  return { ok: count(t.ok, 'succeeded'), failed: count(t.failed, 'failed'), total }
 }

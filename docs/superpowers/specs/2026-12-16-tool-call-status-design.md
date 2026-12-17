@@ -215,23 +215,36 @@ meta included, so a fork's tally is exactly the calls in its own transcript.
   /** "97%", "100%", "0%", "<1%", ">99%". */
   export function shareText(n: number, total: number): string
   /** Both figures' text and tooltips, or null when no call was counted. */
-  export function toolCallFigures(t: ToolCalls | null): { ok: Share; failed: Share; total: number } | null
+  export function toolCallFigures(t: ToolCalls | null): { ok: ToolCount; failed: ToolCount; total: number } | null
   ```
+
+  **Amendment A1 (2026-12-17): the bar shows counts, not shares.** The
+  operator's point: one percentage determines the other, so the second is
+  redundant, and neither says *what* succeeded. `ToolCount.text` is now the
+  count itself (`String(n)`), and `shareText` survives inside the tooltip:
+  `${n} of ${total} tool calls succeeded (${pct})` and `${n} of ${total} tool
+  calls failed (${pct})`.
 
   `shareText` is whole numbers: `0` → `0%`; `n === total` → `100%`;
   otherwise `Math.round(n / total * 100)`; `0` → `<1%`, `100` → `>99%`, else
   `${p}%`. Rounded independently, so the pair can add to 99–101 (requirement
-  default 1). The tooltips are `${pct} of tool calls succeeded (${ok} of
-  ${total})` and `${pct} of tool calls failed (${failed} of ${total})` — the
-  same shape for both figures.
+  default 1).
 - `frontend/src/ui/session/StatusBar.tsx`: new optional prop
   `toolCalls?: ToolCalls | null`; when `toolCallFigures` is non-null the bar
   renders, after the session age:
 
   ```tsx
-  <span className="ok tally" title="…"><Check />97% succeeded</span>
-  <span className="bad tally" title="…"><Cross />3% failed</span>
+  <span className="tally-group">
+    <span className="tally-label">Tools</span>
+    <span className="ok tally" role="img" aria-label="33 tool calls succeeded" title="…"><Check />33</span>
+    <span className="tally-sep">,</span>
+    <span className="bad tally" role="img" aria-label="1 tool call failed" title="…"><Cross />1</span>
+  </span>
   ```
+
+  One group, because the bar's own 16px gap would otherwise fall between the
+  label, the check and the cross; `aria-label` says what is counted (with
+  singular/plural), since the visible text is a bare number.
 
   `Check` and `Cross` are the existing compact 12px icons
   (`ui/kit/icons.tsx`), the ones the step rows already use for the same
@@ -249,9 +262,12 @@ meta included, so a fork's tally is exactly the calls in its own transcript.
   case for a fresh session that has run a few tool calls.
 - `frontend/src/ui/session/SessionPage.tsx`: pass
   `toolCalls={session?.toolCalls ?? null}` beside `tokensTotal`.
-- `frontend/src/styles/app.css`: one rule,
-  `.seal .statusbar .tally { display: inline-flex; align-items: center; gap: 4px; }`
-  (seal.css is not edited; the 4px gap matches the step rows' own tally token).
+- `frontend/src/styles/app.css`: the group and its parts —
+  `.tally-group` (inline-flex, `white-space: nowrap` so a wrapped bar never
+  splits `Tools` from its counts), `.tally` (icon beside its number, 4px, the
+  step rows' own tally gap), `.tally-label` (the bar's faint colour, 6px after),
+  `.tally-sep` (a comma owned by the count before it, 4px after). seal.css is
+  not edited.
 
 ## 4. Alternatives considered
 
@@ -290,9 +306,9 @@ fatal. The frontend needs no registration: its modules are imported by path.
 | **WU-1** `ToolTally` (pure, Haskell) | `src/Seal/Transcript/ToolTally.hs` (new) + cabal exposed-modules; `test/Seal/Transcript/ToolTallySpec.hs` (new) + cabal other-modules + `test/Main.hs` | ok/failed pairing by `cbId`; `ASK_HUMAN`/`SHOW_HUMAN` not counted; a result with no matching use is not counted; `is_error` fails; `[exit code: 2]` fails and `[exit code: 0]` does not; trailing whitespace; `withTally` writes nothing for an uncounted batch; `tallyFromMeta` on good, missing, non-object, non-integer, negative; `exitCodeAt` cases |
 | **WU-2** the loop records it | `src/Seal/Agent/Loop.hs`; `test/Seal/Agent/LoopSpec.hs` | a turn with two calls, one failing, records `{"ok":1,"failed":1}` on the **results request entry's** `erMeta`; **an aborted turn's stopped entry has `Map.notMember "toolCalls"`** (§1) while its earlier batches keep theirs; a turn with only `ASK_HUMAN` records none; a denied call and a repeat-blocked call each count as failed (`Loop.hs:768-775`); `requestMeta` is untouched (existing `LoopSpec.hs:364` asserts its exact map) |
 | **WU-3** the gateway reads and sends it | `src/Seal/Gateway/Transcript.hs`, `src/Seal/Gateway/SessionJson.hs`; `test/Seal/Gateway/TranscriptSpec.hs`, `test/Seal/Gateway/MachineDisplaySpec.hs`, `test/Seal/Gateway/ApiSessionsSpec.hs` | `sefToolCalls` sums several entries' tallies; `Nothing` with no tally and with no `entries.jsonl`; **`reconEntryToFrontend`/`harnessPayload` does not surface `toolCalls`** (§6 claim, beside `TranscriptSpec.hs:273-285`); `MachineDisplaySpec.hs:120`'s `noFacts` gains the field as `Nothing`; `GET /api/sessions` carries `"toolCalls": {"ok":…,"failed":…}` and `null` when none (beside the `tokensTotal` cases at `ApiSessionsSpec.hs:229-230`, `:313` — `SessionJson.hs` has no spec of its own) |
-| **WU-4** the frontend wire + arithmetic | `frontend/src/core/wire/session.ts`, `frontend/src/core/sessions/toolCalls.ts` (new); their tests | `toolCalls` decoded; absent → `null`; **a bad value (`-1`, `2.5`, `'3'`, `NaN`, a non-object) reads as `null` rather than throwing** — and a `lists` frame holding one session with a bad `toolCalls` still decodes, with that session's figure null and the rest intact (the `liveLists.ts:89` hazard); `shareText` at 0, whole, `1/300` → `<1%` (note `1/200` rounds to `1%`, `Math.round(0.5) = 1`), `199/200` → `>99%`, middle values; **all-failed `{ok:0, failed:n}` → `0% succeeded` / `100% failed`**; `toolCallFigures` null for `null` and for `{ok:0,failed:0}`; both tooltips |
+| **WU-4** the frontend wire + arithmetic | `frontend/src/core/wire/session.ts`, `frontend/src/core/sessions/toolCalls.ts` (new); their tests | `toolCalls` decoded; absent → `null`; **a bad value (`-1`, `2.5`, `'3'`, `NaN`, a non-object) reads as `null` rather than throwing** — and a `lists` frame holding one session with a bad `toolCalls` still decodes, with that session's figure null and the rest intact (the `liveLists.ts:89` hazard); `shareText` at 0, whole, `1/300` → `<1%` (note `1/200` rounds to `1%`, `Math.round(0.5) = 1`), `199/200` → `>99%`, middle values; `toolCallFigures` gives the **counts** as text (`33` / `1`) and the count-with-share tooltips (amendment A1); `toolCallFigures` null for `null` and for `{ok:0,failed:0}` |
 | **WU-5** the bar | `frontend/src/ui/session/StatusBar.tsx`, `SessionPage.tsx`, `styles/app.css`; `StatusBar.test.tsx` | both figures with text and colour class in **both** render branches (normal at `:35-42`, offline at `:30`); nothing when `toolCalls` is null or zero; the tooltips; **a session whose only figure is the tally still renders the bar** (`:34` guard); the bar still empty when nothing was sent; **the figure is unchanged with >50 entries loaded** (Done-when 2 — the page's `FIRST_LOAD = 50` window does not move it) |
-| **WU-6** end to end | `frontend/e2e/22-composer.spec.ts` | a `tool:` turn (the fake provider's one good + one failing call) shows `50% succeeded` and `50% failed`, and keeps them after a reload |
+| **WU-6** end to end | `frontend/e2e/22-composer.spec.ts` | a `tool:` turn (the fake provider's one good + one failing call) shows `Tools ✓ 1, ✗ 1` (amendment A1) and keeps the counts after a reload |
 
 **Gates**: `make check` (build, Haskell tests, hlint, frontend test + lint) and
 `npm run coverage` (the core threshold is gated).
@@ -432,3 +448,20 @@ A1 is the one that would have produced a wrong number; it is fixed above.
 **Still missing:** the Designer and Security reviews — those sub-agents failed
 on the host lock (`askpass: resource busy`) and have not completed. Their axes
 were covered by the orchestrator's own pass 2 (O1, O2, O3 above).
+
+## 8. Amendment A1 (2026-12-17): counts under a `Tools` label
+
+The operator ran the first cut in a served app and asked for a change: the bar
+said `✓ 97% succeeded  ✗ 3% failed`, which does not say *what* succeeded, and
+the second percentage is redundant (one share of a whole determines the other).
+Requested: `Tools ✓ A, ✗ B` — the success count in green, the failure count in
+red. Recorded as requirement amendment A1
+(`docs/superpowers/requirements/2026-12-17-tool-call-status-requirements-amendments.md`).
+
+**Frontend-only.** `SessionInfo.toolCalls` already carries `{ok, failed}` as
+integers, and the tooltip already showed the counts, so nothing on the gateway
+side, in the wire shape, or in `entries.jsonl` changes. What moves: the visible
+text (`ToolCount.text` is the count), the tooltip (now the percentage's home),
+the label (`Tools`, and a per-count `aria-label`), the group CSS, and the tests
+in `toolCalls.test.ts`, `StatusBar.test.tsx` and the e2e spec. `shareText` and
+its `<1%` / `>99%` edges survive, applied to the tooltip.
