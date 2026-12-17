@@ -753,12 +753,22 @@ is what a local one already does. That is the honest result, not a named
 remedy — so the named remedy is the clone path's, below.
 
 The callers that read `Right _` as success and will now read a 127 that way are
-named here so the change is stated, not discovered: `ensureRemoteSessionWorkdir`
-(Workdir.hs:181-183), `uioProcessKill` (UntrustedIO.hs:1567-1569) and
-`tryCodegraphInit`'s `command -v` gate (Repo.hs:601-604). All three already
-tolerate a non-zero exit; PR 1 also updates the two places that still document
-the old rule: the comment block at RemoteSpec.hs:194-208 and `logRemoteResult`'s
-"(launch fail, exit 255, exit 127)" at Remote.hs:516.
+named here so the change is stated, not discovered:
+
+- **`ensureRemoteSessionWorkdir` (Session/Workdir.hs:181-187) does NOT tolerate
+  it, and PR 1 must fix it.** It matches `Right _ -> Right remoteWd`, so a failed
+  remote `mkdir -p` that exits 127 would flip from an error to success and the
+  session would proceed believing the workdir exists. PR 1 makes that arm reject
+  a 127 (and adds the WorkdirSpec test). *An earlier revision of this section
+  claimed all three callers tolerated a non-zero exit; that was wrong for this
+  one — caught by the plan review gate.*
+- `uioProcessKill` (UntrustedIO.hs:1567-1569) discards via `const (Right ())`,
+  and `tryCodegraphInit`'s gate (Repo.hs:601-604) only checks `Left`/`Right` —
+  both genuinely tolerate it.
+
+PR 1 also updates the two places that still document the old rule: the comment
+block at RemoteSpec.hs:194-208 and `logRemoteResult`'s "(launch fail, exit 255,
+exit 127)" at Remote.hs:516.
 
 ### 8.2 A clone that hits 127 says which tool, and where it is
 
