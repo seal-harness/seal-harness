@@ -108,6 +108,22 @@ through to `ExitFailure n → Right (formatExitResult n out err)` — what
 **Do not touch** `runRealBytes` / `runRealStream` (Remote.hs:350-356, 403-410):
 the design scopes this to `runReal` only.
 
+**One caller does not tolerate a non-zero exit — U1 must fix it.**
+`ensureRemoteSessionWorkdir` (`src/Seal/Session/Workdir.hs:181-187`) matches
+`Right _ -> Right remoteWd`, `Left e -> Left (WdRemoteMkdirFailed …)`. Deleting
+the 127 arm flips a remote `mkdir -p` that exits 127 from `Left` to `Right`, so
+the session would proceed believing the workdir exists. **U1 adds a test in
+`test/Seal/Session/WorkdirSpec.hs`** (a fake runner answering 127 on the mkdir
+command must still refuse the session — `Left (WdRemoteMkdirFailed _)`) and makes
+that arm reject a 127 (`Right out -> if "[exit code: 127]" `T.isInfixOf` out then
+Left … else Right remoteWd`, or better: read the exit code out of the text the
+same way the clone path does). The design's §8.1 sentence naming the three
+callers as tolerant is corrected in the same PR.
+
+The other two named callers really do tolerate it: `uioProcessKill`
+(UntrustedIO.hs:1567-1569) discards via `const (Right ())`, and
+`tryCodegraphInit`'s gate (Repo.hs:601-604) only checks `Left`/`Right`.
+
 **DoD**: `make check` green; the rewritten `RemoteSpec` case fails before the
 change and passes after; 255 still classified; a spawn `IOError` still
 `ExecRemoteUnreachable`.
@@ -233,7 +249,15 @@ for a saved machine only.
 
 ### U7 — the two `/api/machines/:name/tools` routes
 
-**Files**: `src/Seal/Gateway/API.hs`, `src/Seal/Gateway/OpenApi.hs`,
+**Files**: `src/Seal/Gateway/API.hs`,
+**`src-gateway-types/Seal/Gateway/Types/Route.hs`** (the two `SealRoute`
+constructors — this is where the route type lives, NOT `OpenApi.hs`; three
+edits: the data decl, the `routeMeta` arm, the `allRoutes` entry),
+**`src/Seal/Gateway/DispatchRoutes.hs`** (the hand-maintained `dispatchApi`
+mirror — one arm each), `src/Seal/Gateway/OpenApi.hs` (exhaustive match on
+`SealRoute` if it needs one),
+**`test/Seal/Gateway/ApiRouteSpec.hs`** (`expectedRouteCount = 96` → 98),
+**`test/Seal/Gateway/DispatchRoutesSpec.hs`** (the mirror cross-check),
 `test/Seal/Gateway/MachineToolsApiSpec.hs` (new), `seal-harness.cabal`, `test/Main.hs`
 
 **RED**:
@@ -310,6 +334,8 @@ command name, message) and has **no "Not in use" row**.
 `frontend/src/ui/machines/MachinesPage.tsx`,
 `frontend/src/ui/machines/MachineEditor.tsx`,
 `frontend/src/ui/machines/MachineFields.tsx`,
+**`frontend/src/ui/machines/NewMachineEditor.tsx`** (the unsaved-machine copy
+below),
 `frontend/src/ui/health/HealthPage.tsx`, plus their tests
 
 **The API client is U10's, not U11's** (`frontend/src/core/api/machines.ts:125`
@@ -325,8 +351,20 @@ is the single `path`/`request` helper; `testMachine` is at `:168`). U10 adds the
   sentence on a non-ok row;
 - the button reads "Checking…" and is disabled in flight; the 429 renders the
   pinned sentence (both variants); a failed check keeps the previous result;
-- **nothing is disabled** with a missing tool (Save changes stays enabled);
+- **nothing is disabled** with a missing tool: `Save changes` stays enabled and
+  a session still starts on that machine (Done #9 — the session half is a
+  backend assertion, so U7 also asserts that a machine with a recorded missing
+  tool is still selectable and a session can be created on it);
 - the health row's three codes and its link to Settings › Machines;
+- **the unsaved machine** (`NewMachineEditor.tsx`) shows the result with the
+  pinned line *"Not saved yet, so this result is not kept."* and records nothing;
+- **a probe that could not reach the machine** renders *"Seal could not reach
+  ${machine}: ${why}. Nothing here says a tool is missing."* above an
+  all-`unknown` list — reachable from the Check tools button (the Test
+  connection path sets `ctTools = Nothing`, so this is the only path that
+  carries a `tpUnreachable` probe to the browser);
+- **an in-use optional tool's row** carries `data-optional`, and its `✗` does
+  not make the health row `attention`;
 - no `setInterval` anywhere.
 
 **GREEN**: `MachineRow`, the `Check tools` button, the list, the health link,
