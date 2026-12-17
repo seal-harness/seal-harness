@@ -241,6 +241,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
             status={state}
             offlineSince={offlineSince}
             tokensTotal={session?.tokensTotal ?? null}
+            toolCalls={session?.toolCalls ?? null}
             context={session?.tokensUsed != null ? { used: session.tokensUsed, window: contextWindow?.key === modelKey ? contextWindow.window : null } : null}
             createdAt={session?.createdAt ?? null}
           />

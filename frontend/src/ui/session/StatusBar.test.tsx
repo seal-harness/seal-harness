@@ -43,6 +43,44 @@ it('says how full the context window is, like 30 / 8.2k (0%)', () => {
   expect(container).toHaveTextContent(/^Context 4\.1k used$/)
 })
 
+it('shows the tool-call figures: a green check and a red cross with their percentages', () => {
+  const { container } = render(<StatusBar status={idle} toolCalls={{ ok: 33, failed: 1 }} />)
+  const bar = container.querySelector('.statusbar')!
+  expect(bar).toHaveTextContent('97% succeeded')
+  expect(bar).toHaveTextContent('3% failed')
+  const ok = Array.from(bar.querySelectorAll('.ok')).find((n) => n.textContent?.includes('succeeded'))
+  const bad = Array.from(bar.querySelectorAll('.bad')).find((n) => n.textContent?.includes('failed'))
+  expect(ok).toBeTruthy()
+  expect(bad).toBeTruthy()
+  expect(ok?.getAttribute('title')).toBe('97% of tool calls succeeded (33 of 34)')
+  expect(bad?.getAttribute('title')).toBe('3% of tool calls failed (1 of 34)')
+})
+
+it('shows the figures in the disconnected bar too', () => {
+  const lost = new Date(2026, 10, 30, 14, 21).toISOString()
+  const { container } = render(<StatusBar status={idle} offlineSince={lost} toolCalls={{ ok: 1, failed: 1 }} />)
+  expect(container).toHaveTextContent('50% succeeded')
+  expect(container).toHaveTextContent('50% failed')
+})
+
+it('shows neither figure when there is no tally, or nothing was counted', () => {
+  const { container, rerender } = render(<StatusBar status={idle} toolCalls={null} />)
+  expect(container).toBeEmptyDOMElement()
+  rerender(<StatusBar status={idle} toolCalls={{ ok: 0, failed: 0 }} />)
+  expect(container).toBeEmptyDOMElement()
+  rerender(<StatusBar status={idle} toolCalls={{ ok: 0, failed: 0 }} tokensTotal={900} />)
+  expect(container).toHaveTextContent(/^900 tokens used in total$/)
+  expect(container).not.toHaveTextContent('succeeded')
+})
+
+it('renders the bar when the tally is the only figure a session has', () => {
+  // A fresh connected session with tool calls and no context, tokens or age.
+  const { container } = render(<StatusBar status={idle} toolCalls={{ ok: 2, failed: 0 }} />)
+  expect(container.querySelector('.statusbar')).toBeTruthy()
+  expect(container).toHaveTextContent('100% succeeded')
+  expect(container).toHaveTextContent('0% failed')
+})
+
 it('names the tool the agent runs now', () => {
   const working: SessionStatus = { state: { s: 'working', turnId: 't1' }, waiting: 0, since: null }
   const { container, rerender } = render(<WorkingLine agent="seal-coder" status={working} />)

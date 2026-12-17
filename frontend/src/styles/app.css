@@ -349,3 +349,7 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .msg-foot { display: flex; align-items: baseline; gap: 8px; min-height: 16px;
   font-size: 12px; line-height: 16px; color: var(--faint); }
 .seal .msg-foot > :first-child { margin-left: auto; }
+
+/* The status bar's tool-call figures: a compact icon and its percentage, the
+   check green and the cross red, tighter than the bar's own 16px gap. */
+.seal .statusbar .tally { display: inline-flex; align-items: center; gap: 4px; }
