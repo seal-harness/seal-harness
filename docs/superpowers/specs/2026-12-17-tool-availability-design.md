@@ -1,6 +1,6 @@
 # Tool availability and missing-tool alerts — Design
 
-**Status**: revision 2, for the design review gate.
+**Status**: revision 3, for the design review gate.
 **Requirements**: `docs/superpowers/requirements/2026-12-17-tool-availability-requirements.md`
 (approved 2026-12-17, **frozen**).
 **Branch**: `docs/tool-availability-requirements`
@@ -10,6 +10,33 @@
 > CONSTRAINT CORRECTION, not a blocker. A finding that would change user-facing
 > behaviour is a NEW REQUIREMENT and needs human sign-off; the default is to
 > decline it.
+
+## What round 2 changed (revision 2 → 3)
+
+Round 2: the Architect and the CTO both returned **NEEDS_REVISION** (2 and 6
+blockers); the **Security reviewer errored again** on the same locked keyfile
+(`~/.seal/keys/machines/askpass: resource busy`). Its verdict is still missing
+and is not counted. The triage record is
+`docs/superpowers/specs/2026-12-17-tool-availability-gate-round2.md`.
+
+| # | Verified problem in revision 2 | Revision 3 |
+|---|---|---|
+| 1 | **A single `ToolScope` per tool cannot express a tool used on both planes.** `git` is also spawned *by the gateway* (config-repo commits — `Git/Repo.hs:143`, from `gitCommitAll`), and `ssh` is also spawned *on the workspace machine* by a `git@…` clone (`Clone.hs:258-263`) | §3: `tnScopes :: [ToolScope]`; `git` and `ssh` are both-scope; `needsForScope` keeps a need if **any** scope matches |
+| 2 | **§4.6's "append to the existing OS probe" had no seam**: `probeCommand` is a monomorphic `Text` CAF and `probeMachineConnection` takes no need list | §4.6 names the new signatures and the call sites they change |
+| 3 | **The probe could not deliver the rendered message**: `probeTools` took no machine name and `parseToolProbe` neither name nor `MissingTool`, yet `tsMessage` must come from `renderMissingTool` which needs `mtMachine` | §4.3/§4.5: `probeTools` takes the machine; **the probe** fills `tsMessage`, the parser does neither |
+| 4 | **`–` / `codegraph` contradicted §3** and requirement 122: §3 says an optional tool is listed only when in use, while §6.4 showed `– codegraph Not in use` and kept `–` in the mark set | §6.4: `–` is **dropped** (unreachable by construction); an in-use optional tool that is missing gets `✗`, its sentence, and is excluded from `missing[]`, `CheckAttention` and `needed` |
+| 5 | **§8.3's single-fact record had no merge rule** and would erase a good prior result, breaking `total`/`needed` | §8.3: a **per-tool merge** — the observed tool is updated, every other tool keeps its state and its own `checked_at` |
+| 6 | **§8.2 and §8.3 belonged to no PR** | §10: both land in **PR 3**; PR 1 alone leaves the clone reporting the raw `[exit code: 127]` output — honest, not Done #6 |
+| 7 | **The runner seam dropped `ShellCommand`**, and the local probe had no injectable runner (its test would assert the developer's own PATH) | §4.5: `tprRun :: ShellCommand -> IO (Either Text Text)`; the local runner is threaded from the wiring site so a test injects one |
+| 8 | **The new records lacked strict fields and `Eq`/`Show`**, while every neighbour has them and §11 needs `Eq` for `shouldBe` | §4.3: `!` on every field, `deriving stock (Eq, Show)` on every new record |
+| 9 | `mkMachineName "local"` **refuses** — the new routes must special-case it before parsing | §6.2 |
+| 10 | `CloneMissingTool` needs a branch in `runSetupRepo`'s `(target, status, isErr)` and in `renderCloneResult` | §8.2 |
+| 11 | `ConnectionTest` gains a field → its four constructions plus `handleMachineTest`'s early returns must carry `"tools": null` | §6.1 |
+| 12 | `HealthSources` gains a field → three construction sites | §6.3 |
+| 13 | rsync's citation pointed at the spawn, not the literal | §3 cites `AgentMetaCache.hs:233` |
+| 14 | `docker`'s predicate had no config counterpart | §3 derives it from `wscProvider` + a localhost URL |
+| 15 | `parseOsProbe`'s `pair` maps a line with no `=` to `(line, "")` | §4.6 states the invariant that makes that safe |
+| 16 | Use `MachineName` not `Text`; name the pure test targets; `needed` counts only non-optional tools; each PR names its cabal registration and `hlint` | §4.3, §6.3, §10, §11 |
 
 ## What round 1 changed (revision 1 → 2)
 
@@ -106,15 +133,19 @@ data ToolId = TGit | TGh | TSsh | TSshKeygen | TSshAdd | TSshAgent
             | TSignalCli | TQrEncode | TDocker | TCodegraph | TAgentBrowser
   deriving stock (Eq, Ord, Show, Enum, Bounded)
 
--- | Where a tool has to be installed to do its job.
+-- | Where a tool has to be installed to do its job. A tool may need BOTH:
+-- `git` is spawned by the gateway (config-repo commits) and on the workspace
+-- machine (a clone), and `ssh` is spawned by the gateway (the transport) and on
+-- the workspace machine (a `git@…` clone's own ssh).
 data ToolScope
   = ScopeGateway     -- ^ spawned by the gateway process itself
   | ScopeWorkspace   -- ^ spawned on the machine that runs a session's commands
+  deriving stock (Eq, Ord, Show)
 
 data ToolNeed = ToolNeed
-  { tnTool     :: ToolId
-  , tnScope    :: ToolScope
-  , tnOptional :: Bool     -- never a warning; listed only when its feature is in use
+  { tnTool     :: !ToolId
+  , tnScopes   :: ![ToolScope]  -- non-empty; two entries when BOTH planes need it
+  , tnOptional :: !Bool     -- never a warning; listed only when its feature is in use
   }
 
 toolCommand    :: ToolId -> Text    -- "git", "gh", …
@@ -125,9 +156,9 @@ toolCapability :: ToolId -> Text    -- the user-facing words; the ONLY home of t
 
 | Tool | Capability (the words in every message) | Scope | Needed when |
 |---|---|---|---|
-| `git` | cloning and working with a repository | Workspace | any repository is registered |
+| `git` | cloning and working with a repository | **both** | any repository is registered |
 | `gh` | cloning a repository that signs in with a token | Workspace | any repo cred is `CredPat` or `CredMachineUser` |
-| `ssh` | reaching an execution machine | Gateway | any non-local machine exists |
+| `ssh` | reaching an execution machine | **both** | any non-local machine exists |
 | `rsync` | reading an agent's and skills from an execution machine | Gateway | any non-local machine exists |
 | `ssh-keygen` | reading an SSH key's public half | Gateway | any non-local machine exists |
 | `ssh-add`, `ssh-agent` | a deploy-key clone | Gateway | any repo cred is `CredDeployKey` |
@@ -137,33 +168,42 @@ toolCapability :: ToolId -> Text    -- the user-facing words; the ONLY home of t
 | `signal-cli` | the Signal channel | Gateway | `ifSignalChannel` |
 | `qrencode` | the Signal sign-in QR code | Gateway | `ifSignalChannel` — **optional** |
 | `tmux` | harness tabs | Gateway | always (harness tabs are built in) |
-| `docker` | the local web-search sidecar | Gateway | `ifWebSearchDocker` |
+| `docker` | the local web-search sidecar | Gateway | `ifWebSearchDocker` — derived: `wscProvider == SearchSearXNG` and `wscSearXngUrl` is `Nothing` or a localhost URL (Search.hs:101-107, SearXngSetup.hs:36-46) |
 | `codegraph` | the code-graph index | Workspace | always — **optional** |
 | `agent-browser` | browser automation | Workspace | always — **optional** |
 
-Every scope above traces to the spawn site: `git`/`gh` via `uioShellExecEnv` /
-`uioShellExecGitEnv` on the machine (Repo.hs:396-407); `rg` via `runRemoteShellText`
-(UntrustedIO.hs:1573); `codegraph` via `uioShellExec` (Repo.hs:600);
-`agent-browser` via `uioBinExec` (Browser.hs:98); and on the gateway —
-`proc "tmux"` (Harness/Tmux.hs:184), `proc "rsync"` (AgentMetaCache.hs:528-533),
-`proc "ssh-keygen"` (API.hs:6493), `"age"` (Vault/Age.hs:147),
-`"signal-cli"` (Command/Channel.hs:547), `"qrencode"` (Command/Channel.hs:769),
-`"docker"` (Web/SearXngSetup.hs:50), and ssh itself (Remote.hs:97,151).
+Every scope above traces to a spawn site. **Workspace**: `gh` via
+`uioShellExecEnv` (Repo.hs:396), `git` via `uioShellExecGitEnv` (Repo.hs:404),
+`rg` via `runRemoteShellText` (UntrustedIO.hs:1573), `codegraph` via
+`uioShellExec` (Repo.hs:600), `agent-browser` via `uioBinExec` (Browser.hs:98),
+and `ssh` for a `git@…` clone (the remote clone "uses the default ssh + the
+forwarded agent", Clone.hs:258-263). **Gateway**: `git` via `runGit`
+(`readProcessBinaryCwd … "git"`, Git/Repo.hs:143, reached from `gitCommitAll` at
+Skills/Backend.hs:451,671 and Agent/Def/Backend.hs:173,202), `proc "tmux"`
+(Harness/Tmux.hs:184), the rsync literal at AgentMetaCache.hs:233,
+`proc "ssh-keygen"` (API.hs:6493), `"age"` (Vault/Age.hs:147), `"signal-cli"`
+(Command/Channel.hs:547), `"qrencode"` (Command/Channel.hs:769), `"docker"`
+(Web/SearXngSetup.hs:50), and ssh itself (Remote.hs:97,151).
 
 **So probing `tokyo` never asks about `age`, `docker`, `signal-cli`, `tmux`,
-`ssh-keygen` or `rsync`.** A tool absent from a machine's scope is not in the
-list at all — not even as a dash.
+`ssh-keygen` or `rsync`.** A tool whose scopes do not include the machine is not
+in the list at all — not even as a dash.
 
 ### `local` is the gateway and the workspace machine
 
 `local` runs a session's commands *and* is the machine the gateway runs on, so
-its need set is the **union** of both scopes. `needsFor :: MachineTarget -> [ToolNeed] -> [ToolNeed]`
-is that filter, pure and tested:
+it takes any need whose scopes include **either** plane. The filter is pure and
+tested:
 
 ```haskell
-needsForScope :: ToolScope -> [ToolNeed] -> [ToolNeed]
--- local → ScopeGateway ∪ ScopeWorkspace; a remote machine → ScopeWorkspace
+needsFor :: MachineTarget -> [ToolNeed] -> [ToolNeed]
+-- local  → keep when tnScopes contains ScopeGateway OR ScopeWorkspace (i.e. all)
+-- remote → keep when tnScopes contains ScopeWorkspace
 ```
+
+Both-scope tools (`git`, `ssh`) appear **once** in `local`'s list — the list is
+keyed by `ToolId`, in catalog order — and `total`/`needed` (§6.3) count that
+list.
 
 ### What counts as "needed"
 
@@ -188,8 +228,8 @@ Consequences, because the requirements name them:
   (gateway), not `gh`.
 - **An optional tool is listed only when its feature is in use** (requirement
   122). No code-graph, no `codegraph` line. The requirements' own sample shows
-  `– codegraph` because that install had it in use; it is a reading of the
-  sample, not a rule that optional tools are always listed.
+  it because that install had it in use — a reading of the sample, not a rule
+  that optional tools are always listed. There is therefore no `–` mark (§6.4).
 
 The facts come from the handles the gateway already holds (`adRepoRegistry` →
 `rrhList`, `loadRuntimeConfig` → `rcChannels`, `SecurityConfig` →
@@ -236,21 +276,28 @@ data ToolState
   | ToolUnknown       -- the probe ran but this tool's line could not be read
 
 data ToolStatus = ToolStatus
-  { tsTool    :: ToolId
-  , tsState   :: ToolState
-  , tsWhere   :: Maybe Text    -- the resolved path, when reachable
-  , tsMessage :: Maybe Text    -- the server-rendered sentence, when not ToolOk
+  { tsTool    :: !ToolId
+  , tsState   :: !ToolState
+  , tsWhere   :: !(Maybe Text)    -- the resolved path, when reachable
+  , tsMessage :: !(Maybe Text)    -- the server-rendered sentence, when not ToolOk
   }
+  deriving stock (Eq, Show)
 
 data ToolProbe = ToolProbe
-  { tpCheckedAt  :: UTCTime
-  , tpUnreachable :: Maybe Text   -- the probe could not run at all, and why
-  , tpTools      :: [ToolStatus]  -- in catalog order
+  { tpMachine     :: !MachineName  -- the smart-constructed name, not raw Text
+  , tpCheckedAt   :: !UTCTime
+  , tpUnreachable :: !(Maybe Text)   -- the probe could not run at all, and why
+  , tpTools       :: ![ToolStatus]   -- in catalog order
   }
+  deriving stock (Eq, Show)
 ```
 
-`tsMessage` is filled by `renderMissingTool` (§8) on the server. **No client
-composes the sentence.**
+`tsMessage` is filled by **`probeTools`** — not by the parser — calling
+`renderMissingTool` (§7) with `tpMachine`, which is why the probe takes the
+machine name. **No client composes the sentence.** Every field is strict and
+every record derives `Eq`/`Show`, so §11's assertions can compare values
+directly (the house pattern: `ConnectionTest` MachineProbe.hs:74-84, `Check`
+Health.hs:69-73, `ExecOutput` Capture.hs:156-157).
 
 `ToolUnknown` exists because an unparseable probe must yield unknown, never
 missing (§13) — and because a probe whose output is empty (a minimal
@@ -270,11 +317,19 @@ that plainly, which is a different sentence from "no tools".
 
 ```haskell
 data ToolProbeRunner = ToolProbeRunner
-  { tprRun :: Text -> IO (Either Text Text) }   -- one command → stdout
+  { tprRun :: ShellCommand -> IO (Either Text Text) }  -- one command → stdout
 
-probeTools :: ToolProbeRunner -> [ToolNeed] -> UTCTime -> IO ToolProbe
-parseToolProbe :: Text -> [ToolId] -> [ToolStatus]   -- pure, total
+-- The probe fills tsMessage; the parser does not (it has no machine name and
+-- no catalog).
+probeTools     :: ToolProbeRunner -> MachineName -> [ToolNeed] -> UTCTime
+               -> IO ToolProbe
+parseToolProbe :: Text -> MachineName -> [ToolId] -> [ToolStatus]
 ```
+`tprRun` takes a **`ShellCommand`**, not raw `Text` — the same typed seam every
+other command runs through (`mkShellCommand`, Tools/Args.hs:60-67; cf.
+MachineProbe.hs:132,196, UntrustedIO.hs:1573). That makes §11's "the probe
+command is built only from catalog names" a property of the constructor's input
+rather than a string check.
 
 - **remote**: `runRemoteShell runner cfg` — the same function
   `probeMachineConnection` uses (MachineProbe.hs:168), the same `sshExecArgv`,
@@ -282,16 +337,43 @@ parseToolProbe :: Text -> [ToolId] -> [ToolStatus]   -- pure, total
   question.
 - **local**: `/bin/sh -c` inheriting the gateway process's environment — the
   same way the local `uioShellExec` arm runs a command (UntrustedIO.hs:392).
+  The runner is **constructed at the wiring site and passed in**, so a test
+  injects one instead of asserting the developer's own PATH (which is what an
+  unfaked local probe would do — `UntrustedIO.hs:392` is the opcode arm, not a
+  test seam).
+
+  Answering CTO Q3 explicitly: `local` reuses the gateway's environment
+  **verbatim** — a `PATH` the operator set for the gateway is the answer — so
+  `local` can legitimately report `missing_on_path` for a directory the gateway
+  itself cannot see.
 
 `parseToolProbe` is pure and total, so parsing is unit-testable with no machine.
 
 ### 4.6 Cost — one round trip
 
-The tools section is **appended to the existing OS probe command**
-(MachineProbe.hs:92) and parsed from the same output: one SSH round trip for
-Test connection, not two. `parseOsProbe` looks up by key and ignores lines it
-does not know, so its parser is untouched. Check tools runs the same combined
-command on its own.
+The tools section is **appended to the existing OS probe command** and parsed
+from the same output: one SSH round trip for Test connection, not two. Check
+tools runs the same combined command on its own.
+
+That needs two signature changes, named here so §6.1 and this section cannot
+disagree at implementation time:
+
+```haskell
+-- was: probeCommand :: Text   (a monomorphic CAF, MachineProbe.hs:92)
+probeCommandFor :: [ToolId] -> ShellCommand
+
+-- was: probeMachineConnection :: RemoteRunner -> SshConfig -> IO ConnectionTest
+probeMachineConnection :: RemoteRunner -> SshConfig -> MachineName -> [ToolNeed]
+                       -> IO ConnectionTest
+```
+
+Call sites updated: `API.hs:2921`, `MachineProbeSpec.hs:74`, and
+`probeOperatingSystem` (MachineProbe.hs:130-138), which shares the CAF.
+`parseOsProbe` looks up by key and ignores lines it does not know, so it is
+untouched; its `pair` maps a line with no `=` to `(line, "")`
+(MachineProbe.hs:124-126), which is safe for the tools section **only because
+the catalog is closed** — the keys are tool names from `ToolId`, so none can
+collide with `os`/`arch`/`release`/`distro`.
 
 ## 5. Where a result lives — `state/tool-checks.json`
 
@@ -347,6 +429,11 @@ did not answer, otherwise `{checked_at, unreachable, tools:[…]}`.
 saved machine only. The frontend `ConnectionTest` type (core/api/machines.ts:146)
 gains `tools`.
 
+A new field means **every** site must carry it: the four `ConnectionTest`
+constructions inside `MachineProbe.hs` (172, 184, 187, 189) and every early
+return in `handleMachineTest` (API.hs:2908-2920 plus its 400/404 arms) —
+so `"tools": null` is a stable shape on every path, not only on success.
+
 ### 6.2 Two routes, and the read path
 
 | Route | What it does |
@@ -361,6 +448,9 @@ editor is closed and reopened, and keeps the machines page and the health row
 reading the same record.
 
 Both refuse an unknown machine (404) and neither mutates `machines.toml`.
+Because `mkMachineName "local"` **refuses** (Config/Machines.hs:121-122), both
+routes special-case `"local"` to `localMachineName` (Machines.hs:104) *before*
+parsing — the same shape `handleMachineTest` already uses at API.hs:2814.
 
 ### 6.3 System health
 
@@ -373,6 +463,9 @@ _healthSources_tools :: IO (Maybe [ToolCheckSummary])
 -- Nothing = no machine has ever been checked
 ```
 
+That field has three construction sites: `Serve.hs:444`, `HealthSpec.hs:33`
+and `SetupApiSpec.hs:708`.
+
 | Case | Status | code | `data` |
 |---|---|---|---|
 | no machine has a result | `CheckNotChecked` | `tools_not_checked` | `{}` |
@@ -384,7 +477,11 @@ _healthSources_tools :: IO (Maybe [ToolCheckSummary])
   `CheckAttention`.
 - `total` and `needed` are what the requirements' example prints (*"6 tools, 5
   needed on this machine"*): `total` is how many tools that machine's list holds,
-  `needed` how many of them are required.
+  `needed` how many of them are **not optional**. Both count that machine's own
+  list — after `needsFor` (§3) — so they describe *that* machine.
+- **Optional tools never make the check `attention`.** `missing[]` and
+  `CheckAttention` exclude any `tnOptional` need, per the requirement that an
+  optional tool "is never a warning".
 - The check's `checkedAt` is the **recorded** `checked_at` of the most recent
   result it reported (Health.hs:73 already carries a `Maybe UTCTime` per check) —
   not the time the check was built. That is Done #11.
@@ -433,18 +530,26 @@ rendered sentence:
              Add /usr/local/bin to the PATH a non-interactive SSH session
              gets, or install gh somewhere on it.
 ? ssh-keygen Could not be read.
-– codegraph  Not in use.
 ```
 
 | state | mark | aria-label |
 |---|---|---|
 | `ok` | `✓` | Working |
 | `missing` / `missing_on_path` | `✗` | Not installed / Not on the PATH |
-| `unknown` | `?` | Unknown — distinct from `–` |
-| optional, feature unused | `–` | Not in use |
+| `unknown` | `?` | Unknown |
 
-`–` keeps its existing meaning (**Not in use**); `unknown` gets its own mark
-because the two must never read alike.
+**There is no `–` mark and no "Not in use" row.** Revision 2 had both while
+also saying an optional tool is listed only when in use (§3) — so the row was
+unreachable by construction. An optional tool whose feature is unused is simply
+**absent from the list**.
+
+**An optional tool that IS in use and missing** shows `✗` with its sentence like
+any other, but is **not** a warning: it is excluded from `missing[]` and from
+`CheckAttention` (§6.3), and it is not counted in `needed`. The requirements
+allow optional tools to be mentioned "at most a quiet line"; this is that line.
+
+`?` therefore means only "the probe ran but this tool's line could not be read"
+(or "the probe could not run at all", §4.4) — it never means "not in use".
 
 Below the list: *"Check tools ran ${when}."* from `checked_at` (Done #11).
 
@@ -543,6 +648,19 @@ reach it from the shell it uses.
 To fill `mtFoundAt`, the failure path runs **only the locate half** of the
 probe for that one tool. It is paid only on failure.
 
+The new constructor has to be handled everywhere `CloneResult` is matched:
+`runSetupRepo`'s `(target, status, isErr)` tuple (Repo.hs:556-565 — a
+`CloneMissingTool` is `("", "missing_tool", True)`) and `renderCloneResult`
+(Repo.hs:525-533). Both are named here because a missed arm is a `-Werror`
+warning.
+
+**Why a string match on `[exit code: 127]` and not a structured code:**
+`CloneResult` is built from the *text* `uioShellExecEnv` returns, and
+`patchExitAnnotation` (UntrustedIO.hs:646) already parses that annotation back
+out for the same reason. The alternative — widening `uioShellExecEnv` to return
+an `ExecOutput` with a code — is a capability-signature change across every
+arm; the string match is the existing idiom and is accepted here.
+
 ### 8.3 A failed operation records what it learned
 
 Requirement: a check runs *when an operation fails for a missing tool, on that
@@ -557,9 +675,23 @@ structured object on this failure:
 The existing post-call hook in `Seal.Core.TurnEngine` (the `opNm == "SETUP_REPO"`
 branch, TurnEngine.hs:1446) already has `r :: OpResult`, `paths`, and the
 resolved machine name from `dispatchOn` (Dispatch.hs:92-96 returns
-`Maybe MachineName`). It reads `missing_tool` out of `orRecorded` and calls
-`recordToolCheck` with the single fact observed. No new seam; the web
-setup-repo path goes through the same dispatcher, so it is covered too.
+`Maybe MachineName`). It reads `missing_tool` out of `orRecorded` and calls the
+merge below. No new seam; the web setup-repo path goes through the same
+dispatcher, so it is covered too.
+
+**The merge is per tool, not per machine.** A single-fact record must not erase
+a prior full result: `recordToolFact :: SealPaths -> MachineName -> ToolId ->
+ToolStatus -> IO ()` updates **one** tool's entry in that machine's list. Every
+other tool keeps its state **and its own `checked_at`**; the machine's
+`checked_at` becomes the newest of its tools'. That is what keeps `total` and
+`needed` (§6.3) honest after a failed op — replacing the whole entry with a
+one-tool probe would silently turn "6 tools, 5 needed" into "1 tools, 1 needed"
+and lose Done #11's meaning.
+
+The single-fact path is also a **named pure function** so it can be tested
+without the turn engine: `toolFactFromRecorded :: Value -> Maybe (ToolId, ToolStatus)`
+reads `orRecorded`'s `missing_tool` object, and `toolStatusFromFact` builds the
+`ToolStatus` (with `tsMessage` from `renderMissingTool`).
 
 The hook does **not** re-probe: it records what the operation saw. A later
 **Check tools** fills in the rest.
@@ -588,13 +720,23 @@ reads or writes it; (d) no secret is in the probe output or the recorded file.
 
 1. **The 127 fix** (`Remote.hs`, `RemoteSpec`). Independently shippable: a
    missing command stops being reported as an unreachable host. No UI, no new
-   module.
+   module. **On its own it does not satisfy Done #6** — the clone still reports
+   `clone did not land — git output: … [exit code: 127]` (verifyClone,
+   Repo.hs:430-441), which is honest but unnamed. PR 3 finishes it.
 2. **Catalog + probe + message + state** (`Seal.Tools.Inventory`, `ToolProbe`,
    `Missing`, `State`). Pure and unit-testable with a fake runner; no route.
-3. **The routes and the health check** (API handlers, `Health`, `Serve` wiring,
-   `HealthSpec`). Depends on 2.
+3. **The routes, the health check, and §8.2/§8.3** (API handlers, `Health`,
+   `Serve` wiring, `HealthSpec`, `CloneMissingTool` + `runSetupRepo` +
+   `renderCloneResult`, the TurnEngine post-call hook and the per-tool merge).
+   Depends on 2. §8.2/§8.3 live here because they need the catalog and the
+   state from PR 2 — they belong to no earlier PR.
 4. **The frontend** (`MachineRow`, the editor's list, the health row and link).
    Depends on 3.
+
+Each PR names its own cabal registration (`exposed-modules:` for a new
+`Seal.Tools.*` module, `other-modules:` for its spec, `test/Main.hs`), runs
+`hlint`, and — because `-Werror` is on — adds the `OpenApi.hs` arms for the two
+new routes and every missing `CloneResult`/`ConnectionTest` arm.
 
 ## 11. Testing
 
@@ -605,20 +747,30 @@ not listed.
   ⇒ no `gh`; deploy-key repo ⇒ `git` + `ssh` + `ssh-add`, never `gh`; a
   token-credential repo ⇒ `gh`; an optional tool whose feature is unused is
   **absent**; every need carries a scope.
-- **`needsForScope` (pure)** — a remote probe asks for **no** gateway-scoped
-  tool (`age`, `docker`, `signal-cli`, `tmux`, `ssh-keygen`, `rsync` absent from
-  `tokyo`'s list); `local` is the union of both scopes.
+- **`needsFor` (pure)** — a remote probe asks for **no** gateway-only tool
+  (`age`, `docker`, `signal-cli`, `tmux`, `ssh-keygen`, `rsync` absent from
+  `tokyo`'s list); `git` and `ssh` (both-scope) **are** in it; `local` keeps
+  everything and lists a both-scope tool **once**.
 - **`parseToolProbe` (pure)** — reachable; absent with a find; absent without
   one; an unknown line ignored; empty output ⇒ every tool `unknown`, never
-  `missing`.
+  `missing`; a machine name appears in `tsMessage` (filled by the probe, not the
+  parser).
 - **`renderMissingTool` (pure)** — the two exact sentences, each carrying tool,
   machine, capability, fix; the fix differs between them; the `local` variant
   reads "this machine".
-- **The probe command (pure)** — built only from catalog names; contains no
-  operator-supplied text; only `command -v` and `-x` tests.
+- **`probeCommandFor` (pure)** — takes `[ToolId]` and returns a `ShellCommand`;
+  built only from catalog names; contains no operator-supplied text; only
+  `command -v` and `-x` tests; an empty need list yields a command that asks
+  nothing.
 - **`recordToolCheck` / `readToolChecks`** — one machine's entry does not disturb
   another's; a corrupt file reads as empty; the file is 0600; `checked_at`
   updates; `unreachable` round-trips.
+- **`recordToolFact` (the per-tool merge)** — a one-tool fact for `gh` updates
+  `gh` in a machine that already has a 5-tool result and leaves the other four
+  untouched, with **their** `checked_at` preserved (CTO Q1); a fact for a tool
+  the machine had no entry for adds it; `total`/`needed` stay the full counts.
+- **`toolFactFromRecorded` (pure)** — reads `missing_tool` out of `orRecorded`;
+  an `orRecorded` without it yields `Nothing`.
 - **Exit 127 (remote)** — `runReal` returns `Right` with `[exit code: 127]` (the
   rewritten `RemoteSpec` case); 255 is still classified; a spawn failure is still
   `ExecRemoteUnreachable`; `runRealBytes`/`runRealStream` unchanged.
@@ -636,12 +788,15 @@ not listed.
   (asserted with a runner that would fail the test if called); Test connection
   carries `tools` on success and `null` on failure; an unsaved machine is not
   recorded.
-- **Frontend** — the Tools list renders ✓/✗/?/– per state with the rendered
-  sentence on a non-ok row; the health row's three codes and its link;
-  `local`'s editor has Check tools; a machine row's Check tools does not open
-  the machine; nothing retries on a timer (no `setInterval`).
+- **Frontend** — the Tools list renders ✓ / ✗ / ? per state with the rendered
+  sentence on a non-ok row, and has **no** "Not in use" row; an in-use optional
+  tool that is missing shows ✗ but does not make the health row `attention`;
+  the health row's three codes and its link; `local`'s editor has Check tools;
+  a machine row's Check tools does not open the machine; nothing retries on a
+  timer (no `setInterval`).
 - **Contrast** measured on the shipped `styles/app.css`, both themes, for a
-  missing row, an unknown row and a "Not in use" row; numbers in the PR.
+  missing row and an unknown row; numbers in the PR. (No "Not in use" fixture:
+  that row no longer exists — §6.4.)
 
 ## 12. Accepted noise
 
@@ -661,7 +816,22 @@ never-checked machine is *unknown*. No summary wording is changed.
 | A minimal shell without `command -v` reads as "everything is missing" | Empty or unparseable output yields `unknown` for every tool; a transport failure yields `unreachable` |
 | The catalog drifts from what the code shells out to | It is the only home for command names and capability words, and its scope column is derived from the spawn sites (cited in §3) |
 
-## 14. Not designed (declared, not hidden)
+## 14. Gate status
+
+Round 1: PM NEEDS_REVISION, Designer NEEDS_REVISION, Architect timed out, CTO
+timed out, Security errored.
+Round 2: Architect NEEDS_REVISION, CTO NEEDS_REVISION, Security **errored
+again** (a locked keyfile, unrelated to this design — the reviewer process
+cannot open `~/.seal/keys/machines/askpass`).
+
+**The gate has not passed.** Every round-1 and round-2 finding is addressed in
+this revision, but the Security verdict does not exist for either round, and
+three of five verdicts are missing in total. The design's four security-relevant
+controls are stated in §9 and were checked by the orchestrator against
+`Server.hs`, `API.hs`, `Paths.hs` and the opcode registry — but an orchestrator
+check is not a reviewer verdict, and this document does not claim one.
+
+## 15. Not designed (declared, not hidden)
 
 1. **Tool *versions*** — out of scope by the requirements.
 2. **Installing or fixing anything** — out of scope by the requirements.
@@ -670,7 +840,7 @@ never-checked machine is *unknown*. No summary wording is changed.
 5. **Re-tagging a `missing` tool as `unknown` when the machine's OS changes** —
    the next check overwrites the entry; no invalidation rule is added.
 
-## 15. Out of scope (restated so it is not re-litigated)
+## 16. Out of scope (restated so it is not re-litigated)
 
 Installing anything; tool versions; the harness's build-time tools; the
 remote-execution transport itself; provider availability; a Tools row in the
