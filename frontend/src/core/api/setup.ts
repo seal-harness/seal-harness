@@ -26,7 +26,21 @@ export type ProviderCard = {
   base_url?: string | null
 }
 
-export type SetupState = { required_complete: boolean; steps: SetupStep[]; providers: ProviderCard[] }
+export type SetupState = {
+  required_complete: boolean; steps: SetupStep[]; providers: ProviderCard[]
+  /** Machines registered in machines.toml (never counting the implicit `local`). */
+  machine_count: number
+  /** Machines a Test connection actually reached (reachedMachines). */
+  reached_machines: number
+  /** machines.toml could not be decoded. */
+  machines_unreadable: boolean
+  /** The setup wizard's one-time local-execution record is on disk. */
+  local_execution_recorded: boolean
+  /** allow_localhost in force now. */
+  allow_localhost: boolean
+  /** This build has no local executor (remote-only-untrusted). */
+  hardened_build: boolean
+}
 
 const READINESS: readonly Readiness[] = ['pending', 'unknown', 'not-installed', 'not-running', 'no-models', 'no-fitting-model', 'ready', 'cloud']
 
@@ -43,18 +57,55 @@ const flag: Decoder<boolean> = (v) => v === true
 
 const word: Decoder<string> = (v) => (typeof v === 'string' ? v : '')
 
-const setupState: Decoder<SetupState> = obj({
-  required_complete: bool,
-  steps: arr(obj({ id: str, required: bool, status: stepStatus, code: word, detail: nullable(str), actions: arr(str) })),
-  providers: arr(obj({
-    id: str, label: str, configured: bool, isDefault: bool, default_model: nullable(str),
-    requires_base_url: flag, requires_name: flag, readiness, readiness_models: nullable(num),
-    model: nullable(str), base_url: nullable(str),
-  })),
-})
+const setupState: Decoder<SetupState> = (v, at) => {
+  const w = obj({
+    required_complete: bool,
+    steps: arr(obj({ id: str, required: bool, status: stepStatus, code: word, detail: nullable(str), actions: arr(str) })),
+    providers: arr(obj({
+      id: str, label: str, configured: bool, isDefault: bool, default_model: nullable(str),
+      requires_base_url: flag, requires_name: flag, readiness, readiness_models: nullable(num),
+      model: nullable(str), base_url: nullable(str),
+    })),
+  })(v, at)
+  const s = v as Record<string, unknown>
+  return {
+    ...w,
+    // Tolerant: an older gateway sends none of these, and the wizard then reads
+    // them as an install with no machines and no recorded choice.
+    machine_count: typeof s.machine_count === 'number' ? s.machine_count : 0,
+    reached_machines: typeof s.reached_machines === 'number' ? s.reached_machines : 0,
+    machines_unreadable: s.machines_unreadable === true,
+    local_execution_recorded: s.local_execution_recorded === true,
+    allow_localhost: s.allow_localhost !== false,
+    hardened_build: s.hardened_build === true,
+  }
+}
 
 export const getSetup = (ports: Ports): Promise<Result<SetupState>> =>
   request(ports, { method: 'GET', path: '/api/setup' }, setupState)
+
+/** What the server answered for the one-time local-execution choice. */
+export type LocalExecutionAnswer = {
+  allow_localhost: boolean
+  local_execution_recorded: boolean
+  /** The machine that became the default when local was turned off, if any. */
+  default_machine: string | null
+  /** True when the choice was recorded but naming a default failed. */
+  default_error?: boolean
+}
+
+/** Record the setup wizard's one-time local-execution choice. */
+export const setLocalExecution = (ports: Ports, allow: boolean): Promise<Result<LocalExecutionAnswer>> =>
+  request(ports, { method: 'POST', path: '/api/setup/local-execution', body: { allow_localhost: allow } },
+    (v, at) => {
+      const w = obj({
+        allow_localhost: bool, local_execution_recorded: flag,
+        default_machine: nullable(str),
+      })(v, at)
+      const err = (v as Record<string, unknown>).default_error === true
+      return { allow_localhost: w.allow_localhost, local_execution_recorded: w.local_execution_recorded,
+        default_machine: w.default_machine, ...(err ? { default_error: true } : {}) }
+    })
 
 export type VaultSpec =
   | { backend: 'local' }

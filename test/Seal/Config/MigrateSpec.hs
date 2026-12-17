@@ -505,3 +505,41 @@ specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
       migrateSecurityConfig paths
       Right sec <- loadSecurityConfig secPath
       scUntrustedExec sec `shouldBe` Nothing
+
+  -- The setup wizard's one-time record. A recorded section must never be
+  -- rewritten by a boot migration: the marker is the whole guarantee.
+  it "a recorded local-execution choice survives a boot (mode=remote in config.toml)" $
+    withSystemTempDirectory "seal-mig-em" $ \tmp -> do
+      let paths = mkPaths tmp
+          secPath = securityFilePath paths
+          cfgPath = configFilePath paths
+      createDirectoryIfMissing True (tmp </> "config")
+      TIO.writeFile secPath $ T.unlines
+        [ "[untrusted_execution]"
+        , "allow_localhost = true"
+        , "local_execution_recorded = true"
+        ]
+      TIO.writeFile cfgPath $ T.unlines legacyRemoteBlock
+      migrateSecurityConfig paths
+      Right sec <- loadSecurityConfig secPath
+      -- The record is intact, and the flag it recorded was not flipped.
+      scUntrustedExec sec `shouldBe` Just (UntrustedExecFileConfig True True)
+
+  it "a recorded choice is not rewritten when it lives in security.toml with a retired mode" $
+    withSystemTempDirectory "seal-mig-em" $ \tmp -> do
+      let paths = mkPaths tmp
+          secPath = securityFilePath paths
+      createDirectoryIfMissing True (tmp </> "config")
+      TIO.writeFile secPath $ T.unlines
+        [ "[untrusted_execution]"
+        , "mode = \"remote\""
+        , "allow_localhost = true"
+        , "local_execution_recorded = true"
+        ]
+      migrateSecurityConfig paths
+      Right sec <- loadSecurityConfig secPath
+      scUntrustedExec sec `shouldBe` Just (UntrustedExecFileConfig True True)
+      -- The retired block is still stripped: this is a boot path and must not
+      -- re-run on every start.
+      raw <- TIO.readFile secPath
+      raw `shouldSatisfy` (not . T.isInfixOf "mode = ")

@@ -151,6 +151,7 @@ import qualified Seal.Vault.BackendSpec
 import qualified Seal.Vault.ProvisionSpec
 import qualified Seal.Setup.StateSpec
 import qualified Seal.Gateway.SetupApiSpec
+import qualified Seal.Gateway.BuildSpec
 import qualified Seal.Vault.IdentityPathScopingFailSpec
 import qualified Seal.Vault.CommandsSpec
 import qualified Seal.IngestSpec
@@ -483,6 +484,7 @@ specs = do
   Seal.Vault.ProvisionSpec.spec
   Seal.Setup.StateSpec.spec
   Seal.Gateway.SetupApiSpec.spec
+  Seal.Gateway.BuildSpec.spec
   Seal.Vault.IdentityPathScopingFailSpec.spec
   Seal.Vault.CommandsSpec.spec
   Seal.IngestSpec.spec

@@ -369,7 +369,7 @@ sampleSecurityConfig = SecurityConfig
   , scVaultIdentity  = Just "/identity.txt"
   , scVaultUnlock    = Just "startup"
   , scVaultKeyType   = Just "x25519"
-  , scUntrustedExec  = Just (UntrustedExecFileConfig False)
+  , scUntrustedExec  = Just (UntrustedExecFileConfig False False)
   , scAccessControl  = Just (AccessControlFileConfig (Just "passkey")
                                (Just "https://seal.example.com")
                                (Just "seal.example.com"))

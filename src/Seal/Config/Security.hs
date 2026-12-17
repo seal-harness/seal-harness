@@ -57,6 +57,9 @@ module Seal.Config.Security
   , updateAccessControlSection
   , VaultKeyFields (..)
   , updateVaultKeySection
+  , LocalExecutionRefusal (..)
+  , updateAllowLocalhostSection
+  , restoreUntrustedExecSection
   , clearAccessControlSection
   , gatewayConfigFromSecurity
   , writeSecretFile
@@ -163,9 +166,14 @@ data SecurityConfig = SecurityConfig
 -- A @Bool@ also closes a silent-coercion hole the old field had: it resolved
 -- anything that was not literally @\"remote\"@ to local mode, so a typo
 -- (@mode = \"remtoe\"@) quietly permitted local execution.
-newtype UntrustedExecFileConfig = UntrustedExecFileConfig
-  { uefcAllowLocalhost :: Bool
+data UntrustedExecFileConfig = UntrustedExecFileConfig
+  { uefcAllowLocalhost         :: !Bool
     -- ^ Whether @local@ is a selectable execution machine.
+  , uefcLocalExecutionRecorded :: !Bool
+    -- ^ The setup wizard's one-time record: this choice was made, once, and may
+    -- not be changed from the web app again. Written only by
+    -- 'updateAllowLocalhostSection'; absent in a hand-written section, which
+    -- decodes as 'False' (not recorded).
   } deriving stock (Eq, Show)
 
 -- | The @[access_control]@ section (design §4). @mode@ is @\"passkey\"@ or
@@ -459,8 +467,15 @@ securityConfigCodec = SecurityConfig
 -- one in 'Toml.dioptional', so an absent section yields 'Nothing' and the
 -- default @True@ applies.
 untrustedExecConfigCodec :: Toml.TomlCodec UntrustedExecFileConfig
-untrustedExecConfigCodec = UntrustedExecFileConfig
-  <$> Toml.bool "allow_localhost" .= uefcAllowLocalhost
+untrustedExecConfigCodec =
+  (\allow recorded -> UntrustedExecFileConfig allow (fromMaybe False recorded))
+    <$> (Toml.bool "allow_localhost" .= uefcAllowLocalhost)
+    <*> (Toml.dioptional (Toml.bool "local_execution_recorded")
+           .= recordMarker)
+  where
+    -- The marker is written ONLY when it is set: absence means "not recorded",
+    -- so a rewrite of an operator's document must not gain a line saying so.
+    recordMarker mfc = if uefcLocalExecutionRecorded mfc then Just True else Nothing
 
 -- ---------------------------------------------------------------------------
 -- Public API
@@ -751,6 +766,96 @@ updateVaultKeySection path f = withMVar securityWriteLock $ \_ -> do
                 fmap (>> Right (Right fields))
                   (saveSecurityConfig path newCfg PreserveCredentials)
           _ -> pure (Left "refusing to write security.toml: the encoded document does not round-trip the new vault key fields")
+  where
+    reDecode encoded = case Toml.parse encoded of
+      Left _     -> Nothing
+      Right toml -> case Toml.runTomlCodec securityConfigCodec toml of
+        Success c -> Just c
+        Failure _ -> Nothing
+
+-- | Why the setup wizard's one-time local-execution write was refused.
+data LocalExecutionRefusal
+  = LocalExecutionRecorded
+    -- ^ The marker is already on disk: the choice was made once and cannot be
+    -- changed from the web app again.
+  | LocalExecutionNoMachine
+    -- ^ Turning local execution off with no machine Seal actually reached would
+    -- leave every session with nowhere to run.
+  deriving stock (Eq, Show)
+
+-- | Record the setup wizard's one-time local-execution choice, and nothing
+-- else. The mirror of 'updateVaultKeySection': the callback sees the CURRENT
+-- config and either refuses ('Left') or returns the answer to record ('Right');
+-- the check and the write are inside 'securityWriteLock', so two setup requests
+-- cannot both pass the marker check.
+--
+-- Writes @allow_localhost@ and @local_execution_recorded = true@ together, so
+-- the value and its once-only marker can never diverge. The re-decode asserts
+-- the new section is exactly the intended one (an absent section would decode
+-- as 'Nothing' and pass a weaker check) and that vault / access_control /
+-- gateway are unchanged.
+--
+-- __The caller must hold no lock: this takes 'securityWriteLock' itself.__
+updateAllowLocalhostSection
+  :: FilePath
+  -> (SecurityConfig -> Either LocalExecutionRefusal Bool)
+  -> IO (Either Text (Either LocalExecutionRefusal Bool))
+updateAllowLocalhostSection path f = withMVar securityWriteLock $ \_ -> do
+  loaded <- loadSecurityConfig path
+  case loaded of
+    Left err -> pure (Left err)
+    Right cfg -> case f cfg of
+      Left refusal -> pure (Right (Left refusal))
+      Right allow -> do
+        let wanted = UntrustedExecFileConfig allow True
+            newCfg = cfg { scUntrustedExec = Just wanted }
+            encoded = Toml.encode securityConfigCodec newCfg
+        case reDecode encoded of
+          Just roundTripped
+            | scUntrustedExec roundTripped == Just wanted
+            , scAccessControl roundTripped == scAccessControl cfg
+            , scGateway       roundTripped == scGateway cfg
+            , scVaultPath     roundTripped == scVaultPath cfg
+            , scVaultUnlock   roundTripped == scVaultUnlock cfg
+            , scVaultRecipient roundTripped == scVaultRecipient cfg
+            , scVaultIdentity roundTripped == scVaultIdentity cfg
+            , scVaultKeyType  roundTripped == scVaultKeyType cfg ->
+                fmap (>> Right (Right allow))
+                  (saveSecurityConfig path newCfg PreserveCredentials)
+          _ -> pure (Left "refusing to write security.toml: the encoded document does not round-trip the local-execution record")
+  where
+    reDecode encoded = case Toml.parse encoded of
+      Left _     -> Nothing
+      Right toml -> case Toml.runTomlCodec securityConfigCodec toml of
+        Success c -> Just c
+        Failure _ -> Nothing
+
+-- | Put the @[untrusted_execution]@ section back exactly as it was. The only
+-- caller is the setup route's delete-race rollback: the choice was written, a
+-- concurrent delete took the last reached machine between the write and the
+-- re-check, and the whole section must go back to its pre-request value (marker
+-- included, or not included). Same lock and round-trip assertion as the writer.
+restoreUntrustedExecSection
+  :: FilePath -> Maybe UntrustedExecFileConfig -> IO (Either Text ())
+restoreUntrustedExecSection path previous = withMVar securityWriteLock $ \_ -> do
+  loaded <- loadSecurityConfig path
+  case loaded of
+    Left err -> pure (Left err)
+    Right cfg -> do
+      let newCfg = cfg { scUntrustedExec = previous }
+          encoded = Toml.encode securityConfigCodec newCfg
+      case reDecode encoded of
+        Just roundTripped
+          | scUntrustedExec roundTripped == previous
+          , scAccessControl roundTripped == scAccessControl cfg
+          , scGateway       roundTripped == scGateway cfg
+          , scVaultPath     roundTripped == scVaultPath cfg
+          , scVaultUnlock   roundTripped == scVaultUnlock cfg
+          , scVaultRecipient roundTripped == scVaultRecipient cfg
+          , scVaultIdentity roundTripped == scVaultIdentity cfg
+          , scVaultKeyType  roundTripped == scVaultKeyType cfg ->
+              saveSecurityConfig path newCfg PreserveCredentials
+        _ -> pure (Left "refusing to restore security.toml: the encoded document does not round-trip the section")
   where
     reDecode encoded = case Toml.parse encoded of
       Left _     -> Nothing

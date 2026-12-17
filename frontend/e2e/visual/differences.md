@@ -17,16 +17,16 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 | AutoScheduleHelper.light | 616,049 of 1,296,000 | 47.5% | reported: not approved yet | `c4d90b625f88` |
 | AutoSchedules.dark | 739,468 of 1,296,000 | 57.1% | reported: dark scene, not approved yet | `a0a3f81054e1` |
 | AutoSchedules.light | 738,359 of 1,296,000 | 57.0% | reported: not approved yet | `ca262ee0ca8c` |
-| Onb2VaultCannotOpen.light | 255,032 of 912,000 | 28.0% | reported: not approved yet | `d6eecbc290ef` |
-| Onb2VaultNeedsAge.light | 48,611 of 912,000 | 5.3% | reported: not approved yet | `2950f1173b4c` |
-| Onb2VaultYubiKey.light | 300,805 of 912,000 | 33.0% | reported: not approved yet | `4b3c7e425e0c` |
-| Onb4Connected.light | 236,046 of 912,000 | 25.9% | reported: not approved yet | `64e78447387c` |
-| Onb4ConnectedDetails.light | 335,204 of 912,000 | 36.8% | reported: not approved yet | `74b42307b34f` |
-| Onb4KeyRejected.light | 237,800 of 912,000 | 26.1% | reported: not approved yet | `74b73c3ebfd6` |
-| Onb4RateLimited.light | 263,339 of 912,000 | 28.9% | reported: not approved yet | `6474ee18891e` |
-| Onb4Unreachable.light | 243,194 of 912,000 | 26.7% | reported: not approved yet | `96e7d1a24336` |
-| Onb4VaultLocked.light | 251,321 of 912,000 | 27.6% | reported: not approved yet | `0355b83e8bfa` |
-| OnbDoneCheckFailed.light | 177,187 of 912,000 | 19.4% | reported: not approved yet | `ee53210c4394` |
+| Onb2VaultCannotOpen.light | 256,511 of 912,000 | 28.1% | reported: not approved yet | `85bf5bd95556` |
+| Onb2VaultNeedsAge.light | 50,090 of 912,000 | 5.5% | reported: not approved yet | `5629f03850fe` |
+| Onb2VaultYubiKey.light | 302,219 of 912,000 | 33.1% | reported: not approved yet | `b142c688d6b1` |
+| Onb4Connected.light | 238,356 of 912,000 | 26.1% | reported: not approved yet | `008d5102774d` |
+| Onb4ConnectedDetails.light | 339,332 of 912,000 | 37.2% | reported: not approved yet | `0ef8e0506d48` |
+| Onb4KeyRejected.light | 239,290 of 912,000 | 26.2% | reported: not approved yet | `059921897a6e` |
+| Onb4RateLimited.light | 265,780 of 912,000 | 29.1% | reported: not approved yet | `b32845358c62` |
+| Onb4Unreachable.light | 244,684 of 912,000 | 26.8% | reported: not approved yet | `ae7c6ee7b7b1` |
+| Onb4VaultLocked.light | 252,811 of 912,000 | 27.7% | reported: not approved yet | `357cf5c11ecc` |
+| OnbDoneCheckFailed.light | 156,144 of 912,000 | 17.1% | reported: not approved yet | `26a6e7ba022b` |
 | OnbSignIn.dark | 50,404 of 912,000 | 5.5% | reported: dark scene, not approved yet | `f74830dcc523` |
 | OnbSignIn.light | 50,294 of 912,000 | 5.5% | reported: not approved yet | `03c53202d679` |
 | SetNarrowEditor.dark | 294,225 of 540,000 | 54.5% | reported: dark scene, not approved yet | `62956a6abbfd` |
@@ -167,8 +167,8 @@ Each failure scene is caused by the gateway's answer to the person's own click, 
 
 Scenes: Onb2VaultNeedsAge.light, Onb2VaultCannotOpen.light, Onb2VaultYubiKey.light, Onb4KeyRejected.light, Onb4Unreachable.light, Onb4RateLimited.light, Onb4VaultLocked.light, Onb4Connected.light, Onb4ConnectedDetails.light, OnbDoneCheckFailed.light.
 
-45. **Choosing a provider and entering its key are one page here, where the design has two (its page 3 and page 4).** So every Onb4 scene shows the whole provider list above the key field and its result, and the rail reads "Step 3 of 4" where the design is on its page 4.
-46. **The final check has a Repository row the design has no page for**, so it counts five checks, not four, and a first run that skips the optional step shows "None yet" there.
+45. **Choosing a provider and entering its key are one page here, where the design has two (its page 3 and page 4).** So every Onb4 scene shows the whole provider list above the key field and its result, and the rail reads "Step 3 of 5" where the design is on its page 4.
+46. **The final check has a Machines row and a Repository row the design has no page for**: the optional machine step is step 4 of 5 and the design's pages end at the final check, so no scene draws it. The check counts six rows, not four, and a first run that skips the optional steps shows "None yet" in each.
 47. **Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.
 48. **The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.
 49. **Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.
@@ -177,7 +177,7 @@ Scenes: Onb2VaultNeedsAge.light, Onb2VaultCannotOpen.light, Onb2VaultYubiKey.lig
 52. **Throttling: no countdown ("Available in 30 seconds").** Seal doesn't pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.
 53. **No YubiKey answered: the page isn't scrolled**, so the card sits lower than in the design.
 54. **Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.
-55. **The final check words its rows and the sentence under them differently** ("3 of 5 checks passed", "Passkey registered for this address"), and has no "Change model" button.
+55. **The final check words its rows and the sentence under them differently** ("3 of 6 checks passed", "Passkey registered for this address"), and has no "Change model" button.
 
 ## Narrow windows
 

@@ -42,12 +42,13 @@ module Seal.Gateway.Setup
   , handleVaultReopen
   , handleVaultUseKey
   , handleVaultStartOver
+  , handleSetupLocalExecution
   , handleProviderTest
   ) where
 
 import Control.Monad (void, when)
 import Control.Exception (SomeException, try)
-import Data.Aeson (Value, object, withObject, (.:?), (.=))
+import Data.Aeson (Value, object, withObject, (.:), (.:?), (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Types (Parser, parseMaybe)
 import Data.Aeson.Key qualified as Key
@@ -59,6 +60,7 @@ import Data.CaseInsensitive qualified as CI
 import Data.IORef (IORef, readIORef, writeIORef)
 import Control.Concurrent.MVar (withMVar)
 import Data.Either (fromRight)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -74,11 +76,16 @@ import System.FilePath (takeDirectory, takeFileName)
 import Seal.Config.File
   ( RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig )
 import Seal.Gateway.ApiError (ApiErrorCode (..), codeForStatus)
+import Seal.Config.Machines
+  ( MachinesConfig (..), machineNameText, loadMachinesConfig
+  , reachedMachines, resolveMachines, saveMachinesConfig )
+import Seal.Gateway.Setup.Build (hardenBuild)
 import Seal.Gateway.MachineKeys
   ( machineKeysLock, recoverPendingMachineKeyPromotions, sweepPendingMachineKeys )
 import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security
-  ( SecurityConfig (..), defaultSecurityConfig, loadSecurityConfig )
+  ( SecurityConfig (..), UntrustedExecFileConfig (..), LocalExecutionRefusal (..)
+  , allowLocalhostFromSecurity, defaultSecurityConfig, loadSecurityConfig )
 import Seal.Core.Types (ModelId (..))
 import Seal.Providers.Class
   ( KeyCheck (..), Provider (checkKey, modelListAsksProvider), SomeProvider (..) )
@@ -96,8 +103,8 @@ import Seal.SourceControl.AccessCheck (AccessResult, BranchesResult)
 import Seal.SourceControl.Registry (RepoRegistryHandle (..))
 import Seal.SourceControl.Repo (SourceRepo)
 import Seal.Setup.State
-  ( ProviderCard (..), SetupInputs (..), SetupState (..), SetupStep (..)
-  , StepStatus (..), deriveSetupState )
+  ( LocalExecution (..), ProviderCard (..), SetupInputs (..), SetupState (..)
+  , SetupStep (..), StepStatus (..), deriveSetupState )
 import Seal.Vault.Backend (parseUnlockMode)
 import Seal.Vault.IdentityPath (mkVaultIdentityPath)
 import Seal.Vault.Provision
@@ -129,6 +136,11 @@ data SetupDeps = SetupDeps
     -- (@POST \/api\/repos\/:id\/check@). 'Left' when nothing could be
     -- checked. Real wiring sends one probe on the provider TLS manager.
   , sdRepoBranches    :: SourceRepo -> IO (Either VaultError BranchesResult)
+  , sdRecordLocalExecution :: Bool -> IO (Either Text (Either LocalExecutionRefusal Bool))
+    -- ^ The only writer of the setup wizard's one-time local-execution record:
+    -- 'updateAllowLocalhostSection' with the reached-machine check inside its
+    -- callback, plus the running gateway's view of the new value. 'Left' is a
+    -- write failure; 'Right (Left refusal)' is the callback's refusal.
     -- ^ The branches of a repository and its default one
     -- (@GET \/api\/repos\/:id\/branches@), from the same probe. 'Left'
     -- when nothing could be sent.
@@ -180,6 +192,7 @@ stubSetupDeps = SetupDeps
   , sdListedModels = noListedModels
   , sdCheckRepo = \_ -> pure (Left VaultLocked)
   , sdRepoBranches = \_ -> pure (Left VaultLocked)
+  , sdRecordLocalExecution = \_ -> pure (Right (Left LocalExecutionNoMachine))
   }
   where
     stubError = ProvisionInvalidInput "stub setup deps"
@@ -213,6 +226,14 @@ handleSetupState env = do
   let (repoCount, repoProblem) = case repos of
         Right (Right rs) -> (length rs, False)
         _                -> (0, True)
+  -- The machines list, read fresh: the file is the authority, as for config.toml.
+  eMachines <- loadMachinesConfig (sePaths env)
+  let (machineCount, reachedCount, machinesUnreadable) = case eMachines of
+        Left _ -> (0, 0, True)
+        Right mc ->
+          let reg = resolveMachines (allowLocalhostFromSecurity sec) (sePaths env) mc
+          in (Map.size (mcMachines mc), length (reachedMachines mc reg), False)
+      localRecorded = maybe False uefcLocalExecutionRecorded (scUntrustedExec sec)
   state <- deriveSetupState SetupInputs
     { siPaths = sePaths env
     , siRuntime = rt
@@ -226,6 +247,12 @@ handleSetupState env = do
     , siOllamaReadiness = readiness
     , siRepoCount = repoCount
     , siRepoProblem = repoProblem
+    , siMachineCount = machineCount
+    , siReachedMachines = reachedCount
+    , siMachinesUnreadable = machinesUnreadable
+    , siLocalExecutionRecorded = localRecorded
+    , siAllowLocalhost = allowLocalhostFromSecurity sec
+    , siHardenedBuild = hardenBuild
     -- The seal home's parent is the user's home for the default ~/.seal
     -- layout, which is what the tilde form in a detail is measured from.
     , siHome = takeDirectory (spHome (sePaths env))
@@ -282,6 +309,12 @@ setupStateJson state = object
   [ "required_complete" .= ssRequiredComplete state
   , "steps" .= map stepJson (ssSteps state)
   , "providers" .= map cardJson (ssProviders state)
+  , "machine_count" .= ssMachineCount state
+  , "reached_machines" .= ssReachedMachines state
+  , "machines_unreadable" .= ssMachinesUnreadable state
+  , "local_execution_recorded" .= leRecorded (ssLocalExecution state)
+  , "allow_localhost" .= leAllow (ssLocalExecution state)
+  , "hardened_build" .= ssHardenedBuild state
   ]
   where
     stepJson step = object
@@ -571,6 +604,93 @@ reopenConfigured env sec recipient identity = do
                 , "key_type" .= keyType
                 , "locked" .= (False :: Bool)
                 ])))
+
+-- ---------------------------------------------------------------------------
+-- POST /api/setup/local-execution
+-- ---------------------------------------------------------------------------
+
+-- | Record the one-time local-execution choice. Body @{"allow_localhost":
+-- bool}@.
+--
+-- 200 @{allow_localhost, local_execution_recorded, default_machine}@; 400 a
+-- malformed body; 403 a non-person caller — the access-control middleware
+-- refuses the per-run service token on this path (@personOnlyPaths@), and the
+-- @none@-mode gateway has no middleware at all; 409 already recorded; 422 no
+-- reached machine for @false@; 422 the hardened build for @true@; 500 a write
+-- failure, with a FIXED sentence (never the writer's text, which names a path).
+--
+-- Turning local execution off with no machine the default makes the
+-- lowest-named reached machine the default, in the same request: with no
+-- default and no @local@ a new session would fail with 'MachineDefaultUnset'.
+handleSetupLocalExecution :: SetupEnv -> Request -> IO Response
+handleSetupLocalExecution env req
+  | not (isJsonRequest req) =
+      pure (setupErr status415 "content type must be application/json" Nothing)
+  | otherwise = do
+      body <- collectBodyLimited maxSetupBodyBytes req
+      case body of
+        Left () -> pure (setupErr status413 "request body exceeds 8 KiB" Nothing)
+        Right raw -> case A.eitherDecodeStrict' raw of
+          Left _ -> pure (setupErr status400 "request body is not valid JSON" Nothing)
+          Right value -> case parseMaybe (withObject "local execution" (.: "allow_localhost")) value of
+            Nothing -> pure (setupErr status400 "send {\"allow_localhost\": true|false}" Nothing)
+            Just allow
+              | allow && hardenBuild ->
+                  pure (setupErrCode status422 ErrHardenedBuild
+                    "this build has no local executor (remote-only-untrusted): commands can only run on machines you add"
+                    Nothing)
+              | otherwise -> do
+                  result <- sdRecordLocalExecution (seDeps env) allow
+                  case result of
+                    Left _ -> pure (setupErrCode status500 ErrInternal
+                      "the local-execution choice could not be written"
+                      (Just "check that ~/.seal/security.toml is writable, then try again"))
+                    Right (Left LocalExecutionRecorded) ->
+                      pure (setupErrCode status409 ErrSetupRecorded
+                        "the local-execution choice has already been recorded"
+                        (Just "change allow_localhost in ~/.seal/security.toml and restart seal serve"))
+                    Right (Left LocalExecutionNoMachine) ->
+                      pure (setupErrCode status422 ErrNoWorkingMachine
+                        "add a machine and test it first: with local execution off, sessions can only run on a machine Seal has reached"
+                        Nothing)
+                    Right (Right recorded) -> do
+                      promoted <- if recorded then pure (Right Nothing)
+                        else promoteDefault (sePaths env)
+                      pure $ case promoted of
+                        Left _ -> setupJsonNoStore status200 (object
+                          [ "allow_localhost" .= recorded
+                          , "local_execution_recorded" .= True
+                          , "default_machine" .= (Nothing :: Maybe Text)
+                          , "default_error" .= True
+                          ])
+                        Right mdef -> setupJsonNoStore status200 (object
+                          [ "allow_localhost" .= recorded
+                          , "local_execution_recorded" .= True
+                          , "default_machine" .= mdef
+                          ])
+
+-- | With local execution turned off and no machine the default, name the
+-- lowest-named REACHED machine the default so new sessions have somewhere to
+-- run. A default already set is left alone; so is an install with no reached
+-- machine (the writer refuses that case before this runs).
+promoteDefault :: SealPaths -> IO (Either Text (Maybe Text))
+promoteDefault paths = do
+  loaded <- loadMachinesConfig paths
+  case loaded of
+    Left err -> pure (Left err)
+    Right cfg
+      | isJust (mcDefault cfg) -> pure (Right Nothing)
+      | otherwise -> do
+          let reg = resolveMachines False paths cfg
+              picks = reachedMachines cfg reg
+          case picks of
+            [] -> pure (Right Nothing)
+            (nm : _) -> do
+              let named = machineNameText nm
+              written <- saveMachinesConfig paths cfg { mcDefault = Just named }
+              pure $ case written of
+                Left err -> Left err
+                Right () -> Right (Just named)
 
 -- ---------------------------------------------------------------------------
 -- POST /api/providers/:name/test

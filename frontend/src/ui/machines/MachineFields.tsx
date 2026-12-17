@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Result } from '../../core/api/client'
-import type { ConnectionTest, HostKeyInfo, KeyPassphraseSource, Machine, TestMachineBody } from '../../core/api/machines'
-import type { AuthMode, MachineForm, MachinesPage } from '../../core/machines/machines'
+import type { ConnectionTest, HostKeyInfo, KeyPassphraseSource, Machine, NewMachineBody, TestMachineBody } from '../../core/api/machines'
+import { authField, type AuthMode, type MachineForm } from '../../core/machines/machines'
+import type { MachineCreateApi } from './useAddMachineForm'
 import { useStore } from '../bind/core'
 
 /**
@@ -12,7 +13,7 @@ import { useStore } from '../bind/core'
  * is re-read afterwards).
  */
 export function TestConnection({ page, name, disabled, onTested, body, keyPassphrase, onNeedsPassphrase, onNeedsHostKey, confirmHostKey, autoRun = 0 }: {
-  page: MachinesPage; name: string; disabled?: boolean
+  page: MachineCreateApi; name: string; disabled?: boolean
   /** The fingerprint the operator just confirmed; pins it and retries. */
   confirmHostKey?: string
   /** Called when the host key is unpinned; show the fingerprint for confirmation. */
@@ -97,8 +98,13 @@ export function TestConnection({ page, name, disabled, onTested, body, keyPassph
 export function HostKeyPrompt({ info, busy, onConfirm, onCancel }: {
   info: HostKeyInfo; busy: boolean; onConfirm: () => void; onCancel: () => void
 }) {
+  // Bringing the prompt into view: it is below the form that asked for it, so
+  // without this a person who pressed Test connection sees nothing change on
+  // a tall page. On mount, because the prompt appears only after the test.
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => { box.current?.scrollIntoView?.({ block: 'nearest' }) }, [])
   return (
-    <div className="notice" role="dialog" aria-labelledby="mHostKeyTitle">
+    <div className="notice" role="dialog" aria-labelledby="mHostKeyTitle" ref={box}>
       <div className="col-4">
         <span className="t-label" id="mHostKeyTitle">Confirm this machine’s host key</span>
         <span className="muted">
@@ -208,7 +214,7 @@ export const ED25519_WARNING =
  * the server and held by its token until Save promotes them.
  */
 export function SshAuthentication({ page, name, form, onChange, disabled, existing, passwordSet, canCreateKey, needsPassphrase, secrets, onSubmitPassphrase, onCancelPassphrase, passphraseBusy }: {
-  page: MachinesPage; name: string; form: MachineForm; onChange: (f: MachineForm) => void
+  page: MachineCreateApi; name: string; form: MachineForm; onChange: (f: MachineForm) => void
   disabled?: boolean; existing: boolean; passwordSet: boolean; canCreateKey: boolean
   needsPassphrase?: boolean
   /** Stored secret names, offered when a key asks for its passphrase. */
@@ -282,7 +288,7 @@ export function SshAuthentication({ page, name, form, onChange, disabled, existi
         {form.auth === 'key' ? (
           <div className="col-4">
             <div className="field">
-              <label htmlFor="mKey">Key file</label>
+              <label htmlFor="mKey">SSH private key file</label>
               <input id="mKey" className="input mono" type="text" autoComplete="off" spellCheck={false}
                 placeholder="An existing key file, or press Create key"
                 value={form.key} disabled={disabled}
@@ -388,4 +394,17 @@ export function MachineDefault({ machine, onMake }: { machine: Machine; onMake: 
       </span>
     </div>
   )
+}
+
+/**
+ * The fields to test before a machine has been saved: the Add form's Test
+ * connection sends exactly what is about to be created.
+ */
+export function unsavedBody(f: MachineForm): NewMachineBody & { name: string } {
+  const port = f.port.trim()
+  return {
+    name: f.name.trim(), host: f.host.trim(), user: f.user.trim(),
+    ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
+    ...authField(f),
+  }
 }

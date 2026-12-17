@@ -139,7 +139,7 @@ it('a pending key can be discarded with Use no key before saving', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Use no key' }))
   expect(screen.getByRole('tab', { name: 'Existing key' })).toHaveAttribute('aria-selected', 'true')
   expect(screen.queryByDisplayValue('ecdsa-sha2-nistp384 AAAAnv')).toBeNull()
-  expect(screen.getByLabelText('Key file')).toBeEnabled()
+  expect(screen.getByLabelText('SSH private key file')).toBeEnabled()
   expect(s.seen.find((r) => r.method === 'DELETE')?.path).toBe(`/api/machines/nv/key/${token}`)
 })
 
@@ -167,7 +167,7 @@ it('an encrypted key in the Add machine form asks for its passphrase, then retes
   fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'h.example.test' } })
   fireEvent.change(screen.getByLabelText('User'), { target: { value: 'seal' } })
   fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: '/srv' } })
-  fireEvent.change(screen.getByLabelText('Key file'), { target: { value: '/home/me/.ssh/id' } })
+  fireEvent.change(screen.getByLabelText('SSH private key file'), { target: { value: '/home/me/.ssh/id' } })
 
   fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
   // The refusal becomes a question, not an error.
@@ -203,7 +203,7 @@ it('offers a stored vault secret instead of asking for the passphrase again', as
   fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'h.example.test' } })
   fireEvent.change(screen.getByLabelText('User'), { target: { value: 'seal' } })
   fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: '/srv' } })
-  fireEvent.change(screen.getByLabelText('Key file'), { target: { value: '/home/me/.ssh/id' } })
+  fireEvent.change(screen.getByLabelText('SSH private key file'), { target: { value: '/home/me/.ssh/id' } })
 
   fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
   expect(await screen.findByText('This key has a passphrase')).toBeInTheDocument()
@@ -224,10 +224,10 @@ it('offers three tabs with only the selected tab’s fields rendered', () => {
   const s = seal()
   render(<PortsProvider ports={s.ports}><NewMachineEditor page={createMachinesPage(s.ports)} onTyped={() => {}} onCancel={() => {}} /></PortsProvider>)
   expect(screen.getByRole('tab', { name: 'Existing key' })).toHaveAttribute('aria-selected', 'true')
-  expect(screen.getByLabelText('Key file')).toBeInTheDocument()
+  expect(screen.getByLabelText('SSH private key file')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('tab', { name: 'Password' }))
   expect(screen.getByLabelText('Password', { selector: 'input' })).toHaveAttribute('autocomplete', 'new-password')
-  expect(screen.queryByLabelText('Key file')).toBeNull()
+  expect(screen.queryByLabelText('SSH private key file')).toBeNull()
   fireEvent.click(screen.getByRole('tab', { name: 'Make new key' }))
   expect(screen.getByText('No key yet.')).toBeInTheDocument()
   expect(screen.queryByLabelText('Password', { selector: 'input' })).toBeNull()
@@ -242,7 +242,7 @@ it('warns about an ed25519 key from classify before Save', async () => {
     return null
   })
   render(<PortsProvider ports={s.ports}><MachineEditor machine={{ ...broken, isLocal: false }} page={createMachinesPage(s.ports)} onTyped={() => {}} /></PortsProvider>)
-  const key = await screen.findByLabelText('Key file')
+  const key = await screen.findByLabelText('SSH private key file')
   fireEvent.change(key, { target: { value: '/home/me/.ssh/id_ed25519' } })
   expect(await screen.findByText(warning)).toBeInTheDocument()
 })
@@ -260,7 +260,7 @@ it('Use no key on an existing machine saves auth none', async () => {
   fireEvent.click(await screen.findByRole('tab', { name: 'Make new key' }))
   fireEvent.click(screen.getByRole('button', { name: 'Use no key' }))
   expect(screen.getByRole('tab', { name: 'Existing key' })).toHaveAttribute('aria-selected', 'true')
-  expect((screen.getByLabelText('Key file') as HTMLInputElement).value).toBe('')
+  expect((screen.getByLabelText('SSH private key file') as HTMLInputElement).value).toBe('')
   expect(screen.getByText('Unsaved')).toBeInTheDocument()
 })
 
@@ -362,4 +362,45 @@ it('an unpinned host key is shown as a fingerprint and only pins after confirmat
   await waitFor(() => expect(calls).toHaveLength(2))
   expect(calls[1]).toMatchObject({ confirm_host_key: fingerprint })
   await waitFor(() => expect(screen.getByRole('button', { name: 'Add machine' })).toBeEnabled())
+})
+
+it('the host-key prompt is scrolled into view when it appears', async () => {
+  const fingerprint = 'SHA256:scrollscrollscrollscrollscrollscroll00'
+  const s = portsAnswering((req: HttpRequest) => {
+    if (req.path === '/api/machines' && req.method === 'GET') return { status: 200, body: { machines: [], default: null } }
+    if (req.method === 'POST' && req.path === '/api/machines/hk/test') {
+      return { status: 200, body: { ok: false, os: null, error: 'the host key is not confirmed yet', host_key: { host: 'h.example.test', key_type: 'ssh-ed25519', fingerprint } } }
+    }
+    return null
+  })
+  // jsdom has no scrollIntoView; stand in for it so the call is observable,
+  // and take the stand-in away again rather than leaving it for other tests.
+  const intoView = vi.fn()
+  Element.prototype.scrollIntoView = intoView
+  try {
+    render(<PortsProvider ports={s.ports}><NewMachineEditor page={createMachinesPage(s.ports)} onTyped={() => {}} onCancel={() => {}} /></PortsProvider>)
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'hk' } })
+    fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'h.example.test' } })
+    fireEvent.change(screen.getByLabelText('User'), { target: { value: 'seal' } })
+    fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: '/srv' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
+    expect(await screen.findByText(fingerprint)).toBeInTheDocument()
+    // The prompt sits below the form, so it must bring itself into view.
+    expect(intoView).toHaveBeenCalled()
+    expect(intoView.mock.instances.some((el) => (el as HTMLElement).getAttribute('role') === 'dialog')).toBe(true)
+  } finally {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+  }
+})
+
+// DoD 8: the local-execution choice is the wizard's alone — Settings › Machines
+// gains NO control for it.
+it('Settings › Machines has no local-execution control', () => {
+  const s = seal()
+  const page = createMachinesPage(s.ports)
+  render(<PortsProvider ports={s.ports}><NewMachineEditor page={page} onTyped={() => {}} onCancel={() => {}} /></PortsProvider>)
+  expect(screen.queryByText(/Where may sessions run commands/)).toBeNull()
+  expect(screen.queryByText(/allow_localhost/)).toBeNull()
+  expect(screen.queryByRole('radio')).toBeNull()
 })

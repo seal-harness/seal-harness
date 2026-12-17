@@ -18,6 +18,7 @@ module Seal.Gateway.API
   , keygenArgv
   , generateMachineKey
   , keyFileAlgorithmFromFile
+  , unreadableSecurityConfig
   ) where
 
 import Data.Aeson (Value (..), object, (.:), (.=), (.:?), withObject)
@@ -101,7 +102,8 @@ import Seal.Config.Paths
   , SessionTranscriptFiles (..), sessionTranscriptDir
   , SessionLocation (Located), locateSession )
 import Seal.Config.Security
-  ( SecurityConfig (scVaultPath), allowLocalhostFromSecurity )
+  ( SecurityConfig (..), UntrustedExecFileConfig (..), allowLocalhostFromSecurity
+  , defaultSecurityConfig )
 import Seal.Session.AgentMetaCache
   ( MetaCacheEnv (..), agentMetaCacheDir, rsyncTransferIO )
 
@@ -171,6 +173,7 @@ import Seal.Gateway.Attachments
   , lookupAttachment )
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), collectBodyLimited, handleProviderTest, handleSetupState
+  , handleSetupLocalExecution
   , handleVaultCreate, handleVaultReopen, handleVaultStartOver, handleVaultUseKey )
 import Seal.Providers.ListedModels (Listed (..), ListedModels (..))
 import Seal.Gateway.StreamBroker
@@ -279,7 +282,13 @@ data ApiDeps = ApiDeps
     -- The port lives in this record too, so @\/api\/health@ reports the
     -- port the WS server actually attempted to bind — one source of truth
     -- for both the port and its status, so they can never disagree.
-  , adSecurityConfig   :: SecurityConfig        -- ^ the security config (for mkSessionExec in handleSessionAgents — remote-mode repo-agent discovery)
+  , adSecurityConfig   :: IO (Either Text SecurityConfig)
+    -- ^ The security config, read on each use. An 'IO' read because the setup
+    -- wizard writes @allow_localhost@ once and the running gateway must see it
+    -- without a restart; an 'IORef' seeded at boot and written only by that one
+    -- route. 'Left' is FAIL-CLOSED: the same answer the boot refusal gives,
+    -- never the permissive default. (For mkSessionExec in handleSessionAgents —
+    -- remote-mode repo-agent discovery.)
   , adMkSessionExec    :: Maybe (SessionId -> IO SessionExec)
     -- ^ Test injection seam for 'handleSessionAgents': when 'Just', the
     -- handler calls this instead of the real 'mkSessionExec' (which would
@@ -349,6 +358,23 @@ guardApplies req =
   requestMethod req `elem` [methodPost, methodPut, methodDelete]
     || pathInfo req == ["api", "setup"]
 
+-- | The security config for a site that needs a VALUE. FAIL-CLOSED: a read
+-- that fails yields a config with local execution NOT permitted, so no caller
+-- can turn a broken read into permission to run commands on this machine.
+readSecurityConfigOr :: ApiDeps -> IO SecurityConfig
+readSecurityConfigOr deps = fromRight unreadableSecurityConfig <$> adSecurityConfig deps
+
+-- | What a failed security.toml read stands for: the operator's defaults, with
+-- local execution explicitly refused (the absent section would mean @True@).
+unreadableSecurityConfig :: SecurityConfig
+unreadableSecurityConfig =
+  defaultSecurityConfig { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
+
+-- | May commands run on this machine? FAIL-CLOSED: a security config that
+-- cannot be read answers NO, never the permissive default.
+allowsLocalhost :: ApiDeps -> IO Bool
+allowsLocalhost deps = either (const False) allowLocalhostFromSecurity <$> adSecurityConfig deps
+
 -- | The setup handlers' view of the running gateway. 'adPaths' (not
 -- 'VaultRuntime.vrPaths', which is a test stub) supplies the real paths.
 setupEnv :: ApiDeps -> SetupEnv
@@ -404,6 +430,12 @@ dispatchApi deps req respond =
     (m', ["api", "setup", "vault", "start-over"]) | m' == methodPost -> do
       r <- handleVaultStartOver (setupEnv deps) req
       for_ (adHealth deps) _healthDeps_changed
+      respond r
+    -- POST /api/setup/local-execution -> record the one-time local-execution
+    -- choice. 409 once recorded; the middleware refuses the service token.
+    (m', ["api", "setup", "local-execution"]) | m' == methodPost -> do
+      r <- handleSetupLocalExecution (setupEnv deps) req
+      broadcastMachinesChanged (adBroker deps)
       respond r
     (m', ["api", "providers", name, "test"]) | m' == methodPost ->
       respond =<< handleProviderTest (setupEnv deps) (providerTested deps) name req
@@ -1552,7 +1584,9 @@ parseSetupRepoBody body =
 metaCacheEnvForApi :: ApiDeps -> IO (Maybe MetaCacheEnv)
 metaCacheEnvForApi deps = case adSend deps of
   Just sendDeps | sdIsRemote sendDeps -> do
-    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    eReg <- adSecurityConfig deps >>= \case
+      Left err -> pure (Left err)
+      Right sec -> resolveRegistryForSecurity paths sec
     pure $ case eReg of
       Left _ -> Nothing
       Right reg -> case resolveRegistryTarget reg Nothing of
@@ -1768,13 +1802,17 @@ resolveMachineFromBody :: ApiDeps -> A.Value -> IO (Either Text (Maybe MachineNa
 resolveMachineFromBody deps v = case lookupMachineText v of
   Nothing -> do
     let paths = srPaths (adSessionRuntime deps)
-    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    eReg <- adSecurityConfig deps >>= \case
+      Left err -> pure (Left err)
+      Right sec -> resolveRegistryForSecurity paths sec
     pure $ Right $ case eReg of
       Right reg | Right (nm, _) <- resolveRegistryTarget reg Nothing -> Just nm
       _ -> Nothing
   Just raw -> do
     let paths = srPaths (adSessionRuntime deps)
-    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    eReg <- adSecurityConfig deps >>= \case
+      Left err -> pure (Left err)
+      Right sec -> resolveRegistryForSecurity paths sec
     pure $ case eReg of
       Left err -> Left ("could not read machines.toml: " <> err)
       Right reg
@@ -2073,8 +2111,9 @@ machinesWriteLock = unsafePerformIO (newMVar ())
 -- a request that fails in a way the UI cannot render.
 handleMachines :: ApiDeps -> IO Response
 handleMachines deps = do
-  eReg <- resolveRegistryForSecurity (srPaths (adSessionRuntime deps))
-                                     (adSecurityConfig deps)
+  eReg <- adSecurityConfig deps >>= \case
+    Left err -> pure (Left err)
+    Right sec -> resolveRegistryForSecurity (srPaths (adSessionRuntime deps)) sec
   case eReg of
     Left _ -> pure (jsonNoStore status200 (A.encode emptyPayload))
     Right reg -> pure (jsonNoStore status200 (A.encode (payload reg)))
@@ -2298,7 +2337,9 @@ handleMachineGet :: ApiDeps -> Text -> IO Response
 handleMachineGet deps name
   | name == "local" = do
       let paths = srPaths (adSessionRuntime deps)
-      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+      eReg <- adSecurityConfig deps >>= \case
+        Left err -> pure (Left err)
+        Right sec -> resolveRegistryForSecurity paths sec
       let isDef = case eReg of
             Right reg -> regDefault reg == Just localMachineName
             Left _ -> False
@@ -2312,7 +2353,9 @@ handleMachineGet deps name
           case Map.lookup name (mcMachines cfg) of
             Nothing -> pure (errJson status404 "machine not found")
             Just mfc -> do
-              eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+              eReg <- adSecurityConfig deps >>= \case
+                Left err -> pure (Left err)
+                Right sec -> resolveRegistryForSecurity paths sec
               let isDef = case eReg of
                     Right reg -> case mkMachineName name of
                       Right mn -> regDefault reg == Just mn
@@ -2536,8 +2579,8 @@ handleMachineCreate deps body =
                             -- no local, so every new session fails with
                             -- NoMachineSelected. An install where local is
                             -- allowed keeps its implicit local default.
-                            let localAllowed = allowLocalhostFromSecurity (adSecurityConfig deps)
-                                makeFirstDefault =
+                            localAllowed <- allowsLocalhost deps
+                            let makeFirstDefault =
                                   not localAllowed
                                     && isNothing (mcDefault cfg0)
                                     && Map.null (mcMachines cfg0)
@@ -2553,7 +2596,9 @@ handleMachineCreate deps body =
                             case eRes of
                               Left e -> pure (errJson status400 e)
                               Right () -> do
-                                eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                                eReg <- adSecurityConfig deps >>= \case
+                                  Left err -> pure (Left err)
+                                  Right sec -> resolveRegistryForSecurity paths sec
                                 let isDef = case eReg of
                                       Right reg -> regDefault reg == Just mn
                                       Left _ -> False
@@ -2674,7 +2719,9 @@ handleMachineUpdate deps name body
                                     -- the save still succeeds.
                                     when (mfcAuth existing == Just "password" && mAuth /= AuthPassword)
                                       (deleteMachinePassword deps mn)
-                                    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                                    eReg <- adSecurityConfig deps >>= \case
+                                      Left err -> pure (Left err)
+                                      Right sec -> resolveRegistryForSecurity paths sec
                                     let isDef = case eReg of
                                           Right reg -> regDefault reg == Just mn
                                           Left _ -> False
@@ -3059,7 +3106,9 @@ handleMachineDefault deps body =
                     Left e -> pure (errJson status500 e)
                     Right () -> broadcastMachinesChanged (adBroker deps) >> pure (jsonOk (object ["ok" .= True, "default" .= (Nothing :: Maybe Text)]))
               | otherwise -> do
-                  eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                  eReg <- adSecurityConfig deps >>= \case
+                    Left err -> pure (Left err)
+                    Right sec -> resolveRegistryForSecurity paths sec
                   case eReg of
                     Left e -> pure (errJson status500 e)
                     Right reg -> do
@@ -3205,11 +3254,13 @@ handleSessionAgents deps sid = do
         Nothing -> case adSend deps of
           Just sendDeps -> do
             cloneDeps <- cloneDepsForApiDeps deps
-            e <- cachedSessionExec (sdExecCache sendDeps) paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner Nothing mMachine
+            sec <- readSecurityConfigOr deps
+            e <- cachedSessionExec (sdExecCache sendDeps) paths sec sid cloneDeps mkRealRemoteRunner Nothing mMachine
             pure (e, Just (sdExecCache sendDeps))
           Nothing -> do
             cloneDeps <- cloneDepsForApiDeps deps
-            e <- mkSessionExecFor paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner Nothing mMachine
+            sec <- readSecurityConfigOr deps
+            e <- mkSessionExecFor paths sec sid cloneDeps mkRealRemoteRunner Nothing mMachine
             pure (e, Nothing)
       metaEnv <- metaCacheEnvForApi deps
       let wfs = seWorkdirFs exec
@@ -3259,8 +3310,9 @@ sessionExecFor deps sendDeps sid = case adMkSessionExec deps of
     -- The session's recorded machine, so files go where its work is.
     mMachine <- (>>= smMachine) <$> readSessionMeta paths sid
     mAdopt <- traverse ($ sid) (sdHostKeyAdoption sendDeps)
+    sec <- readSecurityConfigOr deps
     cachedSessionExec (sdExecCache sendDeps) paths
-      (adSecurityConfig deps) sid cloneDeps
+      sec sid cloneDeps
       (fromMaybe mkRealRemoteRunner (sdRemoteRunner sendDeps)) mAdopt mMachine
 
 -- | Handle POST /api/sessions/:id/attachments. The file name and the
@@ -3401,7 +3453,9 @@ handleSessionWorkdir deps sid = do
       -- resolver the turn engine uses, so the two cannot disagree about where a
       -- session runs.
       mSessionMeta <- readSessionMeta paths sid
-      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+      eReg <- adSecurityConfig deps >>= \case
+        Left err -> pure (Left err)
+        Right sec -> resolveRegistryForSecurity paths sec
       let wdPath = case (mSessionMeta, eReg) of
             (Just meta, Right reg) -> case machineForSession reg meta of
               Right (_, MtSsh sshCfg) -> remoteSessionWorkdirPath sshCfg sid
@@ -5701,8 +5755,8 @@ storeProviderKey deps vKey mApiKey = case mApiKey of
 -- message is the one this reply always had.
 vaultNotOpenJson :: ApiDeps -> IO Response
 vaultNotOpenJson deps = do
-  let path = maybe (vaultFilePath (adPaths deps)) T.unpack
-        (scVaultPath (adSecurityConfig deps))
+  sec <- readSecurityConfigOr deps
+  let path = maybe (vaultFilePath (adPaths deps)) T.unpack (scVaultPath sec)
   exists <- doesFileExist path
   pure $ responseLBS status500 [jsonHeader] $ A.encode $ object
     [ "error" .= ("vault not configured \x2014 run /vault setup" :: Text)

@@ -10,6 +10,8 @@ const card = (p: Partial<ProviderCard>): ProviderCard => ({
 
 const state = (vault: 'ready' | 'pending', provider: 'ready' | 'pending', providers: ProviderCard[] = [card({})]): SetupState => ({
   required_complete: vault === 'ready' && provider === 'ready',
+  machine_count: 0, reached_machines: 0, machines_unreadable: false,
+  local_execution_recorded: false, allow_localhost: true, hardened_build: false,
   steps: [
     { id: 'vault', required: true, status: vault, code: vault === 'ready' ? 'vault_open' : 'no_vault', detail: null, actions: vault === 'ready' ? [] : ['create'] },
     { id: 'provider', required: true, status: provider, code: '', detail: null, actions: ['configure'] },
@@ -138,8 +140,9 @@ it('checking again on the last page tests the provider again', async () => {
   await t.flow.connect({})
   await t.flow.finish()
   expect(t.flow.get().connect).toMatchObject({ phase: 'connected' })
-  // Finish setup now lands on the optional repository step; leaving it without
-  // a repository is what reaches the completion page.
+  // Continue lands on the optional machine step, then the optional repository
+  // step; leaving both without adding anything reaches the completion page.
+  t.flow.skipMachines()
   t.flow.skipRepo()
   answer = { ok: false, cause: 'provider-unreachable' }
   await t.flow.recheck()
@@ -296,11 +299,14 @@ it('F3: replacing the token re-sends the SAME vault key, so every repository on 
   expect(puts[0]).toMatchObject({ credential: { kind: 'pat', vault_key: 'github-pat' }, token: 'ghp_fixed' })
 })
 
-it('F4: Finish setup lands on the repository step; Not now reaches the completion page', async () => {
+it('F4: Continue lands on the machine step, then the repository step; Not now reaches the completion page', async () => {
   const t = atRepository(() => ({ status: 200, body: {} }))
   await t.flow.reload()
   await t.flow.connect({})
   await t.flow.finish()
+  expect(t.flow.get().page).toBe('machines')
+  // The machine step's way on is the optional repository step.
+  t.flow.skipMachines()
   expect(t.flow.get().page).toBe('repository')
   t.flow.skipRepo()
   expect(t.flow.get().page).toBe('done')
@@ -319,7 +325,10 @@ it('F7: a flow may end with none, one or several repositories', async () => {
   await t.flow.reload()
   await t.flow.finish()
 
-  // None: leaving the step without adding one is a finished setup.
+  // None: leaving the machine step goes on to the optional repository step,
+  // and leaving that is a finished setup.
+  t.flow.skipMachines()
+  expect(t.flow.get().page).toBe('repository')
   t.flow.skipRepo()
   expect(t.flow.get().page).toBe('done')
 
@@ -347,7 +356,10 @@ it('F7: a flow may end with none, one or several repositories', async () => {
   await t.flow.reload()
   await t.flow.finish()
 
-  // None: leaving the step without adding one is a finished setup.
+  // None: leaving the machine step goes on to the optional repository step,
+  // and leaving that is a finished setup.
+  t.flow.skipMachines()
+  expect(t.flow.get().page).toBe('repository')
   t.flow.skipRepo()
   expect(t.flow.get().page).toBe('done')
 
@@ -362,7 +374,7 @@ it('F7: a flow may end with none, one or several repositories', async () => {
   expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
 })
 
-it('F4b: Continue from the repository step reaches the completion page, not the step again', async () => {
+it('F4b: the repository step is the last optional one, and Continue there reaches the completion page', async () => {
   const t = atRepository((req) => {
     if (req.method === 'POST' && req.path === '/api/repos') return { status: 201, body: repoWire('e2e-readable') }
     if (req.path === '/api/repos/e2e-readable/check') return { status: 200, body: { ok: true, how: 'https', latencyMs: 6 } }
@@ -372,13 +384,19 @@ it('F4b: Continue from the repository step reaches the completion page, not the 
   await t.flow.reload()
   await t.flow.connect({})
   await t.flow.finish()
+  // The machine step comes first; leaving it reaches the repository step.
+  expect(t.flow.get().page).toBe('machines')
+  t.flow.skipMachines()
   expect(t.flow.get().page).toBe('repository')
   await t.flow.addRepo(wizardForm)
   expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
-  // The page's Continue. `finish()` would send it back to this same page: that
-  // was the bug the browser test caught and the unit tests did not.
+  // The page's Continue goes on to the completion page (not the step again,
+  // and not back to the machine step). `finish()` would send it to the machine
+  // step: that was the bug the browser test caught.
   t.flow.toDone()
   expect(t.flow.get().page).toBe('done')
+  t.flow.toRepository()
+  expect(t.flow.get().page).toBe('repository')
 })
 
 it('F5: Check again does not start a second check while one is running', async () => {
@@ -476,6 +494,8 @@ it('reopening the vault from the repository step returns there, not to the provi
   })
   await t.flow.reload()
   await t.flow.finish()
+  // The repository step is the last optional one: the machine step is first.
+  t.flow.skipMachines()
   expect(t.flow.get().page).toBe('repository')
   await t.flow.reopenForKey()
   expect(t.flow.get().page).toBe('repository')
@@ -532,4 +552,125 @@ it('starting over moves the old file aside and makes a new vault', async () => {
   await t.flow.startOver({ backend: 'local' })
   expect(t.seen).toContain('POST /api/setup/vault/start-over')
   expect(t.flow.get()).toMatchObject({ vaultFailure: null })
+})
+
+// ---------- the machine step and the one-time local-execution record ----------
+
+const atMachines = (extra: (req: HttpRequest) => HttpResponse | null = () => null) =>
+  setup((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: state('ready', 'ready', [card({ configured: true, isDefault: true })]) }
+    return extra(req)
+  })
+
+it('M1: the machine step is the fourth page, between the provider and the repository step', async () => {
+  const t = atMachines(() => ({ status: 200, body: {} }))
+  await t.flow.reload()
+  await t.flow.connect({})
+  await t.flow.finish()
+  // Continue from the provider is the optional machine step.
+  expect(t.flow.get().page).toBe('machines')
+  // Its way on is the optional repository step, and that reaches the end.
+  t.flow.skipMachines()
+  expect(t.flow.get().page).toBe('repository')
+  t.flow.skipRepo()
+  expect(t.flow.get().page).toBe('done')
+  // Fix this on the completion page comes back to the machine step.
+  t.flow.toMachines()
+  expect(t.flow.get().page).toBe('machines')
+})
+
+it('M2: leaving the wizard without recording sends NO request to the route', async () => {
+  const t = atMachines(() => ({ status: 200, body: {} }))
+  await t.flow.reload()
+  await t.flow.connect({})
+  await t.flow.finish()
+  t.flow.toDone()
+  t.flow.toMachines()
+  // Staging an answer and leaving is still a choice NOT made: nothing written.
+  t.flow.stageLocal(false)
+  t.flow.skipMachines()
+  expect(t.seen.filter((s) => s.includes('/api/setup/local-execution'))).toEqual([])
+})
+
+it('M3: setLocalAllowed records the choice, then reloads setup state', async () => {
+  let recorded = false
+  const t = atMachines((req) => {
+    if (req.path === '/api/setup/local-execution') {
+      recorded = true
+      return { status: 200, body: { allow_localhost: false, local_execution_recorded: true, default_machine: 'builder' } }
+    }
+    return null
+  })
+  await t.flow.reload()
+  t.flow.stageLocal(false)
+  await t.flow.setLocalAllowed(false)
+  expect(recorded).toBe(true)
+  expect(t.flow.get()).toMatchObject({
+    localBusy: false, localFailure: null, localChoice: false, localDefault: 'builder', localDefaultFailed: false,
+  })
+})
+
+it('M4: a 409 flips to the recorded state and keeps the refusal', async () => {
+  let calls = 0
+  let recorded = false
+  const t = setup((req) => {
+    if (req.path === '/api/setup/local-execution') {
+      calls++
+      recorded = true
+      return { status: 409, body: { error: 'already recorded', code: 'setup_recorded', hint: 'edit security.toml' } }
+    }
+    if (req.path === '/api/setup') {
+      return { status: 200, body: { ...state('ready', 'ready', [card({ configured: true, isDefault: true })]),
+        local_execution_recorded: recorded, allow_localhost: !recorded } }
+    }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  await t.flow.setLocalAllowed(false)
+  expect(calls).toBe(1)
+  expect(t.flow.get().localFailure?.code).toBe('setup_recorded')
+  expect(t.flow.get().localBusy).toBe(false)
+  // ...and the reload that follows the 409 reads the recorded state.
+  expect(t.flow.get().data?.local_execution_recorded).toBe(true)
+  expect(t.flow.get().data?.allow_localhost).toBe(false)
+})
+
+it('M4b: a second Record while one is in flight sends one request', async () => {
+  const t = atMachines((req) => {
+    if (req.path === '/api/setup/local-execution') return null   // never answers
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  void t.flow.setLocalAllowed(false)
+  void t.flow.setLocalAllowed(false)
+  expect(t.seen.filter((s) => s.includes('/api/setup/local-execution'))).toHaveLength(1)
+  expect(t.flow.get().localBusy).toBe(true)
+})
+
+it('M5: each server refusal code is kept for the page to word', async () => {
+  for (const [status, code] of [[422, 'no_working_machine'], [422, 'hardened_build'], [500, 'internal']] as const) {
+    const t = atMachines((req) =>
+      req.path === '/api/setup/local-execution' ? { status, body: { error: 'x', code } } : null)
+    await t.flow.reload()
+    await t.flow.setLocalAllowed(false)
+    expect(t.flow.get().localFailure?.code).toBe(code)
+    expect(t.flow.get().localBusy).toBe(false)
+  }
+})
+
+it('M6: reopening the vault from the machine step returns to the machine step', async () => {
+  let reopened = false
+  const t = atMachines((req) => {
+    if (req.path === '/api/setup/vault/reopen') {
+      reopened = true
+      return { status: 200, body: { opened: true } }
+    }
+    return { status: 200, body: {} }
+  })
+  await t.flow.reload()
+  t.flow.toMachines()
+  expect(t.flow.get().page).toBe('machines')
+  await t.flow.reopenForKey()
+  expect(reopened).toBe(true)
+  expect(t.flow.get().page).toBe('machines')
 })

@@ -45,6 +45,7 @@ module Seal.Config.Machines
   , RejectReason (..)
   , MachineRegistry (..)
   , resolveMachines
+  , reachedMachines
   , isLoopbackHost
   , localMachineName
   , normalizeKeyPath
@@ -64,7 +65,7 @@ import Control.Exception (IOException, try)
 import Data.Char (isAscii, isAlphaNum, isControl, isDigit, isSpace)
 import Data.HashMap.Strict qualified as HashMap
 import Toml.Type.Key (pattern (:||))
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Validation (Validation (..))
@@ -320,6 +321,23 @@ data MachineRegistry = MachineRegistry
     -- ^ Diagnostics a pure resolver cannot log. The boot path prints them;
     -- tests assert on them.
   } deriving stock (Eq, Show)
+
+-- | The machines a session can actually be sent to right now: each resolves to
+-- a selectable 'MtSsh' target AND a passed Test connection recorded its OS
+-- (@mfcOs@, written by @recordDiscoveredOs@).
+--
+-- 'mfcOs' is the sole fact on purpose. 'probeMachineConnection' records an OS
+-- only after a command ran on the machine and answered ('MachineProbe.hs'),
+-- and it runs that probe for an unpinned-but-lookup-failed host too, so "has
+-- an OS" means "Seal reached it", not merely "it is named in machines.toml".
+-- @local@ is never counted: it is 'MtLocal' and the operator did not add it.
+reachedMachines :: MachinesConfig -> MachineRegistry -> [MachineName]
+reachedMachines cfg reg =
+  [ nm
+  | (nm, MtSsh _) <- Map.toList (regMachines reg)
+  , Just mfc <- [Map.lookup (machineNameText nm) (mcMachines cfg)]
+  , isJust (mfcOs mfc)
+  ]
 
 -- | Resolve the decoded file plus @allow_localhost@ into the registry the
 -- dispatcher and session layer consume. Pure.
