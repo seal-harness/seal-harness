@@ -364,6 +364,25 @@ mkLocalExec wsRoot cloneDeps =
        }
 #endif
 
+-- | The local arm for an explicitly-resolved @local@ machine: create the
+-- harness-local per-session workdir, then build the local exec on it.
+--
+-- __Why this exists.__ 'mkSessionExecWithRouting' resolves WHICH machine the
+-- session recorded, and must then build that machine. 'mkSessionExec' cannot
+-- serve the @local@ arm: its "no machine named" path resolves the configured
+-- DEFAULT, so in an install whose default is remote a session recorded on
+-- @local@ silently got a REMOTE exec while its routing table said @local@.
+--
+-- The workdir failure text matches 'mkSessionExec''s, so an operator reading
+-- the error cannot tell which constructor produced it.
+mkLocalExecAt :: SealPaths -> SessionId -> CloneDeps -> IO SessionExec
+mkLocalExecAt paths sid cloneDeps = do
+  eWd <- ensureSessionWorkdir paths sid
+  pure $ case eWd of
+    Right wd -> mkLocalExec (WorkspaceRoot wd) cloneDeps
+    Left err -> failClosedSessionExecWithReason cloneDeps
+                  ("local workdir creation failed: " <> T.pack (show err))
+
 -- | 'mkSessionExec' with an explicit machine, for a caller that has already
 -- resolved one (WU-9's session machine, or a test).
 --
@@ -409,10 +428,17 @@ mkSessionExecFor paths secCfg sid cloneDeps runner mAdoption mMachine = do
     -- with the session's full one.
     mkSessionExecWithRouting reg mName mTarget = do
       exec <- case mTarget of
-        -- The local machine, or nothing to resolve: the existing constructor
-        -- already knows how, and it resolves the registry itself.
-        Nothing    -> mkSessionExec paths secCfg sid cloneDeps runner mAdoption
-        Just MtLocal -> mkSessionExec paths secCfg sid cloneDeps runner mAdoption
+        -- Nothing to resolve: leave it to 'mkSessionExec', which resolves the
+        -- same way (the configured default) and reports a failure in the
+        -- requirements' wording.
+        Nothing -> mkSessionExec paths secCfg sid cloneDeps runner mAdoption
+        -- __`local`, built as local.__ It must not go through
+        -- 'mkSessionExec', whose "no machine named" path resolves the
+        -- configured DEFAULT: in an install whose default is a remote machine,
+        -- a session recorded on `local` would get a REMOTE exec while its
+        -- routing table said `local`, so its calls ran on the default machine
+        -- while the transcript named `local`.
+        Just MtLocal -> mkLocalExecAt paths sid cloneDeps
         Just (MtSsh sshCfg) -> do
           -- Arm the askpass seam for this machine's key, if any, before the
           -- bootstrap: the first ssh child is the one that decrypts it.
