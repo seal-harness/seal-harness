@@ -218,7 +218,9 @@ deriveSetupState inputs = do
       provider = classifyProvider inputs configured readiness
       repository = classifyRepository inputs
       machines = classifyMachines inputs
-      steps = [vault, provider, repository, machines]
+      -- The wizard's order: the machine step is the fourth page, the
+      -- repository the fifth (both optional, so neither gates completion).
+      steps = [vault, provider, machines, repository]
   pure SetupState
     { ssRequiredComplete = all isSatisfied steps
     , ssSteps = steps

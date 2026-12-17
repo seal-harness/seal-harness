@@ -351,7 +351,7 @@ spec = describe "Seal.Setup.State" $ do
     it "the emitted state has four steps, two of them required" $ do
       state <- deriveSetupState (emptySetupInputs fakePaths)
       map stRequired (ssSteps state) `shouldBe` [True, True, False, False]
-      map stId (ssSteps state) `shouldBe` ["vault", "provider", "repository", "machines"]
+      map stId (ssSteps state) `shouldBe` ["vault", "provider", "machines", "repository"]
       -- Only the required two can hold the wizard; the optional two report themselves.
       stStatus (stepById "repository" state) `shouldBe` StepPending
       stCode (stepById "repository" state) `shouldBe` "no_repository"

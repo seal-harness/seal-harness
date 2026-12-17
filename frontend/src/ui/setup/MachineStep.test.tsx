@@ -126,3 +126,82 @@ it('E12: a duplicate name is refused before anything is sent', async () => {
   expect(screen.getByRole('button', { name: /Add machine/ })).toBeDisabled()
   expect(t.seen.filter((q) => q.method === 'POST')).toEqual([])
 })
+
+// ── Adding a machine: the save, then the test that makes it "reached" ──────
+
+const detail = (name: string, auth: 'password' | null = null) => ({
+  name, host: 'h.example.test', user: 'seal', port: 22, workspace: '/srv', is_default: false, is_local: false,
+  key: null, key_public: null, key_algorithm: null, auth, password_set: auth === 'password', key_seal_owned: false, os: null,
+})
+
+/** Answer create + the post-save test; `testOk` is what the test answers. */
+const addRoute = (testOk: boolean, auth: 'password' | null = null) => (req: HttpRequest): HttpResponse | null => {
+  if (req.path === '/api/machines' && req.method === 'GET') return { status: 200, body: { machines: [], default: null } }
+  if (req.path === '/api/machines' && req.method === 'POST') return { status: 201, body: detail('builder', auth) }
+  if (req.path === '/api/machines/builder/test') return { status: 200, body: { ok: testOk, os: testOk ? 'linux' : null, error: testOk ? null : 'nothing answered', host_key: null } }
+  return null
+}
+
+const fillForm = () => {
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'builder' } })
+  fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'h.example.test' } })
+  fireEvent.change(screen.getByLabelText('User'), { target: { value: 'seal' } })
+  fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: '/srv' } })
+}
+
+it('E13: a machine added in the wizard is tested again once saved, so it counts as reached', async () => {
+  const t = show({}, addRoute(true))
+  fillForm()
+  // The form's own Test connection passes first; then Add is allowed.
+  fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: /Add machine/ })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: /Add machine/ }))
+
+  // The POST that saves, then the POST that tests the stored row with no body.
+  await waitFor(() => expect(t.seen.some((q) => q.method === 'POST' && q.path === '/api/machines/builder/test')).toBe(true))
+  const posts = t.seen.filter((q) => q.method === 'POST').map((q) => q.path)
+  expect(posts).toContain('/api/machines')
+  expect(posts[posts.length - 1]).toBe('/api/machines/builder/test')
+  const test = t.seen.filter((q) => q.path === '/api/machines/builder/test')
+  // The post-save test names no fields: it tests the stored row.
+  expect(test[test.length - 1]?.body).toEqual({})
+  // ...and the setup state is read again so `reached_machines` reflects it.
+  await waitFor(() => expect(t.calls.added).toBe(1))
+  await waitFor(() => expect(screen.getByRole('list', { name: 'Machines you added' })).toHaveTextContent('builder'))
+  expect(screen.getByRole('list', { name: 'Machines you added' })).not.toHaveTextContent('could not reach it again')
+})
+
+it('E14: when the post-save test fails, the machine stays added and the page says so', async () => {
+  const t = show({}, addRoute(false))
+  fillForm()
+  fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: /Add machine/ })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: /Add machine/ }))
+
+  await waitFor(() => expect(screen.getByRole('list', { name: 'Machines you added' })).toHaveTextContent('Added, but Seal could not reach it again.'))
+  // Nothing is rolled back: the machine is still listed.
+  expect(screen.getByRole('list', { name: 'Machines you added' })).toHaveTextContent('builder')
+  expect(t.calls.added).toBe(1)
+})
+
+it('E15: a password machine is still tested as a password machine after it is saved', async () => {
+  const t = show({}, addRoute(true, 'password'))
+  fillForm()
+  fireEvent.click(screen.getByRole('tab', { name: 'Password' }))
+  // By id: the tabpanel is labelled by the Password tab, so a label query
+  // matches two elements.
+  fireEvent.change(document.getElementById('mPassword')!, { target: { value: 'hunter2' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: /Add machine/ })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: /Add machine/ }))
+  await waitFor(() => expect(t.seen.filter((q) => q.path === '/api/machines/builder/test')).toHaveLength(2))
+  const tests = t.seen.filter((q) => q.path === '/api/machines/builder/test')
+  // The first test carried the typed password; the post-save one names only
+  // the auth mode, because the password is in the vault by then.
+  expect(tests[0]?.body).toMatchObject({ auth: 'password', password: 'hunter2' })
+  // Saying nothing would test it as a machine with no credentials at all.
+  expect(tests[1]?.body).toEqual({ auth: 'password' })
+  // Let the add settle, so no state update lands after the test ends.
+  await waitFor(() => expect(t.calls.added).toBe(1))
+  await waitFor(() => expect(screen.getByRole('list', { name: 'Machines you added' })).toHaveTextContent('builder'))
+})

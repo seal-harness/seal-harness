@@ -140,11 +140,10 @@ it('checking again on the last page tests the provider again', async () => {
   await t.flow.connect({})
   await t.flow.finish()
   expect(t.flow.get().connect).toMatchObject({ phase: 'connected' })
-  // Finish setup lands on the optional repository step, then the optional
-  // machine step; leaving both without adding anything reaches the completion
-  // page.
-  t.flow.skipRepo()
+  // Continue lands on the optional machine step, then the optional repository
+  // step; leaving both without adding anything reaches the completion page.
   t.flow.skipMachines()
+  t.flow.skipRepo()
   answer = { ok: false, cause: 'provider-unreachable' }
   await t.flow.recheck()
   expect(t.flow.get()).toMatchObject({ page: 'done', connect: { phase: 'test-failed', cause: 'provider-unreachable' } })
@@ -300,16 +299,16 @@ it('F3: replacing the token re-sends the SAME vault key, so every repository on 
   expect(puts[0]).toMatchObject({ credential: { kind: 'pat', vault_key: 'github-pat' }, token: 'ghp_fixed' })
 })
 
-it('F4: Finish setup lands on the repository step, then the machine step; Not now reaches the completion page', async () => {
+it('F4: Continue lands on the machine step, then the repository step; Not now reaches the completion page', async () => {
   const t = atRepository(() => ({ status: 200, body: {} }))
   await t.flow.reload()
   await t.flow.connect({})
   await t.flow.finish()
+  expect(t.flow.get().page).toBe('machines')
+  // The machine step's way on is the optional repository step.
+  t.flow.skipMachines()
   expect(t.flow.get().page).toBe('repository')
-  // The repository step's way on is the optional machine step.
   t.flow.skipRepo()
-  expect(t.flow.get().page).toBe('machines')
-  t.flow.skipMachines()
   expect(t.flow.get().page).toBe('done')
 })
 
@@ -326,11 +325,11 @@ it('F7: a flow may end with none, one or several repositories', async () => {
   await t.flow.reload()
   await t.flow.finish()
 
-  // None: leaving the repository step goes on to the optional machine step,
+  // None: leaving the machine step goes on to the optional repository step,
   // and leaving that is a finished setup.
-  t.flow.skipRepo()
-  expect(t.flow.get().page).toBe('machines')
   t.flow.skipMachines()
+  expect(t.flow.get().page).toBe('repository')
+  t.flow.skipRepo()
   expect(t.flow.get().page).toBe('done')
 
   // Several: after one is added, the form is reachable again for another.
@@ -357,11 +356,11 @@ it('F7: a flow may end with none, one or several repositories', async () => {
   await t.flow.reload()
   await t.flow.finish()
 
-  // None: leaving the repository step goes on to the optional machine step,
+  // None: leaving the machine step goes on to the optional repository step,
   // and leaving that is a finished setup.
-  t.flow.skipRepo()
-  expect(t.flow.get().page).toBe('machines')
   t.flow.skipMachines()
+  expect(t.flow.get().page).toBe('repository')
+  t.flow.skipRepo()
   expect(t.flow.get().page).toBe('done')
 
   // Several: after one is added, the form is reachable again for another.
@@ -375,7 +374,7 @@ it('F7: a flow may end with none, one or several repositories', async () => {
   expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
 })
 
-it('F4b: Continue from the repository step reaches the machine step, then the completion page', async () => {
+it('F4b: the repository step is the last optional one, and Continue there reaches the completion page', async () => {
   const t = atRepository((req) => {
     if (req.method === 'POST' && req.path === '/api/repos') return { status: 201, body: repoWire('e2e-readable') }
     if (req.path === '/api/repos/e2e-readable/check') return { status: 200, body: { ok: true, how: 'https', latencyMs: 6 } }
@@ -385,15 +384,15 @@ it('F4b: Continue from the repository step reaches the machine step, then the co
   await t.flow.reload()
   await t.flow.connect({})
   await t.flow.finish()
+  // The machine step comes first; leaving it reaches the repository step.
+  expect(t.flow.get().page).toBe('machines')
+  t.flow.skipMachines()
   expect(t.flow.get().page).toBe('repository')
   await t.flow.addRepo(wizardForm)
   expect(t.flow.get().repo).toMatchObject({ phase: 'added' })
-  // The page's Continue goes on to the optional machine step (not the step
-  // again, and not past the machine step). `finish()` would send it back to
-  // this same page: that was the bug the browser test caught.
-  t.flow.toMachines()
-  expect(t.flow.get().page).toBe('machines')
-  // ...and the machine step's Continue reaches the completion page.
+  // The page's Continue goes on to the completion page (not the step again,
+  // and not back to the machine step). `finish()` would send it to the machine
+  // step: that was the bug the browser test caught.
   t.flow.toDone()
   expect(t.flow.get().page).toBe('done')
   t.flow.toRepository()
@@ -495,6 +494,8 @@ it('reopening the vault from the repository step returns there, not to the provi
   })
   await t.flow.reload()
   await t.flow.finish()
+  // The repository step is the last optional one: the machine step is first.
+  t.flow.skipMachines()
   expect(t.flow.get().page).toBe('repository')
   await t.flow.reopenForKey()
   expect(t.flow.get().page).toBe('repository')
@@ -561,15 +562,17 @@ const atMachines = (extra: (req: HttpRequest) => HttpResponse | null = () => nul
     return extra(req)
   })
 
-it('M1: the machine step sits between the repository step and the completion page', async () => {
+it('M1: the machine step is the fourth page, between the provider and the repository step', async () => {
   const t = atMachines(() => ({ status: 200, body: {} }))
   await t.flow.reload()
   await t.flow.connect({})
   await t.flow.finish()
-  expect(t.flow.get().page).toBe('repository')
-  t.flow.toMachines()
+  // Continue from the provider is the optional machine step.
   expect(t.flow.get().page).toBe('machines')
+  // Its way on is the optional repository step, and that reaches the end.
   t.flow.skipMachines()
+  expect(t.flow.get().page).toBe('repository')
+  t.flow.skipRepo()
   expect(t.flow.get().page).toBe('done')
   // Fix this on the completion page comes back to the machine step.
   t.flow.toMachines()

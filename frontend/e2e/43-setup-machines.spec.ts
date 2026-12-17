@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures'
-import { setUpToRepository } from './setupToRepository'
+import { setUpToMachines } from './setupToRepository'
 
 /**
  * The optional machine step and the one-time local-execution record, against a
@@ -20,14 +20,11 @@ import { setUpToRepository } from './setupToRepository'
 test.use({ setUpGateway: false })
 
 test('the machine step: warning, refusal, skip, and the one-time record', async ({ page }) => {
-  await setUpToRepository(page)
-
-  // Leave the repository step: the machine step is the last optional one.
-  await page.getByRole('button', { name: 'Not now' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Add a machine' })).toBeVisible({ timeout: 20_000 })
+  // The machine step is the fourth page, right after the provider.
+  await setUpToMachines(page)
 
   // The eyebrows and the bar count five.
-  await expect(page.getByText('Step 5 of 5')).toBeVisible()
+  await expect(page.getByText('Step 4 of 5')).toBeVisible()
 
   // The risky answer carries the Notice and the pill; refusing local is
   // disabled until a machine Seal has actually reached exists.
@@ -39,7 +36,9 @@ test('the machine step: warning, refusal, skip, and the one-time record', async 
   // Record is disabled until an answer is chosen.
   await expect(page.getByRole('button', { name: 'Record this choice' })).toBeDisabled()
 
-  // ── Skipping: the completion page, then into the app ──────────────────
+  // ── Skipping: the optional repository step follows, then the completion page ──
+  await page.getByRole('button', { name: 'Not now' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Add a repository' })).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: 'Not now' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Seal Harness is ready' })).toBeVisible({ timeout: 20_000 })
   const check = page.getByRole('list', { name: 'Setup check' })

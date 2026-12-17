@@ -58,7 +58,7 @@ function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undef
   }))
   const repo = repoRow(repos, fix.repo)
   const machines = machineRow(data, fix.machines)
-  if (!card) return [...list, repo, machines, { name: 'Provider', state: 'warn', text: plain(provider?.detail) || 'Not chosen' }, ...others]
+  if (!card) return [...list, machines, repo, { name: 'Provider', state: 'warn', text: plain(provider?.detail) || 'Not chosen' }, ...others]
   const p = providerRow(card, connect)
   return [
     ...list,
@@ -67,8 +67,8 @@ function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undef
     model
       ? { name: 'Model', state: 'ok', required: false, text: `${model} is used for new sessions` }
       : { name: 'Model', state: 'warn', required: false, text: 'None chosen. Choose the model for new sessions in Settings, Providers.' },
-    repo,
     machines,
+    repo,
   ]
 }
 
@@ -112,7 +112,7 @@ function repoRow(repos: Resource<Repo[]>, onFix: () => void): Row {
  * Which of the five steps a check row belongs to. Access is step 1; Model
  * belongs to the provider step, because the model is chosen there.
  */
-const ROW_STEP: Record<string, 1 | 2 | 3 | 4 | 5> = { Access: 1, Vault: 2, Provider: 3, Model: 3, Repository: 4, Machines: 5 }
+const ROW_STEP: Record<string, 1 | 2 | 3 | 4 | 5> = { Access: 1, Vault: 2, Provider: 3, Model: 3, Machines: 4, Repository: 5 }
 
 /** The progress bar: five cells, a failing row marking the step it belongs to. */
 function bar(bad: Row[]): ('on' | 'bad' | 'off')[] {

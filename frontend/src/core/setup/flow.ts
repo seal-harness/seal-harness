@@ -185,7 +185,7 @@ export type SetupFlow = Store<SetupFlowState> & {
   toVault(): void
   /** The provider page's Back: the vault is the step before it. */
   backToVault(): void
-  /** Finish Connect: go on to the optional repository step. */
+  /** Finish Connect: go on to the optional machine step. */
   finish(): Promise<void>
   /** Register the repository and store its token, then check access. */
   addRepo(form: NewRepoForm): Promise<void>
@@ -194,16 +194,16 @@ export type SetupFlow = Store<SetupFlowState> & {
   /** Replace the token under the same vault key, then check again. Every
    *  repository using that name follows the new token. */
   replaceToken(token: string): Promise<void>
-  /** Leave the optional step without a repository: to the completion page. */
+  /** Leave the optional repository step: to the completion page. */
   skipRepo(): void
-  /** Leave the optional step with a repository registered: to the completion
-   *  page. Not `finish()`, which is Connect's route *to* this step. */
+  /** On to the completion page. */
   toDone(): void
   /** From the completion page: open the step ready to register another. */
   toRepository(): void
-  /** On to the optional machine step (from the repository step), or back to it. */
+  /** The machine step, from the provider page, the repository step's Back, or
+   *  the completion page's "Fix this". */
   toMachines(): void
-  /** Leave the machine step without recording anything: to the completion page. */
+  /** Leave the machine step: on to the optional repository step. */
   skipMachines(): void
   /** Stage the answer on the machine page. Nothing is written until setLocalAllowed. */
   stageLocal(allow: boolean | null): void
@@ -379,11 +379,10 @@ export function createSetupFlow(ports: Ports): SetupFlow {
       return r
     },
     async finish() {
-      // The optional repository step follows Connect. It never gates the
+      // The optional machine step follows Connect. It never gates the
       // completion page, so this is a route, not a requirement.
-      patch({ page: 'repository' })
+      patch({ page: 'machines' })
       await reload()
-      void loadRepos()
     },
     async addRepo(form) {
       if (store.get().repo.phase === 'adding') return
@@ -421,12 +420,15 @@ export function createSetupFlow(ports: Ports): SetupFlow {
       void loadRepos()
       await runCheck(r.value)
     },
-    // The repository step's way on (Continue or Not now) is the optional
-    // machine step; the machine step's way on is the completion page.
-    skipRepo: () => patch({ page: 'machines' }),
+    // The machine step's way on (Continue or Not now) is the optional
+    // repository step; the repository step's way on is the completion page.
+    skipMachines() {
+      patch({ page: 'repository' })
+      void loadRepos()
+    },
     toDone: () => patch({ page: 'done' }),
     toMachines: () => patch({ page: 'machines' }),
-    skipMachines: () => patch({ page: 'done' }),
+    skipRepo: () => patch({ page: 'done' }),
     stageLocal: (allow) => patch({ localChoice: allow, localFailure: null }),
     async setLocalAllowed(allow) {
       if (store.get().localBusy) return

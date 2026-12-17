@@ -139,7 +139,7 @@ export const NOTES: NoteSection[] = [
     intro: 'Each failure scene is caused by the gateway\'s answer to the person\'s own click, and shows its screen only for its own code.',
     items: [
       '**Choosing a provider and entering its key are one page here, where the design has two (its page 3 and page 4).** So every Onb4 scene shows the whole provider list above the key field and its result, and the rail reads "Step 3 of 5" where the design is on its page 4.',
-      '**The final check has a Repository row and a Machines row the design has no page for**: the optional machine step is step 5 of 5 and the design\'s pages end at the final check, so no scene draws it. The check counts six rows, not four, and a first run that skips the optional steps shows "None yet" in each.',
+      '**The final check has a Machines row and a Repository row the design has no page for**: the optional machine step is step 4 of 5 and the design\'s pages end at the final check, so no scene draws it. The check counts six rows, not four, and a first run that skips the optional steps shows "None yet" in each.',
       '**Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.',
       '**The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.',
       '**Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.',

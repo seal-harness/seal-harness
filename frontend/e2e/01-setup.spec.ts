@@ -36,7 +36,22 @@ test('first-run setup — passkey, vault, then a local provider', async ({ page 
   // ── Connect: the same page. No key for a local Ollama; save, make default, test ──
   await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
   await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
-  await page.getByRole('button', { name: 'Finish setup' }).click()
+  // Continue: the wizard still has optional steps, so the button does not
+  // claim to finish setup.
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+
+  // ── Machine: the optional fourth page. Not now is a first-class way on ──
+  await expect(page.getByRole('heading', { level: 1, name: 'Add a machine' })).toBeVisible({ timeout: 20_000 })
+  // The one-time local-execution question is on this page. Its risky answer
+  // carries the Notice and the pill, and refusing local is disabled until a
+  // machine Seal has reached exists.
+  await expect(page.getByText('Running commands on this machine is not isolated')).toBeVisible()
+  await expect(page.getByText('Not recommended')).toBeVisible()
+  await expect(page.getByRole('radio', { name: /Only on the machines you add/ })).toBeDisabled()
+  const skipMachine = page.getByRole('button', { name: 'Not now' })
+  await skipMachine.scrollIntoViewIfNeeded()
+  await expect(skipMachine).toBeInViewport()
+  await skipMachine.click()
 
   // ── Repository: optional, so Not now is a first-class way on ─────────
   await expect(page.getByRole('heading', { level: 1, name: 'Add a repository' })).toBeVisible({ timeout: 20_000 })
@@ -55,19 +70,6 @@ test('first-run setup — passkey, vault, then a local provider', async ({ page 
   await add.scrollIntoViewIfNeeded()
   await expect(add).toBeInViewport()
   await skip.click()
-
-  // ── Machine: the second optional step. Not now again, as a first-class way on ──
-  await expect(page.getByRole('heading', { level: 1, name: 'Add a machine' })).toBeVisible({ timeout: 20_000 })
-  // The one-time local-execution question is on this page. Its risky answer
-  // carries the Notice and the pill, and refusing local is disabled until a
-  // machine Seal has reached exists.
-  await expect(page.getByText('Running commands on this machine is not isolated')).toBeVisible()
-  await expect(page.getByText('Not recommended')).toBeVisible()
-  await expect(page.getByRole('radio', { name: /Only on the machines you add/ })).toBeDisabled()
-  const skipMachine = page.getByRole('button', { name: 'Not now' })
-  await skipMachine.scrollIntoViewIfNeeded()
-  await expect(skipMachine).toBeInViewport()
-  await skipMachine.click()
 
   // ── Done: the check list, then into the app without sending ──────────
   await expect(page.getByRole('heading', { level: 1, name: 'Seal Harness is ready' })).toBeVisible({ timeout: 20_000 })

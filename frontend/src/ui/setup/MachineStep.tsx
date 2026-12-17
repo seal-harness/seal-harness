@@ -43,7 +43,10 @@ export function MachineStep({ rail, step, reach, allowLocalhost, recorded, harde
   const taken = (listState.data ?? []).map((m) => m.name)
   const a = useAddMachineForm(writer, taken)
   const [formVisible, setFormVisible] = useState(true)
-  const [added, setAdded] = useState<Machine[]>([])
+  // A machine added in this visit, and whether Seal reached it again once it
+  // was saved. Only a saved machine records its operating system (§2.5), and
+  // that recorded fact is what `reached_machines` counts.
+  const [added, setAdded] = useState<{ machine: Machine; reach: 'testing' | 'yes' | 'no' }[]>([])
   const [adding, setAdding] = useState(false)
   const { form, edit, problem, mustTest } = a
   const unreadable = step?.code === 'machines_unreadable'
@@ -53,13 +56,26 @@ export function MachineStep({ rail, step, reach, allowLocalhost, recorded, harde
     if (adding) return
     setAdding(true)
     const r = await a.writer.create(form, taken)
-    setAdding(false)
-    if (!r.ok) return
-    onAdded(r.value.name)
+    if (!r.ok) { setAdding(false); return }
     const d = r.value
-    setAdded((xs) => [...xs, { name: d.name, host: d.host, user: d.user, port: d.port, workspace: d.workspace, isDefault: d.isDefault, isLocal: d.isLocal, selectable: true, reason: null, summary: `${d.host} · ${d.user}` }])
+    setAdded((xs) => [...xs, {
+      machine: { name: d.name, host: d.host, user: d.user, port: d.port, workspace: d.workspace, isDefault: d.isDefault, isLocal: d.isLocal, selectable: true, reason: null, summary: `${d.host} · ${d.user}` },
+      reach: 'testing',
+    }])
     a.reset()
     setFormVisible(false)
+    // Test the saved row. The form's own Test connection ran before the
+    // machine existed, and an unsaved machine never has its OS recorded — so
+    // without this a freshly added machine is never "reached", and the "only
+    // on the machines you add" answer stays closed. No body: the stored row is
+    // what is tested. A password machine still says so, or the gateway would
+    // test it as one with no credentials at all.
+    const t = await a.writer.test(d.name, undefined, d.auth === 'password' ? { auth: 'password' } : undefined)
+    const reached = t.ok && t.value.ok
+    setAdded((xs) => xs.map((x) => (x.machine.name === d.name ? { ...x, reach: reached ? 'yes' : 'no' } : x)))
+    setAdding(false)
+    // Read the setup state again, so `reached_machines` reflects the test.
+    onAdded(d.name)
   }
 
   const formShown = formVisible && !unreadable
@@ -83,7 +99,7 @@ export function MachineStep({ rail, step, reach, allowLocalhost, recorded, harde
         </>
       }
     >
-      <Heading eyebrow="Step 5 of 5" progress={progress(5, Boolean(failure))} title="Add a machine">
+      <Heading eyebrow="Step 4 of 5" progress={progress(4, Boolean(failure))} title="Add a machine">
         Seal can run a session’s commands and files on another machine it reaches over SSH. Optional: you can add one later in Settings.
       </Heading>
       <div className="onb-content">
@@ -146,10 +162,13 @@ export function MachineStep({ rail, step, reach, allowLocalhost, recorded, harde
 
         {added.length > 0 ? (
           <ul className="card" aria-label="Machines you added" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-            {added.map((m) => (
+            {added.map(({ machine: m, reach: r }) => (
               <li key={m.name} className="card-row">
                 <span className="strong mono clip">{m.name}</span>
-                <span className="muted grow wrap">{m.summary}</span>
+                <span className="muted grow wrap">
+                  {m.summary}
+                  {r === 'no' ? ' · Added, but Seal could not reach it again.' : ''}
+                </span>
                 <span className="pill pill-acc">Added</span>
               </li>
             ))}

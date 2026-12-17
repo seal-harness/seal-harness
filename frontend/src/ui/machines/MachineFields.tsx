@@ -98,8 +98,13 @@ export function TestConnection({ page, name, disabled, onTested, body, keyPassph
 export function HostKeyPrompt({ info, busy, onConfirm, onCancel }: {
   info: HostKeyInfo; busy: boolean; onConfirm: () => void; onCancel: () => void
 }) {
+  // Bringing the prompt into view: it is below the form that asked for it, so
+  // without this a person who pressed Test connection sees nothing change on
+  // a tall page. On mount, because the prompt appears only after the test.
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => { box.current?.scrollIntoView?.({ block: 'nearest' }) }, [])
   return (
-    <div className="notice" role="dialog" aria-labelledby="mHostKeyTitle">
+    <div className="notice" role="dialog" aria-labelledby="mHostKeyTitle" ref={box}>
       <div className="col-4">
         <span className="t-label" id="mHostKeyTitle">Confirm this machine’s host key</span>
         <span className="muted">
@@ -283,7 +288,7 @@ export function SshAuthentication({ page, name, form, onChange, disabled, existi
         {form.auth === 'key' ? (
           <div className="col-4">
             <div className="field">
-              <label htmlFor="mKey">Key file</label>
+              <label htmlFor="mKey">SSH private key file</label>
               <input id="mKey" className="input mono" type="text" autoComplete="off" spellCheck={false}
                 placeholder="An existing key file, or press Create key"
                 value={form.key} disabled={disabled}

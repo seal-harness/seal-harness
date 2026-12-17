@@ -5,9 +5,9 @@ import { progress, setupRail } from './rail'
 // are what keeps a stale bar from shipping.
 
 const TITLES = [
-  'Protect this page', 'Create your vault', 'Choose a provider', 'Add a repository', 'Add a machine',
+  'Protect this page', 'Create your vault', 'Choose a provider', 'Add a machine', 'Add a repository',
 ]
-const IDS = ['passkey', 'vault', 'provider', 'repository', 'machines']
+const IDS = ['passkey', 'vault', 'provider', 'machines', 'repository']
 
 it('draws one cell per step, and there are five', () => {
   expect(progress(1)).toEqual(['on', 'off', 'off', 'off', 'off'])
@@ -28,7 +28,7 @@ it('marks the failing step rather than always the last one', () => {
 })
 
 it('names the five steps, and the optional two say so', () => {
-  const rail = setupRail('repository', {})
+  const rail = setupRail('machines', {})
   expect(rail.map((r) => r.state)).toEqual(['done', 'done', 'done', 'current', 'todo'])
   expect(rail.map((r) => r.title)).toEqual(TITLES)
   expect(rail[3]?.hint).toBe('You are here')
@@ -48,6 +48,6 @@ it('carries each step’s id, so a back link can name its target', () => {
 
 it('a completed step shows its hint, and a skipped optional step is not called Done', () => {
   const rail = setupRail('done', { repository: { hint: 'Not set up', tone: 'faint' } })
-  expect(rail[3]?.hint).toBe('Not set up')
-  expect(setupRail('done', {})[3]?.hint).toBe('Done')
+  expect(rail[4]?.hint).toBe('Not set up')
+  expect(setupRail('done', {})[4]?.hint).toBe('Done')
 })

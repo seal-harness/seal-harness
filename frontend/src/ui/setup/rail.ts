@@ -6,8 +6,8 @@ const STEPS: { id: SetupStepId; title: string; todo: string }[] = [
   { id: 'passkey', title: 'Protect this page', todo: 'Passkey' },
   { id: 'vault', title: 'Create your vault', todo: 'Where keys are kept' },
   { id: 'provider', title: 'Choose a provider', todo: 'Who runs the model' },
-  { id: 'repository', title: 'Add a repository', todo: 'Optional' },
   { id: 'machines', title: 'Add a machine', todo: 'Optional' },
+  { id: 'repository', title: 'Add a repository', todo: 'Optional' },
 ]
 
 /**
