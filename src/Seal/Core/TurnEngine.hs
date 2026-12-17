@@ -184,7 +184,7 @@ import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), snapIsDirectoryAt, snapTopDirs )
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
-import Seal.Tabs (TabsHandle, ensureTabUnlessClosed)
+import Seal.Tabs (TabsHandle)
 import Seal.Tools.Args (branchNameText)
 import Seal.Types.App (runApp)
 import Seal.Types.Config (defaultConfig)
@@ -683,6 +683,16 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
       -- web + channel paths).
       broadcastHarnessStatus (tdBroker td) sid "thinking"
       globalLogIO K2.DebugS (K2.ls ("[idle-diag] turn start: broadcast thinking for sid=" <> sessionIdText sid))
+      -- [engine] Give the session its tab when the turn STARTS, not only when
+      -- it ends. A turn blocked on an ASK_HUMAN is already "needs you", so it
+      -- shows in Active tabs while it runs; with the tab granted only at turn
+      -- end that row had no tab id — no chat address, and a /watch
+      -- notification reading "Tab ?" — for the whole life of the question.
+      -- Same guard as the post-turn call (shouldAutoTab; the archived/mark
+      -- check lives in ensureTabUnlessClosed), so a /bg or filed session
+      -- still gets none.
+      when (shouldAutoTab meta) $
+        ensureTabAndAnnounce (tdBroker td) paths (tdTabsHandle td) KindAi sid
       -- Whether the agent loop's stop branch already fanned out the final
       -- reply via 'aeOnStop' (see 'Seal.Agent.Loop.notifyStop'). The loop
       -- sets this ONLY in the final-answer stop branch (the normal
@@ -777,7 +787,7 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
       -- tab: a chat message to it still runs and is recorded, but the session
       -- stays where the operator filed it.
       when (shouldAutoTab meta) $
-        ensureTabUnlessClosed (tdPaths td) (tdTabsHandle td) KindAi sid
+        ensureTabAndAnnounce (tdBroker td) paths (tdTabsHandle td) KindAi sid
       -- [adapter] Post-turn (e.g. /bg lists refresh).
       taPostTurn adapter sid meta
       pure (TurnOutcome mErr)

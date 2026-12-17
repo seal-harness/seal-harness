@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | The Layer-1 terse-grammar routing for chat channels. A pure reimplementation
 -- of 'Seal.Routing.Route.route' using only 'Seal.Gateway.Types.Tab' for
--- 'TabIndex' + 'tabIndexFromChar' (no dependency on 'Seal.Handles.Tab' or
+-- 'TabIndex' + 'tabIndexFromText' (no dependency on 'Seal.Handles.Tab' or
 -- 'Seal.Tabs.Types').
 --
 -- The routing logic matches the existing 'Seal.Routing.Route.route' exactly
@@ -13,12 +13,11 @@ module Seal.Channels.Chat.Route
   , parseTabFocus
   ) where
 
-import Data.Char (isDigit, isAsciiLower)
 import Data.Text (Text)
 import Data.Text qualified as T
 
 import Seal.Gateway.Types.Tab
-  ( TabIndex, tabIndexFromChar )
+  ( TabIndex, tabIndexFromText )
 import Seal.Gateway.Types.TabList
   ( TabSlashCommand (..) )
 
@@ -53,8 +52,9 @@ data ChatRoute
 
 -- | Route one inbound line. The Layer-1 terse grammar:
 --
--- * @\/N@          -> 'ChatFocus' N (N is a single char 0-9a-z, at end-of-string
---                   or followed by a space)
+-- * @\/N@          -> 'ChatFocus' N (N is a tab id — one char 0-9a-z, or two
+--                   chars with at least one digit — at end-of-string or
+--                   followed by a space)
 -- * @\/N payload@  -> 'ChatInject' N payload (sent without changing focus)
 -- * @\/tab@        -> 'ChatCurrentTab' (show the current tab)
 -- * @\/new [args]@ -> 'ChatNewSession' (the raw text after @/new @)
@@ -69,27 +69,25 @@ route t
   | T.head t /= '/'      = Right (ChatPlain t)
   | otherwise            =
       let rest = T.drop 1 t  -- drop the leading '/'
-      in case T.uncons rest of
-           Nothing -> Right (ChatPlain "/")  -- a bare "/" — treat as plain
-           Just (c, after)
-              | isTabChar c && (T.null after || T.head after == ' ') ->
-                  -- single-char /N or /N payload (the tab grammar)
-                  case tabIndexFromChar c of
-                    Left e -> Left (RouteError e)
-                    Right idx -> Right (focusOrInject idx after)
-               | rest == "tab" ->
+          (tok, after) = T.break (== ' ') rest
+      in if T.null rest
+           then Right (ChatPlain "/")  -- a bare "/" — treat as plain
+           else case tabIndexFromText tok of
+             Right idx -> Right (focusOrInject idx after)
+             -- Not a tab id: the rest of the grammar, unchanged. A
+             -- two-letter word is never a tab id (a two-char id always
+             -- carries a digit), so no command name can be shadowed.
+             Left _ | rest == "tab" ->
                   Right ChatCurrentTab
                | isTabListCmd rest -> Right ChatTabList
                | rest == "new" || T.isPrefixOf "new " rest ->
                   Right (ChatNewSession (stripNewPrefix rest))
-               | T.toCaseFold (T.takeWhile (/= ' ') rest) == "bg" ->
+               | T.toCaseFold tok == "bg" ->
                   Right (ChatBackground (stripBgPrefix rest))
-               | T.toCaseFold (T.takeWhile (/= ' ') rest) == "last" ->
+               | T.toCaseFold tok == "last" ->
                    Right (ChatLast (stripLastPrefix rest))
                | otherwise ->
                   Right (ChatSlash rest)
-  where
-    isTabChar c = isDigit c || isAsciiLower c
 
 -- | Is this the @\/tab list@ subcommand? Case-insensitive, and tolerant of
 -- surrounding / internal whitespace (the same forms the terse grammar accepts
@@ -129,23 +127,20 @@ focusOrInject :: TabIndex -> Text -> ChatRoute
 focusOrInject idx after
   | T.null (T.strip after) = ChatFocus idx
   | otherwise               =
-      let payload = T.drop 1 (snd (T.breakOn " " after))  -- everything after the first space
+      let payload = T.drop 1 after  -- everything after the first space
       in ChatInject idx payload
 
 -- | Parse @\/tab focus \<N\>@ from the inbound body. Returns 'Just' the
 -- 'TabIndex' if the body is @\/tab focus \<N\>@ (case-insensitive, N is a
--- single tab-index char 0-9a-z), 'Nothing' otherwise. Used by the loop to
--- intercept @\/tab focus@ locally (send a 'FocusOp' over WS, not an HTTP
--- send).
+-- tab id), 'Nothing' otherwise. Used by the loop to intercept @\/tab focus@
+-- locally (send a 'FocusOp' over WS, not an HTTP send).
 parseTabFocus :: Text -> Maybe TabIndex
 parseTabFocus body =
   case route body of
     Right (ChatSlash rest) ->
       let parts = T.words (T.toCaseFold rest)
       in case parts of
-           ["tab", "focus", idxStr] -> case T.uncons idxStr of
-             Just (c, _) -> either (const Nothing) Just (tabIndexFromChar c)
-             Nothing     -> Nothing
+           ["tab", "focus", idxStr] -> either (const Nothing) Just (tabIndexFromText idxStr)
            _ -> Nothing
     _ -> Nothing
 
