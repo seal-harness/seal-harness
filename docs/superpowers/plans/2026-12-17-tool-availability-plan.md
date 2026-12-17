@@ -14,6 +14,26 @@ The plan is **four PRs**, matching the design's §10 rollout exactly:
 PR 1 = U1 (the 127 fix, stands alone), PR 2 = U2–U5, PR 3 = U6–U9,
 PR 4 = U10–U11. PR 3 depends on PR 1 and PR 2.
 
+## What the plan review gate caught (round 1)
+
+Feasibility FAILed with three blocking findings, all fixed above:
+
+1. **State had no home.** The plan invented a per-machine single-flight slot and
+   a threaded `InstallFacts` without saying where either lives — and adding an
+   `ApiDeps` field would have broken 38 construction sites (3 `src/`, 35 `test/`).
+   Fixed: the slot is a module-level `MVar` on the `machinesWriteLock` pattern
+   (API.hs:2060-2062), and `InstallFacts` is a helper over three existing
+   `ApiDeps` fields (API.hs:266, 282, 358). **`ApiDeps` is not changed.**
+2. **Two referenced paths did not exist.** `frontend/src/core/health/checks.test.ts`
+   (the real spec is `summary.test.ts`) and `test/Seal/Core/TurnEngineSpec.hs`
+   (the `SETUP_REPO` hook assertions are in `test/Seal/ISA/DispatchSpec.hs`).
+   Both corrected, with the existing file named.
+3. **The frontend API client was in no unit's Files list.** `core/api/machines.ts`
+   is where `testMachine` lives and where the two new calls belong — now U10's.
+
+Two citation drifts were also corrected: `Serve.hs:444` → `:445` and the
+exhaustive `MachineProbeSpec` row (missing `:57` and the `API.hs:137` import).
+
 ## File-scope discipline
 
 Each unit declares every file it may touch, including the call sites a signature
@@ -33,9 +53,23 @@ probeCommand' src/ test/`):
 | `src/Seal/Tools/Exec/MachineProbe.hs:132,196` | `mkShellCommand probeCommand` call sites |
 | `src/Seal/Tools/Exec/MachineProbe.hs:168` | `probeMachineConnection` signature |
 | `src/Seal/Gateway/API.hs:2921` | the one production call |
-| `test/Seal/Tools/Exec/MachineProbeSpec.hs:15,46,50,51,72,74` | imports + `probeCommand` tests + the one test call |
+| `test/Seal/Tools/Exec/MachineProbeSpec.hs:15,46,50,51,57,72,74` | imports + `probeCommand` tests (incl. `:57`) + the one test call |
+| `src/Seal/Gateway/API.hs:137` | the `MachineProbe` import list gains `ctTools` |
 | `src/Seal/Tools/Exec/MachineProbe.hs:172,184,187,189` | the four `ConnectionTest` constructions (new `ctTools` field) |
 | `src/Seal/Gateway/API.hs:2905-2913, 2925-2932` | the two response payloads (new `"tools"` field) |
+
+**No `ApiDeps` field is added.** The two pieces of state U7/U9 need already have
+homes without touching its 38 construction sites:
+
+| need | home | precedent |
+|---|---|---|
+| the per-machine single-flight slot | a module-level `MVar (Map MachineName ())` via `unsafePerformIO` + `{-# NOINLINE #-}` | `machinesWriteLock` (API.hs:2060-2062), `machineKeysLock` (MachineKeys.hs:54-56), `repoRegistryWriteLock` |
+| `InstallFacts` | computed by one `IO InstallFacts` helper *inside* `API.hs`, reading `adRepoRegistry` → `rrhList`, `loadRuntimeConfig (srConfigPath (adSessionRuntime deps))` → `rcChannels`, `adSecurityConfig` → `scVaultKeyType` | these three fields already exist on `ApiDeps` (API.hs:266, 282, 358) |
+
+`ApiDeps` is **not** changed by this plan. (If it were, 38 construction sites —
+3 in `src/`, 35 in `test/`, incl. `ApiTestHarness.hs:677` — would all need the
+new field, which is why the design's "threaded from the wiring site" is realised
+as a helper over existing fields rather than a new one.)
 
 `CloneResult` gains a constructor. Its users are exactly two files:
 `src/Seal/ISA/Ops/Repo.hs` (the type, `runSetupRepo` at :556-565,
@@ -218,8 +252,10 @@ ceiling (per machine slot), the OpenApi arms.
 ### U8 — `SETUP_REPO` says which tool, and records what it learned
 
 **Files**: `src/Seal/ISA/Ops/Repo.hs`, `src/Seal/Core/TurnEngine.hs`,
-`test/Seal/ISA/Ops/RepoSpec.hs`, `test/Seal/Core/TurnEngineSpec.hs` (or the
-existing hook spec)
+`test/Seal/ISA/Ops/RepoSpec.hs`, `test/Seal/ISA/DispatchSpec.hs`
+(**existing** — the `SETUP_REPO` transcript/hook assertions live there; there is
+no `test/Seal/Core/TurnEngineSpec.hs`), `test/Seal/Tools/StateSpec.hs` (U5's,
+for the merge the hook calls)
 
 **RED**:
 - a fake runner answering 127 on the `gh` branch yields `CloneMissingTool`,
@@ -236,8 +272,8 @@ to `recordToolFact`.
 
 ### U9 — the health check
 
-**Files**: `src/Seal/Gateway/Health.hs`, `src/Seal/Command/Serve.hs`,
-`test/Seal/Gateway/HealthSpec.hs`, `test/Seal/Gateway/SetupApiSpec.hs`
+**Files**: `src/Seal/Gateway/Health.hs`, `src/Seal/Command/Serve.hs` (:445),
+`test/Seal/Gateway/HealthSpec.hs` (:33-34), `test/Seal/Gateway/SetupApiSpec.hs` (:708)
 
 **RED**: `tools_not_checked` on an empty state; `tools_ok` with `total`/`needed`
 (only non-optional counted); `tools_missing` (**`attention`, not `failed`**)
@@ -255,8 +291,12 @@ SetupApiSpec.hs:708), `toolsCheck`.
 
 ### U10 — `core`: the Tools list state and the health row
 
-**Files**: `frontend/src/core/machines/tools.ts` (new), its spec,
-`frontend/src/core/health/checks.ts`, `frontend/src/core/health/checks.test.ts`
+**Files**: `frontend/src/core/machines/tools.ts` (new),
+`frontend/src/core/machines/tools.test.ts` (new),
+`frontend/src/core/health/checks.ts`, `frontend/src/core/health/summary.test.ts`
+(**existing** — there is no `checks.test.ts`; `summary.test.ts` is where
+`checkRows`/`createHealthChecks`/`liveRow` are tested today),
+`frontend/src/core/api/machines.ts`, `frontend/src/core/api/health.ts`
 
 **RED**: `detailFor` for the three codes with the pinned strings; `ORDER`/`LABELS`
 gain `tools`; the Tools list store maps `ToolStatus` → a row (mark ✓/✗/? ,
@@ -271,6 +311,12 @@ command name, message) and has **no "Not in use" row**.
 `frontend/src/ui/machines/MachineEditor.tsx`,
 `frontend/src/ui/machines/MachineFields.tsx`,
 `frontend/src/ui/health/HealthPage.tsx`, plus their tests
+
+**The API client is U10's, not U11's** (`frontend/src/core/api/machines.ts:125`
+is the single `path`/`request` helper; `testMachine` is at `:168`). U10 adds the
+`tools` field to the `ConnectionTest` decoder and two new calls —
+`checkMachineTools(ports, name)` (POST) and `getMachineTools(ports, name)` (GET)
+— so U11's views have something to call. Design §6.1 requires the decoder change.
 
 **RED**:
 - a machine row's **Check tools** does not open the machine (the `div.lrow`
