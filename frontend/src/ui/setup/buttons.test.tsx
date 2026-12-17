@@ -89,7 +89,11 @@ const ollama: ProviderCard = card({ id: 'ollama', label: 'Ollama (local)', readi
 const status: AuthStatus = { state: 'passkey', authenticated: true, origin: 'https://seal.example.dev', rp_id: 'seal.example.dev' } as AuthStatus
 const support = 'ok' as PasskeySupport
 
-const setupData = (steps: SetupStep[]): SetupState => ({ required_complete: false, steps, providers: [card()] })
+const setupData = (steps: SetupStep[]): SetupState => ({
+  required_complete: false, steps, providers: [card()],
+  machine_count: 0, reached_machines: 0, machines_unreadable: false,
+  local_execution_recorded: false, allow_localhost: true, hardened_build: false,
+})
 
 // ---------- the repository step: all ten states ----------
 

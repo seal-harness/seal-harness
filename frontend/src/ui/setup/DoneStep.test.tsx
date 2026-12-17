@@ -16,6 +16,8 @@ const ollama = (default_model: string | null): ProviderCard => ({
 
 const data: SetupState = {
   required_complete: true,
+  machine_count: 0, reached_machines: 0, machines_unreadable: false,
+  local_execution_recorded: false, allow_localhost: true, hardened_build: false,
   steps: [
     { id: 'vault', required: true, status: 'ready', code: 'vault_open', detail: 'Key type: `x25519`.', actions: [] },
     // The gateway's provider line names the model it falls back to, whether the provider has it or not.

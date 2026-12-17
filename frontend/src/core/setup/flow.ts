@@ -1,14 +1,14 @@
 import type { ApiError, Result } from '../api/client'
 import { saveProvider, setDefaultProvider, testProvider, updateProvider, type NewProvider } from '../api/providers'
 import { checkRepo, createRepo, listRepos, updateRepo, type Repo } from '../api/repos'
-import { createVault, getSetup, reopenVault, startOverVault, useExistingKey, type ProviderCard, type RecoveryKeyInput, type SetupState, type SetupStep, type VaultSpec } from '../api/setup'
+import { createVault, getSetup, reopenVault, setLocalExecution, startOverVault, useExistingKey, type ProviderCard, type RecoveryKeyInput, type SetupState, type SetupStep, type VaultSpec } from '../api/setup'
 import type { Ports } from '../ports'
 import { createResource, type Resource } from '../resources/resource'
 import { repoChangeBody, splitAddress, wizardRepoBody, type NewRepoForm } from '../settings/repos'
 import type { RepoCheckState } from '../settings/repos'
 import { createStore, type Store } from '../store'
 
-export type SetupPage = 'vault' | 'provider' | 'repository' | 'done'
+export type SetupPage = 'vault' | 'provider' | 'repository' | 'machines' | 'done'
 
 /**
  * Why the vault wasn't made or opened. A cause with its own screen is told
@@ -72,6 +72,19 @@ export type SetupFlowState = {
   repo: RepoStepState
   /** The registered repositories, read on entering the step and after a write. */
   repos: Resource<Repo[]>
+  /**
+   * The local-execution answer the operator has staged on the machine page:
+   * null until they choose. Nothing is written until `setLocalAllowed` is
+   * called (pressing Record this choice).
+   */
+  localChoice: boolean | null
+  localBusy: boolean
+  /** The server's refusal, or null. */
+  localFailure: ApiError | null
+  /** Recorded, but naming a default machine failed. */
+  localDefaultFailed: boolean
+  /** The machine that became the default when local was turned off. */
+  localDefault: string | null
 }
 
 
@@ -128,7 +141,7 @@ export function vaultClosed(state: ConnectState): 'locked' | 'missing' | null {
   return state.phase === 'failed' && state.stage === 'save' ? vaultClosedIn(state.error) : null
 }
 
-const KNOWN_STEPS = ['vault', 'provider', 'repository']
+const KNOWN_STEPS = ['vault', 'provider', 'repository', 'machines']
 
 /**
  * Required steps a newer server reports that this app has no page for and
@@ -188,6 +201,14 @@ export type SetupFlow = Store<SetupFlowState> & {
   toDone(): void
   /** From the completion page: open the step ready to register another. */
   toRepository(): void
+  /** On to the optional machine step (from the repository step), or back to it. */
+  toMachines(): void
+  /** Leave the machine step without recording anything: to the completion page. */
+  skipMachines(): void
+  /** Stage the answer on the machine page. Nothing is written until setLocalAllowed. */
+  stageLocal(allow: boolean | null): void
+  /** Record the one-time local-execution choice; reloads setup state after. */
+  setLocalAllowed(allow: boolean): Promise<void>
   /** After a successful add: back to an empty form for another repository. */
   addAnother(): void
   /** The last page's Check again: read setup and test the provider again. */
@@ -218,6 +239,7 @@ export function createSetupFlow(ports: Ports): SetupFlow {
     // return — so a resource here would GET /api/repos on every app load,
     // including for a returning operator. See `loadRepos`.
     repos: EMPTY_REPOS, repo: { phase: 'idle' },
+    localChoice: null, localBusy: false, localFailure: null, localDefaultFailed: false, localDefault: null,
   })
   const patch = (p: Partial<SetupFlowState>) => store.update((s) => ({ ...s, ...p }))
   /**
@@ -306,7 +328,8 @@ export function createSetupFlow(ports: Ports): SetupFlow {
       await runVault(REOPEN_REQUEST, () => reopenVault(ports))
       patch(store.get().vaultFailure
         ? { page: 'vault' }
-        : { page: from === 'repository' ? 'repository' : 'provider', connect: { phase: 'idle' } })
+        : { page: from === 'repository' ? 'repository'
+          : from === 'machines' ? 'machines' : 'provider', connect: { phase: 'idle' } })
     },
     toVault: () => patch({ page: 'vault', vaultFailure: null }),
     backToVault: () => patch({ page: 'vault', vaultFailure: null }),
@@ -398,8 +421,31 @@ export function createSetupFlow(ports: Ports): SetupFlow {
       void loadRepos()
       await runCheck(r.value)
     },
-    skipRepo: () => patch({ page: 'done' }),
+    // The repository step's way on (Continue or Not now) is the optional
+    // machine step; the machine step's way on is the completion page.
+    skipRepo: () => patch({ page: 'machines' }),
     toDone: () => patch({ page: 'done' }),
+    toMachines: () => patch({ page: 'machines' }),
+    skipMachines: () => patch({ page: 'done' }),
+    stageLocal: (allow) => patch({ localChoice: allow, localFailure: null }),
+    async setLocalAllowed(allow) {
+      if (store.get().localBusy) return
+      patch({ localBusy: true, localFailure: null })
+      const r = await setLocalExecution(ports, allow)
+      if (!r.ok) {
+        // A 409 means the choice was already recorded (elsewhere): flip to the
+        // recorded state, which is what reload() reads.
+        patch({ localBusy: false, localFailure: r.error })
+        if (r.error.code === 'setup_recorded') await reload()
+        return
+      }
+      patch({
+        localBusy: false, localChoice: r.value.allow_localhost,
+        localDefaultFailed: r.value.default_error === true,
+        localDefault: r.value.default_machine,
+      })
+      await reload()
+    },
     addAnother: () => patch({ repo: { phase: 'idle' } }),
     // From the completion page: open the step ready to register another. Reset
     // to `idle` so the form is reachable — the wizard may end with none, one or
