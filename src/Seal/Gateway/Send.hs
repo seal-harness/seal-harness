@@ -113,7 +113,7 @@ import Seal.Handles.AskReply
   , deliverNextAnswerResolvedId, approvalScopeText, parseApprovalScope
   , cancelSessionAsks, pendingForSession, PendingQuestionInfo (..) )
 import Seal.Handles.Transcript (pendingCompletionCount)
-import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToChar)
+import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToText)
 import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
 import Seal.Tabs (TabsHandle, ensureTabForSession, ensureTabUnlessClosed, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabRef (..), lookupByRef)
@@ -987,7 +987,7 @@ handleSendPlain deps tid mode sid mSrc t = do
 -- | Render the current tab for the web send endpoint: @<index>  <kind>  [label]@.
 renderWebTab :: Tab -> Text
 renderWebTab t =
-  T.singleton (tabIndexToChar (tIndex t)) <> "  " <> T.pack (show (tKind t))
+  tabIndexToText (tIndex t) <> "  " <> T.pack (show (tKind t))
     <> maybe "" ("  " <>) (tLabel t)
 
 -- | True for slash commands that own their tab lifecycle (@/tab ...@).

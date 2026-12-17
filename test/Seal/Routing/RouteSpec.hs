@@ -61,8 +61,18 @@ spec = describe "Seal.Routing.Route" $ do
       route "/vault" `shouldBe` Right (SlashCommand "vault")
     it "/vault setup -> SlashCommand vault setup" $
       route "/vault setup" `shouldBe` Right (SlashCommand "vault setup")
-    it "/36 -> SlashCommand 36 (two digits, not a single tab char)" $
-      route "/36" `shouldBe` Right (SlashCommand "36")
+    it "/36 -> Focus 150 (two digits IS a tab id: 36 + 3*36 + 6)" $
+      route "/36" `shouldBe` Right (Focus (mk 150))
+    it "/bg -> SlashCommand bg (a two-letter word is never a tab id)" $
+      route "/bg" `shouldBe` Right (SlashCommand "bg")
+    it "/bg hello -> SlashCommand bg hello" $
+      route "/bg hello" `shouldBe` Right (SlashCommand "bg hello")
+    it "/1a hello -> Inject 82 hello (36 + 1*36 + 10)" $
+      route "/1a hello" `shouldBe` Right (Inject (mk 82) "hello")
+    it "/zz -> SlashCommand zz (two letters, not a tab id)" $
+      route "/zz" `shouldBe` Right (SlashCommand "zz")
+    it "/36x -> SlashCommand 36x (not a tab id)" $
+      route "/36x" `shouldBe` Right (SlashCommand "36x")
     it "/! -> SlashCommand !" $
       route "/!" `shouldBe` Right (SlashCommand "!")
     it "/tabx -> SlashCommand tabx (tab prefix but not a whole word)" $

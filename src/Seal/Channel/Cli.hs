@@ -85,7 +85,7 @@ import Seal.Handles.AskReply
   , deliverNextAnswerResolvedAny
   , askGate, askHumanWithOptions, formatQuestionWithOptions, newApprovalCache
   , sentinelCancelled, sentinelTimedOut )
-import Seal.Handles.Tab (tabIndexToChar, TabKind (..))
+import Seal.Handles.Tab (tabIndexToText, TabKind (..))
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store
   ( SessionRuntime (..), defaultSessionSelection
@@ -455,7 +455,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
             then loop caps plainHandler th reg
             else do
               case Seal.Routing.Route.route (T.pack line) of
-                Right (Seal.Routing.Route.Focus idx) -> liftIO (focusTabH th idx) >>= \r -> liftIO $ ccSend caps (case r of Left e -> "focus: " <> e; Right _ -> "focused tab " <> T.singleton (tabIndexToChar idx))
+                Right (Seal.Routing.Route.Focus idx) -> liftIO (focusTabH th idx) >>= \r -> liftIO $ ccSend caps (case r of Left e -> "focus: " <> e; Right _ -> "focused tab " <> tabIndexToText idx)
                 Right (Seal.Routing.Route.Inject idx payload) -> liftIO $ do
                   _ <- focusTabH th idx
                   plainHandler payload
@@ -510,27 +510,27 @@ handleTabCommand paths caps tabsH mint = \case
       Left e  -> ccSend caps ("tab new failed: " <> e)
       Right i -> do
         saveSessionMeta paths meta
-        ccSend caps ("tab " <> T.singleton (tabIndexToChar i) <> " created")
+        ccSend caps ("tab " <> tabIndexToText i <> " created")
   TabCloseCmd idx force -> do
     r <- removeTabH tabsH idx
     case r of
       Left e  -> ccSend caps (if force == Force then "force close: " <> e else "close failed: " <> e)
-      Right _ -> ccSend caps ("tab " <> T.singleton (tabIndexToChar idx) <> " closed")
+      Right _ -> ccSend caps ("tab " <> tabIndexToText idx <> " closed")
   TabFocusCmd idx -> do
     r <- focusTabH tabsH idx
     case r of
       Left e  -> ccSend caps ("focus failed: " <> e)
-      Right _ -> ccSend caps ("focused tab " <> T.singleton (tabIndexToChar idx))
+      Right _ -> ccSend caps ("focused tab " <> tabIndexToText idx)
   TabResumeCmd sid -> do
     r <- insertTabH tabsH (BoundSession sid) KindAi Nothing
     case r of
       Left e  -> ccSend caps ("resume failed: " <> e)
-      Right i -> ccSend caps ("tab " <> T.singleton (tabIndexToChar i) <> " resumed")
+      Right i -> ccSend caps ("tab " <> tabIndexToText i <> " resumed")
   TabRenameCmd idx name -> do
     r <- renameTabH tabsH idx name
     case r of
       Left e  -> ccSend caps ("rename failed: " <> e)
-      Right _ -> ccSend caps ("tab " <> T.singleton (tabIndexToChar idx) <> " renamed to " <> name)
+      Right _ -> ccSend caps ("tab " <> tabIndexToText idx <> " renamed to " <> name)
 -- | Render one tab as a single line: @<index>  <kind>  [label]@.
 -- | Render one tab line: @\<index\>  \<Kind\>  \<label\>  \<machine\>@.
 --
@@ -542,7 +542,7 @@ handleTabCommand paths caps tabsH mint = \case
 -- as either a blank column or a fabricated name.
 renderTab :: Maybe MachineName -> Tab -> Text
 renderTab mMachine t =
-  T.singleton (tabIndexToChar (tIndex t)) <> "  " <> T.pack (show (tKind t))
+  tabIndexToText (tIndex t) <> "  " <> T.pack (show (tKind t))
     <> maybe "" ("  " <>) (tLabel t)
     <> maybe "" (("  " <>) . machineNameText) mMachine
 

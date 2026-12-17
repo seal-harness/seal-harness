@@ -53,7 +53,7 @@ import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Lazy qualified as BL
 import Data.Foldable (for_)
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (diffUTCTime, getCurrentTime)
@@ -84,7 +84,7 @@ import Seal.Gateway.StreamBroker
   , failedSessions, needsYouSessions, setFailedSessions, setLeftAsking, setNeedsYou, setSessionFailed, stopLiveTurns, subscriberCount, thinkingSessions, turnEndText, turnPhaseText
   , workingSessions )
 import Seal.Gateway.Transcript (showIso)
-import Seal.Tabs (ensureTabForSession, snapshotTabs, TabsHandle)
+import Seal.Tabs (ensureTabUnlessClosed, snapshotTabs, TabsHandle)
 import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs)
 import Seal.Handles.Tab (TabKind)
 
@@ -167,11 +167,15 @@ sendListsSnapshotTo conn broker tabsH paths = do
 
 -- | Idempotently give @sid@ a tab, and tell every open page about it.
 --
--- 'ensureTabForSession' inserts the tab but says nothing, so a caller that
+-- 'ensureTabUnlessClosed' inserts the tab but says nothing, so a caller that
 -- does not also broadcast leaves the new tab invisible until some unrelated
 -- state change happens to push a @lists@ frame. That is not a race a caller
 -- can be expected to remember: every path that grants a tab wants the same
 -- two steps, so they live together here.
+--
+-- The guard is the same one every other auto-tab site uses: an archived or
+-- non-active-marked session gets no tab, so a handoff or a background turn
+-- cannot resurrect a filed session.
 --
 -- The announce is skipped when the tab was already bound. 'ensureTabForSession'
 -- cannot report whether it inserted anything, and an unconditional broadcast
@@ -189,9 +193,10 @@ ensureTabAndAnnounce
   -> IO ()
 ensureTabAndAnnounce mBroker paths tabsH kind sid = do
   wasBound <- any ((== BoundSession sid) . tRef) . tlTabs <$> snapshotTabs tabsH
-  ensureTabForSession tabsH kind sid
+  ensureTabUnlessClosed paths tabsH kind sid
+  nowBound <- any ((== BoundSession sid) . tRef) . tlTabs <$> snapshotTabs tabsH
   for_ mBroker $ \broker ->
-    unless wasBound (broadcastListsSnapshot broker tabsH paths)
+    unless wasBound $ when nowBound (broadcastListsSnapshot broker tabsH paths)
 
 -- | Push a per-session @harness-status@ activity signal to every WS
 -- subscriber focused on the session. The frontend's
