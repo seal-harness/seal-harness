@@ -156,9 +156,12 @@ resolveDefaultModelForName cfg name =
       Left _   -> defaultModelFor OpenAICompatibleProvider
 ```
 
-The signature stays `RuntimeConfig -> Text -> ModelId` (it has five production
-callers, none of which can fail: `Session/Store.hs:343`, `Setup/State.hs:369`,
-`ISA/Ops/Session.hs:391`, `Delegation/Worker.hs:920`, `Gateway/Setup.hs:706`).
+The signature stays `RuntimeConfig -> Text -> ModelId`. It has **six**
+production callers, none of which can fail — which is why the signature cannot
+become `Either`: `Session/Store.hs:343`, `Setup/State.hs:369`,
+`Setup/State.hs:386` (`providerCards`), `ISA/Ops/Session.hs:391`,
+`Delegation/Worker.hs:920`, `Gateway/Setup.hs:706` — plus tests
+`RegistrySpec.hs:669,671` and `ProviderIdentitySpec.hs:348`.
 For a name whose kind is `Left` the only thing this function can still do is
 hand back a string to fill an *absent field* — the configured default wins
 first, so it only fires when there is no `default_model` either.
@@ -200,9 +203,17 @@ implementation. Every site is in §9.
 | 8 | **`resolveCreateTarget` `API.hs:5650`** | `type: "openai-compatible"` only | accepts `type: "ollama"` too (§6.1) |
 | 9 | **`customInfos` in `GET /api/providers` `API.hs:981`** | `"type" .= "openai-compatible"` literal | `"type" .= kind` |
 
-where `kindLabel cfg name = either (const "openai-compatible") providerLabel (instanceKind cfg name)`
+where `kindLabel cfg name = either (const "unknown") providerLabel (instanceKind cfg name)`
 — one pure helper, defined beside `instanceKind` (§2.2). The two sites that
 take a `Bool` use `resolvedKind cfg name == Just OllamaProvider`.
+
+**An unresolvable kind must not be labelled `"openai-compatible"`.** It would
+make the frontend's `isCustom` true (`providers.ts:26` is
+`p.type === 'openai-compatible' && p.name !== 'openai-compatible'`), so
+`isSetUp` would be true and the broken row would render as a configured
+OpenAI-compatible provider with a `No key saved` pill — contradicting §8. With
+`"unknown"` the row is neither custom nor set up, so it shows no badge and no
+pill, which is what §8 says.
 
 Two sites that read the built-in's label and are **not** kind decisions, listed
 so they are not mistaken for omissions:
@@ -301,11 +312,13 @@ The largest piece: today there is one answer for one base URL.
 
 `CacheState` (`OllamaReadinessProbe.hs:133`) is a single record holding
 `csReadiness`, `csFetchedAt`, `csInFlight`, `csProbedKey`, `csModels`. It
-becomes a map keyed by `singleFlightKey` (already the base URL):
+becomes two maps, and the **per-name** one is what keeps the existing
+"address changed" behaviour intact:
 
 ```haskell
 data CacheState = CacheState
-  { csEntries  :: Map Text Entry      -- ^ keyed by 'singleFlightKey' (the base URL)
+  { csEntries  :: Map Text Entry      -- ^ keyed by NAME (built-in label or instance name)
+  , csProbedUrl :: Map Text Text      -- ^ name -> the URL the entry was taken from
   , csInFlight :: Map Text ()         -- ^ per-key, NOT global — see below
   }
 data Entry = Entry
@@ -314,6 +327,22 @@ data Entry = Entry
   , eModels    :: ![Text]
   }
 ```
+
+**The entry is keyed by NAME, with the URL kept beside it — not keyed by URL.**
+Keying purely by URL deletes the only state that distinguishes *"this name's
+address changed"* from *"never probed"*: after an edit from A to B,
+`Map.lookup B` is `Nothing`, `readCached` sees `eFetchedAt = Nothing`, forks an
+async refresh and returns `RdPending`. But the existing behaviour — and the
+existing test at `OllamaReadinessProbeSpec.hs:216-233`, "after a base_url edit
+a read answers for the new address, never the old one" — requires the read
+that follows an address edit to answer for the **new** address **before it
+replies**. `readWithRefresh` (`:165-170`) does exactly that today by comparing
+`csProbedKey` with the current key. So `csProbedUrl` carries the same
+comparison per name:
+
+- `csProbedUrl[name] /= Just currentUrl` → probe synchronously (one probe,
+  bounded by `probeTimeoutMicro`) and return its answer;
+- otherwise the cached `Entry` is served, refreshed async when stale, as today.
 
 **The in-flight slot must become per-key.** The readiness design's D2.6 set a
 *global* cap of 1 for a single URL, where "one stuck 2 s probe delays another
@@ -332,11 +361,19 @@ re-entry for the *same* key is still a no-op, which is what D2.6 actually
 needed. `claimSlot` takes the key it is claiming and updates under
 `atomicModifyIORef'` exactly as today.
 
-**Two sections sharing one `base_url` share one cache entry.** The key is the
-URL, so two instances pointing at the same daemon show the same answer. That is
-correct for two names for one daemon, and it is the boundary of requirement
-Constraint 2 ("each instance has its own health"): two *different* addresses
-never share. Stated here because it is a deliberate reading.
+**Two names on one `base_url`.** Because the entry is keyed by name, two
+instances pointing at the same daemon keep two entries; they are probed
+independently and will normally agree. That is the conservative reading of
+requirement Constraint 2 ("each instance has its own health") — one name's
+result is never shown for another name — and it costs one extra probe per TTL.
+(An earlier draft of this design shared one entry per URL; per-name is
+stricter and needs no exception to the constraint.)
+
+**The invariant comment changes with the code.** `OllamaReadinessProbe.hs:19-23`
+(rule 3: "the cache holds at most one in-flight probe /globally/") and the two
+test comments at `OllamaReadinessProbeSpec.hs:101` and `:179` ("caps in-flight
+probes at one GLOBALLY") assert the old rule and are part of WU3, not left
+stale.
 
 ### 5.2 The seam becomes per-name, and is gated on kind
 
@@ -358,7 +395,17 @@ data OllamaProbes = OllamaProbes
   `readWithRefresh` would derive that URL and `probeWithModels` would issue a
   real outbound `GET <url>/api/tags` on every TTL tick — for every generic
   endpoint, contradicting requirement Constraint 6 and the Out-of-scope list.
-- an Ollama-kind name with no `base_url` → `RdPending`.
+- **the built-in name keeps its default address.** `configuredBaseUrl`
+  (`OllamaReadinessProbe.hs:219`) is `fromMaybe defaultOllamaBaseUrl
+  (providerBaseUrl cfg "ollama")`, and `defaultRuntimeConfig` has
+  `rcProviders = Map.empty` (`File.hs:400`) — so on a fresh install the
+  `ollama` row must still probe `localhost:11434`. The rule is therefore
+  *`base_url` absent* → the built-in uses `defaultOllamaBaseUrl`, and only a
+  **custom** Ollama-kind name with no `base_url` is `RdPending`. Reading
+  "absent means RdPending" for both would drop the local Ollama's badge on
+  every fresh install and break `OllamaReadinessProbeSpec.hs:263-270`
+  (`probesWithSeams` over `defaultRuntimeConfig`, asserting the executable
+  lookup is consulted).
 - otherwise the URL is looked up and the cache consulted, as today.
 
 **By name, not by URL**: the callers all hold a name (a `KnownProvider` label
@@ -367,9 +414,11 @@ or a custom instance name), and the base URL is what `pcReadConfig` gives them
 already re-reads config per refresh (D2.10) and so picks up an edited address
 without a restart.
 
-`readWithRefresh` keys the map by the URL it derived for that name. An unknown
-name (or a name whose section has no `base_url`) yields `RdPending` — "we have
-not looked", which renders as nothing (the existing rule).
+`readWithRefresh` keys the map by the name and compares the URL it derived for
+that name against `csProbedUrl` (§5.1). An unknown name, or a *custom* name
+whose kind is Ollama but whose section has no `base_url`, yields `RdPending` —
+"we have not looked", which renders as nothing (the existing rule). The
+built-in `ollama` with no section keeps `defaultOllamaBaseUrl`.
 
 ### 5.3 `oprRefresh` and the periodic loop warm every section
 
@@ -378,12 +427,22 @@ custom name whose `instanceKind` is `OllamaProvider` — rather than the single
 literal, forking one `refresh cfg cache key` per section (per-key slots, §5.1).
 The `Serve.hs` TTL loop is unchanged (it calls `oprRefresh`).
 
-Every call site of `adOllamaReadiness` that previously asked once for a list
-now asks **per Ollama-kind name only** (§9): `handleProvidersAll` (`API.hs:5467`)
-and the `GET /api/providers` builder (`API.hs:987`) become per-name lookups,
-and `providerInfoJson` / `providerDetailJsonFor` take the readiness value their
+Every call site of `adOllamaReadiness` becomes a **per-name** lookup, and only
+for an Ollama-kind (or built-in) name (§9). There are **five** sites, not two:
+
+| Site | Today | Becomes |
+|---|---|---|
+| `API.hs:987` (the `GET /api/providers` builder) | one value for the whole list | per-name lookup, Ollama-kind rows only |
+| `API.hs:5467` (`handleProvidersAll`) | one value, passed to `providerDetailJson`, and `Nothing` to the custom rows | per-name lookup; the custom row gets **its own** value |
+| `API.hs:5639` (create reply) | one value | `readinessForName name` for the created name |
+| `API.hs:5757` (update reply) | one value | `readinessForName name` for the updated name |
+| `adOllamaReadiness` in `Setup.hs` → `siOllamaReadiness` | one value for the `"ollama"` card | the `"ollama"` name's value, unchanged in shape |
+
+`providerInfoJson` / `providerDetailJsonFor` take the readiness value their
 caller looked up for *that* name. Asking for every name in the list would
-re-introduce the §5.2 defect from the other side.
+re-introduce the §5.2 defect from the other side; leaving the create/update
+replies on one shared value would make tests 14 and 17 assert a reply built
+from a readiness computed for `"ollama"`.
 
 ### 5.4 The RAM-fit claim (Decision taken 1)
 
@@ -504,7 +563,7 @@ Done-when 4; test 16b.
 
 ## 7. The frontend
 
-`frontend/src/core/settings/providers.ts`:
+### 7.1 `frontend/src/core/settings/providers.ts`
 
 - **The label is a branch in the option ternary, NOT a `NAMES` entry.**
   `NewProviderEditor.tsx:47` renders
@@ -523,33 +582,85 @@ Done-when 4; test 16b.
   — Ollama (another machine) after the built-ins and before OpenAI-compatible.
 - `NewProviderForm.type` gains that value; `newProviderProblem` /
   `newProviderBody` branch on it: name + address + default model required
-  (Decision taken 2), key optional.
-- `hasAddress` gains the instance kind — its address is always shown and
-  editable.
+  (Decision taken 2), key optional. `newProviderBody` sends the typed address
+  **verbatim** — no rewriting, no `/v1` suffix (§10 test 22b).
 - `isCustom` — an Ollama instance is a custom-named provider
   (`type === 'ollama' && name !== 'ollama'` counts as set up), so it shows in
   the configured half of the list.
+- `hasAddress` needs no change: `requiresBaseUrl` is already `True` for every
+  custom name (`API.hs:5519`, `maybe True providerRequiresBaseUrl`), so the
+  instance's address field already renders. The design must not lean on that
+  for the empty-address case — see the `changeProblem` bullet below.
+- **`changeProblem` must refuse an empty address for the instance kind.**
+  Today it checks only a *non-empty* address (`providers.ts:178-180`), and
+  `changeOf`/`addressCleared` (`:146,153-154`) send no `base_url` when the
+  field is empty and `requiresBaseUrl` is true — so clearing the box and
+  pressing Save is a silent no-op. The requirement makes Address required and
+  Done-when 6 promises it is editable. Add: for a `requiresBaseUrl` provider
+  (which covers the instance), an empty address is a problem with the same
+  message `addressProblem` uses. **Pre-existing for the generic kind** — this
+  change fixes it because the instance makes it reachable.
 
-`NewProviderEditor.tsx`:
+### 7.2 `NewProviderEditor.tsx` — a per-kind table, not a widened `custom`
 
-- the `custom` predicate widens to
-  `form.type === 'openai-compatible' || form.type === 'ollama-instance'` for the
-  Name/Address fields;
-- **the Address placeholder must vary by kind.** Today it is a hard-coded
-  `placeholder="https://models.example.com/v1"` (`:59`), and the requirements
-  stress that an Ollama address has no `/v1` — showing one teaches the wrong
-  shape. For the instance kind: `placeholder="http://arrakis.local:11434"`.
-- **the API-key hint must say "daemon", not "server".** The branch at `:69`
-  reads `' Leave it empty if your server needs none.'`; for the instance kind
-  the contract sentence is
-  `Leave it empty if your daemon needs none.` — the exact string, not
-  "says the key is optional".
-- the Default-model hint for the instance kind:
-  `Type the name exactly as Ollama writes it.`
+`custom` (`:31`) is **one boolean driving four strings**, so widening it to
+include the instance kind produces the wrong text in two of them. Replace it
+with a small per-kind record, and keep `custom` only for the question it
+actually answers (does this form have a Name field):
 
-`ProviderEditor.tsx`: no change to the name/kind (never editable); the
-`Remove provider` dialog's "and its settings" clause applies by the same
-`type === 'openai-compatible'` test — widened to any non-built-in kind.
+```ts
+type KindCopy = { placeholder: string; keyHint: string; modelHint: string }
+const COPY: Record<string, KindCopy> = {
+  'openai-compatible': {
+    placeholder: 'https://models.example.com/v1',
+    keyHint: ' Leave it empty if your server needs none.',
+    modelHint: '',
+  },
+  'ollama-instance': {
+    placeholder: 'http://arrakis.local:11434',
+    keyHint: ' Leave it empty if your daemon needs none.',
+    modelHint: '',
+  },
+}
+```
+
+with the base sentences unchanged
+(`Stored in the vault. It is never shown again and never kept as a draft.`
+and `Type the name exactly as the provider writes it.`). The three strings the
+contract fixes, quoted:
+
+| Field | String for the instance kind |
+|---|---|
+| Address placeholder | `http://arrakis.local:11434` |
+| API key hint | `Leave it empty if your daemon needs none.` |
+| Default model hint | `Type the name exactly as Ollama writes it.` |
+
+The Address helper line (`Use https, unless it runs on this machine or on a
+network you trust.`) is **pre-existing and unchanged** (`:62`). Note for
+acceptance: `addressWarning` (`providers.ts:113-117`) fires for the mock
+address `http://arrakis.local:11434` because `arrakis.local` is not in `LOCAL`
+— so the rendered hint for the requirements' own example is the plain-http
+warning, not the calm line the mock shows. That is correct behaviour; the mock
+shows the calm line for readability.
+
+### 7.3 `ProviderEditor.tsx` — the instance's own editor
+
+This file has the same defect and the design must say so explicitly (an
+earlier draft only named the label/kind and the Remove dialog):
+
+- `:104` chooses `placeholder="https://models.example.com/v1"` when
+  `p.requiresBaseUrl` is true — which is **true for an Ollama instance** — so
+  the `/v1` placeholder shows in the editor too. It must pick on the instance's
+  kind (`p.type === 'ollama'` → `http://arrakis.local:11434`).
+- `:106` gives the hint `Where your server answers.` when `requiresBaseUrl`.
+  The contract fixes no string for the editor, so this is a design choice: for
+  an Ollama instance it reads `Where Ollama answers.` — the word "server" is
+  as wrong here as it was in the Add form (round-1 Designer finding 4).
+- the `Remove provider` dialog's "and its settings" clause applies by
+  `type === 'openai-compatible' && name !== 'openai-compatible'`
+  (`:145`) — widened to any non-built-in kind, so an Ollama instance's dialog
+  says its settings are removed too.
+- name and kind are not editable here (unchanged — they never were).
 
 The row's badge comes from `providerPill(p)`, which reads `p.readiness` — the
 same code path, no change (requirement Done-when 3).
@@ -560,17 +671,20 @@ same code path, no change (requirement Done-when 3).
 
 | Situation | What the operator sees |
 |---|---|
-| `provider_type = "foo"` or `""` | the row renders with its name and **no badge** (`resolvedKind` → `Nothing` → no readiness keys, `providerAuthStatusByName` → `"none"`, not configured → absent from the picker); `POST /api/providers/:name/test` answers 200 `ok:false` with `cause: "provider-unresolved"`; a chat turn fails with `instanceKindError`'s sentence naming the value and the two that work |
-| `provider_type = "ollama"`, no `base_url` | `resolveOllamaInstance` → "the Ollama provider \"x\" needs an address" — no request is made; the row renders with **no badge** (`RdPending` is "we have not looked", and the row has nothing to look at) |
+| `provider_type = "foo"` or `""` | the row renders under its name with **no badge and no pill** (`resolvedKind` → `Nothing` → no readiness keys; `providerAuthStatusByName` → `"none"`; `kindLabel` → `"unknown"`, so `isCustom` is false → `isSetUp` false → the row is not in the configured half of the list); it is absent from the picker. `POST /api/providers/:name/test` answers 200 `ok:false` with `cause: "provider-unresolved"`, which the UI renders as **"Seal could not use this provider's saved settings."** (`providers.ts:64` — `provider-unresolved` *is* in `TEST_FAILURES`). A chat turn fails with `instanceKindError`'s sentence naming the value and the two that work |
+| `provider_type = "ollama"`, no `base_url` | same row treatment (no badge, no pill, not configured); `resolveOllamaInstance` → "the Ollama provider \"x\" needs an address" — no request is made; the test reports `cause: "provider-unresolved"` → the same sentence |
 | Ollama instance, daemon down | `RdUnknown` / `RdNotRunning` — never a claim about a machine Seal cannot see |
 | Built-in `ollama` section with `provider_type` | ignored; the name wins |
 
-`testFailureSentence` (`providers.ts:69-82`) has no cause for either config
-error, so the generic "The provider did not pass the test." is the accepted
-answer for them — both are reachable only by hand-editing the file, never
-through the form (`newProviderProblem` requires name + address + model, and
+Both config errors are reachable only by hand-editing the file, never through
+the form (`newProviderProblem` requires name + address + model, and
 `newProviderBody` only ever sends `type: 'ollama'` or `'openai-compatible'`).
-That is stated rather than left to be discovered.
+
+**Two sentences here are new text, not frozen contract.** `instanceKindError`'s
+message and the `"unknown"` type label are fixed at implementation time; the
+requirements specify neither, because neither is reachable from the UI. A
+reviewer comparing the build to the requirements should not treat them as
+specified strings.
 
 No path invents a default address for an instance: `defaultOllamaBaseUrl` is the
 *built-in's* default, and `providerBaseUrl cfg name` is `Maybe` for exactly
@@ -593,7 +707,10 @@ this reason.
 | **`src/Seal/Command/Provider.hs`** | `prOllamaReadiness` → `Text -> IO …`; `providerReadinessSegment` (`:279-282`) passes the name; `prOllamaReadiness` usage at `:282` |
 | `frontend/src/core/settings/providers.ts` | form value, `offerable`, `newProviderProblem`, `newProviderBody`, `hasAddress`, `isCustom` |
 | `frontend/src/core/api/providers.ts` | `NewProvider.type` union |
-| `frontend/src/ui/settings/NewProviderEditor.tsx`, `ProviderEditor.tsx` | option ternaries, placeholder per kind, hint strings, remove dialog clause |
+| `frontend/src/ui/settings/NewProviderEditor.tsx` | option ternary, per-kind `COPY` record (§7.2: placeholder, key hint, model hint), `custom` kept for the Name field only |
+| `frontend/src/ui/settings/ProviderEditor.tsx` | `:104` placeholder per kind, `:106` editor hint, `:145` remove-dialog clause (§7.3) |
+| `src/Seal/Providers/OllamaReadinessProbe.hs` (comments) | rule 3 at `:19-23` ("at most one in-flight probe /globally/") — per-key now (§5.1) |
+| `test/Seal/Providers/OllamaReadinessProbeSpec.hs` (comments) | `:101` and `:179` "caps in-flight probes at one GLOBALLY" — per-key now |
 | **tests: 17 files touch `adOllamaReadiness`, 7 touch `prOllamaReadiness`, 1 file (9 sites) touches `oprReadiness`** | the harness helpers `noOllamaReadiness` (`test/Seal/TestHelpers/ApiTestHarness.hs:149-150`) and `prOllamaReadiness` defaults become `\_ -> pure RdPending`, which absorbs 37 of 40 `adOllamaReadiness` and all `prOllamaReadiness` sites with **no per-test edit**; the remaining: `ApiProvidersReadinessSpec.hs:36,174,193` (`\_ -> pure r` etc.), `ProviderSpec.hs:119,129,146`, and `OllamaReadinessProbeSpec.hs` (9 `oprReadiness probes` sites: 144, 151, 164, 200, 230, 255, 263, 454, 456) |
 | **tests: 27 `ProviderConfig` construction sites** (13 positional — `TemplatesSpec.hs:332`, `FileSpec.hs:420`, `StateSpec.hs:244,245,340`, `ProviderIdentitySpec.hs:370`; 14 record — `RegistrySpec.hs` ×9, `ApiProvidersSpec.hs` ×4, `ProviderIdentitySpec.hs:112`, `OllamaReadinessProbeSpec.hs:443`) | WU0: add the field. `-Wall` includes `-Wmissing-fields` and `-Werror` is on, so the build fails until every one is updated |
 
@@ -652,11 +769,19 @@ this reason.
     cache is keyed per URL. **Plus:** `oprReadiness name` for a name whose kind
     is NOT Ollama → `RdPending` and **no request** (the listener asserts zero
     hits).
-13. An address edit re-probes that instance only; its stored answer is not
-    served for the new address — and it succeeds while another instance's
-    probe is in flight (per-key slots, §5.1).
+13. An address edit re-probes that instance only, and the read that follows
+    answers for the **new** address **synchronously** (the existing assertion
+    at `OllamaReadinessProbeSpec.hs:216-233` is the model: `oprReadiness`
+    returns the new answer, not `RdPending`). Its stored answer is not served
+    for the new address.
 13b. Two instances with different addresses probe concurrently without either
-     being refused by the single-flight slot.
+     being refused by the single-flight slot (per-key slots, §5.1).
+13c. An Ollama kind with **no** `base_url`: the built-in `ollama` still probes
+     `defaultOllamaBaseUrl` (the guard for `OllamaReadinessProbeSpec.hs:263-270`
+     and for a fresh install, `rcProviders = Map.empty`), while a *custom*
+     Ollama-kind name with no `base_url` is `RdPending` with no probe.
+13d. Two names on one `base_url` keep two entries (per-name keying, §5.1) and
+     neither name's result is shown for the other.
 
 **Gateway**
 
@@ -694,6 +819,12 @@ this reason.
     renders **"Ollama (another machine)"** — not `ollama-instance`.
 22. `newProviderProblem` refuses a missing name, address or default model, and
     accepts an empty key.
+22b. `newProviderBody` on the instance branch sends the typed address
+     **verbatim** — `http://arrakis.local:11434` comes back as
+     `base_url: 'http://arrakis.local:11434'`, with no `/v1` appended (a stray
+     `/v1` is the specific failure the requirements cite for the generic path).
+22c. `changeProblem` refuses an empty address for a `requiresBaseUrl` provider
+     (the instance), so Save cannot be a silent no-op.
 23. A provider row with `type: 'ollama'` and a readiness badge renders it.
 
 **Guards (pass today, must stay green)**
@@ -736,8 +867,8 @@ terminal; the setup wizard's cards (they cover built-ins only).
 | **WU0** | `pcProviderType` + codec + the 27-site fixture sweep | the only unit that must land alone: the build is red until every construction has the field |
 | **WU1** | `instanceKind` / `instanceKindError` / `resolvedKind` / `kindLabel`; remove `providerTypeForName`; `resolveDefaultModelForName` | pure, no HTTP; tests 1-4d |
 | **WU2** | `resolveOllamaInstance`; `resolveProviderByName` dispatch; `configuredCustomProviderNames` kind-aware | tests 5-9 |
-| **WU3** | the probe: `CacheState` map, per-key in-flight slots, `oprReadiness :: Text -> IO …`, `ollamaSectionNames`, `oprRefresh`, `ramFor`, the kind gate | tests 10-13b; this is where `oprReadiness`/`prOllamaReadiness`/`adOllamaReadiness` and their test fan-out change together |
-| **WU4** | the gateway: `customProviderDetailJson`, `handleProvidersAll` (per-name readiness), `readinessFields`, `providerAuthStatusByName`, `resolveExistingTarget`, `resolveCreateTarget`, `seedCfg`, `customInfos` | tests 14-20 |
+| **WU3** | the probe: `csEntries` keyed by NAME + `csProbedUrl` (§5.1), per-key in-flight slots, `oprReadiness :: Text -> IO …`, `ollamaSectionNames`, `oprRefresh`, `ramFor`, the kind gate, the built-in-default rule (§5.2), the stale invariant comments | tests 10-13d; this is where `oprReadiness`/`prOllamaReadiness`/`adOllamaReadiness` and their test fan-out change together |
+| **WU4** | the gateway: `customProviderDetailJson`, `handleProvidersAll` (per-name readiness), the create/update replies' per-name readiness (§5.3, five sites), `readinessFields`, `providerAuthStatusByName`, `resolveExistingTarget`, `resolveCreateTarget`, `seedCfg`, `customInfos` | tests 14-20 |
 | **WU5** | the frontend: `offerable` + label arm, form value, placeholder, hints, `hasAddress`/`isCustom`, remove dialog | tests 21-23 |
 
 `make check` after each WU.

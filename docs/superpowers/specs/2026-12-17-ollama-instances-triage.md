@@ -67,3 +67,48 @@ below; **IN SCOPE 26, CONSTRAINT CORRECTION 0, PRE-EXISTING 1, NEW REQUIREMENT 0
 
 No reviewer reopened a frozen requirement; no finding would change
 user-facing behaviour.
+
+---
+
+# Round 2 triage
+
+| Reviewer | Verdict | Blockers |
+|---|---|---|
+| Product Manager | **APPROVED** | 0 (5 suggestions) |
+| Architect | NEEDS_REVISION | 2 |
+| Designer | NEEDS_REVISION | 2 |
+| CTO | timeout | — |
+| Security Design | timeout | — |
+
+All round-1 blockers were confirmed closed by the reviewers that returned.
+Both round-2 blockers were introduced by the round-2 revision itself.
+
+| # | Finding | Reviewer | Bucket | Action |
+|---|---|---|---|---|
+| 1 | §5.1 keyed the cache by URL, deleting the state that distinguishes "address changed" from "never probed" — breaks the synchronous answer `OllamaReadinessProbeSpec.hs:216-233` asserts | Architect 1 | IN SCOPE | §5.1 — entries keyed by NAME, `csProbedUrl` kept |
+| 2 | §5.2's "Ollama-kind with no `base_url` → RdPending" also caught the built-in, dropping the local badge on a fresh install (`rcProviders = Map.empty`) and breaking `:263-270` | Architect 2 | IN SCOPE | §5.2 — the built-in keeps `defaultOllamaBaseUrl` |
+| 3 | §7's "widen `custom`" contradicts the two hint strings it quotes (`custom` drives four strings) | Designer 1 | IN SCOPE | §7.2 — a per-kind `COPY` table |
+| 4 | §7 said nothing about `ProviderEditor.tsx:104/:106`, which still shows `…/v1` and "server" for an instance | Designer 2 | IN SCOPE | §7.3 — added |
+| 5 | §8 said `provider-unresolved` has no sentence; it does (`providers.ts:64`) | Designer 3a | IN SCOPE | §8 rewritten |
+| 6 | §8 said a bad `provider_type` shows "no badge"; `kindLabel` → `openai-compatible` made it a configured row with `No key saved` | Designer 3b, PM 4 | IN SCOPE | `kindLabel` → `"unknown"`; §8 rewritten |
+| 7 | An instance's address can be cleared in the editor and Save is a silent no-op (`changeProblem` checks only a non-empty address) | Designer 4 | IN SCOPE | §7.1 — `changeProblem` refuses it |
+| 8 | The requirements' mock shows the calm Address hint; `addressWarning` fires for `http://arrakis.local:11434` | Designer 5 | IN SCOPE | §7.2 — noted for acceptance |
+| 9 | `API.hs:5639` (create) and `:5757` (update) also call `adOllamaReadiness`, not named in §9/WU4 | Architect 3 | IN SCOPE | §5.3 — five sites in a table |
+| 10 | `resolveDefaultModelForName` has six callers, not five | Architect 4 | IN SCOPE | §2.4 |
+| 11 | Stale invariant comments assert the global cap (`OllamaReadinessProbe.hs:19-23`, spec `:101,179`) | Architect 5 | IN SCOPE | §5.1, §9, WU3 |
+| 12 | No test asserts the frontend sends the typed address verbatim (no `/v1`) | PM 2 | IN SCOPE | §10 test 22b |
+| 13 | The Address helper line is pre-existing and unchanged | PM 1 | IN SCOPE | §7.2 |
+| 14 | Constraint 2's reading (two names on one URL) should be raised to the operator | PM 3 | IN SCOPE | §5.1 — now per-name, so no exception is needed |
+| 15 | §8's two new error sentences are not frozen contract | PM 5 | IN SCOPE | §8 — stated |
+
+## Round 2 counts
+
+| Bucket | Count |
+|---|---|
+| IN SCOPE — design defect | 15 |
+| PRE-EXISTING | 0 |
+| CONSTRAINT CORRECTION | 0 |
+| NEW REQUIREMENT | 0 |
+
+CTO and Security Design timed out in round 2 (600 s); both are re-run against
+round 3 with narrower prompts.
