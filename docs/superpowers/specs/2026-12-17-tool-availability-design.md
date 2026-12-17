@@ -286,11 +286,26 @@ data ToolStatus = ToolStatus
 data ToolProbe = ToolProbe
   { tpMachine     :: !MachineName  -- the smart-constructed name, not raw Text
   , tpCheckedAt   :: !UTCTime
-  , tpUnreachable :: !(Maybe Text)   -- the probe could not run at all, and why
+  , tpUnreachable :: !(Maybe UnreachableWhy)  -- classified, never raw stderr
   , tpTools       :: ![ToolStatus]   -- in catalog order
   }
   deriving stock (Eq, Show)
+
+-- | WHY the probe could not run — a closed set, so no child-process output
+-- reaches the state file or the health payload (security review, medium risk 1).
+data UnreachableWhy
+  = UrRefused           -- ssh could not connect / was refused
+  | UrHostKeyUnknown    -- the host key is not pinned
+  | UrAuthFailed        -- the machine refused Seal's key
+  | UrTimeout           -- the probe did not answer in time
+  | UrOther !Text       -- anything else, from a bounded allow-list of causes
+  deriving stock (Eq, Show)
 ```
+`tpUnreachable` is **not** `explain err`'s `Text`: `renderExecError` passes
+child stderr through verbatim for `ExecAuthFailed why` / `UeExec`
+(UntrustedIO.hs:269-280), and ssh's own errors routinely name the identity file
+and the askpass path. A classified `UnreachableWhy` (rendered by the server)
+keeps that out of a file and off a response.
 
 `tsMessage` is filled by **`probeTools`** — not by the parser — calling
 `renderMissingTool` (§7) with `tpMachine`, which is why the probe takes the
@@ -305,8 +320,9 @@ shell without `command -v`) must not be reported as "everything is missing".
 
 ### 4.4 A probe that cannot run
 
-`tpUnreachable` is set when the transport fails (ssh refused, host key not
-pinned, command exited non-zero). Every tool is then `ToolUnknown`, never
+`tpUnreachable` is set (to a classified `UnreachableWhy`, §4.3) when the
+transport fails (ssh refused, host key not pinned, command exited non-zero).
+Every tool is then `ToolUnknown`, never
 `ToolMissing`, and the list says **"could not reach the machine"** — it is not a
 tool answer. This is the state the previous revision wrongly claimed was
 impossible: the probe goes over the same SSH transport as Test connection, so a
@@ -400,6 +416,8 @@ holds `tabs.json`, `ui_state.json` and `cursors.json` with the same lifecycle.
 
 - Path helper `toolChecksPath :: SealPaths -> FilePath` → `<state>/tool-checks.json`,
   mode 0600, written through the same atomic helper as the other state files.
+  **0600 is set explicitly** (`setFileMode`), not inherited: `Paths.hs` creates
+  `config/` and `state/` umask-governed, so the mode is not 0600 by default.
 - `state` is a closed four-value word: `ok`, `missing`, `missing_on_path`, `unknown`.
 - `message` is stored **as rendered**, so the health row and the machines page
   render the same sentence without a second catalog on the client.
@@ -451,6 +469,13 @@ Both refuse an unknown machine (404) and neither mutates `machines.toml`.
 Because `mkMachineName "local"` **refuses** (Config/Machines.hs:121-122), both
 routes special-case `"local"` to `localMachineName` (Machines.hs:104) *before*
 parsing — the same shape `handleMachineTest` already uses at API.hs:2814.
+
+`POST .../tools` takes **no request body**: the need list is `requiredTools`
+computed at the wiring site (§3), never anything the caller sent. It opens one
+SSH connection (or a `local` shell) per call, so it carries a **single-flight
+ceiling** — a second concurrent call for the same machine returns 429 rather
+than spawning another ssh — matching the posture of the existing
+`POST .../test` (a security-review medium risk; not a regression, just stated).
 
 ### 6.3 System health
 
@@ -679,6 +704,12 @@ resolved machine name from `dispatchOn` (Dispatch.hs:92-96 returns
 merge below. No new seam; the web setup-repo path goes through the same
 dispatcher, so it is covered too.
 
+`orRecorded` is **text from an opcode result**, so it is validated before it can
+land in a 0600 gateway file: the tool must parse to a `ToolId` from the closed
+catalog, and `found_at` must be a bounded absolute path (rejecting anything
+else → `Nothing`). `toolFactFromRecorded` does that, and a rejected fact writes
+nothing.
+
 **The merge is per tool, not per machine.** A single-fact record must not erase
 a prior full result: `recordToolFact :: SealPaths -> MachineName -> ToolId ->
 ToolStatus -> IO ()` updates **one** tool's entry in that machine's list. Every
@@ -714,7 +745,21 @@ Controls the Security reviewer should confirm on this revision: (a) the probe
 command is built only from catalog names, so no operator or model text reaches
 it; (b) the new `POST` is behind `accessControlMiddleware` and does not mutate
 `machines.toml`; (c) the state file is 0600 under `~/.seal/state` and no opcode
-reads or writes it; (d) no secret is in the probe output or the recorded file.
+reads or writes it; (d) no secret — and **no raw child-process output** — is in
+the probe output, the recorded file or the health payload (hence the classified
+`UnreachableWhy`, §4.3).
+
+The health payload carries `found_at` paths and rendered messages from every
+checked machine. That is fine for the single-operator passkey gate this ships
+with; a future change to multi-viewer viewing must re-review it.
+
+**Security review, round 3: APPROVED**, with those four controls confirmed
+against `Server.hs:69-79` (every `api:` route is wrapped by
+`accessControlMiddleware`; the bypass list is `passkeyAllow` only), `Paths.hs:104`,
+`Remote.hs:536` and the opcode registry. Its two medium risks — raw stderr in
+`tpUnreachable`, and no rate ceiling on the new POST — are addressed above, and
+its four implementation-time mitigations are folded into §4.3, §5, §6.2 and
+§8.3.
 
 ## 10. Rollout — four PRs, split by seam
 
@@ -824,12 +869,14 @@ Round 2: Architect NEEDS_REVISION, CTO NEEDS_REVISION, Security **errored
 again** (a locked keyfile, unrelated to this design — the reviewer process
 cannot open `~/.seal/keys/machines/askpass`).
 
-**The gate has not passed.** Every round-1 and round-2 finding is addressed in
-this revision, but the Security verdict does not exist for either round, and
-three of five verdicts are missing in total. The design's four security-relevant
-controls are stated in §9 and were checked by the orchestrator against
-`Server.hs`, `API.hs`, `Paths.hs` and the opcode registry — but an orchestrator
-check is not a reviewer verdict, and this document does not claim one.
+Round 3: **Security APPROVED** (run alone; the two earlier errors were a
+locked keyfile from parallel-agent contention, not the design).
+
+**The gate has not passed yet.** Every round-1 and round-2 finding is addressed
+in this revision, and Security has approved — but the Architect and CTO
+returned NEEDS_REVISION on revision 2 and have not yet re-reviewed revision 3,
+and the PM and Designer approved the direction at revision 1 and have not seen
+revisions 2–3. Round 4 re-runs those four.
 
 ## 15. Not designed (declared, not hidden)
 
