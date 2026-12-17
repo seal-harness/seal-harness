@@ -151,7 +151,11 @@ test passes unchanged.
 - [design 4b] `provider_type = ""` → `Left` (not "absent").
 - [design 4c] `provider_type = "Ollama"` (wrong case) → `Left`.
 - [design 4d] `resolvedKind` on a `Left` → `Nothing`; `configuredCustomProviderNames`
-  on such a name is not configured.
+  on such a name is not configured. (4d's **third** clause —
+  `providerAuthStatusByName` → `"none"` — is **WU4's**, see there:
+  `providerAuthStatusByName` lives in `API.hs:5538` and is **not exported**
+  (`module Seal.Gateway.API` export list), so it can only be asserted over
+  HTTP, in WU4's `ApiProviders*.hs` files.)
 - [design 8b] `instanceKind` on a section key failing `validateProviderName`
   (e.g. `my_endpoint`) → `Left` — it must **not** fall through to the
   OpenAI-compatible default (the round-3 security finding).
@@ -209,9 +213,6 @@ build still passes (`grep -rn providerTypeForName src/ test/` → no hits),
   Cloud needs an API key") — never a keyless client pointed at `ollama.com`.
 - [design 6e] A `VaultLocked` (or no vault handle) on a non-cloud address
   resolves **keyless** rather than erroring.
-- [design 6f] `providerAuthStatusByName` probes first: key present → `"api-key"`
-  (both host kinds); locked → `"vault-locked"`; no key → `"keyless"` on a
-  non-cloud host and `"none"` on a cloud host.
 - [design 7] `resolveProviderByName` for an OpenAI-compatible instance is
   unchanged (guard: still requires a key) — the existing test stays green.
 - [design 8] Vault injectivity: an Ollama instance reads
@@ -235,12 +236,16 @@ stored, on **any** host (design §4.2: a stored key IS sent — `withHeaders`,
 the host decide: `hostKindFor baseUrl == OhCloud` → `Left` ("needs an API key");
 otherwise keyless. The cloud test is `hostKindFor` — **not** `ollamaNeedsKey`;
 a `VaultLocked` on a non-cloud address degrades to keyless rather than
-erroring. Then dispatch in `resolveProviderByName` on `instanceKind`, make
-`configuredCustomProviderNames` kind-aware, and make `providerAuthStatusByName`
-probe-first (§4.3).
+erroring. Then dispatch in `resolveProviderByName` on `instanceKind` and make
+`configuredCustomProviderNames` kind-aware.
 
-**Done when**: design tests 5-9 (incl. 6b-6f, 8b, 8c) are green, existing `resolveProviderByName` tests green,
-`make check` green.
+`providerAuthStatusByName` is **not** touched in WU2 — it lives in
+`API.hs:5538`, is not exported, and its tests (design **6f**, and 4d's third
+clause) can only be written against the HTTP surface. It and those tests belong
+to **WU4**.
+
+**Done when**: design tests 5-9 (incl. 6b-6e, 8b, 8c) are green, existing
+`resolveProviderByName` tests green, `make check` green.
 
 ---
 
@@ -302,8 +307,12 @@ and the tests named in File-scope discipline.
 
 ## WU4 — the gateway surface
 
-**Files**: `src/Seal/Gateway/API.hs` (the sites listed in File-scope discipline),
-`test/Seal/Gateway/ApiProvidersSpec.hs`, `test/Seal/Gateway/ApiProvidersReadinessSpec.hs`.
+**Files**: `src/Seal/Gateway/API.hs` (the sites listed in File-scope discipline —
+including `providerAuthStatusByName` at `:5538`),
+`test/Seal/Gateway/ApiProvidersSpec.hs`,
+`test/Seal/Gateway/ApiProvidersReadinessSpec.hs` (design 6f and 4d's third
+clause are asserted here: `providerAuthStatusByName` is not exported, so the
+HTTP surface is the only place they can live).
 
 **RED** — design test numbers in brackets:
 
@@ -328,6 +337,12 @@ and the tests named in File-scope discipline.
   and the new-session provider list offers it.
 - [design 19c] `PUT /api/providers/arrakis-ollama {base_url, default_model}` →
   200 and both are stored.
+- [design 6f] `providerAuthStatusByName` probes first, asserted over HTTP via
+  `authStatus` in `GET /api/providers/all`: key present → `"api-key"` (both
+  host kinds); locked → `"vault-locked"`; no key → `"keyless"` on a non-cloud
+  host and `"none"` on a cloud host.
+- [design 4d, third clause] an instance whose `provider_type` is unresolvable
+  reports `authStatus: "none"` (the row must not read as set up).
 - [design 20] A config with `provider_type = "ollama"` decodes and loads; a
   config with no `provider_type` anywhere loads byte-identically to today. **The
   fixture is built inline** (`T.unlines`, as `FileSpec.hs:426+` does — no
@@ -348,11 +363,15 @@ and the tests named in File-scope discipline.
 - `readinessFields :: Maybe OllamaReadiness -> Bool -> ReadinessKeyCasing -> [Pair]`
   (`isOllama` from the kind); `providerDetailJsonFor` guard uses it and drops
   the `|| name == "ollama"` special case.
-- `providerAuthStatusByName` is kind-aware.
+- `providerAuthStatusByName` is kind-aware and **probe-first** (§4.3) — it is
+  not exported, so its tests are the HTTP ones listed above.
+- `providerInfoJson` (`API.hs:5427`, readinessFields's second caller) and its
+  caller at `API.hs:987-989` are updated with `readinessFields` — compile-forced,
+  named so the enumeration is complete.
 - The four `adOllamaReadiness` call sites become per-name lookups for Ollama-kind
   names only; the create/update replies use the created/updated name.
 
-**Done when**: design tests 14-20 green; `make check` green.
+**Done when**: design tests 14-20 green (plus 6f and 4d's third clause, asserted over HTTP); `make check` green.
 
 ---
 
