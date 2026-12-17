@@ -288,7 +288,12 @@ mirror — one arm each), `src/Seal/Gateway/OpenApi.hs` (exhaustive match on
   fail the test if called); an unchecked machine → `null`.
 - neither mutates `machines.toml`; `"local"` is special-cased to
   `localMachineName` before `mkMachineName` parsing (which refuses `local`).
-- a second concurrent POST for the same machine → **429** with the pinned text.
+- a second concurrent POST for the same machine → **429** with the pinned text
+  (*"A tools probe is already running on tokyo."* / *"…on this machine."*). This
+  sentence is design-sanctioned (rev 3, round-4 finding B1) but is **new
+  user-visible copy** that the requirements' "What the user sees" does not
+  list; the plan carries it, and flags it here for the operator to confirm or
+  drop the ceiling.
 - an unsaved machine is not recorded.
 
 **GREEN**: `handleMachineToolsPost` / `handleMachineToolsGet`, the single-flight
@@ -347,9 +352,11 @@ SetupApiSpec.hs:708), `toolsCheck`.
 
 **RED**: `detailFor` for the three codes with the pinned strings; `ORDER`/`LABELS`
 gain `tools`; the Tools list store maps `ToolStatus` → a row (mark ✓/✗/? ,
-command name, message) and has **no "Not in use" row**.
-
-**GREEN**: the store, the decoders, the three `detailFor` cases.
+command name, message) and has **no "Not in use" row**;
+**Done #11 at the core** — the store's view model exposes the result's
+`checkedAt` as a formatted **"last result" time**, and exposes it as
+**"never checked"** (not a time) when the GET returned `null`; each row exposes
+its own `tsCheckedAt` so a per-tool time cannot be lost.
 
 ### U11 — the views: MachineRow, Check tools, the health row link
 
@@ -378,9 +385,14 @@ is the single `path`/`request` helper; `testMachine` is at `:168`). U10 adds the
   a session still starts on that machine (Done #9 — the session half is a
   backend assertion, so U7 also asserts that a machine with a recorded missing
   tool is still selectable and a session can be created on it);
+- **Done #11 at the view** — the Tools list renders the *"Last result: …"*
+  footer from `checked_at`; a machine never checked renders **"Not checked"**
+  and no time; after a Check tools the footer updates;
 - the health row's three codes and its link to Settings › Machines;
 - **the unsaved machine** (`NewMachineEditor.tsx`) shows the result with the
-  pinned line *"Not saved yet, so this result is not kept."* and records nothing;
+  pinned line *"Not saved yet, so this result is not kept."* and records nothing
+  — a place the control appears beyond "a machine's row", still Settings ›
+  Machines and still an explicit press, flagged for the operator;
 - **a probe that could not reach the machine** renders *"Seal could not reach
   ${machine}: ${why}. Nothing here says a tool is missing."* above an
   all-`unknown` list — reachable from the Check tools button (the Test
