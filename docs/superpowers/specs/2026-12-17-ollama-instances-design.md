@@ -23,7 +23,10 @@
 **Status**: round 2 (revised after the round-1 Design Review Gate; see
 `2026-12-17-ollama-instances-triage.md`).
 **Requirements**: `docs/superpowers/requirements/2026-12-17-ollama-instances-requirements.md`
-(approved 2026-12-17, frozen).
+(approved 2026-12-17, frozen) + amendment **A1**
+(`2026-12-17-ollama-instances-requirements-amendments.md`, operator-approved
+2026-12-17: a remote instance shows Running / No models / Status unknown —
+"Not running" dropped, because a remote refusal is `RdUnknown` by design).
 **Branch**: `feat/typed-provider-instances`
 
 > Every decision below is measured against the frozen requirements. Where a
@@ -819,7 +822,7 @@ machine claim, and `RdNoFittingModel` is withheld for `OhOtherHost` (§5.4).
 |---|---|
 | `provider_type = "foo"` or `""` | **the row is absent from the Providers list and the picker.** `resolvedKind` → `Nothing` → no readiness keys; `providerAuthStatusByName` → `"none"`; `kindLabel` → `"unknown"`; `isCustom` is false and `auth` is `"none"`, so `isSetUp` is false — and `ProvidersPage` renders only `setUp` rows (`ProvidersPage.tsx:22,38`). `POST /api/providers/:name/test` answers 200 `ok:false` with `cause: "provider-unresolved"`, which the UI renders as **"Seal could not use this provider's saved settings."** (`providers.ts:64` — `provider-unresolved` *is* in `TEST_FAILURES`). A chat turn fails with `instanceKindError`'s sentence naming the value and the two that work. The section stays in `config.toml`, so the operator's edit is not lost — it is simply not offered |
 | `provider_type = "ollama"`, no `base_url` | same row treatment (absent from the list and the picker, `isSetUp` false); `resolveOllamaInstance` → "the Ollama provider \"x\" needs an address" — no request is made; the test reports `cause: "provider-unresolved"` → the same sentence |
-| Ollama instance, daemon down | `RdUnknown` / `RdNotRunning` — never a claim about a machine Seal cannot see |
+| Ollama instance, daemon down | **`RdUnknown`** ("Status unknown") — never a claim about a machine Seal cannot see. Not `RdNotRunning`: that state is loopback-only (`OllamaReadiness.hs:133-135`), and requirement amendment **A1** (2026-12-17) fixed Decision taken 1's list to say so |
 | Built-in `ollama` section with `provider_type` | ignored; the name wins |
 
 Both config errors are reachable only by hand-editing the file, never through
@@ -926,6 +929,10 @@ this reason.
     this machine's RAM → `RdReady n`, **never** `RdNoFittingModel`.
 11. The same tags with `OhDefaultLoopback` → `RdNoFittingModel` (guard: the
     local behaviour is unchanged).
+11b. **An `OhOtherHost` refusal is `RdUnknown`, not `RdNotRunning`** (guard for
+     amendment **A1** and for the existing test
+     `OllamaReadinessSpec.hs:38-40`). A remote instance whose daemon is down
+     reads "Status unknown" — the approved behaviour.
 12. Two instances at two addresses get two answers: one ready, one not — the
     cache is keyed per NAME (§5.1). **Plus:** `oprReadiness name` for a name
     whose kind is NOT Ollama → `RdPending` and **no request** (the listener

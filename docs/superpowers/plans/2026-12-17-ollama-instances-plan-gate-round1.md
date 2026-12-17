@@ -79,3 +79,35 @@ not change — and a design note cannot correct a frozen baseline.
 | NEW REQUIREMENT | 0 |
 
 Round 2 goes to three **fresh** reviewer instances on the revised plan.
+
+---
+
+# Plan Review Gate — round 2 (fresh reviewer instances)
+
+| Reviewer | Verdict |
+|---|---|
+| Completeness | **FAIL** — 2 blocking issues |
+| Scope & Alignment | **FAIL** — 2 blocking issues |
+| Feasibility | timed out (600 s) |
+
+Round 1's two blockers were confirmed closed. Round 2 found four more.
+
+| # | Finding | Reviewer | Bucket | Action |
+|---|---|---|---|---|
+| 1 | Design test 6f had no home: `providerAuthStatusByName` (`API.hs:5538`) is **not exported** (`module Seal.Gateway.API` export list), so it can only be asserted over HTTP — WU2's Files could not host it | Completeness B1 | IN SCOPE | WU2 no longer touches it; **WU4 owns** 6f + its Files name `:5538` |
+| 2 | Design 4d's third clause (`providerAuthStatusByName → "none"`) was dropped from the plan | Completeness B2 | IN SCOPE | moved to WU4 with 6f |
+| 3 | Constraint 1's **"stored"** half had no test: no WU4 test POSTs `api_key` for `type:"ollama"` and asserts it lands at `PROVIDER_APIKEY_<NAME>`; no WU5 test asserts `newProviderBody` includes the typed key | Scope B2 | IN SCOPE | added design 15b (WU4) + the WU5 body assertion |
+| 4 | Decision taken 1 lists **"Not running"** among what a remote instance shows, but a remote refusal is `RdUnknown` by design (`OllamaReadiness.hs:133-135`, asserted by `OllamaReadinessSpec.hs:38-40`) | Scope B1 | **NEW REQUIREMENT → operator** | **Amendment A1** approved 2026-12-17: the list reads Running / No models / Status unknown. Classifier unchanged. Guard test 11b added |
+| 5 | `providerInfoJson` (`API.hs:5427`) and its caller `:987-989` missing from WU4's enumeration | Completeness note | IN SCOPE | named |
+| 6 | WU3's per-key slots + global ceiling + per-name cache is heavier than Constraint 2 requires; a URL-keyed map would do | Scope note | IN SCOPE (kept) | kept: per-name is the stricter reading of Constraint 2 and needs no exception |
+
+## Round 2 counts
+
+| Bucket | Count |
+|---|---|
+| IN SCOPE — plan defect | 5 |
+| NEW REQUIREMENT (operator sign-off) | 1 (amendment A1) |
+| CONSTRAINT CORRECTION | 0 |
+| PRE-EXISTING | 0 |
+
+Round 3 goes to three **fresh** reviewer instances on the fully revised plan.

@@ -1,7 +1,7 @@
 # Ollama instances — Implementation Plan
 
 **Design**: `docs/superpowers/specs/2026-12-17-ollama-instances-design.md` (round 5, gate passed)
-**Requirements**: `docs/superpowers/requirements/2026-12-17-ollama-instances-requirements.md` (frozen)
+**Requirements**: `docs/superpowers/requirements/2026-12-17-ollama-instances-requirements.md` (frozen) + **amendment A1** (`2026-12-17-ollama-instances-requirements-amendments.md`): a remote instance shows Running / No models / Status unknown, never "Not running" — a remote refusal is `RdUnknown` by design.
 **Gate record**: `docs/superpowers/specs/2026-12-17-ollama-instances-triage.md`
 **Branch**: `feat/typed-provider-instances`
 **Date**: 2026-12-17
@@ -266,6 +266,8 @@ and the tests named in File-scope discipline.
   not fit in this machine's RAM → `RdReady n`, **never** `RdNoFittingModel`.
 - [design 11] The same tags with `OhDefaultLoopback` → `RdNoFittingModel`
   (guard).
+- [design 11b] An `OhOtherHost` refusal is `RdUnknown`, **not** `RdNotRunning`
+  (guard for amendment A1 and for `OllamaReadinessSpec.hs:38-40`).
 - [design 12] Two instances at two addresses get two answers: one ready, one
   not — the cache is keyed per NAME. Plus: `oprReadiness name` for a name whose
   kind is NOT Ollama → `RdPending` and **no request** (the listener asserts zero
@@ -322,6 +324,12 @@ HTTP surface is the only place they can live).
   what was sent.
 - [design 15] Same with no `api_key` and the vault **closed** → 201; nothing is
   stored.
+- [design 15b — Constraint 1, "stored" half] POST `type:"ollama"` **with**
+  `api_key` → the vault holds it at **`PROVIDER_APIKEY_ARRAKIS_OLLAMA`**
+  (`vaultKeyNameForName name`), never at `OLLAMA_API_KEY`; and the reply
+  echoes no key. Without this, `resolveCreateTarget` could store under the
+  built-in's key name and every other test would still pass — the key would be
+  silently stored where `resolveOllamaInstance` never looks.
 - [design 16] `GET /api/providers/all` emits the instance with `type: "ollama"`
   and its `readiness`; a custom OpenAI-compatible instance still emits neither.
 - [design 16b] `POST /api/providers/arrakis-ollama/test` reads the daemon's
@@ -398,6 +406,9 @@ There is no existing UI test for either component.
 - [design 22b] `newProviderBody` on the instance branch sends the typed address
   **verbatim** — `http://arrakis.local:11434` comes back unchanged, with no
   `/v1` appended.
+- [design 22b — Constraint 1, "stored" half] `newProviderBody` on the instance
+  branch includes `api_key` when one was typed and omits the field when not
+  (`{...}` vs `{api_key: 'k'}`), so "typed in the form" reaches the gateway.
 - [design 22c] `changeProblem` refuses an empty address **for an Ollama
   instance** (scoped: `p.type === 'ollama' && p.name !== 'ollama'`), and a
   generic `openai-compatible` instance's behaviour is **unchanged** (guard —

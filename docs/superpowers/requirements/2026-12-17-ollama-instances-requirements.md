@@ -17,8 +17,11 @@ not preferences; changing one is a scope change request.
 1. **A remote instance makes no RAM-fit claim.** "No model fits" is decided by
    comparing a model's size against `readTotalRam` — this machine's RAM, which
    is the wrong machine for a daemon on another host. A remote instance shows
-   Running / No models / Not running / Status unknown and never "No model fits".
+   Running / No models / Status unknown and never "No model fits".
    The local (loopback) Ollama keeps today's behaviour.
+   **Amended 2026-12-17 — see
+   `2026-12-17-ollama-instances-requirements-amendments.md` A1** ("Not running"
+   dropped from the list: a remote refusal is `RdUnknown` by design).
 2. **An Ollama instance requires a default model at creation** — the same rule
    OpenAI-compatible instances follow today.
 3. **The dropdown wording is "Ollama (another machine)"**, parallel to today's
