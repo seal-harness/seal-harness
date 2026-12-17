@@ -55,8 +55,8 @@ import Seal.Config.Paths
 import Seal.Config.Security
   ( CredentialFileConfig (..), SecurityConfig (..), UntrustedExecFileConfig (..)
   , LocalExecutionRefusal (..), WriteMode (..), allowLocalhostFromSecurity
-  , defaultSecurityConfig, loadSecurityConfig, saveSecurityConfig
-  , updateAllowLocalhostSection, updateVaultKeySection )
+  , defaultSecurityConfig, loadSecurityConfig, restoreUntrustedExecSection
+  , saveSecurityConfig, updateAllowLocalhostSection, updateVaultKeySection )
 import Seal.Core.Types (ModelId (..), mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp, unreadableSecurityConfig)
 import Seal.Gateway.AccessControl
@@ -449,6 +449,19 @@ spec = describe "Seal.Gateway.Setup API" $ do
         raw <- BL.readFile (machinesFilePath (hPaths h))
         raw `shouldSatisfy` contains "default = \"builder\""
 
+    -- WU-3: a machine deleted between the write and the re-check must not leave
+    -- local off with nothing to run on: the section is restored and the answer
+    -- is 422 no_working_machine.
+    it "a machine deleted mid-request restores the section and answers 422" $
+      withHarness defaultHarness { hcDeleteAfterWrite = True } $ \h -> do
+        (status, _, body) <- runAppBody (hApp h)
+          =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": false}"
+        statusCode status `shouldBe` 422
+        body `shouldSatisfy` contains "\"code\":\"no_working_machine\""
+        -- The previous section is back: no marker, so the choice can be made again.
+        Right sec <- loadSecurityConfig (securityFilePath (hPaths h))
+        fmap uefcLocalExecutionRecorded (scUntrustedExec sec) `shouldBe` Nothing
+
     it "400: a malformed body or a missing field" $
       withHarness defaultHarness $ \h -> do
         r1 <- runApp (hApp h) =<< postJson "/api/setup/local-execution" [] "not json"
@@ -716,6 +729,9 @@ data HarnessConfig = HarnessConfig
     -- ^ How many machines the record callback treats as reached.
   , hcRecordFails :: Bool
     -- ^ The local-execution writer fails (the 500 test).
+  , hcDeleteAfterWrite :: Bool
+    -- ^ The machine disappears between the write and the re-check (the
+    -- delete-race case): the first check sees it, the re-check does not.
   }
 
 defaultHarness :: HarnessConfig
@@ -735,6 +751,7 @@ defaultHarness = HarnessConfig
   , hcSecurityUnreadable = False
   , hcReached = 0
   , hcRecordFails = False
+  , hcDeleteAfterWrite = False
   }
 
 data Harness = Harness
@@ -1169,18 +1186,31 @@ recordLocalExecution
 recordLocalExecution config paths secRef allow
   | hcRecordFails config = pure (Left "could not write /home/someone/.seal/security.toml")
   | otherwise = do
+      loadedBefore <- loadSecurityConfig (securityFilePath paths)
+      let previous = case loadedBefore of
+            Right sec0 -> scUntrustedExec sec0
+            Left _ -> Nothing
+          reachedFirst = hcReached config > 0 || hcDeleteAfterWrite config
+          decide cfg = case scUntrustedExec cfg of
+            Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
+            _ | not allow && not reachedFirst -> Left LocalExecutionNoMachine
+            _ -> Right allow
       written <- updateAllowLocalhostSection (securityFilePath paths) decide
       case written of
-        Right (Right value) -> do
-          loaded <- loadSecurityConfig (securityFilePath paths)
-          case loaded of
-            Right fresh -> writeIORef secRef (Right fresh)
-            Left _ -> pure ()
-          pure (Right (Right value))
-        Right (Left r) -> pure (Right (Left r))
         Left err -> pure (Left err)
-  where
-    decide cfg = case scUntrustedExec cfg of
-      Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
-      _ | not allow && hcReached config == 0 -> Left LocalExecutionNoMachine
-      _ -> Right allow
+        Right (Left r) -> pure (Right (Left r))
+        Right (Right value) -> do
+          -- The delete race: hcDeleteAfterWrite makes the re-check see zero
+          -- reached machines, so the writer must restore the previous section
+          -- and refuse with no_working_machine.
+          let stillReached = if hcDeleteAfterWrite config then 0 else hcReached config
+          if not value && stillReached == 0
+            then do
+              _ <- restoreUntrustedExecSection (securityFilePath paths) previous
+              pure (Right (Left LocalExecutionNoMachine))
+            else do
+              loaded <- loadSecurityConfig (securityFilePath paths)
+              case loaded of
+                Right fresh -> writeIORef secRef (Right fresh)
+                Left _ -> pure ()
+              pure (Right (Right value))

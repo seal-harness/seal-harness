@@ -24,7 +24,7 @@ import Seal.Config.Security
   , VaultKeyFields (..), WriteMode (..), hasLegacyLayout, loadSecurityConfig
   , gatewayConfigFromSecurity, openUniqueTemp, saveSecurityConfig, tomlKeyPaths
   , untrustedExecConfigFromSecurity, updateAccessControlSection
-  , LocalExecutionRefusal (..), updateAllowLocalhostSection
+  , LocalExecutionRefusal (..), updateAllowLocalhostSection, restoreUntrustedExecSection
   , updateSecurityConfig, updateVaultKeySection )
 import Seal.Gateway.Config
   ( GatewayConfig (..), PartialGatewayConfig (..), defaultGatewayConfig )
@@ -412,6 +412,29 @@ spec = describe "Seal.Config.Security" $ do
             Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
             _ -> Right False
         result `shouldBe` Right (Left LocalExecutionRecorded)
+
+  describe "restoreUntrustedExecSection" $ do
+
+    it "puts a previous section back exactly, marker included" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        TIO.writeFile path "[untrusted_execution]\nallow_localhost = true\n"
+        -- The writer records the choice...
+        _ <- updateAllowLocalhostSection path (\_ -> Right False)
+        -- ...and the delete-race rollback puts the pre-request section back.
+        restoreUntrustedExecSection path (Just (UntrustedExecFileConfig True False))
+          `shouldReturn` Right ()
+        Right cfg <- loadSecurityConfig path
+        scUntrustedExec cfg `shouldBe` Just (UntrustedExecFileConfig True False)
+
+    it "a restored absent section stays absent, so the choice can be made again" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        TIO.writeFile path "vault_key_type = \"x25519\"\n"
+        _ <- updateAllowLocalhostSection path (\_ -> Right False)
+        restoreUntrustedExecSection path Nothing `shouldReturn` Right ()
+        Right cfg <- loadSecurityConfig path
+        scUntrustedExec cfg `shouldBe` Nothing
 
   describe "updateVaultKeySection" $ do
 

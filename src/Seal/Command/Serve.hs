@@ -91,7 +91,7 @@ import Seal.Security.EnrollmentGrant (GrantSource (..))
 import Seal.Config.Security
   ( AccessControlFileConfig (..), SecurityConfig (..), UntrustedExecFileConfig (..)
   , LocalExecutionRefusal (..), allowLocalhostFromSecurity, gatewayConfigFromSecurity
-  , loadSecurityConfig, updateAllowLocalhostSection )
+  , loadSecurityConfig, restoreUntrustedExecSection, updateAllowLocalhostSection )
 #if defined(REMOTE_ONLY_UNTRUSTED)
 -- Only the hardened boot path runs the check (see its call site), so these are
 -- unused — and unused imports are errors under -Werror — in a default build.
@@ -923,31 +923,59 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adSetup = SetupDeps
             { sdProvision = defaultProvisionDeps paths
             , sdRecordLocalExecution = \allow -> do
-                mc <- loadMachinesConfig paths
-                let reached = case mc of
-                      Left _ -> 0
-                      Right c ->
-                        length (reachedMachines c
-                          (resolveMachines (allowLocalhostFromSecurity secCfg) paths c))
-                    -- The record and the reached check are both inside the
-                    -- writer's callback, so the check and the write are one
-                    -- critical section.
-                    decide secCfg0 = case scUntrustedExec secCfg0 of
-                      Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
-                      _ | not allow && reached == 0 -> Left LocalExecutionNoMachine
-                      _ -> Right allow
-                written <- updateAllowLocalhostSection (securityFilePath paths) decide
-                case written of
+                let countReached = do
+                      mc <- loadMachinesConfig paths
+                      pure $ case mc of
+                        Left _ -> 0
+                        Right c ->
+                          length (reachedMachines c
+                            (resolveMachines (allowLocalhostFromSecurity secCfg) paths c))
+                reached <- countReached
+                -- Read the section we may have to put back. If the file cannot
+                -- be read at all, do not start: a rollback with no remembered
+                -- section would delete a pre-existing one.
+                loadedBefore <- loadSecurityConfig (securityFilePath paths)
+                case loadedBefore of
                   Left err -> pure (Left err)
-                  Right (Left refusal) -> pure (Right (Left refusal))
-                  Right (Right value) -> do
-                    -- The running gateway's view, so the new-machine picker
-                    -- stops offering `local` without a restart.
-                    loaded <- loadSecurityConfig (securityFilePath paths)
-                    case loaded of
-                      Right fresh -> writeIORef secRef (Right fresh)
-                      Left _ -> pure ()
-                    pure (Right (Right value))
+                  Right sec0 -> do
+                    let previous = scUntrustedExec sec0
+                        -- The reached count is taken before the write, and the
+                        -- marker/refusal check is inside the writer's lock; the
+                        -- pair is not one critical section (the machine-delete
+                        -- lock is a different lock). The re-check below is what
+                        -- covers the gap.
+                        decide secCfg0 = case scUntrustedExec secCfg0 of
+                          Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
+                          _ | not allow && reached == 0 -> Left LocalExecutionNoMachine
+                          _ -> Right allow
+                    written <- updateAllowLocalhostSection (securityFilePath paths) decide
+                    case written of
+                      Left err -> pure (Left err)
+                      Right (Left refusal) -> pure (Right (Left refusal))
+                      Right (Right value) -> do
+                        -- The delete race: a concurrent delete of the last
+                        -- reached machine between the check and the re-check
+                        -- leaves local off with nothing to run on. Put the
+                        -- section back and refuse; if the restore itself fails,
+                        -- say so with a 500 rather than claiming the operator
+                        -- may choose again. (The locks are not nested, so this
+                        -- narrows the window; it does not close it.)
+                        stillReached <- countReached
+                        if not value && stillReached == 0
+                          then do
+                            restored <- restoreUntrustedExecSection
+                              (securityFilePath paths) previous
+                            pure $ case restored of
+                              Left err -> Left err
+                              Right () -> Right (Left LocalExecutionNoMachine)
+                          else do
+                            -- The running gateway's view, so the new-machine
+                            -- picker stops offering `local` without a restart.
+                            loaded <- loadSecurityConfig (securityFilePath paths)
+                            case loaded of
+                              Right fresh -> writeIORef secRef (Right fresh)
+                              Left _ -> pure ()
+                            pure (Right (Right value))
             , sdResolveProvider = \name model -> do
                 mh' <- readIORef (vrHandleRef rt)
                 cfg' <- loadRuntimeConfig cfgPath
