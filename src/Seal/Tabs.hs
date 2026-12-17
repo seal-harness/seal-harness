@@ -152,7 +152,7 @@ persistIf h r = do
 -- the given kind at the lowest free slot. Sources the 'SessionId' only from
 -- server-validated contexts (the caller passes @smId meta@ from a
 -- 'SessionMeta' loaded by 'loadSessionMeta' / minted by 'newSession' — never
--- a raw client string). Failure (@Left "tab list full (36 slots)"@ or
+-- a raw client string). Failure (@Left "tab list full (… slots)"@ or
 -- @Left "tab ref already bound"@ from a concurrent insert) is logged to
 -- stderr (ids + error only — no session content) and does NOT propagate;
 -- the tab is a UI affordance, not a correctness requirement. Shared by the
