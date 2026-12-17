@@ -853,6 +853,79 @@ specWith sharedStateDir = do
             pcDefaultModel p `shouldBe` Just "qwen4"
             pcBaseUrl p `shouldBe` Just "http://arrakis.local:11434"
 
+  it "14b: POST type=ollama with NO default_model does not seed one (no llama3.2 fallback written)" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      req <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("arrakis-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= ("http://arrakis.local:11434" :: T.Text)
+          ]))
+      (status, _) <- runAppBody app req
+      status `shouldBe` 201
+      eCfg <- loadRuntimeConfig (cfgRoot </> "config.toml")
+      case eCfg of
+        Left e -> expectationFailure ("config load failed: " <> T.unpack e)
+        Right cfg -> (pcDefaultModel =<< Map.lookup "arrakis-ollama" (rcProviders cfg))
+                       `shouldBe` Nothing
+
+  it "14c: the create reply carries the CREATED name's readiness, not the built-in ollama's" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      deps0 <- mkProviderTestDeps tmp cfgRoot vault
+      -- the seam answers per NAME: "arrakis-ollama" is Ready 2, anything else
+      -- (incl. the literal "ollama") is Pending. A reply built from the
+      -- built-in's value would read "pending".
+      let deps = deps0 { adOllamaReadiness = \n ->
+                    pure (if n == "arrakis-ollama" then RdReady 2 else RdPending) }
+      req <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("arrakis-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= ("http://arrakis.local:11434" :: T.Text)
+          , "default_model" .= ("qwen4" :: T.Text)
+          ]))
+      (status, body) <- runAppBody (apiApp deps) req
+      status `shouldBe` 201
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          lookupK "readiness" o `shouldBe` Just (A.String "ready")
+          lookupK "readinessModels" o `shouldBe` Just (A.Number 2)
+        _ -> expectationFailure "expected a JSON object"
+
+  it "14d: the update reply carries the UPDATED name's readiness, not the built-in ollama's" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcProviders = Map.fromList
+            [ ("arrakis-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                                 , pcBaseUrl = Just "http://arrakis.local:11434"
+                                                 , pcModels = Nothing
+                                                 , pcProviderType = Just "ollama" }) ] }
+      vault <- makeFakeVaultRuntime []
+      deps0 <- mkProviderTestDeps tmp cfgRoot vault
+      let deps = deps0 { adOllamaReadiness = \n ->
+                    pure (if n == "arrakis-ollama" then RdReady 3 else RdPending) }
+      req <- testPut ["api", "providers", "arrakis-ollama"]
+        (A.encode (A.object [ "default_model" .= ("qwen5" :: T.Text) ]))
+      (status, body) <- runAppBody (apiApp deps) req
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> lookupK "readiness" o `shouldBe` Just (A.String "ready")
+        _ -> expectationFailure "expected a JSON object"
+
   it "15: POST type=ollama with no api_key and the vault CLOSED is 201 and stores nothing" $
     withSystemTempDirectory "seal-prov" $ \tmp -> do
       let cfgRoot = tmp </> "config"
@@ -904,6 +977,9 @@ specWith sharedStateDir = do
       ensureConfigRepo cfgRoot
       vault <- makeFakeVaultRuntime []
       deps0 <- mkProviderTestDeps tmp cfgRoot vault
+      -- the trailing slash is the point: a normalising implementation
+      -- (stripTrailingSlash / T.strip) would drop it
+      let typed = "http://arrakis.local:11434/"
       -- the readiness seam answers per NAME (WU3's signature); only the
       -- instance's own name is Ready 2
       let deps = deps0 { adOllamaReadiness = \n ->
@@ -913,7 +989,7 @@ specWith sharedStateDir = do
         (A.encode (A.object
           [ "name" .= ("arrakis-ollama" :: T.Text)
           , "type" .= ("ollama" :: T.Text)
-          , "base_url" .= ("http://arrakis.local:11434" :: T.Text)
+          , "base_url" .= (typed :: T.Text)
           , "default_model" .= ("qwen4" :: T.Text)
           ]))
       (createStatus, _) <- runAppBody app req
@@ -924,7 +1000,7 @@ specWith sharedStateDir = do
       case row of
         (o:_) -> do
           lookupK "type" o `shouldBe` Just (A.String "ollama")
-          lookupK "baseUrl" o `shouldBe` Just (A.String "http://arrakis.local:11434")
+          lookupK "baseUrl" o `shouldBe` Just (A.String typed)
           -- its OWN readiness, gated on the KIND (an instance is not named
           -- "ollama", so a name-gated readinessFields would emit neither key)
           lookupK "readiness" o `shouldBe` Just (A.String "ready")
