@@ -147,6 +147,7 @@ data ToolNeed = ToolNeed
   , tnScopes   :: ![ToolScope]  -- non-empty; two entries when BOTH planes need it
   , tnOptional :: !Bool     -- never a warning; listed only when its feature is in use
   }
+  deriving stock (Eq, Show)
 
 toolCommand    :: ToolId -> Text    -- "git", "gh", …
 toolCapability :: ToolId -> Text    -- the user-facing words; the ONLY home of them
@@ -209,7 +210,7 @@ list.
 
 ```haskell
 data InstallFacts = InstallFacts
-  { ifRepoCreds       :: [RepoCredential]   -- srCredential of every registered repo
+  { ifRepoCreds       :: ![RepoCredential]  -- srCredential of every registered repo
   , ifRemoteMachine   :: Bool               -- any non-local machine in machines.toml
   , ifSignalChannel   :: Bool               -- any channel with kind Signal
   , ifVaultKeyType    :: Maybe Text         -- security.toml vault_key_type
@@ -231,7 +232,12 @@ Consequences, because the requirements name them:
   `ifCodegraph :: Bool` (a `.codegraph` directory exists in the session workdir
   or the codegraph skill is autoloaded) and `ifBrowserAgent :: Bool` (a session
   has used `BROWSER_MANAGE`/`agent-browser`); either is `False` by default, so a
-  fresh install lists neither. **The requirements' sample block shows
+  fresh install lists neither. **These two are read per probe**, not cached at
+  boot (answering CTO Q2): the only install-wide facts cached at the wiring site
+  are the ones that cannot change mid-run (`ifRepoCreds`, `ifRemoteMachine`,
+  `ifSignalChannel`, `ifVaultKeyType`); the "in use" pair is recomputed each
+  time, so a session that starts using browser automation is seen by the next
+  check. **The requirements' sample block shows
   `– codegraph Not in use`, which contradicts its own normative rule and Done
   #8; the rule governs.** There is therefore no `–` mark (§6.4).
 - The same reading applies to `rsync`: the sample lists it on `tokyo`, but §3
@@ -295,26 +301,22 @@ data ToolStatus = ToolStatus
 data ToolProbe = ToolProbe
   { tpMachine     :: !MachineName  -- the smart-constructed name, not raw Text
   , tpCheckedAt   :: !UTCTime
-  , tpUnreachable :: !(Maybe UnreachableWhy)  -- classified, never raw stderr
+  , tpUnreachable :: !(Maybe UnreachableReason)  -- the EXISTING nullary type
   , tpTools       :: ![ToolStatus]   -- in catalog order
   }
   deriving stock (Eq, Show)
-
--- | WHY the probe could not run — a closed set, so no child-process output
--- reaches the state file or the health payload (security review, medium risk 1).
-data UnreachableWhy
-  = UrRefused           -- ssh could not connect / was refused
-  | UrHostKeyUnknown    -- the host key is not pinned
-  | UrAuthFailed        -- the machine refused Seal's key
-  | UrTimeout           -- the probe did not answer in time
-  | UrOther !Text       -- anything else, from a bounded allow-list of causes
-  deriving stock (Eq, Show)
 ```
+`tpUnreachable` reuses **`UnreachableReason`** (Tools/Exec/Machine.hs:122-131 —
+`UrConnectFailed`, `UrAuthRejected`, `UrHostKeyUnknown`, `UrProbeFailed`, …),
+which is nullary by construction and whose own comment says a free-text reason
+"would be the drift hazard typed payloads exist to kill". No new type, and no
+`UrOther !Text` arm: an unmapped `ExecError` becomes `UrProbeFailed`, so the
+"no raw child-process output" guarantee stays type-enforced.
+
 `tpUnreachable` is **not** `explain err`'s `Text`: `renderExecError` passes
 child stderr through verbatim for `ExecAuthFailed why` / `UeExec`
 (UntrustedIO.hs:269-280), and ssh's own errors routinely name the identity file
-and the askpass path. A classified `UnreachableWhy` (rendered by the server)
-keeps that out of a file and off a response.
+and the askpass path. `renderUnreachableReason` renders the sentence.
 
 The JSON keys are exactly `tool`, `state`, `where`, `found_at`, `message`, and
 each path key has one meaning: `where` is present only for `ok`; `found_at` only
@@ -335,7 +337,7 @@ shell without `command -v`) must not be reported as "everything is missing".
 
 ### 4.4 A probe that cannot run
 
-`tpUnreachable` is set (to a classified `UnreachableWhy`, §4.3) when the
+`tpUnreachable` is set (to an `UnreachableReason`, §4.3) when the
 transport fails (ssh refused, host key not pinned, command exited non-zero).
 Every tool is then `ToolUnknown`, never
 `ToolMissing`, and the list says **"could not reach the machine"** — it is not a
@@ -379,9 +381,10 @@ rather than a string check.
 - **local**: `/bin/sh -c` inheriting the gateway process's environment — the
   same way the local `uioShellExec` arm runs a command (UntrustedIO.hs:392).
   The runner is **constructed at the wiring site and passed in**, so a test
-  injects one instead of asserting the developer's own PATH (which is what an
-  unfaked local probe would do — `UntrustedIO.hs:392` is the opcode arm, not a
-  test seam).
+  injects one instead of asserting the developer's own PATH. It is built from
+  the untrusted-plane local executor (`runLocalFixedArgvEnv` /
+  `mkLocalUntrustedIO`, UntrustedIO.hs:392) — not `Seal.Tools.Exec.Local.runFixedArgv` —
+  so invariant 1 stays obvious to the implementer.
 
   Answering CTO Q3 explicitly: `local` reuses the gateway's environment
   **verbatim** — a `PATH` the operator set for the gateway is the answer — so
@@ -401,7 +404,7 @@ disagree at implementation time:
 
 ```haskell
 -- was: probeCommand :: Text   (a monomorphic CAF, MachineProbe.hs:92)
-probeCommandFor :: [ToolId] -> ShellCommand
+probeCommandFor :: [ToolId] -> Either Text ShellCommand
 
 -- was: probeMachineConnection :: RemoteRunner -> SshConfig -> IO ConnectionTest
 probeMachineConnection :: RemoteRunner -> SshConfig -> MachineName -> [ToolNeed]
@@ -474,9 +477,11 @@ saved machine only. The frontend `ConnectionTest` type (core/api/machines.ts:146
 gains `tools`.
 
 A new field means **every** site must carry it: the four `ConnectionTest`
-constructions inside `MachineProbe.hs` (172, 184, 187, 189) and every early
-return in `handleMachineTest` (API.hs:2908-2920 plus its 400/404 arms) —
-so `"tools": null` is a stable shape on every path, not only on success.
+constructions inside `MachineProbe.hs` (172, 184, 187, 189) and the two
+success-shaped payloads in `handleMachineTest` (API.hs:2905-2913 and
+2925-2932) — so `"tools": null` is a stable shape on every **machine-answered**
+path, not only on success. (The `errJson` arms at API.hs:2815-2819 have no
+`ConnectionTest` shape and are left as they are.)
 
 ### 6.2 Two routes, and the read path
 
@@ -503,6 +508,11 @@ ceiling** — a second concurrent call for the same machine returns 429 rather
 than spawning another ssh — matching the posture of the existing
 `POST .../test` (a security-review medium risk; not a regression, just stated).
 
+The same ceiling governs the failed-op locate probe (§8.2): it takes the
+per-machine slot before spawning and releases it after. So a failing `SETUP_REPO`
+and a Check tools on one machine cannot put two ssh sessions in flight there —
+the loser is answered with the same 429 text and records nothing.
+
 ### 6.3 System health
 
 `Seal.Gateway.Health` gains a `tools` check that **reads the recorded state
@@ -510,7 +520,7 @@ only** — no probe, no network, no shell — which keeps the module's stated ru
 intact for every other check and adds exactly one reader:
 
 ```haskell
-_healthSources_tools :: IO (Maybe [ToolCheckSummary])
+_healthSources_tools :: IO (Maybe (Map MachineName ToolProbe))
 -- Nothing = no machine has ever been checked
 ```
 
@@ -644,10 +654,11 @@ no surface has to carry the catalog.
 
 ```haskell
 data MissingTool = MissingTool
-  { mtTool    :: ToolId
-  , mtMachine :: Text          -- the machine name, or "this machine"
-  , mtFoundAt :: Maybe Text
+  { mtTool    :: !ToolId
+  , mtMachine :: !(Maybe MachineName)  -- Nothing = "this machine" (local)
+  , mtFoundAt :: !(Maybe Text)
   }
+  deriving stock (Eq, Show)
 
 renderMissingTool :: MissingTool -> Text
 ```
@@ -697,6 +708,14 @@ file-explorer paths and changing them is not this feature's business.
 binary surfaces `Right` with `[exit code: 127]` and the command's stderr, which
 is what a local one already does. That is the honest result, not a named
 remedy — so the named remedy is the clone path's, below.
+
+The callers that read `Right _` as success and will now read a 127 that way are
+named here so the change is stated, not discovered: `ensureRemoteSessionWorkdir`
+(Workdir.hs:181-183), `uioProcessKill` (UntrustedIO.hs:1567-1569) and
+`tryCodegraphInit`'s `command -v` gate (Repo.hs:601-604). All three already
+tolerate a non-zero exit; PR 1 also updates the two places that still document
+the old rule: the comment block at RemoteSpec.hs:194-208 and `logRemoteResult`'s
+"(launch fail, exit 255, exit 127)" at Remote.hs:516.
 
 ### 8.2 A clone that hits 127 says which tool, and where it is
 
@@ -797,7 +816,7 @@ it; (b) the new `POST` is behind `accessControlMiddleware` and does not mutate
 `machines.toml`; (c) the state file is 0600 under `~/.seal/state` and no opcode
 reads or writes it; (d) no secret — and **no raw child-process output** — is in
 the probe output, the recorded file or the health payload (hence the classified
-`UnreachableWhy`, §4.3).
+`UnreachableReason`, §4.3).
 
 The health payload carries `found_at` paths and rendered messages from every
 checked machine. That is fine for the single-operator passkey gate this ships
@@ -823,8 +842,10 @@ its four implementation-time mitigations are folded into §4.3, §5, §6.2 and
 3. **The routes, the health check, and §8.2/§8.3** (API handlers, `Health`,
    `Serve` wiring, `HealthSpec`, `CloneMissingTool` + `runSetupRepo` +
    `renderCloneResult`, the TurnEngine post-call hook and the per-tool merge).
-   Depends on 2. §8.2/§8.3 live here because they need the catalog and the
-   state from PR 2 — they belong to no earlier PR.
+   Depends on **1 and 2**: `CloneMissingTool` is reachable only once 127 falls
+   through (PR 1) — before that the clone ends as `CloneFailed` from the
+   transport arm, so the new branch is dead and its spec cannot go RED. §8.2/§8.3
+   are here because they also need the catalog and the state from PR 2.
 4. **The frontend** (`MachineRow`, the editor's list, the health row and link).
    Depends on 3.
 
@@ -848,22 +869,29 @@ not listed.
   everything and lists a both-scope tool **once**.
 - **`parseToolProbe` (pure)** — reachable; absent with a find; absent without
   one; an unknown line ignored; empty output ⇒ every tool `unknown`, never
-  `missing`; a machine name appears in `tsMessage` (filled by the probe, not the
-  parser).
+  `missing`. (It takes no machine name, so nothing about `tsMessage` is asserted
+  here.)
+- **`probeTools` (a fake runner)** — after parsing, a non-`ToolOk` row's
+  `tsMessage` names **the machine it was given** and the sentence is the
+  rendered one from `renderMissingTool`; a probe with `tpUnreachable` set yields
+  every tool `ToolUnknown` and no `missing`.
 - **`renderMissingTool` (pure)** — the two exact sentences, each carrying tool,
   machine, capability, fix; the fix differs between them; the `local` variant
   reads "this machine".
-- **`probeCommandFor` (pure)** — takes `[ToolId]` and returns a `ShellCommand`;
-  built only from catalog names; contains no operator-supplied text; only
-  `command -v` and `-x` tests; an empty need list yields a command that asks
-  nothing.
+- **`probeCommandFor` (pure)** — returns `Either Text ShellCommand`; the
+  `Left` arm is unreachable for catalog-only input (asserted with a `shouldSatisfy`
+  on `Right`); the text contains only `command -v` and `-x` tests and the
+  catalog's command names; an empty need list yields a command that asks nothing.
+  "No operator-supplied text can reach it" is a **property of the signature**
+  (`[ToolId]`, a closed ADT) and is not asserted as a string check — a refactor
+  to `[Text]` would pass such a test.
 - **`recordToolCheck` / `readToolChecks`** — one machine's entry does not disturb
   another's; a corrupt file reads as empty; the file is 0600; `checked_at`
   updates; `unreachable` round-trips.
 - **`recordToolFact` (the per-tool merge)** — a one-tool fact for `gh` updates
   `gh` in a machine that already has a 5-tool result and leaves the other four
   untouched, with **their** `checked_at` preserved (CTO Q1); a fact for a tool
-  the machine had no entry for adds it; `total`/`needed` stay the full counts.
+  the machine had no entry for adds it.
 - **`toolFactFromRecorded` (pure)** — reads `missing_tool` out of `orRecorded`;
   an `orRecorded` without it yields `Nothing`.
 - **Exit 127 (remote)** — `runReal` returns `Right` with `[exit code: 127]` (the
@@ -883,6 +911,8 @@ not listed.
   (asserted with a runner that would fail the test if called); Test connection
   carries `tools` on success and `null` on failure; an unsaved machine is not
   recorded.
+- **Frontend, nothing is disabled (Done #9)** — with a missing tool in the list,
+  `Save changes` stays enabled and a session still starts on that machine.
 - **Frontend** — the Tools list renders ✓ / ✗ / ? per state with the rendered
   sentence on a non-ok row, and has **no** "Not in use" row; an in-use optional
   tool that is missing shows ✗ but does not make the health row `attention`;
@@ -918,15 +948,19 @@ never-checked machine is *unknown*. No summary wording is changed.
 | 1 (rev 1) | NEEDS_REVISION | NEEDS_REVISION | timed out | timed out | errored |
 | 2 (rev 2) | — | — | NEEDS_REVISION | NEEDS_REVISION | errored |
 | 3 (rev 3, alone) | — | — | — | — | **APPROVED** |
-| 4 (rev 3.1) | **APPROVED** | NEEDS_REVISION (2, fixed here) | NEEDS_REVISION (1, fixed here) | errored (keyfile lock) | — |
+| 4 (rev 3.1) | **APPROVED** | NEEDS_REVISION (2, fixed) | NEEDS_REVISION (1, fixed) | errored (keyfile) | — |
+| 5 (rev 3.2, alone) | — | — | — | NEEDS_REVISION (5, fixed here) | — |
 
-**The gate has not passed yet.** Security has approved and the PM has approved;
-rev 4's Architect (one blocker) and Designer (two blockers) findings were each
-fixed in this revision and need a confirming pass, and the **CTO has not
-returned a verdict on any revision** — it timed out twice and errored twice on
-the same locked keyfile (`~/.seal/keys/machines/askpass`). Round 5 re-runs the
-Architect, Designer and CTO on this revision; the CTO run is done alone, which
-is what made the Security run succeed.
+**The gate has not passed yet.** Security and the PM have approved; revision
+3.2's Architecture/Design findings were fixed in this revision and the CTO's
+five blockers are fixed here. What is outstanding is a **confirming verdict from
+the Designer, Architect and CTO on revision 3.3** — each has returned
+NEEDS_REVISION on the immediately preceding revision and not yet re-reviewed.
+
+The pattern is worth recording: **running one reviewer at a time is what
+works.** Every parallel round lost at least one agent to the same locked
+keyfile (`~/.seal/keys/machines/askpass`); the two solo runs (Security, CTO)
+both returned verdicts.
 
 ## 15. Not designed (declared, not hidden)
 
