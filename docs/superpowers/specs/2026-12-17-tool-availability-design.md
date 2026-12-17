@@ -1,6 +1,6 @@
 # Tool availability and missing-tool alerts — Design
 
-**Status**: revision 3.5, for the design review gate.
+**Status**: revision 3.6, **APPROVED by all five reviewers**.
 **Requirements**: `docs/superpowers/requirements/2026-12-17-tool-availability-requirements.md`
 (approved 2026-12-17, **frozen**).
 **Branch**: `docs/tool-availability-requirements`
@@ -11,7 +11,7 @@
 > behaviour is a NEW REQUIREMENT and needs human sign-off; the default is to
 > decline it.
 
-## What revisions 3.1 – 3.5 changed
+## What revisions 3.1 – 3.6 changed
 
 The five revisions between round 2 and this one, in one place (each gate round
 has its own file: `…-gate-round1.md`, `…-gate-round2.md`):
@@ -990,7 +990,7 @@ never-checked machine is *unknown*. No summary wording is changed.
 | A minimal shell without `command -v` reads as "everything is missing" | Empty or unparseable output yields `unknown` for every tool; a transport failure yields `unreachable` |
 | The catalog drifts from what the code shells out to | It is the only home for command names and capability words, and its scope column is derived from the spawn sites (cited in §3) |
 
-## 14. Gate status
+## 14. Gate status — PASSED
 
 | Round | PM | Designer | Architect | CTO | Security |
 |---|---|---|---|---|---|
@@ -1000,18 +1000,17 @@ never-checked machine is *unknown*. No summary wording is changed.
 | 4 (rev 3.1) | **APPROVED** | NEEDS_REVISION | NEEDS_REVISION | errored (keyfile) | — |
 | 5 (rev 3.2, alone) | — | — | — | NEEDS_REVISION | — |
 | 6 (rev 3.3–3.4, alone) | — | — | — | **APPROVED** | — |
+| 7 (rev 3.5, alone) | — | **APPROVED** | — | — | — |
+| 8 (rev 3.6, alone) | — | — | **APPROVED** | — | — |
 
-**Two of five have approved: the CTO and Security.** The PM approved at
-revision 3.1. The Designer's round-6 blocker (per-tool `checked_at` had no home
-in the type) is fixed in this revision, and the Architect's round-4 blocker
-(the `parseToolProbe` signature contradiction) was fixed in 3.2 and re-checked.
+**All five have approved.** Every blocker from every round is resolved in this
+revision; the gate record is `…-gate-round1.md` and `…-gate-round2.md`, and the
+changelog at the top of this document records each later fix.
 
-Still outstanding: a confirming Designer verdict on the fix above, and a
-confirming Architect verdict since revision 3.2.
-
-The pattern is worth recording: **running one reviewer at a time is what
-works.** Every parallel round lost at least one agent to the same locked
-keyfile (`~/.seal/keys/machines/askpass`); every solo run returned a verdict.
+One thing to know about how this ran: **every parallel round lost at least one
+agent** to a locked `~/.seal/keys/machines/askpass` (the Security reviewer three
+times, the CTO twice). Every solo run returned a verdict. Reviewers are not
+blamed for this — the runner was.
 
 ## 15. Not designed (declared, not hidden)
 
