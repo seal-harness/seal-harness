@@ -23,7 +23,7 @@ module Seal.Transcript.ToolTally
   , countKey
   ) where
 
-import Data.Aeson (Value (..))
+import Data.Aeson (ToJSON (..), Value (..), object, (.=))
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Map.Strict (Map)
@@ -42,6 +42,10 @@ data ToolTally = ToolTally
   { ttOk     :: !Int
   , ttFailed :: !Int
   } deriving stock (Eq, Show)
+
+-- | The wire and @erMeta@ shape: @{"ok": 3, "failed": 1}@.
+instance ToJSON ToolTally where
+  toJSON t = object ["ok" .= ttOk t, "failed" .= ttFailed t]
 
 -- | The 'erMeta' key the tally is recorded under. Not @tools@: that word is
 -- already the envelope's tool-definition array in @entries.jsonl@.
@@ -103,11 +107,7 @@ exitCodeAt text =
 withTally :: ToolTally -> Map Text Value -> Map Text Value
 withTally t meta
   | ttOk t + ttFailed t == 0 = meta
-  | otherwise = Map.insert (Key.toText countKey) value meta
-  where
-    value = Object (KeyMap.fromList [ (Key.fromText "ok", Number (fromIntegral (ttOk t)))
-                                    , (Key.fromText "failed", Number (fromIntegral (ttFailed t)))
-                                    ])
+  | otherwise = Map.insert (Key.toText countKey) (toJSON t) meta
 
 -- | The tally recorded on one entry's meta. Total: anything malformed — a
 -- missing key, a non-object, a count that is not a non-negative integer —
