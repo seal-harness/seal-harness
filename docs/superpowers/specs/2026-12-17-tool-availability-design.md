@@ -11,6 +11,28 @@
 > behaviour is a NEW REQUIREMENT and needs human sign-off; the default is to
 > decline it.
 
+## What revisions 3.1 – 3.5 changed
+
+The five revisions between round 2 and this one, in one place (each gate round
+has its own file: `…-gate-round1.md`, `…-gate-round2.md`):
+
+- **3.1** — Security's four implementation-time mitigations: `tpUnreachable`
+  became a classified value (not `explain err`'s text), the state file sets 0600
+  explicitly, `POST .../tools` takes no body and has a single-flight ceiling,
+  and `toolFactFromRecorded` validates before writing.
+- **3.2** — Round-4 findings: `parseToolProbe` no longer takes a `MachineName`;
+  the layer that calls `needsFor` is named; the in-flight / 429 / keep-the-
+  previous-result states are pinned; `tsFoundAt` joined `ToolStatus`.
+- **3.3** — The CTO's five blockers: strict fields and `Eq`/`Show` on
+  `MissingTool`/`ToolNeed`/`InstallFacts`; `UnreachableWhy` withdrawn in favour
+  of the existing `UnreachableReason`; `probeCommandFor` returns `Either`;
+  PR 3 depends on PR 1 as well as 2; two non-writable §11 entries moved or
+  dropped.
+- **3.4** — The CTO's suggestions: `ifCodegraph`/`ifBrowserAgent` on
+  `InstallFacts`, the `ExecNotImplementedReason` mapping named.
+- **3.5** — The Designer's blocker: per-tool `tsCheckedAt` (the merge rule and
+  its test needed it, the schema did not have it).
+
 ## What round 2 changed (revision 2 → 3)
 
 Round 2: the Architect and the CTO both returned **NEEDS_REVISION** (2 and 6
@@ -559,9 +581,10 @@ and `SetupApiSpec.hs:708`.
 - **Optional tools never make the check `attention`.** `missing[]` and
   `CheckAttention` exclude any `tnOptional` need, per the requirement that an
   optional tool "is never a warning".
-- The check's `checkedAt` is the **recorded** `checked_at` of the most recent
-  result it reported (Health.hs:73 already carries a `Maybe UTCTime` per check) —
-  not the time the check was built. That is Done #11.
+- The check's `checkedAt` is the **newest of its tools' `tsCheckedAt`** on the
+  machine whose record it reported (Health.hs:73 already carries a
+  `Maybe UTCTime` per check) — the same phrase §8.3 uses — not the time the
+  check was built. That is Done #11.
 - `data` carries tool command names (a closed catalog) and machine names
   (already shown in the machines list and in `session.json`), plus the rendered
   message. No secret, no path beyond the recorded `found_at`, which the
@@ -933,8 +956,10 @@ not listed.
   carries `tools` on success and `null` on failure; an unsaved machine is not
   recorded.
 - **Frontend, the in-flight and 429 copy** — the Check tools button reads
-  "Checking…" and is disabled while a check runs; the 429 renders the pinned
-  sentence verbatim; a failed check keeps the previous result on screen.
+  "Checking…" and is disabled while a check runs; the 429 renders
+  *"A tools probe is already running on tokyo."* verbatim, and
+  *"A tools probe is already running on this machine."* for `local`; a failed
+  check keeps the previous result on screen.
 - **Frontend, nothing is disabled (Done #9)** — with a missing tool in the list,
   `Save changes` stays enabled and a session still starts on that machine.
 - **Frontend** — the Tools list renders ✓ / ✗ / ? per state with the rendered
