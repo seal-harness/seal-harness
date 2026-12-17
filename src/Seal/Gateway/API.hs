@@ -93,11 +93,13 @@ import Seal.Skills.Backend (SkillBackend (..))
 import Seal.Skills.Types (Skill (..), SkillId (..), bareSkillIdText, mkSkillId, skillIdText)
 -- SealLogger/logIO removed: audit logging deferred (design §4.4 is SHOULD not MUST)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerBaseUrl, providerDefaultModel, providerModels, updateRuntimeConfig, upsertProvider, deleteProvider, deleteChannel)
-import Katip (Severity (DebugS), ls)
+import Katip (Severity (DebugS, InfoS, WarningS), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
-  ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
-  , sessionTranscriptPath, sessionWorkdir, vaultFilePath, workdirsRoot )
+  ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionMetaPath
+  , sessionWorkdir, vaultFilePath, workdirsRoot
+  , SessionTranscriptFiles (..), sessionTranscriptDir
+  , SessionLocation (Located), locateSession )
 import Seal.Config.Security
   ( SecurityConfig (scVaultPath), allowLocalhostFromSecurity )
 import Seal.Session.AgentMetaCache
@@ -143,10 +145,10 @@ import Seal.Cron.Types (CronJob (..), mkCronJobId, cronJobIdText, computeNextFir
 import Seal.Handles.AskReply
   ( askIdText, pendingForSession, PendingQuestionInfo (..) )
 import Seal.Core.Backends (Backends (bRunRecords, bRuntime))
-import Seal.Agent.Runtime.Registry (AgentInstance (..), AgentStatus (..), listAgents)
+import Seal.Agent.Runtime.Registry (AgentInstance (..), AgentStatus (..), listAgents, stopAgent)
 import Seal.Agent.Runtime.RunRecord (cancelRunsForParent)
 import Seal.Gateway.Send
-  ( SendDeps (..), handleSendTurnWithAttachments, parseSendAttachments, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
+  ( SendDeps (..), sendSubagentAgain, handleSendTurnWithAttachments, parseSendAttachments, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
   , handleAskCancel, handleSetupRepo, sendOutcomeJsonForTurn, cancelSessionQuestions )
 import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged, broadcastTurnsStopping, broadcastMachinesChanged)
@@ -181,6 +183,10 @@ import Seal.Gateway.MachineKeys
 import Seal.Gateway.Health (HealthDeps (..), ProviderOutcome (..), healthJson, providerOutcomeOf, runHealthChecks)
 import Seal.Transcript.TurnFailure (FailureCause)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
+import Seal.Agent.Runtime.AgentRecord
+  ( Activity (..), AgentRecord (..), AgentState (..), readAgentRecord )
+import Seal.Gateway.Subagents
+  ( SubagentList (..), SubagentRow (..), subagentListing )
 import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
 import Seal.Gateway.Transcript
   (ReadLimit (..), readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
@@ -479,6 +485,15 @@ dispatchApi deps req respond =
     (m', ["api", "health", "checks"]) | m' == methodGet -> case adHealth deps of
       Nothing -> respond (errJson status503 "health checks are not available")
       Just hd -> respond . jsonOk . healthJson =<< runHealthChecks (_healthDeps_sources hd)
+    -- POST /api/client-log -> a line from the browser, written to the
+    -- gateway's log with a [web] prefix. Frontend-only failures (the live
+    -- socket reconnecting, a frame that never arrived) otherwise leave no
+    -- trace on the server, which is where the gateway's own diagnostics
+    -- live. The body is tiny and bounded; the route is behind the same
+    -- access control as every other /api route. It carries no secrets: the
+    -- frontend only sends connection lifecycle facts.
+    (m', ["api", "client-log"]) | m' == methodPost ->
+      respond =<< handleClientLog req
     (m', ["api", "lists"]) | m' == methodGet -> do
       thinkingSids <- case adBroker deps of
         Just broker -> thinkingSessions broker
@@ -624,6 +639,26 @@ dispatchApi deps req respond =
       case mkSessionId sid of
         Left e -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionAgents deps sId
+    -- GET /api/sessions/:id/subagents — the sub-agents this session started,
+    -- as the panel lists them. Read from each child's agent.json, bounded.
+    (m', ["api", "sessions", sid, "subagents"]) | m' == methodGet ->
+      case mkSessionId sid of
+        Left e -> respond (errJson status400 ("invalid session id: " <> e))
+        Right sId -> respond =<< handleSessionSubagents deps sId
+    -- POST /api/sessions/:id/subagents/:child/again — start a new run of the
+    -- same agent with the same goal.
+    (m', ["api", "sessions", sid, "subagents", child, "again"]) | m' == methodPost ->
+      case (mkSessionId sid, mkSessionId child) of
+        (Left e, _) -> respond (errJson status400 ("invalid session id: " <> e))
+        (_, Left e) -> respond (errJson status400 ("invalid child session id: " <> e))
+        (Right sId, Right cId) -> respond =<< handleSubagentAgain deps sId cId
+    -- POST /api/sessions/:id/subagents/:child/stop — stop one sub-agent and
+    -- its descendants, and nothing else.
+    (m', ["api", "sessions", sid, "subagents", child, "stop"]) | m' == methodPost ->
+      case (mkSessionId sid, mkSessionId child) of
+        (Left e, _) -> respond (errJson status400 ("invalid session id: " <> e))
+        (_, Left e) -> respond (errJson status400 ("invalid child session id: " <> e))
+        (Right sId, Right cId) -> respond =<< handleSubagentStop deps sId cId
     -- GET /api/sessions/:id/workdir — returns the session's workdir
     -- absolute path as JSON: {"path": "<path>"}. The path is computed
     -- from the security config: local mode →
@@ -1382,6 +1417,34 @@ parseCronUpdateInput v = case parseMaybe parser v of
         , CronOps.cuProvider = mProv, CronOps.cuModel = mModel
         , CronOps.cuEnabled = mEnabled, CronOps.cuOneShot = mOneShot }
 
+
+-- | The largest client-log body accepted: enough for a line and a few
+-- fields, small enough that the sink can never be used to buffer anything.
+maxClientLogBytes :: Int
+maxClientLogBytes = 8192
+
+-- | Write one browser log line to the gateway's log. The body is
+-- @{"level": "info"|"warn"|"debug", "msg": "..."}@; the message is capped
+-- and stripped of line breaks so a client cannot forge extra log lines.
+handleClientLog :: Request -> IO Response
+handleClientLog req = do
+  ebody <- collectBodyLimited maxClientLogBytes req
+  case ebody of
+    Left () -> pure (errJson status413 "client log body too large")
+    Right raw -> case A.eitherDecodeStrict' raw :: Either String Value of
+      Right (Object o) -> do
+        let field k = case KeyMap.lookup (Key.fromText k) o of
+              Just (String t) -> Just t
+              _               -> Nothing
+            level = fromMaybe "info" (field "level")
+            severity = case level of
+              "warn"  -> WarningS
+              "debug" -> DebugS
+              _       -> InfoS
+            clean = T.filter (not . isControl) (T.take 2000 (fromMaybe "" (field "msg")))
+        globalLogIO severity (ls ("[web] " <> clean))
+        pure (responseLBS status204 [] "")
+      _ -> pure (errJson status400 "invalid client log")
 
 -- | Read the entire request body (collect chunks until empty).
 collectBody :: Request -> IO BL.ByteString
@@ -4928,10 +4991,17 @@ handleTranscript deps sidTxt req =
     Right sid -> do
       let paths = srPaths (adSessionRuntime deps)
       active <- readIORef (srActive (adSessionRuntime deps))
+      -- The meta of the session ASKED FOR, wherever it lives: a sub-agent's
+      -- session.json is under the parent that started it. Using the focused
+      -- session's meta here rebuilt every session's transcript with whichever
+      -- tab happened to be active.
+      mOwn <- readSessionMeta paths sid
+      let activeModel = maybe (smModel active) smModel mOwn
+          activeCreated = maybe (smCreatedAt active) smCreatedAt mOwn
       tReadStart <- getCurrentTime
       let mLimit = parseLimitQuery req
       globalLogIO DebugS $ ls $ "[http] handleTranscript: mLimit=" <> show mLimit
-      (entries, tt0) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid (limitFromMaybe mLimit)
+      (entries, tt0) <- readTranscriptEntriesTimed paths activeModel (showIso activeCreated) sid (limitFromMaybe mLimit)
       tEncStart <- getCurrentTime
       -- When a limit was applied, readTranscriptEntriesTimed already
       -- returned only the last N entries. totalCount comes from the
@@ -4975,10 +5045,21 @@ handleToolResultSlice deps sidTxt req =
       let paths = srPaths (adSessionRuntime deps)
           readPart = do
             active <- readIORef (srActive (adSessionRuntime deps))
-            (entries, _) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid ReadAll
+            -- Same correction as handleTranscript: the requested session's own
+            -- meta, so a slice of a child's tool result is reconstructed with
+            -- the child's model rather than the focused tab's.
+            mOwn <- readSessionMeta paths sid
+            let model = maybe (smModel active) smModel mOwn
+                created = maybe (smCreatedAt active) smCreatedAt mOwn
+            (entries, _) <- readTranscriptEntriesTimed paths model (showIso created) sid ReadAll
             pure (listToMaybe [ e | e <- entries, entryIdOf e == Just entryId ] >>= toolResultText blockN partN)
+      -- The sizes must come from the directory the read resolves, not from
+      -- sessions/<sid>: for a child the latter are all absent, so every size
+      -- read 0 and the cache could not tell a grown transcript from the one it
+      -- had already sliced.
+      files <- sessionTranscriptDir paths sid
       size <- sum <$> mapM fileSizeOr0
-        [sessionConversationPath paths sid, sessionEntriesPath paths sid, sessionTranscriptPath paths sid]
+        [stfConversation files, stfEntries files, stfLegacy files]
       found <- case adPartCache deps of
         Just cache -> cachedPart cache (PartKey sidTxt entryId blockN partN size) readPart
         Nothing -> readPart
@@ -5054,6 +5135,165 @@ questionJson info =
         [] -> withMeta
         os -> withMeta ++ ["options" .= os]
   in object withOptions
+
+-- | POST /api/sessions/:id/subagents/:child/stop — stop ONE sub-agent and
+-- everything it started, and nothing else.
+--
+-- Scoped to the child rather than to the parent on purpose: stopping the parent
+-- is @\/stop@ on the parent's own route, and the panel's Stop belongs to the
+-- row it was pressed on. The cascade ("and everything it started") is the run
+-- record registry's existing 'cancelRunsForParent', which walks the same
+-- parent/child linkage the panel renders.
+--
+-- The child is checked to be a descendant of @:id@ first. Without that, any
+-- child id would be stoppable through any parent's path, and the breadcrumb the
+-- page shows would not describe what the request actually did.
+--
+-- Stopping an already-settled child is a no-op SUCCESS: the operator asked for
+-- a state it is already in, and a 404 there would be a lie about the world.
+handleSubagentStop :: ApiDeps -> SessionId -> SessionId -> IO Response
+handleSubagentStop deps parentSid childSid = do
+  let paths = srPaths (adSessionRuntime deps)
+  listing <- subagentListing paths parentSid
+  if not (any ((== childSid) . srRunChild) (slRows listing))
+    then pure (errJson status404 "no such sub-agent under this session")
+    else do
+      now <- getCurrentTime
+      case adSend deps of
+        Nothing -> pure (jsonOk (object ["stopped" .= True, "cascaded" .= (0 :: Int)]))
+        Just sendDeps -> do
+          insts <- listAgents (bRuntime (sdBackends sendDeps))
+          -- Kill the child's own thread(s), if any is still running.
+          let mine = [i | i <- insts, aiSession i == childSid]
+          let stopOne = void . stopAgent (bRuntime (sdBackends sendDeps)) . aiSubagentId
+          mapM_ stopOne mine
+          -- Then cascade to its descendants through the run-record linkage.
+          cancelled <- cancelRunsForParent
+            (bRunRecords (sdBackends sendDeps)) childSid now "stopped"
+          pure (jsonOk (object
+            [ "stopped" .= True
+            , "cascaded" .= length cancelled
+            ]))
+
+-- | POST /api/sessions/:id/subagents/:child/again — start a NEW run of the same
+-- agent with the SAME goal the child was given.
+--
+-- The goal comes from the child's own @agent.json@, which is why that record
+-- carries it. A record written before the field existed has no goal, and this
+-- REFUSES rather than starting a run with an empty task: a button that silently
+-- re-runs an agent with nothing to do is worse than one that says it cannot.
+--
+-- The new run is an ordinary spawn of the parent, so it lands under the parent
+-- the panel is reading and appears there like any other child, with a fresh
+-- child session. The previous session is history and is not reused.
+handleSubagentAgain :: ApiDeps -> SessionId -> SessionId -> IO Response
+handleSubagentAgain deps parentSid childSid = do
+  let paths = srPaths (adSessionRuntime deps)
+  listing <- subagentListing paths parentSid
+  case [ r | r <- slRows listing, srRunChild r == childSid ] of
+    [] -> pure (errJson status404 "no such sub-agent under this session")
+    (row : _) -> do
+      mGoal <- goalOfChild paths parentSid childSid
+      case mGoal of
+        Nothing -> pure (errJson status409
+          "this run recorded no goal (it predates goal capture), so it cannot be sent again")
+        Just goal -> case adSend deps of
+          Nothing -> pure (errJson status503 "spawning is unavailable")
+          Just sendDeps -> do
+            r <- sendSubagentAgain sendDeps parentSid (srRunAgent row) goal
+            pure $ case r of
+              Left err -> errJson status400 err
+              Right () -> jsonOk (object
+                [ "sentAgain" .= True
+                , "agent" .= srRunAgent row
+                ])
+
+-- | The goal a child was given, read from its own @agent.json@.
+goalOfChild :: SealPaths -> SessionId -> SessionId -> IO (Maybe Text)
+goalOfChild paths parentSid childSid = do
+  loc <- locateSession paths parentSid
+  case loc of
+    Located pdir -> do
+      mRec <- readAgentRecord (pdir </> "agents" </> T.unpack (sessionIdText childSid))
+      pure (mRec >>= arGoal)
+    _ -> pure Nothing
+
+-- | GET /api/sessions/:id/subagents — the sub-agents a session started, as the
+-- panel lists them.
+--
+-- Read from disk (each child's @agent.json@), not from the in-memory registry:
+-- the registry is empty after a restart, and a run that finished yesterday must
+-- still be listed. The live registry is joined in only to give a STILL-RUNNING
+-- child the state the registry knows and the disk record cannot (the record is
+-- written at spawn and settled at the end, so between those it says
+-- @running@ — which is right, but a crash that never settled the record would
+-- otherwise read as running forever).
+--
+-- Answers 404 for a session with no @session.json@, matching every other
+-- per-session read. An unknown-but-valid id is not a 404 here: the walk simply
+-- finds no children, which is the honest answer.
+handleSessionSubagents :: ApiDeps -> SessionId -> IO Response
+handleSessionSubagents deps sid = do
+  let paths = srPaths (adSessionRuntime deps)
+  exists <- doesFileExist (sessionMetaPath paths sid)
+  if not exists
+    then pure (errJsonCode status404 ErrSessionNotFound "session not found")
+    else do
+      listing <- subagentListing paths sid
+      liveStates <- case adSend deps of
+        Nothing -> pure []
+        Just sendDeps -> do
+          insts <- listAgents (bRuntime (sdBackends sendDeps))
+          pure [ (aiSession i, aiStatus i) | i <- insts ]
+      pure (jsonOk (object
+        [ "agents" .= map (subagentRowJson (Map.fromList liveStates)) (slRows listing)
+        , "truncated" .= slTruncated listing
+        ]))
+
+-- | One row. @state@ is the projection the requirements' five words come from:
+-- the disk record's state, refined by the live registry when the child is still
+-- running.
+subagentRowJson :: Map.Map SessionId AgentStatus -> SubagentRow -> Value
+subagentRowJson liveStates r = object
+  [ "agent" .= srRunAgent r
+  , "provider" .= srRunProvider r
+  , "model" .= srRunModel r
+  , "childSession" .= sessionIdText (srRunChild r)
+  , "parentSession" .= sessionIdText (srRunParent r)
+  , "depth" .= srRunDepth r
+  , "state" .= stateWord r
+  , "startedAt" .= srRunStartedAt r
+  , "endedAt" .= srRunEndedAt r
+  , "cause" .= srRunCause r
+  , "activity" .= fmap activityJson (srRunActivity r)
+  , "transcript" .= (if srRunTranscript r then ("available" :: Text) else "missing")
+  ]
+  where
+    -- Disk wins once it has settled: a settled record is history, and the
+    -- registry entry it may still have is a leftover of the same run.
+    stateWord :: SubagentRow -> Text
+    stateWord row = case (srRunEndedAt row, Map.lookup (srRunChild row) liveStates) of
+      (Just _, _)        -> settledWord (srRunState row)
+      (Nothing, Just st) -> liveWord st
+      (Nothing, Nothing) -> settledWord (srRunState row)
+    settledWord :: AgentState -> Text
+    settledWord = \case
+      AgentStarting -> "starting"
+      AgentRunning  -> "running"
+      AgentDone     -> "done"
+      AgentFailed   -> "failed"
+      AgentStopped  -> "stopped"
+    liveWord :: AgentStatus -> Text
+    liveWord = \case
+      Starting    -> "starting"
+      Running     -> "running"
+      Idle        -> "running"
+      Stopped     -> "stopped"
+      Interrupted -> "stopped"
+      Crashed _   -> "failed"
+
+activityJson :: Activity -> Value
+activityJson a = object ["tool" .= aTool a, "line" .= aLine a]
 
 -- | GET /api/sessions/:id/state. The turn, the streamed reply and the open
 -- questions are read while the session's send lock is held, so together

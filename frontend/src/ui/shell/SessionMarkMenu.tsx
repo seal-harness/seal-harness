@@ -6,12 +6,19 @@ import type { SessionMark } from '../../core/wire/session'
 /** The three marks a person can choose, in the order the menu shows them. */
 export const CHOSEN_MARKS = ['on_hold', 'done', 'abandoned'] as const
 
+/**
+ * What a row that is already On hold can be moved to. On hold is left out
+ * because the row is there: choosing it would change nothing.
+ */
+export const ON_HOLD_MARKS = ['done', 'abandoned'] as const
+
 /** How close to the scroller's edge the panel may open before it flips up. */
 const FLIP_SLACK = 8
 
 /**
- * The control immediately left of a row's age: a small chevron in a bordered
- * pill that opens On hold / Done / Abandoned.
+ * The control right of a row's age, on an Active tabs or On hold row: a bare
+ * chevron that opens the marks the row can be moved to — On hold / Done /
+ * Abandoned on Active tabs, Done / Abandoned on On hold.
  *
  * It is a `button`, not a link, so it can sit inside the row without the row
  * stopping being one link. Hover, keyboard and touch all open it, with no timer:
@@ -34,12 +41,14 @@ const FLIP_SLACK = 8
  * outside pointerdown, choosing an item, or blur — an outside pointerdown and
  * tap-the-row being the only ways out on touch, where leave is gated off.
  */
-export function SessionMarkMenu({ title, pending, onChoose }: {
+export function SessionMarkMenu({ title, pending, onChoose, marks = CHOSEN_MARKS }: {
   /** The session's title, so a rail of buttons is unambiguous. */
   title: string
   /** The mark being applied, or null when nothing is in flight. */
   pending: SessionMark | null
   onChoose: (mark: SessionMark) => void
+  /** The marks offered, in the order the panel shows them. */
+  marks?: readonly SessionMark[]
 }) {
   const [open, setOpen] = useState(false)
   const [openUp, setOpenUp] = useState(false)
@@ -131,7 +140,7 @@ export function SessionMarkMenu({ title, pending, onChoose }: {
           data-open-up={openUp || undefined}
           data-owns-clicks
         >
-          {CHOSEN_MARKS.map((mark) => (
+          {marks.map((mark) => (
             <button key={mark} type="button" className="srow-mark-item" onClick={() => choose(mark)}>
               {MARK_LABELS[mark]}
             </button>

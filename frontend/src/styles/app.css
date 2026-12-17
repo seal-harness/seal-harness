@@ -349,3 +349,17 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .msg-foot { display: flex; align-items: baseline; gap: 8px; min-height: 16px;
   font-size: 12px; line-height: 16px; color: var(--faint); }
 .seal .msg-foot > :first-child { margin-left: auto; }
+
+/* The Sub-agents tally: a dot and a number per counter, in a fixed order, with
+   zero-count counters simply not drawn. The dot is decorative — the number and
+   the word are the accessible name, so colour never carries the meaning. */
+.seal .agent-tally { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.seal .agent-tally-count { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
+.seal .agent-tally-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+/* A sub-agent row is a fixed height whatever its state, so the list does not
+   jump as agents start and finish. */
+.seal .agent-row { flex-shrink: 0; }
+.seal .agent-row.is-openable:hover { background: var(--raised); }
+.seal .agent-row .lrow:hover { text-decoration: underline; }
+.seal .agent-row .lrow:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }

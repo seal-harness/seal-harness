@@ -92,7 +92,11 @@ export function passkeysElsewhere(status: AuthStatus): boolean {
 }
 
 const TOKEN_KEY = 'seal.enroll-token'
-const RETRY = { baseMs: 1000, capMs: 30_000 }
+// How often to ask a gateway that isn't answering whether this browser may
+// come in. A page left open on a stopped server asks once a minute rather
+// than twice a minute at the first retries, and still notices a gateway that
+// comes back within a couple of seconds.
+export const GATE_RETRY = { baseMs: 2000, capMs: 60_000 }
 
 type Step<T> = { ok: true; value: T } | { ok: false; failure: GateFailure }
 
@@ -163,7 +167,7 @@ export function createGate(ports: Ports, passkeys: PasskeyDevice): Gate {
       return
     }
     patch({ load: 'unreachable', checking: false, lastTried: ports.clock.now() })
-    cancelRetry = ports.clock.setTimer(backoffDelay(attempt++, RETRY), () => void refresh())
+    cancelRetry = ports.clock.setTimer(backoffDelay(attempt++, GATE_RETRY), () => void refresh())
   }
 
   /** Run one action at a time; on success re-read the status. */

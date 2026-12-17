@@ -26,6 +26,33 @@ describe('following a reply', () => {
 })
 
 describe('reading', () => {
+  it('the first scroll up after opening at the end moves by what the reader scrolled, never towards the top', async () => {
+    // The space standing in for the rows off the page is a guess until they are
+    // measured. When the guess is too tall the content is drawn too long, and
+    // correcting it shrinks the document under the reader: the browser pulls the
+    // position up to the new end. That move must not be read as the reader
+    // scrolling there and compounded with the anchor's own shift, which lands
+    // near the top of the session instead of one screen up.
+    const rows = makeRows(600).map((r, i) => ({ ...r, text: `${i}: one line.` }))
+    const m = await mountTranscript(rows, 900)
+    expect(gapToEnd(m)).toBeLessThanOrEqual(1)
+    m.scroller.scrollTop -= 200
+    await frames(4)
+    // One screen up at most. The document legitimately got shorter, so the
+    // position itself moved; being thrown to the top shows up here as a gap of
+    // some 38000 px, tens of screens away.
+    expect(gapToEnd(m)).toBeLessThanOrEqual(m.scroller.clientHeight)
+    // And the reader is still in control: each further scroll moves them up by
+    // about what they scrolled, never back towards the end.
+    for (let i = 0; i < 3; i++) {
+      const before = gapToEnd(m)
+      m.scroller.scrollTop -= 100
+      await frames(3)
+      expect(gapToEnd(m) - before).toBeGreaterThan(50)
+      expect(gapToEnd(m)).toBeLessThan(m.scroller.scrollHeight / 4)
+    }
+  })
+
   it('a growing reply and arriving messages never move what the reader is looking at', async () => {
     const m = await mountTranscript(makeRows(40))
     m.grow(10)

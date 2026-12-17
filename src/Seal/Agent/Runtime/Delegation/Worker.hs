@@ -28,11 +28,16 @@ module Seal.Agent.Runtime.Delegation.Worker
   ) where
 
 import Control.Applicative ((<|>))
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
+import Seal.Agent.Runtime.AgentRecord
+  ( Activity (..), AgentRecord (..), AgentState (..), readAgentRecord
+  , writeAgentRecord )
 import Control.Exception (SomeException, catch, mask, onException)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -42,7 +47,7 @@ import Katip (Severity (..), ls)
 import System.Directory (createDirectoryIfMissing)
 
 import Seal.Agent.Def.Backend (AgentDefBackend)
-import Seal.Agent.Def.Types (AgentDef (..))
+import Seal.Agent.Def.Types (AgentDef (..), agentDefIdText)
 import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.StreamTimeout (StreamTimeoutConfig)
 import Seal.Agent.Loop (ChildStopKind (..), childStopKind, runTurn)
@@ -387,6 +392,11 @@ mkDelegateWorker deps agentDef childSid task hooks = do
   where
     -- The whole child run, given the directory it belongs in.
     runChild childDir parentDirForMeta isTopLvl depth = do
+      -- Write the run record BEFORE the provider resolves. Everything the panel
+      -- needs to show a row is known here, and the provider-resolution failure
+      -- below returns without ever reaching the turn — which is exactly the case
+      -- (a sub-agent that failed to start) a panel must still be able to show.
+      writeSpawnRecord deps childDir agentDef task childSid depth
       let resolve = case dwdResolveProviderOverride deps of
             Just testResolve -> testResolve agentDef
             Nothing          -> dwdResolveProvider deps agentDef
@@ -408,6 +418,17 @@ mkDelegateWorker deps agentDef childSid task hooks = do
           -- BEFORE the turn starts, so a child that dies mid-turn (or is killed by
           -- the timeout) still reports which provider killed it.
           writeIORef (crhProvider hooks) (Just identity)
+          -- Rewrite the record's provider and model now that they are resolved:
+          -- the def may name neither, and a provider can be chosen by delegation
+          -- config rather than by the def. Read-modify-write so the activity the
+          -- spawn record left behind is preserved.
+          mExisting <- readAgentRecord childDir
+          case mExisting of
+            Just rec -> writeAgentRecord childDir rec
+              { arProvider = Just (cpiLabel identity)
+              , arModel = let ModelId m = model in if T.null m then Nothing else Just m
+              }
+            Nothing -> pure ()
           withIndexedTranscript childDir $ \childTHandle -> do
             -- Top-level (handoff): write the session's own meta and resolve the
             -- repo it carries (explicit @ctRepoUrl@ else the caller's).
@@ -492,7 +513,15 @@ mkDelegateWorker deps agentDef childSid task hooks = do
                     , aeOnUserMessage = Nothing
                     , aeOnStop     = childEnvOnStop
                     , aeStopFanoutDone = stopFanoutDoneRef
-                    , aeOnToolCall = \_ _ -> pure ()
+                    -- A child's tool calls are not streamed anywhere, but they
+                    -- are the only source for "what this agent is doing now".
+                    -- Record them in the child's own run record, on a change of
+                    -- tool, so a panel row can say it. The hook fires before
+                    -- confirmation and repeat-blocking, so a blocked call can
+                    -- briefly show as current — acceptable for a progress line,
+                    -- and it stops being shown the moment the child settles.
+                    , aeOnToolCall = \name input ->
+                        updateActivity deps childDir agentDef childSid (toolActivity name input)
                     , aeOnTextDelta = Nothing
                     , aeOnDemandSchemas = dwdOnDemand deps
                     -- #398: this was 'Nothing', so 'appendSessionLog' was a
@@ -913,3 +942,78 @@ resolveChildProvider cfg metaPath mParentMeta agentDef = do
       | otherwise = " and no default_model is configured."
 
     nonEmpty = filter (not . T.null)
+
+-- ---------------------------------------------------------------------------
+-- The child's durable run record
+-- ---------------------------------------------------------------------------
+
+-- | Write the spawn-time record: who the agent is, which session started it,
+-- and that it is running. Written before the provider resolves, because a
+-- child whose provider never resolves must still appear (it is the failure a
+-- person most wants to see).
+writeSpawnRecord
+  :: DelegationWorkerDeps -> FilePath -> AgentDef -> ChildTask -> SessionId -> Int
+  -> IO ()
+writeSpawnRecord deps childDir agentDef task childSid depth = do
+  now <- getCurrentTime
+  let mLabel = defNamedProvider agentDef
+  writeAgentRecord childDir AgentRecord
+    { arAgent         = agentDefIdText (adId agentDef)
+    , arParentSession = dwdParentSid deps
+    , arChildSession  = childSid
+    , arProvider      = cpiLabel <$> mLabel
+    , arModel         = modelOf agentDef
+    , arDepth         = depth
+    , arStartedAt     = now
+    , arEndedAt       = Nothing
+    , arState         = AgentRunning
+    , arCause         = Nothing
+    , arActivity      = Nothing
+    -- The goal and its context, so "Send again" can start a new run of this
+    -- agent with the SAME goal. Written at spawn because this is the only
+    -- place and moment they are known.
+    , arGoal          = nonEmpty (ctGoal task)
+    , arContext       = ctContext task >>= nonEmpty
+    }
+  where
+    modelOf d = let ModelId m = adModel d in if T.null m then Nothing else Just m
+    nonEmpty t = if T.null (T.strip t) then Nothing else Just t
+
+-- | Record what the child is doing now, keeping every other field. Writes only
+-- when the (tool, input) pair actually changed, so a long tool-heavy turn costs
+-- one small write per distinct tool rather than one per call.
+updateActivity :: DelegationWorkerDeps -> FilePath -> AgentDef -> SessionId -> Activity -> IO ()
+updateActivity _deps childDir _agentDef _childSid activity = do
+  mRec <- readAgentRecord childDir
+  case mRec of
+    Just rec
+      | arState rec == AgentRunning
+      , arActivity rec /= Just activity ->
+          writeAgentRecord childDir rec { arActivity = Just activity }
+    _ -> pure ()
+
+-- | One line naming what a tool call is doing: the opcode, then its most
+-- telling input field, clipped. Deliberately the same shape the parent's
+-- "running now" line uses, but this is a separate implementation on the
+-- server side — it is not required to match the client's.
+toolActivity :: OpName -> Value -> Activity
+toolActivity (OpName name) input =
+  Activity { aTool = name, aLine = clipLine (tellingInput input) }
+  where
+    clipLine t =
+      let flat = T.unwords (T.words t)
+      in if T.length flat > 100 then T.take 99 flat <> "…" else flat
+
+-- | The input field that says most about what a tool did. Mirrors the field
+-- order the transcript's own summary uses.
+tellingInput :: Value -> Text
+tellingInput (Object o) =
+  fromMaybe "" $ listToMaybe
+    [ t
+    | k <- ["command", "cmd", "binary", "file_path", "path", "pattern"
+           , "query", "url", "question", "action", "name", "id"]
+    , Just (String t) <- [KeyMap.lookup (Key.fromText k) o]
+    , not (T.null t)
+    ]
+tellingInput _ = ""
+

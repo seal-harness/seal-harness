@@ -157,6 +157,8 @@ buildRegistry cfgRoot workerRan sid = do
         , aswParentSession = sid
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
         }
   pure $ ISA.mkRegistry
     [ memoryWriteOp memBackend nullEmbeddingBackend
@@ -271,6 +273,8 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
             , aswParentSession = sid
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
           reg = ISA.mkRegistry
             [ agentDefWriteOp defBackend sid

@@ -22,7 +22,7 @@ import Seal.Core.Types (mkSessionId, sessionIdText)
 import Seal.Gateway.API
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (listSessions)
-import Seal.Handles.Tab (TabKind (KindHarness))
+import Seal.Handles.Tab (TabKind (KindHarness), maxTabCount)
 import Seal.Harness.Id (newHarnessId)
 import Seal.Tabs (insertTabH)
 import Seal.Tabs.Types (TabRef (BoundHarness))
@@ -51,11 +51,11 @@ specWith sharedStateDir = do
       pure d
     let paths = fakePaths { spState = dir }
     deps <- mkDepsFor paths
-    -- Fill the tab list to capacity (36 slots) so the next insert fails.
+    -- Fill the tab list to capacity so the next insert fails.
     -- The provider branch mints a session id and attempts the insert; the
     -- session.json must NOT be persisted when the insert fails, otherwise
     -- the orphan surfaces in Recent Sessions with no backing tab.
-    replicateM_ 36 $ do
+    replicateM_ maxTabCount $ do
       hid <- newHarnessId
       void $ insertTabH (adTabsHandle deps) (BoundHarness hid) KindHarness Nothing
     -- Drive the request through the real handler so the orphan-prevention
@@ -66,7 +66,7 @@ specWith sharedStateDir = do
     status <- runAppStatus appFull req
     status `shouldBe` 400
     -- No session.json should have been written for the failed insert —
-    -- the fresh dir started empty, and the 36 harness tabs carry no
+    -- the fresh dir started empty, and the harness tabs carry no
     -- session, so any on-disk session here is an orphan from this call.
     sessions <- listSessions paths
     sessions `shouldSatisfy` null
@@ -189,7 +189,7 @@ specWith sharedStateDir = do
     let appF = apiApp deps
     parent <- postSessionNewIn appF (A.object [])
     BS.writeFile (sessionConversationPath pathsF parent) (userConvLine "one")
-    replicateM_ 36 $ do
+    replicateM_ maxTabCount $ do
       hid <- newHarnessId
       void $ insertTabH (adTabsHandle deps) (BoundHarness hid) KindHarness Nothing
     threadDelay 20000
@@ -209,13 +209,13 @@ specWith sharedStateDir = do
       _ -> fail ("no session_id in " <> show body)
     smBranchedFrom <$> readSessionMeta pathsF child `shouldReturn` Just parent
 
-  it "POST /api/sessions/new with branch fields forks without a tab, even with all 36 tabs in use" $ do
+  it "POST /api/sessions/new with branch fields forks without a tab, even with every tab slot in use" $ do
     dir <- withSystemTempDirectory "seal-api-fork" $ \d -> do
       createDirectoryIfMissing True (d </> "sessions")
       pure d
     let pathsF = fakePaths { spState = dir }
     deps <- mkDepsFor pathsF
-    replicateM_ 36 $ do
+    replicateM_ maxTabCount $ do
       hid <- newHarnessId
       void $ insertTabH (adTabsHandle deps) (BoundHarness hid) KindHarness Nothing
     let appF = apiApp deps

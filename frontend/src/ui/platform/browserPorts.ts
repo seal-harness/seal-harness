@@ -111,6 +111,21 @@ export const browserPorts: Ports = {
   },
   upload,
   ids: { next: randomId },
+  log(level, msg) {
+    // Fire-and-forget: the browser's line is written by the gateway, so a
+    // developer reading seal.log sees both sides of a connection in order.
+    try {
+      void fetch('/api/client-log', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ level, msg }),
+        keepalive: true,
+      }).catch(() => undefined)
+    } catch {
+      // Logging never breaks the page.
+    }
+  },
   openSocket: socket,
   tabStore: storage(() => sessionStorage),
   sharedStore: sharedStorage(),

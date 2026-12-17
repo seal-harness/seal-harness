@@ -23,10 +23,10 @@ import Data.Aeson.Types (Parser)
 import Data.Text (Text)
 import Data.Time (UTCTime)
 import System.Directory (doesFileExist)
+import System.FilePath ((</>))
 
 import Seal.Agent.Def.Types (AgentDefId (..))
 import Seal.Config.Machines (MachineName, localMachineName, machineNameText, mkMachineName)
-import System.FilePath ((</>))
 
 import Data.Text qualified as T
 
