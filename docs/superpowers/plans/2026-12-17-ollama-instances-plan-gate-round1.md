@@ -150,3 +150,58 @@ fits" — Decision 1's own rationale, loopback guarded by test 11.
 | NEW REQUIREMENT | 0 |
 
 Round 4 goes to three **fresh** reviewer instances on the revised plan.
+
+---
+
+# Plan Review Gate — round 4: **PASSED**
+
+| Reviewer | Verdict |
+|---|---|
+| Feasibility | **PASS** |
+| Completeness | **PASS** |
+| Scope & Alignment | **PASS** |
+
+All three reviewers returned PASS on the revised plan, each with a fresh
+instance and no knowledge of earlier rounds.
+
+**Feasibility** verified four claims against the tree and found all borne out:
+the four paths exist; `adOllamaReadiness` is 6 sites in `API.hs`
+(248, 361, 987, 5467, 5639, 5757) + 1 in `Serve.hs` (930); `withHeaders`
+(`Ollama.hs:615-617`) emits `Authorization: Bearer` with **no host predicate**
+(`:113-116`) — so a stored key really is sent for any host, which is what
+design test 6b asserts; and `claimSlot` (`OllamaReadinessProbe.hs:224-227`)
+refuses whenever anything holds the slot — which is why the in-flight key is
+`(name, url)`.
+
+**Completeness** mapped all nine Done-when items, Constraints 1–7 (C1 both
+halves, C7 on the load **and** write side), Decisions 1–3 with amendment A1,
+and the eight requested edge cases, then spot-checked five call-site counts by
+grep — all matched (7 `adOllamaReadiness` src sites, 17 test files / 40
+occurrences, 1 `providerTypeForName` caller, 9 `oprReadiness` sites,
+`readinessFields` in-file only).
+
+**Scope & Alignment** confirmed no divergence, zero creep (the Out-of-scope
+list checked line by line), no under-scoping, proportionate complexity, and
+that Constraint 6 is preserved by tests (7, 9, 22c) rather than by assertion.
+
+## Editorial notes taken (non-blocking)
+
+- The Risks section cited "test 24's layout" for the normalizer-avoiding
+  fixture; the layout is design test 20's. Corrected.
+- Done-when 6's **name** half has no dedicated assertion — the PUT route is
+  addressed by name and has no rename field, so there is no path that could
+  rename it. Recorded next to design test 17.
+
+## Gate summary
+
+| Round | Feasibility | Completeness | Scope & Alignment |
+|---|---|---|---|
+| 1 | timeout | FAIL (2) | FAIL (2) |
+| 2 | timeout | FAIL (2) | FAIL (2) |
+| 3 | timeout | FAIL (4) | **PASS** |
+| 4 | **PASS** | **PASS** | **PASS** |
+
+**PASSED in 4 rounds.** 11 blocking findings merged across the rounds, all
+in-scope except one NEW REQUIREMENT (amendment A1, operator-approved) and one
+PRE-EXISTING gap (the generic kind's empty-address Save, out of scope by
+Constraint 6).

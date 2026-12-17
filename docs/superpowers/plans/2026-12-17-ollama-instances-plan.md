@@ -346,7 +346,9 @@ HTTP surface is the only place they can live).
   `/api/tags` (a local listener answers; the test reports the listed models).
 - [design 17] `PUT` on the instance with a body carrying `provider_type` does
   not change the kind — **and the reply echoes `type: "ollama"`**
-  (`resolveExistingTarget`).
+  (`resolveExistingTarget`). Done-when 6's *name* half has no dedicated
+  assertion: the PUT route is addressed by name and has no rename field, so
+  there is no path that could rename it; the plan adds none.
 - [design 18] `DELETE` on the instance removes its section; `DELETE` on `ollama`
   still resets.
 - [design 19] `GET /api/providers` includes the configured Ollama instance; its
@@ -501,7 +503,8 @@ There is no existing UI test for either component.
   instances. **Pre-existing, filed separately** — not this plan's to close.
 - **The config normalizer bug** (`File.hs:693`, `Toml.Branch _ (Just _) _ -> tree`)
   drops a `[providers.<name>]` section written after another top-level table.
-  Out of scope (requirements). Test 24's layout avoids it.
+  Out of scope (requirements). Design test 20's fixture layout avoids it (see
+  WU0).
 - **The probe cache grows** as instances come and go; a deleted instance's
   entry is never read again. Bounded by the number of `[providers.*]` sections.
 - **`vaultKeyNameForName` maps `-` → `_`**, so two names can collide — guarded
