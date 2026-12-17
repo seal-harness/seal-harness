@@ -1,5 +1,23 @@
 import { lists, sessionInfo } from './session'
 
+it('reads a tool-call tally; a missing or malformed one is null, never a throw', () => {
+  const base = { ...wire, lastEntryId: null, lastEntryAt: null, tokensTotal: null }
+  expect(sessionInfo({ ...base, toolCalls: { ok: 33, failed: 1 } }, 'session').toolCalls).toEqual({ ok: 33, failed: 1 })
+  expect(sessionInfo(base, 'session').toolCalls).toBeNull()
+  // A damaged value must not throw: one bad session would drop the whole list frame.
+  for (const bad of [{ ok: -1, failed: 0 }, { ok: 1.5, failed: 0 }, { ok: '3', failed: 0 }, { ok: NaN, failed: 0 }, 'nope', null, 7]) {
+    expect(() => sessionInfo({ ...base, toolCalls: bad }, 'session')).not.toThrow()
+    expect(sessionInfo({ ...base, toolCalls: bad }, 'session').toolCalls).toBeNull()
+  }
+})
+
+it('keeps the other sessions when one carries a malformed tally', () => {
+  const good = { ...wire, id: 's1', lastEntryId: null, lastEntryAt: null, tokensTotal: null, toolCalls: { ok: 2, failed: 1 } }
+  const bad = { ...wire, id: 's2', lastEntryId: null, lastEntryAt: null, tokensTotal: null, toolCalls: { ok: 'x', failed: 1 } }
+  const l = lists({ tabSessions: [], recentSessions: [bad, good], archivedSessions: [], workingSessionIds: [] })
+  expect(l.recentSessions.map((x) => [x.id, x.toolCalls])).toEqual([['s2', null], ['s1', { ok: 2, failed: 1 }]])
+})
+
 const wire = {
   id: 's1', agent: null, model: 'm', runtime: 'r', channel: 'web', channelUserId: null, repoUrl: null,
   description: null, autoSummary: null, firstMessageSnippet: 'Hi', createdAt: '2026-12-01T09:00:00Z',

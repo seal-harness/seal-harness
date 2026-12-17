@@ -1,4 +1,5 @@
 import { arr, nullable, num, obj, str, type Decoder } from '../decode'
+import type { ToolCalls } from '../sessions/toolCalls'
 
 /**
  * What a person has decided about a session's fate: `on_hold` (parked
@@ -34,6 +35,13 @@ export type SessionInfo = {
   tokensUsed: number | null
   /** Tokens used by every reply so far; null when no reply said. */
   tokensTotal: number | null
+  /**
+   * The session's tool calls: how many succeeded and how many failed, over the
+   * whole session. null when no call was counted (a session from before the
+   * tally existed, or one that has run no tool). A malformed value reads as
+   * null rather than throwing: one bad session must not drop the lists frame.
+   */
+  toolCalls?: ToolCalls | null
   /** The newest request, reply or turn failure (tool steps not counted); null when there is none. */
   lastEntryId: string | null
   lastEntryAt: string | null
@@ -47,6 +55,22 @@ export type SessionInfo = {
   agentFile?: string | null
   /** Where the session is filed in the rail; absent from a server that doesn't say. */
   mark: SessionMark
+}
+
+/** A count the page can use: a non-negative whole number. */
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
+
+/**
+ * The gateway's tally, or null. Lenient on purpose: `sessionInfo` is decoded
+ * inside `arr(sessionInfo)`, and `createLiveLists` swallows a decode throw as
+ * "a damaged frame changes nothing" — so one session with a bad tally would
+ * drop the whole lists frame and freeze the sidebar for every session. An
+ * unusable value is "no figures", never a throw.
+ */
+const toolCalls: Decoder<ToolCalls | null> = (v) => {
+  if (typeof v !== 'object' || v === null) return null
+  const o = v as Record<string, unknown>
+  return isCount(o.ok) && isCount(o.failed) ? { ok: o.ok, failed: o.failed } : null
 }
 
 export const sessionInfo: Decoder<SessionInfo> = obj({
@@ -64,6 +88,7 @@ export const sessionInfo: Decoder<SessionInfo> = obj({
   lastActive: str,
   tokensUsed: nullable(num),
   tokensTotal: nullable(num),
+  toolCalls,
   lastEntryId: nullable(str),
   lastEntryAt: nullable(str),
   branchedFrom: nullable(str),
