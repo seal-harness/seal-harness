@@ -14,6 +14,24 @@ The plan is **four PRs**, matching the design's §10 rollout exactly:
 PR 1 = U1 (the 127 fix, stands alone), PR 2 = U2–U5, PR 3 = U6–U9,
 PR 4 = U10–U11. PR 3 depends on PR 1 and PR 2.
 
+## Plan review gate — rounds
+
+| Round | Feasibility | Completeness | Scope & Alignment |
+|---|---|---|---|
+| 1 | FAIL (3) | — | — |
+| 2 | FAIL (3) | FAIL (3) | FAIL (1) |
+| 3 | pending | pending | pending |
+
+Round 1: Feasibility FAILed (state had no home; two non-existent paths; the
+frontend API client in no Files list) — all fixed.
+Round 2: all three FAILed. Feasibility: `test/Seal/Session/WorkdirSpec.hs` does
+not exist; the local runner had no injection seam; `ifCodegraph` /
+`ifBrowserAgent` had no source. Completeness: the route files
+(`src-gateway-types/…/Route.hs`, `DispatchRoutes.hs`, `ApiRouteSpec.hs`,
+`DispatchRoutesSpec.hs`); `ensureRemoteSessionWorkdir` does not tolerate a 127;
+the unsaved-machine and unreachable-probe copy had no unit. Scope: Done #11 had
+no assertion. All fixed; round 3 re-runs all three on fresh instances.
+
 ## What the plan review gate caught (round 1)
 
 Feasibility FAILed with three blocking findings, all fixed above:
