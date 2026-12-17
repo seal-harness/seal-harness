@@ -2,8 +2,9 @@
 
 **Design**: `docs/superpowers/specs/2026-12-16-tool-call-status-design.md`
 **Requirements**: `docs/superpowers/requirements/2026-12-16-tool-call-status-requirements.md` (frozen, operator-approved 2026-12-16)
-**Branch**: `web/tool-call-status-464`
+**Branch**: `web/tool-call-status-468`
 **Date**: 2026-12-16
+**Issue**: #468
 **Plan Review Gate**: round 1 — 1 FAIL (fixed), 2 reviewers never completed; see "Gate status" at the end
 
 Method: strict TDD per unit. Each unit's RED test is written and **run against

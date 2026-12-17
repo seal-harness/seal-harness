@@ -1,9 +1,10 @@
 # Tool-call success and failure in the status bar — Design
 
 **Date**: 2026-12-16
+**Issue**: #468
 **Requirements baseline**: `docs/superpowers/requirements/2026-12-16-tool-call-status-requirements.md`
 (frozen 2026-12-16 — read it first; this document does not restate it)
-**Branch**: `web/tool-call-status-464`
+**Branch**: `web/tool-call-status-468`
 
 ## The problem in one paragraph
 

@@ -1,8 +1,10 @@
 # Tool-call success and failure in the status bar — Requirements
 
+**Issue**: #468
+
 **Status**: approved 2026-12-16 by the operator. FROZEN — changing a
 requirement now needs an explicit scope-change request.
-**Branch**: `web/tool-call-status-464`
+**Branch**: `web/tool-call-status-468`
 **Scope**: the session page's status bar in the web app, and the whole-session
 tally of tool calls that feeds it.
 
