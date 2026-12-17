@@ -237,8 +237,6 @@ data InstallFacts = InstallFacts
   , ifSignalChannel   :: !Bool              -- any channel with kind Signal
   , ifVaultKeyType    :: !(Maybe Text)      -- security.toml vault_key_type
   , ifWebSearchDocker :: !Bool              -- the searxng sidecar is configured
-  , ifCodegraph       :: !Bool              -- the code-graph feature is in use
-  , ifBrowserAgent    :: !Bool              -- browser automation is in use
   }
   deriving stock (Eq, Show)
 
@@ -253,16 +251,18 @@ Consequences, because the requirements name them:
 - A deploy-key repository needs `git` (workspace) and `ssh` + `ssh-add`
   (gateway), not `gh`.
 - **An optional tool is listed only when its feature is in use** (requirement
-  122, Done #8). `InstallFacts` therefore carries the two facts that gate them:
-  `ifCodegraph :: Bool` (a `.codegraph` directory exists in the session workdir
-  or the codegraph skill is autoloaded) and `ifBrowserAgent :: Bool` (a session
-  has used `BROWSER_MANAGE`/`agent-browser`); either is `False` by default, so a
-  fresh install lists neither. **These two are read per probe**, not cached at
-  boot (answering CTO Q2): the only install-wide facts cached at the wiring site
-  are the ones that cannot change mid-run (`ifRepoCreds`, `ifRemoteMachine`,
-  `ifSignalChannel`, `ifVaultKeyType`); the "in use" pair is recomputed each
-  time, so a session that starts using browser automation is seen by the next
-  check. **The requirements' sample block shows
+  122, Done #8). **In v1 no optional tool is ever listed**: there is no
+  configuration fact that says "code-graph is in use" or "browser automation is
+  in use" at a machine-probe call site — code-graph detection is per session
+  workdir (`codegraphSkillBodyFor`, TurnEngine.hs:2005) and `agent-browser` is an
+  always-registered opcode, neither of which a `/api/machines/…` handler can see.
+  So `requiredTools` emits neither, which satisfies the rule ("only when the
+  feature is in use"). `tnOptional` stays on the type and both `ToolId`s stay in
+  the catalog so a later fact source can list them; this is a **declared v1
+  limitation**, caught by the plan review gate when the earlier `ifCodegraph` /
+  `ifBrowserAgent` fields turned out to have no source. The requirements' own
+  sample block showing `– codegraph Not in use` contradicts its normative rule;
+  the rule governs. **The requirements' sample block shows
   `– codegraph Not in use`, which contradicts its own normative rule and Done
   #8; the rule governs.** There is therefore no `–` mark (§6.4).
 - The same reading applies to `rsync`: the sample lists it on `tokyo`, but §3

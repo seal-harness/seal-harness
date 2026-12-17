@@ -63,8 +63,16 @@ homes without touching its 38 construction sites:
 
 | need | home | precedent |
 |---|---|---|
-| the per-machine single-flight slot | a module-level `MVar (Map MachineName ())` via `unsafePerformIO` + `{-# NOINLINE #-}` | `machinesWriteLock` (API.hs:2060-2062), `machineKeysLock` (MachineKeys.hs:54-56), `repoRegistryWriteLock` |
-| `InstallFacts` | computed by one `IO InstallFacts` helper *inside* `API.hs`, reading `adRepoRegistry` → `rrhList`, `loadRuntimeConfig (srConfigPath (adSessionRuntime deps))` → `rcChannels`, `adSecurityConfig` → `scVaultKeyType` | these three fields already exist on `ApiDeps` (API.hs:266, 282, 358) |
+| the per-machine single-flight slot | a module-level `MVar (Set MachineName)` via `unsafePerformIO` + `{-# NOINLINE #-}`; the name is **removed in a `finally`**, so a leaked slot cannot 429 forever | `machinesWriteLock` (API.hs:2060-2062), `machineKeysLock` (MachineKeys.hs:54-56) |
+| `InstallFacts` | computed by one `IO InstallFacts` helper *inside* `API.hs`, reading `adRepoRegistry` → `rrhList`, `loadRuntimeConfig (srConfigPath (adSessionRuntime deps))` → `rcChannels`, `adSecurityConfig` → `scVaultKeyType`, and `loadMachinesConfig (adPaths deps)` → `ifRemoteMachine` | those fields already exist on `ApiDeps` (API.hs:266, 282, 358) and `loadMachinesConfig` is already called by the machine handlers (API.hs:2840) |
+| **the remote probe runner (the test seam)** | `fromMaybe mkRealRemoteRunner (sdRemoteRunner =<< adSend deps)` — the **existing** test seam; `ApiTestHarness`'s `atoFakeRemoteRunner` already sets it (ApiTestHarness.hs:659) | `sdRemoteRunner :: Maybe RemoteRunner` (Send.hs:259-263) |
+| **the local probe runner (the test seam)** | **exported `handleMachineToolsWith :: ApiDeps -> MachineName -> ToolProbeRunner -> …`**, with `handleMachineToolsPost deps n = handleMachineToolsWith deps n mkRealProbeRunner`; unit tests call `…With` directly with a fake | the same shape as `handleMachineToolsPost`; no `ApiDeps` change |
+
+**So the injection seams need no new field.** The remote path reuses
+`sdRemoteRunner` (route-level tests with a fake harness get it for free); the
+local path is injected through the exported `…With` function. `apiApp`-level
+tests for `local` therefore see the real local runner and assert only the
+response shape.
 
 `ApiDeps` is **not** changed by this plan. (If it were, 38 construction sites —
 3 in `src/`, 35 in `test/`, incl. `ApiTestHarness.hs:677` — would all need the
@@ -113,12 +121,14 @@ the design scopes this to `runReal` only.
 `Right _ -> Right remoteWd`, `Left e -> Left (WdRemoteMkdirFailed …)`. Deleting
 the 127 arm flips a remote `mkdir -p` that exits 127 from `Left` to `Right`, so
 the session would proceed believing the workdir exists. **U1 adds a test in
-`test/Seal/Session/WorkdirSpec.hs`** (a fake runner answering 127 on the mkdir
+`test/Seal/Config/WorkdirSpec.hs`** (the existing file: `describe
+"ensureRemoteSessionWorkdir"` is at :153; a fake runner answering 127 on the mkdir
 command must still refuse the session — `Left (WdRemoteMkdirFailed _)`) and makes
 that arm reject a 127 (`Right out -> if "[exit code: 127]" `T.isInfixOf` out then
-Left … else Right remoteWd`, or better: read the exit code out of the text the
-same way the clone path does). The design's §8.1 sentence naming the three
-callers as tolerant is corrected in the same PR.
+Left … else Right remoteWd` — the same substring idiom `patchExitAnnotation`
+already uses at UntrustedIO.hs:646-655; there is no structured exit code on this
+path). The design's §8.1 was already corrected (it now names this caller as
+the one that does NOT tolerate it).
 
 The other two named callers really do tolerate it: `uioProcessKill`
 (UntrustedIO.hs:1567-1569) discards via `const (Right ())`, and
@@ -142,7 +152,15 @@ change and passes after; 255 still classified; a spawn `IOError` still
 - `requiredTools` with no Signal channel ⇒ `signal-cli` absent from the list;
   with no repo ⇒ `gh` absent; a deploy-key repo ⇒ `git` + `ssh` + `ssh-add`
   present and `gh` absent; a `CredPat` repo ⇒ `gh` present.
-- an optional tool whose fact is `False` is **absent** (not a dash).
+- **no optional tool is in the list in v1.** `requiredTools` never emits
+  `codegraph` / `agent-browser`: there is no configuration fact that says
+  "code-graph is in use" or "browser automation is in use" at a machine-probe
+  call site (codegraph detection is per-session-workdir, TurnEngine.hs:2005;
+  agent-browser is an always-registered opcode). The design's rule is "an
+  optional tool is listed *only when* its feature is in use" — listing none
+  satisfies it. `tnOptional` stays on the type so a future fact source can list
+  them; the two `ToolId`s stay in the catalog for `toolCommand`/`toolCapability`.
+  **This is a declared v1 limitation** (design §3, §14), not an oversight.
 - every `ToolNeed` carries a non-empty `tnScopes`.
 - **`needsFor`**: a remote machine keeps only `ScopeWorkspace` tools —
   `age`, `docker`, `signal-cli`, `tmux`, `ssh-keygen`, `rsync` all absent from
@@ -152,7 +170,10 @@ change and passes after; 255 still classified; a spawn `IOError` still
 
 **GREEN**: `ToolId` (17 constructors, `Enum`/`Bounded`), `ToolScope`,
 `ToolNeed` (strict fields, `deriving stock (Eq, Show)`), `InstallFacts` (strict,
-deriving), `requiredTools :: InstallFacts -> [ToolNeed]`,
+deriving — **five fields only**: `ifRepoCreds`, `ifRemoteMachine`,
+`ifSignalChannel`, `ifVaultKeyType`, `ifWebSearchDocker`; no optional-tool
+flags in v1),
+`requiredTools :: InstallFacts -> [ToolNeed]`,
 `needsFor :: MachineTarget -> [ToolNeed] -> [ToolNeed]`, `toolCommand`,
 `toolCapability`. No IO.
 
@@ -299,7 +320,9 @@ to `recordToolFact`.
 **Files**: `src/Seal/Gateway/Health.hs`, `src/Seal/Command/Serve.hs` (:445),
 `test/Seal/Gateway/HealthSpec.hs` (:33-34), `test/Seal/Gateway/SetupApiSpec.hs` (:708)
 
-**RED**: `tools_not_checked` on an empty state; `tools_ok` with `total`/`needed`
+**RED**: `tools_not_checked` when `_healthSources_tools` is `Nothing` (the
+reader maps an empty map to `Nothing`, so `Just Map.empty` never reaches the
+check); `tools_ok` with `total`/`needed`
 (only non-optional counted); `tools_missing` (**`attention`, not `failed`**)
 naming tool and machine with the rendered message; optional needs excluded from
 `missing[]`; `checkedAt` is the newest of the machine's tools' `tsCheckedAt`;
