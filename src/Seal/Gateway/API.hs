@@ -245,7 +245,7 @@ data ApiDeps = ApiDeps
   , adAgentDefs       :: AgentDefBackend      -- ^ for /api/agents (T11) + /api/agents CRUD
   , adSkills          :: SkillBackend         -- ^ for /api/skills CRUD
   , adProviders       :: IO [KnownProvider]   -- ^ for /api/providers; an action that yields the *configured* provider subset (T11). The handler emits all 'knownProviders', flagging each as @configured@ by membership here.
-  , adOllamaReadiness :: IO OllamaReadiness
+  , adOllamaReadiness :: Text -> IO OllamaReadiness
     -- ^ Ollama's *observed* readiness — the read side of the probe cache
     -- ('Seal.Providers.OllamaReadinessProbe.OllamaProbes.oprReadiness').
     --
@@ -984,7 +984,7 @@ dispatchApi deps req respond =
                   ]
               | name <- customs
               ]
-        readiness <- adOllamaReadiness deps
+        readiness <- adOllamaReadiness deps "ollama"
         pure (jsonLBS status200 (A.encode
           (map (providerInfoJson cfg cfgSet (Just readiness)) knownProviders
             <> customInfos))))
@@ -5464,7 +5464,7 @@ handleProvidersAll deps = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
   withReadableConfig cfgPath $ \cfg -> do
     mh <- readIORef (vrHandleRef (adVault deps))
-    readiness <- adOllamaReadiness deps
+    readiness <- adOllamaReadiness deps "ollama"
     details <- mapM (providerDetailJson cfg mh (Just readiness)) knownProviders
     custom <- mapM (customProviderDetailJson cfg mh Nothing) (customProviderNames cfg)
     listed <- lmRecall (sdListedModels (adSetup deps))
@@ -5636,7 +5636,7 @@ handleProviderCreate deps body =
                     eCfg <- loadRuntimeConfig cfgPath
                     let cfg = fromRight defaultRuntimeConfig eCfg
                     mh <- readIORef (vrHandleRef (adVault deps))
-                    readiness <- adOllamaReadiness deps
+                    readiness <- adOllamaReadiness deps "ollama"
                     detail <- providerDetailJsonFor cfg mh (Just readiness) lbl typeId
                     pure (jsonLBS status201 (A.encode detail))
 
@@ -5754,7 +5754,7 @@ handleProviderUpdate deps name body = do
                 eCfg <- loadRuntimeConfig cfgPath
                 let cfg = fromRight defaultRuntimeConfig eCfg
                 mh <- readIORef (vrHandleRef (adVault deps))
-                readiness <- adOllamaReadiness deps
+                readiness <- adOllamaReadiness deps "ollama"
                 detail <- providerDetailJsonFor cfg mh (Just readiness) lbl typeId
                 pure (jsonOk detail)
 
