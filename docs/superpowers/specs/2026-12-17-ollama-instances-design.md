@@ -104,6 +104,17 @@ instanceKind cfg name = case parseProvider name of
            | otherwise -> Left (instanceKindError name t)
 ```
 
+**`instanceKind` also refuses a section key that fails `validateProviderName`.**
+A raw `Map.lookup` would resolve a hand-written `[providers.my_endpoint]`
+(excluded from `customProviderNames` by `Registry.hs:464`, whose grammar is
+`a-z0-9-` only, but *not* excluded from a raw lookup) to
+`Right OpenAICompatibleProvider`, and §4.1's `Right kp` branch would then call
+`vaultKeyNameForName "my_endpoint"` → `PROVIDER_APIKEY_MY_ENDPOINT`, the
+collision §2.5 says cannot happen. So the first case is guarded: a non-built-in
+name whose section exists but fails the grammar is `Left (nameProblemError name)`
+— never `Right`. That is what makes §2.5's rule true of the *code*, not just of
+the prose (§10 test 8b).
+
 `instanceKindError` names the key, the value, and the two values that work —
 in the same voice as `resolveOpenAICompatibleClient`'s base-URL refusal. The
 comparison is exact after `T.strip`; `"Ollama"` is *not* `"ollama"` — a
@@ -132,8 +143,9 @@ resolvedKind cfg name = either (const Nothing) Just (instanceKind cfg name)
 | the `readinessFields` / `providerDetailJsonFor` kind test | emits **no** readiness keys |
 | `readinessForName` (§5.2) | `RdPending`, **no probe** |
 
-So an instance with `provider_type = "foo"` shows its name in the Providers
-list with no badge and makes no requests — §8.
+So an instance with `provider_type = "foo"` is **absent from the Providers list
+and the picker** (not configured → `isSetUp` false → `ProvidersPage` renders only
+set-up rows) and makes no requests — §8.
 
 ### 2.3 Which names may carry a `provider_type`
 
@@ -212,8 +224,8 @@ make the frontend's `isCustom` true (`providers.ts:26` is
 `p.type === 'openai-compatible' && p.name !== 'openai-compatible'`), so
 `isSetUp` would be true and the broken row would render as a configured
 OpenAI-compatible provider with a `No key saved` pill — contradicting §8. With
-`"unknown"` the row is neither custom nor set up, so it shows no badge and no
-pill, which is what §8 says.
+`"unknown"` the row is neither custom nor set up, so it stays out of the
+Providers list, which is what §8 says.
 
 Two sites that read the built-in's label and are **not** kind decisions, listed
 so they are not mistaken for omissions:
@@ -340,8 +352,13 @@ replies**. `readWithRefresh` (`:165-170`) does exactly that today by comparing
 `csProbedKey` with the current key. So `csProbedUrl` carries the same
 comparison per name:
 
-- `csProbedUrl[name] /= Just currentUrl` → probe synchronously (one probe,
-  bounded by `probeTimeoutMicro`) and return its answer;
+- `Just probed <- Map.lookup name csProbedUrl, probed /= currentUrl` → probe
+  synchronously (one probe, bounded by `probeTimeoutMicro`) and return its
+  answer. Exactly today's shape: a `Nothing` (never probed) is **not** this
+  case — writing the guard as `csProbedUrl[name] /= Just currentUrl` would
+  match `Nothing` too and turn a fresh cache's first read into a synchronous
+  probe, contradicting the `RdPending` assertion at
+  `OllamaReadinessProbeSpec.hs:141`;
 - otherwise the cached `Entry` is served, refreshed async when stale, as today.
 
 **The in-flight slot must become per-key.** The readiness design's D2.6 set a
@@ -355,11 +372,28 @@ the other N−1 would silently drop, and (b) `readWithRefresh`'s synchronous
 whichever other instance holds the slot, and return `RdPending` — making §10
 test 13 ("an address edit re-probes that instance only") impossible to pass.
 
-With a per-key slot, two different addresses probe concurrently (each bounded
-by `probeTimeoutMicro`, so the concurrency is bounded by the instance count);
-re-entry for the *same* key is still a no-op, which is what D2.6 actually
-needed. `claimSlot` takes the key it is claiming and updates under
-`atomicModifyIORef'` exactly as today.
+With a per-key slot, two different addresses probe concurrently; re-entry for
+the *same* key is still a no-op, which is what D2.6 actually needed. `claimSlot`
+takes the key it is claiming and updates under `atomicModifyIORef'` exactly as
+today.
+
+**A global ceiling stays, alongside the per-key slots.** D2.6's cap of 1 was
+also what bounded probe concurrency; `oprRefresh` now forks one probe per
+Ollama section per TTL tick, so with no ceiling the fan-out is N concurrent
+outbound requests where N is the number of `[providers.*]` sections. The rule:
+per-key slots let two *different* instances probe independently, and a global
+ceiling of `maxConcurrentProbes = 4` bounds the total. A probe refused by the
+ceiling is a no-op for this tick and is retried on the next one (the TTL loop
+runs anyway), which is exactly what D2.6 accepted for the single-URL case.
+
+**The in-flight key is `(name, url)`, not `name`.** If it were the name alone,
+a background TTL refresh already in flight for that name would refuse the
+synchronous "address changed" probe — and the edit's first read would return
+`RdPending`, the exact fallback §10 test 13 forbids. With `(name, url)` the
+probe for the *new* address claims a different key and proceeds. A stale write
+from the old address's probe lands `csProbedUrl[name] = oldUrl`, which no
+longer equals the current URL, so the next read re-probes — the stale answer is
+never served as the new one.
 
 **Two names on one `base_url`.** Because the entry is keyed by name, two
 instances pointing at the same daemon keep two entries; they are probed
@@ -598,8 +632,16 @@ Done-when 4; test 16b.
   pressing Save is a silent no-op. The requirement makes Address required and
   Done-when 6 promises it is editable. Add: for a `requiresBaseUrl` provider
   (which covers the instance), an empty address is a problem with the same
-  message `addressProblem` uses. **Pre-existing for the generic kind** — this
-  change fixes it because the instance makes it reachable.
+  message `addressProblem` uses.
+
+  **This touches the generic kind too, and that is deliberate.** Requirement
+  Constraint 6 says an OpenAI-compatible instance's behaviour does not change;
+  this is a correction, not a change: the rule is already "an address is
+  required" (`resolveOpenAICompatibleClient` fails closed without one), and the
+  editor's current silent no-op is a bug in enforcing it. The alternative —
+  scoping the check to the instance kind — would leave the same defect for the
+  kind it was found on. Recording it here so the reviewer measures §7.1 against
+  Constraint 6 knowingly.
 
 ### 7.2 `NewProviderEditor.tsx` — a per-kind table, not a widened `custom`
 
@@ -633,7 +675,12 @@ contract fixes, quoted:
 |---|---|
 | Address placeholder | `http://arrakis.local:11434` |
 | API key hint | `Leave it empty if your daemon needs none.` |
-| Default model hint | `Type the name exactly as Ollama writes it.` |
+
+The Default-model base sentence is already `Type the name exactly as the
+provider writes it.` and the instance kind supplies **no** `modelHint`
+(`modelHint: ''` in the `COPY` record) — so the instance renders the base
+sentence with no suffix. (An earlier draft of this table claimed a distinct
+"Ollama" model hint, contradicting the record beside it.)
 
 The Address helper line (`Use https, unless it runs on this machine or on a
 network you trust.`) is **pre-existing and unchanged** (`:62`). Note for
@@ -652,6 +699,12 @@ earlier draft only named the label/kind and the Remove dialog):
   `p.requiresBaseUrl` is true — which is **true for an Ollama instance** — so
   the `/v1` placeholder shows in the editor too. It must pick on the instance's
   kind (`p.type === 'ollama'` → `http://arrakis.local:11434`).
+- **`:91` says `Ollama on this machine needs no key.` whenever
+  `p.auth === 'keyless'`** — which is exactly an instance at a non-cloud
+  address (§4.3), so its editor would name the wrong machine (found while
+  checking the Designer round-3 findings; reachable, and in scope). For an
+  instance the line reads `This Ollama needs no key.`; the built-in keeps the
+  existing sentence.
 - `:106` gives the hint `Where your server answers.` when `requiresBaseUrl`.
   The contract fixes no string for the editor, so this is a design choice: for
   an Ollama instance it reads `Where Ollama answers.` — the word "server" is
@@ -665,14 +718,24 @@ earlier draft only named the label/kind and the Remove dialog):
 The row's badge comes from `providerPill(p)`, which reads `p.readiness` — the
 same code path, no change (requirement Done-when 3).
 
+**`providerMeta`'s "on this machine" wording is correct and needs no change.**
+Its `not-installed` / `not-running` branches read "…on this machine", which
+would be wrong for a remote instance — but neither state is reachable for one:
+`classifyOllamaReadiness` emits `RdNotRunning`/`RdNotInstalled` only when
+`opHostKind` is `OhDefaultLoopback` or `OhLoopback` (`OllamaReadiness.hs:133-135`),
+and an `OhOtherHost` refusal is `RdUnknown` ("Status unknown"). An instance on
+a *loopback* address is on this machine, so the sentence is true there. The
+remote rows that can appear — `RdReady`, `RdNoModels`, `RdUnknown` — carry no
+machine claim, and `RdNoFittingModel` is withheld for `OhOtherHost` (§5.4).
+
 ---
 
 ## 8. Failure modes, all fail-closed
 
 | Situation | What the operator sees |
 |---|---|
-| `provider_type = "foo"` or `""` | the row renders under its name with **no badge and no pill** (`resolvedKind` → `Nothing` → no readiness keys; `providerAuthStatusByName` → `"none"`; `kindLabel` → `"unknown"`, so `isCustom` is false → `isSetUp` false → the row is not in the configured half of the list); it is absent from the picker. `POST /api/providers/:name/test` answers 200 `ok:false` with `cause: "provider-unresolved"`, which the UI renders as **"Seal could not use this provider's saved settings."** (`providers.ts:64` — `provider-unresolved` *is* in `TEST_FAILURES`). A chat turn fails with `instanceKindError`'s sentence naming the value and the two that work |
-| `provider_type = "ollama"`, no `base_url` | same row treatment (no badge, no pill, not configured); `resolveOllamaInstance` → "the Ollama provider \"x\" needs an address" — no request is made; the test reports `cause: "provider-unresolved"` → the same sentence |
+| `provider_type = "foo"` or `""` | **the row is absent from the Providers list and the picker.** `resolvedKind` → `Nothing` → no readiness keys; `providerAuthStatusByName` → `"none"`; `kindLabel` → `"unknown"`; `isCustom` is false and `auth` is `"none"`, so `isSetUp` is false — and `ProvidersPage` renders only `setUp` rows (`ProvidersPage.tsx:22,38`). `POST /api/providers/:name/test` answers 200 `ok:false` with `cause: "provider-unresolved"`, which the UI renders as **"Seal could not use this provider's saved settings."** (`providers.ts:64` — `provider-unresolved` *is* in `TEST_FAILURES`). A chat turn fails with `instanceKindError`'s sentence naming the value and the two that work. The section stays in `config.toml`, so the operator's edit is not lost — it is simply not offered |
+| `provider_type = "ollama"`, no `base_url` | same row treatment (absent from the list and the picker, `isSetUp` false); `resolveOllamaInstance` → "the Ollama provider \"x\" needs an address" — no request is made; the test reports `cause: "provider-unresolved"` → the same sentence |
 | Ollama instance, daemon down | `RdUnknown` / `RdNotRunning` — never a claim about a machine Seal cannot see |
 | Built-in `ollama` section with `provider_type` | ignored; the name wins |
 
@@ -708,11 +771,11 @@ this reason.
 | `frontend/src/core/settings/providers.ts` | form value, `offerable`, `newProviderProblem`, `newProviderBody`, `hasAddress`, `isCustom` |
 | `frontend/src/core/api/providers.ts` | `NewProvider.type` union |
 | `frontend/src/ui/settings/NewProviderEditor.tsx` | option ternary, per-kind `COPY` record (§7.2: placeholder, key hint, model hint), `custom` kept for the Name field only |
-| `frontend/src/ui/settings/ProviderEditor.tsx` | `:104` placeholder per kind, `:106` editor hint, `:145` remove-dialog clause (§7.3) |
+| `frontend/src/ui/settings/ProviderEditor.tsx` | `:91` keyless sentence, `:104` placeholder per kind, `:106` editor hint, `:145` remove-dialog clause (§7.3) |
 | `src/Seal/Providers/OllamaReadinessProbe.hs` (comments) | rule 3 at `:19-23` ("at most one in-flight probe /globally/") — per-key now (§5.1) |
 | `test/Seal/Providers/OllamaReadinessProbeSpec.hs` (comments) | `:101` and `:179` "caps in-flight probes at one GLOBALLY" — per-key now |
 | **tests: 17 files touch `adOllamaReadiness`, 7 touch `prOllamaReadiness`, 1 file (9 sites) touches `oprReadiness`** | the harness helpers `noOllamaReadiness` (`test/Seal/TestHelpers/ApiTestHarness.hs:149-150`) and `prOllamaReadiness` defaults become `\_ -> pure RdPending`, which absorbs 37 of 40 `adOllamaReadiness` and all `prOllamaReadiness` sites with **no per-test edit**; the remaining: `ApiProvidersReadinessSpec.hs:36,174,193` (`\_ -> pure r` etc.), `ProviderSpec.hs:119,129,146`, and `OllamaReadinessProbeSpec.hs` (9 `oprReadiness probes` sites: 144, 151, 164, 200, 230, 255, 263, 454, 456) |
-| **tests: 27 `ProviderConfig` construction sites** (13 positional — `TemplatesSpec.hs:332`, `FileSpec.hs:420`, `StateSpec.hs:244,245,340`, `ProviderIdentitySpec.hs:370`; 14 record — `RegistrySpec.hs` ×9, `ApiProvidersSpec.hs` ×4, `ProviderIdentitySpec.hs:112`, `OllamaReadinessProbeSpec.hs:443`) | WU0: add the field. `-Wall` includes `-Wmissing-fields` and `-Werror` is on, so the build fails until every one is updated |
+| **tests: 21 `ProviderConfig` construction sites** (6 positional — `TemplatesSpec.hs:332`, `FileSpec.hs:420`, `StateSpec.hs:244,245,340`, `ProviderIdentitySpec.hs:370`; 15 record — `RegistrySpec.hs` ×9, `ApiProvidersSpec.hs` ×4, `ProviderIdentitySpec.hs:112`, `OllamaReadinessProbeSpec.hs:443`, `StateSpec.hs` — plus `emptyProviderConfig` at `File.hs:363`) | WU0: add the field. `-Wall` includes `-Wmissing-fields` and `-Werror` is on, so the build fails until every one is updated. **The enumerated line numbers are the authority; the total was 27 in an earlier draft and is 21 in the tree** |
 
 ---
 
@@ -766,9 +829,9 @@ this reason.
 11. The same tags with `OhDefaultLoopback` → `RdNoFittingModel` (guard: the
     local behaviour is unchanged).
 12. Two instances at two addresses get two answers: one ready, one not — the
-    cache is keyed per URL. **Plus:** `oprReadiness name` for a name whose kind
-    is NOT Ollama → `RdPending` and **no request** (the listener asserts zero
-    hits).
+    cache is keyed per NAME (§5.1). **Plus:** `oprReadiness name` for a name
+    whose kind is NOT Ollama → `RdPending` and **no request** (the listener
+    asserts zero hits).
 13. An address edit re-probes that instance only, and the read that follows
     answers for the **new** address **synchronously** (the existing assertion
     at `OllamaReadinessProbeSpec.hs:216-233` is the model: `oprReadiness`
@@ -826,6 +889,9 @@ this reason.
 22c. `changeProblem` refuses an empty address for a `requiresBaseUrl` provider
      (the instance), so Save cannot be a silent no-op.
 23. A provider row with `type: 'ollama'` and a readiness badge renders it.
+23b. An Ollama instance's editor says `This Ollama needs no key.` (not
+     "on this machine"), and its Address field carries the non-`/v1`
+     placeholder.
 
 **Guards (pass today, must stay green)**
 
@@ -849,7 +915,7 @@ terminal; the setup wizard's cards (they cover built-ins only).
 | Risk | Mitigation |
 |---|---|
 | A further name-based decision exists that §3 misses | §3 is the checklist; the audit is **both** `grep -rn '"ollama"' src/` (19 hits) and `grep -rn '"openai-compatible"' src/` (11 hits — the grep round 1 lacked, which hid `API.hs:5500` and `API.hs:5680`). Of the 19 "ollama" hits, three are kind decisions (`API.hs:5441`, `:5535`, `:5551`); the rest are comments, the `ollama` **binary** name (`OllamaReadinessProbe.hs:258-259`), the built-in's own section read (`OllamaReadinessProbe.hs:219`, and `Registry.hs:433` — `configuredProviders`' OllamaProvider branch, correct as-is and untouched), the built-in's `providerLabel` (`Registry.hs:98`), the wizard's built-in card (`Setup/State.hs:338`), the TUI's built-in-only commands (`Command/Provider.hs:176,257,280`), the `("ollama","llama3.2")` tab fallback (`API.hs:1614,1616`) and the delegation default label (`Worker.hs:564`). Of the 11 "openai-compatible" hits, four are kind decisions (`API.hs:981`, `:5500`, `:5680`, `:5660`). Tests 3, 14, 16, 19 assert the same instance through four surfaces |
-| Two instances share a cache entry | The key is the URL; test 12 pins it. Two names for one URL sharing an entry is deliberate (§5.1) |
+| Two instances share a cache entry | They do not: entries are keyed per NAME (§5.1), and test 13d pins that two names on one URL keep two entries |
 | A remote model's "No model fits" claim | `ramFor`, tests 10/11 |
 | A key sent to a host that merely contains `ollama.com` | `hostKindFor` exact host, §4.2, test 8c |
 | A config write drops `provider_type` | It is a `ProviderConfig` field; `upsertProvider` preserves fields it does not touch; test 14 round-trips it |

@@ -112,3 +112,46 @@ Both round-2 blockers were introduced by the round-2 revision itself.
 
 CTO and Security Design timed out in round 2 (600 s); both are re-run against
 round 3 with narrower prompts.
+
+---
+
+# Round 3 triage
+
+| Reviewer | Verdict | Findings |
+|---|---|---|
+| Architect | **APPROVED** | 2 suggestions |
+| CTO | **APPROVED** | 3 suggestions |
+| Security Design | **APPROVED** | 2 suggestions |
+| Product Manager | NEEDS_REVISION | 2 blockers, 1 suggestion |
+| Designer | NEEDS_REVISION | 1 blocker, 2 suggestions |
+
+Round-2 blockers were confirmed closed by all three returning reviewers
+(Architect verified §5.1's per-name cache restores the synchronous
+address-changed answer and §5.2 keeps the fresh-install badge; Security
+confirmed `hostKindFor` is exact-host so the round-1 key-exfiltration path is
+closed).
+
+| # | Finding | Reviewer | Bucket | Action |
+|---|---|---|---|---|
+| 1 | `providerMeta` says "on this machine" for `not-running`/`not-installed` | PM B1, Designer B1 | **CONSTRAINT CORRECTION** | not reachable for a remote instance — `RdNotRunning`/`RdNotInstalled` are loopback-only (`OllamaReadiness.hs:133-135`; `OhOtherHost` → `RdUnknown`). Recorded in §7.3 so it is not re-litigated |
+| 2 | §12 risk row and test 12 still say "keyed per URL" | PM B2, CTO 1, Architect 2 | IN SCOPE | fixed — both now say per-NAME |
+| 3 | `changeProblem` tightening touches the generic kind (Constraint 6) | PM 3 | IN SCOPE | §7.1 — stated as a correction, with the reason |
+| 4 | §5.1's guard written `csProbedUrl[name] /= Just currentUrl` also matches `Nothing` | Architect 1 | IN SCOPE | fixed — `Just probed <- lookup …` shape |
+| 5 | §7.2's table claimed an Ollama model hint the `COPY` record does not have | Designer 3 | IN SCOPE | fixed — the instance has no `modelHint` |
+| 6 | TTL refresh in flight for a name refuses the synchronous address-changed probe | CTO 2 | IN SCOPE | §5.1 — in-flight key is `(name, url)` |
+| 7 | `ProviderConfig` count is 21 (6 positional, 15 record), not 27 | CTO 3 | IN SCOPE | §9 corrected; line numbers were already right |
+| 8 | §2.5's vault-key invariant is not enforced by `instanceKind`'s raw `Map.lookup` | Security 1 | IN SCOPE | §2.2 — `instanceKind` refuses a section key failing `validateProviderName`; test 8b |
+| 9 | `oprRefresh` fans out N concurrent probes with no ceiling after the per-key change | Security 2 | IN SCOPE | §5.1 — global ceiling of 4 alongside per-key slots |
+| 10 | `ProviderEditor.tsx:91` says "Ollama on this machine needs no key." for an instance | own (found verifying #1) | IN SCOPE | §7.3, test 23b |
+
+## Round 3 counts
+
+| Bucket | Count |
+|---|---|
+| IN SCOPE — design defect | 9 |
+| CONSTRAINT CORRECTION | 1 (#1) |
+| PRE-EXISTING | 0 |
+| NEW REQUIREMENT | 0 |
+
+Round 4 re-runs the two reviewers that returned NEEDS_REVISION against the
+revised text.
