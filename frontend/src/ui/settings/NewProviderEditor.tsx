@@ -2,8 +2,22 @@ import { useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { isVaultLocked } from '../../core/api/client'
 import {
-  addressWarning, emptyNewProvider, newProviderProblem, offerable, providerLabel, type NewProviderForm, type ProvidersPage,
+  addressWarning, emptyNewProvider, newProviderProblem, offerable, providerLabel, OLLAMA_INSTANCE, type NewProviderForm, type ProvidersPage,
 } from '../../core/settings/providers'
+
+/** Per-kind form copy: the placeholder, the key hint and the model hint. */
+const COPY: Record<string, { placeholder: string; keyHint: string; modelHint: string }> = {
+  'openai-compatible': {
+    placeholder: 'https://models.example.com/v1',
+    keyHint: ' Leave it empty if your server needs none.',
+    modelHint: '',
+  },
+  [OLLAMA_INSTANCE]: {
+    placeholder: 'http://arrakis.local:11434',
+    keyHint: ' Leave it empty if your daemon needs none.',
+    modelHint: '',
+  },
+}
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from './results'
 import { VaultLocked } from './VaultLocked'
@@ -28,7 +42,8 @@ export function NewProviderEditor({ page, onTyped, onCancel }: {
   }))
   const state = useStore(create)
   const edit = (f: NewProviderForm) => { setForm(f); onTyped(f.name !== '' || f.address !== '' || f.key !== '' || f.model !== '') }
-  const custom = form.type === 'openai-compatible'
+  const custom = form.type === 'openai-compatible' || form.type === OLLAMA_INSTANCE
+  const copy = COPY[form.type]
   const problem = newProviderProblem(form, all)
   const locked = (state.phase === 'failed' || state.phase === 'refused') && isVaultLocked(state.error)
   return (
@@ -44,7 +59,7 @@ export function NewProviderEditor({ page, onTyped, onCancel }: {
           <div className="field">
             <label htmlFor="nType">Provider</label>
             <select id="nType" className="select" value={form.type} onChange={(e) => edit({ ...form, type: e.target.value })}>
-              {kinds.map((k) => <option key={k} value={k}>{k === 'openai-compatible' ? 'OpenAI-compatible (your own server)' : providerLabel({ name: k })}</option>)}
+              {kinds.map((k) => <option key={k} value={k}>{k === 'openai-compatible' ? 'OpenAI-compatible (your own server)' : k === OLLAMA_INSTANCE ? 'Ollama (another machine)' : providerLabel({ name: k })}</option>)}
             </select>
           </div>
           {custom ? (
@@ -56,7 +71,7 @@ export function NewProviderEditor({ page, onTyped, onCancel }: {
               </div>
               <div className="field">
                 <label htmlFor="nAddr">Address</label>
-                <input id="nAddr" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder="https://models.example.com/v1" value={form.address} onChange={(e) => edit({ ...form, address: e.target.value })} aria-describedby="nAddrHint" />
+                <input id="nAddr" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder={copy?.placeholder ?? 'https://models.example.com/v1'} value={form.address} onChange={(e) => edit({ ...form, address: e.target.value })} aria-describedby="nAddrHint" />
                 {addressWarning(form.address)
                   ? <span className="hint warn" id="nAddrHint">{addressWarning(form.address)}</span>
                   : <span className="hint" id="nAddrHint">Use https, unless it runs on this machine or on a network you trust.</span>}
@@ -66,12 +81,12 @@ export function NewProviderEditor({ page, onTyped, onCancel }: {
           <div className="field">
             <label htmlFor="nKey">API key</label>
             <input id="nKey" className="input" type="password" autoComplete="new-password" spellCheck={false} value={form.key} onChange={(e) => edit({ ...form, key: e.target.value })} aria-describedby="nKeyHint" />
-            <span className="hint" id="nKeyHint">Stored in the vault. It is never shown again and never kept as a draft.{custom ? ' Leave it empty if your server needs none.' : ''}</span>
+            <span className="hint" id="nKeyHint">Stored in the vault. It is never shown again and never kept as a draft.{copy?.keyHint ?? ''}</span>
           </div>
           <div className="field">
             <label htmlFor="nModel">Default model</label>
             <input id="nModel" className="input mono" type="text" autoComplete="off" spellCheck={false} value={form.model} onChange={(e) => edit({ ...form, model: e.target.value })} aria-describedby="nModelHint" />
-            <span className="hint" id="nModelHint">Type the name exactly as the provider writes it.{custom ? '' : ' Leave it empty to use the one Seal suggests.'}</span>
+            <span className="hint" id="nModelHint">Type the name exactly as the provider writes it.{custom ? (copy?.modelHint ?? '') : ' Leave it empty to use the one Seal suggests.'}</span>
           </div>
         </div>
       </div>
