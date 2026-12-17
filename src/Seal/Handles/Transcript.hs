@@ -42,6 +42,8 @@ module Seal.Handles.Transcript
   , redactMessages
   , redactToolInput
   , redactSecretInput
+  , collectSecretValues
+  , scrubTextValues
   , redactedSecretPlaceholder
   ) where
 
@@ -60,8 +62,10 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Unsafe qualified as BSU
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.List (mapAccumL, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Ord (Down (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -757,66 +761,149 @@ pendingCompletionCount paths sid =
         pure 0
     )
 
--- | Redact tool-result parts that may carry secret values. Only results from
--- secret-producing opcodes (those whose name is in the provided set) are
--- redacted — Untrusted opcodes (SHELL_EXEC, FILE_READ, etc.) produce non-secret
--- output that passes through verbatim so the frontend can display it.
+-- | Redact secret material from a transcript before it is written (or handed
+-- back on a read).
 --
--- The @allMsgs@ list (the full conversation) is scanned for 'CbToolUse' blocks
--- whose 'cbName' is in the secret-opcode-name set; their 'cbId's form the set
--- of tool-call ids whose results should be redacted. Only the @newMsgs@ are
--- returned (after redaction); @allMsgs@ is only used for the scan.
+-- Three rules, all reading the same set of opcode names:
+--
+-- * a 'CbToolUse' argument to a secret opcode keeps only its audit fields
+--   ('redactToolInput');
+-- * a 'CbToolResult' of a secret @get@ is replaced by the marker;
+-- * the model's own prose -- 'CbText' and 'CbThinking' -- and every other
+--   text part are scrubbed of the values the model has actually seen this
+--   turn ('collectSecretValues'), so a model that reads a secret and then
+--   repeats it cannot persist it (#127).
+--
+-- The @allMsgs@ list is the raw conversation -- the copy the model is working
+-- with -- and is where the known values are harvested from. Only @newMsgs@
+-- are returned, redacted. Harvesting from the conversation rather than from
+-- the vault means the write path needs no vault handle (and no cache): the
+-- only values that can leak are the ones the model was given, and those are
+-- here.
 redactMessages :: Set OpName -> [Message] -> [Message] -> [Message]
 redactMessages secretOps allMsgs newMsgs =
   let secretIds = buildSecretIds secretOps allMsgs
-  in map (redactMessage secretIds) newMsgs
+      -- Values accumulate left to right: a message is redacted with the values
+      -- the model had seen by the time it produced that message. That keeps a
+      -- fixed prefix redacting identically as the conversation grows -- the
+      -- invariant the writer's positional diff relies on -- and is sound
+      -- because a value can only be repeated after it was read.
+      prefixLen = max 0 (length allMsgs - length newMsgs)
+      valuesAtTail = foldl' (collect secretIds) Set.empty
+                       (concatMap msgContent (take prefixLen allMsgs))
+      (_, redactedNew) = mapAccumL (step secretIds) valuesAtTail newMsgs
+  in redactedNew
   where
-    -- Only a secret opcode whose ARGUMENT selected @get@ returns vault
-    -- plaintext. @put@ returns "stored", @delete@ "deleted", @list@ key
-    -- names -- none is a secret, and blanking them would destroy the
-    -- reader's ability to tell "recorded but withheld" from "not stored".
-    -- So the id set keys on (opcode, action). When the action cannot be
-    -- discerned we fail closed and redact: over-redacting is a nuisance,
-    -- under-redacting is a leak.
-    buildSecretIds :: Set OpName -> [Message] -> Set ToolCallId
-    buildSecretIds ops = foldr go mempty
+    step ids values m@(Message _ blocks) =
+      let values' = foldl' (collect ids) values blocks
+      in (values', redactMessage secretOps ids (Set.toList values') m)
+
+    collect ids values block =
+      values <> Set.fromList (secretValuesInBlock secretOps ids block)
+
+-- | The tool-call ids whose RESULT may carry a vault value: a secret opcode
+-- whose argument selected @get@.
+--
+-- Only @get@ returns vault plaintext (@put@ returns "stored", @delete@
+-- "deleted", @list@ key names), and blanking those would destroy the reader's
+-- ability to tell "recorded but withheld" from "not stored". When the action
+-- cannot be discerned the call is treated as secret-bearing and redacted:
+-- over-redacting is a nuisance, under-redacting is a leak.
+buildSecretIds :: Set OpName -> [Message] -> Set ToolCallId
+buildSecretIds ops = foldr go mempty
+  where
+    go (Message _ blocks) acc = acc <> foldr goBlock mempty blocks
       where
-        go (Message _ blocks) acc = acc <> foldr goBlock mempty blocks
-          where
-            goBlock (CbToolUse tcid name input) a
-              | name `Set.member` ops
-              , returnsSecretValue input = tcid `Set.insert` a
-              | otherwise                = a
-            goBlock _ a = a
+        goBlock (CbToolUse tcid name input) a
+          | name `Set.member` ops
+          , returnsSecretValue input = tcid `Set.insert` a
+          | otherwise                = a
+        goBlock _ a = a
 
-        -- The argument named the action @get@? Anything else (absent,
-        -- non-string, unknown) is treated as secret-bearing.
-        returnsSecretValue :: Value -> Bool
-        returnsSecretValue (Object o) =
-          case KeyMap.lookup (Key.fromText "action") o of
-            Just (String act) -> act == "get"
-            _                 -> True
-        returnsSecretValue _ = True
+-- | Did the argument name the action @get@? Anything else (absent,
+-- non-string, unknown) is treated as secret-bearing.
+returnsSecretValue :: Value -> Bool
+returnsSecretValue (Object o) =
+  case KeyMap.lookup (Key.fromText "action") o of
+    Just (String act) -> act == "get"
+    _                 -> True
+returnsSecretValue _ = True
 
-    -- Redaction rewrites the content blocks only: the message's origin and
-    -- role ride through untouched, so a redacted user message still records
-    -- who sent it.
-    redactMessage :: Set ToolCallId -> Message -> Message
-    redactMessage secretIds m@(Message _ blocks) =
-      m { msgContent = map (redactBlock secretIds) blocks }
-      where
-        redactBlock ids (CbToolResult tcid parts isErr)
-          | tcid `Set.member` ids = CbToolResult tcid (map redactPart parts) isErr
-          | otherwise             = CbToolResult tcid parts isErr
-        -- The ARGUMENT to a secret opcode: the model passes the secret as
-        -- @value@, so persisting @cbInput@ verbatim wrote it in cleartext.
-        redactBlock _ (CbToolUse tcid name input) =
-          CbToolUse tcid name (redactToolInput secretOps name input)
-        redactBlock _ other = other
+-- | The vault values one content block reveals to the model: the text of a
+-- secret @get@ result, and the @value@ of a secret @put@ argument. These are
+-- the bytes that can reappear in the model's own prose, which no structural
+-- rule can locate.
+--
+-- Values shorter than 'minSecretValueLength' are left out: a 1-3 character
+-- string would shred ordinary words and could not be told from them anyway
+-- (the same bound 'Seal.Security.Scrub' uses).
+secretValuesInBlock :: Set OpName -> Set ToolCallId -> ContentBlock -> [Text]
+secretValuesInBlock secretOps getIds block = case block of
+  CbToolUse _ name input
+    | name `Set.member` secretOps -> putValue input
+    | otherwise                   -> []
+  CbToolResult tcid parts isErr
+    | not isErr
+    , tcid `Set.member` getIds -> [ t | TrpText t <- parts, longEnough t ]
+    | otherwise                -> []
+  _ -> []
+  where
+    putValue (Object o) =
+      case ( KeyMap.lookup (Key.fromText "action") o
+           , KeyMap.lookup (Key.fromText "value") o ) of
+        (Just (String "put"), Just (String v)) | longEnough v -> [v]
+        _ -> []
+    putValue _ = []
 
-        redactPart (TrpText t)
-          | not (T.null t) = TrpText redactedSecretPlaceholder
-          | otherwise      = TrpText t
+    longEnough t = T.length t >= minSecretValueLength
+
+-- | Every known value in @msgs@. Used by the debug-response sink, which scrubs
+-- one response against the whole conversation that preceded it.
+collectSecretValues :: Set OpName -> [Message] -> [Text]
+collectSecretValues secretOps msgs =
+  let ids = buildSecretIds secretOps msgs
+  in Set.toList (foldl' (collect ids) Set.empty (concatMap msgContent msgs))
+  where
+    collect ids values block =
+      values <> Set.fromList (secretValuesInBlock secretOps ids block)
+
+-- | The shortest value worth looking for. Mirrors 'Seal.Security.Scrub'.
+minSecretValueLength :: Int
+minSecretValueLength = 4
+
+-- | Replace every known secret value in @t@ with the transcript marker. A
+-- text with no value is returned unchanged, byte for byte. Values are applied
+-- longest-first so a value that contains another is not left half-replaced.
+scrubTextValues :: [Text] -> Text -> Text
+scrubTextValues values t =
+  foldl' (\acc v -> T.replace v redactedSecretPlaceholder acc)
+         t (sortOn (Down . T.length) values)
+
+-- | Redaction rewrites the content blocks only: the message's origin and role
+-- ride through untouched, so a redacted user message still records who sent
+-- it.
+redactMessage :: Set OpName -> Set ToolCallId -> [Text] -> Message -> Message
+redactMessage secretOps secretIds values m@(Message _ blocks) =
+  m { msgContent = map (redactBlock secretIds) blocks }
+  where
+    redactBlock ids (CbToolResult tcid parts isErr)
+      | tcid `Set.member` ids =
+          CbToolResult tcid (map blankPart parts) isErr
+      | otherwise =
+          CbToolResult tcid (map scrubPart parts) isErr
+    -- The ARGUMENT to a secret opcode: the model passes the secret as
+    -- @value@, so persisting @cbInput@ verbatim wrote it in cleartext.
+    redactBlock _ (CbToolUse tcid name input) =
+      CbToolUse tcid name (redactToolInput secretOps name input)
+    redactBlock _ (CbText t) = CbText (scrubTextValues values t)
+    redactBlock _ (CbThinking t) = CbThinking (scrubTextValues values t)
+    redactBlock _ other = other
+
+    blankPart (TrpText t)
+      | not (T.null t) = TrpText redactedSecretPlaceholder
+      | otherwise      = TrpText t
+
+    scrubPart (TrpText t) = TrpText (scrubTextValues values t)
 
 -- | The marker that replaces secret material in any record. One literal, so
 -- the transcript, the search snippet and the web view cannot drift.

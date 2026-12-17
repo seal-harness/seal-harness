@@ -4,6 +4,7 @@ module Seal.Agent.LoopSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (try)
+import Control.Monad (void)
 import Control.Monad.IO.Class (liftIO)
 import Data.Time (getCurrentTime)
 import Data.Aeson (Value (..), object, (.=))
@@ -86,6 +87,40 @@ instance Provider ScriptProvider where
     case rs of
       (x:xs) -> writeIORef ref xs >> pure (Right x)
       [] -> pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
+
+-- | Like 'ScriptProvider', but it emits each response block as stream events
+-- and splits thinking into one chunk per character. That is the worst case for
+-- a value split across chunk boundaries, which the debug-response scrub must
+-- still catch.
+newtype SplitThinkingProvider = SplitThinkingProvider (IORef [CompletionResponse])
+
+instance Provider SplitThinkingProvider where
+  listModels _ = pure (Right [])
+  complete (SplitThinkingProvider ref) _ = do
+    rs <- readIORef ref
+    case rs of
+      (x:xs) -> writeIORef ref xs >> pure (Right x)
+      [] -> pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
+  streamComplete p cr k = do
+    eresp <- complete p cr
+    case eresp of
+      Left err -> pure (Left err)
+      Right resp -> do
+        mapM_ (emit k) (rsContent resp)
+        _ <- k (StreamDone (rsStop resp) (rsUsage resp))
+        pure (Right (StreamOutcome (rsStop resp) (rsUsage resp)))
+    where
+      emit kk block = case block of
+        CbThinking t ->
+          mapM_ (kk . StreamThinkingChunk . T.singleton) (T.unpack t)
+        CbText t
+          | T.null t  -> pure ()
+          | otherwise -> void (kk (StreamTextChunk t))
+        CbToolUse tcid nm args -> do
+          _ <- kk (StreamToolStart tcid nm)
+          _ <- kk (StreamToolEnd tcid nm args)
+          pure ()
+        _ -> pure ()
 
 -- | A provider that returns a scripted list of responses, one per call,
 -- and records the messages of every request it is given. Lets a test
@@ -441,6 +476,79 @@ spec = describe "Seal.Agent.Loop" $ do
         -- The audit trail survives in both.
         conv `shouldContain` "GH_TOKEN"
         ent  `shouldContain` "SECRET_MANAGE"
+
+    it "leaves no canary in thinking or reply text after reading a secret" $
+      withSystemTempDirectory "seal-loop-secret-get" $ \dir -> do
+        -- The gap this closes: a model reads a secret and then repeats it in
+        -- its own thinking / reply, which are text blocks no structural rule
+        -- can locate. Every file the turn writes must be free of it.
+        let canary = "CANARYreadThenThink123456"
+            reqPath = dir </> "requests.jsonl"
+            respPath = dir </> "responses.jsonl"
+            sid = either (error "sid") id (mkSessionId "s1")
+        approvals <- newApprovalCache
+        stopFanoutDoneRef <- newIORef False
+        scriptRef <- newIORef
+          [ CompletionResponse
+              [ CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE")
+                  (object [ "action" .= ("get" :: Text)
+                          , "name"   .= ("GH_TOKEN" :: Text) ]) ]
+              StopToolUse
+              (Usage 0 0)
+          , CompletionResponse
+              [ CbThinking ("The token is " <> canary)
+              , CbText ("Here it is: " <> canary) ]
+              StopEnd
+              (Usage 0 0)
+          ]
+        let vaultOp = UntrustedOpcode
+              { uoName = OpName "SECRET_MANAGE"
+              , uoDesc = "test stand-in"
+              , uoInSchema = object []
+              , uoOutSchema = object []
+              , uoAuthorize = const (Right ())
+              , uoRun = \_ -> pure (OpResult [TrpText canary] False (object [])) }
+        withIndexedTranscript dir $ \h -> do
+          let env = AgentEnv
+                { aeProvider = SomeProvider (SplitThinkingProvider scriptRef)
+                , aeProviderLabel = "ollama"
+                , aeModel = ModelId "m"
+                , aeSystem = Nothing
+                , aeRegistry = mkRegistry [vaultOp]
+                , aeTranscript = h
+                , aeBackend = localBackend
+                , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+                , aeCaps = def
+                , aeSession = sid
+                , aeMaxTurns = 8
+                , aeChannel = "test"
+                , aeMessageSource = Nothing
+                , aeAutonomy = Full
+                , aeApprovals = approvals
+                , aeDebugRequestsPath = Just reqPath
+                , aeDebugResponsePath = Just respPath
+                , aeOnEntry = pure ()
+                , aeMaxModelRetries = 1
+                , aeRetryBaseDelayMs = 1
+                , aeOnUserMessage = Nothing
+                , aeOnStop = Nothing
+                , aeStopFanoutDone = stopFanoutDoneRef
+                , aeOnToolCall = \_ _ -> pure ()
+                , aeOnTextDelta = Nothing
+                , aeOnDemandSchemas = False
+                , aeLogPath = Nothing
+                , aeAbortFlag = testAbortFlag
+                , aeRepeatTrack = testRepeatTrack
+                , aeToolTimeout = defaultToolTimeoutConfig
+                , aeStreamTimeout = defaultStreamTimeoutConfig
+                }
+          runTestApp (runTurn env "read it")
+        conv <- BS8.unpack <$> BS8.readFile (dir </> "conversation.jsonl")
+        resp <- BS8.unpack <$> BS8.readFile respPath
+        conv `shouldNotContain` T.unpack canary
+        resp `shouldNotContain` T.unpack canary
+        -- The audit trail still names the key.
+        conv `shouldContain` "GH_TOKEN"
 
   describe "message origin" $ do
     -- The gap this closes: the agent must be able to tell several senders

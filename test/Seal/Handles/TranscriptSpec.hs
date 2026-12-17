@@ -200,6 +200,90 @@ spec = describe "Seal.Handles.Transcript" $ do
         conv `shouldContain` "GH_TOKEN"
         conv `shouldContain` "<redacted:secret>"
 
+    it "redacts a secret the model repeats in its own thinking or reply" $
+      withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
+        -- The leak this closes: the get result is redacted, but the model
+        -- then writes the value it just read into its thinking / reply,
+        -- which are ordinary text blocks and used to pass through verbatim.
+        let secret = "ghp_LIVEcanary9f3a2b7c1d"
+            getInput = object [ "action" .= ("get" :: Text)
+                              , "name"   .= ("GH_TOKEN" :: Text) ]
+            toolUse = Message Assistant
+              [CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE") getInput]
+            resultMsg = Message User
+              [CbToolResult (ToolCallId "tc1") [TrpText secret] False]
+            reply = Message Assistant
+              [ CbThinking ("The token is " <> secret)
+              , CbText ("Here it is: " <> secret) ]
+            conv = [toolUse, resultMsg, reply]
+        e <- mkEntryRecord (length conv)
+        withIndexedTranscript dir $ \h ->
+          itwRecordAndAck h (IndexedTranscriptWrite conv e)
+        out <- BS8.unpack <$> BS8.readFile (dir </> "conversation.jsonl")
+        out `shouldNotContain` T.unpack secret
+        -- The surrounding prose survives; only the value is replaced.
+        out `shouldContain` "The token is "
+        out `shouldContain` "Here it is: "
+        out `shouldContain` "GH_TOKEN"
+        out `shouldContain` "<redacted:secret>"
+
+    it "redacts a put value the model also writes into its thinking" $
+      withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
+        -- A put's raw argument is in the same message as the thinking, so the
+        -- value must be harvested from the conversation itself (nothing has
+        -- been read from the vault for a put).
+        let secret = "s3cr3tPUTcanary777"
+            input = object [ "action" .= ("put" :: Text)
+                           , "name"   .= ("GH_TOKEN" :: Text)
+                           , "value"  .= (secret :: Text) ]
+            msg = Message Assistant
+              [ CbThinking ("Storing " <> secret)
+              , CbToolUse (ToolCallId "tc9") (OpName "SECRET_MANAGE") input ]
+        e <- mkEntryRecord 1
+        withIndexedTranscript dir $ \h ->
+          itwRecordAndAck h (IndexedTranscriptWrite [msg] e)
+        out <- BS8.unpack <$> BS8.readFile (dir </> "conversation.jsonl")
+        out `shouldNotContain` T.unpack secret
+        out `shouldContain` "Storing "
+        out `shouldContain` "GH_TOKEN"
+
+    it "redacts a secret echoed into a non-secret tool result" $
+      withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
+        let secret = "getResultSecret12345"
+            getUse = Message Assistant
+              [CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE")
+                 (object [ "action" .= ("get" :: Text)
+                         , "name"   .= ("K" :: Text) ])]
+            getRes = Message User
+              [CbToolResult (ToolCallId "tc1") [TrpText secret] False]
+            shellUse = Message Assistant
+              [CbToolUse (ToolCallId "tc2") (OpName "SHELL_EXEC")
+                 (object ["command" .= ("env" :: String)])]
+            shellRes = Message User
+              [CbToolResult (ToolCallId "tc2")
+                 [TrpText ("out: " <> secret <> " end")] False]
+            conv = [getUse, getRes, shellUse, shellRes]
+        e <- mkEntryRecord (length conv)
+        withIndexedTranscript dir $ \h ->
+          itwRecordAndAck h (IndexedTranscriptWrite conv e)
+        out <- BS8.unpack <$> BS8.readFile (dir </> "conversation.jsonl")
+        out `shouldNotContain` T.unpack secret
+        out `shouldContain` "out: "
+        out `shouldContain` " end"
+
+    it "leaves thinking and reply text without a secret byte-for-byte" $
+      withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
+        let msg = Message Assistant
+              [ CbThinking "let me think about the plan"
+              , CbText "the answer is 42" ]
+        e <- mkEntryRecord 1
+        withIndexedTranscript dir $ \h ->
+          itwRecordAndAck h (IndexedTranscriptWrite [msg] e)
+        out <- BS8.unpack <$> BS8.readFile (dir </> "conversation.jsonl")
+        out `shouldContain` "let me think about the plan"
+        out `shouldContain` "the answer is 42"
+        out `shouldNotContain` "<redacted:secret>"
+
     it "emits the value key only when the input had one (get vs put)" $ do
       -- `get` renders without a value key; `put` renders with the placeholder.
       -- This is what the operator sees, and it is why the rule is conditional

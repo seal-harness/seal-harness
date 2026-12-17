@@ -19,7 +19,7 @@ import Control.Exception (SomeException, catch, throwIO)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race)
 import Control.Monad (unless, when)
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing, mapMaybe)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson qualified as A
@@ -55,7 +55,8 @@ import Seal.Handles.AskReply
   , noPromptReply, parseGateReply, sentinelCancelled, sentinelTimedOut )
 import Seal.Handles.Transcript
   ( IndexedTranscriptHandle (..), IndexedTranscriptWrite (..)
-  , redactMessages, redactSecretInput, redactToolInput, redactedSecretPlaceholder )
+  , collectSecretValues, redactMessages, redactSecretInput, redactToolInput
+  , redactedSecretPlaceholder, scrubTextValues )
 import Seal.ISA.Dispatch (DispatchError (..), dispatch)
 import Seal.Audit.Log (globalAuditWrite)
 import Seal.Audit.Predicate (shouldAudit, extractAction, extractTargetId)
@@ -550,7 +551,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
           events <- liftIO (readIORef collectedRef)
           let resp = aggregateStreamEvents events outcome
           liftIO (logModelResponse (aeLogPath env) (rsStop resp) (rsContent resp))
-          liftIO (appendDebugResponse (aeDebugResponsePath env) secretOpcodes n events outcome resp)
+          liftIO (appendDebugResponse (aeDebugResponsePath env) secretOpcodes msgs n events outcome resp)
           let toolUses = [b | b@CbToolUse{} <- rsContent resp]
               texts = [t | CbText t <- rsContent resp]
               isDegenerate = null toolUses && null texts && rsStop resp /= StopMaxTokens
@@ -1000,30 +1001,41 @@ appendDebugRequest (Just path) secretOps req =
 -- | When the debug-responses flag is set, append the exact raw stream
 -- events + outcome + aggregated response as one JSONL line to
 -- @responses.jsonl@. Best-effort: IO errors are swallowed.
-appendDebugResponse :: Maybe FilePath -> Set OpName -> Int -> [StreamEvent]
-                    -> StreamOutcome -> CompletionResponse -> IO ()
-appendDebugResponse Nothing _ _ _ _ _ = pure ()
-appendDebugResponse (Just path) secretOps turn events outcome resp = do
+--
+-- @priorMsgs@ is the conversation the model was working with; it is where the
+-- values it may quote in its own text or thinking are harvested from (see
+-- 'collectSecretValues'). The response's own @put@ argument is harvested too.
+appendDebugResponse :: Maybe FilePath -> Set OpName -> [Message] -> Int
+                    -> [StreamEvent] -> StreamOutcome -> CompletionResponse
+                    -> IO ()
+appendDebugResponse Nothing _ _ _ _ _ _ = pure ()
+appendDebugResponse (Just path) secretOps priorMsgs turn events outcome resp = do
   now <- getCurrentTime
-  -- The aggregated response's tool-call arguments arrive as
-  -- @CbToolUse@ blocks; redact them the same way the transcript does. Its
-  -- stream events are redacted separately (deltas carry the raw JSON).
-  let respBlocks = map (redactBlockInput secretOps) (rsContent resp)
+  -- The aggregated response's tool-call arguments arrive as @CbToolUse@
+  -- blocks; redact them the same way the transcript does. Its text/thinking
+  -- blocks and stream chunks are scrubbed of every value the model saw. The
+  -- stream's tool deltas carry the raw JSON and are redacted separately.
+  let values = collectSecretValues secretOps
+                 (priorMsgs <> [Message Assistant (rsContent resp)])
+      respBlocks = map (redactBlockInput secretOps values) (rsContent resp)
       line = A.encode (A.object
         [ "ts" A..= now
         , "turn" A..= turn
-        , "streamEvents" A..= redactStreamEvents secretOps events
+        , "streamEvents" A..= redactStreamEvents secretOps values events
         , "outcome" A..= outcome
         , "aggregated" A..= (resp { rsContent = respBlocks })
         ]) <> "\n"
   IO.withFile path IO.AppendMode (`BS.hPutStr` BL.toStrict line)
     `catch` \(_ :: SomeException) -> pure ()
 
--- | Redact one content block's tool input, if it is a tool call.
-redactBlockInput :: Set OpName -> ContentBlock -> ContentBlock
-redactBlockInput secretOps (CbToolUse tcid nm input) =
+-- | Redact one content block: a tool call's argument, or the model's own
+-- text / thinking, which may repeat a value it read.
+redactBlockInput :: Set OpName -> [Text] -> ContentBlock -> ContentBlock
+redactBlockInput secretOps _ (CbToolUse tcid nm input) =
   CbToolUse tcid nm (redactToolInput secretOps nm input)
-redactBlockInput _ other = other
+redactBlockInput _ values (CbText t) = CbText (scrubTextValues values t)
+redactBlockInput _ values (CbThinking t) = CbThinking (scrubTextValues values t)
+redactBlockInput _ _ other = other
 
 -- | Redact a turn's stream events for the debug file.
 --
@@ -1037,9 +1049,16 @@ redactBlockInput _ other = other
 -- unknown call id -- start missing, truncated, or ordered after the chunk,
 -- which is why the events are verbatim -- is dropped, because the alternative
 -- is trusting an ordering nobody guarantees.
-redactStreamEvents :: Set OpName -> [StreamEvent] -> [StreamEvent]
-redactStreamEvents secretOps evs =
-  map redact evs
+--
+-- Text and thinking arrive token by token, so a secret can be split across
+-- two chunks and per-chunk replacement would miss it. Each kind is
+-- concatenated, scrubbed as a whole, and re-emitted once at the first chunk
+-- of that kind; the rest are dropped. When nothing needs scrubbing the chunks
+-- ride through untouched, byte for byte.
+redactStreamEvents :: Set OpName -> [Text] -> [StreamEvent] -> [StreamEvent]
+redactStreamEvents secretOps values evs =
+  collapseChunks StreamThinkingChunk getThinking
+    (collapseChunks StreamTextChunk getText (map redactTool evs))
   where
     -- call id -> did its Start name a non-secret opcode?
     starts :: Map ToolCallId Bool
@@ -1050,12 +1069,31 @@ redactStreamEvents secretOps evs =
     safeId :: ToolCallId -> Bool
     safeId tcid = Map.findWithDefault False tcid starts
 
-    redact :: StreamEvent -> StreamEvent
-    redact (StreamToolDelta tcid _) | not (safeId tcid) =
+    redactTool :: StreamEvent -> StreamEvent
+    redactTool (StreamToolDelta tcid _) | not (safeId tcid) =
       StreamToolDelta tcid redactedSecretPlaceholder
-    redact (StreamToolEnd tcid nm input)
+    redactTool (StreamToolEnd tcid nm input)
       | nm `Set.member` secretOps = StreamToolEnd tcid nm (redactSecretInput input)
-    redact other = other
+    redactTool other = other
+
+    getThinking (StreamThinkingChunk t) = Just t
+    getThinking _ = Nothing
+    getText (StreamTextChunk t) = Just t
+    getText _ = Nothing
+
+    collapseChunks :: (Text -> StreamEvent) -> (StreamEvent -> Maybe Text)
+                   -> [StreamEvent] -> [StreamEvent]
+    collapseChunks mk getKind xs
+      | scrubbed == full = xs
+      | otherwise        = place xs scrubbed
+      where
+        full = T.concat (mapMaybe getKind xs)
+        scrubbed = scrubTextValues values full
+
+        place [] _ = []
+        place (e : rest) whole = case getKind e of
+          Just _  -> mk whole : filter (isNothing . getKind) rest
+          Nothing -> e : place rest whole
 
 -- | Error-case variant: log the error text for a failed turn (stream
 -- returned 'Left err'). Best-effort.
