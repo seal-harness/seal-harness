@@ -60,8 +60,21 @@ const ATTACHMENT_LIMITS = {
   bounds: { maxUnsentMbPerSession: { min: 1, max: 2048 }, maxFileMb: { min: 1, max: 200 }, maxFilesPerMessage: { min: 1, max: 50 } },
 }
 
+/**
+ * A session that started no sub-agents: the panel opens with an empty list.
+ * Every scene that shows a session needs this answer, because the page reads
+ * it on mount whether or not the panel is open.
+ */
+export const NO_SUBAGENTS = { agents: [], truncated: false }
+
 export function appApi(lists: unknown = LISTS): Api {
-  return { 'GET /api/auth/status': SIGNED_IN, 'GET /api/setup': SETUP_DONE, 'GET /api/lists': lists, 'GET /api/health/checks': HEALTH_OK, 'GET /api/settings/attachments': ATTACHMENT_LIMITS }
+  return {
+    'GET /api/auth/status': SIGNED_IN, 'GET /api/setup': SETUP_DONE, 'GET /api/lists': lists,
+    'GET /api/health/checks': HEALTH_OK, 'GET /api/settings/attachments': ATTACHMENT_LIMITS,
+    // The page reports its own connection lines to the gateway log; the
+    // gateway answers 204 and the page ignores the body.
+    'POST /api/client-log': { status: 204, body: null },
+  }
 }
 
 export const HELLO = { type: 'hello', serverStartedAt: at('09:00') }
@@ -106,6 +119,7 @@ export const cacheSession: { api: Api; stream: Stream } = {
     'GET /api/sessions/s-cache/questions': [CACHE_ASK],
     // The list here says nothing of its messages, so the setup of an empty session looks up its agents until they load.
     'GET /api/sessions/s-cache/agents': [],
+    'GET /api/sessions/s-cache/subagents': NO_SUBAGENTS,
   },
   stream: {
     open: [HELLO],
@@ -140,6 +154,7 @@ export const failedSession: { api: Api; stream: Stream } = {
     'GET /api/sessions/s-nightly/state': { turn: null, questions: [] },
     'GET /api/sessions/s-nightly/agents': [],
     'GET /api/sessions/s-nightly/questions': [],
+    'GET /api/sessions/s-nightly/subagents': NO_SUBAGENTS,
   },
   stream: {
     open: [HELLO],
