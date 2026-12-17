@@ -8,10 +8,14 @@ import { setUpToRepository } from './setupToRepository'
  * One file, one worker, one setup walk: the enrolment token a fresh gateway
  * writes is single-use, and the gateway fixture is worker-scoped.
  *
- * What this covers that no unit test can: the route's refusal once the choice
- * is recorded (409) with the file on disk unchanged, the service token being
- * refused (403), the reload going straight into the app after skipping the
- * step, and the machine picker not offering `local` after the record.
+ * What this covers that no unit test can: the card's Notice and pill, the
+ * disabled remote answer at 0 reached, Record disabled until a choice, the
+ * completion row's local-execution sentence, the reload going straight into the
+ * app after skipping the step, and the one-time record (200) with its refusal
+ * (409 setup_recorded) from the real route.
+ *
+ * The 403 for the service token is covered in AccessControlSpec: the per-run
+ * token exists only in the gateway process and is not on disk to read here.
  */
 test.use({ setUpGateway: false })
 

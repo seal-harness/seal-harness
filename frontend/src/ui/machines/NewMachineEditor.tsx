@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
-import { authField, machineFieldsProblem, MUST_TEST, type MachineForm, type MachinesPage } from '../../core/machines/machines'
+import { machineFieldsProblem, MUST_TEST, type MachineForm, type MachinesPage } from '../../core/machines/machines'
 import { usePorts, useStore } from '../bind/core'
 import { SaveFailed, SaveStatus } from '../settings/results'
 import { BackToList } from '../settings/steps'
-import { HostKeyPrompt, MachineFields, SshAuthentication, TestConnection } from './MachineFields'
+import { HostKeyPrompt, MachineFields, SshAuthentication, TestConnection, unsavedBody } from './MachineFields'
 import { useAddMachineForm } from './useAddMachineForm'
 
 /** The Add machine form (Settings › Machines). */
@@ -83,14 +83,4 @@ export function NewMachineEditor({ page, onTyped, onCancel }: { page: MachinesPa
       </div>
     </div>
   )
-}
-
-/** The fields to test before this machine has been saved. */
-function unsavedBody(f: MachineForm) {
-  const port = f.port.trim()
-  return {
-    name: f.name.trim(), host: f.host.trim(), user: f.user.trim(),
-    ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
-    ...authField(f),
-  }
 }

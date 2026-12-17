@@ -2,27 +2,15 @@ import { useEffect, useState } from 'react'
 import type { ApiError } from '../../core/api/client'
 import type { Machine } from '../../core/api/machines'
 import type { SetupStep } from '../../core/api/setup'
-import { createMachinesPage, type MachinesPage } from '../../core/machines/machines'
+import { createMachineWriter, createMachinesPage } from '../../core/machines/machines'
 import { usePorts, useStore } from '../bind/core'
-import { HostKeyPrompt, MachineFields, SshAuthentication, TestConnection } from '../machines/MachineFields'
+import { HostKeyPrompt, MachineFields, SshAuthentication, TestConnection, unsavedBody } from '../machines/MachineFields'
 import { useAddMachineForm } from '../machines/useAddMachineForm'
 import { BusyLabel, Frame, Heading, Notice, type RailStep } from './parts'
 import { progress } from './rail'
-import { authField, machineFieldsProblem, MUST_TEST, type MachineForm } from '../../core/machines/machines'
+import { machineFieldsProblem, MUST_TEST } from '../../core/machines/machines'
 
-/** The wizard's own machines writer: no selection state (the wizard has none). */
-function makeWriter(page: MachinesPage) {
-  return {
-    create: (f: Parameters<MachinesPage['create']>[0], taken: readonly string[]) => {
-      const problem = taken.includes(f.name.trim()) ? `A machine called ${f.name.trim()} already exists.` : null
-      return problem ? Promise.resolve({ ok: false as const, error: { kind: 'refused' as const, message: problem } }) : page.create(f)
-    },
-    createPendingKey: page.createPendingKey, discardPendingKey: page.discardPendingKey,
-    classifyKey: page.classifyKey, test: page.test,
-  }
-}
-
-export function MachineStep({ rail, step, reach, allowLocalhost, recorded, hardened, busy, failure, defaultFailed, onRecord, onStage, onAdded, onContinue, onSkip, onReopen, onReload }: {
+export function MachineStep({ rail, step, reach, allowLocalhost, recorded, hardened, busy, failure, defaultFailed, choice, onRecord, onStage, onAdded, onContinue, onSkip, onReopen, onReload }: {
   rail: RailStep[]
   step: SetupStep | undefined
   /** How many machines Seal has actually reached (a passed Test connection). */
@@ -33,6 +21,8 @@ export function MachineStep({ rail, step, reach, allowLocalhost, recorded, harde
   busy: boolean
   failure: ApiError | null
   defaultFailed: boolean
+  /** The answer staged in the flow: nothing is written until Record. */
+  choice: boolean | null
   onRecord: (allow: boolean) => void
   onStage: (allow: boolean | null) => void
   onAdded: (name: string) => void
@@ -42,17 +32,19 @@ export function MachineStep({ rail, step, reach, allowLocalhost, recorded, harde
   onReload: () => void
 }) {
   const ports = usePorts()
+  // The machine list and the creation writer: no selection (the wizard has no
+  // machine selection of its own — Settings keeps that).
   const [page] = useState(() => createMachinesPage(ports))
-  const list = useStore(page.list)
+  const list = page.list
   const secrets = useStore(page.secretNames)
-  useEffect(() => { void page.list.reload() }, [page])
-  const writer = makeWriter(page)
-  const taken = (list.data ?? []).map((m) => m.name)
+  const [writer] = useState(() => createMachineWriter(ports, () => list.reload()))
+  useEffect(() => { void list.reload() }, [list])
+  const listState = useStore(list)
+  const taken = (listState.data ?? []).map((m) => m.name)
   const a = useAddMachineForm(writer, taken)
   const [formVisible, setFormVisible] = useState(true)
   const [added, setAdded] = useState<Machine[]>([])
   const [adding, setAdding] = useState(false)
-  const [choice, setChoice] = useState<boolean | null>(null)
   const { form, edit, problem, mustTest } = a
   const unreadable = step?.code === 'machines_unreadable'
   useEffect(() => { if (a.askingPass) page.loadSecretNames() }, [a.askingPass, page])
@@ -68,7 +60,6 @@ export function MachineStep({ rail, step, reach, allowLocalhost, recorded, harde
     setAdded((xs) => [...xs, { name: d.name, host: d.host, user: d.user, port: d.port, workspace: d.workspace, isDefault: d.isDefault, isLocal: d.isLocal, selectable: true, reason: null, summary: `${d.host} · ${d.user}` }])
     a.reset()
     setFormVisible(false)
-    onReload()
   }
 
   const formShown = formVisible && !unreadable
@@ -103,7 +94,7 @@ export function MachineStep({ rail, step, reach, allowLocalhost, recorded, harde
             <div role="radiogroup" aria-labelledby="local-exec-label" className="col">
               <label className={`option${choice === true ? ' is-selected' : ''}`}>
                 <input type="radio" name="local-exec" checked={choice === true} disabled={busy} aria-describedby="local-exec-warn"
-                  onChange={() => { setChoice(true); onStage(true) }} />
+                  onChange={() => onStage(true)} />
                 <span>On this machine, and on the machines you add</span>
                 <span className="pill pill-warn">Not recommended</span>
               </label>
@@ -112,7 +103,7 @@ export function MachineStep({ rail, step, reach, allowLocalhost, recorded, harde
               </Notice>
               <label className={`option${choice === false ? ' is-selected' : ''}`}>
                 <input type="radio" name="local-exec" checked={choice === false} disabled={busy || reach === 0} aria-describedby={reach === 0 ? 'local-exec-why' : undefined}
-                  onChange={() => { setChoice(false); onStage(false) }} />
+                  onChange={() => onStage(false)} />
                 <span>Only on the machines you add</span>
               </label>
               {reach === 0 ? (
@@ -193,13 +184,4 @@ export function MachineStep({ rail, step, reach, allowLocalhost, recorded, harde
       </div>
     </Frame>
   )
-}
-
-function unsavedBody(f: MachineForm) {
-  const port = f.port.trim()
-  return {
-    name: f.name.trim(), host: f.host.trim(), user: f.user.trim(),
-    ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
-    ...authField(f),
-  }
 }

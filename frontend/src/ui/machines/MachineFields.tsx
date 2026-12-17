@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Result } from '../../core/api/client'
-import type { ConnectionTest, HostKeyInfo, KeyPassphraseSource, Machine, TestMachineBody } from '../../core/api/machines'
-import type { AuthMode, MachineForm } from '../../core/machines/machines'
+import type { ConnectionTest, HostKeyInfo, KeyPassphraseSource, Machine, NewMachineBody, TestMachineBody } from '../../core/api/machines'
+import { authField, type AuthMode, type MachineForm } from '../../core/machines/machines'
 import type { MachineCreateApi } from './useAddMachineForm'
 import { useStore } from '../bind/core'
 
@@ -389,4 +389,17 @@ export function MachineDefault({ machine, onMake }: { machine: Machine; onMake: 
       </span>
     </div>
   )
+}
+
+/**
+ * The fields to test before a machine has been saved: the Add form's Test
+ * connection sends exactly what is about to be created.
+ */
+export function unsavedBody(f: MachineForm): NewMachineBody & { name: string } {
+  const port = f.port.trim()
+  return {
+    name: f.name.trim(), host: f.host.trim(), user: f.user.trim(),
+    ...(port ? { port: Number(port) } : {}), workspace: f.workspace.trim(),
+    ...authField(f),
+  }
 }

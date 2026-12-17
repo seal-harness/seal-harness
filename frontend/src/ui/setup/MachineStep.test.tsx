@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { HttpRequest, HttpResponse } from '../../core/ports'
 import type { ApiError } from '../../core/api/client'
@@ -16,16 +17,20 @@ type Props = Partial<React.ComponentProps<typeof MachineStep>>
 function show(over: Props = {}, route: (req: HttpRequest) => HttpResponse | null = () => ({ status: 200, body: { machines: [], default: null } })) {
   const fake = portsAnswering(route)
   const calls = { record: [] as boolean[], stage: [] as (boolean | null)[], added: 0, cont: 0, skip: 0, reopen: 0, reload: 0 }
-  render(
-    <PortsProvider ports={fake.ports}>
+  // A parent that holds the staged choice, as the flow does: `onStage` feeds
+  // `choice` back, so a click is visible as the selected radio.
+  function Host() {
+    const [choice, setChoice] = useState<boolean | null>(over.choice ?? null)
+    return (
       <MachineStep rail={rail} step={{ id: 'machines', required: false, status: 'pending', code: 'no_machines', detail: 'Optional: add a remote machine.', actions: ['configure'] }}
-        reach={0} allowLocalhost hardened={false} recorded={false} busy={false} failure={null} defaultFailed={false}
-        onRecord={(a) => calls.record.push(a)} onStage={(a) => calls.stage.push(a)}
+        reach={0} allowLocalhost hardened={false} recorded={false} busy={false} failure={null} defaultFailed={false} choice={choice}
+        onRecord={(a) => calls.record.push(a)} onStage={(a) => { setChoice(a); calls.stage.push(a) }}
         onAdded={() => { calls.added++ }} onContinue={() => { calls.cont++ }} onSkip={() => { calls.skip++ }}
         onReopen={() => { calls.reopen++ }} onReload={() => { calls.reload++ }}
         {...over} />
-    </PortsProvider>,
-  )
+    )
+  }
+  render(<PortsProvider ports={fake.ports}><Host /></PortsProvider>)
   return { ...fake, calls }
 }
 

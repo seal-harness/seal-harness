@@ -101,7 +101,7 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
       return <MachineStep rail={setupRail('machines', done)} step={stepOf(s.data, 'machines')}
         reach={s.data.reached_machines} allowLocalhost={s.data.allow_localhost}
         recorded={s.data.local_execution_recorded} hardened={s.data.hardened_build}
-        busy={s.localBusy} failure={s.localFailure} defaultFailed={s.localDefaultFailed}
+        busy={s.localBusy} failure={s.localFailure} defaultFailed={s.localDefaultFailed} choice={s.localChoice}
         onRecord={(allow) => void flow.setLocalAllowed(allow)} onStage={flow.stageLocal}
         onAdded={() => void flow.reload()} onContinue={flow.skipMachines} onSkip={flow.skipMachines}
         onReopen={() => void flow.reopenForKey()} onReload={() => void flow.reload()} />
