@@ -41,7 +41,7 @@ function vaultRow(data: SetupState): Pick<Row, 'text' | 'state'> {
   return { state: 'bad', text: 'Not ready' }
 }
 
-function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undefined, connect: ConnectState, fix: { vault: () => void; provider: () => void; repo: () => void; }, repos: Resource<Repo[]>): Row[] {
+function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undefined, connect: ConnectState, fix: { vault: () => void; provider: () => void; repo: () => void; machines: () => void }, repos: Resource<Repo[]>): Row[] {
   const provider = stepOf(data, 'provider')
   // Only a model chosen for the provider is named. The server's provider line names the model it falls
   // back to, which the provider may not have, so it is never shown as ready.
@@ -57,7 +57,8 @@ function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undef
     text: `${plain(st.detail) || 'Seal reports a setup step this page does not know.'} Finish it in a terminal with seal tui, then check again.`,
   }))
   const repo = repoRow(repos, fix.repo)
-  if (!card) return [...list, repo, { name: 'Provider', state: 'warn', text: plain(provider?.detail) || 'Not chosen' }, ...others]
+  const machines = machineRow(data, fix.machines)
+  if (!card) return [...list, repo, machines, { name: 'Provider', state: 'warn', text: plain(provider?.detail) || 'Not chosen' }, ...others]
   const p = providerRow(card, connect)
   return [
     ...list,
@@ -67,7 +68,31 @@ function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undef
       ? { name: 'Model', state: 'ok', required: false, text: `${model} is used for new sessions` }
       : { name: 'Model', state: 'warn', required: false, text: 'None chosen. Choose the model for new sessions in Settings, Providers.' },
     repo,
+    machines,
   ]
+}
+
+/**
+ * The optional machine row. A failed READ is a warning, never a failure: an
+ * optional step must not make a finished setup read as incomplete. A skip is
+ * `none`, as for Repository. Every state states the local-execution position.
+ */
+function machineRow(data: SetupState, onFix: () => void): Row {
+  const local = data.hardened_build
+    ? 'This build has no local executor: commands run only on machines you add.'
+    : !data.local_execution_recorded
+      ? 'Local execution is still allowed (not recorded).'
+      : data.allow_localhost
+        ? 'Commands may run on this machine and the machines you add.'
+        : 'Commands run only on the machines you add.'
+  if (data.machines_unreadable) {
+    return { name: 'Machines', state: 'warn', required: false, text: `The machine list could not be read. ${local}`, fix: onFix }
+  }
+  if (data.machine_count > 0) {
+    const n = data.machine_count === 1 ? '1 machine set up.' : `${data.machine_count} machines set up.`
+    return { name: 'Machines', state: 'ok', required: false, text: `${n} ${local}` }
+  }
+  return { name: 'Machines', state: 'none', required: false, text: `None yet. You can add one in Settings, Machines. ${local}`, fix: onFix }
 }
 
 /**
@@ -84,15 +109,14 @@ function repoRow(repos: Resource<Repo[]>, onFix: () => void): Row {
 }
 
 /**
- * Which of the four steps a check row belongs to. Access is step 1; Model
- * belongs to the provider step, because the model is chosen there. The bar has
- * four cells for five rows, so a row cannot simply be its own cell.
+ * Which of the five steps a check row belongs to. Access is step 1; Model
+ * belongs to the provider step, because the model is chosen there.
  */
-const ROW_STEP: Record<string, 1 | 2 | 3 | 4> = { Access: 1, Vault: 2, Provider: 3, Model: 3, Repository: 4 }
+const ROW_STEP: Record<string, 1 | 2 | 3 | 4 | 5> = { Access: 1, Vault: 2, Provider: 3, Model: 3, Repository: 4, Machines: 5 }
 
-/** The progress bar: four cells, a failing row marking the step it belongs to. */
+/** The progress bar: five cells, a failing row marking the step it belongs to. */
 function bar(bad: Row[]): ('on' | 'bad' | 'off')[] {
-  const cells: ('on' | 'bad' | 'off')[] = ['on', 'on', 'on', 'on']
+  const cells: ('on' | 'bad' | 'off')[] = ['on', 'on', 'on', 'on', 'on']
   for (const r of bad) cells[(ROW_STEP[r.name] ?? 1) - 1] = 'bad'
   return cells
 }
@@ -102,7 +126,7 @@ const PILL = { ok: 'pill-ok', warn: 'pill-warn', bad: 'pill-bad', none: '' } as 
 const PILL_TEXT = { ok: 'Ready', warn: 'Check', bad: 'Needs attention', none: '' } as const
 const MARK_LABEL = { ok: 'Passed', warn: 'Needs a look', bad: 'Failed', none: '' } as const
 
-export function DoneStep({ rail, data, isProtected, card, connect, repos, onSend, onOpen, onCheckAgain, onFixVault, onFixProvider, onFixRepo }: {
+export function DoneStep({ rail, data, isProtected, card, connect, repos, onSend, onOpen, onCheckAgain, onFixVault, onFixProvider, onFixRepo, onFixMachines }: {
   rail: RailStep[]
   data: SetupState
   isProtected: boolean
@@ -116,11 +140,12 @@ export function DoneStep({ rail, data, isProtected, card, connect, repos, onSend
   onFixVault: () => void
   onFixProvider: () => void
   onFixRepo: () => void
+  onFixMachines: () => void
 }) {
   const [text, setText] = useState('Say hello and list the tools you can use.')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const list = rows(data, isProtected, card, connect, { vault: onFixVault, provider: onFixProvider, repo: onFixRepo }, repos)
+  const list = rows(data, isProtected, card, connect, { vault: onFixVault, provider: onFixProvider, repo: onFixRepo, machines: onFixMachines }, repos)
   // A deliberate skip (`none`) is not a failure, and neither is a `warn` — a
   // throttled provider test is saved-not-tested by design. Only `bad` is.
   const allOk = data.required_complete && list.every((r) => r.state === 'ok' || r.state === 'none')

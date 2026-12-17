@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { Repo } from '../../core/api/repos'
 import type { ProviderCard, SetupState } from '../../core/api/setup'
 import type { Resource } from '../../core/resources/resource'
@@ -31,7 +31,7 @@ const noop = () => {}
 function show(card: ProviderCard, connect: ConnectState = { phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 212, modelNames: [] }, more: { onFixProvider?: () => void; onFixRepo?: () => void; repos?: Resource<Repo[]> } = {}) {
   render(<DoneStep rail={[]} data={data} isProtected card={card} connect={connect} repos={more.repos ?? { phase: 'ready', data: [] }}
     onSend={async () => null} onOpen={noop}
-    onCheckAgain={noop} onFixVault={noop} onFixProvider={more.onFixProvider ?? noop} onFixRepo={more.onFixRepo ?? noop} />, { wrapper: withPorts })
+    onCheckAgain={noop} onFixVault={noop} onFixProvider={more.onFixProvider ?? noop} onFixRepo={more.onFixRepo ?? noop} onFixMachines={noop} />, { wrapper: withPorts })
   return within(screen.getByRole('list', { name: 'Setup check' }))
 }
 
@@ -53,9 +53,10 @@ it('a provider that did not answer fails its check, says so, and offers to fix i
   const fixed: string[] = []
   const check = show(ollama('fake:latest'), { phase: 'test-failed', saved: true, cause: 'provider-unreachable', at: 0 }, { onFixProvider: () => fixed.push('provider') })
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Seal Harness is almost ready')
-  // Five rows now: Access, Vault, Provider, Model and the optional Repository.
-  // The denominator is the row count, as the requirement words it.
-  expect(screen.getByText('3 of 5 checks passed')).toBeVisible()
+  // Six rows now: Access, Vault, Provider, Model, the optional Repository and
+  // the optional Machines. The count names the list the person is reading (the
+  // operator decision, 2026-12-17): it counts rows, not steps.
+  expect(screen.getByText('3 of 6 checks passed')).toBeVisible()
   const row = check.getByText('Provider').closest('li')!
   expect(row).toHaveTextContent('Ollama (local) did not answer')
   expect(row).toHaveTextContent('Needs attention')
@@ -127,4 +128,53 @@ it('D6: the heading no longer says four, so a sixth step needs no copy edit', ()
   const eyebrow = screen.getByRole('heading', { level: 1 }).previousElementSibling!
   expect(eyebrow).toHaveTextContent('All steps passed')
   expect(eyebrow).not.toHaveTextContent('four')
+})
+
+it('D7: the optional Machines row states the local-execution position in every state', () => {
+  const show = (over: Partial<SetupState>) => {
+    render(<DoneStep rail={[]} data={{ ...data, ...over }} isProtected card={ollama('m')}
+      connect={{ phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 5, modelNames: [] }}
+      repos={{ phase: 'ready', data: [] }} onSend={async () => null} onOpen={noop} onCheckAgain={noop}
+      onFixVault={noop} onFixProvider={noop} onFixRepo={noop} onFixMachines={noop} />, { wrapper: withPorts })
+    return screen.getByText('Machines').closest('li')!
+  }
+  // none + not recorded
+  let row = show({})
+  expect(row).toHaveTextContent('None yet')
+  expect(row).toHaveTextContent('Local execution is still allowed')
+  cleanup()
+  // one machine + recorded, local off
+  row = show({ machine_count: 1, local_execution_recorded: true, allow_localhost: false })
+  expect(row).toHaveTextContent('1 machine set up.')
+  expect(row).toHaveTextContent('Commands run only on the machines you add.')
+  cleanup()
+  // two machines + recorded, local on
+  row = show({ machine_count: 2, local_execution_recorded: true, allow_localhost: true })
+  expect(row).toHaveTextContent('2 machines set up.')
+  expect(row).toHaveTextContent('Commands may run on this machine and the machines you add.')
+  cleanup()
+  // unreadable list is a warning, NEVER a failure: an optional step must not
+  // make a finished setup read as incomplete.
+  row = show({ machines_unreadable: true })
+  expect(row).toHaveTextContent('could not be read')
+  expect(row).not.toHaveTextContent('Needs attention')
+})
+
+it('D8: an unreadable machine list does not make the heading read almost ready', () => {
+  render(<DoneStep rail={[]} data={{ ...data, machines_unreadable: true }} isProtected card={ollama('m')}
+    connect={{ phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 5, modelNames: [] }}
+    repos={{ phase: 'ready', data: [] }} onSend={async () => null} onOpen={noop} onCheckAgain={noop}
+    onFixVault={noop} onFixProvider={noop} onFixRepo={noop} onFixMachines={noop} />, { wrapper: withPorts })
+  expect(screen.getByRole('heading', { level: 1 })).not.toHaveTextContent('almost ready')
+})
+
+it('D9: the Machines row has a Fix this back to the machine step', () => {
+  let fixed = 0
+  render(<DoneStep rail={[]} data={data} isProtected card={ollama('m')}
+    connect={{ phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 5, modelNames: [] }}
+    repos={{ phase: 'ready', data: [] }} onSend={async () => null} onOpen={noop} onCheckAgain={noop}
+    onFixVault={noop} onFixProvider={noop} onFixRepo={noop} onFixMachines={() => { fixed++ }} />, { wrapper: withPorts })
+  const row = screen.getByText('Machines').closest('li')!
+  fireEvent.click(row.querySelector('button')!)
+  expect(fixed).toBe(1)
 })

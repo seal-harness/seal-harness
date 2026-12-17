@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { createAction } from '../../core/actions/runner'
 import type { Result } from '../../core/api/client'
 import type { ConnectionTest, HostKeyInfo, KeyPassphraseSource, Machine, TestMachineBody } from '../../core/api/machines'
-import type { AuthMode, MachineForm, MachinesPage } from '../../core/machines/machines'
+import type { AuthMode, MachineForm } from '../../core/machines/machines'
+import type { MachineCreateApi } from './useAddMachineForm'
 import { useStore } from '../bind/core'
 
 /**
@@ -12,7 +13,7 @@ import { useStore } from '../bind/core'
  * is re-read afterwards).
  */
 export function TestConnection({ page, name, disabled, onTested, body, keyPassphrase, onNeedsPassphrase, onNeedsHostKey, confirmHostKey, autoRun = 0 }: {
-  page: MachinesPage; name: string; disabled?: boolean
+  page: MachineCreateApi; name: string; disabled?: boolean
   /** The fingerprint the operator just confirmed; pins it and retries. */
   confirmHostKey?: string
   /** Called when the host key is unpinned; show the fingerprint for confirmation. */
@@ -208,7 +209,7 @@ export const ED25519_WARNING =
  * the server and held by its token until Save promotes them.
  */
 export function SshAuthentication({ page, name, form, onChange, disabled, existing, passwordSet, canCreateKey, needsPassphrase, secrets, onSubmitPassphrase, onCancelPassphrase, passphraseBusy }: {
-  page: MachinesPage; name: string; form: MachineForm; onChange: (f: MachineForm) => void
+  page: MachineCreateApi; name: string; form: MachineForm; onChange: (f: MachineForm) => void
   disabled?: boolean; existing: boolean; passwordSet: boolean; canCreateKey: boolean
   needsPassphrase?: boolean
   /** Stored secret names, offered when a key asks for its passphrase. */

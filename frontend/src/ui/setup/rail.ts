@@ -1,21 +1,22 @@
 import type { RailStep } from './parts'
 
-export type SetupStepId = 'passkey' | 'vault' | 'provider' | 'repository'
+export type SetupStepId = 'passkey' | 'vault' | 'provider' | 'repository' | 'machines'
 
 const STEPS: { id: SetupStepId; title: string; todo: string }[] = [
   { id: 'passkey', title: 'Protect this page', todo: 'Passkey' },
   { id: 'vault', title: 'Create your vault', todo: 'Where keys are kept' },
   { id: 'provider', title: 'Choose a provider', todo: 'Who runs the model' },
   { id: 'repository', title: 'Add a repository', todo: 'Optional' },
+  { id: 'machines', title: 'Add a machine', todo: 'Optional' },
 ]
 
 /**
- * The four setup steps around the current one. `done` gives the hint for each
+ * The five setup steps around the current one. `done` gives the hint for each
  * finished step; `failed` may name what failed. Each row carries its `id`, so a
  * page can give a finished step a back link by name rather than by position.
  *
- * Four, not five: choosing a provider and connecting it are one task, done on
- * one page, so "Connect it" is not a step of its own.
+ * Choosing a provider and connecting it are one task, done on one page, so
+ * "Connect it" is not a step of its own.
  */
 export function setupRail(
   current: SetupStepId | 'done',
@@ -30,6 +31,6 @@ export function setupRail(
   })
 }
 
-/** The progress bar for step `n` (1–4). A failing step marks its own cell. */
+/** The progress bar for step `n` (1–5). A failing step marks its own cell. */
 export const progress = (n: number, failed = false): ('on' | 'bad' | 'off')[] =>
   STEPS.map((_, i) => (i + 1 < n ? 'on' : i + 1 === n ? (failed ? 'bad' : 'on') : 'off'))

@@ -167,7 +167,7 @@ Each failure scene is caused by the gateway's answer to the person's own click, 
 
 Scenes: Onb2VaultNeedsAge.light, Onb2VaultCannotOpen.light, Onb2VaultYubiKey.light, Onb4KeyRejected.light, Onb4Unreachable.light, Onb4RateLimited.light, Onb4VaultLocked.light, Onb4Connected.light, Onb4ConnectedDetails.light, OnbDoneCheckFailed.light.
 
-45. **Choosing a provider and entering its key are one page here, where the design has two (its page 3 and page 4).** So every Onb4 scene shows the whole provider list above the key field and its result, and the rail reads "Step 3 of 4" where the design is on its page 4.
+45. **Choosing a provider and entering its key are one page here, where the design has two (its page 3 and page 4).** So every Onb4 scene shows the whole provider list above the key field and its result, and the rail reads "Step 3 of 5" where the design is on its page 4.
 46. **The final check has a Repository row the design has no page for**, so it counts five checks, not four, and a first run that skips the optional step shows "None yet" there.
 47. **Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.
 48. **The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.

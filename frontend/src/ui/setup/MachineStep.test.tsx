@@ -1,0 +1,123 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { HttpRequest, HttpResponse } from '../../core/ports'
+import type { ApiError } from '../../core/api/client'
+import { PortsProvider } from '../bind/core'
+import { MachineStep } from './MachineStep'
+import { portsAnswering, stubMatchMedia } from './testing'
+import type { RailStep } from './parts'
+
+beforeEach(stubMatchMedia)
+afterEach(() => vi.unstubAllGlobals())
+
+const rail: RailStep[] = []
+
+type Props = Partial<React.ComponentProps<typeof MachineStep>>
+
+function show(over: Props = {}, route: (req: HttpRequest) => HttpResponse | null = () => ({ status: 200, body: { machines: [], default: null } })) {
+  const fake = portsAnswering(route)
+  const calls = { record: [] as boolean[], stage: [] as (boolean | null)[], added: 0, cont: 0, skip: 0, reopen: 0, reload: 0 }
+  render(
+    <PortsProvider ports={fake.ports}>
+      <MachineStep rail={rail} step={{ id: 'machines', required: false, status: 'pending', code: 'no_machines', detail: 'Optional: add a remote machine.', actions: ['configure'] }}
+        reach={0} allowLocalhost hardened={false} recorded={false} busy={false} failure={null} defaultFailed={false}
+        onRecord={(a) => calls.record.push(a)} onStage={(a) => calls.stage.push(a)}
+        onAdded={() => { calls.added++ }} onContinue={() => { calls.cont++ }} onSkip={() => { calls.skip++ }}
+        onReopen={() => { calls.reopen++ }} onReload={() => { calls.reload++ }}
+        {...over} />
+    </PortsProvider>,
+  )
+  return { ...fake, calls }
+}
+
+it('E1: the risky answer carries the Notice and the Not recommended pill, unpicked', () => {
+  show()
+  expect(screen.getByText('Running commands on this machine is not isolated')).toBeVisible()
+  expect(screen.getByText(/Commands run beside Seal itself/)).toBeVisible()
+  expect(screen.getByText('Not recommended')).toBeVisible()
+})
+
+it('E2: "Only on the machines you add" is disabled with a reason until a machine is reached', () => {
+  show({ reach: 0 })
+  const only = screen.getByRole('radio', { name: /Only on the machines/ })
+  expect(only).toBeDisabled()
+  expect(screen.getByText(/Add a machine and test it first/)).toBeVisible()
+})
+
+it('E3: with a reached machine both answers are selectable, and Record sends the staged answer', () => {
+  const t = show({ reach: 1 })
+  const only = screen.getByRole('radio', { name: /Only on the machines/ })
+  expect(only).toBeEnabled()
+  fireEvent.click(only)
+  expect(t.calls.stage).toContain(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Record this choice' }))
+  expect(t.calls.record).toEqual([false])
+})
+
+it('E4: Record is disabled until an answer is chosen', () => {
+  show({ reach: 1 })
+  expect(screen.getByRole('button', { name: 'Record this choice' })).toBeDisabled()
+})
+
+it('E5: once recorded the card is static text and the button is gone', () => {
+  show({ recorded: true, allowLocalhost: false, reach: 1 })
+  expect(screen.queryByRole('button', { name: 'Record this choice' })).toBeNull()
+  expect(screen.getByText(/Recorded: commands run only on the machines you add/)).toBeVisible()
+})
+
+it('E6: a hardened build offers only the remote answer', () => {
+  show({ hardened: true, reach: 1 })
+  expect(screen.getByText(/This build has no local executor/)).toBeVisible()
+  expect(screen.queryByRole('radio')).toBeNull()
+})
+
+it('E7: a refusal is an alert, and a vault-closed failure offers Reopen the vault', () => {
+  const failure: ApiError = { kind: 'refused', message: 'the vault is locked', code: 'vault_locked' }
+  const t = show({ reach: 1, failure })
+  expect(screen.getByRole('alert')).toHaveTextContent('the vault is locked')
+  fireEvent.click(screen.getByRole('button', { name: 'Reopen the vault' }))
+  expect(t.calls.reopen).toBe(1)
+})
+
+it('E8: the footer is one primary: Add machine while the form shows, Not now always offered', () => {
+  show()
+  expect(screen.getByRole('button', { name: 'Not now' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: /Add machine/ })).toBeDisabled()   // mustTest: nothing tested yet
+  expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
+})
+
+it('E9: the local-execution default line shows when the record was partial', () => {
+  show({ recorded: true, allowLocalhost: false, defaultFailed: true })
+  expect(screen.getByText(/No machine is the default yet/)).toBeVisible()
+})
+
+it('E10: an unreadable machine list is a Notice with Check again, the form is not offered', () => {
+  const t = show({ step: { id: 'machines', required: false, status: 'blocked', code: 'machines_unreadable', detail: 'Seal could not read its list of machines.', actions: ['recheck'] } })
+  expect(screen.getByText('Seal could not read its list of machines')).toBeVisible()
+  expect(screen.queryByLabelText('Name')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+  expect(t.calls.reload).toBe(1)
+  expect(screen.getByRole('button', { name: 'Not now' })).toBeEnabled()
+  // The form is not on screen, so the primary is Continue, not a dead Add machine.
+  expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: /Add machine/ })).toBeNull()
+})
+
+it('E11: the machine list is loaded on entry so the duplicate-name check is live', async () => {
+  const t = show({}, (req) => req.path === '/api/machines'
+    ? { status: 200, body: { machines: [{ name: 'taken', host: null, user: null, port: null, workspace: null, is_default: false, is_local: false, selectable: true, reason: null, summary: null }], default: null } }
+    : { status: 200, body: {} })
+  await waitFor(() => expect(t.seen.some((q) => q.path === '/api/machines')).toBe(true))
+})
+
+it('E12: a duplicate name is refused before anything is sent', async () => {
+  const taken = { name: 'taken', host: null, user: null, port: null, workspace: null, is_default: false, is_local: false, selectable: true, reason: null, summary: null }
+  const t = show({}, (req) => req.path === '/api/machines'
+    ? { status: 200, body: { machines: [taken], default: null } }
+    : { status: 200, body: {} })
+  await waitFor(() => expect(t.seen.some((q) => q.path === '/api/machines')).toBe(true))
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'taken' } })
+  expect(await screen.findByText(/already exists/)).toBeVisible()
+  // ...and the primary stays disabled, so nothing can be sent.
+  expect(screen.getByRole('button', { name: /Add machine/ })).toBeDisabled()
+  expect(t.seen.filter((q) => q.method === 'POST')).toEqual([])
+})

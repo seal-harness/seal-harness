@@ -363,3 +363,14 @@ it('an unpinned host key is shown as a fingerprint and only pins after confirmat
   expect(calls[1]).toMatchObject({ confirm_host_key: fingerprint })
   await waitFor(() => expect(screen.getByRole('button', { name: 'Add machine' })).toBeEnabled())
 })
+
+// DoD 8: the local-execution choice is the wizard's alone — Settings › Machines
+// gains NO control for it.
+it('Settings › Machines has no local-execution control', () => {
+  const s = seal()
+  const page = createMachinesPage(s.ports)
+  render(<PortsProvider ports={s.ports}><NewMachineEditor page={page} onTyped={() => {}} onCancel={() => {}} /></PortsProvider>)
+  expect(screen.queryByText(/Where may sessions run commands/)).toBeNull()
+  expect(screen.queryByText(/allow_localhost/)).toBeNull()
+  expect(screen.queryByRole('radio')).toBeNull()
+})

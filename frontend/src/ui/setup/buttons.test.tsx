@@ -185,7 +185,7 @@ it('the completion page keeps the rule, with and without a failing row', () => {
   const props = {
     rail: [] as never[], data, isProtected: true, card: card({ configured: true, isDefault: true }),
     repos: { phase: 'ready', data: [repo] } as Resource<Repo[]>,
-    onSend: async () => null, onOpen: noop, onCheckAgain: noop, onFixVault: noop, onFixProvider: noop, onFixRepo: noop,
+    onSend: async () => null, onOpen: noop, onCheckAgain: noop, onFixVault: noop, onFixProvider: noop, onFixRepo: noop, onFixMachines: noop,
   }
   check('done/all-ok', (
     <DoneStep {...props} connect={{ phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 5, modelNames: [] }} />
