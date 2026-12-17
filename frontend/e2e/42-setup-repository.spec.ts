@@ -75,6 +75,9 @@ test('a first run adds a repository, survives a rejected token, and names one it
   // The last repository could not be read, so leaving knowingly is offered
   // instead of a plain Continue.
   await page.getByRole('button', { name: /Continue anyway/ }).click()
+  // The machine step is the last optional one; Not now reaches the completion page.
+  await expect(page.getByRole('heading', { level: 1, name: 'Add a machine' })).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Not now' }).click()
   const check = page.getByRole('list', { name: 'Setup check' })
   await expect(check).toContainText('Set up.')
   await page.getByRole('button', { name: 'Open Seal without sending' }).click()

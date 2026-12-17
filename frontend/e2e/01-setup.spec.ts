@@ -56,6 +56,19 @@ test('first-run setup — passkey, vault, then a local provider', async ({ page 
   await expect(add).toBeInViewport()
   await skip.click()
 
+  // ── Machine: the second optional step. Not now again, as a first-class way on ──
+  await expect(page.getByRole('heading', { level: 1, name: 'Add a machine' })).toBeVisible({ timeout: 20_000 })
+  // The one-time local-execution question is on this page. Its risky answer
+  // carries the Notice and the pill, and refusing local is disabled until a
+  // machine Seal has reached exists.
+  await expect(page.getByText('Running commands on this machine is not isolated')).toBeVisible()
+  await expect(page.getByText('Not recommended')).toBeVisible()
+  await expect(page.getByRole('radio', { name: /Only on the machines you add/ })).toBeDisabled()
+  const skipMachine = page.getByRole('button', { name: 'Not now' })
+  await skipMachine.scrollIntoViewIfNeeded()
+  await expect(skipMachine).toBeInViewport()
+  await skipMachine.click()
+
   // ── Done: the check list, then into the app without sending ──────────
   await expect(page.getByRole('heading', { level: 1, name: 'Seal Harness is ready' })).toBeVisible({ timeout: 20_000 })
   const check = page.getByRole('list', { name: 'Setup check' })
@@ -64,6 +77,11 @@ test('first-run setup — passkey, vault, then a local provider', async ({ page 
   const repo = check.getByRole('listitem').filter({ has: page.getByText('Repository', { exact: true }) })
   await expect.soft(repo).toContainText('None yet')
   await expect.soft(repo).not.toContainText('Needs attention')
+  // The machine row states the local-execution position (still allowed: not recorded).
+  const machines = check.getByRole('listitem').filter({ has: page.getByText('Machines', { exact: true }) })
+  await expect.soft(machines).toContainText('None yet')
+  await expect.soft(machines).toContainText('Local execution is still allowed')
+  await expect.soft(machines).not.toContainText('Needs attention')
   // The stand-in lists only its own model, and none was chosen: no other model is named as ready.
   const model = check.getByRole('listitem').filter({ has: page.getByText('Model', { exact: true }) })
   await expect.soft(model).toContainText('None chosen')
