@@ -557,6 +557,13 @@ local (loopback) behaviour is byte-identical.
 > **"No model fits"** on a laptop — a claim about a machine Seal has never
 > measured.
 
+**Recorded consequence (round-3 scope review, non-blocking).** `ramFor` is a
+classifier-level change, so a *built-in* `ollama` whose `base_url` points at
+another machine also stops claiming "No model fits". That is Decision 1's own
+rationale — the RAM measured is the wrong machine's — and it is the right
+answer for a remote built-in too. Loopback behaviour is unchanged and guarded
+by test 11. Not a divergence, recorded so it is not rediscovered as one.
+
 ### 5.5 The wire
 
 `readinessFields` takes the kind as a `Bool`:
@@ -958,8 +965,13 @@ this reason.
     `provider_type = "ollama"` and **no** `default_model` seeding beyond what
     was sent.
 15. Same with no `api_key` and the vault **closed** → 201; nothing is stored.
-16. `GET /api/providers/all` emits the instance with `type: "ollama"` and its
-    `readiness`; a custom OpenAI-compatible instance still emits neither.
+16. `GET /api/providers/all` emits the instance with `type: "ollama"`, the
+    address **exactly as typed** (`baseUrl` echoes `http://arrakis.local:11434`,
+    no trim/normalise), and its `readiness`; a custom OpenAI-compatible instance
+    still emits neither. The `baseUrl` clause is the gateway-side half of
+    requirement Done-when 4 — a normalisation introduced in `seedCfg`
+    (`API.hs:5623`) or `providerDetailJsonFor` would otherwise leave every other
+    test green.
 16b. `POST /api/providers/arrakis-ollama/test` reads the daemon's `/api/tags`
     (a local listener answers, the test reports the listed models).
 17. `PUT` on the instance with a body carrying `provider_type` does not change
@@ -974,7 +986,11 @@ this reason.
 19c. `PUT /api/providers/arrakis-ollama {base_url, default_model}` → 200 and
      both are stored (address/model editable).
 20. A config with `provider_type = "ollama"` decodes and loads; a config with
-    no `provider_type` anywhere loads byte-identically to today. **The fixture
+    no `provider_type` anywhere loads byte-identically to today. **Both halves
+    are in `FileSpec.hs`** — the load side and the **write** side: a
+    `saveRuntimeConfig` round trip of a section whose `pcProviderType` is
+    `Nothing` writes **no** `provider_type` line (the rollback / Constraint 7
+    check a load-only assertion cannot make). **The fixture
     is built inline** (`T.unlines`, as `FileSpec.hs:426+` does — no fixture
     file exists for this) **and puts the `[providers.<name>]` table before any
     other top-level table**, because the normalizer bug recorded in the
@@ -995,6 +1011,11 @@ this reason.
      a generic `openai-compatible` instance's behaviour is **unchanged** (guard:
      Constraint 6 — its empty-address Save still does nothing, as today).
 23. A provider row with `type: 'ollama'` and a readiness badge renders it.
+23e. **`isSetUp` / `splitProviders` treat an Ollama instance as configured**:
+    a row with `type: 'ollama'` and `name !== 'ollama'` lands in `setUp` (so it
+    is in the Providers list — Done-when 2 — which renders `setUp` rows only,
+    `ProvidersPage.tsx:22,38`), and `providerPill` gives it `No key needed`
+    when keyless. This is the `isCustom` widening, and it had no test.
 23a. **The New provider form renders Name, Address (with the non-`/v1`
      placeholder), API key and Default model when the instance kind is chosen**
      — the fields are gated by `custom` today (`NewProviderEditor.tsx:50-65`),

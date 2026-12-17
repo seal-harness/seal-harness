@@ -111,3 +111,42 @@ Round 1's two blockers were confirmed closed. Round 2 found four more.
 | PRE-EXISTING | 0 |
 
 Round 3 goes to three **fresh** reviewer instances on the fully revised plan.
+
+---
+
+# Plan Review Gate — round 3 (fresh reviewer instances)
+
+| Reviewer | Verdict |
+|---|---|
+| Scope & Alignment | **PASS** |
+| Completeness | **FAIL** — 4 blocking issues |
+| Feasibility | timed out (600 s, twice) |
+
+Scope & Alignment PASSed: every Done-when item maps to a plan unit and test,
+no scope creep, both halves of Constraint 1 have tests, Constraint 6 preserved
+(traced through every changed JSON site), no simpler alternative.
+
+Completeness found four gaps, all in the "assertion missing, not work missing"
+class:
+
+| # | Finding | Bucket | Action |
+|---|---|---|---|
+| 1 | Done-when 4's "address exactly as typed" had no **gateway-side** assertion — only the frontend send path (22b). A trim/normalise in `seedCfg` or `providerDetailJsonFor` would leave every test green | IN SCOPE | design 16 now asserts `baseUrl` echoes the typed address; plan WU4 16 updated |
+| 2 | WU5 GREEN's "`isCustom` widened" had **no test** — and that predicate is what puts the instance in the Providers list (Done-when 2) | IN SCOPE | design **23e** + plan WU5: `isSetUp`/`splitProviders` put an Ollama instance in `setUp`; `providerPill` gives `No key needed` |
+| 3 | design 20 had no file in WU4's declared Files (it is a `FileSpec.hs` decode test) | IN SCOPE | **moved to WU0**; WU0's Files now name `FileSpec.hs`; the fixture note kept |
+| 4 | Backward compatibility asserted only on the load side — nothing asserts a `saveRuntimeConfig` round trip of `pcProviderType = Nothing` writes no `provider_type` line | IN SCOPE | design 20 is now **both** directions, in WU0 |
+
+Also recorded: the round-3 scope observation that `ramFor` is classifier-level,
+so a *built-in* `ollama` on a remote `base_url` also stops claiming "No model
+fits" — Decision 1's own rationale, loopback guarded by test 11.
+
+## Round 3 counts
+
+| Bucket | Count |
+|---|---|
+| IN SCOPE — plan defect | 4 |
+| PASS | 1 reviewer (Scope & Alignment) |
+| CONSTRAINT CORRECTION | 0 |
+| NEW REQUIREMENT | 0 |
+
+Round 4 goes to three **fresh** reviewer instances on the revised plan.

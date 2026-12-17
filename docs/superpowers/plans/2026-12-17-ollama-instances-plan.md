@@ -102,7 +102,8 @@ asserts through the HTTP endpoints).
 ## WU0 — `pcProviderType` and the fixture sweep
 
 **Files**: `src/Seal/Config/File.hs` (the field, the codec line, `emptyProviderConfig`),
-the 21 test sites listed above.
+`test/Seal/Config/FileSpec.hs` (the round-trip tests below), the 21 test sites
+listed above.
 
 **RED**: no behaviour to assert — the RED is the build failure itself. Record it:
 after adding the field, `make check` fails with `-Wmissing-fields` naming every
@@ -125,8 +126,14 @@ data ProviderConfig = ProviderConfig
   <*> Toml.dioptional (Toml.text "provider_type") .= pcProviderType
 ```
 
-and one round-trip test in `FileSpec.hs` (a section with
-`provider_type = "ollama"` survives `saveRuntimeConfig` → `loadRuntimeConfig`).
+and the two round-trip tests in `FileSpec.hs` that are **design test 20** in
+both directions:
+
+- a section with `provider_type = "ollama"` survives `saveRuntimeConfig` →
+  `loadRuntimeConfig`;
+- a section whose `pcProviderType` is `Nothing` writes **no** `provider_type`
+  line at all (the **write** side of Constraint 7 / rollback — a load-only
+  assertion cannot see a stray key being emitted).
 
 **Done when**: `make check` green with the field added and every fixture
 setting `pcProviderType = Nothing`. No behaviour has changed — every existing
@@ -330,8 +337,11 @@ HTTP surface is the only place they can live).
   echoes no key. Without this, `resolveCreateTarget` could store under the
   built-in's key name and every other test would still pass — the key would be
   silently stored where `resolveOllamaInstance` never looks.
-- [design 16] `GET /api/providers/all` emits the instance with `type: "ollama"`
-  and its `readiness`; a custom OpenAI-compatible instance still emits neither.
+- [design 16] `GET /api/providers/all` emits the instance with `type: "ollama"`,
+  the address **exactly as typed** (`baseUrl` echoes `http://arrakis.local:11434`
+  with no trim/normalise — Done-when 4's gateway-side half, which a
+  normalisation in `seedCfg` would otherwise slip past), and its `readiness`;
+  a custom OpenAI-compatible instance still emits neither.
 - [design 16b] `POST /api/providers/arrakis-ollama/test` reads the daemon's
   `/api/tags` (a local listener answers; the test reports the listed models).
 - [design 17] `PUT` on the instance with a body carrying `provider_type` does
@@ -351,12 +361,12 @@ HTTP surface is the only place they can live).
   host and `"none"` on a cloud host.
 - [design 4d, third clause] an instance whose `provider_type` is unresolvable
   reports `authStatus: "none"` (the row must not read as set up).
-- [design 20] A config with `provider_type = "ollama"` decodes and loads; a
-  config with no `provider_type` anywhere loads byte-identically to today. **The
-  fixture is built inline** (`T.unlines`, as `FileSpec.hs:426+` does — no
-  fixture file exists) **and puts the `[providers.<name>]` table before any
-  other top-level table**, because the normalizer bug (`File.hs:693`) is out of
-  scope and would otherwise fail this test for an unrelated reason.
+- [design 20] **lives in WU0** (`FileSpec.hs` — a config-level decode/encode
+  test, not a gateway one; WU4's Files cannot host it). One extra fixture note
+  for whoever writes it: build it inline with `T.unlines` and put the
+  `[providers.<name>]` table **before any other top-level table**, because the
+  normalizer bug (`File.hs:693`) is out of scope and would otherwise fail it
+  for an unrelated reason.
 
 **GREEN**:
 
@@ -415,6 +425,11 @@ There is no existing UI test for either component.
   Constraint 6 is frozen: its empty-address Save still does nothing, as today).
 - [design 23] A provider row with `type: 'ollama'` and a readiness renders its
   badge.
+- [design 23e] **`isSetUp` / `splitProviders` treat an Ollama instance as
+  configured**: a row with `type: 'ollama'`, `name !== 'ollama'` lands in
+  `setUp` (Done-when 2 — the Providers list renders `setUp` rows only,
+  `ProvidersPage.tsx:22,38`), and `providerPill` gives it `No key needed` when
+  keyless. This is the `isCustom` widening, which had no test of its own.
 
 **RED** (`NewProviderEditor.test.tsx`, new) — no UI test for this form exists:
 
