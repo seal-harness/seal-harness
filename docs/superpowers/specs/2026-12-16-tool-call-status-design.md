@@ -8,7 +8,7 @@
 ## The problem in one paragraph
 
 The figure is a **session** fact. The page loads only the newest 50 transcript
-entries (`FIRST_LOAD = 50`, `frontend/src/core/transcript/load.ts:12`) and
+entries (`FIRST_LOAD = 50`, `frontend/src/core/transcript/load.ts:7`) and
 replaces them wholesale as the reader scrolls, so a tally derived on the client
 would move with the viewport — the exact defect the token-total change fixed
 (`docs/superpowers/plans/2026-11-25-session-token-count-plan.md`). So the
@@ -23,17 +23,27 @@ mapM dispatchOne toolUses` (`src/Seal/Agent/Loop.hs:669`) returns one
 entry that carries those results (`Loop.hs:721`, `erMeta = Map.empty`), or — when
 the turn was aborted mid-flight — the stopped response entry (`Loop.hs:699`).
 
-**Only the normal request entry (`Loop.hs:721`) gains the key; the aborted
-entry (`Loop.hs:699`) deliberately gains none.** An aborted call does come back
-with a result: `runWithTimeoutAbortRetry` returns `Left ToolAborted`
+**Both write sites gain the key, and one call is excluded from the count: the
+interrupted one.** An aborted call does come back with a result —
+`runWithTimeoutAbortRetry` returns `Left ToolAborted`
 (`Seal.Tools.Exec.Timeout:75`), `dispatch` renders it (`Seal.ISA.Dispatch:146`,
 `:196`), and `dispatchOne` turns every `Left` into `CbToolResult … True`
-(`Loop.hs:773-777`). Tallying that batch would record interrupted calls as
+(`Loop.hs:774-776`) — so counting it would record an interrupted call as
 *failed*, which the requirements forbid ("a call that never came back — the turn
-was killed or interrupted while it ran"). The aborted batch may contain calls
-that did complete, but the loop cannot tell an abort result from a real failure
-there, so writing no tally is the honest reading — recorded as a known
-undercount in §6.
+was killed or interrupted while it ran").
+
+**It is excluded exactly, not by the whole batch.** `dispatchOne` has the
+dispatch result in hand before it flattens it to text: an interrupted call is
+`Left (ExecFailed txt)` with `txt == renderToolError name ToolAborted`
+(`Seal.Tools.Timeout:151`, built at `Dispatch.hs:146`/`:196`). So `dispatchOne`
+reports, beside the `CbToolResult`, whether the call was interrupted; the loop
+passes those interrupted ids to `tallyOf`, which skips exactly them. No text
+matching and no `show`-escaped comparison.
+
+Everything else in the batch is counted normally — a call that completed
+*before* the interrupt did come back and is a counted call (requirements
+"Counted: every tool call the agent made"), so the figures keep agreeing with
+the transcript's step rows on that path.
 
 The key added to that entry's existing `erMeta` map is:
 
@@ -68,7 +78,9 @@ data ToolTally = ToolTally { ttOk :: !Int, ttFailed :: !Int }
   deriving stock (Eq, Show)
 
 -- | The tally of one batch: the tool uses and the results they produced.
-tallyOf :: [ContentBlock] -> [ContentBlock] -> ToolTally
+-- `interrupted`: the ids `dispatchOne` reported as interrupted — skipped
+-- entirely, neither a success nor a failure.
+tallyOf :: Set ToolCallId -> [ContentBlock] -> [ContentBlock] -> ToolTally
 -- | Adds the tally to an entry's meta when it counted anything.
 withTally :: ToolTally -> Map Text Value -> Map Text Value
 -- | The tally recorded on one entry's meta; Nothing when it carries none.
@@ -85,6 +97,10 @@ Rules, each a test:
   with no `CbToolResult` carrying its id is not counted.
 - **Person ops are not counted**: `ASK_HUMAN`, `SHOW_HUMAN`
   (`tallyOf` skips them by name, from the `CbToolUse`).
+- **An interrupted call is not counted**: its id is in `interrupted` (the loop
+  took it from the dispatch result, §1), so the pair is dropped — neither ok nor
+  failed. Any other call in the same batch is counted normally. No text is
+  matched; `ToolTally` imports only `Data.Set` for the id set.
 - **Every other tool in the batch is counted, whatever its name** — the
   requirement's "whatever the tool". Slash-command entries (`/skill load`, the
   new-session repo setup) never reach this function at all: they are `EKHarness`
@@ -92,7 +108,7 @@ Rules, each a test:
   there is no name-based exclusion here.
 - **Failed** = the result's `cbIsError` is `True`, **or** its text's last line
   is `[exit code: N]` with `N /= 0` — the same two rules the transcript's step
-  rows apply (`frontend/src/core/transcript/tools.ts:110`,
+  rows apply (`frontend/src/core/transcript/tools.ts:140`,
   `steps.ts:106`). `exitCodeAt` mirrors the frontend regex
   `/\[exit code:\s*(\d+)\]\s*$/`: trailing whitespace stripped, the digits
   read with `readMaybe` (no partial `read`).
@@ -161,11 +177,29 @@ meta included, so a fork's tally is exactly the calls in its own transcript.
   `nullable(obj({ ok: count, failed: count }))` — `nullable` already maps a
   missing key to `null` (`core/decode.ts:17`), which is the old-gateway case.
   `count` is a local decoder **stricter than `num`** (`decode.ts:13` accepts
-  any finite number): a count must be a non-negative integer, and anything else
-  throws, which the session-list decoder treats as a damaged payload. Without
-  that, a gateway sending `-3` or `2.5` would render `-50%` or `250%` — a
-  number the requirements never allow. `count` lives beside the decoder it
-  narrows, so other count-shaped fields can reuse it. The TS
+  any finite number): a count must be a non-negative integer. Without that, a
+  gateway sending `-3` or `2.5` would render `-50%` or `250%` — a number the
+  requirements never allow.
+
+  **But it must not throw.** `sessionInfo` is decoded inside `arr(sessionInfo)`
+  (`session.ts:117`), and `createLiveLists` swallows a decode throw as "a
+  damaged frame changes nothing" (`liveLists.ts:89`) — so one session with a
+  bad `toolCalls` value would drop the **whole lists frame** and freeze the
+  sidebar for every session. `toolCalls` therefore decodes **leniently**:
+
+  ```ts
+  // A tally the page can read: two non-negative integers. Anything else is
+  // "no figures", never a thrown decode — one bad session must not drop the
+  // whole lists frame (session.ts:117 + liveLists.ts:89).
+  const toolCalls: Decoder<ToolCalls | null> = (v, at) => {
+    if (typeof v !== 'object' || v === null) return null
+    const o = v as Record<string, unknown>
+    return isCount(o.ok) && isCount(o.failed) ? { ok: o.ok, failed: o.failed } : null
+  }
+  ```
+
+  Only `toolCalls` is lenient: every other `SessionInfo` field keeps the
+  strict decoder that predates this change. The TS
   field is **optional**, the repo's convention for an added
   `SessionInfo` field (`machine?`, `branchedFrom?`, `sealFrontMatter?`,
   `session.ts:41-45`), so the ~10 existing `SessionInfo` fixtures
@@ -255,7 +289,7 @@ fatal. The frontend needs no registration: its modules are imported by path.
 | **WU-1** `ToolTally` (pure, Haskell) | `src/Seal/Transcript/ToolTally.hs` (new) + cabal exposed-modules; `test/Seal/Transcript/ToolTallySpec.hs` (new) + cabal other-modules + `test/Main.hs` | ok/failed pairing by `cbId`; `ASK_HUMAN`/`SHOW_HUMAN` not counted; a result with no matching use is not counted; `is_error` fails; `[exit code: 2]` fails and `[exit code: 0]` does not; trailing whitespace; `withTally` writes nothing for an uncounted batch; `tallyFromMeta` on good, missing, non-object, non-integer, negative; `exitCodeAt` cases |
 | **WU-2** the loop records it | `src/Seal/Agent/Loop.hs`; `test/Seal/Agent/LoopSpec.hs` | a turn with two calls, one failing, records `{"ok":1,"failed":1}` on the **results request entry's** `erMeta`; **an aborted turn's stopped entry has `Map.notMember "toolCalls"`** (§1) while its earlier batches keep theirs; a turn with only `ASK_HUMAN` records none; a denied call and a repeat-blocked call each count as failed (`Loop.hs:768-775`); `requestMeta` is untouched (existing `LoopSpec.hs:364` asserts its exact map) |
 | **WU-3** the gateway reads and sends it | `src/Seal/Gateway/Transcript.hs`, `src/Seal/Gateway/SessionJson.hs`; `test/Seal/Gateway/TranscriptSpec.hs`, `test/Seal/Gateway/MachineDisplaySpec.hs`, `test/Seal/Gateway/ApiSessionsSpec.hs` | `sefToolCalls` sums several entries' tallies; `Nothing` with no tally and with no `entries.jsonl`; **`reconEntryToFrontend`/`harnessPayload` does not surface `toolCalls`** (§6 claim, beside `TranscriptSpec.hs:273-285`); `MachineDisplaySpec.hs:120`'s `noFacts` gains the field as `Nothing`; `GET /api/sessions` carries `"toolCalls": {"ok":…,"failed":…}` and `null` when none (beside the `tokensTotal` cases at `ApiSessionsSpec.hs:229-230`, `:313` — `SessionJson.hs` has no spec of its own) |
-| **WU-4** the frontend wire + arithmetic | `frontend/src/core/wire/session.ts`, `frontend/src/core/sessions/toolCalls.ts` (new); their tests | `toolCalls` decoded; absent → `null`; wrong type throws; **`count` rejects `-1`, `2.5`, `'3'`, `NaN`**; `shareText` at 0, whole, `1/300` → `<1%` (note `1/200` rounds to `1%`, `Math.round(0.5) = 1`), `199/200` → `>99%`, middle values; **all-failed `{ok:0, failed:n}` → `0% succeeded` / `100% failed`**; `toolCallFigures` null for `null` and for `{ok:0,failed:0}`; both tooltips |
+| **WU-4** the frontend wire + arithmetic | `frontend/src/core/wire/session.ts`, `frontend/src/core/sessions/toolCalls.ts` (new); their tests | `toolCalls` decoded; absent → `null`; **a bad value (`-1`, `2.5`, `'3'`, `NaN`, a non-object) reads as `null` rather than throwing** — and a `lists` frame holding one session with a bad `toolCalls` still decodes, with that session's figure null and the rest intact (the `liveLists.ts:89` hazard); `shareText` at 0, whole, `1/300` → `<1%` (note `1/200` rounds to `1%`, `Math.round(0.5) = 1`), `199/200` → `>99%`, middle values; **all-failed `{ok:0, failed:n}` → `0% succeeded` / `100% failed`**; `toolCallFigures` null for `null` and for `{ok:0,failed:0}`; both tooltips |
 | **WU-5** the bar | `frontend/src/ui/session/StatusBar.tsx`, `SessionPage.tsx`, `styles/app.css`; `StatusBar.test.tsx` | both figures with text and colour class in **both** render branches (normal at `:35-42`, offline at `:30`); nothing when `toolCalls` is null or zero; the tooltips; **a session whose only figure is the tally still renders the bar** (`:34` guard); the bar still empty when nothing was sent; **the figure is unchanged with >50 entries loaded** (Done-when 2 — the page's `FIRST_LOAD = 50` window does not move it) |
 | **WU-6** end to end | `frontend/e2e/22-composer.spec.ts` | a `tool:` turn (the fake provider's one good + one failing call) shows `50% succeeded` and `50% failed`, and keeps them after a reload |
 
@@ -302,10 +336,11 @@ written:**
   a tool it *is* an ordinary `CbToolUse`/`CbToolResult` pair and is counted,
   but the person-driven repo setup from the new-session page is an `EKHarness`
   entry and is not.
-- **A turn stopped mid-batch records no tally for that batch** (§1). The turn's
-  earlier batches keep theirs. So stopping a turn with 3 finished calls and 1
-  interrupted one leaves the 3 in the session's tally and drops the 1 — an
-  undercount of the interrupted call, never a miscount of it as a failure.
+- **An interrupted call is left out of the count, exactly** (§1). In a batch of
+  3 completed calls and 1 interrupted one, the 3 count and the 1 does not —
+  never a miscount of it as a failure. The match is the exact sentence
+  `renderToolError name ToolAborted`, so a genuine failure whose text happens to
+  mention being aborted is not mistaken for one.
 - **The exit-code rule is a suffix match on the last line**, as the frontend's
   is. A tool whose own output happens to end with a line literally reading
   `[exit code: 7]` would be read as a failure. Nothing in the harness emits
@@ -347,7 +382,7 @@ blocked a plan; it is fixed in §3 before any plan is written.
 
 | # | Finding | Bucket | Resolution |
 |---|---|---|---|
-| A1 | **BLOCKER** — an aborted tool call *does* produce a result (`Left ToolAborted` → `CbToolResult … True`), so tallying the stopped entry at `Loop.hs:699` counts interrupted calls as failed, contradicting the requirement that a call interrupted while it ran is not counted | IN SCOPE | §1 — the aborted entry gains **no** tally; §6 records it as a known undercount, never a miscount |
+| A1 | **BLOCKER** — an aborted tool call *does* produce a result (`Left ToolAborted` → `CbToolResult … True`), so tallying the stopped entry at `Loop.hs:699` counts interrupted calls as failed, contradicting the requirement that a call interrupted while it ran is not counted | IN SCOPE | first fixed by giving the aborted entry no tally at all — **superseded by S1 below**, which counts the completed calls in that batch and drops only the interrupted one |
 | A2 | `tallyOf` was specified as a positional `zip` while §1.1 claimed an id check a `zip` cannot do | IN SCOPE | §1.1 — pairing stated as by `cbId` within the batch |
 | A3 | Test plan's `1/200` asserts `1%`, not `<1%` (`Math.round(0.5) = 1`) | IN SCOPE | §5 — the `<1%` case is `1/300` |
 | A4 | Adding a sixth `SessionEntryFacts` field breaks `MachineDisplaySpec.hs:120`'s positional record literal | IN SCOPE | §5 already lists that file; noted with the line |
@@ -370,6 +405,7 @@ A1 is the one that would have produced a wrong number; it is fixed above.
 |---|---|---|---|---|
 | O1 | `num` (`core/decode.ts:13`) accepts any finite number, so a gateway sending `-3` or `2.5` renders `-50%`/`250%` | Security, Designer | IN SCOPE | §3 — a stricter `count` decoder (non-negative integer) beside it |
 | O2 | `StatusBar` has **two** render branches (`:30` offline, `:35-42` normal) and an early `return null` at `:34`; adding the tally in one place only would make a connected fresh session with a few tool calls render **no bar at all** | Designer | IN SCOPE | §3 — both branches carry it; the guard gains `&& !tally`; §5 adds the test |
+| O3 | A throwing `toolCalls` decoder would drop the **whole lists frame**: `sessionInfo` is decoded in `arr(sessionInfo)` (`session.ts:117`) and `liveLists.ts:89` swallows the throw | Security | IN SCOPE | §3 — `toolCalls` decodes **leniently** to `null`; §5 asserts one bad session does not break the frame |
 
 ### CTO review (round 1, completed)
 
@@ -386,6 +422,12 @@ A1 is the one that would have produced a wrong number; it is fixed above.
 | C9 | CTO verified no other breakage: `SendSpec.hs:3372-3385` and `ApiSendSpec.hs:352-358` read the first request's meta (untouched); no test `toEqual`s a whole `SessionInfo`; `sameFacts.ts:148` and `10-same-facts.spec.ts:87` are unanchored; `22-composer`'s `tool:` turn is exactly 1 ok + 1 failed → 50%/50% | — | noted |
 | C10 | Should the JSON assertion live in `ApiSessionsSpec` (no `SessionJson` spec exists)? | — | §5 WU-3 — yes, beside the `tokensTotal` cases |
 
+### Scope reviewer (plan round 1, same axis) — completed
+
+| # | Finding | Bucket | Resolution |
+|---|---|---|---|
+| S1 | **BLOCKER** — dropping the **whole** aborted batch contradicts the baseline: "Counted: every tool call the agent made" and the transcript shows a completed call in a batch that was then interrupted; the exclusion is only "a call that never came back". The fix is cheap: the interrupted result is exactly `renderToolError name ToolAborted` | IN SCOPE | §1 — both write sites gain the key; `tallyOf` skips **only** the interrupted pair (exact sentence match), and counts every other call in the batch; §1.1, §6, WU-1, WU-2 updated |
+
 **Still missing:** the Designer and Security reviews — those sub-agents failed
 on the host lock (`askpass: resource busy`) and have not completed. Their axes
-were covered by the orchestrator's own pass 2 (O1, O2 above).
+were covered by the orchestrator's own pass 2 (O1, O2, O3 above).
