@@ -4,13 +4,13 @@ module Seal.Gateway.ServerSpec (spec) where
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.CaseInsensitive (mk)
 import Data.List (isInfixOf)
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Time (UTCTime(..), fromGregorian)
 import Control.Monad (when)
 import Network.HTTP.Types (methodDelete, methodGet, methodPost, methodPut, status200, status401, statusCode)
 import Network.Wai
   ( Application, Request, Response, defaultRequest, pathInfo, requestMethod
-  , responseLBS, responseHeaders, responseStatus )
+  , responseLBS, responseHeaders, responseStatus, setRequestBodyChunks )
 import Network.Wai.Handler.Warp (getHost, getPort)
 import Network.Wai.Internal (ResponseReceived (..))
 import Data.String (fromString)
@@ -159,6 +159,19 @@ spec = describe "Seal.Gateway.Server" $ do
     let app = gatewayApp testLogger Nothing deps Nothing
     status <- runAppStatus app (defaultRequest { pathInfo = ["api", "health"] })
     status `shouldBe` 200
+
+  it "POST /api/client-log accepts a browser log line" $ do
+    deps <- mkDeps
+    remaining <- newIORef (Just (BC.pack "{\"level\":\"info\",\"msg\":\"unit test line\"}"))
+    let readBody = do
+          m <- readIORef remaining
+          case m of
+            Nothing -> pure (BC.pack "")
+            Just chunk -> writeIORef remaining Nothing >> pure chunk
+        req = setRequestBodyChunks readBody defaultRequest
+          { requestMethod = methodPost, pathInfo = ["api", "client-log"] }
+    status <- runAppStatus (gatewayApp testLogger Nothing deps Nothing) req
+    status `shouldBe` 204
 
   it "gatewayApp returns 404 for a non-api path with no static dir" $ do
     deps <- mkDeps

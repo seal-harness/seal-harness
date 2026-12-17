@@ -53,8 +53,9 @@ import System.Process (readProcess)
 import Katip (Severity (DebugS), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
-  (SealPaths, sessionConversationPath, sessionConversationIndexPath
-  , sessionEntriesPath, sessionTranscriptPath)
+  (SealPaths, sessionConversationPath
+  , sessionEntriesPath, sessionTranscriptPath
+  , SessionTranscriptFiles (..), sessionTranscriptDir)
 import Seal.Core.Types (SessionId)
 import Seal.Providers.Class (ContentBlock (..), Message (..), Role (..), Usage (..))
 import Seal.Transcript.ConvIndex
@@ -206,8 +207,13 @@ readTranscriptEntriesTimed
   :: SealPaths -> Text -> String -> SessionId -> ReadLimit -> IO ([Value], TranscriptTimings)
 readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
   tStart <- getCurrentTime
-  let legacyPath = sessionTranscriptPath paths sid
-      convPath   = sessionConversationPath paths sid
+  -- Every path below comes from ONE resolved directory, so a sub-agent's
+  -- transcript is read where it actually lives (under the parent that started
+  -- it) and its conversation index cannot point somewhere else. Resolving
+  -- once also means the fallback scan runs at most once per read.
+  SessionTranscriptFiles{ stfLegacy = legacyPath, stfConversation = convPath
+                        , stfEntries = entriesPath, stfIndex = idxPath
+                        } <- sessionTranscriptDir paths sid
   legacyExists <- doesFileExist legacyPath
   convExists   <- doesFileExist convPath
   if legacyExists
@@ -240,20 +246,20 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
       pure (limited, tt)
     else if convExists
       then do
-        entriesExist <- doesFileExist (sessionEntriesPath paths sid)
+        entriesExist <- doesFileExist entriesPath
         if entriesExist
           then do
             -- Indexed path: read entries.jsonl fully (small file), then
             -- read conversation lines on demand via the index.
             tFr2 <- getCurrentTime
-            eraw <- readFileTextStrict (sessionEntriesPath paths sid)
+            eraw <- readFileTextStrict entriesPath
             tFr3 <- getCurrentTime
             tPr2 <- getCurrentTime
             let evs = mapMaybe (A.decode . BL.fromStrict . TE.encodeUtf8)
                                (filter (not . T.null) (T.lines eraw)) :: [EntryRecord]
             tPr3 <- getCurrentTime
-            -- Ensure the conversation index exists and is current
-            let idxPath = sessionConversationIndexPath paths sid
+            -- Ensure the conversation index exists and is current. The
+            -- index lives beside the transcript, in the same resolved dir.
             rssIdx0 <- vmRSS
             tIdx0 <- getCurrentTime
             idxResult <- ensureIndex convPath idxPath
@@ -351,7 +357,6 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
           else do
             -- Conv-only path: no entries.jsonl. Use the index to read
             -- conversation lines in batches instead of the full file.
-            let idxPath = sessionConversationIndexPath paths sid
             _ <- ensureIndex convPath idxPath
             totalLines <- convLineCount idxPath
             -- Apply limit: read only the needed lines.

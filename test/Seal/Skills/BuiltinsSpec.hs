@@ -1,17 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE TemplateHaskell #-}
 module Seal.Skills.BuiltinsSpec (spec) where
 
 import Control.Monad (forM_)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
-import Language.Haskell.TH (litE, stringL)
-import Language.Haskell.TH.Syntax qualified as TH
-import System.Directory (getCurrentDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import Seal.TestHelpers.SourceTree qualified as SourceTree
 
 import Seal.Skills.Backend (noneBackend, sbCreate, sbRead, sbList, unionSkillBackend)
 import Seal.Skills.Builtins (builtinSkillIds, builtinSkillMap, builtinSkills, lookupBuiltinSkill)
@@ -51,7 +48,8 @@ spec = describe "Seal.Skills.Builtins" $ do
     forM_ [("seal-usage", "config/skills/core/seal-usage.md"),
            ("codegraph", "config/skills/core/codegraph.md")] $ \(sid, path) ->
       it ("matches " <> path) $ withSystemTempDirectory "seal-skills" $ \_ -> do
-        raw <- TIO.readFile (buildRoot </> path)
+        root <- SourceTree.sourceRootFor "Seal.Skills.Builtins"
+        raw <- TIO.readFile (root </> path)
         -- skBody is the body with the front matter stripped, so decode the
         -- file the same way before comparing.
         let onDisk = fmap skBody (decodeSkill raw)
@@ -131,7 +129,3 @@ builtinByBareId bare =
     [s] -> Just s
     _   -> Nothing
 
--- | The package root at compile time, so the staleness check does not depend
--- on the test process's working directory (other specs move it).
-buildRoot :: FilePath
-buildRoot = $((litE . stringL) =<< TH.runIO getCurrentDirectory)

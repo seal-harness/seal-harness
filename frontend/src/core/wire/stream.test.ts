@@ -150,6 +150,14 @@ it('decodes what the server offers and the health summary', () => {
   expect(decodeFrame(j({ type: 'hello', serverStartedAt: 't', features: 'fork' }))).toBeNull()
 })
 
+it('a connect-time partial lists frame is status only, not a replacement snapshot', () => {
+  const f = decodeFrame(j({
+    type: 'lists', partial: true, tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [],
+    thinkingSessionIds: ['t'], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: [],
+  }))
+  expect(f).toEqual({ type: 'lists-status' })
+})
+
 it('keeps which sessions need a person in a lists frame', () => {
   const f = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], workingSessionIds: [], needsYouSessionIds: ['s1'] }))
   expect(f).toMatchObject({ type: 'lists', needsYouSessionIds: ['s1'] })

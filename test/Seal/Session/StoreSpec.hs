@@ -112,7 +112,8 @@ spec = describe "Seal.Session.Store" $ do
               , smRepoBranch = Nothing
               , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
               , smCreatedAt = aTime, smLastActive = aTime }
-        saveChildSessionMeta paths parent child childMeta
+        let parentDir = sessionDir paths parent
+        saveChildSessionMeta paths parentDir child childMeta
         let childMetaPath = agentSessionDir paths parent child </> "session.json"
         exists <- doesFileExist childMetaPath
         exists `shouldBe` True
@@ -137,7 +138,7 @@ spec = describe "Seal.Session.Store" $ do
               , smRepoBranch = Nothing
               , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
               , smCreatedAt = aTime, smLastActive = aTime }
-        saveChildSessionMeta paths parent child childMeta
+        saveChildSessionMeta paths (sessionDir paths parent) child childMeta
         metas <- listSessions paths
         any ((== child) . smId) metas `shouldBe` False
 
