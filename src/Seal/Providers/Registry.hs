@@ -56,6 +56,7 @@ import Seal.Providers.Anthropic.OAuth
 import Seal.Providers.Class
   ( CompletionRequest, CompletionResponse, Provider (..), SomeProvider (..) )
 import Seal.Providers.Ollama (defaultOllamaBaseUrl, mkOllama, ollamaNeedsKey)
+import Seal.Providers.OllamaReadiness (OllamaHostKind (..), hostKindFor)
 import Seal.Providers.OpenRouter
   ( OpenRouter, defaultOpenRouterBaseUrl, mkOpenAICompatible, mkOpenRouter
   , ollamaCloudKeyCheck, openRouterKeyCheck, withKeyCheck )
@@ -342,9 +343,42 @@ resolveProviderByName
 resolveProviderByName mvh mgr cfg name model counter =
   case parseProvider name of
     Just kp -> resolveProvider mvh mgr cfg kp model counter
-    Nothing -> resolveOpenAICompatible mvh mgr name
-      (fromMaybe "" (providerBaseUrl cfg name))
-      (vaultKeyNameForName name) model
+    Nothing -> case instanceKind cfg name of
+      Left e                -> pure (Left e)
+      Right OllamaProvider  -> resolveOllamaInstance mvh mgr cfg name model counter
+      Right _               -> resolveOpenAICompatible mvh mgr name
+        (fromMaybe "" (providerBaseUrl cfg name))
+        (vaultKeyNameForName name) model
+
+-- | A named Ollama instance: its own section, its own vault key.
+--
+-- The vault is probed FIRST and a stored key is sent on ANY host
+-- ('withHeaders' puts it on the wire) — requirement Constraint 1: a key typed
+-- in the form is stored AND sent. Only with no key does the host decide: a
+-- cloud host is a Left, anything else is a keyless client. The cloud test is
+-- 'hostKindFor' (exact host), never 'ollamaNeedsKey' (a substring over the
+-- whole URL, which would treat http://ollama.com.attacker.tld as cloud and
+-- send it a vault key).
+resolveOllamaInstance
+  :: Maybe VaultHandle -> Manager -> RuntimeConfig -> Text -> ModelId
+  -> IORef Int -> IO (Either Text SomeProvider)
+resolveOllamaInstance mvh mgr cfg name model counter =
+  case providerBaseUrl cfg name of
+    Nothing -> pure (Left ("the Ollama provider \"" <> name
+                   <> "\" needs an address — set [providers." <> name
+                   <> "] base_url"))
+    Just baseUrl -> do
+      eKey <- case mvh of
+        Nothing -> pure (Left (VaultKeyNotFound (vaultKeyNameForName name)))
+        Just vh -> vhGet vh (vaultKeyNameForName name)
+      case (hostKindFor baseUrl == OhCloud, eKey) of
+        (True, Left _) ->
+          pure (Left ("Ollama Cloud needs an API key — run /vault setup then "
+                      <> "/provider add " <> name))
+        (_, Right kb) ->
+          Right . SomeProvider <$> mkOllama mgr baseUrl (Just (mkApiKey kb)) model counter
+        (False, Left _) ->
+          Right . SomeProvider <$> mkOllama mgr baseUrl Nothing model counter
 
 -- | The shared OpenAI-compatible resolution. No built-in endpoint: the
 -- operator names it. Fail closed rather than silently reaching out to
@@ -511,10 +545,16 @@ configuredCustomProviderNames :: Maybe VaultHandle -> RuntimeConfig -> IO [Text]
 configuredCustomProviderNames mvh cfg =
   filterM isConfigured (customProviderNames cfg)
   where
-    isConfigured name = do
-      keyed <- hasVaultKey mvh (vaultKeyNameForName name)
-      pure (keyed && not (T.null
-        (fromMaybe "" (providerBaseUrl cfg name))))
+    isConfigured name = case instanceKind cfg name of
+      Left _ -> pure False
+      Right OllamaProvider ->
+        -- an Ollama instance needs an address and no key
+        pure (not (T.null (fromMaybe "" (providerBaseUrl cfg name))))
+      Right _ -> do
+        -- a generic instance needs BOTH halves
+        keyed <- hasVaultKey mvh (vaultKeyNameForName name)
+        pure (keyed && not (T.null
+          (fromMaybe "" (providerBaseUrl cfg name))))
 
 -- | Every configured provider, built-in and custom, as instance names.
 configuredProviderNames :: Maybe VaultHandle -> RuntimeConfig -> IO [Text]

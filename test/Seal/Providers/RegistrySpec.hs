@@ -1,13 +1,20 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 module Seal.Providers.RegistrySpec (spec) where
 
-import Data.IORef (IORef, newIORef)
 import Data.Either (isLeft)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
+import Data.ByteString qualified as BS
+import Data.CaseInsensitive qualified as CI
+import Data.Text.Encoding qualified as TE
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Network.HTTP.Client (defaultManagerSettings, newManager)
+import Network.HTTP.Types (status200)
+import Network.Wai qualified as Wai
+import Network.Wai.Handler.Warp (testWithApplication)
 import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
@@ -15,8 +22,9 @@ import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntime
 import Seal.Core.Types (ModelId (..), ProviderId (..))
 import Seal.Providers.Anthropic.OAuth (OAuthTokens (..), serializeTokens)
 import Seal.Providers.Class
-  ( CompletionResponse (..), Provider (..), SomeProvider (..)
-  , StopReason (..), Usage (..) )
+  ( CompletionRequest (..), CompletionResponse (..), ContentBlock (..), Message
+  , Provider (..), Role (..), SomeProvider (..), StopReason (..), ToolChoice (..)
+  , Usage (..), pattern Message )
 import Seal.Providers.Registry
   ( KnownProvider (..)
   , completeSome
@@ -45,6 +53,36 @@ import Seal.Providers.Ollama (defaultOllamaBaseUrl)
 import Seal.Providers.OpenRouter (defaultOpenRouterBaseUrl)
 import Seal.Security.Secrets (mkBearerToken, mkRefreshToken)
 import Seal.TestHelpers.FakeVault (makeFakeVault, makeLockedVault)
+
+-- | Run a body with a listener on an ephemeral loopback port, recording the
+-- headers of every request it received.
+withListener :: Wai.Application -> (Int -> IORef [Headers] -> IO a) -> IO a
+withListener app body = do
+  seen <- newIORef []
+  testWithApplication (pure (recording seen app)) $ \port -> body port seen
+
+type Headers = [(T.Text, BS.ByteString)]
+
+-- | Every header of every request the listener saw. Names are lowercased the
+-- way the probe spec records them.
+recording :: IORef [Headers] -> Wai.Application -> Wai.Application
+recording seen app req respond = do
+  let hdrs = [(T.toLower (TE.decodeUtf8 (CI.original k)), v)
+             | (k, v) <- Wai.requestHeaders req]
+  modifyIORef' seen (<> [hdrs])
+  app req respond
+
+-- | One answer from the daemon's chat endpoint.
+okChatApp :: Wai.Application
+okChatApp _req respond = respond $
+  Wai.responseLBS status200 []
+    "{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true}"
+
+urlFor :: Int -> T.Text
+urlFor port = "http://127.0.0.1:" <> T.pack (show port)
+
+userMsg :: T.Text -> Message
+userMsg t = Message User [CbText t]
 
 newtype Canned = Canned (Either T.Text CompletionResponse)
 instance Provider Canned where
@@ -753,3 +791,142 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
                                                     , pcModels = Nothing
                                                     , pcProviderType = Just "ollama" }) ] }
       resolveDefaultModelForName cfg "arrakis-ollama" `shouldBe` ModelId "qwen4"
+
+  describe "resolveOllamaInstance (design tests 5-9) — WU2" $ do
+    let ollamaInstance name mUrl = defaultRuntimeConfig
+          { rcProviders = Map.fromList
+              [ (name, ProviderConfig { pcDefaultModel = Nothing
+                                      , pcBaseUrl = mUrl
+                                      , pcModels = Nothing
+                                      , pcProviderType = Just "ollama" }) ] }
+        ask mvh mgr cfg name =
+          resolveProviderByName mvh mgr cfg name (ModelId "m") counter
+        completion = CompletionRequest (ModelId "m") Nothing [userMsg "hi"] [] ToolAuto 64
+        authHeaders = map (lookup "authorization")
+
+    it "5: an Ollama instance at a listener with no key resolves and sends no Authorization" $ do
+      withListener okChatApp $ \port seen -> do
+        vh <- makeFakeVault []
+        mgr <- newManager defaultManagerSettings
+        r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" (Just (urlFor port))) "arrakis-ollama"
+        case r of
+          Left e  -> expectationFailure ("expected Right, got Left: " <> show e)
+          Right p -> do
+            _ <- completeSome p completion
+            hs <- readIORef seen
+            authHeaders hs `shouldSatisfy` all (== Nothing)
+
+    it "6: an Ollama instance with no base_url is Left and no request is made" $ do
+      withListener okChatApp $ \_port seen -> do
+        vh <- makeFakeVault []
+        mgr <- newManager defaultManagerSettings
+        r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" Nothing) "arrakis-ollama"
+        case r of
+          Right _ -> expectationFailure "expected Left when no base_url is set"
+          Left e  -> e `shouldSatisfy` ("address" `T.isInfixOf`)
+        hs <- readIORef seen
+        hs `shouldBe` []
+
+    it "6b: a stored key IS sent for a non-cloud instance (Bearer)" $ do
+      withListener okChatApp $ \port seen -> do
+        vh <- makeFakeVault [("PROVIDER_APIKEY_ARRAKIS_OLLAMA", "sk-inst")]
+        mgr <- newManager defaultManagerSettings
+        r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" (Just (urlFor port))) "arrakis-ollama"
+        case r of
+          Left e  -> expectationFailure ("expected Right, got Left: " <> show e)
+          Right p -> do
+            _ <- completeSome p completion
+            hs <- readIORef seen
+            authHeaders hs `shouldSatisfy` elem (Just "Bearer sk-inst")
+
+    it "6d: a cloud host with no usable key is Left" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault []
+      r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" (Just "https://ollama.com")) "arrakis-ollama"
+      case r of
+        Right _ -> expectationFailure "expected Left for a cloud host with no key"
+        Left e  -> e `shouldSatisfy` ("key" `T.isInfixOf`)
+
+    it "6e: a locked vault on a non-cloud address resolves keyless" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeLockedVault
+      r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" (Just "http://127.0.0.1:11434")) "arrakis-ollama"
+      case r of
+        Right _ -> pure ()
+        Left e  -> expectationFailure ("expected Right (keyless), got Left: " <> show e)
+
+    it "8: an Ollama instance reads its OWN vault key, not OLLAMA_API_KEY" $ do
+      withListener okChatApp $ \port seen -> do
+        vh <- makeFakeVault [("OLLAMA_API_KEY", "k-builtin")]
+        mgr <- newManager defaultManagerSettings
+        r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" (Just (urlFor port))) "arrakis-ollama"
+        case r of
+          Left e  -> expectationFailure ("expected Right, got Left: " <> show e)
+          Right p -> do
+            _ <- completeSome p completion
+            hs <- readIORef seen
+            authHeaders hs `shouldSatisfy` all (== Nothing)
+
+    -- The DISCRIMINATING form: an EMPTY vault at a host whose name merely
+    -- contains "ollama.com". A hostKindFor (exact host) impl resolves keyless
+    -- -> Right; an ollamaNeedsKey (substring) impl reads it as cloud -> Left
+    -- "needs an API key". With a key seeded, both impls return Right and the
+    -- test could not tell them apart.
+    it "8c: the cloud test is exact host — ollama.com.attacker.tld is NOT cloud" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault []
+      r <- ask (Just vh) mgr
+             (ollamaInstance "arrakis-ollama" (Just "http://ollama.com.attacker.tld:11434"))
+             "arrakis-ollama"
+      case r of
+        Right _ -> pure ()
+        Left e  -> expectationFailure
+          ("expected Right (keyless: the host is not cloud), got Left: " <> show e)
+
+    it "8c (guard): an evil.tld/ollama.com path is NOT cloud either" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault []
+      r <- ask (Just vh) mgr
+             (ollamaInstance "arrakis-ollama" (Just "http://evil.tld/ollama.com:11434"))
+             "arrakis-ollama"
+      case r of
+        Right _ -> pure ()
+        Left e  -> expectationFailure
+          ("expected Right (keyless: the host is not cloud), got Left: " <> show e)
+
+    it "6c: a cloud host with a stored key resolves (the (True, Right) branch)" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault [("PROVIDER_APIKEY_ARRAKIS_OLLAMA", "sk-cloud")]
+      r <- ask (Just vh) mgr
+             (ollamaInstance "arrakis-ollama" (Just "https://ollama.com"))
+             "arrakis-ollama"
+      case r of
+        Right _ -> pure ()
+        Left e  -> expectationFailure
+          ("expected Right with a stored key at a cloud host, got Left: " <> show e)
+
+    it "9: an Ollama instance with a base URL and no key IS configured" $ do
+      vh <- makeFakeVault []
+      withKey <- configuredCustomProviderNames (Just vh)
+        (ollamaInstance "arrakis-ollama" (Just "http://arrakis.local:11434"))
+      withKey `shouldBe` ["arrakis-ollama"]
+
+    it "9: an Ollama instance with no base URL is NOT configured" $ do
+      vh <- makeFakeVault []
+      none <- configuredCustomProviderNames (Just vh)
+        (ollamaInstance "arrakis-ollama" Nothing)
+      none `shouldBe` []
+
+    -- The vault is seeded so the assertion discriminates: were the Left kind
+    -- to fall through to the generic path, that path has BOTH a key and a base
+    -- URL and would report ["x"]. Only the Left branch returns [].
+    it "9: a Left kind is never configured" $ do
+      vh <- makeFakeVault [("PROVIDER_APIKEY_X", "sk-x")]
+      let bad = defaultRuntimeConfig
+            { rcProviders = Map.fromList
+                [ ("x", ProviderConfig { pcDefaultModel = Nothing
+                                       , pcBaseUrl = Just "http://h:1"
+                                       , pcModels = Nothing
+                                       , pcProviderType = Just "foo" }) ] }
+      none <- configuredCustomProviderNames (Just vh) bad
+      none `shouldBe` []
