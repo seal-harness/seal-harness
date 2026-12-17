@@ -21,7 +21,7 @@ and is not counted. The triage record is
 
 | # | Verified problem in revision 2 | Revision 3 |
 |---|---|---|
-| 1 | **A single `ToolScope` per tool cannot express a tool used on both planes.** `git` is also spawned *by the gateway* (config-repo commits — `Git/Repo.hs:143`, from `gitCommitAll`), and `ssh` is also spawned *on the workspace machine* by a `git@…` clone (`Clone.hs:258-263`) | §3: `tnScopes :: [ToolScope]`; `git` and `ssh` are both-scope; `needsForScope` keeps a need if **any** scope matches |
+| 1 | **A single `ToolScope` per tool cannot express a tool used on both planes.** `git` is also spawned *by the gateway* (config-repo commits — `Git/Repo.hs:143`, from `gitCommitAll`), and `ssh` is also spawned *on the workspace machine* by a `git@…` clone (`Clone.hs:258-263`) | §3: `tnScopes :: [ToolScope]`; `git` and `ssh` are both-scope; `needsFor` keeps a need if **any** scope matches |
 | 2 | **§4.6's "append to the existing OS probe" had no seam**: `probeCommand` is a monomorphic `Text` CAF and `probeMachineConnection` takes no need list | §4.6 names the new signatures and the call sites they change |
 | 3 | **The probe could not deliver the rendered message**: `probeTools` took no machine name and `parseToolProbe` neither name nor `MissingTool`, yet `tsMessage` must come from `renderMissingTool` which needs `mtMachine` | §4.3/§4.5: `probeTools` takes the machine; **the probe** fills `tsMessage`, the parser does neither |
 | 4 | **`–` / `codegraph` contradicted §3** and requirement 122: §3 says an optional tool is listed only when in use, while §6.4 showed `– codegraph Not in use` and kept `–` in the mark set | §6.4: `–` is **dropped** (unreachable by construction); an in-use optional tool that is missing gets `✗`, its sentence, and is excluded from `missing[]`, `CheckAttention` and `needed` |
@@ -227,9 +227,17 @@ Consequences, because the requirements name them:
 - A deploy-key repository needs `git` (workspace) and `ssh` + `ssh-add`
   (gateway), not `gh`.
 - **An optional tool is listed only when its feature is in use** (requirement
-  122). No code-graph, no `codegraph` line. The requirements' own sample shows
-  it because that install had it in use — a reading of the sample, not a rule
-  that optional tools are always listed. There is therefore no `–` mark (§6.4).
+  122, Done #8). `InstallFacts` therefore carries the two facts that gate them:
+  `ifCodegraph :: Bool` (a `.codegraph` directory exists in the session workdir
+  or the codegraph skill is autoloaded) and `ifBrowserAgent :: Bool` (a session
+  has used `BROWSER_MANAGE`/`agent-browser`); either is `False` by default, so a
+  fresh install lists neither. **The requirements' sample block shows
+  `– codegraph Not in use`, which contradicts its own normative rule and Done
+  #8; the rule governs.** There is therefore no `–` mark (§6.4).
+- The same reading applies to `rsync`: the sample lists it on `tokyo`, but §3
+  scopes it to the gateway, so a remote machine's list will not contain it. The
+  inventory comes from the code (and each scope cites its spawn site), not from
+  the sample.
 
 The facts come from the handles the gateway already holds (`adRepoRegistry` →
 `rrhList`, `loadRuntimeConfig` → `rcChannels`, `SecurityConfig` →
@@ -278,7 +286,8 @@ data ToolState
 data ToolStatus = ToolStatus
   { tsTool    :: !ToolId
   , tsState   :: !ToolState
-  , tsWhere   :: !(Maybe Text)    -- the resolved path, when reachable
+  , tsWhere   :: !(Maybe Text)    -- the resolved path, when ToolOk
+  , tsFoundAt :: !(Maybe Text)    -- where it WAS found, when ToolMissingOnPath
   , tsMessage :: !(Maybe Text)    -- the server-rendered sentence, when not ToolOk
   }
   deriving stock (Eq, Show)
@@ -306,6 +315,12 @@ child stderr through verbatim for `ExecAuthFailed why` / `UeExec`
 (UntrustedIO.hs:269-280), and ssh's own errors routinely name the identity file
 and the askpass path. A classified `UnreachableWhy` (rendered by the server)
 keeps that out of a file and off a response.
+
+The JSON keys are exactly `tool`, `state`, `where`, `found_at`, `message`, and
+each path key has one meaning: `where` is present only for `ok`; `found_at` only
+for `missing_on_path`. `message` is present for every non-`ok` state and carries
+the sentence already rendered (§7), so a client never needs `found_at` to
+compose anything — `found_at` is for a future reader and for the record.
 
 `tsMessage` is filled by **`probeTools`** — not by the parser — calling
 `renderMissingTool` (§7) with `tpMachine`, which is why the probe takes the
@@ -335,12 +350,22 @@ that plainly, which is a different sentence from "no tools".
 data ToolProbeRunner = ToolProbeRunner
   { tprRun :: ShellCommand -> IO (Either Text Text) }  -- one command → stdout
 
--- The probe fills tsMessage; the parser does not (it has no machine name and
--- no catalog).
+-- The probe fills tsMessage (it has tpMachine and the need list); the parser
+-- does NOT — it gets no machine name and no catalog.
 probeTools     :: ToolProbeRunner -> MachineName -> [ToolNeed] -> UTCTime
                -> IO ToolProbe
-parseToolProbe :: Text -> MachineName -> [ToolId] -> [ToolStatus]
+parseToolProbe :: Text -> [ToolId] -> [ToolStatus]
 ```
+The probe parses with `parseToolProbe`, then **attaches `tsMessage`** for every
+non-`ToolOk` row by calling `renderMissingTool` with `tpMachine` (and
+`tsFoundAt`, §4.3).
+
+**Which layer filters.** `needsFor :: MachineTarget -> [ToolNeed] -> [ToolNeed]`
+(§3) is called **once**, by the caller that built the probe input —
+`handleMachineTest` / the `POST .../tools` handler — with that machine's
+`MachineTarget`. The filtered list is what `probeTools` receives and what
+`probeCommandFor` maps to `ToolId`s, so the command and the `total`/`needed`
+counts (§6.3) are computed from the same list.
 `tprRun` takes a **`ShellCommand`**, not raw `Text` — the same typed seam every
 other command runs through (`mkShellCommand`, Tools/Args.hs:60-67; cf.
 MachineProbe.hs:132,196, UntrustedIO.hs:1573). That makes §11's "the probe
@@ -409,7 +434,8 @@ holds `tabs.json`, `ui_state.json` and `cursors.json` with the same lifecycle.
                "tools": [ { "tool": "gh", "state": "missing_on_path",
                             "found_at": "/usr/local/bin/gh",
                             "message": "`gh` is not on tokyo's PATH. …" }
-                        , { "tool": "git", "state": "ok", "where": "/usr/bin/git" } ] },
+                        , { "tool": "git", "state": "ok",
+                            "where": "/usr/bin/git" } ] },
     "local": { … }
   } }
 ```
@@ -544,6 +570,20 @@ a **Check tools** button, and the last recorded result below it, read with
 `GET` on open. Both show the same list; `local` gains the control because
 requirement 3 names the gateway machine and there is no other way to record it.
 
+**While a check is running** — a check opens an SSH connection and takes
+seconds, so a second press is the obvious thing to do. Pinned behaviour:
+
+- The button reads *"Checking…"* and is disabled, on both the row and the
+  editor, with the house `.result.is-working` treatment (no new spinner
+  vocabulary — the same class the health page uses).
+- A concurrent call for the same machine answers **429**, rendered *"A check is
+  already running on tokyo."* in the same exact-text style as §7.
+- A generic failure (500, network) renders *"Could not check tokyo: …"* and
+  **keeps the previous result visible** — the list never blanks to `?` on a
+  transport error.
+- `GET` on open still shows whatever was last recorded, so closing and
+  reopening the editor is never a blank list.
+
 **The list itself** — one row per tool, in catalog order (so the list is stable
 and testable), each with a mark, the command name, and on a non-ok row the
 rendered sentence:
@@ -554,14 +594,22 @@ rendered sentence:
              Cloning a repository that signs in with a token needs it.
              Add /usr/local/bin to the PATH a non-interactive SSH session
              gets, or install gh somewhere on it.
-? ssh-keygen Could not be read.
+? rg         Could not be read.
 ```
+
+(`rg` and not `ssh-keygen` in the example: §3 scopes `ssh-keygen` to the
+gateway, so a probe of `tokyo` never asks about it.)
 
 | state | mark | aria-label |
 |---|---|---|
 | `ok` | `✓` | Working |
 | `missing` / `missing_on_path` | `✗` | Not installed / Not on the PATH |
 | `unknown` | `?` | Unknown |
+
+A needed tool and an in-use optional tool both show `✗`. To keep the mark's
+meaning single, the optional row's `message` is its one quiet line and its row
+carries `data-optional` — so the `✗` that drives `attention` is always the
+needed-tool one (the health row's own set is the source of truth for that).
 
 **There is no `–` mark and no "Not in use" row.** Revision 2 had both while
 also saying an optional tool is listed only when in use (§3) — so the row was
@@ -576,7 +624,9 @@ allow optional tools to be mentioned "at most a quiet line"; this is that line.
 `?` therefore means only "the probe ran but this tool's line could not be read"
 (or "the probe could not run at all", §4.4) — it never means "not in use".
 
-Below the list: *"Check tools ran ${when}."* from `checked_at` (Done #11).
+Below the list: *"Last result: ${when}."* from `checked_at` (Done #11) —
+tense-neutral, because a failed op's single-fact record (§8.3) sets
+`checked_at` without a Check tools having run.
 
 **An unsaved machine** (`NewMachineEditor`, NewMachineEditor.tsx:99) shows the
 result but it is **not recorded** — the same rule as its OS — and its line
@@ -863,20 +913,20 @@ never-checked machine is *unknown*. No summary wording is changed.
 
 ## 14. Gate status
 
-Round 1: PM NEEDS_REVISION, Designer NEEDS_REVISION, Architect timed out, CTO
-timed out, Security errored.
-Round 2: Architect NEEDS_REVISION, CTO NEEDS_REVISION, Security **errored
-again** (a locked keyfile, unrelated to this design — the reviewer process
-cannot open `~/.seal/keys/machines/askpass`).
+| Round | PM | Designer | Architect | CTO | Security |
+|---|---|---|---|---|---|
+| 1 (rev 1) | NEEDS_REVISION | NEEDS_REVISION | timed out | timed out | errored |
+| 2 (rev 2) | — | — | NEEDS_REVISION | NEEDS_REVISION | errored |
+| 3 (rev 3, alone) | — | — | — | — | **APPROVED** |
+| 4 (rev 3.1) | **APPROVED** | NEEDS_REVISION (2, fixed here) | NEEDS_REVISION (1, fixed here) | errored (keyfile lock) | — |
 
-Round 3: **Security APPROVED** (run alone; the two earlier errors were a
-locked keyfile from parallel-agent contention, not the design).
-
-**The gate has not passed yet.** Every round-1 and round-2 finding is addressed
-in this revision, and Security has approved — but the Architect and CTO
-returned NEEDS_REVISION on revision 2 and have not yet re-reviewed revision 3,
-and the PM and Designer approved the direction at revision 1 and have not seen
-revisions 2–3. Round 4 re-runs those four.
+**The gate has not passed yet.** Security has approved and the PM has approved;
+rev 4's Architect (one blocker) and Designer (two blockers) findings were each
+fixed in this revision and need a confirming pass, and the **CTO has not
+returned a verdict on any revision** — it timed out twice and errored twice on
+the same locked keyfile (`~/.seal/keys/machines/askpass`). Round 5 re-runs the
+Architect, Designer and CTO on this revision; the CTO run is done alone, which
+is what made the Security run succeed.
 
 ## 15. Not designed (declared, not hidden)
 
