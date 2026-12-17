@@ -211,11 +211,14 @@ list.
 ```haskell
 data InstallFacts = InstallFacts
   { ifRepoCreds       :: ![RepoCredential]  -- srCredential of every registered repo
-  , ifRemoteMachine   :: Bool               -- any non-local machine in machines.toml
-  , ifSignalChannel   :: Bool               -- any channel with kind Signal
-  , ifVaultKeyType    :: Maybe Text         -- security.toml vault_key_type
-  , ifWebSearchDocker :: Bool               -- the searxng sidecar is configured
+  , ifRemoteMachine   :: !Bool              -- any non-local machine in machines.toml
+  , ifSignalChannel   :: !Bool              -- any channel with kind Signal
+  , ifVaultKeyType    :: !(Maybe Text)      -- security.toml vault_key_type
+  , ifWebSearchDocker :: !Bool              -- the searxng sidecar is configured
+  , ifCodegraph       :: !Bool              -- the code-graph feature is in use
+  , ifBrowserAgent    :: !Bool              -- browser automation is in use
   }
+  deriving stock (Eq, Show)
 
 requiredTools :: InstallFacts -> [ToolNeed]
 ```
@@ -317,6 +320,10 @@ which is nullary by construction and whose own comment says a free-text reason
 child stderr through verbatim for `ExecAuthFailed why` / `UeExec`
 (UntrustedIO.hs:269-280), and ssh's own errors routinely name the identity file
 and the askpass path. `renderUnreachableReason` renders the sentence.
+
+The mapping is total by a catch-all: `ExecNotImplementedReason e` (which
+`probeCommandFor`'s `Left` produces at the existing call site,
+MachineProbe.hs:197) and every other unmapped arm become `UrProbeFailed`.
 
 The JSON keys are exactly `tool`, `state`, `where`, `found_at`, `message`, and
 each path key has one meaning: `where` is present only for `ok`; `found_at` only
