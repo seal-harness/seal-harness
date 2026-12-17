@@ -14,23 +14,42 @@ The plan is **four PRs**, matching the design's §10 rollout exactly:
 PR 1 = U1 (the 127 fix, stands alone), PR 2 = U2–U5, PR 3 = U6–U9,
 PR 4 = U10–U11. PR 3 depends on PR 1 and PR 2.
 
-## Plan review gate — rounds
+## Plan review gate — 3 rounds, iteration limit reached
 
 | Round | Feasibility | Completeness | Scope & Alignment |
 |---|---|---|---|
 | 1 | FAIL (3) | — | — |
 | 2 | FAIL (3) | FAIL (3) | FAIL (1) |
-| 3 | pending | pending | pending |
+| 3 | FAIL (3) | not re-run | not re-run |
 
-Round 1: Feasibility FAILed (state had no home; two non-existent paths; the
-frontend API client in no Files list) — all fixed.
-Round 2: all three FAILed. Feasibility: `test/Seal/Session/WorkdirSpec.hs` does
-not exist; the local runner had no injection seam; `ifCodegraph` /
-`ifBrowserAgent` had no source. Completeness: the route files
-(`src-gateway-types/…/Route.hs`, `DispatchRoutes.hs`, `ApiRouteSpec.hs`,
-`DispatchRoutesSpec.hs`); `ensureRemoteSessionWorkdir` does not tolerate a 127;
-the unsaved-machine and unreachable-probe copy had no unit. Scope: Done #11 had
-no assertion. All fixed; round 3 re-runs all three on fresh instances.
+Every finding from all three rounds is **fixed in this revision**. The gate has
+**not** reached all-PASS: each round's fixes were followed by a new FAIL, and the
+skill's limit is 3 iterations, so this is presented for an operator decision
+rather than a fourth round.
+
+What the three rounds caught, in order:
+
+- **Round 1 (Feasibility, 3).** State had no home (a per-machine slot and a
+  threaded `InstallFacts` — adding an `ApiDeps` field would break 38 sites); two
+  referenced paths did not exist (`checks.test.ts`, `TurnEngineSpec.hs`); the
+  frontend API client was in no Files list.
+- **Round 2 (all three, 7).** Feasibility: `test/Seal/Session/WorkdirSpec.hs`
+  does not exist (it is `test/Seal/Config/WorkdirSpec.hs`); the local probe
+  runner had no injection seam; `ifCodegraph`/`ifBrowserAgent` had no source (now
+  a declared v1 limitation — no optional tool is listed). Completeness: the route
+  files (`src-gateway-types/…/Route.hs`, `DispatchRoutes.hs`, `ApiRouteSpec.hs`,
+  `DispatchRoutesSpec.hs`); `ensureRemoteSessionWorkdir` does not tolerate a 127;
+  the unsaved-machine and unreachable-probe copy had no unit. Scope: Done #11
+  (`checked_at` shown) had no assertion.
+- **Round 3 (Feasibility, 3).** The 127 blast radius is **seven** callers, not
+  one — `FileExplorer.remoteResolveHome` would have cached `[exit code: 127]` as
+  `$HOME`; U8 needs a machine-name seam (`uioCdMachine` in UIOGit.hs); the local
+  runner needs a `WorkspaceRoot`, which `mkLocalUntrustedIO` + `seWorkspaceRoot`
+  supplies. Also: `probeOperatingSystem` keeps its arity, the
+  `atoFakeRemoteRunner` opt-in, the `ifWebSearchDocker` derivation, and
+  `HealthSpec`'s `"ok"` fixture.
+
+**Not re-run after round 3's fixes:** Completeness and Scope & Alignment.
 
 ## What the plan review gate caught (round 1)
 
