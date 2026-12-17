@@ -52,6 +52,7 @@ import Seal.Gateway.Transcript
 import Seal.Transcript.Conv (ConvLine (..), encodeConvLine)
 import Seal.Transcript.ConvIndex (buildIndex)
 import Seal.Transcript.Entries qualified as Entries
+import Seal.Transcript.ToolTally (ToolTally (..), withTally)
 import Seal.Transcript.Types (Direction (..), TranscriptEntry (..))
 import Seal.Transcript.Entries
   (EntryRecord (..), EntryKind (..), encodeEntryRecordRaw)
@@ -276,6 +277,17 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
       case reconEntryToFrontend 0 te of
         Nothing -> expectationFailure "expected Just"
         Just v  -> getTopField "userId" v `shouldBe` Just Null
+
+    it "a tool-call tally in erMeta is not surfaced on the frontend payload" $ do
+      -- The tally is a session fact from entries.jsonl; the transcript
+      -- viewer's payload must not grow a toolCalls field for it.
+      let te = (mkHarnessTe skillLoadPayload)
+            { teMeta = withTally (ToolTally 3 1) Map.empty }
+      case reconEntryToFrontend 0 te of
+        Nothing -> expectationFailure "expected Just"
+        Just v  -> do
+          getTopField "toolCalls" v `shouldBe` Nothing
+          T.pack (show v) `shouldSatisfy` (not . T.isInfixOf "toolCalls")
 
     it "teLineToFrontend reads meta.userId from a legacy line" $ do
       let raw = A.object
@@ -1151,3 +1163,41 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           ]
         f <- sessionEntryFactsFast paths testSid
         sefTokensUsed f `shouldBe` Just 250
+
+    it "sums the tool-call tallies recorded across the session's entries" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+            withCounts ok failed e = e { erMeta = withTally (ToolTally ok failed) Map.empty }
+        writeEntries paths testSid
+          [ (mkE EKRequest 1 Nothing) { erMeta = Map.empty }
+          , withCounts 2 1 (mkE EKRequest 2 Nothing)
+          , withCounts 3 0 (mkE EKRequest 3 Nothing)
+          ]
+        f <- sessionEntryFactsFast paths testSid
+        sefToolCalls f `shouldBe` Just (ToolTally 5 1)
+
+    it "has no tool-call tally when no entry records one" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid [ mkE EKRequest 1 Nothing, mkE EKResponse 2 (Just (Usage 1 1)) ]
+        f <- sessionEntryFactsFast paths testSid
+        sefToolCalls f `shouldBe` Nothing
+
+    it "has no tool-call tally when there is no entries.jsonl" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+            sdir = sessionDir paths testSid
+        createDirectoryIfMissing True sdir
+        f <- sessionEntryFactsFast paths testSid
+        sefToolCalls f `shouldBe` Nothing
+
+    it "ignores a malformed toolCalls value in one entry, and still sums the rest" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+            withCounts ok failed e = e { erMeta = withTally (ToolTally ok failed) Map.empty }
+        writeEntries paths testSid
+          [ (mkE EKRequest 1 Nothing) { erMeta = Map.singleton "toolCalls" (String "nonsense") }
+          , withCounts 4 2 (mkE EKRequest 2 Nothing)
+          ]
+        f <- sessionEntryFactsFast paths testSid
+        sefToolCalls f `shouldBe` Just (ToolTally 4 2)

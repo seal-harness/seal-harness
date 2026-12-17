@@ -179,6 +179,7 @@ import qualified Seal.Transcript.ConvIndexSpec
 import qualified Seal.Transcript.EntriesSpec
 import qualified Seal.Transcript.OriginSpec
 import qualified Seal.Transcript.ToolPairingSpec
+import qualified Seal.Transcript.ToolTallySpec
 import qualified Seal.Transcript.InFlightSpec
 import qualified Seal.Transcript.OpenQuestionSpec
 import qualified Seal.Transcript.LastTurnSpec
@@ -510,6 +511,7 @@ specs = do
   Seal.Transcript.EntriesSpec.spec
   Seal.Transcript.OriginSpec.spec
   Seal.Transcript.ToolPairingSpec.spec
+  Seal.Transcript.ToolTallySpec.spec
   Seal.Transcript.InFlightSpec.spec
   Seal.Transcript.OpenQuestionSpec.spec
   Seal.Transcript.LastTurnSpec.spec
