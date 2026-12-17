@@ -181,3 +181,37 @@ revised text.
 | NEW REQUIREMENT | 0 |
 
 Product Manager APPROVED round 4. Round 5 re-runs the Designer only.
+
+---
+
+# Round 5 — GATE PASSED
+
+| Reviewer | Final verdict |
+|---|---|
+| Architect | **APPROVED** (round 3) |
+| CTO | **APPROVED** (round 3) |
+| Security Design | **APPROVED** (round 3) |
+| Product Manager | **APPROVED** (round 4) |
+| Designer | **APPROVED** (round 5) |
+
+Two Designer suggestions from round 5 were taken in the same commit:
+
+| # | Finding | Bucket | Action |
+|---|---|---|---|
+| 1 | `:104` cited for the placeholder pick; it is `:103` (`:104` is the `onChange` half of the same element) | IN SCOPE | corrected |
+| 2 | `:125` passes `keyless={p.auth === 'keyless'}` to `ProviderTestResult` and is **correct** for an instance — "all six" invites a sweep that would break it | IN SCOPE | `:125` named as the seventh `keyless` use that stays; test 23d guards it |
+
+## Gate summary
+
+| Round | Reviewers returning | Blockers | Constraint corrections | New requirements | Pre-existing |
+|---|---|---|---|---|---|
+| 1 | PM, CTO, Designer, Architect, Security | 18 (merged 26) | 0 | 0 | 1 |
+| 2 | PM, Architect, Designer | 4 | 0 | 0 | 0 |
+| 3 | Architect, CTO, Security, PM, Designer | 3 | 1 | 0 | 0 |
+| 4 | PM, Designer | 1 | 0 | 0 | 0 |
+| 5 | Designer | 0 | 0 | 0 | 0 |
+
+**All five reviewers APPROVED.** No finding reopened a frozen requirement and
+none would change user-facing behaviour. One finding was a constraint
+correction (a reachability argument, round 3). One pre-existing defect was
+recorded and left out of scope (the SSRF floor runs only in the probe).
