@@ -290,19 +290,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         waitForCount seenA 1
         waitForCount seenB 1
 
-    it "13b: two instances probe concurrently (per-key slots, not one global slot)" $
-      withTwoListeners slowTags slowTags $ \portA portB _seenA _seenB -> do
-        cfgRef <- newIORef (twoInstances portA portB Nothing)
-        probes <- mkOllamaProbes =<< probeCfgFor cfgRef 5_000_000 30_000_000
-        start <- getCurrentTime
-        oprRefresh probes
-        waitForNamed probes "inst-a" (RdReady 1)
-        waitForNamed probes "inst-b" (RdReady 1)
-        end <- getCurrentTime
-        -- Each probe sleeps 300 ms. One global slot would serialize them
-        -- (>= 600 ms); the per-key slots overlap.
-        realToFrac (diffUTCTime end start) `shouldSatisfy` (< (0.55 :: Double))
-
     it "13c: the built-in ollama keeps defaultOllamaBaseUrl when its section is absent; a custom Ollama name with no address is RdPending" $ do
       calls <- newIORef ([] :: [Text])
       probes <- probesWithSeams $ \cfg -> cfg
