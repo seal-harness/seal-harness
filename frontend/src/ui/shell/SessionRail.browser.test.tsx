@@ -233,8 +233,8 @@ describe('the split row', () => {
     const heads = [...document.querySelectorAll<HTMLElement>('.rail-group')]
       .filter((h) => h.textContent?.startsWith('Active tabs'))
     expect(heads).toHaveLength(1)
-    // The Active-tabs rows are the ones that carry the control; check the
-    // first and the last of them.
+    // The Active-tabs and On hold rows are the ones that carry the control;
+    // check the first and the last of them.
     const withControl = rows.filter((r) => r.querySelector('.srow-mark-btn'))
     expect(withControl.length).toBeGreaterThan(1)
     const first = withControl[0]!
@@ -348,6 +348,25 @@ describe('marking a session does not visit it', () => {
       .find((b) => b.textContent === 'Done')!
     await userEvent.click(item)
     await frame()
+    expect(window.location.pathname).toBe(before)
+  })
+
+  /** An On hold row carries the same control as an Active tabs row, and the
+   * menu it opens is the same panel minus On hold. Clicking it must not visit
+   * the session, just as on an Active tabs row. */
+  it('an On hold row opens its own menu, offering Done and Abandoned only, and does not visit the session', async () => {
+    await page.viewport(1280, 720)
+    const l: Lists = { ...lists, tabs: [], tabSessions: [], recentSessions: [s('hold1', { mark: 'on_hold' })] }
+    mount({}, l)
+    await frame()
+    const before = window.location.pathname
+    const btn = document.querySelector<HTMLElement>('[data-session-id="hold1"] .srow-mark-btn')!
+    expect(btn).not.toBeNull()
+    await userEvent.click(btn)
+    await frame()
+    const panel = document.querySelector<HTMLElement>('[data-session-id="hold1"] .srow-mark-panel')!
+    expect(panel).not.toBeNull()
+    expect([...panel.querySelectorAll('.srow-mark-item')].map((b) => b.textContent)).toEqual(['Done', 'Abandoned'])
     expect(window.location.pathname).toBe(before)
   })
 

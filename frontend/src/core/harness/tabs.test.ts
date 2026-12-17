@@ -59,10 +59,13 @@ it('the Harnesses group opens again when a harness is added, and otherwise stays
 
 it('names a tab by one character, 0-9 then a-z, the way chat channels address it', () => {
   expect([0, 1, 9, 10, 11, 35].map(tabChar)).toEqual(['0', '1', '9', 'a', 'b', 'z'])
-  expect([-1, 36, 1.5].map(tabChar)).toEqual([null, null, null])
+  // Two-character ids: at least one digit, so a tab id is never a word.
+  expect([36, 37, 71, 72, 395, 396, 655].map(tabChar)).toEqual(['00', '01', '0z', '10', '9z', 'a0', 'z9'])
+  expect([-1, 656, 1.5].map(tabChar)).toEqual([null, null, null])
   expect(chatAddress(tab(3))).toBe('/3')
   expect(chatAddress(tab(12))).toBe('/c')
-  expect(chatAddress(tab(40))).toBeNull()
+  expect(chatAddress(tab(40))).toBe('/04')
+  expect(chatAddress(tab(656))).toBeNull()
 })
 
 it("finds a session's tab: its own tab first, else the harness working in it", () => {

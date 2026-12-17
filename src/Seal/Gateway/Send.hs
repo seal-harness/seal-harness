@@ -37,6 +37,7 @@ module Seal.Gateway.Send
   , handleAskCancel
   , cancelSessionQuestions
   , webCallDispatcher
+  , sendSubagentAgain
   , mkWebTurnDeps
   , mkWebTurnDepsFor
   , mkHostKeyAdoptionWeb
@@ -89,6 +90,12 @@ import Seal.Command.Model (modelCommandSpecForSession, mkModelTranscriptWriter)
 import Seal.Command.Stop (stopCommandSpecForSession, mkStopTranscriptWriter)
 import Seal.Command.Spec (CommandAction (..), CommandName (..), CommandSpec (..), Registry, mkRegistry, registrySpecs)
 import Seal.Config.Paths (SealPaths, configFilePath, sessionLogPath)
+import Seal.Config.File
+  ( defaultRetrievalMaxScanBytes, loadRuntimeConfig, retrievalMaxScanBytes )
+import Seal.Types.Config (defaultConfig)
+import Seal.Types.Env (mkEnv)
+import Seal.Types.App (runApp)
+import Seal.ISA.Opcode (OpResult (..), localBackend, opRun)
 import Seal.Core.TurnEngine
   (TurnDeps (..), TurnAdapter (..), TurnFailureNotice,
    TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
@@ -106,12 +113,11 @@ import Seal.Handles.AskReply
   , deliverNextAnswerResolvedId, approvalScopeText, parseApprovalScope
   , cancelSessionAsks, pendingForSession, PendingQuestionInfo (..) )
 import Seal.Handles.Transcript (pendingCompletionCount)
-import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToChar)
+import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToText)
 import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
 import Seal.Tabs (TabsHandle, ensureTabForSession, ensureTabUnlessClosed, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabRef (..), lookupByRef)
 import Seal.ISA.Ops.Repo (parseSetupRepoInput)
-import Seal.ISA.Opcode (OpResult (..))
 import Seal.Tools.Args (BranchName, branchNameText)
 import Seal.Providers.Class
   ( SomeProvider, ToolResultPart (..) )
@@ -151,7 +157,7 @@ import qualified Seal.Tools.Exec.HostKeyAdoption as HKA
 import Seal.Tools.Exec.HostKeyAdoption.Internal
   ( AdoptionState, HostKeyAdoptionConfig (..), newHostKeyAdoption )
 import Seal.Tools.Exec.Remote (RemoteRunner)
-import Seal.ISA.Ops.Agent (AgentWorkerBuilder)
+import Seal.ISA.Ops.Agent (AgentWorkerBuilder, agentStartOp)
 import Seal.Logging.Logger (SealLogger)
 import Seal.Logging.Exceptions (forkIOLogged, withExceptionLogging)
 import Seal.Vault.Commands (VaultRuntime (..))
@@ -981,7 +987,7 @@ handleSendPlain deps tid mode sid mSrc t = do
 -- | Render the current tab for the web send endpoint: @<index>  <kind>  [label]@.
 renderWebTab :: Tab -> Text
 renderWebTab t =
-  T.singleton (tabIndexToChar (tIndex t)) <> "  " <> T.pack (show (tKind t))
+  tabIndexToText (tIndex t) <> "  " <> T.pack (show (tKind t))
     <> maybe "" ("  " <>) (tLabel t)
 
 -- | True for slash commands that own their tab lifecycle (@/tab ...@).
@@ -1078,6 +1084,43 @@ plainTurnAccepted deps tid meta mSrc mStops t attachments = do
   pure (case toError outcome of
           Just err -> Left err
           Nothing  -> Right ())
+
+-- | Start a NEW run of a sub-agent, with the same goal it was given.
+--
+-- Builds the spawn wiring exactly as a turn does ('runTurnBody': 'mkEnv' over
+-- 'defaultConfig', the config loaded from the provider's path, the same
+-- 'buildStartWiring' through the adapter). That is deliberate — a re-run must
+-- pass the same gate and be recorded the same way an agent-driven spawn is, so
+-- reaching it by a second construction would be a second set of rules.
+--
+-- The new run is an ordinary spawn of the PARENT session, so it lands under the
+-- parent the panel reads and appears there like any other child. It gets a
+-- fresh child session; the previous one is history and is not reused.
+sendSubagentAgain
+  :: SendDeps -> SessionId -> Text -> Text
+     -- ^ parent session, agent-def id, goal
+  -> IO (Either Text ())
+sendSubagentAgain deps parentSid agentId goal = do
+  mMeta <- loadSessionMeta (sdPaths deps) parentSid
+  case mMeta of
+    Nothing -> pure (Left "session not found")
+    Just meta -> sendWith meta
+  where
+    sendWith meta = do
+      td <- mkWebTurnDepsFor deps parentSid
+      caps <- webTurnCaps (sdBroker deps) (sdAskReply deps) parentSid Nothing
+      let adapter = mkWebTurnAdapter deps td caps
+      appEnv <- mkEnv (sdLogger deps) defaultConfig
+      eCfg <- loadRuntimeConfig (prConfigPath (sdProvider deps))
+      let operatorCeiling = either (const defaultRetrievalMaxScanBytes) retrievalMaxScanBytes eCfg
+          wiring = taStartWiring adapter (sdBackends deps) parentSid appEnv eCfg operatorCeiling meta
+      r <- runApp appEnv $ opRun (agentStartOp wiring) localBackend (object
+            [ "id" .= agentId
+            , "goal" .= goal
+            ])
+      pure $ if orIsError r
+        then Left (T.intercalate "\n" [ t | TrpText t <- orParts r ])
+        else Right ()
 
 -- | Run a slash command. The output is collected via a 'ChannelCaps' whose
 -- 'ccSend' appends to an MVar-backed list, then returned as the @response@.

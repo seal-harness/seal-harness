@@ -4,6 +4,12 @@ export type Route =
   | { page: 'session'; id: string }
   /** A fork of session `id` not started yet: its first `at` conversation lines, and a message box. */
   | { page: 'fork'; id: string; at: number }
+  /**
+   * One sub-agent's own page, read-only: its transcript, what it cost and what
+   * it reported, with no message box. `id` is the parent session, so the
+   * breadcrumb back to it needs no second lookup.
+   */
+  | { page: 'child'; id: string; child: string }
   | { page: 'automation'; section?: AutomationSection }
   | { page: 'settings'; section?: SettingsSection }
   /** Whether the parts of Seal are working now. */
@@ -89,6 +95,11 @@ export function parse(address: string, query = ''): Route {
     const id = decode(second)
     return id ? { page: 'session', id } : { page: 'start' }
   }
+  if (first === 'sessions' && second && rest.length === 2 && rest[0] === 'subagents') {
+    const id = decode(second)
+    const child = decode(rest[1]!)
+    return id && child ? { page: 'child', id, child } : { page: 'start' }
+  }
   if (first === 'sessions' && second && rest.length === 2 && rest[0] === 'fork' && /^\d+$/.test(rest[1]!)) {
     const id = decode(second)
     return id ? { page: 'fork', id, at: Number(rest[1]) } : { page: 'start' }
@@ -115,6 +126,7 @@ export function format(route: Route): string {
     case 'start': return '/'
     case 'session': return `/sessions/${encodeURIComponent(route.id)}`
     case 'fork': return `/sessions/${encodeURIComponent(route.id)}/fork/${route.at}`
+    case 'child': return `/sessions/${encodeURIComponent(route.id)}/subagents/${encodeURIComponent(route.child)}`
     case 'automation': return route.section ? `/automation/${route.section}` : '/automation'
     case 'settings': return route.section ? `/settings/${route.section}` : '/settings'
     case 'health': return '/health'

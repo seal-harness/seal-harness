@@ -689,6 +689,32 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           (\mRef -> mRef == Just (BoundSession sid))
         tabSeen `shouldBe` True
 
+    it "a turn blocked on ASK_HUMAN already has its tab (granted at turn start, not only at turn end)" $
+      -- A session waiting for a person shows in Active tabs whether or not it
+      -- holds a tab. With the tab granted only when the turn ENDS, that row
+      -- had no tab id for the whole life of the question: no chat address,
+      -- and a /watch notification reading "Tab ?".
+      withSystemTempDirectory "seal-send-ask-tab" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+        providerRef <- newIORef [ CompletionResponse
+          [ CbToolUse (ToolCallId "q1") (OpName "ASK_HUMAN")
+              (A.object ["question" .= ("which branch?" :: Text)]) ] StopToolUse (Usage 0 0) ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        let sendDeps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+            sid = mkSid "20261216-120000-ask"
+        seedSession paths sid
+        handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
+        -- The turn is now parked on the question (it has NOT ended).
+        eventually 500 (not . Set.null <$> needsYouSessions broker)
+        (map pqiQuestion <$> pendingForSession (sdAskReply sendDeps) sid) `shouldReturn` ["which branch?"]
+        -- ... and the tab is already there, so the row has an id.
+        snap <- snapshotTabs tabsH
+        map tRef (tlTabs snap) `shouldSatisfy` elem (BoundSession sid)
+
     it "Plain route on a channel=bg session -> runs the turn but does NOT auto-tab (shouldAutoTab)" $
       -- /bg sessions run headless: TurnEngine.shouldAutoTab keeps them out of
       -- the sidebar. The gateway's own post-turn auto-tab must respect the
@@ -3319,11 +3345,16 @@ failedIdsOf = \case
   A.Object o -> KeyMap.lookup (fromText "failedSessionIds") o
   _ -> Nothing
 
--- | The first-message snippets of the recent sessions in a lists frame.
+-- | The first-message snippets of the sessions in a lists frame, tabbed or
+-- merely recent: a session moves from @recentSessions@ to @tabSessions@ the
+-- moment it gets its tab (which is now at turn START, so the first message
+-- can land in either list).
 snippetsOf :: A.Value -> [Text]
 snippetsOf = \case
-  A.Object o | Just (A.Array ss) <- KeyMap.lookup (fromText "recentSessions") o ->
-    [ t | A.Object s <- V.toList ss, Just (A.String t) <- [KeyMap.lookup (fromText "firstMessageSnippet") s] ]
+  A.Object o -> concat
+    [ [ t | A.Object s <- V.toList ss, Just (A.String t) <- [KeyMap.lookup (fromText "firstMessageSnippet") s] ]
+    | k <- [fromText "recentSessions", fromText "tabSessions"]
+    , Just (A.Array ss) <- [KeyMap.lookup k o] ]
   _ -> []
 
 testTurnAdapter :: TurnDeps -> TurnAdapter

@@ -20,6 +20,8 @@ import Control.Monad (unless)
 import Data.Text qualified as T
 import Test.Hspec
 import Test.QuickCheck
+import Test.QuickCheck.Gen (unGen)
+import Test.QuickCheck.Random (mkQCGen)
 
 import Seal.Providers.Class (ContentBlock (..), Message (..), Role (..))
 import Seal.TestHelpers.Arbitrary ()
@@ -48,8 +50,13 @@ messageChars :: Message -> Int
 messageChars = length . show
 
 -- | Draw @n@ values at a fixed size.
+--
+-- Sampled from a fixed seed rather than 'generate': these guards assert that
+-- specific shapes are reachable, so a random draw that happens not to hit one
+-- makes the suite flaky (the empty-string check failed ~4.6% of runs, since
+-- @Text@ picks its length uniformly from 0-64 and 200 draws can all miss 0).
 sampleAt :: Int -> Gen a -> IO [a]
-sampleAt n g = generate (resize maxGenSize (vectorOf n g))
+sampleAt n g = pure (unGen (vectorOf n g) (mkQCGen 42) maxGenSize)
 
 -- | Fail with a useful message unless the predicate holds.
 expectThat :: String -> Int -> (Int -> Bool) -> Expectation

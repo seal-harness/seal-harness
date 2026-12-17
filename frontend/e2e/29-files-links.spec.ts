@@ -140,3 +140,26 @@ test("the session's files panel opens its folder on the Files page in a new tab,
   await expect(tab.getByRole('region', { name: 'Folder' }).getByRole('link', { name: /config/ })).toBeVisible({ timeout: 15_000 })
   await expect(page).toHaveURL(new RegExp(`/sessions/${id}`))
 })
+
+test('a reply that links a file by its host path opens the file on the Files page', async ({ page }) => {
+  const created = await (await page.request.post('/api/sessions/new', { data: {} })).json() as { session_id: string }
+  const id = created.session_id
+  const { path: root } = await (await page.request.get(`/api/sessions/${id}/workdir`)).json() as { path: string }
+  await mkdir(root, { recursive: true })
+  await writeFile(join(root, 'notes.txt'), 'a note from the transcript\n')
+  const bare = join(root, 'notes.txt')
+  expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: `look at [the notes](${bare})` } })).ok()).toBe(true)
+
+  await page.goto(`/sessions/${id}`)
+  const link = page.getByRole('region', { name: 'Messages' }).getByRole('link', { name: 'the notes' }).first()
+  await expect(link).toBeVisible({ timeout: 15_000 })
+  // The reply wrote the path itself; the app turns it into the Files page's address.
+  expect(new URL((await link.getAttribute('href'))!, page.url()).searchParams.get('path')).toBe(bare)
+
+  const opened = page.context().waitForEvent('page')
+  await link.click()
+  const tab = await opened
+  await tab.waitForLoadState()
+  await expect(tab.getByRole('region', { name: 'File notes.txt' })).toBeVisible({ timeout: 15_000 })
+  await expect(tab.getByLabel('Text of notes.txt')).toContainText('a note from the transcript')
+})

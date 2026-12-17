@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { openAgentsPanel, tally } from '../../core/subagents/panel'
 import { createAction } from '../../core/actions/runner'
 import { getContextWindow, sendMessage, setArchived } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
@@ -32,6 +33,7 @@ import { useTray } from './Attachments'
 import { CommandOutputs } from './CommandOutputs'
 import { Composer } from './Composer'
 import type { Continue, SendAgain } from './FailureRow'
+import { AgentsPanel } from './AgentsPanel'
 import { FilesPanel } from './FilesPanel'
 import { ModelPicker } from './ModelPicker'
 import { OfflineNotice, ShownAsOf, useOfflineSince } from './OfflineNotice'
@@ -90,6 +92,17 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const [filesOpen, setFilesOpen] = useState(false)
   const filesId = useId()
   const filesButton = useRef<HTMLButtonElement>(null)
+  // A second, independent aside. Opening one does not close the other, and
+  // Files stays nearest the conversation when both are open.
+  const [agentsOpen, setAgentsOpen] = useState(false)
+  const agentsId = useId()
+  const agentsButton = useRef<HTMLButtonElement>(null)
+  const [agentsPanel] = useState(() => openAgentsPanel(ports, id))
+  // The button's counters come from the same list the panel shows, so the two
+  // cannot disagree.
+  const agentsState = useStore(agentsPanel)
+  const agentsTally = tally(agentsState.phase === 'ready' ? agentsState.agents : [])
+  useEffect(() => agentsPanel.watch(live), [agentsPanel, live])
   const [archive] = useState(() => createArchive((to) => setArchived(ports, id, to)))
   const archiveState = useStore(archive)
   const listedArchived = lists ? isArchived(lists, id) : false
@@ -183,6 +196,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
         offlineSince={offlineSince}
         onStopped={status.stopRequested}
         files={{ open: filesOpen, panelId: filesId, buttonRef: filesButton, toggle: () => setFilesOpen((o) => !o) }}
+        agents={{ open: agentsOpen, panelId: agentsId, buttonRef: agentsButton, toggle: () => setAgentsOpen((o) => !o), tally: agentsTally }}
         archive={{ archived, state: archiveState, archive: () => void archive.set(true) }}
         tab={lists ? sessionTab(lists, id) : undefined}
         detail={detail}
@@ -247,6 +261,15 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
           />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}
+        {agentsOpen ? (
+          <AgentsPanel
+            panel={agentsPanel}
+            id={agentsId}
+            archived={archived}
+            onClose={() => { setAgentsOpen(false); agentsButton.current?.focus() }}
+            onOpen={(childSession) => navigate({ page: 'child', id, child: childSession })}
+          />
+        ) : null}
       </div>
     </main>
   )

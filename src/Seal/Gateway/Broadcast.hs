@@ -16,8 +16,11 @@
 -- can be layered in here without changing the call sites.
 module Seal.Gateway.Broadcast
   ( broadcastListsSnapshot
+  , listsStatusFrame
   , sendListsSnapshotTo
   , broadcastHarnessStatus
+  , broadcastSubagentChanged
+  , broadcastSubagentSettled
   , broadcastReplyDelivered
   , broadcastTurnFailure
   , ensureTabAndAnnounce
@@ -48,11 +51,12 @@ import Data.Aeson (object, (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString.Lazy qualified as BL
 import Data.Foldable (for_)
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (getCurrentTime)
+import Data.Time (diffUTCTime, getCurrentTime)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Network.WebSockets (Connection, sendTextData)
@@ -77,10 +81,10 @@ import Seal.Cron.Store (CronStore (..))
 import Seal.Gateway.StreamBroker
   ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
   , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
-  , failedSessions, needsYouSessions, setFailedSessions, setLeftAsking, setNeedsYou, setSessionFailed, stopLiveTurns, thinkingSessions, turnEndText, turnPhaseText
+  , failedSessions, needsYouSessions, setFailedSessions, setLeftAsking, setNeedsYou, setSessionFailed, stopLiveTurns, subscriberCount, thinkingSessions, turnEndText, turnPhaseText
   , workingSessions )
 import Seal.Gateway.Transcript (showIso)
-import Seal.Tabs (ensureTabForSession, snapshotTabs, TabsHandle)
+import Seal.Tabs (ensureTabUnlessClosed, snapshotTabs, TabsHandle)
 import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs)
 import Seal.Handles.Tab (TabKind)
 
@@ -92,6 +96,7 @@ import Seal.Handles.Tab (TabKind)
 -- web client hydrates its sidebar (mid-turn tabs show Thinking immediately).
 buildListsEnvelope :: StreamBroker -> TabsHandle -> SealPaths -> IO A.Value
 buildListsEnvelope broker tabsH paths = do
+  startedAt <- getCurrentTime
   thinkingSids <- thinkingSessions broker
   workingSids <- workingSessions broker
   needsYouSids <- needsYouSessions broker
@@ -102,12 +107,47 @@ buildListsEnvelope broker tabsH paths = do
   let snapObj = case A.toJSON snap of
         A.Object o -> o
         other      -> KeyMap.singleton (Key.fromText "snapshot") other
-  pure (A.Object (KeyMap.insert (Key.fromText "type") (A.String "lists") snapObj))
+      envelope = A.Object (KeyMap.insert (Key.fromText "type") (A.String "lists") snapObj)
+  builtAt <- getCurrentTime
+  subscribers <- subscriberCount broker
+  globalLogIO InfoS (ls ("[broadcast] lists snapshot built in "
+    <> T.pack (show (round (realToFrac (diffUTCTime builtAt startedAt) * 1000 :: Double) :: Int))
+    <> "ms bytes=" <> T.pack (show (BL.length (A.encode envelope)))
+    <> " subscribers=" <> T.pack (show subscribers)))
+  pure envelope
 
 broadcastListsSnapshot :: StreamBroker -> TabsHandle -> SealPaths -> IO ()
 broadcastListsSnapshot broker tabsH paths = do
   envelope <- buildListsEnvelope broker tabsH paths
   broadcastLists broker envelope
+
+-- | The small status-only @lists@ frame a freshly connected socket gets.
+--
+-- The full snapshot is hundreds of KiB on a large install, and a new
+-- connection used to receive it before its reader loop started. On a slow
+-- peer that send blocked until the broker's 2 s timeout, which pruned and
+-- closed the connection — the reconnect loop. This frame carries only the
+-- state that a client cannot cheaply fetch over HTTP and that the
+-- chat-channel client seeds from (@thinkingSessionIds@); the web app sees
+-- @partial@ and keeps the lists it loads over REST.
+listsStatusFrame :: StreamBroker -> IO A.Value
+listsStatusFrame broker = do
+  thinkingSids <- thinkingSessions broker
+  workingSids <- workingSessions broker
+  needsYouSids <- needsYouSessions broker
+  failedSids <- failedSessions broker
+  pure $ object
+    [ "type" .= ("lists" :: Text)
+    , "partial" .= True
+    , "tabs" .= ([] :: [A.Value])
+    , "recentSessions" .= ([] :: [A.Value])
+    , "archivedSessions" .= ([] :: [A.Value])
+    , "tabSessions" .= ([] :: [A.Value])
+    , "thinkingSessionIds" .= map sessionIdText (Set.toList thinkingSids)
+    , "workingSessionIds" .= map sessionIdText (Set.toList workingSids)
+    , "needsYouSessionIds" .= map sessionIdText (Set.toList needsYouSids)
+    , "failedSessionIds" .= map sessionIdText (Set.toList failedSids)
+    ]
 
 -- | The @lists@ snapshot for ONE newly-connected client, sent as a plain
 -- frame rather than fanned out to every subscriber.
@@ -127,11 +167,15 @@ sendListsSnapshotTo conn broker tabsH paths = do
 
 -- | Idempotently give @sid@ a tab, and tell every open page about it.
 --
--- 'ensureTabForSession' inserts the tab but says nothing, so a caller that
+-- 'ensureTabUnlessClosed' inserts the tab but says nothing, so a caller that
 -- does not also broadcast leaves the new tab invisible until some unrelated
 -- state change happens to push a @lists@ frame. That is not a race a caller
 -- can be expected to remember: every path that grants a tab wants the same
 -- two steps, so they live together here.
+--
+-- The guard is the same one every other auto-tab site uses: an archived or
+-- non-active-marked session gets no tab, so a handoff or a background turn
+-- cannot resurrect a filed session.
 --
 -- The announce is skipped when the tab was already bound. 'ensureTabForSession'
 -- cannot report whether it inserted anything, and an unconditional broadcast
@@ -149,9 +193,10 @@ ensureTabAndAnnounce
   -> IO ()
 ensureTabAndAnnounce mBroker paths tabsH kind sid = do
   wasBound <- any ((== BoundSession sid) . tRef) . tlTabs <$> snapshotTabs tabsH
-  ensureTabForSession tabsH kind sid
+  ensureTabUnlessClosed paths tabsH kind sid
+  nowBound <- any ((== BoundSession sid) . tRef) . tlTabs <$> snapshotTabs tabsH
   for_ mBroker $ \broker ->
-    unless wasBound (broadcastListsSnapshot broker tabsH paths)
+    unless wasBound $ when nowBound (broadcastListsSnapshot broker tabsH paths)
 
 -- | Push a per-session @harness-status@ activity signal to every WS
 -- subscriber focused on the session. The frontend's
@@ -173,6 +218,40 @@ broadcastHarnessStatus mBroker sid status =
         [ "kind" .= ("harness-status" :: Text)
         , "status" .= status
         ]))
+
+-- | Tell live listeners that a sub-agent's state changed, so the panel does
+-- not have to poll.
+--
+-- Sent as the all-subscriber 'BeActivity' frame keyed on the CHILD's session id.
+-- That is deliberate: the panel renders agents of the session it is showing,
+-- and a subscriber focused on the parent must receive a frame about a child.
+-- 'BeActivity' is the one frame the broker does not filter by focus, which is
+-- why this reuses it rather than inventing a filtered event.
+--
+-- The frame carries no state: it is a NOTIFICATION, and the listener answers it
+-- by re-reading the child's record. Sending the state here would give two
+-- sources for the same fact, and they would drift — the record is the one that
+-- survives a restart.
+--
+-- 'Nothing' broker (tests) is a no-op.
+broadcastSubagentChanged :: Maybe StreamBroker -> SessionId -> IO ()
+broadcastSubagentChanged mBroker childSid =
+  broadcastSubagentEvent mBroker childSid "subagent-changed"
+
+-- | The settle half of 'broadcastSubagentChanged', a distinct kind so a client
+-- can tell "it started" from "it ended" without a read. Both still mean
+-- "re-read this child".
+broadcastSubagentSettled :: Maybe StreamBroker -> SessionId -> IO ()
+broadcastSubagentSettled mBroker childSid =
+  broadcastSubagentEvent mBroker childSid "subagent-settled"
+
+broadcastSubagentEvent :: Maybe StreamBroker -> SessionId -> Text -> IO ()
+broadcastSubagentEvent mBroker childSid kind =
+  case mBroker of
+    Nothing -> pure ()
+    Just broker ->
+      broadcast broker (BeActivity childSid (object
+        [ "kind" .= (kind :: Text) ]))
 
 -- | Push a per-session @reply-delivered@ activity signal to every WS
 -- subscriber focused on the session. Marks the last assistant reply as
