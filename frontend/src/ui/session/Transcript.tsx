@@ -429,6 +429,36 @@ export function Transcript({
     }
   }, [controller, transcript, slim])
 
+  // Keep vertical wheel scrolling on the transcript: a wheel over a tool
+  // result or preamble box that scrolls on its own would scroll that box
+  // instead, leaving the transcript apparently stuck on the same rows.
+  useEffect(() => {
+    const section = sectionRef.current
+    if (!section) return
+    const onWheel = (e: WheelEvent) => {
+      const scroller = boxRef.current
+      const target = e.target
+      if (!scroller || e.defaultPrevented || e.ctrlKey || e.deltaY === 0 || !(target instanceof Element)) return
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return
+      let inner: HTMLElement | null = null
+      for (let el: Element | null = target; el && el !== section && el !== scroller; el = el.parentElement) {
+        if (el instanceof HTMLElement) {
+          const flow = getComputedStyle(el).overflowY
+          if ((flow === 'auto' || flow === 'scroll') && el.scrollHeight > el.clientHeight + 1) {
+            inner = el
+            break
+          }
+        }
+      }
+      if (inner === null) return
+      e.preventDefault()
+      const step = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientHeight : 1
+      scroller.scrollTop += e.deltaY * step
+    }
+    section.addEventListener('wheel', onWheel, { passive: false })
+    return () => section.removeEventListener('wheel', onWheel)
+  }, [slim])
+
   useEffect(() => {
     const onHash = () => {
       const next = anchorFromHash(window.location.hash)

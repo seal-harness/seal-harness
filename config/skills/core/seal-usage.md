@@ -127,6 +127,39 @@ no token and fails with an opaque auth error. The file lives in
 overwrite), and is never deleted — it is an ordinary workdir file, so treat
 anything a command prints as persisting there.
 
+## Tool output logs: reading the whole output
+
+Every tool result starts with a reference line, for example:
+
+```
+[output → 000008.log, 4812304 bytes]
+```
+
+The named file holds the call's **complete** raw output, on the harness machine
+(not on a `machine:` execution host). The model sees what the operator's
+transform produced from it — by default, the first 50 KB plus the truncation
+marker. The log itself is never truncated.
+
+Read more without re-running the command:
+
+- **Page the text** — `SESSION_MANAGE` with `action: "read_output"` takes the
+  six-digit file name, optional `offset` (lines) and `limit`:
+  ```
+  SESSION_MANAGE { "action": "read_output", "file": "000008.log", "offset": 0, "limit": 500 }
+  ```
+- **Summarize it** — `action: "summarize_output"` runs `agr` on the log and can
+  narrow by `find` (pattern), `kind`, `extract` and `max_items`:
+  ```
+  SESSION_MANAGE { "action": "summarize_output", "file": "000008.log", "max_items": 20 }
+  ```
+  `agr` is optional on the host; when it isn't installed, use `read_output`.
+
+The file name is the one in the reference line — never a path. A session's
+logs are private to that session; a branch or sub-agent starts with no logs.
+The operator configures the inline transform in `[tool_output] transform` in
+`config.toml` (default `["truncate"]`; entries can be built-in names or argv
+lists for an operator command).
+
 ## GitHub
 
 `gh` has no `-C` flag (that is git's). Scope it with `cwd`:

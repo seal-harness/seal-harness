@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE RankNTypes #-}
 {-# OPTIONS_GHC -Wno-partial-fields #-}
 -- | The ISA as data: an 'Opcode' is a GADT-style sum keyed by trust level.
@@ -17,7 +19,9 @@
 -- (local vs remote SSH) is selected once at wiring time; the opcode never
 -- sees the backend, only the capability.
 module Seal.ISA.Opcode
-  ( OpResult (..)
+  ( OpResult (orParts, orIsError, orRecorded, orTail, OpResult)
+  , mkOpResult
+  , trailingExitTail
   , Opcode (..)
   , BackendExec (..)
   , localBackend
@@ -35,17 +39,44 @@ module Seal.ISA.Opcode
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value)
 import Data.Text (Text)
+import Data.Text qualified as T
 
 import Seal.Core.Types
 import Seal.Providers.Class (ToolResultPart)
 import Seal.Types.App
 import Seal.Tools.Exec.UIO (UIO)
 
-data OpResult = OpResult
+data OpResult = MkOpResult
   { orParts :: [ToolResultPart]  -- ^ what the model sees (may include secret values)
   , orIsError :: Bool
   , orRecorded :: Value          -- ^ what the transcript records (secret-free)
+  , orTail :: !Text              -- ^ appended after the transformed body, never cut
   } deriving stock (Eq)
+
+-- | Three-argument view of 'OpResult' with an empty 'orTail', so existing
+-- constructions and matches keep working unchanged.
+pattern OpResult :: [ToolResultPart] -> Bool -> Value -> OpResult
+pattern OpResult ps e r <- MkOpResult ps e r _
+  where
+    OpResult ps e r = MkOpResult ps e r ""
+
+{-# COMPLETE OpResult #-}
+
+-- | Build an OpResult with an explicit tail.
+mkOpResult :: [ToolResultPart] -> Bool -> Value -> Text -> OpResult
+mkOpResult = MkOpResult
+
+-- | The trailing @[exit code: N]@ annotation (including its separating
+-- newline when there is a body), or empty when the text has none.
+trailingExitTail :: Text -> Text
+trailingExitTail t
+  | T.null t = ""
+  | otherwise =
+      let (prefix, suffix) = T.breakOnEnd "\n" t
+          line = T.stripEnd suffix
+      in if "[exit code: " `T.isPrefixOf` line && "]" `T.isSuffixOf` line
+           then if T.null prefix then t else "\n" <> suffix
+           else ""
 
 -- | Manual Show that never renders 'orParts': those slots may hold secret values
 -- (e.g. vault credentials returned by SECRET_MANAGE) that must not appear in logs.

@@ -80,7 +80,7 @@ shellExecOp _wsRoot policy selectable = UntrustedOpcode
               res <- uioShellExec cmd mCwdPath
               pure $ case res of
                 Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                Right out -> OpResult [TrpText out] False recorded
+                Right out -> mkOpResult [TrpText out] False recorded (trailingExitTail out)
   }
 
 shellExecSchema :: [Selectable] -> Value

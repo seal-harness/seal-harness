@@ -73,7 +73,7 @@ import Seal.Config.File
   ( RuntimeConfig, defaultRetrievalMaxScanBytes, defaultMaxTurns, loadRuntimeConfig
   , retrievalMaxScanBytes, onDemandSchemas, maxTurnsConfig, rcWeb, rcDelegation, rcDebugSessionTranscript, rcDebugModelResponses, rcMaxModelRetries, rcRetryBaseDelayMs, defaultMaxModelRetries, defaultModelRetryBaseDelayMs, streamTimeoutConfig
   , resolvedAutoloadSkill, resolvedAvailableSkills, resolvedAvailableAgents
-  , toolTimeoutConfig
+  , toolTimeoutConfig, outputTransform
   , WebConfig (..), providerBaseUrl, defaultRuntimeConfig )
 import Seal.Config.Paths
   (SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath,
@@ -99,6 +99,8 @@ import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), 
 import Seal.Gateway.Transcript (readTranscriptEntries, showIso)
 import Seal.Handles.AskReply (ApprovalCache)
 import Seal.Handles.Tab (TabKind (KindAi))
+import Seal.Tools.OutputLog (OutputLogDir (..))
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Handles.Transcript
   ( IndexedTranscriptHandle, withIndexedTranscript, itwSetSecretOps, itwReadEntries
   , itwLastFailure
@@ -951,6 +953,8 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
               , teOnTextDelta   = taOnTextDelta adapter
               , teAbortFlag     = turnAbortFlag
               , teRepeatTrack   = turnRepeatTrack
+              , teOutputLogDir  = Just (OutputLogDir (sessionDir paths sid <> "/tool-output"))
+              , teOutputTransform = either (const defaultTransform) outputTransform eCfg
               , teToolTimeout   = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
               , teStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
               })
@@ -1720,6 +1724,7 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
       -- own counts.
     , dwdToolTimeout = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
     , dwdStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
+    , dwdOutputTransform = either (const defaultTransform) outputTransform eCfg
     -- The child's loop limits come from the SAME resolved config the parent
     -- turn uses — both go through 'loopLimits' — so a delegated session
     -- behaves like a top-level one. These were literals in the worker

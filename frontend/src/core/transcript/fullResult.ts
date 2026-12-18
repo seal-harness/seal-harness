@@ -18,7 +18,8 @@
 
 import type { Ports } from '../ports'
 import { createStore, type Store } from '../store'
-import { getResultSlice, type PartRef } from './load'
+import type { Result } from '../api/client'
+import { getOutputSlice, getResultSlice, type PartRef, type ResultSlice } from './load'
 
 /** A tool-result part as shown: its text, and where the rest is when it was shortened. */
 export type ResultPart = { text: string; more: { ref: PartRef; totalBytes: number } | null }
@@ -49,13 +50,19 @@ export function appendText(pieces: readonly string[], text: string): string[] {
   return cut > 0 ? [...head, joined.slice(0, cut), joined.slice(cut)] : [...head, joined]
 }
 
-export function createFullPart(ports: Ports, sessionId: string, part: ShortenedPart): Store<FullPart> & {
+type PagedPart = Store<FullPart> & {
   open(): void
   retry(): void
   close(): void
-} {
-  const { ref, totalBytes } = part.more
-  const preview: FullPart = { pieces: appendText([], part.text), loaded: utf8Bytes(part.text), totalBytes, state: 'closed' }
+}
+
+function createPagedPart(
+  fetch: (offset: number) => Promise<Result<ResultSlice>>,
+  previewText: string,
+  initialLoaded: number,
+  totalBytes: number,
+): PagedPart {
+  const preview: FullPart = { pieces: appendText([], previewText), loaded: initialLoaded, totalBytes, state: 'closed' }
   const store = createStore<FullPart>(preview)
   // Each open counts up, so an answer to an earlier one is dropped.
   let opened = 0
@@ -67,7 +74,7 @@ export function createFullPart(ports: Ports, sessionId: string, part: ShortenedP
     asking = true
     const mine = opened
     const offset = held.loaded
-    void getResultSlice(ports, sessionId, ref, offset).then((r) => {
+    void fetch(offset).then((r) => {
       if (mine !== opened) return
       asking = false
       const now = store.get()
@@ -101,4 +108,25 @@ export function createFullPart(ports: Ports, sessionId: string, part: ShortenedP
       store.set(preview)
     },
   }
+}
+
+export function createFullPart(ports: Ports, sessionId: string, part: ShortenedPart, initialLoaded?: number): PagedPart {
+  const { ref, totalBytes } = part.more
+  const loaded = initialLoaded ?? utf8Bytes(part.text)
+  return createPagedPart(
+    (offset) => getResultSlice(ports, sessionId, ref, offset),
+    part.text,
+    loaded,
+    totalBytes,
+  )
+}
+
+/** A tool-output log file, paged from byte zero through the tool-output route. */
+export function createOutputPart(ports: Ports, sessionId: string, file: string, totalBytes: number): PagedPart {
+  return createPagedPart(
+    (offset) => getOutputSlice(ports, sessionId, file, offset),
+    '',
+    0,
+    totalBytes,
+  )
 }

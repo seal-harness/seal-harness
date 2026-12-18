@@ -102,6 +102,18 @@ max_output_bytes = 50000
 abort_poll_micros = 100000
 
 # ---------------------------------------------------------------------------
+# Tool output logs
+# ---------------------------------------------------------------------------
+
+[tool_output]
+# Processors applied in order to each tool call's output before the model sees
+# it. The complete raw output is always kept in the session's tool-output log.
+# An entry is a built-in name or an argv list for an operator command.
+transform = ["truncate"]
+# transform = ["agr"]
+# transform = ["agr", ["head", "-n", "200"]]
+
+# ---------------------------------------------------------------------------
 # Provider streaming
 # ---------------------------------------------------------------------------
 

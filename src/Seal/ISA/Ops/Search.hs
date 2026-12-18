@@ -64,8 +64,11 @@ searchFilesOp _wsRoot policy maxResults selectable = UntrustedOpcode
             Right out -> do
               let ls = take limit (T.lines out)
                   count = length ls
-              pure (OpResult [TrpText (T.intercalate "\n" ls)] False
-                     (object ["pattern" .= pat, "path" .= pth, "result_count" .= count]))
+              let body = T.intercalate "\n" ls
+                  tail' = trailingExitTail out
+              pure (mkOpResult [TrpText body] False
+                     (object ["pattern" .= pat, "path" .= pth, "result_count" .= count])
+                     tail')
   }
 
 searchFilesSchema :: [Selectable] -> Value

@@ -774,9 +774,9 @@ mkSetupRepoFakeRunner markerPath ref = do
           respondGhFake markerPath cloneCredOkRef cmd mStdin
         [] -> pure (Right "")
   pure RemoteRunner
-    { runRemote      = (`record` Nothing)
-    , runRemoteStdin = \argv stdin -> record argv (Just stdin)
-    , runRemoteEnv   = \_env argv -> record argv Nothing
+    { runRemote      = \_sink argv -> record argv Nothing
+    , runRemoteStdin = \_sink argv stdin -> record argv (Just stdin)
+    , runRemoteEnv   = \_sink _env argv -> record argv Nothing
     , runRemoteStream = \argv _action -> record argv Nothing >> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \argv -> record argv Nothing >> pure (Right ("", False))
     }

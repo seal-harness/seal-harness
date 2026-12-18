@@ -387,7 +387,7 @@ runRealSh exitN out err =
   let script = "printf '%s' " <> shellQuoteStr (T.unpack out)
                <> "; printf '%s' " <> shellQuoteStr (T.unpack err)
                <> " >&2; exit " <> show exitN
-  in runRemote mkRealRemoteRunner ["sh", "-c", script]
+  in runRemote mkRealRemoteRunner Nothing ["sh", "-c", script]
 
 -- | Single-quote a String for embedding in a shell script.
 shellQuoteStr :: String -> String

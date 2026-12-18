@@ -98,7 +98,7 @@ import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
   ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionMetaPath
   , sessionWorkdir, vaultFilePath, workdirsRoot
-  , SessionTranscriptFiles (..), sessionTranscriptDir
+  , sessionReadDir, SessionTranscriptFiles (..), sessionTranscriptDir
   , SessionLocation (Located), locateSession )
 import Seal.Config.Security
   ( SecurityConfig (scVaultPath), allowLocalhostFromSecurity )
@@ -188,6 +188,7 @@ import Seal.Agent.Runtime.AgentRecord
 import Seal.Gateway.Subagents
   ( SubagentList (..), SubagentRow (..), subagentListing )
 import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
+import Seal.Tools.OutputLog (isLogFileName)
 import Seal.Gateway.Transcript
   (ReadLimit (..), readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
 import Seal.Handles.Tab (TabIndex, TabKind (..), mkTabIndex, tabIndexToInt)
@@ -531,6 +532,10 @@ dispatchApi deps req respond =
     -- result the transcript route sent shortened.
     (m', ["api", "sessions", sid, "transcript", "tool-result"]) | m' == methodGet ->
       respond =<< handleToolResultSlice deps sid req
+    -- GET /api/sessions/:id/tool-output?file=&offset=&limit= -> one slice of a
+    -- tool-output log file, addressed by its six-digit name.
+    (m', ["api", "sessions", sid, "tool-output"]) | m' == methodGet ->
+      respond =<< handleToolOutputSlice deps sid req
     -- POST /api/sessions/:id/send. When the agent-loop plumbing is wired
     -- ('adSend' = 'Just'), route the message through the real agent loop
     -- (slash registry vs plain turn) and return the outcome. When 'adSend'
@@ -5085,6 +5090,53 @@ handleToolResultSlice deps sidTxt req =
       if exists then getFileSize path else pure 0
     entryIdOf = \case
       Object o | Just (String i) <- KeyMap.lookup "id" o -> Just i
+      _ -> Nothing
+
+-- | GET /api/sessions/:id/tool-output?file=000008.log&offset=&limit=
+-- One slice of a session's tool-output log file, read through the same
+-- six-digit-name rule as SESSION_MANAGE and the same paging shape as
+-- 'handleToolResultSlice'. 404 when the session or file isn't there.
+handleToolOutputSlice :: ApiDeps -> Text -> Request -> IO Response
+handleToolOutputSlice deps sidTxt req =
+  case mkSessionId sidTxt of
+    Left _ -> pure (errJsonCode status404 ErrSessionNotFound "session not found")
+    Right sid -> case mFile of
+      Nothing -> pure (errJson status400 "file must be a log name such as 000008.log")
+      Just file -> do
+        let paths = srPaths (adSessionRuntime deps)
+        dir <- sessionReadDir paths sid
+        let logDir = dir </> "tool-output"
+            path = logDir </> T.unpack file
+        exists <- doesFileExist path
+        if not exists
+          then pure (errJson status404 "tool output not found")
+          else do
+            eChecked <- try @IOException $ do
+              cd <- canonicalizePath logDir
+              cp <- canonicalizePath path
+              pure (T.pack (cd <> "/") `T.isPrefixOf` T.pack cp)
+            case eChecked of
+              Left _ -> pure (errJson status404 "tool output not found")
+              Right False -> pure (errJson status404 "tool output not found")
+              Right True -> do
+                bytes <- BS.readFile path
+                let txt = TE.decodeUtf8Lenient bytes
+                case slicePart offset limit txt of
+                  Left e -> pure (errJson status400 e)
+                  Right sl -> pure (jsonOk (object
+                    [ "text" .= sliceText sl
+                    , "offset" .= sliceOffset sl
+                    , "nextOffset" .= sliceNext sl
+                    , "totalBytes" .= sliceTotal sl
+                    ]))
+  where
+    limit = maybe maxSliceBytes (max 1 . min maxSliceBytes) (parseNatQuery "limit" req)
+    offset = fromMaybe 0 (parseNatQuery "offset" req)
+    mFile = case lookup "file" (queryString req) of
+      Just (Just bs) | not (BS.null bs), BS.length bs <= 32 ->
+        case TE.decodeUtf8' bs of
+          Right t | isLogFileName t -> Just t
+          _ -> Nothing
       _ -> Nothing
 
 -- | A non-negative whole number from the query string: digits only, at

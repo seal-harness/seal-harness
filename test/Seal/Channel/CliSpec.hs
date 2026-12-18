@@ -22,6 +22,7 @@ import Seal.Tools.Exec.Abort (AbortFlag, newAbortFlag)
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
 import Seal.ISA.RepeatDetect (RepeatTrack, newRepeatTrack)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Command.Spec (commandAction)
 import Seal.Config.Paths (SealPaths (..))
@@ -182,6 +183,8 @@ spec = do
                   , teOnTextDelta   = Nothing
                   , teAbortFlag     = testAbortFlag
                   , teRepeatTrack   = testRepeatTrack
+                  , teOutputLogDir  = Nothing
+                  , teOutputTransform = defaultTransform
                   , teToolTimeout   = defaultToolTimeoutConfig
                   , teStreamTimeout   = defaultStreamTimeoutConfig
                   }

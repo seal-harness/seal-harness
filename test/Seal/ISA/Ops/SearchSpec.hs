@@ -38,7 +38,7 @@ runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig;
 -- and returns canned output.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
-  { uioSearchFiles = \pat _mPath _limit -> do
+  { uioSearchFiles = \_sink pat _mPath _limit -> do
       modifyIORef' seen (++ ["rg -n -- " <> textSearchPattern pat <> " ."])
       pure (Right canned)
   }

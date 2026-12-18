@@ -67,7 +67,7 @@ data RecordedExec = RecordedExec
 fakeUio :: IORef [RecordedExec] -> Text -> Text -> UntrustedIO
 fakeUio seen remoteUrl finalOutput =
   mkRemoteUntrustedIOStub
-    { uioBinExec = \_cs bin args mCwd -> do
+    { uioBinExec = \_sink _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
             output = if binText == "git" && "config" `elem` argTexts
@@ -75,12 +75,12 @@ fakeUio seen remoteUrl finalOutput =
                         else finalOutput
         modifyIORef' seen (++ [RecordedExec binText argTexts (fmap getRemotePath mCwd) [] False False True])
         pure (Right (ExecOutput output emptyCaptureResult 0))
-    , uioBinExecEnv = \extras _cs bin args mCwd -> do
+    , uioBinExecEnv = \_sink extras _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [RecordedExec binText argTexts (fmap getRemotePath mCwd) extras False True False])
         pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
-    , uioBinExecGitEnv = \extras _mKnownHosts _cs bin args mCwd -> do
+    , uioBinExecGitEnv = \_sink extras _mKnownHosts _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [RecordedExec binText argTexts (fmap getRemotePath mCwd) extras True True False])

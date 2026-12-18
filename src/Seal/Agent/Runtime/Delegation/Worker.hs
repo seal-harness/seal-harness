@@ -65,6 +65,8 @@ import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Data.Default (def)
 import System.FilePath ((</>))
 
+import Seal.Tools.OutputLog (OutputLogDir (..))
+import Seal.Tools.OutputTransform (TransformConfig)
 import Seal.Config.Paths
   ( SealPaths, SessionLocation (..), locateSession, sessionDir, sessionLogPath )
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
@@ -284,6 +286,9 @@ data DelegationWorkerDeps = DelegationWorkerDeps
     -- ^ The per-call timeout/retry config, inherited from the parent
     -- (loaded once from @config.toml@ @[tool_timeout]@ at startup).
   , dwdStreamTimeout :: StreamTimeoutConfig
+  , dwdOutputTransform :: TransformConfig
+    -- ^ The operator's @[tool_output]@ transform, applied to the child's
+    -- own tool-output logs.
     -- ^ The provider-stream watchdog windows for the child's loop:
     -- idle stall detection + total-cap backstop (loaded from
     -- @config.toml@ @[stream_timeout]@ — same resolution as the
@@ -539,7 +544,9 @@ mkDelegateWorker deps agentDef childSid task hooks = do
                     , aeLogPath    = Just (childDir </> "seal.log")
                      , aeAbortFlag  = childAbortFlag
                      , aeRepeatTrack = childRepeatTrack
-                     , aeToolTimeout = dwdToolTimeout deps
+                     , aeOutputLogDir = Just (OutputLogDir (childDir </> "tool-output"))
+                    , aeOutputTransform = dwdOutputTransform deps
+                    , aeToolTimeout = dwdToolTimeout deps
                     , aeStreamTimeout = dwdStreamTimeout deps
                     }
               catchChildSync (runApp (dwdAppEnv deps) (runTurn env (ctGoal task))) $ \e -> do

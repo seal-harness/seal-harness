@@ -174,7 +174,7 @@ binExecOp wsRoot policy mAllowList selectable = UntrustedOpcode
 plainResult :: Value -> Either UntrustedErr ExecOutput -> OpResult
 plainResult recorded res = case res of
   Left err  -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-  Right out -> OpResult [TrpText (eoInline out)] False recorded
+  Right out -> mkOpResult [TrpText (eoInline out)] False recorded (trailingExitTail (eoInline out))
 
 binExecSchema :: [Selectable] -> Value
 binExecSchema selectable =
@@ -300,10 +300,10 @@ runGhWithCredentials capSpec bin args mCwdPath recorded =
       res <- uioBinExec capSpec bin args mCwdPath
       pure $ case res of
         Left err -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-        Right out -> OpResult
+        Right out -> mkOpResult
           [ TrpText (eoInline out)
           , TrpText "BIN_EXEC: gh -R/--repo detected — credential injection skipped (gh uses ambient auth). Run gh from the target repo's workdir for credential injection."
-          ] False recorded
+          ] False recorded (trailingExitTail (eoInline out))
     Nothing -> do
       -- Pre-flight: resolve the remote URL from the cwd's .git/config.
       -- Uses `git` (not `gh`) — gh doesn't expose `git config`.

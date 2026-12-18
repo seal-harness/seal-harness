@@ -43,13 +43,14 @@ import Seal.Config.File
   , WorkdirConfig (..), defaultMaxModelRetries, defaultMaxTurns
   , defaultModelRetryBaseDelayMs, defaultRetrievalMaxScanBytes
   , defaultRuntimeConfig
-  , loadRuntimeConfig, maxTurnsConfig, onDemandSchemas
+  , loadRuntimeConfig, maxTurnsConfig, onDemandSchemas, outputTransform
   , resolvedAutoloadSkill, resolvedAvailableAgents
   , resolvedAvailableSkills
   , retrievalMaxScanBytes, runtimeConfigCodec
   , toolTimeoutConfig )
 import Seal.Agent.Runtime.Delegation (fromFileConfig, resolveDelegationConfig)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Tools.OutputTransform (Processor (..), TransformConfig (..), defaultTransform)
 import Seal.Config.Migrate
   ( configHasLegacySecurityFields, migrateSecurityConfig )
 import Seal.Config.Paths
@@ -174,6 +175,7 @@ spec = describe "Seal.Config.Templates" $ do
       maxTurnsConfig tpl `shouldBe` maxTurnsConfig absent
       maxTurnsConfig tpl `shouldBe` defaultMaxTurns
       toolTimeoutConfig tpl `shouldBe` defaultToolTimeoutConfig
+      outputTransform tpl `shouldBe` defaultTransform
       retrievalMaxScanBytes tpl `shouldBe` defaultRetrievalMaxScanBytes
       onDemandSchemas tpl `shouldBe` onDemandSchemas absent
       resolvedAutoloadSkill tpl `shouldBe` resolvedAutoloadSkill absent
@@ -354,6 +356,7 @@ sampleRuntimeConfig = RuntimeConfig
   , rcSkills          = Just (SkillsConfig (Just "seal-usage") (Just True))
   , rcAgent           = Just (AgentConfig (Just True))
   , rcMaxTurns        = Just 90
+  , rcToolOutput      = Just (TransformConfig [PCommand ["sample-cmd"]])
   , rcToolTimeout     = Just (ToolTimeoutFileConfig (Just 120) (Just 600) (Just 3)
                                (Just 2000000) (Just 2.0) (Just 5000000)
                                (Just 50000) (Just 100000))

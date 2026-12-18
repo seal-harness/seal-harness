@@ -132,7 +132,7 @@ probeOperatingSystem runner cfg =
   case mkShellCommand probeCommand of
     Left _    -> pure Nothing
     Right cmd -> do
-      res <- runRemoteShell runner cfg cmd
+      res <- runRemoteShell Nothing runner cfg cmd
       pure $ case res of
         Left _    -> Nothing
         Right out -> parseOsProbe out
@@ -195,7 +195,7 @@ probeMachineConnection runner cfg = do
     runProbeCommand =
       case mkShellCommand probeCommand of
         Left e    -> pure (Left (ExecNotImplementedReason e))
-        Right cmd -> runRemoteShell runner cfg cmd
+        Right cmd -> runRemoteShell Nothing runner cfg cmd
 
     -- ssh's own reason, when we have it. This is the sentence the operator
     -- actually needs: "Permission denied (publickey)" says the host is up and

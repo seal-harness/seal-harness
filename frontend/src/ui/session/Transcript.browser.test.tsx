@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { readingPlace } from '../../core/scroll/position'
+import type { TranscriptRow } from '../../core/transcript/messages'
 import { startSampler } from '../../test/browser/sampler'
 import { driftOf, frame, frames, gapToEnd, keyAt, makeRows, mountTranscript, readAt, toTop, topOf, worstGapToEnd } from '../../test/browser/transcriptFixture'
 
@@ -564,5 +565,21 @@ describe('in a slim window, where the whole page scrolls', () => {
     const before = topOf(m, key)
     await m.remount()
     expect(Math.abs(topOf(m, key) - before)).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('wheel over a box that scrolls on its own', () => {
+  it('scrolls the transcript instead of trapping the reader in the box', async () => {
+    const preamble: TranscriptRow = {
+      kind: 'preamble', key: 'pre', entry: 'pre', at: '2026-11-30T14:02:00Z', streaming: false,
+      title: 'System prompt', summary: 'A long prompt', body: Array.from({ length: 400 }, (_, i) => `line ${i + 1}`).join('\n'),
+      mono: false, what: 'system',
+    }
+    const m = await mountTranscript([...makeRows(10), preamble, ...makeRows(10)], 600, 'start', undefined, undefined, false, 3)
+    const pre = m.scroller.querySelector<HTMLElement>('[data-scroll-key="pre"] pre')!
+    expect(pre.scrollHeight).toBeGreaterThan(pre.clientHeight)
+    await userEvent.wheel(pre, { delta: { y: 200 } })
+    await frames(2)
+    expect(m.scroller.scrollTop).toBeGreaterThan(0)
   })
 })
