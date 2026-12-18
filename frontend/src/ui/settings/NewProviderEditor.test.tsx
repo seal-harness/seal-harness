@@ -22,15 +22,24 @@ function setup() {
   return { fake, page }
 }
 
-it('23a: choosing Ollama (another machine) renders Name, Address (non-/v1 placeholder), API key and Default model', () => {
+it('23a: choosing Ollama (another machine) renders Name, Address (non-/v1 placeholder) and Default model, and no API key field', () => {
   setup()
   fireEvent.change(screen.getByLabelText('Provider'), { target: { value: OLLAMA_INSTANCE } })
   expect(screen.getByLabelText('Name')).toBeVisible()
   const address = screen.getByLabelText('Address')
   expect(address).toHaveAttribute('placeholder', 'http://arrakis.local:11434')
-  expect(screen.getByLabelText('API key')).toBeVisible()
+  expect(screen.queryByLabelText('API key')).toBeNull()
   expect(screen.getByLabelText('Default model')).toBeVisible()
-  expect(document.body).toHaveTextContent('Leave it empty if your daemon needs none.')
+})
+
+it('23a: switching to Ollama (another machine) clears a key typed for another provider', () => {
+  setup()
+  fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'openai-compatible' } })
+  fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-stale' } })
+  fireEvent.change(screen.getByLabelText('Provider'), { target: { value: OLLAMA_INSTANCE } })
+  expect(screen.queryByLabelText('API key')).toBeNull()
+  fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'openai-compatible' } })
+  expect(screen.getByLabelText('API key')).toHaveValue('')
 })
 
 it('23a: the option reads Ollama (another machine), never the raw form value', () => {

@@ -43,6 +43,7 @@ export function NewProviderEditor({ page, onTyped, onCancel }: {
   const state = useStore(create)
   const edit = (f: NewProviderForm) => { setForm(f); onTyped(f.name !== '' || f.address !== '' || f.key !== '' || f.model !== '') }
   const custom = form.type === 'openai-compatible' || form.type === OLLAMA_INSTANCE
+  const keyless = form.type === OLLAMA_INSTANCE
   const copy = COPY[form.type]
   const problem = newProviderProblem(form, all)
   const locked = (state.phase === 'failed' || state.phase === 'refused') && isVaultLocked(state.error)
@@ -58,7 +59,10 @@ export function NewProviderEditor({ page, onTyped, onCancel }: {
         <div className="editor-form">
           <div className="field">
             <label htmlFor="nType">Provider</label>
-            <select id="nType" className="select" value={form.type} onChange={(e) => edit({ ...form, type: e.target.value })}>
+            <select id="nType" className="select" value={form.type} onChange={(e) => {
+              const type = e.target.value
+              edit({ ...form, type, ...(type === OLLAMA_INSTANCE ? { key: '' } : {}) })
+            }}>
               {kinds.map((k) => <option key={k} value={k}>{k === 'openai-compatible' ? 'OpenAI-compatible (your own server)' : k === OLLAMA_INSTANCE ? 'Ollama (another machine)' : providerLabel({ name: k })}</option>)}
             </select>
           </div>
@@ -78,11 +82,13 @@ export function NewProviderEditor({ page, onTyped, onCancel }: {
               </div>
             </>
           ) : null}
-          <div className="field">
-            <label htmlFor="nKey">API key</label>
-            <input id="nKey" className="input" type="password" autoComplete="new-password" spellCheck={false} value={form.key} onChange={(e) => edit({ ...form, key: e.target.value })} aria-describedby="nKeyHint" />
-            <span className="hint" id="nKeyHint">Stored in the vault. It is never shown again and never kept as a draft.{copy?.keyHint ?? ''}</span>
-          </div>
+          {keyless ? null : (
+            <div className="field">
+              <label htmlFor="nKey">API key</label>
+              <input id="nKey" className="input" type="password" autoComplete="new-password" spellCheck={false} value={form.key} onChange={(e) => edit({ ...form, key: e.target.value })} aria-describedby="nKeyHint" />
+              <span className="hint" id="nKeyHint">Stored in the vault. It is never shown again and never kept as a draft.{copy?.keyHint ?? ''}</span>
+            </div>
+          )}
           <div className="field">
             <label htmlFor="nModel">Default model</label>
             <input id="nModel" className="input mono" type="text" autoComplete="off" spellCheck={false} value={form.model} onChange={(e) => edit({ ...form, model: e.target.value })} aria-describedby="nModelHint" />
