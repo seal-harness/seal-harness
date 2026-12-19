@@ -37,7 +37,7 @@ updates every call site in the same commit (the repo builds with `-Werror`).
 
 | Unit | Files (only these) |
 |---|---|
-| U1 | `src/Seal/ISA/Dispatch.hs`, `test/Seal/ISA/DispatchSpec.hs`, and **every** `dispatch`/`dispatchOn` call site it breaks: `src/Seal/Agent/Loop.hs:791`, `src/Seal/Core/TurnEngine.hs:1452`, `src/Seal/Agent/Runtime/Delegation/Worker.hs:721`, `test/Seal/ISA/DispatchSpec.hs`, `test/Seal/ISA/DispatchMachineSpec.hs`, `test/Seal/Phase4Spec.hs`, `test/Seal/Phase5Spec.hs`, `test/Seal/Phase6aSpec.hs` |
+| U1 | `src/Seal/ISA/Dispatch.hs` plus **whatever the build names** after the signature change — known: `src/Seal/Agent/Loop.hs:791`, `src/Seal/Core/TurnEngine.hs:1452`, `src/Seal/Agent/Runtime/Delegation/Worker.hs:721`; the 14-file importer list in U1 step 0 is the expected superset |
 | U2 | `src/Seal/Transcript/Reconstruct.hs`, `test/Seal/Transcript/ReconstructSpec.hs` |
 | U3 | `src/Seal/Gateway/Transcript.hs`, `test/Seal/Gateway/TranscriptSpec.hs` |
 | U4 | `frontend/src/core/wire/entry.ts`, `frontend/src/core/wire/entry.test.ts` |
@@ -55,20 +55,37 @@ Depends on: none. File scope: `Dispatch.hs` + its spec.
 
 **Change**
 
-0. **Every call site, enumerated** (verified by search — 3 production + 5 test
-   files; missing one is a `-Werror` build failure):
+0. **Every call site — the compiler is the authority.** A grep over Haskell
+   cannot enumerate these reliably (a whole-module `import Seal.ISA.Dispatch`
+   is indistinguishable from a qualified one by pattern, and applications wrap
+   across lines). So: change the signature, run `make build`, and fix **every**
+   error it names in this same commit — the package builds `-Werror`, so a
+   missed site cannot slip through. Record the list you actually fixed in the
+   commit message.
 
-   | Site | What it passes |
-   |---|---|
-   | `src/Seal/Agent/Loop.hs:791` | `Nothing` (U7 changes this to `Just tcid`) |
-   | `src/Seal/Core/TurnEngine.hs:1452` | `Nothing` |
-   | `src/Seal/Agent/Runtime/Delegation/Worker.hs:721` | `Nothing` (a library module — must be in this commit) |
-   | `test/Seal/ISA/DispatchSpec.hs` (6 sites) | `Nothing` |
-   | `test/Seal/ISA/DispatchMachineSpec.hs` (10 sites) | `Nothing` |
-   | `test/Seal/Phase4Spec.hs`, `Phase5Spec.hs`, `Phase6aSpec.hs` (2 each) | `Nothing` |
+   **The candidate set** — the 14 files that import the module at all
+   (`grep -rln "import Seal.ISA.Dispatch" src test exe --include=*.hs`):
 
-   Re-run the search as the last step of the unit: if `make build` names a call
-   site not in this table, add it here and to the file scope.
+   ```
+   src/Seal/Agent/Loop.hs                  src/Seal/Agent/Runtime/Delegation/Worker.hs
+   src/Seal/Command/Call.hs                src/Seal/Command/Serve.hs
+   src/Seal/Core/TurnEngine.hs             test/Seal/Command/CallSpec.hs
+   test/Seal/Command/SkillSpec.hs          test/Seal/ISA/DispatchMachineSpec.hs
+   test/Seal/ISA/DispatchSpec.hs           test/Seal/ISA/IntegrationSpec.hs
+   test/Seal/Phase4Spec.hs                 test/Seal/Phase5Spec.hs
+   test/Seal/Phase6aSpec.hs                test/Seal/RepoDiscoverySpec.hs
+   ```
+
+   Of these, the **three production** call sites are known and confirmed:
+   `src/Seal/Agent/Loop.hs:791`, `src/Seal/Core/TurnEngine.hs:1452`, and
+   `src/Seal/Agent/Runtime/Delegation/Worker.hs:721` (a **library** module, so
+   it must be in this commit or the library will not compile). The other
+   importers import `DispatchError` or a helper — the build confirms which.
+
+   **File scope for U1 is therefore "the files the build names"**, and the list
+   above is the expected superset. Update the file-scope table with the actual
+   list before committing.
+
 1. `dispatchOn` and `dispatch` gain `Maybe ToolCallId` immediately before
    `OpName` (design §1.1). `dispatch` passes it through to `dispatchOn`.
 2. `mkInvocationEntry` gains the call id and writes
