@@ -718,7 +718,7 @@ dispatchHandoffRepo h reg uioEnv toolTimeout abortFlag repo mChannel = do
   let input = object
         ([ "url" .= rsUrl repo ]
          <> maybe [] (\b -> ["branch" .= b]) (rsBranch repo))
-  res <- dispatch reg h localBackend uioEnv toolTimeout abortFlag
+  res <- dispatch reg h localBackend uioEnv toolTimeout abortFlag Nothing
                     (OpName "SETUP_REPO") input
   case res of
     Left dErr ->

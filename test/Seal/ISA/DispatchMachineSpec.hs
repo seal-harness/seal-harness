@@ -15,7 +15,7 @@ import Data.Text qualified as T
 import Test.Hspec
 
 import Seal.Config.Machines (MachineName, Selectable (..), mkMachineName)
-import Seal.Core.Types (OpName (..))
+import Seal.Core.Types (OpName (..), ToolCallId (..))
 import Seal.Handles.Transcript (IndexedTranscriptHandle, fakeIndexedTranscript)
 import Seal.Transcript.Entries (EntryRecord (..))
 import Seal.ISA.Dispatch (DispatchError (..), dispatch, dispatchOn)
@@ -142,7 +142,7 @@ spec = describe "dispatch — per-call machine resolution" $ do
       abort <- newAbortFlag
       _ <- runTestApp (dispatch (mkRegistry [shellOp]) h localBackend
              (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
-             defaultToolTimeoutConfig abort (OpName "SHELL_EXEC")
+             defaultToolTimeoutConfig abort Nothing (OpName "SHELL_EXEC")
              (object ["machine" .= ("broken" :: Text)]))
       (_, entries) <- readState
       entryMachine entries `shouldBe` Just "broken"
@@ -154,7 +154,7 @@ spec = describe "dispatch — per-call machine resolution" $ do
       abort <- newAbortFlag
       _ <- runTestApp (dispatch (mkRegistry [shellOp]) h localBackend
              (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
-             defaultToolTimeoutConfig abort (OpName "SHELL_EXEC") (object []))
+             defaultToolTimeoutConfig abort Nothing (OpName "SHELL_EXEC") (object []))
       (_, entries) <- readState
       -- Stronger than "records something": an omitting call records the
       -- machine it actually used.
@@ -167,7 +167,7 @@ spec = describe "dispatch — per-call machine resolution" $ do
       abort <- newAbortFlag
       r <- runTestApp (dispatch (mkRegistry [denyingOp]) h localBackend
              (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
-             defaultToolTimeoutConfig abort (OpName "SHELL_EXEC") (object []))
+             defaultToolTimeoutConfig abort Nothing (OpName "SHELL_EXEC") (object []))
       r `shouldSatisfy` isDenied
       (_, entries) <- readState
       entries `shouldBe` []
@@ -182,7 +182,7 @@ spec = describe "dispatch — per-call machine resolution" $ do
       abort <- newAbortFlag
       _ <- runTestApp (dispatch (mkRegistry [shellOp]) h localBackend
              (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
-             defaultToolTimeoutConfig abort (OpName "SHELL_EXEC")
+             defaultToolTimeoutConfig abort Nothing (OpName "SHELL_EXEC")
              (object ["machine" .= ("forbidden" :: Text)]))
       (_, entries) <- readState
       entryMachine entries `shouldBe` Just "forbidden"
@@ -198,7 +198,7 @@ spec = describe "dispatch — per-call machine resolution" $ do
       abort <- newAbortFlag
       _ <- runTestApp (dispatch (mkRegistry [shellOp]) h localBackend
              (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
-             defaultToolTimeoutConfig abort (OpName "SHELL_EXEC") (object []))
+             defaultToolTimeoutConfig abort Nothing (OpName "SHELL_EXEC") (object []))
       (_, entries) <- readState
       let rendered = T.intercalate "\n" (map (T.pack . show . erMeta) entries)
       rendered `shouldNotSatisfy` T.isInfixOf "host"
@@ -221,7 +221,7 @@ spec = describe "dispatch — per-call machine resolution" $ do
       abort <- newAbortFlag
       (_, mRanOn) <- runTestApp (dispatchOn (mkRegistry [shellOp]) h localBackend
              (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
-             defaultToolTimeoutConfig abort (OpName "SHELL_EXEC")
+             defaultToolTimeoutConfig abort Nothing (OpName "SHELL_EXEC")
              (object ["machine" .= ("beta" :: Text)]))
       mRanOn `shouldBe` Just (nm "beta")
 
@@ -232,7 +232,7 @@ spec = describe "dispatch — per-call machine resolution" $ do
       abort <- newAbortFlag
       (_, mRanOn) <- runTestApp (dispatchOn (mkRegistry [shellOp]) h localBackend
              (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
-             defaultToolTimeoutConfig abort (OpName "SHELL_EXEC") (object []))
+             defaultToolTimeoutConfig abort Nothing (OpName "SHELL_EXEC") (object []))
       mRanOn `shouldBe` Just (nm "session")
 
     it "reports Nothing when the call was denied before resolution" $ do
@@ -244,9 +244,57 @@ spec = describe "dispatch — per-call machine resolution" $ do
       abort <- newAbortFlag
       (res, mRanOn) <- runTestApp (dispatchOn (mkRegistry [denyingOp]) h localBackend
              (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
-             defaultToolTimeoutConfig abort (OpName "SHELL_EXEC") (object []))
+             defaultToolTimeoutConfig abort Nothing (OpName "SHELL_EXEC") (object []))
       res `shouldSatisfy` isDenied
       mRanOn `shouldBe` Nothing
+
+  -- ---------------------------------------------------------------------
+  -- The call id (issue #477): the transcript viewer pairs a tool call's
+  -- invocation entry with the tool_use block it came from, so the machine
+  -- must ride on the id rather than on entry order.
+  -- ---------------------------------------------------------------------
+
+  describe "the call id is recorded on the invocation entry" $ do
+
+    it "records the tool-call id when the dispatch was asked by a tool_use" $ do
+      ref <- newIORef 0
+      (h, readState) <- fakeIndexedTranscript
+      seeded <- routingFor [(nm "session", countingIO ref)]
+      abort <- newAbortFlag
+      _ <- runTestApp (dispatch (mkRegistry [shellOp]) h localBackend
+             (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
+             defaultToolTimeoutConfig abort (Just (ToolCallId "c1"))
+             (OpName "SHELL_EXEC") (object []))
+      (_, entries) <- readState
+      entryCallId entries `shouldBe` Just "c1"
+
+    it "records NO call id when no tool_use asked (channel/CLI dispatch)" $ do
+      ref <- newIORef 0
+      (h, readState) <- fakeIndexedTranscript
+      seeded <- routingFor [(nm "session", countingIO ref)]
+      abort <- newAbortFlag
+      _ <- runTestApp (dispatch (mkRegistry [shellOp]) h localBackend
+             (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
+             defaultToolTimeoutConfig abort Nothing
+             (OpName "SHELL_EXEC") (object []))
+      (_, entries) <- readState
+      entryCallId entries `shouldBe` Nothing
+
+    it "records the call id on the resolution-FAILURE entry too" $ do
+      -- The failure entry is the one a reader needs to pair most: a call that
+      -- named an unusable machine must not vanish from the transcript.
+      ref <- newIORef 0
+      (h, readState) <- fakeIndexedTranscript
+      seeded <- routingFor [(nm "session", countingIO ref)]
+      abort <- newAbortFlag
+      _ <- runTestApp (dispatch (mkRegistry [shellOp]) h localBackend
+             (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
+             defaultToolTimeoutConfig abort (Just (ToolCallId "c2"))
+             (OpName "SHELL_EXEC")
+             (object ["machine" .= ("forbidden" :: Text)]))
+      (_, entries) <- readState
+      entryCallId entries `shouldBe` Just "c2"
+      entryErrorClass entries `shouldBe` Just "machine"
 
 -- Helpers -----------------------------------------------------------------
 
@@ -294,7 +342,7 @@ dispatchWith h sessionRef otherRef input = do
   abort <- newAbortFlag
   runTestApp (dispatch (mkRegistry [shellOp]) h localBackend
                 (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
-                defaultToolTimeoutConfig abort (OpName "SHELL_EXEC") input)
+                defaultToolTimeoutConfig abort Nothing (OpName "SHELL_EXEC") input)
 
 runTwo :: IORef Int -> IORef Int -> Value -> IO (Either DispatchError OpResult)
 runTwo aRef bRef input = do
@@ -309,7 +357,7 @@ runTwo aRef bRef input = do
   (h, _) <- fakeIndexedTranscript
   runTestApp (dispatch (mkRegistry [shellOp]) h localBackend
                 (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
-                defaultToolTimeoutConfig abort (OpName "SHELL_EXEC") input)
+                defaultToolTimeoutConfig abort Nothing (OpName "SHELL_EXEC") input)
 
 nm :: String -> MachineName
 nm s = case mkMachineName (T.pack s) of
@@ -379,3 +427,13 @@ isDenied _                 = False
 isRight :: Either a b -> Bool
 isRight (Right _) = True
 isRight _         = False
+
+-- | The tool-call id recorded in the ACK entry, if any (issue #477).
+entryCallId :: [EntryRecord] -> Maybe Text
+entryCallId entries = case mapMaybe cidOf entries of
+  (x : _) -> Just x
+  []      -> Nothing
+  where
+    cidOf e = case Map.lookup "callId" (erMeta e) of
+      Just (String t) -> Just t
+      _               -> Nothing

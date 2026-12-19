@@ -788,7 +788,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
         _ -> do
           res <- case mConfirmed of
             Left denyMsg -> pure (Left (Denied denyMsg))
-            Right () -> dispatch (aeRegistry env) (aeTranscript env) (aeBackend env) (aeUIOEnv env) (aeToolTimeout env) (aeAbortFlag env) name input
+            Right () -> dispatch (aeRegistry env) (aeTranscript env) (aeBackend env) (aeUIOEnv env) (aeToolTimeout env) (aeAbortFlag env) Nothing name input
           pure $ case res of
             Left e -> (CbToolResult tcid [TrpText (T.pack (show e))] True, wasAborted name e)
             Right r -> (CbToolResult tcid (prependRepeatNote mRepeat (orParts r)) (orIsError r), False)
