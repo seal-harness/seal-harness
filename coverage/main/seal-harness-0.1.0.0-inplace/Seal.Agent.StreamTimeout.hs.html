@@ -1,0 +1,220 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The provider-stream watchdog. The loop races every provider stream
+<span class="lineno">    3 </span>-- against two deadlines (see 'watchdogVerdict'):
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- 1. /Idle window/ ('stcIdleSeconds'): no chunk received for this long
+<span class="lineno">    6 </span>--    means the connection is open but silent — a genuine stall. This is
+<span class="lineno">    7 </span>--    what the pre-watchdog error message always /claimed/ (\&quot;no data for
+<span class="lineno">    8 </span>--    5 minutes\&quot;); the old implementation was in fact a flat
+<span class="lineno">    9 </span>--    total-duration cap, so a response streaming actively was killed at
+<span class="lineno">   10 </span>--    five minutes with a message that denied it (#369).
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- 2. /Total cap/ ('stcTotalSeconds'): a backstop for a stream that keeps
+<span class="lineno">   13 </span>--    receiving forever. Its message says the stream was /still receiving/
+<span class="lineno">   14 </span>--    and names the config knob to raise.
+<span class="lineno">   15 </span>--
+<span class="lineno">   16 </span>-- When both deadlines would fire between two poll ticks, the total cap
+<span class="lineno">   17 </span>-- wins (the bounded kill takes precedence over the stall diagnosis).
+<span class="lineno">   18 </span>--
+<span class="lineno">   19 </span>-- All decision logic here is pure and unit-tested directly; the loop's
+<span class="lineno">   20 </span>-- call site wires 'runStreamWatchdog' into its existing abort race and
+<span class="lineno">   21 </span>-- is the only behavioural edit. Config resolution mirrors @[tool_timeout]@:
+<span class="lineno">   22 </span>-- an optional @[stream_timeout]@ section ('Seal.Config.File') with
+<span class="lineno">   23 </span>-- 'Double' seconds, compiled-in defaults, clamped to &gt;= 1s.
+<span class="lineno">   24 </span>module Seal.Agent.StreamTimeout
+<span class="lineno">   25 </span>  ( StreamTimeoutConfig (..)
+<span class="lineno">   26 </span>  , defaultStreamTimeoutConfig
+<span class="lineno">   27 </span>  , StreamProgress (..)
+<span class="lineno">   28 </span>  , initialStreamProgress
+<span class="lineno">   29 </span>  , streamEventBytes
+<span class="lineno">   30 </span>  , noteStreamEvent
+<span class="lineno">   31 </span>  , StreamKill (..)
+<span class="lineno">   32 </span>  , watchdogVerdict
+<span class="lineno">   33 </span>  , watchdogPollMicros
+<span class="lineno">   34 </span>  , renderStreamKill
+<span class="lineno">   35 </span>  , runStreamWatchdog
+<span class="lineno">   36 </span>  ) where
+<span class="lineno">   37 </span>
+<span class="lineno">   38 </span>import Control.Concurrent (threadDelay)
+<span class="lineno">   39 </span>import Data.ByteString.Char8 qualified as BS
+<span class="lineno">   40 </span>import Data.IORef (IORef, readIORef)
+<span class="lineno">   41 </span>import Data.Text (Text)
+<span class="lineno">   42 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   43 </span>import Data.Text qualified as T
+<span class="lineno">   44 </span>import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
+<span class="lineno">   45 </span>import Text.Printf (printf)
+<span class="lineno">   46 </span>
+<span class="lineno">   47 </span>import Seal.Providers.Class (StreamEvent (..))
+<span class="lineno">   48 </span>
+<span class="lineno">   49 </span>-- | The two watchdog windows, in seconds. 'stcIdleSeconds' preserves the
+<span class="lineno">   50 </span>-- pre-watchdog stall detection (300s); 'stcTotalSeconds' replaces the old
+<span class="lineno">   51 </span>-- flat 5-minute /total/ cap with a generous backstop, because the flat cap
+<span class="lineno">   52 </span>-- is what killed every legitimately-long generation on slow or hosted
+<span class="lineno">   53 </span>-- models (#369).
+<span class="lineno">   54 </span>data StreamTimeoutConfig = StreamTimeoutConfig
+<span class="lineno">   55 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">stcIdleSeconds</span></span></span> :: Double
+<span class="lineno">   56 </span>    -- ^ Kill when no chunk has been received for this long.
+<span class="lineno">   57 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">stcTotalSeconds</span></span></span> :: Double
+<span class="lineno">   58 </span>    -- ^ Backstop: kill when the stream has run this long, however
+<span class="lineno">   59 </span>    -- actively it is receiving.
+<span class="lineno">   60 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   61 </span>
+<span class="lineno">   62 </span>-- | Idle 5 minutes (unchanged stall detection), total 30 minutes
+<span class="lineno">   63 </span>-- (raised from the old flat 5-minute cap — see the module docs).
+<span class="lineno">   64 </span>defaultStreamTimeoutConfig :: StreamTimeoutConfig
+<span class="lineno">   65 </span><span class="decl"><span class="istickedoff">defaultStreamTimeoutConfig = StreamTimeoutConfig</span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="istickedoff">{ stcIdleSeconds = 300</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">, stcTotalSeconds = 1800</span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   69 </span>
+<span class="lineno">   70 </span>-- | What the watchdog has observed so far. 'spLastChunkAt' starts equal to
+<span class="lineno">   71 </span>-- 'spStartedAt', so a stream that never emits a chunk stalls at exactly
+<span class="lineno">   72 </span>-- the idle window (\&quot;no data for 300s, 0 chunks\&quot;) — truthful, not a
+<span class="lineno">   73 </span>-- special case.
+<span class="lineno">   74 </span>data StreamProgress = StreamProgress
+<span class="lineno">   75 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">spStartedAt</span></span></span> :: UTCTime
+<span class="lineno">   76 </span>    -- ^ When the stream call began (both deadlines are measured from here).
+<span class="lineno">   77 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">spLastChunkAt</span></span></span> :: UTCTime
+<span class="lineno">   78 </span>    -- ^ When the last chunk of any kind arrived.
+<span class="lineno">   79 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">spChunks</span></span></span> :: !Int
+<span class="lineno">   80 </span>    -- ^ Total events received (text, thinking, tool-call lifecycle).
+<span class="lineno">   81 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">spBytes</span></span></span> :: !Int
+<span class="lineno">   82 </span>    -- ^ Total payload bytes received (UTF-8 length of text deltas +
+<span class="lineno">   83 </span>    -- tool-argument deltas; lifecycle events carry none).
+<span class="lineno">   84 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   85 </span>
+<span class="lineno">   86 </span>-- | A stream starting at @now@ with nothing received yet.
+<span class="lineno">   87 </span>initialStreamProgress :: UTCTime -&gt; StreamProgress
+<span class="lineno">   88 </span><span class="decl"><span class="istickedoff">initialStreamProgress now = StreamProgress</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">{ spStartedAt = now</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">, spLastChunkAt = now</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">, spChunks = 0</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">, spBytes = 0</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">   94 </span>
+<span class="lineno">   95 </span>-- | Payload bytes carried by one event, for 'spBytes' accounting.
+<span class="lineno">   96 </span>streamEventBytes :: StreamEvent -&gt; Int
+<span class="lineno">   97 </span><span class="decl"><span class="istickedoff">streamEventBytes ev = case ev of</span>
+<span class="lineno">   98 </span><span class="spaces">  </span><span class="istickedoff">StreamTextChunk t      -&gt; utf8Len t</span>
+<span class="lineno">   99 </span><span class="spaces">  </span><span class="istickedoff">StreamThinkingChunk t -&gt; utf8Len t</span>
+<span class="lineno">  100 </span><span class="spaces">  </span><span class="istickedoff">StreamToolDelta _ t   -&gt; utf8Len t</span>
+<span class="lineno">  101 </span><span class="spaces">  </span><span class="istickedoff">StreamToolEnd{}       -&gt; 0  -- args already counted via the deltas</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="istickedoff">StreamToolStart _ _  -&gt; 0</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">StreamDone _ _       -&gt; 0</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  105 </span><span class="spaces">    </span><span class="istickedoff">utf8Len = BS.length . TE.encodeUtf8</span></span>
+<span class="lineno">  106 </span>
+<span class="lineno">  107 </span>-- | Record the arrival of one event: bumps the chunk count, adds its
+<span class="lineno">  108 </span>-- payload bytes, and resets the idle window's reference point.
+<span class="lineno">  109 </span>noteStreamEvent :: UTCTime -&gt; StreamEvent -&gt; StreamProgress -&gt; StreamProgress
+<span class="lineno">  110 </span><span class="decl"><span class="istickedoff">noteStreamEvent now ev p = p</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">{ spLastChunkAt = now</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">, spChunks = spChunks p + 1</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">, spBytes = spBytes p + streamEventBytes ev</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  115 </span>
+<span class="lineno">  116 </span>-- | Why the watchdog killed the stream. The two are distinguished because
+<span class="lineno">  117 </span>-- they demand opposite remediations: a stall retries the same request; a
+<span class="lineno">  118 </span>-- cap hit either raises the cap or shrinks the response.
+<span class="lineno">  119 </span>data StreamKill = SkIdle | SkTotal
+<span class="lineno">  120 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  121 </span>
+<span class="lineno">  122 </span>-- | The pure watchdog decision: 'Just' when the stream should be killed
+<span class="lineno">  123 </span>-- (and why), 'Nothing' to keep streaming. Total-cap is checked first, so
+<span class="lineno">  124 </span>-- when both deadlines have passed between polls the bounded kill is the
+<span class="lineno">  125 </span>-- one reported.
+<span class="lineno">  126 </span>watchdogVerdict :: StreamTimeoutConfig -&gt; UTCTime -&gt; StreamProgress -&gt; Maybe StreamKill
+<span class="lineno">  127 </span><span class="decl"><span class="istickedoff">watchdogVerdict cfg now p</span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="istickedoff">| elapsed &gt;= realToFrac (stcTotalSeconds cfg) = Just SkTotal</span>
+<span class="lineno">  129 </span><span class="spaces">  </span><span class="istickedoff">| silence &gt;= realToFrac (stcIdleSeconds cfg) = Just SkIdle</span>
+<span class="lineno">  130 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Nothing</span>
+<span class="lineno">  131 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  132 </span><span class="spaces">    </span><span class="istickedoff">elapsed = now `diffUTCTime` spStartedAt p</span>
+<span class="lineno">  133 </span><span class="spaces">    </span><span class="istickedoff">silence = now `diffUTCTime` spLastChunkAt p</span></span>
+<span class="lineno">  134 </span>
+<span class="lineno">  135 </span>-- | How often the watchdog thread re-checks the verdict: never more than
+<span class="lineno">  136 </span>-- a quarter of the smaller window, never more than 250ms (the default
+<span class="lineno">  137 </span>-- costs ~4 wakeups/s per stream), never less than 10ms. Sub-second
+<span class="lineno">  138 </span>-- configs keep tests responsive.
+<span class="lineno">  139 </span>watchdogPollMicros :: StreamTimeoutConfig -&gt; Int
+<span class="lineno">  140 </span><span class="decl"><span class="istickedoff">watchdogPollMicros cfg =</span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="istickedoff">max 10_000 (floor (min 0.25 (min (stcIdleSeconds cfg) (stcTotalSeconds cfg) / 4) * 1_000_000))</span></span>
+<span class="lineno">  142 </span>
+<span class="lineno">  143 </span>-- | Render the kill as the user-facing error body. The loop prefixes it
+<span class="lineno">  144 </span>-- with @provider error: @ (as every provider failure is), so the message
+<span class="lineno">  145 </span>-- must carry its own identity: provider label, model, and what was
+<span class="lineno">  146 </span>-- received before the kill. Contains no secrets — the same display
+<span class="lineno">  147 </span>-- fields the loop renders elsewhere.
+<span class="lineno">  148 </span>renderStreamKill
+<span class="lineno">  149 </span>  :: StreamTimeoutConfig -&gt; StreamKill -&gt; UTCTime -&gt; StreamProgress
+<span class="lineno">  150 </span>  -&gt; Text -&gt; Text -&gt; Text
+<span class="lineno">  151 </span><span class="decl"><span class="istickedoff">renderStreamKill cfg kill now p providerLabel modelText =</span>
+<span class="lineno">  152 </span><span class="spaces">  </span><span class="istickedoff">let evidence = &quot; (&quot; &lt;&gt; T.pack (show (spChunks p)) &lt;&gt; &quot; chunks, &quot;</span>
+<span class="lineno">  153 </span><span class="spaces">                   </span><span class="istickedoff">&lt;&gt; renderBytes (spBytes p) &lt;&gt; &quot; over &quot;</span>
+<span class="lineno">  154 </span><span class="spaces">                   </span><span class="istickedoff">&lt;&gt; formatSeconds elapsed &lt;&gt; &quot;)&quot;</span>
+<span class="lineno">  155 </span><span class="spaces">      </span><span class="istickedoff">who = providerLabel &lt;&gt; &quot;/&quot; &lt;&gt; modelText</span>
+<span class="lineno">  156 </span><span class="spaces">      </span><span class="istickedoff">elapsed = realToFrac (now `diffUTCTime` spStartedAt p) :: Double</span>
+<span class="lineno">  157 </span><span class="spaces">  </span><span class="istickedoff">in case kill of</span>
+<span class="lineno">  158 </span><span class="spaces">    </span><span class="istickedoff">SkIdle -&gt;</span>
+<span class="lineno">  159 </span><span class="spaces">      </span><span class="istickedoff">&quot;stream stalled: no data from &quot; &lt;&gt; who</span>
+<span class="lineno">  160 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; for &quot; &lt;&gt; formatSeconds (stcIdleSeconds cfg)</span>
+<span class="lineno">  161 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; evidence</span>
+<span class="lineno">  162 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; — the provider connection is open but silent; send the message again to retry&quot;</span>
+<span class="lineno">  163 </span><span class="spaces">    </span><span class="istickedoff">SkTotal -&gt;</span>
+<span class="lineno">  164 </span><span class="spaces">      </span><span class="istickedoff">&quot;stream reached the &quot; &lt;&gt; formatSeconds (stcTotalSeconds cfg)</span>
+<span class="lineno">  165 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; total cap while still receiving from &quot; &lt;&gt; who</span>
+<span class="lineno">  166 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; evidence</span>
+<span class="lineno">  167 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; — raise [stream_timeout] total_seconds if the model legitimately needs longer&quot;</span></span>
+<span class="lineno">  168 </span>
+<span class="lineno">  169 </span>-- | Render a duration in seconds the way it was configured: whole
+<span class="lineno">  170 </span>-- numbers without a trailing @.0@, fractions verbatim.
+<span class="lineno">  171 </span>formatSeconds :: Double -&gt; Text
+<span class="lineno">  172 </span><span class="decl"><span class="istickedoff">formatSeconds s</span>
+<span class="lineno">  173 </span><span class="spaces">  </span><span class="istickedoff">| s == fromIntegral whole = T.pack (show whole) &lt;&gt; &quot;s&quot;</span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = T.pack (show s) &lt;&gt; &quot;s&quot;</span>
+<span class="lineno">  175 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  176 </span><span class="spaces">    </span><span class="istickedoff">whole = truncate s :: Int</span></span>
+<span class="lineno">  177 </span>
+<span class="lineno">  178 </span>-- | Render a byte count in B / KiB / MiB, one decimal above 1024.
+<span class="lineno">  179 </span>renderBytes :: Int -&gt; Text
+<span class="lineno">  180 </span><span class="decl"><span class="istickedoff">renderBytes n</span>
+<span class="lineno">  181 </span><span class="spaces">  </span><span class="istickedoff">| n &lt; 1024 = T.pack (show n) &lt;&gt; &quot; B&quot;</span>
+<span class="lineno">  182 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">n &lt; 1048576</span> = T.pack (printf &quot;%.1f&quot; (fromIntegral n / 1024 :: Double)) &lt;&gt; &quot; KiB&quot;</span>
+<span class="lineno">  183 </span><span class="spaces">  </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> = <span class="nottickedoff">T.pack (printf &quot;%.1f&quot; (fromIntegral n / 1048576 :: Double)) &lt;&gt; &quot; MiB&quot;</span></span></span>
+<span class="lineno">  184 </span>
+<span class="lineno">  185 </span>-- | The watchdog thread body: poll the verdict until it fires. Raced
+<span class="lineno">  186 </span>-- against the stream (and the abort poll) by the loop; the loser of the
+<span class="lineno">  187 </span>-- race is cancelled, so this never outlives the stream it watches.
+<span class="lineno">  188 </span>runStreamWatchdog :: StreamTimeoutConfig -&gt; IORef StreamProgress -&gt; IO StreamKill
+<span class="lineno">  189 </span><span class="decl"><span class="istickedoff">runStreamWatchdog cfg progressRef = go</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  191 </span><span class="spaces">    </span><span class="istickedoff">pollUs = watchdogPollMicros cfg</span>
+<span class="lineno">  192 </span><span class="spaces">    </span><span class="istickedoff">go = do</span>
+<span class="lineno">  193 </span><span class="spaces">      </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  194 </span><span class="spaces">      </span><span class="istickedoff">p &lt;- readIORef progressRef</span>
+<span class="lineno">  195 </span><span class="spaces">      </span><span class="istickedoff">case watchdogVerdict cfg now p of</span>
+<span class="lineno">  196 </span><span class="spaces">        </span><span class="istickedoff">Just kill -&gt; pure kill</span>
+<span class="lineno">  197 </span><span class="spaces">        </span><span class="istickedoff">Nothing   -&gt; threadDelay pollUs &gt;&gt; go</span></span>
+
+</pre>
+</body>
+</html>

@@ -1,0 +1,147 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Stable error codes for API error replies. Every error body carries the
+<span class="lineno">    3 </span>-- existing human-readable @error@ text plus a fixed lowercase @code@, so a
+<span class="lineno">    4 </span>-- client can choose its own wording per code instead of showing the
+<span class="lineno">    5 </span>-- server's text. Codes are only ever added, never renamed or removed.
+<span class="lineno">    6 </span>module Seal.Gateway.ApiError
+<span class="lineno">    7 </span>  ( ApiErrorCode (..)
+<span class="lineno">    8 </span>  , apiErrorCodeText
+<span class="lineno">    9 </span>  , parseApiErrorCode
+<span class="lineno">   10 </span>  , allApiErrorCodes
+<span class="lineno">   11 </span>  , codeForStatus
+<span class="lineno">   12 </span>  , apiErrorJson
+<span class="lineno">   13 </span>  , apiErrorJsonWith
+<span class="lineno">   14 </span>  ) where
+<span class="lineno">   15 </span>
+<span class="lineno">   16 </span>import Data.Aeson (FromJSON (..), ToJSON (..), Value, object, withText, (.=))
+<span class="lineno">   17 </span>import Data.Text (Text)
+<span class="lineno">   18 </span>import Data.Text qualified as T
+<span class="lineno">   19 </span>import Network.HTTP.Types (Status, statusCode)
+<span class="lineno">   20 </span>
+<span class="lineno">   21 </span>-- | One stable error code.
+<span class="lineno">   22 </span>data ApiErrorCode
+<span class="lineno">   23 </span>  = ErrBadRequest
+<span class="lineno">   24 </span>  | ErrUnauthenticated
+<span class="lineno">   25 </span>  | ErrForbidden
+<span class="lineno">   26 </span>  | ErrNotFound
+<span class="lineno">   27 </span>  | ErrConflict
+<span class="lineno">   28 </span>  | ErrNotImplemented
+<span class="lineno">   29 </span>  | ErrInternal
+<span class="lineno">   30 </span>  | ErrSessionNotFound
+<span class="lineno">   31 </span>  | ErrVaultLocked
+<span class="lineno">   32 </span>    -- ^ The vault is locked (or not open), so a secret could not be read or
+<span class="lineno">   33 </span>    -- written.
+<span class="lineno">   34 </span>  | ErrSettingsUnreadable
+<span class="lineno">   35 </span>    -- ^ The settings file exists but can't be read, so nothing was shown or
+<span class="lineno">   36 </span>    -- changed.
+<span class="lineno">   37 </span>  | ErrAgeMissing
+<span class="lineno">   38 </span>    -- ^ Vault setup: the encryption tool is not installed.
+<span class="lineno">   39 </span>  | ErrNeedsTerminal
+<span class="lineno">   40 </span>    -- ^ Vault setup: the hardware-key tool needs a terminal.
+<span class="lineno">   41 </span>  | ErrKeyNoAnswer
+<span class="lineno">   42 </span>    -- ^ Vault setup: the hardware key did not answer the test.
+<span class="lineno">   43 </span>  | ErrKeyCheckFailed
+<span class="lineno">   44 </span>    -- ^ Vault setup: the key failed its encrypt and decrypt test, or the
+<span class="lineno">   45 </span>    -- recorded key could not be loaded.
+<span class="lineno">   46 </span>  | ErrVaultExists
+<span class="lineno">   47 </span>    -- ^ Vault setup: a vault key is already recorded.
+<span class="lineno">   48 </span>  | ErrSetupInProgress
+<span class="lineno">   49 </span>    -- ^ Vault setup: another setup is running.
+<span class="lineno">   50 </span>  | ErrVaultUnreadable
+<span class="lineno">   51 </span>    -- ^ Vault setup: the vault file can't be opened with the key.
+<span class="lineno">   52 </span>  | ErrConfigWriteFailed
+<span class="lineno">   53 </span>    -- ^ Vault setup: the key could not be recorded in the settings.
+<span class="lineno">   54 </span>  | ErrVaultNotOpen
+<span class="lineno">   55 </span>    -- ^ A key could not be saved because no vault is open.
+<span class="lineno">   56 </span>  | ErrStaleVersion
+<span class="lineno">   57 </span>    -- ^ A save named the version it was read at, and the item was changed
+<span class="lineno">   58 </span>    -- since; nothing was saved.
+<span class="lineno">   59 </span>  | ErrKeyPassphraseRequired
+<span class="lineno">   60 </span>    -- ^ A machine's key file is encrypted and no passphrase was supplied. The
+<span class="lineno">   61 </span>    -- client asks the human for one and retries. A code rather than a phrase
+<span class="lineno">   62 </span>    -- so no part of the client depends on matching an English sentence.
+<span class="lineno">   63 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Enum</span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Bounded</span></span></span></span>)
+<span class="lineno">   64 </span>
+<span class="lineno">   65 </span>-- | The code's wire word.
+<span class="lineno">   66 </span>apiErrorCodeText :: ApiErrorCode -&gt; Text
+<span class="lineno">   67 </span><span class="decl"><span class="istickedoff">apiErrorCodeText = \case</span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">ErrBadRequest -&gt; &quot;bad_request&quot;</span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">ErrUnauthenticated -&gt; &quot;unauthenticated&quot;</span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">ErrForbidden -&gt; &quot;forbidden&quot;</span>
+<span class="lineno">   71 </span><span class="spaces">  </span><span class="istickedoff">ErrNotFound -&gt; &quot;not_found&quot;</span>
+<span class="lineno">   72 </span><span class="spaces">  </span><span class="istickedoff">ErrConflict -&gt; &quot;conflict&quot;</span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="istickedoff">ErrNotImplemented -&gt; &quot;not_implemented&quot;</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="istickedoff">ErrInternal -&gt; &quot;internal&quot;</span>
+<span class="lineno">   75 </span><span class="spaces">  </span><span class="istickedoff">ErrSessionNotFound -&gt; &quot;session_not_found&quot;</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="istickedoff">ErrVaultLocked -&gt; &quot;vault_locked&quot;</span>
+<span class="lineno">   77 </span><span class="spaces">  </span><span class="istickedoff">ErrSettingsUnreadable -&gt; &quot;settings_unreadable&quot;</span>
+<span class="lineno">   78 </span><span class="spaces">  </span><span class="istickedoff">ErrAgeMissing -&gt; &quot;age_missing&quot;</span>
+<span class="lineno">   79 </span><span class="spaces">  </span><span class="istickedoff">ErrNeedsTerminal -&gt; &quot;needs_terminal&quot;</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="istickedoff">ErrKeyNoAnswer -&gt; &quot;key_no_answer&quot;</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">ErrKeyCheckFailed -&gt; &quot;key_check_failed&quot;</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">ErrVaultExists -&gt; &quot;vault_exists&quot;</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">ErrSetupInProgress -&gt; &quot;setup_in_progress&quot;</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">ErrVaultUnreadable -&gt; &quot;vault_unreadable&quot;</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">ErrConfigWriteFailed -&gt; &quot;config_write_failed&quot;</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">ErrVaultNotOpen -&gt; &quot;vault_not_open&quot;</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">ErrStaleVersion -&gt; &quot;stale_version&quot;</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">ErrKeyPassphraseRequired -&gt; &quot;key_passphrase_required&quot;</span></span>
+<span class="lineno">   89 </span>
+<span class="lineno">   90 </span>-- | Every code, in declaration order.
+<span class="lineno">   91 </span>allApiErrorCodes :: [ApiErrorCode]
+<span class="lineno">   92 </span><span class="decl"><span class="istickedoff">allApiErrorCodes = [minBound .. maxBound]</span></span>
+<span class="lineno">   93 </span>
+<span class="lineno">   94 </span>-- | Read a code from its wire word.
+<span class="lineno">   95 </span>parseApiErrorCode :: Text -&gt; Maybe ApiErrorCode
+<span class="lineno">   96 </span><span class="decl"><span class="istickedoff">parseApiErrorCode t = lookup t [ (apiErrorCodeText c, c) | c &lt;- allApiErrorCodes ]</span></span>
+<span class="lineno">   97 </span>
+<span class="lineno">   98 </span>instance <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON ApiErrorCode</span></span></span></span></span></span></span></span> where
+<span class="lineno">   99 </span>  <span class="decl"><span class="istickedoff">toJSON = toJSON . apiErrorCodeText</span></span>
+<span class="lineno">  100 </span>
+<span class="lineno">  101 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON ApiErrorCode</span></span></span></span> where
+<span class="lineno">  102 </span>  <span class="decl"><span class="istickedoff">parseJSON = withText <span class="nottickedoff">&quot;ApiErrorCode&quot;</span> $ \t -&gt;</span>
+<span class="lineno">  103 </span><span class="spaces">    </span><span class="istickedoff">maybe <span class="nottickedoff">(fail (&quot;unknown error code: &quot; &lt;&gt; T.unpack t))</span> pure (parseApiErrorCode t)</span></span>
+<span class="lineno">  104 </span>
+<span class="lineno">  105 </span>-- | The code for an error reply that has no more specific one, from its
+<span class="lineno">  106 </span>-- HTTP status.
+<span class="lineno">  107 </span>codeForStatus :: Status -&gt; ApiErrorCode
+<span class="lineno">  108 </span><span class="decl"><span class="istickedoff">codeForStatus st = case statusCode st of</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">401 -&gt; ErrUnauthenticated</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">403 -&gt; ErrForbidden</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">404 -&gt; ErrNotFound</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">409 -&gt; ErrConflict</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">501 -&gt; ErrNotImplemented</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">n | n &gt;= 500 -&gt; ErrInternal</span>
+<span class="lineno">  115 </span><span class="spaces">    </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; ErrBadRequest</span></span>
+<span class="lineno">  116 </span>
+<span class="lineno">  117 </span>-- | An error body: @{&quot;error&quot;: &lt;text&gt;, &quot;code&quot;: &lt;code&gt;}@.
+<span class="lineno">  118 </span>apiErrorJson :: ApiErrorCode -&gt; Text -&gt; Value
+<span class="lineno">  119 </span><span class="decl"><span class="istickedoff">apiErrorJson code msg = object [ &quot;error&quot; .= msg, &quot;code&quot; .= code ]</span></span>
+<span class="lineno">  120 </span>
+<span class="lineno">  121 </span>-- | An error body that also carries @details@, e.g. the item as it is
+<span class="lineno">  122 </span>-- stored now.
+<span class="lineno">  123 </span>apiErrorJsonWith :: ApiErrorCode -&gt; Text -&gt; Value -&gt; Value
+<span class="lineno">  124 </span><span class="decl"><span class="istickedoff">apiErrorJsonWith code msg details = object [ &quot;error&quot; .= msg, &quot;code&quot; .= code, &quot;details&quot; .= details ]</span></span>
+
+</pre>
+</body>
+</html>

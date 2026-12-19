@@ -1,0 +1,670 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Session search — the single owner of /match semantics/.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- What this module decides, and what it refuses to decide:
+<span class="lineno">    5 </span>--
+<span class="lineno">    6 </span>-- * It decides __what matches__: the match unit is exactly the text
+<span class="lineno">    7 </span>--   @get@ renders ('snippetText', aliased as @renderBlock@ in
+<span class="lineno">    8 </span>--   'Seal.ISA.Ops.Session'), matched case-insensitively as a substring.
+<span class="lineno">    9 </span>--   No other surface is consulted — in particular a 'CbToolUse''s
+<span class="lineno">   10 </span>--   @cbInput@ is never matched, because arguments are not redacted and
+<span class="lineno">   11 </span>--   matching them would turn search into a membership oracle over a
+<span class="lineno">   12 </span>--   secret a model persisted as an argument.
+<span class="lineno">   13 </span>-- * It decides __who authored a hit__: classification lives in
+<span class="lineno">   14 </span>--   'Seal.Agent.Injection', so @from: user@ excludes harness-injected
+<span class="lineno">   15 </span>--   notices, tool output, thinking, and model-authored delegation
+<span class="lineno">   16 </span>--   prompts by one rule.
+<span class="lineno">   17 </span>-- * It decides __what comes back__: at most 'sqMaxSnippets' hits carrying
+<span class="lineno">   18 </span>--   their true @conversation.jsonl@ line index (the coordinate
+<span class="lineno">   19 </span>--   @get around_index@ accepts), plus the /true/ total, so a caller can
+<span class="lineno">   20 </span>--   say &quot;you asked this three times&quot; without paging.
+<span class="lineno">   21 </span>-- * It decides __secrecy__: a secret-bearing tool result is redacted
+<span class="lineno">   22 </span>--   /before/ matching, so it contributes zero hits rather than a
+<span class="lineno">   23 </span>--   redacted one. Redacting on emit alone would leave @hits: 1@ vs
+<span class="lineno">   24 </span>--   @hits: 0@ answering &quot;does this secret contain AKIA…?&quot; one bit per
+<span class="lineno">   25 </span>--   query.
+<span class="lineno">   26 </span>--
+<span class="lineno">   27 </span>-- It refuses to decide __which sessions to look at__. That is candidate
+<span class="lineno">   28 </span>-- generation, owned by the three tiers ('engram', 'ripgrep', 'in-memory').
+<span class="lineno">   29 </span>-- A tier may only OVER-collect: the engine re-derives every count from the
+<span class="lineno">   30 </span>-- transcript, so a tier can never change what is reported.
+<span class="lineno">   31 </span>--
+<span class="lineno">   32 </span>-- 'snippetText' lives here rather than in 'Seal.ISA.Ops.Session' because
+<span class="lineno">   33 </span>-- that module already imports this one. Inverting the ownership is what
+<span class="lineno">   34 </span>-- makes @get@ and search byte-identical without an import cycle.
+<span class="lineno">   35 </span>module Seal.Session.Search
+<span class="lineno">   36 </span>  ( -- * Types
+<span class="lineno">   37 </span>    SearchQuery (..)
+<span class="lineno">   38 </span>  , AuthorFilter (..)
+<span class="lineno">   39 </span>  , Author (..)
+<span class="lineno">   40 </span>  , Hit (..)
+<span class="lineno">   41 </span>  , SessionHits (..)
+<span class="lineno">   42 </span>  , defaultSearchQuery
+<span class="lineno">   43 </span>    -- * The rendering that is also the match unit
+<span class="lineno">   44 </span>  , snippetText
+<span class="lineno">   45 </span>    -- * The engine
+<span class="lineno">   46 </span>  , searchTranscriptDir
+<span class="lineno">   47 </span>  , searchBatchSize
+<span class="lineno">   48 </span>  , keeps
+<span class="lineno">   49 </span>    -- * The capability handle (candidate generation)
+<span class="lineno">   50 </span>  , SessionSearchBackend (..)
+<span class="lineno">   51 </span>  , inMemorySessionSearchBackend
+<span class="lineno">   52 </span>  , ripgrepSessionSearchBackend
+<span class="lineno">   53 </span>  , engramSessionSearchBackend
+<span class="lineno">   54 </span>  , resolveSessionSearchBackend
+<span class="lineno">   55 </span>  , firstMatchingText
+<span class="lineno">   56 </span>  ) where
+<span class="lineno">   57 </span>
+<span class="lineno">   58 </span>import Data.Aeson qualified as A
+<span class="lineno">   59 </span>import Data.ByteString qualified as BS
+<span class="lineno">   60 </span>import Data.Foldable (find, for_)
+<span class="lineno">   61 </span>import Data.Maybe (isNothing, mapMaybe)
+<span class="lineno">   62 </span>import Data.Set (Set)
+<span class="lineno">   63 </span>import Data.Set qualified as Set
+<span class="lineno">   64 </span>import Data.Text (Text)
+<span class="lineno">   65 </span>import Data.Text qualified as T
+<span class="lineno">   66 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   67 </span>import Data.Text.Encoding.Error (OnDecodeError)
+<span class="lineno">   68 </span>import System.Directory (doesDirectoryExist, doesFileExist)
+<span class="lineno">   69 </span>import System.Exit (ExitCode (..))
+<span class="lineno">   70 </span>import System.FilePath (takeBaseName, takeDirectory, (&lt;/&gt;))
+<span class="lineno">   71 </span>import System.IO (hClose)
+<span class="lineno">   72 </span>import System.Process
+<span class="lineno">   73 </span>  ( CreateProcess (..), StdStream (..), proc, waitForProcess
+<span class="lineno">   74 </span>  , withCreateProcess )
+<span class="lineno">   75 </span>
+<span class="lineno">   76 </span>import Seal.Agent.Injection
+<span class="lineno">   77 </span>  ( Author (..), MessageContext (..), classifyMessage )
+<span class="lineno">   78 </span>import Seal.Config.Paths
+<span class="lineno">   79 </span>  ( SealPaths, resolveChildSessionPath, sessionConversationIndexPath
+<span class="lineno">   80 </span>  , sessionConversationPath, sessionDir, sessionsRoot )
+<span class="lineno">   81 </span>import Seal.Core.Types (OpName (..), SessionId, ToolCallId, mkSessionId)
+<span class="lineno">   82 </span>import Seal.ISA.Registry (secretOpcodes)
+<span class="lineno">   83 </span>import Seal.Memory.Embedding (EmbeddingBackend (..))
+<span class="lineno">   84 </span>import Seal.Providers.Class
+<span class="lineno">   85 </span>  ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
+<span class="lineno">   86 </span>import Seal.Attachment
+<span class="lineno">   87 </span>  ( AttachmentKind (..), AttachmentRef (..), attachmentNote
+<span class="lineno">   88 </span>  , uploadRelPath )
+<span class="lineno">   89 </span>import Seal.Session.Meta (SessionMeta (..))
+<span class="lineno">   90 </span>import Seal.Transcript.ConvIndex
+<span class="lineno">   91 </span>  ( convLineCount, ensureIndex, readConvIndexed, readConvLines )
+<span class="lineno">   92 </span>
+<span class="lineno">   93 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   94 </span>-- Types
+<span class="lineno">   95 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   96 </span>
+<span class="lineno">   97 </span>-- | Which authors a caller wants to see.
+<span class="lineno">   98 </span>--
+<span class="lineno">   99 </span>-- 'FilterUser' admits only 'AuthorUser'; 'FilterAssistant' only
+<span class="lineno">  100 </span>-- 'AuthorAssistant'; 'FilterAny' admits all five. 'AuthorTool' and
+<span class="lineno">  101 </span>-- 'AuthorThinking' are therefore unreachable by any filter /by name/ — they
+<span class="lineno">  102 </span>-- appear only under 'FilterAny', which is what lets a hit be rendered
+<span class="lineno">  103 </span>-- truthfully instead of being mislabelled @[user]@.
+<span class="lineno">  104 </span>data AuthorFilter = FilterUser | FilterAssistant | FilterAny
+<span class="lineno">  105 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  106 </span>
+<span class="lineno">  107 </span>-- | One search request.
+<span class="lineno">  108 </span>data SearchQuery = SearchQuery
+<span class="lineno">  109 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">sqText</span></span></span> :: !Text
+<span class="lineno">  110 </span>    -- ^ Stripped, non-empty, at most 500 characters. The opcode enforces
+<span class="lineno">  111 </span>    -- the length cap at authorize time; the engine trims and ignores an
+<span class="lineno">  112 </span>    -- empty query.
+<span class="lineno">  113 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sqAuthor</span></span></span> :: !AuthorFilter
+<span class="lineno">  114 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sqMaxSnippets</span></span></span> :: !Int
+<span class="lineno">  115 </span>    -- ^ How many 'Hit's to return. The TOTAL is always reported in full.
+<span class="lineno">  116 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sqSnippetWidth</span></span></span> :: !Int
+<span class="lineno">  117 </span>    -- ^ Character bound on 'hitSnippet'.
+<span class="lineno">  118 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sqDescription</span></span></span> :: !(Maybe Text)
+<span class="lineno">  119 </span>    -- ^ The session description. The ENGINE decides whether it matches
+<span class="lineno">  120 </span>    -- (under 'FilterAny' only) and reports it as 'shDescOnly' — the opcode
+<span class="lineno">  121 </span>    -- only passes it through, so the comparison rule has one home.
+<span class="lineno">  122 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sqFirstMessageHarness</span></span></span> :: !Bool
+<span class="lineno">  123 </span>    -- ^ This transcript's first user-role message was authored by a
+<span class="lineno">  124 </span>    -- /model/, not a person. True for a child (delegated) transcript and
+<span class="lineno">  125 </span>    -- for sessions whose creating channel supplied the prompt itself:
+<span class="lineno">  126 </span>    -- @AGENT_START action=handoff@ (@smChannel = &quot;agent&quot;@, top-level) and
+<span class="lineno">  127 </span>    -- @CRON_MANAGE@ (@smChannel = &quot;cron&quot;@). Directory nesting cannot
+<span class="lineno">  128 </span>    -- identify those two, which is why the flag is per-transcript rather
+<span class="lineno">  129 </span>    -- than per-tree.
+<span class="lineno">  130 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  131 </span>
+<span class="lineno">  132 </span>-- | The documented defaults: 'FilterAny', 3 snippets, 120 characters, no
+<span class="lineno">  133 </span>-- description, human first message.
+<span class="lineno">  134 </span>defaultSearchQuery :: Text -&gt; SearchQuery
+<span class="lineno">  135 </span><span class="decl"><span class="istickedoff">defaultSearchQuery t = SearchQuery</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">{ sqText = T.strip t</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">, sqAuthor = FilterAny</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">, sqMaxSnippets = 3</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">, sqSnippetWidth = 120</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="istickedoff">, sqDescription = Nothing</span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="istickedoff">, sqFirstMessageHarness = False</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  143 </span>
+<span class="lineno">  144 </span>-- | One locatable match.
+<span class="lineno">  145 </span>data Hit = Hit
+<span class="lineno">  146 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">hitIndex</span></span></span> :: !Int
+<span class="lineno">  147 </span>    -- ^ The match's TRUE @conversation.jsonl@ line index — the same
+<span class="lineno">  148 </span>    -- coordinate @SESSION_MANAGE action=get around_index@ accepts.
+<span class="lineno">  149 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">hitAuthor</span></span></span> :: !Author
+<span class="lineno">  150 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">hitSnippet</span></span></span> :: !Text
+<span class="lineno">  151 </span>    -- ^ 'snippetText' of the matching block, redacted and width-bounded.
+<span class="lineno">  152 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  153 </span>
+<span class="lineno">  154 </span>-- | Everything one session contributes.
+<span class="lineno">  155 </span>data SessionHits = SessionHits
+<span class="lineno">  156 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">shHits</span></span></span> :: ![Hit]
+<span class="lineno">  157 </span>    -- ^ At most 'sqMaxSnippets', in transcript order.
+<span class="lineno">  158 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">shTotal</span></span></span> :: !Int
+<span class="lineno">  159 </span>    -- ^ The TRUE count of admitted hits — one per matching message index,
+<span class="lineno">  160 </span>    -- including those beyond 'sqMaxSnippets' and excluding those the
+<span class="lineno">  161 </span>    -- author filter rejected.
+<span class="lineno">  162 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">shDescOnly</span></span></span> :: !Bool
+<span class="lineno">  163 </span>    -- ^ The description matched under 'FilterAny' and no message did. A
+<span class="lineno">  164 </span>    -- description has no message position, so it can never be a 'Hit'.
+<span class="lineno">  165 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">shUnreadable</span></span></span> :: !Bool
+<span class="lineno">  166 </span>    -- ^ The transcript could not be read, so the caller must not report
+<span class="lineno">  167 </span>    -- &quot;no match&quot; as fact.
+<span class="lineno">  168 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">shOtherAuthor</span></span></span> :: !Int
+<span class="lineno">  169 </span>    -- ^ HITS that matched the query but whose author the filter rejected.
+<span class="lineno">  170 </span>    -- The opcode aggregates these into a /session/ count for its
+<span class="lineno">  171 </span>    -- cross-filter hint, which is why this counts hits while that string
+<span class="lineno">  172 </span>    -- says &quot;session(s)&quot;.
+<span class="lineno">  173 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  174 </span>
+<span class="lineno">  175 </span>emptyHits :: SessionHits
+<span class="lineno">  176 </span><span class="decl"><span class="istickedoff">emptyHits = SessionHits</span>
+<span class="lineno">  177 </span><span class="spaces">  </span><span class="istickedoff">{ shHits = [], shTotal = 0, shDescOnly = False, shUnreadable = False</span>
+<span class="lineno">  178 </span><span class="spaces">  </span><span class="istickedoff">, shOtherAuthor = 0 }</span></span>
+<span class="lineno">  179 </span>
+<span class="lineno">  180 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  181 </span>-- The match unit == the render unit
+<span class="lineno">  182 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  183 </span>
+<span class="lineno">  184 </span>-- | Render a content block as readable text. This is BOTH what @get@ shows
+<span class="lineno">  185 </span>-- and what search matches, so the two can never disagree about what a hit
+<span class="lineno">  186 </span>-- looks like.
+<span class="lineno">  187 </span>--
+<span class="lineno">  188 </span>-- @CbToolUse@ renders the opcode name only: @cbInput@ is structurally
+<span class="lineno">  189 </span>-- unreachable here, which is what keeps tool-call arguments out of both
+<span class="lineno">  190 </span>-- the match surface and every snippet.
+<span class="lineno">  191 </span>snippetText :: ContentBlock -&gt; Text
+<span class="lineno">  192 </span><span class="decl"><span class="istickedoff">snippetText (CbText t) = t</span>
+<span class="lineno">  193 </span><span class="spaces"></span><span class="istickedoff">snippetText (CbThinking t) = &quot;[thinking] &quot; &lt;&gt; t</span>
+<span class="lineno">  194 </span><span class="spaces"></span><span class="istickedoff">snippetText (CbToolUse { cbName = OpName n }) = &quot;[tool call: &quot; &lt;&gt; n &lt;&gt; &quot;]&quot;</span>
+<span class="lineno">  195 </span><span class="spaces"></span><span class="istickedoff">snippetText (CbToolResult { cbParts = parts, cbIsError = isErr }) =</span>
+<span class="lineno">  196 </span><span class="spaces">  </span><span class="istickedoff">let label = if isErr then &quot;[tool error]&quot; else &quot;[tool result]&quot;</span>
+<span class="lineno">  197 </span><span class="spaces">      </span><span class="istickedoff">content = T.intercalate &quot;\n&quot; [t | TrpText t &lt;- parts]</span>
+<span class="lineno">  198 </span><span class="spaces">  </span><span class="istickedoff">in if T.null content then label else label &lt;&gt; &quot; &quot; &lt;&gt; content</span>
+<span class="lineno">  199 </span><span class="spaces"></span><span class="istickedoff">-- Attachments render by name and path only: the FILE CONTENTS are never</span>
+<span class="lineno">  200 </span><span class="spaces"></span><span class="istickedoff">-- part of the match surface, for the same reason cbInput is not — an</span>
+<span class="lineno">  201 </span><span class="spaces"></span><span class="istickedoff">-- attachment is user data, and search must not become an oracle over it.</span>
+<span class="lineno">  202 </span><span class="spaces"></span><span class="istickedoff">snippetText (CbAttachment { cbAttachment = ref }) = <span class="nottickedoff">case _attachmentRef_kind ref of</span></span>
+<span class="lineno">  203 </span><span class="spaces">  </span><span class="istickedoff"><span class="nottickedoff">KindImage -&gt; &quot;[attached image: &quot; &lt;&gt; uploadRelPath (_attachmentRef_file ref) &lt;&gt; &quot;]&quot;</span></span>
+<span class="lineno">  204 </span><span class="spaces">  </span><span class="istickedoff"><span class="nottickedoff">KindFile -&gt; attachmentNote ref</span></span></span>
+<span class="lineno">  205 </span>
+<span class="lineno">  206 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  207 </span>-- The engine
+<span class="lineno">  208 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  209 </span>
+<span class="lineno">  210 </span>-- | Lines per batched read. Matches the existing convention in this
+<span class="lineno">  211 </span>-- repository so a large store is never fully resident.
+<span class="lineno">  212 </span>searchBatchSize :: Int
+<span class="lineno">  213 </span><span class="decl"><span class="istickedoff">searchBatchSize = 500</span></span>
+<span class="lineno">  214 </span>
+<span class="lineno">  215 </span>-- | Search one transcript directory.
+<span class="lineno">  216 </span>--
+<span class="lineno">  217 </span>-- Returns 'Left' only when the transcript itself cannot be read (a missing
+<span class="lineno">  218 </span>-- or corrupt index); an empty transcript is @Right@ with zero hits. The
+<span class="lineno">  219 </span>-- caller distinguishes &quot;unreadable&quot; from &quot;nothing matched&quot; through
+<span class="lineno">  220 </span>-- 'shUnreadable', so it never reports a failure as a negative result.
+<span class="lineno">  221 </span>searchTranscriptDir :: SearchQuery -&gt; FilePath -&gt; IO (Either Text SessionHits)
+<span class="lineno">  222 </span><span class="decl"><span class="istickedoff">searchTranscriptDir sq dir</span>
+<span class="lineno">  223 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">T.null (sqText sq)</span> = <span class="nottickedoff">pure (Right emptyHits)</span></span>
+<span class="lineno">  224 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  225 </span><span class="spaces">      </span><span class="istickedoff">let convPath = dir &lt;/&gt; &quot;conversation.jsonl&quot;</span>
+<span class="lineno">  226 </span><span class="spaces">          </span><span class="istickedoff">idxPath = dir &lt;/&gt; &quot;conversation.idx&quot;</span>
+<span class="lineno">  227 </span><span class="spaces">      </span><span class="istickedoff">exists &lt;- doesFileExist convPath</span>
+<span class="lineno">  228 </span><span class="spaces">      </span><span class="istickedoff">if not exists</span>
+<span class="lineno">  229 </span><span class="spaces">        </span><span class="istickedoff">-- A session created but never used has no transcript at all. That</span>
+<span class="lineno">  230 </span><span class="spaces">        </span><span class="istickedoff">-- is an empty transcript, not a corrupt one: the caller reports</span>
+<span class="lineno">  231 </span><span class="spaces">        </span><span class="istickedoff">-- &quot;unreadable&quot; in its footer, so claiming it here would be a</span>
+<span class="lineno">  232 </span><span class="spaces">        </span><span class="istickedoff">-- falsehood about a perfectly healthy session.</span>
+<span class="lineno">  233 </span><span class="spaces">        </span><span class="istickedoff">then pure (Right (describeOnly sq emptyHits))</span>
+<span class="lineno">  234 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">  235 </span><span class="spaces">          </span><span class="istickedoff">eIdx &lt;- ensureIndex convPath idxPath</span>
+<span class="lineno">  236 </span><span class="spaces">          </span><span class="istickedoff">case eIdx of</span>
+<span class="lineno">  237 </span><span class="spaces">            </span><span class="istickedoff">Left _ -&gt; pure (Right (describeOnly sq emptyHits { shUnreadable = True }))</span>
+<span class="lineno">  238 </span><span class="spaces">            </span><span class="istickedoff">Right () -&gt; do</span>
+<span class="lineno">  239 </span><span class="spaces">              </span><span class="istickedoff">total &lt;- convLineCount idxPath</span>
+<span class="lineno">  240 </span><span class="spaces">              </span><span class="istickedoff">acc &lt;- go sq convPath idxPath 0 total emptyAcc</span>
+<span class="lineno">  241 </span><span class="spaces">              </span><span class="istickedoff">pure (Right (finish sq acc))</span></span>
+<span class="lineno">  242 </span>
+<span class="lineno">  243 </span>-- | Fold over the transcript in windows. The secret-id accumulator crosses
+<span class="lineno">  244 </span>-- window boundaries, so a tool use in one batch redacts its result in the
+<span class="lineno">  245 </span>-- next.
+<span class="lineno">  246 </span>go :: SearchQuery -&gt; FilePath -&gt; FilePath -&gt; Int -&gt; Int -&gt; Acc -&gt; IO Acc
+<span class="lineno">  247 </span><span class="decl"><span class="istickedoff">go sq convPath idxPath start total acc</span>
+<span class="lineno">  248 </span><span class="spaces">  </span><span class="istickedoff">| start &gt;= total = pure acc</span>
+<span class="lineno">  249 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  250 </span><span class="spaces">      </span><span class="istickedoff">let end = min (start + searchBatchSize) total</span>
+<span class="lineno">  251 </span><span class="spaces">      </span><span class="istickedoff">eLines &lt;- readConvIndexed convPath idxPath start end</span>
+<span class="lineno">  252 </span><span class="spaces">      </span><span class="istickedoff">case eLines of</span>
+<span class="lineno">  253 </span><span class="spaces">        </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">pure acc { accUnreadable = True }</span></span>
+<span class="lineno">  254 </span><span class="spaces">        </span><span class="istickedoff">Right pairs -&gt; do</span>
+<span class="lineno">  255 </span><span class="spaces">          </span><span class="istickedoff">let decoded = [ (i, m) | (i, v) &lt;- pairs</span>
+<span class="lineno">  256 </span><span class="spaces">                                 </span><span class="istickedoff">, A.Success m &lt;- [A.fromJSON v] ]</span>
+<span class="lineno">  257 </span><span class="spaces">              </span><span class="istickedoff">acc' = foldl (stepMessage sq) acc decoded</span>
+<span class="lineno">  258 </span><span class="spaces">          </span><span class="istickedoff">go sq convPath idxPath end total acc'</span></span>
+<span class="lineno">  259 </span>
+<span class="lineno">  260 </span>-- | The engine's fold state. The secret-id accumulator is threaded across
+<span class="lineno">  261 </span>-- batches so a tool use in one window redacts its result in the next.
+<span class="lineno">  262 </span>data Acc = Acc
+<span class="lineno">  263 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">accSecretIds</span></span></span> :: !(Set ToolCallId)
+<span class="lineno">  264 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">accSeenUser</span></span></span> :: !Bool
+<span class="lineno">  265 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">accHits</span></span></span> :: ![Hit]      -- ^ reverse transcript order
+<span class="lineno">  266 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">accTotal</span></span></span> :: !Int
+<span class="lineno">  267 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">accOther</span></span></span> :: !Int
+<span class="lineno">  268 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">accUnreadable</span></span></span> :: !Bool
+<span class="lineno">  269 </span>  }
+<span class="lineno">  270 </span>
+<span class="lineno">  271 </span>emptyAcc :: Acc
+<span class="lineno">  272 </span><span class="decl"><span class="istickedoff">emptyAcc = Acc Set.empty False [] 0 0 False</span></span>
+<span class="lineno">  273 </span>
+<span class="lineno">  274 </span>-- | Fold one message into the accumulator.
+<span class="lineno">  275 </span>--
+<span class="lineno">  276 </span>-- Order matters and is the whole security argument (§5.3): seed the
+<span class="lineno">  277 </span>-- secret-id accumulator with this message's secret tool uses UNION the
+<span class="lineno">  278 </span>-- prior set, /then/ redact this message, /then/ match. Seeding after
+<span class="lineno">  279 </span>-- redacting would let a tool use and its result in the same message
+<span class="lineno">  280 </span>-- escape, and matching before redacting would answer questions about a
+<span class="lineno">  281 </span>-- secret's bytes.
+<span class="lineno">  282 </span>stepMessage :: SearchQuery -&gt; Acc -&gt; (Int, Message) -&gt; Acc
+<span class="lineno">  283 </span><span class="decl"><span class="istickedoff">stepMessage sq acc (lineNo, msg) =</span>
+<span class="lineno">  284 </span><span class="spaces">  </span><span class="istickedoff">let isFirstUser = msgRole msg == User &amp;&amp; not (accSeenUser acc)</span>
+<span class="lineno">  285 </span><span class="spaces">      </span><span class="istickedoff">seenUser' = accSeenUser acc || msgRole msg == User</span>
+<span class="lineno">  286 </span><span class="spaces">      </span><span class="istickedoff">msgSecretIds = Set.fromList</span>
+<span class="lineno">  287 </span><span class="spaces">        </span><span class="istickedoff">[ tcid | CbToolUse tcid name _ &lt;- msgContent msg</span>
+<span class="lineno">  288 </span><span class="spaces">               </span><span class="istickedoff">, name `Set.member` secretOpcodes ]</span>
+<span class="lineno">  289 </span><span class="spaces">      </span><span class="istickedoff">secretIds' = accSecretIds acc &lt;&gt; msgSecretIds</span>
+<span class="lineno">  290 </span><span class="spaces">      </span><span class="istickedoff">redacted = redactWith secretIds' msg</span>
+<span class="lineno">  291 </span><span class="spaces">      </span><span class="istickedoff">ctx = MessageContext</span>
+<span class="lineno">  292 </span><span class="spaces">        </span><span class="istickedoff">{ mcFirstMessageHarness = sqFirstMessageHarness sq &amp;&amp; isFirstUser }</span>
+<span class="lineno">  293 </span><span class="spaces">      </span><span class="istickedoff">classified = classifyMessage ctx redacted</span>
+<span class="lineno">  294 </span><span class="spaces">      </span><span class="istickedoff">qLower = matchText sq</span>
+<span class="lineno">  295 </span><span class="spaces">      </span><span class="istickedoff">matching = [ (a, b) | (a, b) &lt;- classified</span>
+<span class="lineno">  296 </span><span class="spaces">                          </span><span class="istickedoff">, qLower `T.isInfixOf` T.toCaseFold (snippetText b) ]</span>
+<span class="lineno">  297 </span><span class="spaces">      </span><span class="istickedoff">admitted = [ (a, b) | (a, b) &lt;- matching, authorAdmits (sqAuthor sq) a ]</span>
+<span class="lineno">  298 </span><span class="spaces">      </span><span class="istickedoff">-- The hit unit is one per MESSAGE INDEX (the earlier matching block</span>
+<span class="lineno">  299 </span><span class="spaces">      </span><span class="istickedoff">-- wins), so a message that matched only in rejected blocks counts as</span>
+<span class="lineno">  300 </span><span class="spaces">      </span><span class="istickedoff">-- ONE elsewhere-author hit, not one per block.</span>
+<span class="lineno">  301 </span><span class="spaces">      </span><span class="istickedoff">rejected = if null admitted &amp;&amp; not (null matching) then 1 else 0</span>
+<span class="lineno">  302 </span><span class="spaces">  </span><span class="istickedoff">in case admitted of</span>
+<span class="lineno">  303 </span><span class="spaces">       </span><span class="istickedoff">((a, b) : _) -&gt;</span>
+<span class="lineno">  304 </span><span class="spaces">         </span><span class="istickedoff">let hit = Hit lineNo a (boundSnippet (sqSnippetWidth sq) (snippetText b))</span>
+<span class="lineno">  305 </span><span class="spaces">             </span><span class="istickedoff">shown = if length (accHits acc) &lt; sqMaxSnippets sq</span>
+<span class="lineno">  306 </span><span class="spaces">                       </span><span class="istickedoff">then hit : accHits acc</span>
+<span class="lineno">  307 </span><span class="spaces">                       </span><span class="istickedoff">else accHits acc</span>
+<span class="lineno">  308 </span><span class="spaces">         </span><span class="istickedoff">in acc { accSecretIds = secretIds', accSeenUser = seenUser'</span>
+<span class="lineno">  309 </span><span class="spaces">                </span><span class="istickedoff">, accHits = shown, accTotal = accTotal acc + 1</span>
+<span class="lineno">  310 </span><span class="spaces">                </span><span class="istickedoff">, accOther = accOther acc + rejected }</span>
+<span class="lineno">  311 </span><span class="spaces">       </span><span class="istickedoff">[] -&gt;</span>
+<span class="lineno">  312 </span><span class="spaces">         </span><span class="istickedoff">acc { accSecretIds = secretIds', accSeenUser = seenUser'</span>
+<span class="lineno">  313 </span><span class="spaces">             </span><span class="istickedoff">, accOther = accOther acc + rejected }</span></span>
+<span class="lineno">  314 </span>
+<span class="lineno">  315 </span>-- | Assemble the result, folding in the description decision.
+<span class="lineno">  316 </span>finish :: SearchQuery -&gt; Acc -&gt; SessionHits
+<span class="lineno">  317 </span><span class="decl"><span class="istickedoff">finish sq acc =</span>
+<span class="lineno">  318 </span><span class="spaces">  </span><span class="istickedoff">let hits = reverse (accHits acc)</span>
+<span class="lineno">  319 </span><span class="spaces">      </span><span class="istickedoff">base = SessionHits</span>
+<span class="lineno">  320 </span><span class="spaces">        </span><span class="istickedoff">{ shHits = hits</span>
+<span class="lineno">  321 </span><span class="spaces">        </span><span class="istickedoff">, shTotal = accTotal acc</span>
+<span class="lineno">  322 </span><span class="spaces">        </span><span class="istickedoff">, shDescOnly = False</span>
+<span class="lineno">  323 </span><span class="spaces">        </span><span class="istickedoff">, shUnreadable = accUnreadable acc</span>
+<span class="lineno">  324 </span><span class="spaces">        </span><span class="istickedoff">, shOtherAuthor = accOther acc</span>
+<span class="lineno">  325 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">  326 </span><span class="spaces">  </span><span class="istickedoff">in describeOnly sq base</span></span>
+<span class="lineno">  327 </span>
+<span class="lineno">  328 </span>-- | The description is matched only under 'FilterAny' (it is metadata, not
+<span class="lineno">  329 </span>-- something a person said), and only reported as 'shDescOnly' when no
+<span class="lineno">  330 </span>-- message matched — so a description can never fabricate a hit index.
+<span class="lineno">  331 </span>describeOnly :: SearchQuery -&gt; SessionHits -&gt; SessionHits
+<span class="lineno">  332 </span><span class="decl"><span class="istickedoff">describeOnly sq h</span>
+<span class="lineno">  333 </span><span class="spaces">  </span><span class="istickedoff">| sqAuthor sq /= FilterAny = h</span>
+<span class="lineno">  334 </span><span class="spaces">  </span><span class="istickedoff">| shTotal h &gt; 0 = h</span>
+<span class="lineno">  335 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  336 </span><span class="spaces">      </span><span class="istickedoff">case sqDescription sq of</span>
+<span class="lineno">  337 </span><span class="spaces">        </span><span class="istickedoff">Just d | matchText sq `T.isInfixOf` T.toCaseFold d -&gt; h { shDescOnly = True }</span>
+<span class="lineno">  338 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; h</span></span>
+<span class="lineno">  339 </span>
+<span class="lineno">  340 </span>-- | The folded query text used for comparison.
+<span class="lineno">  341 </span>matchText :: SearchQuery -&gt; Text
+<span class="lineno">  342 </span><span class="decl"><span class="istickedoff">matchText = T.toCaseFold . sqText</span></span>
+<span class="lineno">  343 </span>
+<span class="lineno">  344 </span>-- | Does an author pass the filter?
+<span class="lineno">  345 </span>authorAdmits :: AuthorFilter -&gt; Author -&gt; Bool
+<span class="lineno">  346 </span><span class="decl"><span class="istickedoff">authorAdmits FilterUser AuthorUser = True</span>
+<span class="lineno">  347 </span><span class="spaces"></span><span class="istickedoff">authorAdmits FilterAssistant AuthorAssistant = True</span>
+<span class="lineno">  348 </span><span class="spaces"></span><span class="istickedoff">authorAdmits FilterAny _ = True</span>
+<span class="lineno">  349 </span><span class="spaces"></span><span class="istickedoff">authorAdmits _ _ = False</span></span>
+<span class="lineno">  350 </span>
+<span class="lineno">  351 </span>-- | Bound a snippet to @width@ characters, marking a cut with an ellipsis.
+<span class="lineno">  352 </span>boundSnippet :: Int -&gt; Text -&gt; Text
+<span class="lineno">  353 </span><span class="decl"><span class="istickedoff">boundSnippet width t</span>
+<span class="lineno">  354 </span><span class="spaces">  </span><span class="istickedoff">| T.length t &lt;= width = t</span>
+<span class="lineno">  355 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = T.take width t &lt;&gt; &quot;\x2026&quot;</span></span>
+<span class="lineno">  356 </span>
+<span class="lineno">  357 </span>-- | Replace every tool result whose id is in the accumulator with the
+<span class="lineno">  358 </span>-- existing transcript placeholder. Reuses the same string
+<span class="lineno">  359 </span>-- 'Seal.Handles.Transcript.redactMessages' writes, so a search snippet and
+<span class="lineno">  360 </span>-- a transcript read cannot disagree about what redaction looks like.
+<span class="lineno">  361 </span>redactWith :: Set ToolCallId -&gt; Message -&gt; Message
+<span class="lineno">  362 </span><span class="decl"><span class="istickedoff">redactWith ids m = m { msgContent = map redactBlock (msgContent m) }</span>
+<span class="lineno">  363 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  364 </span><span class="spaces">    </span><span class="istickedoff">redactBlock (CbToolResult tcid parts isErr)</span>
+<span class="lineno">  365 </span><span class="spaces">      </span><span class="istickedoff">| tcid `Set.member` ids = CbToolResult <span class="nottickedoff">tcid</span> (map redactPart parts) isErr</span>
+<span class="lineno">  366 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = CbToolResult <span class="nottickedoff">tcid</span> parts isErr</span>
+<span class="lineno">  367 </span><span class="spaces">    </span><span class="istickedoff">redactBlock b = b</span>
+<span class="lineno">  368 </span><span class="spaces">    </span><span class="istickedoff">redactPart (TrpText t) | <span class="tickonlytrue">not (T.null t)</span> = TrpText &quot;&lt;redacted:secret&gt;&quot;</span>
+<span class="lineno">  369 </span><span class="spaces">    </span><span class="istickedoff">redactPart p = <span class="nottickedoff">p</span></span></span>
+<span class="lineno">  370 </span>
+<span class="lineno">  371 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  372 </span>-- The capability handle
+<span class="lineno">  373 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  374 </span>
+<span class="lineno">  375 </span>-- | The session-search capability handle. Per CONTRIBUTING.md this is a
+<span class="lineno">  376 </span>-- record of IO actions, not a type class.
+<span class="lineno">  377 </span>--
+<span class="lineno">  378 </span>-- 'ssbSearch' takes the candidate metas the opcode already filtered and
+<span class="lineno">  379 </span>-- returns hits PAIRED WITH their session id: a bare @[SessionHits]@ would
+<span class="lineno">  380 </span>-- drop the identity the row header needs, and the opcode cannot zip
+<span class="lineno">  381 </span>-- positionally because a prefilter may drop sessions.
+<span class="lineno">  382 </span>data SessionSearchBackend = SessionSearchBackend
+<span class="lineno">  383 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">ssbSearch</span></span></span> :: SealPaths -&gt; [SessionMeta] -&gt; SearchQuery
+<span class="lineno">  384 </span>              -&gt; IO (Either Text [(SessionId, SessionHits)])
+<span class="lineno">  385 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssbBackendName</span></span></span> :: Text
+<span class="lineno">  386 </span>  }
+<span class="lineno">  387 </span>
+<span class="lineno">  388 </span>-- | The authoritative tier: decode and classify every candidate.
+<span class="lineno">  389 </span>inMemorySessionSearchBackend :: SessionSearchBackend
+<span class="lineno">  390 </span><span class="decl"><span class="istickedoff">inMemorySessionSearchBackend = SessionSearchBackend</span>
+<span class="lineno">  391 </span><span class="spaces">  </span><span class="istickedoff">{ ssbSearch = inMemorySearch</span>
+<span class="lineno">  392 </span><span class="spaces">  </span><span class="istickedoff">, ssbBackendName = &quot;in-memory&quot;</span>
+<span class="lineno">  393 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  394 </span>
+<span class="lineno">  395 </span>inMemorySearch
+<span class="lineno">  396 </span>  :: SealPaths -&gt; [SessionMeta] -&gt; SearchQuery
+<span class="lineno">  397 </span>  -&gt; IO (Either Text [(SessionId, SessionHits)])
+<span class="lineno">  398 </span><span class="decl"><span class="istickedoff">inMemorySearch paths metas sq = do</span>
+<span class="lineno">  399 </span><span class="spaces">  </span><span class="istickedoff">rs &lt;- mapM (\m -&gt; do</span>
+<span class="lineno">  400 </span><span class="spaces">                </span><span class="istickedoff">dir &lt;- sessionSearchDir paths m</span>
+<span class="lineno">  401 </span><span class="spaces">                </span><span class="istickedoff">(,) (smId m) &lt;$&gt; searchTranscriptDir (perSessionQuery m sq) dir)</span>
+<span class="lineno">  402 </span><span class="spaces">             </span><span class="istickedoff">metas</span>
+<span class="lineno">  403 </span><span class="spaces">  </span><span class="istickedoff">let pairs = [ (sid, h) | (sid, Right h) &lt;- rs, keeps h ]</span>
+<span class="lineno">  404 </span><span class="spaces">  </span><span class="istickedoff">-- A single unreadable transcript does not sink the whole search: the</span>
+<span class="lineno">  405 </span><span class="spaces">  </span><span class="istickedoff">-- engine has already reported it as 'shUnreadable' on that session's own</span>
+<span class="lineno">  406 </span><span class="spaces">  </span><span class="istickedoff">-- result, which is where the caller can act on it.</span>
+<span class="lineno">  407 </span><span class="spaces">  </span><span class="istickedoff">pure (Right pairs)</span></span>
+<span class="lineno">  408 </span>
+<span class="lineno">  409 </span>-- | Derive one session's query from the caller's.
+<span class="lineno">  410 </span>--
+<span class="lineno">  411 </span>-- Two fields are per-transcript, and only the handle has the metadata to
+<span class="lineno">  412 </span>-- fill them: the description (the ENGINE decides whether it matches, so the
+<span class="lineno">  413 </span>-- comparison rule keeps one home) and 'sqFirstMessageHarness', which is
+<span class="lineno">  414 </span>-- true when this transcript's first user-role message was authored by a
+<span class="lineno">  415 </span>-- model — a child (delegated) transcript, or a session whose creating
+<span class="lineno">  416 </span>-- channel supplied the prompt itself (@agent@ for
+<span class="lineno">  417 </span>-- @AGENT_START action=handoff@, @cron@ for @CRON_MANAGE@). Both of those
+<span class="lineno">  418 </span>-- are TOP-LEVEL sessions, so directory nesting cannot identify them.
+<span class="lineno">  419 </span>perSessionQuery :: SessionMeta -&gt; SearchQuery -&gt; SearchQuery
+<span class="lineno">  420 </span><span class="decl"><span class="istickedoff">perSessionQuery m sq =</span>
+<span class="lineno">  421 </span><span class="spaces">  </span><span class="istickedoff">sq { sqDescription = smDescription m</span>
+<span class="lineno">  422 </span><span class="spaces">     </span><span class="istickedoff">, sqFirstMessageHarness =</span>
+<span class="lineno">  423 </span><span class="spaces">         </span><span class="istickedoff">sqFirstMessageHarness sq || smChannel m `elem` [&quot;agent&quot;, &quot;cron&quot;]</span>
+<span class="lineno">  424 </span><span class="spaces">     </span><span class="istickedoff">}</span></span>
+<span class="lineno">  425 </span>
+<span class="lineno">  426 </span>-- | Should this session survive §6.2 step 5's drop?
+<span class="lineno">  427 </span>--
+<span class="lineno">  428 </span>-- The base rule is &quot;a message matched, or only the description did&quot;. Two
+<span class="lineno">  429 </span>-- carve-outs are load-bearing, because both counts are built from sessions
+<span class="lineno">  430 </span>-- that render NO row:
+<span class="lineno">  431 </span>--
+<span class="lineno">  432 </span>-- * a session retained /solely/ by 'shOtherAuthor' feeds the cross-filter
+<span class="lineno">  433 </span>--   hint. Dropping it here would compute that count from sessions already
+<span class="lineno">  434 </span>--   discarded — it would always read zero.
+<span class="lineno">  435 </span>-- * an 'shUnreadable' session feeds the &quot;could not be read — index corrupt&quot;
+<span class="lineno">  436 </span>--   footer. It renders no row, but the caller must not silently omit a
+<span class="lineno">  437 </span>--   session it failed to search, or the operator reads the absence as
+<span class="lineno">  438 </span>--   &quot;nothing matched there&quot;.
+<span class="lineno">  439 </span>keeps :: SessionHits -&gt; Bool
+<span class="lineno">  440 </span><span class="decl"><span class="istickedoff">keeps h =</span>
+<span class="lineno">  441 </span><span class="spaces">  </span><span class="istickedoff">shTotal h &gt; 0 || shDescOnly h || shOtherAuthor h &gt; 0 || shUnreadable h</span></span>
+<span class="lineno">  442 </span>-- | The ripgrep tier: a CANDIDATE PREFILTER only.
+<span class="lineno">  443 </span>--
+<span class="lineno">  444 </span>-- @rg@ greps raw bytes, so it cannot be the judge of a match: it would
+<span class="lineno">  445 </span>-- match role tags, opcode names, and JSON escapes that the engine never
+<span class="lineno">  446 </span>-- sees, and miss text the engine does see. It is used only to narrow which
+<span class="lineno">  447 </span>-- sessions are decoded, and only for an ASCII query — a non-ASCII query
+<span class="lineno">  448 </span>-- matches its @\\uXXXX@ escape form in the file but not the raw bytes, so
+<span class="lineno">  449 </span>-- the prefilter would silently drop real hits (design §4, F-rg).
+<span class="lineno">  450 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  451 </span>-- First-matching-text API (main's web-UI consumer)
+<span class="lineno">  452 </span>--
+<span class="lineno">  453 </span>-- Kept alongside the engine: these scan a session for the FIRST matching
+<span class="lineno">  454 </span>-- rendered block and return it whole, which is what the web UI needs (it
+<span class="lineno">  455 </span>-- cuts its own excerpt). 'searchTranscriptDir' answers a different question
+<span class="lineno">  456 </span>-- — every hit, its author, its true index, and its redaction. Two callers,
+<span class="lineno">  457 </span>-- two questions.
+<span class="lineno">  458 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  459 </span>
+<span class="lineno">  460 </span>-- | The whole first piece of a session's transcript (a message's text, a
+<span class="lineno">  461 </span>-- thinking block, a tool call or result, rendered as in the search) that
+<span class="lineno">  462 </span>-- contains the query, case-insensitively; 'Nothing' when none does or the
+<span class="lineno">  463 </span>-- query is blank. Unlike the search snippet it is not shortened, so a
+<span class="lineno">  464 </span>-- caller can cut its own excerpt around the match.
+<span class="lineno">  465 </span>firstMatchingText :: SealPaths -&gt; SessionId -&gt; Text -&gt; IO (Maybe Text)
+<span class="lineno">  466 </span><span class="decl"><span class="istickedoff">firstMatchingText paths sid query</span>
+<span class="lineno">  467 </span><span class="spaces">  </span><span class="istickedoff">| T.null qLower = pure Nothing</span>
+<span class="lineno">  468 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = scanTranscript paths sid (find (T.isInfixOf qLower . T.toCaseFold))</span>
+<span class="lineno">  469 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  470 </span><span class="spaces">    </span><span class="istickedoff">qLower = T.toCaseFold (T.strip query)</span></span>
+<span class="lineno">  471 </span>
+<span class="lineno">  472 </span>-- | Scan a session's conversation for the first batch where @pick@ finds
+<span class="lineno">  473 </span>-- something. Uses the conversation index to read in batches (avoid OOM on
+<span class="lineno">  474 </span>-- multi-GB sessions). The ripgrep backend is the primary search path for
+<span class="lineno">  475 </span>-- large sessions; this is the in-memory fallback.
+<span class="lineno">  476 </span>scanTranscript :: SealPaths -&gt; SessionId -&gt; ([Text] -&gt; Maybe Text) -&gt; IO (Maybe Text)
+<span class="lineno">  477 </span><span class="decl"><span class="istickedoff">scanTranscript paths sid pick = do</span>
+<span class="lineno">  478 </span><span class="spaces">  </span><span class="istickedoff">let convPath = sessionConversationPath paths sid</span>
+<span class="lineno">  479 </span><span class="spaces">      </span><span class="istickedoff">idxPath  = sessionConversationIndexPath paths sid</span>
+<span class="lineno">  480 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist convPath</span>
+<span class="lineno">  481 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlyfalse">not exists</span></span>
+<span class="lineno">  482 </span><span class="spaces">    </span><span class="istickedoff">then <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">  483 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  484 </span><span class="spaces">      </span><span class="istickedoff">_ &lt;- ensureIndex convPath idxPath</span>
+<span class="lineno">  485 </span><span class="spaces">      </span><span class="istickedoff">totalLines &lt;- convLineCount idxPath</span>
+<span class="lineno">  486 </span><span class="spaces">      </span><span class="istickedoff">searchBatch convPath idxPath pick 0 totalLines</span></span>
+<span class="lineno">  487 </span>
+<span class="lineno">  488 </span>-- | Search conversation lines in batches of 500, returning the first match.
+<span class="lineno">  489 </span>searchBatch :: FilePath -&gt; FilePath -&gt; ([Text] -&gt; Maybe Text) -&gt; Int -&gt; Int -&gt; IO (Maybe Text)
+<span class="lineno">  490 </span><span class="decl"><span class="istickedoff">searchBatch convPath idxPath pick start total</span>
+<span class="lineno">  491 </span><span class="spaces">  </span><span class="istickedoff">| start &gt;= total = pure Nothing</span>
+<span class="lineno">  492 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  493 </span><span class="spaces">      </span><span class="istickedoff">let end = min (start + 500) total</span>
+<span class="lineno">  494 </span><span class="spaces">      </span><span class="istickedoff">eMsgs &lt;- readConvLines convPath idxPath start end</span>
+<span class="lineno">  495 </span><span class="spaces">      </span><span class="istickedoff">let msgs = case eMsgs of Right ms -&gt; ms; Left _ -&gt; <span class="nottickedoff">[]</span></span>
+<span class="lineno">  496 </span><span class="spaces">          </span><span class="istickedoff">rendered = concatMap renderMsgForSearch msgs</span>
+<span class="lineno">  497 </span><span class="spaces">      </span><span class="istickedoff">case pick rendered of</span>
+<span class="lineno">  498 </span><span class="spaces">        </span><span class="istickedoff">Just snip -&gt; pure (Just snip)</span>
+<span class="lineno">  499 </span><span class="spaces">        </span><span class="istickedoff">Nothing   -&gt; searchBatch <span class="nottickedoff">convPath</span> <span class="nottickedoff">idxPath</span> <span class="nottickedoff">pick</span> end total</span></span>
+<span class="lineno">  500 </span>
+<span class="lineno">  501 </span>-- | Render a message into searchable text blocks (role label + each
+<span class="lineno">  502 </span>-- content block rendered as text).
+<span class="lineno">  503 </span>renderMsgForSearch :: Message -&gt; [Text]
+<span class="lineno">  504 </span><span class="decl"><span class="istickedoff">renderMsgForSearch msg =</span>
+<span class="lineno">  505 </span><span class="spaces">  </span><span class="istickedoff">let roleStr = case msgRole msg of</span>
+<span class="lineno">  506 </span><span class="spaces">        </span><span class="istickedoff">User      -&gt; &quot;User&quot;</span>
+<span class="lineno">  507 </span><span class="spaces">        </span><span class="istickedoff">Assistant -&gt; &quot;Assistant&quot;</span>
+<span class="lineno">  508 </span><span class="spaces">      </span><span class="istickedoff">blockText (CbText t)          = [t]</span>
+<span class="lineno">  509 </span><span class="spaces">      </span><span class="istickedoff">blockText (CbThinking t)      = <span class="nottickedoff">[&quot;[thinking] &quot; &lt;&gt; t]</span></span>
+<span class="lineno">  510 </span><span class="spaces">      </span><span class="istickedoff">blockText (CbToolUse{cbName = OpName n}) = <span class="nottickedoff">[&quot;[tool call: &quot; &lt;&gt; n &lt;&gt; &quot;]&quot;]</span></span>
+<span class="lineno">  511 </span><span class="spaces">      </span><span class="istickedoff">blockText (CbAttachment{cbAttachment = ref}) = <span class="nottickedoff">[&quot;[attachment] &quot; &lt;&gt; _attachmentRef_name ref]</span></span>
+<span class="lineno">  512 </span><span class="spaces">      </span><span class="istickedoff">blockText (CbToolResult{cbParts = parts, cbIsError = isErr}) =</span>
+<span class="lineno">  513 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">let label = if isErr then &quot;[tool error]&quot; else &quot;[tool result]&quot;</span></span>
+<span class="lineno">  514 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">content = T.intercalate &quot;\n&quot; [t | TrpText t &lt;- parts]</span></span>
+<span class="lineno">  515 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">in [if T.null content then label else label &lt;&gt; &quot; &quot; &lt;&gt; content]</span></span>
+<span class="lineno">  516 </span><span class="spaces">  </span><span class="istickedoff">in [roleStr] &lt;&gt; concatMap blockText (msgContent msg)</span></span>
+<span class="lineno">  517 </span>
+<span class="lineno">  518 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  519 </span>-- Ripgrep search (literal subprocess — fast for many sessions)
+<span class="lineno">  520 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  521 </span>
+<span class="lineno">  522 </span>-- | Ripgrep-based session search. Uses @rg -i -l -- &lt;query&gt; &lt;root&gt;@ to
+<span class="lineno">  523 </span>-- find matching @conversation.jsonl@ files, then loads metadata for
+<span class="lineno">  524 </span>-- matching sessions and extracts a snippet via a second @rg@ pass.
+<span class="lineno">  525 </span>-- Also checks session descriptions (which are in @session.json@, not
+<span class="lineno">  526 </span>-- @conversation.jsonl@). Falls back to in-memory search if @rg@ fails.
+<span class="lineno">  527 </span>ripgrepSessionSearchBackend :: SessionSearchBackend
+<span class="lineno">  528 </span><span class="decl"><span class="istickedoff">ripgrepSessionSearchBackend = SessionSearchBackend</span>
+<span class="lineno">  529 </span><span class="spaces">  </span><span class="istickedoff">{ ssbSearch = ripgrepSearch</span>
+<span class="lineno">  530 </span><span class="spaces">  </span><span class="istickedoff">, ssbBackendName = &quot;ripgrep&quot;</span>
+<span class="lineno">  531 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  532 </span>
+<span class="lineno">  533 </span>ripgrepSearch
+<span class="lineno">  534 </span>  :: SealPaths -&gt; [SessionMeta] -&gt; SearchQuery
+<span class="lineno">  535 </span>  -&gt; IO (Either Text [(SessionId, SessionHits)])
+<span class="lineno">  536 </span><span class="decl"><span class="istickedoff">ripgrepSearch paths metas sq</span>
+<span class="lineno">  537 </span><span class="spaces">  </span><span class="istickedoff">| T.null (sqText sq) || not (T.all isAscii (sqText sq)) =</span>
+<span class="lineno">  538 </span><span class="spaces">      </span><span class="istickedoff">inMemorySearch paths metas sq</span>
+<span class="lineno">  539 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  540 </span><span class="spaces">      </span><span class="istickedoff">let qStr = T.unpack (sqText sq)</span>
+<span class="lineno">  541 </span><span class="spaces">          </span><span class="istickedoff">root = sessionsRoot paths</span>
+<span class="lineno">  542 </span><span class="spaces">      </span><span class="istickedoff">exists &lt;- doesDirectoryExist root</span>
+<span class="lineno">  543 </span><span class="spaces">      </span><span class="istickedoff">if <span class="tickonlyfalse">not exists</span></span>
+<span class="lineno">  544 </span><span class="spaces">        </span><span class="istickedoff">then <span class="nottickedoff">pure (Right [])</span></span>
+<span class="lineno">  545 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">  546 </span><span class="spaces">          </span><span class="istickedoff">eFiles &lt;- tryRg [&quot;-i&quot;, &quot;-l&quot;, &quot;--&quot;, qStr, root]</span>
+<span class="lineno">  547 </span><span class="spaces">          </span><span class="istickedoff">case eFiles of</span>
+<span class="lineno">  548 </span><span class="spaces">            </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">inMemorySearch paths metas sq</span></span>
+<span class="lineno">  549 </span><span class="spaces">            </span><span class="istickedoff">Right out -&gt; do</span>
+<span class="lineno">  550 </span><span class="spaces">              </span><span class="istickedoff">let matching = Set.fromList</span>
+<span class="lineno">  551 </span><span class="spaces">                    </span><span class="istickedoff">(mapMaybe pathToSessionId (T.lines (TE.decodeUtf8With <span class="nottickedoff">lenient</span> out)))</span>
+<span class="lineno">  552 </span><span class="spaces">                  </span><span class="istickedoff">-- The description lives in session.json, which rg never</span>
+<span class="lineno">  553 </span><span class="spaces">                  </span><span class="istickedoff">-- sees, so a description-only match would be lost if the</span>
+<span class="lineno">  554 </span><span class="spaces">                  </span><span class="istickedoff">-- candidate set were rg's output alone. Candidates may</span>
+<span class="lineno">  555 </span><span class="spaces">                  </span><span class="istickedoff">-- only OVER-collect; the engine still decides.</span>
+<span class="lineno">  556 </span><span class="spaces">                  </span><span class="istickedoff">descCandidates =</span>
+<span class="lineno">  557 </span><span class="spaces">                    </span><span class="istickedoff">[ m | m &lt;- metas</span>
+<span class="lineno">  558 </span><span class="spaces">                        </span><span class="istickedoff">, maybe False (T.isInfixOf (matchText sq) . T.toCaseFold)</span>
+<span class="lineno">  559 </span><span class="spaces">                            </span><span class="istickedoff">(smDescription m) ]</span>
+<span class="lineno">  560 </span><span class="spaces">                  </span><span class="istickedoff">named = [ m | m &lt;- metas, smId m `Set.member` matching ]</span>
+<span class="lineno">  561 </span><span class="spaces">                  </span><span class="istickedoff">candidates = named &lt;&gt; [ <span class="nottickedoff">m</span> | m &lt;- descCandidates, <span class="tickonlyfalse">m `notElem` named</span> ]</span>
+<span class="lineno">  562 </span><span class="spaces">              </span><span class="istickedoff">-- Over-collection is safe; deciding is not. Even the</span>
+<span class="lineno">  563 </span><span class="spaces">              </span><span class="istickedoff">-- sessions rg named are re-derived by the engine.</span>
+<span class="lineno">  564 </span><span class="spaces">              </span><span class="istickedoff">inMemorySearch paths candidates sq</span>
+<span class="lineno">  565 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  566 </span><span class="spaces">    </span><span class="istickedoff">isAscii c = c &lt; '\x80'</span></span>
+<span class="lineno">  567 </span>
+<span class="lineno">  568 </span>-- | Run @rg@ with fixed argv (no shell). Exit code 1 means &quot;no matches&quot;,
+<span class="lineno">  569 </span>-- which is a successful empty result rather than a failure.
+<span class="lineno">  570 </span>tryRg :: [String] -&gt; IO (Either Text BS.ByteString)
+<span class="lineno">  571 </span><span class="decl"><span class="istickedoff">tryRg args = do</span>
+<span class="lineno">  572 </span><span class="spaces">  </span><span class="istickedoff">let cp = (proc &quot;rg&quot; args)</span>
+<span class="lineno">  573 </span><span class="spaces">        </span><span class="istickedoff">{ std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe }</span>
+<span class="lineno">  574 </span><span class="spaces">  </span><span class="istickedoff">withCreateProcess cp $ \mIn mOut mErr ph -&gt; do</span>
+<span class="lineno">  575 </span><span class="spaces">    </span><span class="istickedoff">for_ mIn hClose</span>
+<span class="lineno">  576 </span><span class="spaces">    </span><span class="istickedoff">case (mOut, mErr) of</span>
+<span class="lineno">  577 </span><span class="spaces">      </span><span class="istickedoff">(Just out, Just _err) -&gt; do</span>
+<span class="lineno">  578 </span><span class="spaces">        </span><span class="istickedoff">outBs &lt;- BS.hGetContents out</span>
+<span class="lineno">  579 </span><span class="spaces">        </span><span class="istickedoff">let !_ = BS.length outBs</span>
+<span class="lineno">  580 </span><span class="spaces">        </span><span class="istickedoff">ec &lt;- waitForProcess ph</span>
+<span class="lineno">  581 </span><span class="spaces">        </span><span class="istickedoff">case ec of</span>
+<span class="lineno">  582 </span><span class="spaces">          </span><span class="istickedoff">ExitSuccess   -&gt; pure (Right outBs)</span>
+<span class="lineno">  583 </span><span class="spaces">          </span><span class="istickedoff">ExitFailure 1 -&gt; pure (Right outBs)</span>
+<span class="lineno">  584 </span><span class="spaces">          </span><span class="istickedoff">ExitFailure _ -&gt; <span class="nottickedoff">pure (Left &quot;rg failed&quot;)</span></span>
+<span class="lineno">  585 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">  586 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">_ &lt;- waitForProcess ph</span></span>
+<span class="lineno">  587 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">pure (Left &quot;rg: missing handles&quot;)</span></span></span>
+<span class="lineno">  588 </span>
+<span class="lineno">  589 </span>-- | Extract a 'SessionId' from a @conversation.jsonl@ path:
+<span class="lineno">  590 </span>-- @\&lt;root\&gt;\/\&lt;session-id\&gt;\/conversation.jsonl@.
+<span class="lineno">  591 </span>pathToSessionId :: Text -&gt; Maybe SessionId
+<span class="lineno">  592 </span><span class="decl"><span class="istickedoff">pathToSessionId filePath =</span>
+<span class="lineno">  593 </span><span class="spaces">  </span><span class="istickedoff">let dir = takeDirectory (T.unpack filePath)</span>
+<span class="lineno">  594 </span><span class="spaces">      </span><span class="istickedoff">sidText = T.pack (takeBaseName dir)</span>
+<span class="lineno">  595 </span><span class="spaces">  </span><span class="istickedoff">in either <span class="nottickedoff">(const Nothing)</span> Just (mkSessionId sidText)</span></span>
+<span class="lineno">  596 </span>
+<span class="lineno">  597 </span>-- | The engram tier. Semantic search over session transcripts is not
+<span class="lineno">  598 </span>-- implemented ('engramSearch' delegates to the in-memory tier
+<span class="lineno">  599 </span>-- unconditionally); no semantic claim is made, and this tier exists so the
+<span class="lineno">  600 </span>-- frozen requirement &quot;the opcode keeps its existing backend selection&quot;
+<span class="lineno">  601 </span>-- stays true.
+<span class="lineno">  602 </span>engramSessionSearchBackend :: SessionSearchBackend
+<span class="lineno">  603 </span><span class="decl"><span class="istickedoff">engramSessionSearchBackend = SessionSearchBackend</span>
+<span class="lineno">  604 </span><span class="spaces">  </span><span class="istickedoff">{ ssbSearch = <span class="nottickedoff">inMemorySearch</span></span>
+<span class="lineno">  605 </span><span class="spaces">  </span><span class="istickedoff">, ssbBackendName = &quot;engram&quot;</span>
+<span class="lineno">  606 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  607 </span>
+<span class="lineno">  608 </span>-- | Resolve the best available tier: engram when configured, else ripgrep
+<span class="lineno">  609 </span>-- when @rg@ is on PATH, else in-memory.
+<span class="lineno">  610 </span>resolveSessionSearchBackend
+<span class="lineno">  611 </span>  :: EmbeddingBackend
+<span class="lineno">  612 </span>  -&gt; SealPaths
+<span class="lineno">  613 </span>  -&gt; (FilePath -&gt; IO (Maybe FilePath))
+<span class="lineno">  614 </span>  -&gt; IO SessionSearchBackend
+<span class="lineno">  615 </span><span class="decl"><span class="istickedoff">resolveSessionSearchBackend embedding _paths findBin =</span>
+<span class="lineno">  616 </span><span class="spaces">  </span><span class="istickedoff">if ebBackendName embedding == &quot;engram&quot;</span>
+<span class="lineno">  617 </span><span class="spaces">    </span><span class="istickedoff">then pure engramSessionSearchBackend</span>
+<span class="lineno">  618 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  619 </span><span class="spaces">      </span><span class="istickedoff">mRg &lt;- findBin &quot;rg&quot;</span>
+<span class="lineno">  620 </span><span class="spaces">      </span><span class="istickedoff">case mRg of</span>
+<span class="lineno">  621 </span><span class="spaces">        </span><span class="istickedoff">Just _  -&gt; pure ripgrepSessionSearchBackend</span>
+<span class="lineno">  622 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; pure inMemorySessionSearchBackend</span></span>
+<span class="lineno">  623 </span>
+<span class="lineno">  624 </span>-- | The directory holding a session's transcript.
+<span class="lineno">  625 </span>--
+<span class="lineno">  626 </span>-- A top-level session lives at @sessions\/\&lt;sid\&gt;@. A CHILD transcript
+<span class="lineno">  627 </span>-- does not: it lives at @sessions\/\&lt;parent\&gt;\/agents\/\&lt;child\&gt;@, which
+<span class="lineno">  628 </span>-- cannot be derived from a 'SessionId', so the parent link is what lets this
+<span class="lineno">  629 </span>-- resolve it. Mirrors 'Seal.ISA.Ops.Session.sessionReadDir' so search and
+<span class="lineno">  630 </span>-- @get@ read the same file for the same session.
+<span class="lineno">  631 </span>sessionSearchDir :: SealPaths -&gt; SessionMeta -&gt; IO FilePath
+<span class="lineno">  632 </span><span class="decl"><span class="istickedoff">sessionSearchDir paths m = do</span>
+<span class="lineno">  633 </span><span class="spaces">  </span><span class="istickedoff">let topLevel = sessionDir paths (smId m)</span>
+<span class="lineno">  634 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesFileExist (topLevel &lt;/&gt; &quot;conversation.jsonl&quot;)</span>
+<span class="lineno">  635 </span><span class="spaces">  </span><span class="istickedoff">if exists || isNothing (smParent m)</span>
+<span class="lineno">  636 </span><span class="spaces">    </span><span class="istickedoff">then pure topLevel</span>
+<span class="lineno">  637 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  638 </span><span class="spaces">      </span><span class="istickedoff">mChild &lt;- resolveChildSessionPath paths (smId m)</span>
+<span class="lineno">  639 </span><span class="spaces">      </span><span class="istickedoff">pure (maybe <span class="nottickedoff">topLevel</span> snd mChild)</span></span>
+<span class="lineno">  640 </span>
+<span class="lineno">  641 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  642 </span>-- Helpers
+<span class="lineno">  643 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  644 </span>
+<span class="lineno">  645 </span>-- | Lenient UTF-8 decoding (never throws on bad bytes).
+<span class="lineno">  646 </span>lenient :: OnDecodeError
+<span class="lineno">  647 </span><span class="decl"><span class="nottickedoff">lenient _ _ = Nothing</span></span>
+
+</pre>
+</body>
+</html>

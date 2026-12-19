@@ -1,0 +1,126 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The wire snapshot for the WS @lists@ frame and the REST @GET /api/lists@
+<span class="lineno">    3 </span>-- endpoint. Carries the partitioned session lists (mutually exclusive by
+<span class="lineno">    4 </span>-- construction via 'partitionSessions') plus the set of sessions currently
+<span class="lineno">    5 </span>-- in a @thinking@ turn (so a freshly-connected web client can hydrate its
+<span class="lineno">    6 </span>-- sidebar without waiting for the next harness-status event). The WS frame
+<span class="lineno">    7 </span>-- wraps this with @{&quot;type&quot;: &quot;lists&quot;, ...}@ (added by the broadcast path);
+<span class="lineno">    8 </span>-- the REST body is the bare record (no @type@ field).
+<span class="lineno">    9 </span>--
+<span class="lineno">   10 </span>-- The 'ListsSnapshotWire' type lives in 'Seal.Gateway.Types.ListsSnapshot'
+<span class="lineno">   11 </span>-- (the 'seal-gateway-types' library stanza). Only the builder
+<span class="lineno">   12 </span>-- ('buildListsSnapshot') stays here — it depends on 'TabsHandle',
+<span class="lineno">   13 </span>-- 'SealPaths', and 'SessionStore' (server-internal types).
+<span class="lineno">   14 </span>--
+<span class="lineno">   15 </span>-- Takes 'TabsHandle' + 'SealPaths' directly (NOT 'ApiDeps') so this module
+<span class="lineno">   16 </span>-- does NOT import 'Seal.Gateway.API' — avoids a source-level import cycle
+<span class="lineno">   17 </span>-- ('Seal.Gateway.API' imports this module for the /api/lists route).
+<span class="lineno">   18 </span>module Seal.Gateway.ListsSnapshot
+<span class="lineno">   19 </span>  ( ListsSnapshotWire (..)
+<span class="lineno">   20 </span>  , buildListsSnapshot
+<span class="lineno">   21 </span>  ) where
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>import Data.Set (Set)
+<span class="lineno">   24 </span>import qualified Data.Set as Set
+<span class="lineno">   25 </span>import Data.Text qualified as T
+<span class="lineno">   26 </span>import Data.Time (diffUTCTime, getCurrentTime)
+<span class="lineno">   27 </span>
+<span class="lineno">   28 </span>import Control.Concurrent.Async (mapConcurrently)
+<span class="lineno">   29 </span>
+<span class="lineno">   30 </span>import Katip (Severity (..), ls)
+<span class="lineno">   31 </span>
+<span class="lineno">   32 </span>import Seal.Config.Paths (SealPaths)
+<span class="lineno">   33 </span>import Seal.Logging.Global (globalLogIO)
+<span class="lineno">   34 </span>import Seal.Gateway.Types.Core (SessionId, sessionIdText)
+<span class="lineno">   35 </span>import Seal.Gateway.Types.ListsSnapshot (ListsSnapshotWire (..))
+<span class="lineno">   36 </span>import Seal.Gateway.SessionJson
+<span class="lineno">   37 </span>  (resolveFallbackMachine, sessionInfoJsonWithSnippet, tabToJson)
+<span class="lineno">   38 </span>import Seal.Session.Store (listArchivedSessions, listSessions)
+<span class="lineno">   39 </span>import Seal.Tabs (snapshotTabs, TabsHandle)
+<span class="lineno">   40 </span>import Seal.Tabs.Partition (PartitionedSessions (..), limitSessions, partitionSessions)
+<span class="lineno">   41 </span>import Seal.Tabs.Types (tlTabs)
+<span class="lineno">   42 </span>
+<span class="lineno">   43 </span>-- | How many sessions the snapshot sends per group. The lists used to carry
+<span class="lineno">   44 </span>-- every session on disk (hundreds, ~290 KB once), which made every WS
+<span class="lineno">   45 </span>-- connect send a frame big enough to stall. The sidebar only needs the
+<span class="lineno">   46 </span>-- recent ones; sessions that are still active (working, waiting on a person,
+<span class="lineno">   47 </span>-- or failed) are kept regardless of age by 'limitSessions'.
+<span class="lineno">   48 </span>sentSessionLimit :: Int
+<span class="lineno">   49 </span><span class="decl"><span class="istickedoff">sentSessionLimit = 100</span></span>
+<span class="lineno">   50 </span>
+<span class="lineno">   51 </span>-- | Build the partitioned snapshot. Takes the components directly (not
+<span class="lineno">   52 </span>-- 'ApiDeps') so this module stays free of a cycle with 'Seal.Gateway.API'.
+<span class="lineno">   53 </span>-- The @thinking@ set is the broker's current in-memory view of which
+<span class="lineno">   54 </span>-- sessions are mid-turn, so a freshly-connected web client can hydrate
+<span class="lineno">   55 </span>-- its sidebar (the live activity stream only carries forward from here).
+<span class="lineno">   56 </span>-- The @working@ set is the sessions with a turn under way, also while it
+<span class="lineno">   57 </span>-- waits for a person (the web app's Working group). The @needsYou@ set is the sessions waiting for a person; the @failed@ set
+<span class="lineno">   58 </span>-- the sessions with an unresolved problem.
+<span class="lineno">   59 </span>buildListsSnapshot :: TabsHandle -&gt; SealPaths -&gt; Set SessionId -&gt; Set SessionId -&gt; Set SessionId -&gt; Set SessionId -&gt; IO ListsSnapshotWire
+<span class="lineno">   60 </span><span class="decl"><span class="istickedoff">buildListsSnapshot tabsH paths thinkingSids workingSids needsYouSids failedSids = do</span>
+<span class="lineno">   61 </span><span class="spaces">  </span><span class="istickedoff">startedAt &lt;- getCurrentTime</span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="istickedoff">tl &lt;- snapshotTabs tabsH</span>
+<span class="lineno">   63 </span><span class="spaces">  </span><span class="istickedoff">let tabsJson = map tabToJson (tlTabs tl)</span>
+<span class="lineno">   64 </span><span class="spaces">  </span><span class="istickedoff">recent   &lt;- listSessions paths</span>
+<span class="lineno">   65 </span><span class="spaces">  </span><span class="istickedoff">archived &lt;- listArchivedSessions paths</span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="istickedoff">let ps = partitionSessions tl recent archived</span>
+<span class="lineno">   67 </span><span class="spaces">      </span><span class="istickedoff">-- Keep the snapshot bounded: at most 'sentSessionLimit' recent and</span>
+<span class="lineno">   68 </span><span class="spaces">      </span><span class="istickedoff">-- archived sessions, plus any that are still active. Tab sessions are</span>
+<span class="lineno">   69 </span><span class="spaces">      </span><span class="istickedoff">-- already a separate, open-tab-sized list.</span>
+<span class="lineno">   70 </span><span class="spaces">      </span><span class="istickedoff">keep = Set.unions [thinkingSids, workingSids, needsYouSids, failedSids]</span>
+<span class="lineno">   71 </span><span class="spaces">      </span><span class="istickedoff">bounded = ps</span>
+<span class="lineno">   72 </span><span class="spaces">        </span><span class="istickedoff">{ psRecentSessions = limitSessions keep sentSessionLimit (psRecentSessions ps)</span>
+<span class="lineno">   73 </span><span class="spaces">        </span><span class="istickedoff">, psArchivedSessions = limitSessions keep sentSessionLimit (psArchivedSessions ps)</span>
+<span class="lineno">   74 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">   75 </span><span class="spaces">  </span><span class="istickedoff">-- Resolve the display fallback once for the whole snapshot: a session that</span>
+<span class="lineno">   76 </span><span class="spaces">  </span><span class="istickedoff">-- recorded no machine shows the registry default (e.g. `arrakis`), not the</span>
+<span class="lineno">   77 </span><span class="spaces">  </span><span class="istickedoff">-- hardcoded `local`, which can be forbidden by allow_localhost = false.</span>
+<span class="lineno">   78 </span><span class="spaces">  </span><span class="istickedoff">machineFallback &lt;- resolveFallbackMachine paths</span>
+<span class="lineno">   79 </span><span class="spaces">  </span><span class="istickedoff">-- Parallelize the per-session JSON construction (each session reads its</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="istickedoff">-- transcript files). Only the sessions kept above are read. With 700+</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">-- sessions this turns ~10s of sequential I/O into ~0.6s of 16-way</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">-- concurrent I/O. 'mapConcurrently' spawns one thread per session; for the</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">-- expected single-user scale (hundreds, not millions) this is fine — the</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">-- OS scheduler handles the concurrency.</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">recentJson   &lt;- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psRecentSessions bounded)</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">archivedJson &lt;- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psArchivedSessions bounded)</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">tabbedJson   &lt;- mapConcurrently (sessionInfoJsonWithSnippet machineFallback paths) (psTabSessions bounded)</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">finishedAt &lt;- getCurrentTime</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">globalLogIO <span class="nottickedoff">InfoS</span> <span class="nottickedoff">(ls (&quot;[lists] buildListsSnapshot sessions recent=&quot;</span></span>
+<span class="lineno">   90 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.pack (show (length recentJson)) &lt;&gt; &quot; archived=&quot; &lt;&gt; T.pack (show (length archivedJson))</span></span>
+<span class="lineno">   91 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; tabbed=&quot; &lt;&gt; T.pack (show (length tabbedJson)) &lt;&gt; &quot; in &quot;</span></span>
+<span class="lineno">   92 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.pack (show (round (realToFrac (diffUTCTime finishedAt startedAt) * 1000 :: Double) :: Int))</span></span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;ms&quot;))</span></span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">pure ListsSnapshotWire</span>
+<span class="lineno">   95 </span><span class="spaces">    </span><span class="istickedoff">{ lswTabs = tabsJson</span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">, lswRecentSessions = recentJson</span>
+<span class="lineno">   97 </span><span class="spaces">    </span><span class="istickedoff">, lswArchivedSessions = archivedJson</span>
+<span class="lineno">   98 </span><span class="spaces">    </span><span class="istickedoff">, lswTabSessions = tabbedJson</span>
+<span class="lineno">   99 </span><span class="spaces">    </span><span class="istickedoff">, lswThinkingSessionIds = map sessionIdText (Set.toList thinkingSids)</span>
+<span class="lineno">  100 </span><span class="spaces">    </span><span class="istickedoff">, lswWorkingSessionIds = map sessionIdText (Set.toList workingSids)</span>
+<span class="lineno">  101 </span><span class="spaces">    </span><span class="istickedoff">, lswNeedsYouSessionIds = map sessionIdText (Set.toList needsYouSids)</span>
+<span class="lineno">  102 </span><span class="spaces">    </span><span class="istickedoff">, lswFailedSessionIds = map sessionIdText (Set.toList failedSids)</span>
+<span class="lineno">  103 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+
+</pre>
+</body>
+</html>

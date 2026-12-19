@@ -1,0 +1,162 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The tally of one batch of tool calls: how many came back fine and how
+<span class="lineno">    3 </span>-- many failed.
+<span class="lineno">    4 </span>--
+<span class="lineno">    5 </span>-- The agent loop calls 'tallyOf' with the tool uses of a response and the
+<span class="lineno">    6 </span>-- results it dispatched for them, and records the tally in the results
+<span class="lineno">    7 </span>-- entry's 'erMeta' under @toolCalls@. The gateway sums those per-entry
+<span class="lineno">    8 </span>-- tallies in the @entries.jsonl@ read it already makes for the session
+<span class="lineno">    9 </span>-- lists, so a session's figure covers the whole session and never depends
+<span class="lineno">   10 </span>-- on how much of the transcript a browser has loaded.
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- 'isError' alone is not the failure rule: a command that exits non-zero
+<span class="lineno">   13 </span>-- arrives with @is_error = false@ and an @[exit code: N]@ line
+<span class="lineno">   14 </span>-- ('Seal.Tools.Exec.Types.formatExitResult'). The transcript's step rows
+<span class="lineno">   15 </span>-- treat that as a failure too, and the two must agree.
+<span class="lineno">   16 </span>module Seal.Transcript.ToolTally
+<span class="lineno">   17 </span>  ( ToolTally (..)
+<span class="lineno">   18 </span>  , tallyOf
+<span class="lineno">   19 </span>  , withTally
+<span class="lineno">   20 </span>  , tallyFromMeta
+<span class="lineno">   21 </span>  , sumTallies
+<span class="lineno">   22 </span>  , exitCodeAt
+<span class="lineno">   23 </span>  , countKey
+<span class="lineno">   24 </span>  ) where
+<span class="lineno">   25 </span>
+<span class="lineno">   26 </span>import Data.Aeson (ToJSON (..), Value (..), object, (.=))
+<span class="lineno">   27 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   28 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   29 </span>import Data.Map.Strict (Map)
+<span class="lineno">   30 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   31 </span>import Data.Set (Set)
+<span class="lineno">   32 </span>import Data.Set qualified as Set
+<span class="lineno">   33 </span>import Data.Text (Text)
+<span class="lineno">   34 </span>import Data.Text qualified as T
+<span class="lineno">   35 </span>import Text.Read (readMaybe)
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>import Seal.Core.Types (OpName (..), ToolCallId (..))
+<span class="lineno">   38 </span>import Seal.Providers.Class (ContentBlock (..), ToolResultPart (..))
+<span class="lineno">   39 </span>
+<span class="lineno">   40 </span>-- | One batch's counts: how many calls came back fine, how many failed.
+<span class="lineno">   41 </span>data ToolTally = ToolTally
+<span class="lineno">   42 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">ttOk</span></span></span>     :: !Int
+<span class="lineno">   43 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ttFailed</span></span></span> :: !Int
+<span class="lineno">   44 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>-- | The wire and @erMeta@ shape: @{&quot;ok&quot;: 3, &quot;failed&quot;: 1}@.
+<span class="lineno">   47 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON ToolTally</span></span></span></span></span></span></span></span> where
+<span class="lineno">   48 </span>  <span class="decl"><span class="istickedoff">toJSON t = object [&quot;ok&quot; .= ttOk t, &quot;failed&quot; .= ttFailed t]</span></span>
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>-- | The 'erMeta' key the tally is recorded under. Not @tools@: that word is
+<span class="lineno">   51 </span>-- already the envelope's tool-definition array in @entries.jsonl@.
+<span class="lineno">   52 </span>countKey :: Key.Key
+<span class="lineno">   53 </span><span class="decl"><span class="istickedoff">countKey = Key.fromText &quot;toolCalls&quot;</span></span>
+<span class="lineno">   54 </span>
+<span class="lineno">   55 </span>-- | The tools a person owns rather than the agent: a question and a message.
+<span class="lineno">   56 </span>-- Neither is a step in the transcript, so neither counts.
+<span class="lineno">   57 </span>personOps :: Set OpName
+<span class="lineno">   58 </span><span class="decl"><span class="istickedoff">personOps = Set.fromList [OpName &quot;ASK_HUMAN&quot;, OpName &quot;SHOW_HUMAN&quot;]</span></span>
+<span class="lineno">   59 </span>
+<span class="lineno">   60 </span>-- | The tally of one batch: the tool uses the model made and the results
+<span class="lineno">   61 </span>-- dispatched for them.
+<span class="lineno">   62 </span>--
+<span class="lineno">   63 </span>-- `interrupted` names the calls the loop reported as interrupted (a stop
+<span class="lineno">   64 </span>-- arrived while they ran). They are skipped entirely — neither a success
+<span class="lineno">   65 </span>-- nor a failure — because they never came back. The calls beside them did
+<span class="lineno">   66 </span>-- come back and are counted.
+<span class="lineno">   67 </span>--
+<span class="lineno">   68 </span>-- A use is paired with the result carrying its own id, so the order of the
+<span class="lineno">   69 </span>-- two lists does not matter. A use with no result is not counted, and a
+<span class="lineno">   70 </span>-- result with no use is ignored.
+<span class="lineno">   71 </span>tallyOf :: Set ToolCallId -&gt; [ContentBlock] -&gt; [ContentBlock] -&gt; ToolTally
+<span class="lineno">   72 </span><span class="decl"><span class="istickedoff">tallyOf interrupted uses results =</span>
+<span class="lineno">   73 </span><span class="spaces">  </span><span class="istickedoff">foldl' count (ToolTally 0 0) (uses &gt;&gt;= pairOf)</span>
+<span class="lineno">   74 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   75 </span><span class="spaces">    </span><span class="istickedoff">resultsById = Map.fromList [ (i, r) | CbToolResult i parts isErr &lt;- results, let r = (parts, isErr) ]</span>
+<span class="lineno">   76 </span><span class="spaces">    </span><span class="istickedoff">pairOf (CbToolUse i name _)</span>
+<span class="lineno">   77 </span><span class="spaces">      </span><span class="istickedoff">| name `Set.member` personOps = []</span>
+<span class="lineno">   78 </span><span class="spaces">      </span><span class="istickedoff">| i `Set.member` interrupted = []</span>
+<span class="lineno">   79 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = maybe [] (\(parts, isErr) -&gt; [(parts, isErr)]) (Map.lookup i resultsById)</span>
+<span class="lineno">   80 </span><span class="spaces">    </span><span class="istickedoff">pairOf _ = <span class="nottickedoff">[]</span></span>
+<span class="lineno">   81 </span><span class="spaces">    </span><span class="istickedoff">count t (parts, isErr)</span>
+<span class="lineno">   82 </span><span class="spaces">      </span><span class="istickedoff">| isErr || maybe False (/= 0) (exitCodeAt (resultText parts)) = t { ttFailed = ttFailed t + 1 }</span>
+<span class="lineno">   83 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = t { ttOk = ttOk t + 1 }</span></span>
+<span class="lineno">   84 </span>
+<span class="lineno">   85 </span>-- | A result's text, its parts joined as the transcript joins them.
+<span class="lineno">   86 </span>resultText :: [ToolResultPart] -&gt; Text
+<span class="lineno">   87 </span><span class="decl"><span class="istickedoff">resultText parts = T.intercalate &quot;\n&quot; [ t | TrpText t &lt;- parts ]</span></span>
+<span class="lineno">   88 </span>
+<span class="lineno">   89 </span>-- | The exit code a formatted exec result ends with, when it ends with one.
+<span class="lineno">   90 </span>-- The same rule the transcript's step rows apply: the last non-empty line,
+<span class="lineno">   91 </span>-- which is the @[exit code: N]@ annotation
+<span class="lineno">   92 </span>-- ('Seal.Tools.Exec.Types.formatExitResult').
+<span class="lineno">   93 </span>exitCodeAt :: Text -&gt; Maybe Int
+<span class="lineno">   94 </span><span class="decl"><span class="istickedoff">exitCodeAt text =</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">case reverse (filter (not . T.null) (map T.strip (T.lines text))) of</span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">(lastLine : _) -&gt; readCode lastLine</span>
+<span class="lineno">   97 </span><span class="spaces">    </span><span class="istickedoff">[] -&gt; Nothing</span>
+<span class="lineno">   98 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   99 </span><span class="spaces">    </span><span class="istickedoff">readCode line = case T.stripPrefix &quot;[exit code:&quot; line &gt;&gt;= T.stripSuffix &quot;]&quot; of</span>
+<span class="lineno">  100 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; Nothing</span>
+<span class="lineno">  101 </span><span class="spaces">      </span><span class="istickedoff">Just digits -&gt; readMaybe (T.unpack (T.strip digits))</span></span>
+<span class="lineno">  102 </span>
+<span class="lineno">  103 </span>-- | Adds the tally to an entry's meta, under 'countKey'. A batch that
+<span class="lineno">  104 </span>-- counted nothing leaves the map exactly as it was, so a request entry with
+<span class="lineno">  105 </span>-- no tool calls keeps an empty meta and @Nothing@ keeps meaning &quot;no tally
+<span class="lineno">  106 </span>-- recorded&quot;.
+<span class="lineno">  107 </span>withTally :: ToolTally -&gt; Map Text Value -&gt; Map Text Value
+<span class="lineno">  108 </span><span class="decl"><span class="istickedoff">withTally t meta</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">| ttOk t + ttFailed t == 0 = meta</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Map.insert (Key.toText countKey) (toJSON t) meta</span></span>
+<span class="lineno">  111 </span>
+<span class="lineno">  112 </span>-- | The tally recorded on one entry's meta. Total: anything malformed — a
+<span class="lineno">  113 </span>-- missing key, a non-object, a count that is not a non-negative integer —
+<span class="lineno">  114 </span>-- is @Nothing@ rather than an exception, so one damaged line in
+<span class="lineno">  115 </span>-- @entries.jsonl@ cannot fail a whole session listing.
+<span class="lineno">  116 </span>tallyFromMeta :: Map Text Value -&gt; Maybe ToolTally
+<span class="lineno">  117 </span><span class="decl"><span class="istickedoff">tallyFromMeta meta = do</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">Object o &lt;- Map.lookup (Key.toText countKey) meta</span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">ok &lt;- count (KeyMap.lookup (Key.fromText &quot;ok&quot;) o)</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">failed &lt;- count (KeyMap.lookup (Key.fromText &quot;failed&quot;) o)</span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">pure (ToolTally ok failed)</span>
+<span class="lineno">  122 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  123 </span><span class="spaces">    </span><span class="istickedoff">count (Just (Number n)) = toCount n</span>
+<span class="lineno">  124 </span><span class="spaces">    </span><span class="istickedoff">count _ = Nothing</span>
+<span class="lineno">  125 </span><span class="spaces">    </span><span class="istickedoff">-- A count is a non-negative whole number. Anything else (a negative, a</span>
+<span class="lineno">  126 </span><span class="spaces">    </span><span class="istickedoff">-- fraction, a string) is not a tally.</span>
+<span class="lineno">  127 </span><span class="spaces">    </span><span class="istickedoff">toCount n</span>
+<span class="lineno">  128 </span><span class="spaces">      </span><span class="istickedoff">| n &lt; 0 = Nothing</span>
+<span class="lineno">  129 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">fromIntegral i == n</span> = Just i</span>
+<span class="lineno">  130 </span><span class="spaces">      </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  131 </span><span class="spaces">      </span><span class="istickedoff">where</span>
+<span class="lineno">  132 </span><span class="spaces">        </span><span class="istickedoff">i = floor n :: Int</span></span>
+<span class="lineno">  133 </span>
+<span class="lineno">  134 </span>-- | Every batch's tally, summed: a session's figures.
+<span class="lineno">  135 </span>sumTallies :: [ToolTally] -&gt; Maybe ToolTally
+<span class="lineno">  136 </span><span class="decl"><span class="istickedoff">sumTallies [] = Nothing</span>
+<span class="lineno">  137 </span><span class="spaces"></span><span class="istickedoff">sumTallies ts = Just (foldl' add (ToolTally 0 0) ts)</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  139 </span><span class="spaces">    </span><span class="istickedoff">add a b = ToolTally (ttOk a + ttOk b) (ttFailed a + ttFailed b)</span></span>
+
+</pre>
+</body>
+</html>

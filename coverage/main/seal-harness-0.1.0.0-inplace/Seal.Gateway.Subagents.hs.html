@@ -1,0 +1,230 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The sub-agents a session started, as the panel reads them.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- A parent's children are discovered from disk — each child's @agent.json@
+<span class="lineno">    5 </span>-- lives beside its own transcript — rather than from the in-memory registry.
+<span class="lineno">    6 </span>-- The registry is empty after a gateway restart, and a run that finished
+<span class="lineno">    7 </span>-- yesterday must still be listed.
+<span class="lineno">    8 </span>--
+<span class="lineno">    9 </span>-- The walk is deliberately bounded. It is driven by a GET a client can repeat,
+<span class="lineno">   10 </span>-- so neither depth nor count may be unbounded: a pathological tree must not
+<span class="lineno">   11 </span>-- turn one request into an arbitrarily large read. Both bounds are constants
+<span class="lineno">   12 </span>-- here rather than @max_spawn_depth@ — that is a spawn-time check, and the tree
+<span class="lineno">   13 </span>-- on disk may already exceed it (the cap changed, or a config was edited).
+<span class="lineno">   14 </span>module Seal.Gateway.Subagents
+<span class="lineno">   15 </span>  ( SubagentRow (..)
+<span class="lineno">   16 </span>  , SubagentList (..)
+<span class="lineno">   17 </span>  , subagentRows
+<span class="lineno">   18 </span>  , subagentListing
+<span class="lineno">   19 </span>  , subagentDepthCap
+<span class="lineno">   20 </span>  , subagentCountCap
+<span class="lineno">   21 </span>  ) where
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>import Control.Exception (SomeException, try)
+<span class="lineno">   24 </span>import Control.Monad (filterM, forM)
+<span class="lineno">   25 </span>import Data.List (sortOn)
+<span class="lineno">   26 </span>import Data.Either (fromRight)
+<span class="lineno">   27 </span>import Data.Maybe (catMaybes, mapMaybe)
+<span class="lineno">   28 </span>import Data.Ord (Down (..))
+<span class="lineno">   29 </span>import Data.Text (Text)
+<span class="lineno">   30 </span>import Data.Text qualified as T
+<span class="lineno">   31 </span>import Data.Time (UTCTime)
+<span class="lineno">   32 </span>import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
+<span class="lineno">   33 </span>import System.FilePath ((&lt;/&gt;))
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>import Katip (Severity (..), ls)
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>import Seal.Agent.Runtime.AgentRecord
+<span class="lineno">   38 </span>  ( Activity (..), AgentRecord (..), AgentState (..), readAgentRecord )
+<span class="lineno">   39 </span>import Seal.Config.Paths (SealPaths, SessionLocation (..), locateSession)
+<span class="lineno">   40 </span>import Seal.Core.Types (SessionId, mkSessionId, sessionIdText)
+<span class="lineno">   41 </span>import Seal.Logging.Global (globalLogIO)
+<span class="lineno">   42 </span>
+<span class="lineno">   43 </span>-- | How deep the walk goes below the session it was asked about: a child is
+<span class="lineno">   44 </span>-- depth 1, a grandchild depth 2. Three is where delegation stops spawning, but
+<span class="lineno">   45 </span>-- this bounds the READ, which is a separate question from what spawning allows.
+<span class="lineno">   46 </span>subagentDepthCap :: Int
+<span class="lineno">   47 </span><span class="decl"><span class="istickedoff">subagentDepthCap = 3</span></span>
+<span class="lineno">   48 </span>
+<span class="lineno">   49 </span>-- | How many rows one response may carry.
+<span class="lineno">   50 </span>subagentCountCap :: Int
+<span class="lineno">   51 </span><span class="decl"><span class="istickedoff">subagentCountCap = 200</span></span>
+<span class="lineno">   52 </span>
+<span class="lineno">   53 </span>-- | One row of the panel.
+<span class="lineno">   54 </span>--
+<span class="lineno">   55 </span>-- Every field is one the requirements list for a row, or one the frontend needs
+<span class="lineno">   56 </span>-- to address it. @steps@ and per-row token counts are absent on purpose:
+<span class="lineno">   57 </span>-- nothing persists a step count, and the requirements ask for those only on the
+<span class="lineno">   58 </span>-- child's own page, which computes them on load from the child's
+<span class="lineno">   59 </span>-- @entries.jsonl@.
+<span class="lineno">   60 </span>data SubagentRow = SubagentRow
+<span class="lineno">   61 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunAgent</span></span></span>      :: !Text
+<span class="lineno">   62 </span>    -- ^ the agent-def id this run was spawned from
+<span class="lineno">   63 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunChild</span></span></span>      :: !SessionId
+<span class="lineno">   64 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunParent</span></span></span>     :: !SessionId
+<span class="lineno">   65 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunDepth</span></span></span>      :: !Int
+<span class="lineno">   66 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunState</span></span></span>      :: !AgentState
+<span class="lineno">   67 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunStartedAt</span></span></span>  :: !UTCTime
+<span class="lineno">   68 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunEndedAt</span></span></span>    :: !(Maybe UTCTime)
+<span class="lineno">   69 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunCause</span></span></span>      :: !(Maybe Text)
+<span class="lineno">   70 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunProvider</span></span></span>   :: !(Maybe Text)
+<span class="lineno">   71 </span>    -- ^ what it ran on: known from spawn onward, and what a failed row must
+<span class="lineno">   72 </span>    -- name so a person can act on it
+<span class="lineno">   73 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunModel</span></span></span>      :: !(Maybe Text)
+<span class="lineno">   74 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunActivity</span></span></span>   :: !(Maybe Activity)
+<span class="lineno">   75 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">srRunTranscript</span></span></span> :: !Bool
+<span class="lineno">   76 </span>    -- ^ whether the child's transcript is still on disk. A row whose transcript
+<span class="lineno">   77 </span>    -- is gone is still listed: it ran, and its absence is information.
+<span class="lineno">   78 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   79 </span>
+<span class="lineno">   80 </span>-- | The rows plus whether the walk hit a bound. A client must be told when it
+<span class="lineno">   81 </span>-- is seeing a truncated list, or a missing agent looks like an agent that never
+<span class="lineno">   82 </span>-- ran.
+<span class="lineno">   83 </span>data SubagentList = SubagentList
+<span class="lineno">   84 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">slRows</span></span></span>      :: ![SubagentRow]
+<span class="lineno">   85 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">slTruncated</span></span></span> :: !Bool
+<span class="lineno">   86 </span>    -- ^ a bound stopped the walk before the tree was exhausted
+<span class="lineno">   87 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   88 </span>
+<span class="lineno">   89 </span>-- | Every descendant of @sid@, grouped by depth (shallowest first) and, within
+<span class="lineno">   90 </span>-- a depth, most recently started first.
+<span class="lineno">   91 </span>--
+<span class="lineno">   92 </span>-- The shape is depth-grouped because the panel nests a child under the agent
+<span class="lineno">   93 </span>-- that started it, and a parent always sorts before its own children. Use
+<span class="lineno">   94 </span>-- 'subagentRows' when the truncation flag is not needed.
+<span class="lineno">   95 </span>subagentRows :: SealPaths -&gt; SessionId -&gt; IO [SubagentRow]
+<span class="lineno">   96 </span><span class="decl"><span class="istickedoff">subagentRows paths root = slRows &lt;$&gt; subagentListing paths root</span></span>
+<span class="lineno">   97 </span>
+<span class="lineno">   98 </span>-- | The walk, reporting whether a bound stopped it.
+<span class="lineno">   99 </span>subagentListing :: SealPaths -&gt; SessionId -&gt; IO SubagentList
+<span class="lineno">  100 </span><span class="decl"><span class="istickedoff">subagentListing paths root = go 1 [root] []</span>
+<span class="lineno">  101 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  102 </span><span class="spaces">    </span><span class="istickedoff">-- Bounded twice: by depth (the loop cannot run deeper than the cap) and by</span>
+<span class="lineno">  103 </span><span class="spaces">    </span><span class="istickedoff">-- count (once enough rows are gathered, the walk stops rather than reading</span>
+<span class="lineno">  104 </span><span class="spaces">    </span><span class="istickedoff">-- the rest of the tree). The count check is on the accumulated total, not</span>
+<span class="lineno">  105 </span><span class="spaces">    </span><span class="istickedoff">-- per level, so a wide tree cannot overshoot.</span>
+<span class="lineno">  106 </span><span class="spaces">    </span><span class="istickedoff">go depth frontier acc</span>
+<span class="lineno">  107 </span><span class="spaces">      </span><span class="istickedoff">| length acc &gt;= subagentCountCap = pure (cut True acc)</span>
+<span class="lineno">  108 </span><span class="spaces">      </span><span class="istickedoff">| depth &gt; subagentDepthCap       = pure (cut (not (null frontier)) acc)</span>
+<span class="lineno">  109 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">null frontier</span>                  = <span class="nottickedoff">pure (cut False acc)</span></span>
+<span class="lineno">  110 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  111 </span><span class="spaces">          </span><span class="istickedoff">level &lt;- concat &lt;$&gt; mapM (childRows depth) frontier</span>
+<span class="lineno">  112 </span><span class="spaces">          </span><span class="istickedoff">if null level</span>
+<span class="lineno">  113 </span><span class="spaces">            </span><span class="istickedoff">then pure (cut False acc)</span>
+<span class="lineno">  114 </span><span class="spaces">            </span><span class="istickedoff">else go (depth + 1) (map srRunChild level) (reverse level ++ acc)</span>
+<span class="lineno">  115 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  116 </span><span class="spaces">    </span><span class="istickedoff">-- The walk stops as soon as it HAS enough; this is the belt-and-braces cut</span>
+<span class="lineno">  117 </span><span class="spaces">    </span><span class="istickedoff">-- for the level that took it past the cap. Either way the flag records that</span>
+<span class="lineno">  118 </span><span class="spaces">    </span><span class="istickedoff">-- the client is not seeing the whole tree.</span>
+<span class="lineno">  119 </span><span class="spaces">    </span><span class="istickedoff">cut stopped acc = SubagentList</span>
+<span class="lineno">  120 </span><span class="spaces">      </span><span class="istickedoff">{ slRows      = take subagentCountCap (reverse acc)</span>
+<span class="lineno">  121 </span><span class="spaces">      </span><span class="istickedoff">, slTruncated = stopped || length acc &gt; subagentCountCap</span>
+<span class="lineno">  122 </span><span class="spaces">      </span><span class="istickedoff">}</span>
+<span class="lineno">  123 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  124 </span><span class="spaces">    </span><span class="istickedoff">childRows depth parent = do</span>
+<span class="lineno">  125 </span><span class="spaces">      </span><span class="istickedoff">mParentDir &lt;- parentDirOf parent</span>
+<span class="lineno">  126 </span><span class="spaces">      </span><span class="istickedoff">case mParentDir of</span>
+<span class="lineno">  127 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; pure []</span>
+<span class="lineno">  128 </span><span class="spaces">        </span><span class="istickedoff">Just pdir -&gt; do</span>
+<span class="lineno">  129 </span><span class="spaces">          </span><span class="istickedoff">childSids &lt;- childSessionsIn pdir</span>
+<span class="lineno">  130 </span><span class="spaces">          </span><span class="istickedoff">rows &lt;- forM childSids $ \childSid -&gt; do</span>
+<span class="lineno">  131 </span><span class="spaces">            </span><span class="istickedoff">mRec &lt;- readAgentRecordSafe pdir childSid</span>
+<span class="lineno">  132 </span><span class="spaces">            </span><span class="istickedoff">case mRec of</span>
+<span class="lineno">  133 </span><span class="spaces">              </span><span class="istickedoff">Nothing -&gt; pure Nothing</span>
+<span class="lineno">  134 </span><span class="spaces">              </span><span class="istickedoff">Just rec -&gt; do</span>
+<span class="lineno">  135 </span><span class="spaces">                </span><span class="istickedoff">-- The child dir is directly under the parent's, so it is</span>
+<span class="lineno">  136 </span><span class="spaces">                </span><span class="istickedoff">-- derived, not re-located: locating per child would scan the</span>
+<span class="lineno">  137 </span><span class="spaces">                </span><span class="istickedoff">-- whole sessions tree once per row.</span>
+<span class="lineno">  138 </span><span class="spaces">                </span><span class="istickedoff">hasTranscript &lt;- anyTranscriptIn (childDirUnder pdir childSid)</span>
+<span class="lineno">  139 </span><span class="spaces">                </span><span class="istickedoff">pure (Just SubagentRow</span>
+<span class="lineno">  140 </span><span class="spaces">                  </span><span class="istickedoff">{ srRunAgent      = arAgent rec</span>
+<span class="lineno">  141 </span><span class="spaces">                  </span><span class="istickedoff">, srRunChild      = childSid</span>
+<span class="lineno">  142 </span><span class="spaces">                  </span><span class="istickedoff">, srRunParent     = parent</span>
+<span class="lineno">  143 </span><span class="spaces">                  </span><span class="istickedoff">, srRunDepth      = depth</span>
+<span class="lineno">  144 </span><span class="spaces">                  </span><span class="istickedoff">, srRunState      = arState rec</span>
+<span class="lineno">  145 </span><span class="spaces">                  </span><span class="istickedoff">, srRunStartedAt  = arStartedAt rec</span>
+<span class="lineno">  146 </span><span class="spaces">                  </span><span class="istickedoff">, srRunEndedAt    = arEndedAt rec</span>
+<span class="lineno">  147 </span><span class="spaces">                  </span><span class="istickedoff">, srRunCause      = arCause rec</span>
+<span class="lineno">  148 </span><span class="spaces">                  </span><span class="istickedoff">, srRunProvider   = arProvider rec</span>
+<span class="lineno">  149 </span><span class="spaces">                  </span><span class="istickedoff">, srRunModel      = arModel rec</span>
+<span class="lineno">  150 </span><span class="spaces">                  </span><span class="istickedoff">, srRunActivity   = arActivity rec</span>
+<span class="lineno">  151 </span><span class="spaces">                  </span><span class="istickedoff">, srRunTranscript = hasTranscript</span>
+<span class="lineno">  152 </span><span class="spaces">                  </span><span class="istickedoff">})</span>
+<span class="lineno">  153 </span><span class="spaces">          </span><span class="istickedoff">pure (sortOn (Down . srRunStartedAt) (catMaybes rows))</span>
+<span class="lineno">  154 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  155 </span><span class="spaces">    </span><span class="istickedoff">parentDirOf sid = do</span>
+<span class="lineno">  156 </span><span class="spaces">      </span><span class="istickedoff">loc &lt;- locateSession paths sid</span>
+<span class="lineno">  157 </span><span class="spaces">      </span><span class="istickedoff">pure $ case loc of</span>
+<span class="lineno">  158 </span><span class="spaces">        </span><span class="istickedoff">Located d -&gt; Just d</span>
+<span class="lineno">  159 </span><span class="spaces">        </span><span class="istickedoff">_         -&gt; Nothing</span></span>
+<span class="lineno">  160 </span>
+<span class="lineno">  161 </span>-- | The child session ids directly under a parent's @agents\/@ dir.
+<span class="lineno">  162 </span>--
+<span class="lineno">  163 </span>-- The parent's directory is resolved ONCE by 'locateSession' in the caller and
+<span class="lineno">  164 </span>-- passed in, so this is one @listDirectory@ per parent rather than one tree
+<span class="lineno">  165 </span>-- scan per child. Directory names are re-validated with 'mkSessionId', so no raw
+<span class="lineno">  166 </span>-- text from the filesystem reaches a path.
+<span class="lineno">  167 </span>childSessionsIn :: FilePath -&gt; IO [SessionId]
+<span class="lineno">  168 </span><span class="decl"><span class="istickedoff">childSessionsIn parentDir = do</span>
+<span class="lineno">  169 </span><span class="spaces">  </span><span class="istickedoff">let agentsDir = parentDir &lt;/&gt; &quot;agents&quot;</span>
+<span class="lineno">  170 </span><span class="spaces">  </span><span class="istickedoff">exists &lt;- doesDirectoryExist agentsDir</span>
+<span class="lineno">  171 </span><span class="spaces">  </span><span class="istickedoff">if not exists</span>
+<span class="lineno">  172 </span><span class="spaces">    </span><span class="istickedoff">then pure []</span>
+<span class="lineno">  173 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  174 </span><span class="spaces">      </span><span class="istickedoff">eEntries &lt;- try (listDirectory agentsDir) :: IO (Either SomeException [FilePath])</span>
+<span class="lineno">  175 </span><span class="spaces">      </span><span class="istickedoff">case eEntries of</span>
+<span class="lineno">  176 </span><span class="spaces">        </span><span class="istickedoff">Left e -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">  177 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">globalLogIO WarningS (ls (&quot;[subagents] listing &quot; &lt;&gt; T.pack agentsDir &lt;&gt; &quot; failed: &quot; &lt;&gt; T.pack (show e)))</span></span>
+<span class="lineno">  178 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">pure []</span></span>
+<span class="lineno">  179 </span><span class="spaces">        </span><span class="istickedoff">Right entries -&gt; do</span>
+<span class="lineno">  180 </span><span class="spaces">          </span><span class="istickedoff">let kids = mapMaybe (either <span class="nottickedoff">(const Nothing)</span> Just . mkSessionId . T.pack) entries</span>
+<span class="lineno">  181 </span><span class="spaces">          </span><span class="istickedoff">filterM (doesDirectoryExist . childDirUnder parentDir) kids</span></span>
+<span class="lineno">  182 </span>
+<span class="lineno">  183 </span>-- | Read a child's @agent.json@, tolerating a missing or corrupt one.
+<span class="lineno">  184 </span>--
+<span class="lineno">  185 </span>-- A corrupt record must not fail the whole list, and the @agents\/@ dir may hold
+<span class="lineno">  186 </span>-- a directory from a spawn that never reached the point of writing one — the
+<span class="lineno">  187 </span>-- provider-resolution failure path creates the dir first. Neither is an error
+<span class="lineno">  188 </span>-- worth surfacing per row.
+<span class="lineno">  189 </span>readAgentRecordSafe :: FilePath -&gt; SessionId -&gt; IO (Maybe AgentRecord)
+<span class="lineno">  190 </span><span class="decl"><span class="istickedoff">readAgentRecordSafe parentDir child = do</span>
+<span class="lineno">  191 </span><span class="spaces">  </span><span class="istickedoff">e &lt;- try (readAgentRecord (childDirUnder parentDir child))</span>
+<span class="lineno">  192 </span><span class="spaces">         </span><span class="istickedoff">:: IO (Either SomeException (Maybe AgentRecord))</span>
+<span class="lineno">  193 </span><span class="spaces">  </span><span class="istickedoff">-- A throw and an absent record both mean no row.</span>
+<span class="lineno">  194 </span><span class="spaces">  </span><span class="istickedoff">pure (fromRight <span class="nottickedoff">Nothing</span> e)</span></span>
+<span class="lineno">  195 </span>
+<span class="lineno">  196 </span>-- | A child's directory, given its parent's REAL directory.
+<span class="lineno">  197 </span>childDirUnder :: FilePath -&gt; SessionId -&gt; FilePath
+<span class="lineno">  198 </span><span class="decl"><span class="istickedoff">childDirUnder parentDir child =</span>
+<span class="lineno">  199 </span><span class="spaces">  </span><span class="istickedoff">parentDir &lt;/&gt; &quot;agents&quot; &lt;/&gt; T.unpack (sessionIdText child)</span></span>
+<span class="lineno">  200 </span>
+<span class="lineno">  201 </span>-- | Either transcript file counts: a child running the current writer has
+<span class="lineno">  202 </span>-- @conversation.jsonl@, an older one may have only the legacy file.
+<span class="lineno">  203 </span>anyTranscriptIn :: FilePath -&gt; IO Bool
+<span class="lineno">  204 </span><span class="decl"><span class="istickedoff">anyTranscriptIn dir = do</span>
+<span class="lineno">  205 </span><span class="spaces">  </span><span class="istickedoff">conv &lt;- doesFileExist (dir &lt;/&gt; &quot;conversation.jsonl&quot;)</span>
+<span class="lineno">  206 </span><span class="spaces">  </span><span class="istickedoff">legacy &lt;- doesFileExist (dir &lt;/&gt; &quot;transcript.jsonl&quot;)</span>
+<span class="lineno">  207 </span><span class="spaces">  </span><span class="istickedoff">pure (conv || legacy)</span></span>
+
+</pre>
+</body>
+</html>

@@ -1,0 +1,154 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE DeriveAnyClass #-}
+<span class="lineno">    2 </span>{-# LANGUAGE DeriveGeneric #-}
+<span class="lineno">    3 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    4 </span>-- | The validated 'TabIndex' (0..655) — the single index type reused
+<span class="lineno">    5 </span>-- everywhere (TabList slots, /N routing, /tab close &lt;N&gt;, /tab focus &lt;N&gt;).
+<span class="lineno">    6 </span>-- Smart-constructed so an out-of-range index fails to compile into any path.
+<span class="lineno">    7 </span>-- Plus 'TabKind', the closed enumeration of tab kinds.
+<span class="lineno">    8 </span>--
+<span class="lineno">    9 </span>-- Canonical home for the gateway API contract; 'Seal.Handles.Tab' in the
+<span class="lineno">   10 </span>-- server re-exports from here.
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- The terse spelling of an index (@'tabIndexToText'@) is one character
+<span class="lineno">   13 </span>-- (@0-9a-z@) for the first 36, then two characters. A two-character id
+<span class="lineno">   14 </span>-- ALWAYS contains a digit, so it can never be an English word: no
+<span class="lineno">   15 </span>-- @\/\&lt;word\&gt;@ command can be shadowed by a tab address, and no command
+<span class="lineno">   16 </span>-- name can be read as a tab (36*36 - 26*26 = 620 two-character ids,
+<span class="lineno">   17 </span>-- 656 slots in all).
+<span class="lineno">   18 </span>module Seal.Gateway.Types.Tab
+<span class="lineno">   19 </span>  ( TabIndex (..)
+<span class="lineno">   20 </span>  , mkTabIndex
+<span class="lineno">   21 </span>  , tabIndexToInt
+<span class="lineno">   22 </span>  , tabIndexToText
+<span class="lineno">   23 </span>  , tabIndexFromText
+<span class="lineno">   24 </span>  , maxTabIndex
+<span class="lineno">   25 </span>  , maxTabCount
+<span class="lineno">   26 </span>  , TabKind (..)
+<span class="lineno">   27 </span>  ) where
+<span class="lineno">   28 </span>
+<span class="lineno">   29 </span>import Data.Aeson (FromJSON, ToJSON)
+<span class="lineno">   30 </span>import Data.Text (Text)
+<span class="lineno">   31 </span>import Data.Text qualified as T
+<span class="lineno">   32 </span>import GHC.Generics (Generic)
+<span class="lineno">   33 </span>
+<span class="lineno">   34 </span>-- | The characters a tab id is spelled with, in value order: @0@-@9@ then
+<span class="lineno">   35 </span>-- @a@-@z@.
+<span class="lineno">   36 </span>tabAlphabet :: Text
+<span class="lineno">   37 </span><span class="decl"><span class="istickedoff">tabAlphabet = &quot;0123456789abcdefghijklmnopqrstuvwxyz&quot;</span></span>
+<span class="lineno">   38 </span>
+<span class="lineno">   39 </span>alphabetSize :: Int
+<span class="lineno">   40 </span><span class="decl"><span class="istickedoff">alphabetSize = T.length tabAlphabet</span></span>  -- 36
+<span class="lineno">   41 </span>
+<span class="lineno">   42 </span>-- | How many single-character ids there are: @0-9a-z@ = 36 (indices 0..35).
+<span class="lineno">   43 </span>singleCharCount :: Int
+<span class="lineno">   44 </span><span class="decl"><span class="istickedoff">singleCharCount = alphabetSize</span></span>
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>-- | How many digit-bearing two-character ids there are: every pair over the
+<span class="lineno">   47 </span>-- alphabet that contains at least one digit = 36*36 - 26*26 = 620.
+<span class="lineno">   48 </span>twoCharCount :: Int
+<span class="lineno">   49 </span><span class="decl"><span class="istickedoff">twoCharCount = alphabetSize * alphabetSize - (alphabetSize - 10) * (alphabetSize - 10)</span></span>
+<span class="lineno">   50 </span>
+<span class="lineno">   51 </span>-- | The maximum tab index (0-based): 655. 656 slots total.
+<span class="lineno">   52 </span>maxTabIndex :: Int
+<span class="lineno">   53 </span><span class="decl"><span class="istickedoff">maxTabIndex = singleCharCount + twoCharCount - 1</span></span>
+<span class="lineno">   54 </span>
+<span class="lineno">   55 </span>-- | How many tabs the list can hold ('maxTabIndex' + 1).
+<span class="lineno">   56 </span>maxTabCount :: Int
+<span class="lineno">   57 </span><span class="decl"><span class="istickedoff">maxTabCount = maxTabIndex + 1</span></span>
+<span class="lineno">   58 </span>
+<span class="lineno">   59 </span>-- | A validated tab index: 0..655 (the terse grammar maps 0-9a-z to 0..35,
+<span class="lineno">   60 </span>-- then the 620 two-character digit-bearing ids to 36..655).
+<span class="lineno">   61 </span>-- Smart-constructed; the predicate rejects &lt;0 and &gt;655.
+<span class="lineno">   62 </span>newtype TabIndex = TabIndex Int
+<span class="lineno">   63 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Ord</span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">   64 </span>  deriving anyclass (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON</span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff">FromJSON</span></span></span></span></span></span>)
+<span class="lineno">   65 </span>
+<span class="lineno">   66 </span>mkTabIndex :: Int -&gt; Either Text TabIndex
+<span class="lineno">   67 </span><span class="decl"><span class="istickedoff">mkTabIndex n</span>
+<span class="lineno">   68 </span><span class="spaces">  </span><span class="istickedoff">| n &lt; 0           = Left <span class="nottickedoff">(&quot;tab index out of range: &quot; &lt;&gt; T.pack (show n))</span></span>
+<span class="lineno">   69 </span><span class="spaces">  </span><span class="istickedoff">| n &gt; maxTabIndex = Left <span class="nottickedoff">(&quot;tab index out of range: &quot; &lt;&gt; T.pack (show n))</span></span>
+<span class="lineno">   70 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span>       = Right (TabIndex n)</span></span>
+<span class="lineno">   71 </span>
+<span class="lineno">   72 </span>tabIndexToInt :: TabIndex -&gt; Int
+<span class="lineno">   73 </span><span class="decl"><span class="istickedoff">tabIndexToInt (TabIndex n) = n</span></span>
+<span class="lineno">   74 </span>
+<span class="lineno">   75 </span>-- | The alphabet position of a tab char, or 'Nothing' for anything else.
+<span class="lineno">   76 </span>alphabetIndex :: Char -&gt; Maybe Int
+<span class="lineno">   77 </span><span class="decl"><span class="istickedoff">alphabetIndex c = T.findIndex (== c) tabAlphabet</span></span>
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>-- | The char at an alphabet position.
+<span class="lineno">   80 </span>alphabetChar :: Int -&gt; Char
+<span class="lineno">   81 </span><span class="decl"><span class="istickedoff">alphabetChar n = T.index tabAlphabet n</span></span>
+<span class="lineno">   82 </span>
+<span class="lineno">   83 </span>-- | The terse spelling of a tab index: one character for 0..35 (@0@..@9@,
+<span class="lineno">   84 </span>-- @a@..@z@), else two characters of which at least one is a digit.
+<span class="lineno">   85 </span>tabIndexToText :: TabIndex -&gt; Text
+<span class="lineno">   86 </span><span class="decl"><span class="istickedoff">tabIndexToText (TabIndex n)</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">| n &lt; singleCharCount = T.singleton (alphabetChar n)</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">   89 </span><span class="spaces">      </span><span class="istickedoff">let (a, b) = twoCharAt (n - singleCharCount)</span>
+<span class="lineno">   90 </span><span class="spaces">      </span><span class="istickedoff">in T.pack [alphabetChar a, alphabetChar b]</span></span>
+<span class="lineno">   91 </span>
+<span class="lineno">   92 </span>-- | Split a two-character id's offset (0..619) into its two alphabet
+<span class="lineno">   93 </span>-- positions. First character a digit (36 choices of second), else the second
+<span class="lineno">   94 </span>-- character a digit (10 choices, first is one of 26 letters).
+<span class="lineno">   95 </span>twoCharAt :: Int -&gt; (Int, Int)
+<span class="lineno">   96 </span><span class="decl"><span class="istickedoff">twoCharAt m</span>
+<span class="lineno">   97 </span><span class="spaces">  </span><span class="istickedoff">| m &lt; 10 * alphabetSize = (m `div` alphabetSize, m `mod` alphabetSize)</span>
+<span class="lineno">   98 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">   99 </span><span class="spaces">      </span><span class="istickedoff">let k = m - 10 * alphabetSize</span>
+<span class="lineno">  100 </span><span class="spaces">      </span><span class="istickedoff">in (10 + k `div` 10, k `mod` 10)</span></span>
+<span class="lineno">  101 </span>
+<span class="lineno">  102 </span>-- | The offset of a valid two-character pair, or 'Nothing' when neither
+<span class="lineno">  103 </span>-- character is a digit. Inverse of 'twoCharAt'.
+<span class="lineno">  104 </span>twoCharOffset :: Int -&gt; Int -&gt; Maybe Int
+<span class="lineno">  105 </span><span class="decl"><span class="istickedoff">twoCharOffset a b</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">a &lt; 0 || b &lt; 0 || a &gt;= alphabetSize || b &gt;= alphabetSize</span> = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">| a &lt; 10    = Just (a * alphabetSize + b)</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">| b &lt; 10    = Just (10 * alphabetSize + (a - 10) * 10 + b)</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Nothing</span></span>  -- two letters: a word, never a tab id
+<span class="lineno">  110 </span>
+<span class="lineno">  111 </span>-- | Parse a tab id: one character of the alphabet, or two of which at least
+<span class="lineno">  112 </span>-- one is a digit. Case-insensitive, and tolerant of surrounding whitespace (a
+<span class="lineno">  113 </span>-- chat line carries its own trailing @\n@). 'Left' for anything else —
+<span class="lineno">  114 </span>-- including a two-letter word, so no @\/\&lt;word\&gt;@ command can be read as a
+<span class="lineno">  115 </span>-- tab.
+<span class="lineno">  116 </span>tabIndexFromText :: Text -&gt; Either Text TabIndex
+<span class="lineno">  117 </span><span class="decl"><span class="istickedoff">tabIndexFromText raw =</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">case T.unpack (T.toCaseFold (T.strip raw)) of</span>
+<span class="lineno">  119 </span><span class="spaces">    </span><span class="istickedoff">[c] -&gt; maybe bad mkTabIndex (alphabetIndex c)</span>
+<span class="lineno">  120 </span><span class="spaces">    </span><span class="istickedoff">[c1, c2] -&gt; case (alphabetIndex c1, alphabetIndex c2) of</span>
+<span class="lineno">  121 </span><span class="spaces">      </span><span class="istickedoff">(Just a, Just b) -&gt; maybe bad (mkTabIndex . (+ singleCharCount)) (twoCharOffset a b)</span>
+<span class="lineno">  122 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">bad</span></span>
+<span class="lineno">  123 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; bad</span>
+<span class="lineno">  124 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  125 </span><span class="spaces">    </span><span class="istickedoff">bad = Left <span class="nottickedoff">(&quot;not a tab id: &quot; &lt;&gt; T.strip raw)</span></span></span>
+<span class="lineno">  126 </span>
+<span class="lineno">  127 </span>-- | The closed enumeration of tab kinds.
+<span class="lineno">  128 </span>data TabKind
+<span class="lineno">  129 </span>  = KindAi | KindProvider | KindHarness | KindShell | KindSsh | KindTmux
+<span class="lineno">  130 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Enum</span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Bounded</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Generic</span></span></span></span>)
+<span class="lineno">  131 </span>  deriving anyclass (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON</span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff">FromJSON</span></span></span></span></span></span>)
+
+</pre>
+</body>
+</html>

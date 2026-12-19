@@ -1,0 +1,164 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Bounded frame reading for signal-cli's JSON-RPC pipe.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- signal-cli answers @getAttachment@ with @{data: &lt;base64&gt;}@ — a 20 MiB file
+<span class="lineno">    5 </span>-- is ~28 MiB of base64 on the same pipe that carries every inbound message and
+<span class="lineno">    6 </span>-- every RPC response. 'System.IO.hGetLine' buffers to the newline and returns a
+<span class="lineno">    7 </span>-- 'String', so a hostile or malformed value is already ~300-450 MB of GHC heap
+<span class="lineno">    8 </span>-- by the time any parser could reject it. The ceiling therefore has to live in
+<span class="lineno">    9 </span>-- the reader, in bytes, before a line becomes a 'String'.
+<span class="lineno">   10 </span>--
+<span class="lineno">   11 </span>-- A frame over the limit is DISCARDED to its next newline and reported as
+<span class="lineno">   12 </span>-- 'Left'. The reader then carries on with the following frame: this pipe is the
+<span class="lineno">   13 </span>-- only source of both inbound messages and RPC responses, so one bad frame must
+<span class="lineno">   14 </span>-- not kill the channel.
+<span class="lineno">   15 </span>--
+<span class="lineno">   16 </span>-- The reader is a small mutable value rather than a bare @Handle -&gt; IO@
+<span class="lineno">   17 </span>-- function because reads arrive in chunks, and a chunk routinely contains the
+<span class="lineno">   18 </span>-- end of one frame and the start of the next. The bytes after a newline are
+<span class="lineno">   19 </span>-- carried forward to the next call rather than dropped.
+<span class="lineno">   20 </span>module Seal.Channels.Chat.Frame
+<span class="lineno">   21 </span>  ( maxFrameBytes
+<span class="lineno">   22 </span>  , FrameReader
+<span class="lineno">   23 </span>  , newFrameReader
+<span class="lineno">   24 </span>  , readFrame
+<span class="lineno">   25 </span>  , FrameError (..)
+<span class="lineno">   26 </span>  , isFatalFrameError
+<span class="lineno">   27 </span>  ) where
+<span class="lineno">   28 </span>
+<span class="lineno">   29 </span>import Control.Exception (IOException, try)
+<span class="lineno">   30 </span>import Data.ByteString (ByteString)
+<span class="lineno">   31 </span>import Data.ByteString qualified as BS
+<span class="lineno">   32 </span>import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+<span class="lineno">   33 </span>import Data.Text (Text)
+<span class="lineno">   34 </span>import Data.Text qualified as T
+<span class="lineno">   35 </span>import System.IO (Handle)
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>-- | The largest frame the reader will hold: 32 MiB.
+<span class="lineno">   38 </span>--
+<span class="lineno">   39 </span>-- Covers a 20 MiB attachment as base64 (4/3 x 20971520 = 27.96 MiB) plus the
+<span class="lineno">   40 </span>-- JSON-RPC envelope. Deliberately below the upload route's 200 MiB ceiling:
+<span class="lineno">   41 </span>-- this is the transport budget for one line on the demux pipe, not the store
+<span class="lineno">   42 </span>-- budget for a file. An operator who raises @maxFileMb@ past ~24 MB gets a
+<span class="lineno">   43 </span>-- reported fetch failure rather than a reader that can be made to allocate
+<span class="lineno">   44 </span>-- arbitrarily.
+<span class="lineno">   45 </span>maxFrameBytes :: Int
+<span class="lineno">   46 </span><span class="decl"><span class="istickedoff">maxFrameBytes = 32 * 1024 * 1024</span></span>
+<span class="lineno">   47 </span>
+<span class="lineno">   48 </span>-- | A line reader that carries the tail of one chunk into the next frame.
+<span class="lineno">   49 </span>data FrameReader = FrameReader
+<span class="lineno">   50 </span>  { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_frHandle</span></span></span> :: !Handle
+<span class="lineno">   51 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_frCarry</span></span></span>  :: !(IORef ByteString)
+<span class="lineno">   52 </span>    -- ^ Bytes read but not yet returned: either the start of the next frame,
+<span class="lineno">   53 </span>    -- or (after an over-limit frame) the remainder of the one we discarded.
+<span class="lineno">   54 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_frLimit</span></span></span>  :: !Int
+<span class="lineno">   55 </span>  }
+<span class="lineno">   56 </span>
+<span class="lineno">   57 </span>-- | A reader over @h@ that refuses a frame longer than @limit@ bytes.
+<span class="lineno">   58 </span>newFrameReader :: Int -&gt; Handle -&gt; IO FrameReader
+<span class="lineno">   59 </span><span class="decl"><span class="istickedoff">newFrameReader limit h = FrameReader h &lt;$&gt; newIORef BS.empty &lt;*&gt; pure limit</span></span>
+<span class="lineno">   60 </span>
+<span class="lineno">   61 </span>-- | Why a frame could not be returned.
+<span class="lineno">   62 </span>--
+<span class="lineno">   63 </span>-- The distinction matters to the caller. An over-limit frame is discarded and
+<span class="lineno">   64 </span>-- the pipe is still usable, so the reader must carry on with the next frame. A
+<span class="lineno">   65 </span>-- closed pipe or a read error is the end, and the reader must stop.
+<span class="lineno">   66 </span>data FrameError
+<span class="lineno">   67 </span>  = FrameOverLimit !Int
+<span class="lineno">   68 </span>    -- ^ The frame passed the limit. Its remainder has already been discarded,
+<span class="lineno">   69 </span>    -- so the next 'readFrame' starts on a fresh frame.
+<span class="lineno">   70 </span>  | FrameEof
+<span class="lineno">   71 </span>  | FrameReadFailed !Text
+<span class="lineno">   72 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   73 </span>
+<span class="lineno">   74 </span>-- | 'True' when the caller should stop reading. An over-limit frame is not
+<span class="lineno">   75 </span>-- fatal — discarding it rather than trusting it is the whole point.
+<span class="lineno">   76 </span>isFatalFrameError :: FrameError -&gt; Bool
+<span class="lineno">   77 </span><span class="decl"><span class="istickedoff">isFatalFrameError (FrameOverLimit _) = False</span>
+<span class="lineno">   78 </span><span class="spaces"></span><span class="istickedoff">isFatalFrameError FrameEof = True</span>
+<span class="lineno">   79 </span><span class="spaces"></span><span class="istickedoff">isFatalFrameError (FrameReadFailed _) = True</span></span>
+<span class="lineno">   80 </span>
+<span class="lineno">   81 </span>-- | One frame, without its trailing newline.
+<span class="lineno">   82 </span>--
+<span class="lineno">   83 </span>-- Over-limit, EOF and read failure are distinguished ('FrameError') because an
+<span class="lineno">   84 </span>-- over-limit frame is recoverable: it is discarded to its next newline and the
+<span class="lineno">   85 </span>-- following frame is read normally.
+<span class="lineno">   86 </span>readFrame :: FrameReader -&gt; IO (Either FrameError ByteString)
+<span class="lineno">   87 </span><span class="decl"><span class="istickedoff">readFrame (FrameReader h carryRef limit) = fill</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   89 </span><span class="spaces">    </span><span class="istickedoff">chunkSize = 64 * 1024</span>
+<span class="lineno">   90 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">   91 </span><span class="spaces">    </span><span class="istickedoff">-- Fill the carry until it holds a newline, or EOF, or provably exceeds</span>
+<span class="lineno">   92 </span><span class="spaces">    </span><span class="istickedoff">-- the limit. Every exit from here either returns a frame or leaves the</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff">-- carry positioned at the start of the NEXT frame.</span>
+<span class="lineno">   94 </span><span class="spaces">    </span><span class="istickedoff">fill = do</span>
+<span class="lineno">   95 </span><span class="spaces">      </span><span class="istickedoff">buf &lt;- readIORef carryRef</span>
+<span class="lineno">   96 </span><span class="spaces">      </span><span class="istickedoff">case BS.elemIndex 10 buf of</span>
+<span class="lineno">   97 </span><span class="spaces">        </span><span class="istickedoff">Just i -&gt; do</span>
+<span class="lineno">   98 </span><span class="spaces">          </span><span class="istickedoff">let frame = BS.take i buf</span>
+<span class="lineno">   99 </span><span class="spaces">              </span><span class="istickedoff">rest  = BS.drop (i + 1) buf</span>
+<span class="lineno">  100 </span><span class="spaces">          </span><span class="istickedoff">writeIORef carryRef rest</span>
+<span class="lineno">  101 </span><span class="spaces">          </span><span class="istickedoff">if BS.length frame &gt; limit</span>
+<span class="lineno">  102 </span><span class="spaces">            </span><span class="istickedoff">then pure (Left <span class="nottickedoff">(FrameOverLimit limit)</span>)</span>
+<span class="lineno">  103 </span><span class="spaces">            </span><span class="istickedoff">else pure (Right frame)</span>
+<span class="lineno">  104 </span><span class="spaces">        </span><span class="istickedoff">Nothing</span>
+<span class="lineno">  105 </span><span class="spaces">          </span><span class="istickedoff">| BS.length buf &gt; limit -&gt; discardOverlong buf</span>
+<span class="lineno">  106 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; do</span>
+<span class="lineno">  107 </span><span class="spaces">              </span><span class="istickedoff">eChunk &lt;- try @IOException (BS.hGetSome h chunkSize)</span>
+<span class="lineno">  108 </span><span class="spaces">              </span><span class="istickedoff">case eChunk of</span>
+<span class="lineno">  109 </span><span class="spaces">                </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">pure (Left (FrameReadFailed (T.pack (show err))))</span></span>
+<span class="lineno">  110 </span><span class="spaces">                </span><span class="istickedoff">Right chunk</span>
+<span class="lineno">  111 </span><span class="spaces">                  </span><span class="istickedoff">| BS.null chunk -&gt; do</span>
+<span class="lineno">  112 </span><span class="spaces">                      </span><span class="istickedoff">-- EOF. A final frame with no newline is still a frame.</span>
+<span class="lineno">  113 </span><span class="spaces">                      </span><span class="istickedoff">writeIORef carryRef <span class="nottickedoff">BS.empty</span></span>
+<span class="lineno">  114 </span><span class="spaces">                      </span><span class="istickedoff">if BS.null buf</span>
+<span class="lineno">  115 </span><span class="spaces">                        </span><span class="istickedoff">then pure (Left FrameEof)</span>
+<span class="lineno">  116 </span><span class="spaces">                        </span><span class="istickedoff">else if <span class="tickonlyfalse">BS.length buf &gt; limit</span></span>
+<span class="lineno">  117 </span><span class="spaces">                               </span><span class="istickedoff">then <span class="nottickedoff">pure (Left (FrameOverLimit limit))</span></span>
+<span class="lineno">  118 </span><span class="spaces">                               </span><span class="istickedoff">else pure (Right buf)</span>
+<span class="lineno">  119 </span><span class="spaces">                  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; writeIORef carryRef (buf &lt;&gt; chunk) &gt;&gt; fill</span>
+<span class="lineno">  120 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  121 </span><span class="spaces">    </span><span class="istickedoff">-- The frame is already known to be too long. Throw bytes away up to and</span>
+<span class="lineno">  122 </span><span class="spaces">    </span><span class="istickedoff">-- including the next newline, keeping whatever follows it as the start of</span>
+<span class="lineno">  123 </span><span class="spaces">    </span><span class="istickedoff">-- the next frame, and report the excess.</span>
+<span class="lineno">  124 </span><span class="spaces">    </span><span class="istickedoff">discardOverlong buf = case BS.elemIndex 10 buf of</span>
+<span class="lineno">  125 </span><span class="spaces">      </span><span class="istickedoff">Just i -&gt; <span class="nottickedoff">writeIORef carryRef (BS.drop (i + 1) buf)</span></span>
+<span class="lineno">  126 </span><span class="spaces">             </span><span class="istickedoff"><span class="nottickedoff">&gt;&gt; pure (Left (FrameOverLimit limit))</span></span>
+<span class="lineno">  127 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">  128 </span><span class="spaces">        </span><span class="istickedoff">writeIORef carryRef <span class="nottickedoff">BS.empty</span></span>
+<span class="lineno">  129 </span><span class="spaces">        </span><span class="istickedoff">swallow</span>
+<span class="lineno">  130 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  131 </span><span class="spaces">    </span><span class="istickedoff">swallow = do</span>
+<span class="lineno">  132 </span><span class="spaces">      </span><span class="istickedoff">eChunk &lt;- try @IOException (BS.hGetSome h chunkSize)</span>
+<span class="lineno">  133 </span><span class="spaces">      </span><span class="istickedoff">case eChunk of</span>
+<span class="lineno">  134 </span><span class="spaces">        </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">pure (Left (FrameOverLimit limit))</span></span>
+<span class="lineno">  135 </span><span class="spaces">        </span><span class="istickedoff">Right chunk</span>
+<span class="lineno">  136 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlytrue">BS.null chunk</span> -&gt; pure (Left <span class="nottickedoff">(FrameOverLimit limit)</span>)</span>
+<span class="lineno">  137 </span><span class="spaces">          </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> -&gt; <span class="nottickedoff">case BS.elemIndex 10 chunk of</span></span>
+<span class="lineno">  138 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">Nothing -&gt; swallow</span></span>
+<span class="lineno">  139 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">Just i -&gt; do</span></span>
+<span class="lineno">  140 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">writeIORef carryRef (BS.drop (i + 1) chunk)</span></span>
+<span class="lineno">  141 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">pure (Left (FrameOverLimit limit))</span></span></span>
+
+</pre>
+</body>
+</html>

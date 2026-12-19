@@ -1,0 +1,545 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The broadcast helper for the WS @lists@ frame. Builds the partitioned
+<span class="lineno">    3 </span>-- snapshot, wraps it with the WS @{&quot;type&quot;: &quot;lists&quot;, ...}@ envelope, and
+<span class="lineno">    4 </span>-- pushes it to every WS subscriber via 'broadcastLists'. Called after
+<span class="lineno">    5 </span>-- every state change that affects the sidebar partition (tab
+<span class="lineno">    6 </span>-- insert/remove/rebind/rename/acknowledge/release, archive/unarchive,
+<span class="lineno">    7 </span>-- session create, auto-tab insert).
+<span class="lineno">    8 </span>--
+<span class="lineno">    9 </span>-- The REST @GET /api/lists@ returns the bare 'ListsSnapshotWire' (no
+<span class="lineno">   10 </span>-- @type@ field); this wrapper adds the WS envelope for the broadcast path
+<span class="lineno">   11 </span>-- (the frontend's @useListsStream@ discriminates on @type: &quot;lists&quot;@).
+<span class="lineno">   12 </span>--
+<span class="lineno">   13 </span>-- NOTE: the design's 50ms debounce/coalesce is deferred to a follow-up —
+<span class="lineno">   14 </span>-- at the expected single-user scale, bursts are rare and the direct
+<span class="lineno">   15 </span>-- broadcast is correct (if occasionally redundant). A debounce helper
+<span class="lineno">   16 </span>-- can be layered in here without changing the call sites.
+<span class="lineno">   17 </span>module Seal.Gateway.Broadcast
+<span class="lineno">   18 </span>  ( broadcastListsSnapshot
+<span class="lineno">   19 </span>  , listsStatusFrame
+<span class="lineno">   20 </span>  , sendListsSnapshotTo
+<span class="lineno">   21 </span>  , broadcastHarnessStatus
+<span class="lineno">   22 </span>  , broadcastSubagentChanged
+<span class="lineno">   23 </span>  , broadcastSubagentSettled
+<span class="lineno">   24 </span>  , broadcastReplyDelivered
+<span class="lineno">   25 </span>  , broadcastTurnFailure
+<span class="lineno">   26 </span>  , ensureTabAndAnnounce
+<span class="lineno">   27 </span>  , broadcastAgentDefsChanged
+<span class="lineno">   28 </span>  , broadcastSkillsChanged
+<span class="lineno">   29 </span>  , broadcastReposChanged
+<span class="lineno">   30 </span>  , broadcastChanged
+<span class="lineno">   31 </span>  , announceAgentWrites
+<span class="lineno">   32 </span>  , announceSkillWrites
+<span class="lineno">   33 </span>  , announceAgentDefWrites
+<span class="lineno">   34 </span>  , announceCronWrites
+<span class="lineno">   35 </span>  , announceAudited
+<span class="lineno">   36 </span>  , broadcastMachinesChanged
+<span class="lineno">   37 </span>  , broadcastToolCall
+<span class="lineno">   38 </span>  , wrapCapsForAskStatus
+<span class="lineno">   39 </span>  , turnActivityJson
+<span class="lineno">   40 </span>  , broadcastTurnStarting
+<span class="lineno">   41 </span>  , broadcastTurnPhase
+<span class="lineno">   42 </span>  , broadcastTurnsStopping
+<span class="lineno">   43 </span>  , broadcastTurnEnded
+<span class="lineno">   44 </span>  , broadcastNeedsYou
+<span class="lineno">   45 </span>  , noteLastTurnOutcome
+<span class="lineno">   46 </span>  , restoreFailedLastTurns
+<span class="lineno">   47 </span>  , restoreOpenQuestions
+<span class="lineno">   48 </span>  ) where
+<span class="lineno">   49 </span>
+<span class="lineno">   50 </span>import Data.Aeson (object, (.=))
+<span class="lineno">   51 </span>import Data.Aeson qualified as A
+<span class="lineno">   52 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   53 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   54 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   55 </span>import Data.Foldable (for_)
+<span class="lineno">   56 </span>import Control.Monad (unless, when)
+<span class="lineno">   57 </span>import Data.Text (Text)
+<span class="lineno">   58 </span>import Data.Text qualified as T
+<span class="lineno">   59 </span>import Data.Time (diffUTCTime, getCurrentTime)
+<span class="lineno">   60 </span>import Data.Set (Set)
+<span class="lineno">   61 </span>import Data.Set qualified as Set
+<span class="lineno">   62 </span>import Network.WebSockets (Connection, sendTextData)
+<span class="lineno">   63 </span>
+<span class="lineno">   64 </span>import Seal.Transcript.TurnFailure (TurnFailure (..))
+<span class="lineno">   65 </span>import Control.Exception (SomeException, catch, onException)
+<span class="lineno">   66 </span>import Data.Either (rights)
+<span class="lineno">   67 </span>import Katip (Severity (..), ls)
+<span class="lineno">   68 </span>import Seal.Logging.Global (globalLogIO)
+<span class="lineno">   69 </span>import Seal.Channel.Caps (ChannelCaps (..))
+<span class="lineno">   70 </span>import Seal.Config.Paths (SealPaths)
+<span class="lineno">   71 </span>import Seal.Core.Types (OpName (..), SessionId, mkSessionId, sessionIdText)
+<span class="lineno">   72 </span>import Seal.Transcript.OpenQuestion (sessionsWaitingForAnswer)
+<span class="lineno">   73 </span>import Seal.Transcript.LastTurn (sessionLastTurnFailed, sessionsWithFailedLastTurn)
+<span class="lineno">   74 </span>import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
+<span class="lineno">   75 </span>import Seal.Gateway.StreamBroker qualified as SB (broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged, broadcastMachinesChanged)
+<span class="lineno">   76 </span>import Seal.Gateway.Types.Stream (ChangedArea (..))
+<span class="lineno">   77 </span>import Seal.Core.Backends (Backends (..))
+<span class="lineno">   78 </span>import Seal.Skills.Backend (SkillBackend (..))
+<span class="lineno">   79 </span>import Seal.Agent.Def.Workdir (AgentDefBackend (..))
+<span class="lineno">   80 </span>import Seal.Cron.Store (CronStore (..))
+<span class="lineno">   81 </span>import Seal.Gateway.StreamBroker
+<span class="lineno">   82 </span>  ( StreamBroker, BrokerEvent (..), LiveTurn (..), TurnEnd, TurnPhase
+<span class="lineno">   83 </span>  , addLiveTurn, broadcast, broadcastLists, clearLiveReply, removeLiveTurn, setLiveTurnPhase, setThinking
+<span class="lineno">   84 </span>  , failedSessions, needsYouSessions, setFailedSessions, setLeftAsking, setNeedsYou, setSessionFailed, stopLiveTurns, subscriberCount, thinkingSessions, turnEndText, turnPhaseText
+<span class="lineno">   85 </span>  , workingSessions )
+<span class="lineno">   86 </span>import Seal.Gateway.Transcript (showIso)
+<span class="lineno">   87 </span>import Seal.Tabs (ensureTabUnlessClosed, snapshotTabs, TabsHandle)
+<span class="lineno">   88 </span>import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs)
+<span class="lineno">   89 </span>import Seal.Handles.Tab (TabKind)
+<span class="lineno">   90 </span>
+<span class="lineno">   91 </span>-- | Build the WS @lists@ envelope (@{&quot;type&quot;: &quot;lists&quot;, ...}@) from the
+<span class="lineno">   92 </span>-- current state. The callers choose where it goes: 'broadcastListsSnapshot'
+<span class="lineno">   93 </span>-- fans it out to every subscriber, 'sendListsSnapshotTo' gives it to one.
+<span class="lineno">   94 </span>--
+<span class="lineno">   95 </span>-- Includes the broker's current thinking-session set so a freshly-connected
+<span class="lineno">   96 </span>-- web client hydrates its sidebar (mid-turn tabs show Thinking immediately).
+<span class="lineno">   97 </span>buildListsEnvelope :: StreamBroker -&gt; TabsHandle -&gt; SealPaths -&gt; IO A.Value
+<span class="lineno">   98 </span><span class="decl"><span class="istickedoff">buildListsEnvelope broker tabsH paths = do</span>
+<span class="lineno">   99 </span><span class="spaces">  </span><span class="istickedoff">startedAt &lt;- getCurrentTime</span>
+<span class="lineno">  100 </span><span class="spaces">  </span><span class="istickedoff">thinkingSids &lt;- thinkingSessions broker</span>
+<span class="lineno">  101 </span><span class="spaces">  </span><span class="istickedoff">workingSids &lt;- workingSessions broker</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="istickedoff">needsYouSids &lt;- needsYouSessions broker</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">failedSids &lt;- failedSessions broker</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">snap &lt;- buildListsSnapshot tabsH paths thinkingSids workingSids needsYouSids failedSids</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="istickedoff">-- Merge the &quot;type&quot;: &quot;lists&quot; tag into the snapshot object so the WS frame</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="istickedoff">-- carries the discriminator the frontend's useListsStream dispatches on.</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">let snapObj = case A.toJSON snap of</span>
+<span class="lineno">  108 </span><span class="spaces">        </span><span class="istickedoff">A.Object o -&gt; o</span>
+<span class="lineno">  109 </span><span class="spaces">        </span><span class="istickedoff">other      -&gt; <span class="nottickedoff">KeyMap.singleton (Key.fromText &quot;snapshot&quot;) other</span></span>
+<span class="lineno">  110 </span><span class="spaces">      </span><span class="istickedoff">envelope = A.Object (KeyMap.insert (Key.fromText &quot;type&quot;) (A.String &quot;lists&quot;) snapObj)</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">builtAt &lt;- getCurrentTime</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">subscribers &lt;- subscriberCount broker</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">globalLogIO <span class="nottickedoff">InfoS</span> <span class="nottickedoff">(ls (&quot;[broadcast] lists snapshot built in &quot;</span></span>
+<span class="lineno">  114 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.pack (show (round (realToFrac (diffUTCTime builtAt startedAt) * 1000 :: Double) :: Int))</span></span>
+<span class="lineno">  115 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;ms bytes=&quot; &lt;&gt; T.pack (show (BL.length (A.encode envelope)))</span></span>
+<span class="lineno">  116 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; subscribers=&quot; &lt;&gt; T.pack (show subscribers)))</span></span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">pure envelope</span></span>
+<span class="lineno">  118 </span>
+<span class="lineno">  119 </span>broadcastListsSnapshot :: StreamBroker -&gt; TabsHandle -&gt; SealPaths -&gt; IO ()
+<span class="lineno">  120 </span><span class="decl"><span class="istickedoff">broadcastListsSnapshot broker tabsH paths = do</span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">envelope &lt;- buildListsEnvelope broker tabsH paths</span>
+<span class="lineno">  122 </span><span class="spaces">  </span><span class="istickedoff">broadcastLists broker envelope</span></span>
+<span class="lineno">  123 </span>
+<span class="lineno">  124 </span>-- | The small status-only @lists@ frame a freshly connected socket gets.
+<span class="lineno">  125 </span>--
+<span class="lineno">  126 </span>-- The full snapshot is hundreds of KiB on a large install, and a new
+<span class="lineno">  127 </span>-- connection used to receive it before its reader loop started. On a slow
+<span class="lineno">  128 </span>-- peer that send blocked until the broker's 2 s timeout, which pruned and
+<span class="lineno">  129 </span>-- closed the connection — the reconnect loop. This frame carries only the
+<span class="lineno">  130 </span>-- state that a client cannot cheaply fetch over HTTP and that the
+<span class="lineno">  131 </span>-- chat-channel client seeds from (@thinkingSessionIds@); the web app sees
+<span class="lineno">  132 </span>-- @partial@ and keeps the lists it loads over REST.
+<span class="lineno">  133 </span>listsStatusFrame :: StreamBroker -&gt; IO A.Value
+<span class="lineno">  134 </span><span class="decl"><span class="istickedoff">listsStatusFrame broker = do</span>
+<span class="lineno">  135 </span><span class="spaces">  </span><span class="istickedoff">thinkingSids &lt;- thinkingSessions broker</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">workingSids &lt;- workingSessions broker</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">needsYouSids &lt;- needsYouSessions broker</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">failedSids &lt;- failedSessions broker</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">pure $ object</span>
+<span class="lineno">  140 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;lists&quot; :: Text)</span>
+<span class="lineno">  141 </span><span class="spaces">    </span><span class="istickedoff">, &quot;partial&quot; .= True</span>
+<span class="lineno">  142 </span><span class="spaces">    </span><span class="istickedoff">, &quot;tabs&quot; .= ([] :: [A.Value])</span>
+<span class="lineno">  143 </span><span class="spaces">    </span><span class="istickedoff">, &quot;recentSessions&quot; .= ([] :: [A.Value])</span>
+<span class="lineno">  144 </span><span class="spaces">    </span><span class="istickedoff">, &quot;archivedSessions&quot; .= ([] :: [A.Value])</span>
+<span class="lineno">  145 </span><span class="spaces">    </span><span class="istickedoff">, &quot;tabSessions&quot; .= ([] :: [A.Value])</span>
+<span class="lineno">  146 </span><span class="spaces">    </span><span class="istickedoff">, &quot;thinkingSessionIds&quot; .= map <span class="nottickedoff">sessionIdText</span> (Set.toList thinkingSids)</span>
+<span class="lineno">  147 </span><span class="spaces">    </span><span class="istickedoff">, &quot;workingSessionIds&quot; .= map <span class="nottickedoff">sessionIdText</span> (Set.toList workingSids)</span>
+<span class="lineno">  148 </span><span class="spaces">    </span><span class="istickedoff">, &quot;needsYouSessionIds&quot; .= map <span class="nottickedoff">sessionIdText</span> (Set.toList needsYouSids)</span>
+<span class="lineno">  149 </span><span class="spaces">    </span><span class="istickedoff">, &quot;failedSessionIds&quot; .= map <span class="nottickedoff">sessionIdText</span> (Set.toList failedSids)</span>
+<span class="lineno">  150 </span><span class="spaces">    </span><span class="istickedoff">]</span></span>
+<span class="lineno">  151 </span>
+<span class="lineno">  152 </span>-- | The @lists@ snapshot for ONE newly-connected client, sent as a plain
+<span class="lineno">  153 </span>-- frame rather than fanned out to every subscriber.
+<span class="lineno">  154 </span>--
+<span class="lineno">  155 </span>-- A connection used to call 'broadcastListsSnapshot' on startup, which made
+<span class="lineno">  156 </span>-- every other subscriber pay for it: a new tab meant an all-subscriber
+<span class="lineno">  157 </span>-- fan-out, from that connection's own handler thread, on the same socket
+<span class="lineno">  158 </span>-- write lock the eviction path uses. When that fan-out timed out, the
+<span class="lineno">  159 </span>-- timeout was read as death and the socket was closed — so the snapshot was
+<span class="lineno">  160 </span>-- both the trigger for the storm and the thing that evicted a healthy
+<span class="lineno">  161 </span>-- client. Sending it to the one connection that needs it removes the
+<span class="lineno">  162 </span>-- per-connect cost entirely.
+<span class="lineno">  163 </span>sendListsSnapshotTo :: Connection -&gt; StreamBroker -&gt; TabsHandle -&gt; SealPaths -&gt; IO ()
+<span class="lineno">  164 </span><span class="decl"><span class="nottickedoff">sendListsSnapshotTo conn broker tabsH paths = do</span>
+<span class="lineno">  165 </span><span class="spaces">  </span><span class="nottickedoff">envelope &lt;- buildListsEnvelope broker tabsH paths</span>
+<span class="lineno">  166 </span><span class="spaces">  </span><span class="nottickedoff">sendTextData conn (A.encode envelope)</span></span>
+<span class="lineno">  167 </span>
+<span class="lineno">  168 </span>-- | Idempotently give @sid@ a tab, and tell every open page about it.
+<span class="lineno">  169 </span>--
+<span class="lineno">  170 </span>-- 'ensureTabUnlessClosed' inserts the tab but says nothing, so a caller that
+<span class="lineno">  171 </span>-- does not also broadcast leaves the new tab invisible until some unrelated
+<span class="lineno">  172 </span>-- state change happens to push a @lists@ frame. That is not a race a caller
+<span class="lineno">  173 </span>-- can be expected to remember: every path that grants a tab wants the same
+<span class="lineno">  174 </span>-- two steps, so they live together here.
+<span class="lineno">  175 </span>--
+<span class="lineno">  176 </span>-- The guard is the same one every other auto-tab site uses: an archived or
+<span class="lineno">  177 </span>-- non-active-marked session gets no tab, so a handoff or a background turn
+<span class="lineno">  178 </span>-- cannot resurrect a filed session.
+<span class="lineno">  179 </span>--
+<span class="lineno">  180 </span>-- The announce is skipped when the tab was already bound. 'ensureTabForSession'
+<span class="lineno">  181 </span>-- cannot report whether it inserted anything, and an unconditional broadcast
+<span class="lineno">  182 </span>-- would make a repeated call (a resume, a second handoff for the same
+<span class="lineno">  183 </span>-- session) push a redundant frame to every connection.
+<span class="lineno">  184 </span>--
+<span class="lineno">  185 </span>-- 'Nothing' broker (tests, standalone CLI) still inserts the tab and
+<span class="lineno">  186 </span>-- announces nothing.
+<span class="lineno">  187 </span>ensureTabAndAnnounce
+<span class="lineno">  188 </span>  :: Maybe StreamBroker
+<span class="lineno">  189 </span>  -&gt; SealPaths
+<span class="lineno">  190 </span>  -&gt; TabsHandle
+<span class="lineno">  191 </span>  -&gt; TabKind
+<span class="lineno">  192 </span>  -&gt; SessionId
+<span class="lineno">  193 </span>  -&gt; IO ()
+<span class="lineno">  194 </span><span class="decl"><span class="istickedoff">ensureTabAndAnnounce mBroker paths tabsH kind sid = do</span>
+<span class="lineno">  195 </span><span class="spaces">  </span><span class="istickedoff">wasBound &lt;- any ((== BoundSession sid) . tRef) . tlTabs &lt;$&gt; snapshotTabs tabsH</span>
+<span class="lineno">  196 </span><span class="spaces">  </span><span class="istickedoff">ensureTabUnlessClosed paths tabsH kind sid</span>
+<span class="lineno">  197 </span><span class="spaces">  </span><span class="istickedoff">nowBound &lt;- any ((== BoundSession sid) . tRef) . tlTabs &lt;$&gt; snapshotTabs tabsH</span>
+<span class="lineno">  198 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker $ \broker -&gt;</span>
+<span class="lineno">  199 </span><span class="spaces">    </span><span class="istickedoff">unless wasBound $ when nowBound (broadcastListsSnapshot broker tabsH paths)</span></span>
+<span class="lineno">  200 </span>
+<span class="lineno">  201 </span>-- | Push a per-session @harness-status@ activity signal to every WS
+<span class="lineno">  202 </span>-- subscriber focused on the session. The frontend's
+<span class="lineno">  203 </span>-- @useSessionActivityStream@ consumes the @activity@ envelope to drive the
+<span class="lineno">  204 </span>-- tab status indicator (Thinking while the LLM is actively processing,
+<span class="lineno">  205 </span>-- Idle otherwise). 'Nothing' broker (tests) is a no-op. @status@ is
+<span class="lineno">  206 </span>-- @&quot;thinking&quot;@ at turn start and @&quot;idle&quot;@ at turn end (including failures).
+<span class="lineno">  207 </span>-- Also updates the broker's in-memory thinking set so a freshly-connected
+<span class="lineno">  208 </span>-- web client can hydrate its sidebar from the lists snapshot without
+<span class="lineno">  209 </span>-- waiting for the next harness-status event.
+<span class="lineno">  210 </span>broadcastHarnessStatus :: Maybe StreamBroker -&gt; SessionId -&gt; Text -&gt; IO ()
+<span class="lineno">  211 </span><span class="decl"><span class="istickedoff">broadcastHarnessStatus mBroker sid status =</span>
+<span class="lineno">  212 </span><span class="spaces">  </span><span class="istickedoff">case mBroker of</span>
+<span class="lineno">  213 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  214 </span><span class="spaces">    </span><span class="istickedoff">Just broker -&gt; do</span>
+<span class="lineno">  215 </span><span class="spaces">      </span><span class="istickedoff">globalLogIO <span class="nottickedoff">DebugS</span> <span class="nottickedoff">(ls (&quot;[idle-diag] broadcastHarnessStatus: sid=&quot; &lt;&gt; sessionIdText sid &lt;&gt; &quot; status=&quot; &lt;&gt; status))</span></span>
+<span class="lineno">  216 </span><span class="spaces">      </span><span class="istickedoff">setThinking broker sid (status == &quot;thinking&quot;)</span>
+<span class="lineno">  217 </span><span class="spaces">      </span><span class="istickedoff">broadcast broker (BeActivity sid (object</span>
+<span class="lineno">  218 </span><span class="spaces">        </span><span class="istickedoff">[ &quot;kind&quot; .= (&quot;harness-status&quot; :: Text)</span>
+<span class="lineno">  219 </span><span class="spaces">        </span><span class="istickedoff">, &quot;status&quot; .= status</span>
+<span class="lineno">  220 </span><span class="spaces">        </span><span class="istickedoff">]))</span></span>
+<span class="lineno">  221 </span>
+<span class="lineno">  222 </span>-- | Tell live listeners that a sub-agent's state changed, so the panel does
+<span class="lineno">  223 </span>-- not have to poll.
+<span class="lineno">  224 </span>--
+<span class="lineno">  225 </span>-- Sent as the all-subscriber 'BeActivity' frame keyed on the CHILD's session id.
+<span class="lineno">  226 </span>-- That is deliberate: the panel renders agents of the session it is showing,
+<span class="lineno">  227 </span>-- and a subscriber focused on the parent must receive a frame about a child.
+<span class="lineno">  228 </span>-- 'BeActivity' is the one frame the broker does not filter by focus, which is
+<span class="lineno">  229 </span>-- why this reuses it rather than inventing a filtered event.
+<span class="lineno">  230 </span>--
+<span class="lineno">  231 </span>-- The frame carries no state: it is a NOTIFICATION, and the listener answers it
+<span class="lineno">  232 </span>-- by re-reading the child's record. Sending the state here would give two
+<span class="lineno">  233 </span>-- sources for the same fact, and they would drift — the record is the one that
+<span class="lineno">  234 </span>-- survives a restart.
+<span class="lineno">  235 </span>--
+<span class="lineno">  236 </span>-- 'Nothing' broker (tests) is a no-op.
+<span class="lineno">  237 </span>broadcastSubagentChanged :: Maybe StreamBroker -&gt; SessionId -&gt; IO ()
+<span class="lineno">  238 </span><span class="decl"><span class="istickedoff">broadcastSubagentChanged mBroker childSid =</span>
+<span class="lineno">  239 </span><span class="spaces">  </span><span class="istickedoff">broadcastSubagentEvent mBroker childSid &quot;subagent-changed&quot;</span></span>
+<span class="lineno">  240 </span>
+<span class="lineno">  241 </span>-- | The settle half of 'broadcastSubagentChanged', a distinct kind so a client
+<span class="lineno">  242 </span>-- can tell &quot;it started&quot; from &quot;it ended&quot; without a read. Both still mean
+<span class="lineno">  243 </span>-- &quot;re-read this child&quot;.
+<span class="lineno">  244 </span>broadcastSubagentSettled :: Maybe StreamBroker -&gt; SessionId -&gt; IO ()
+<span class="lineno">  245 </span><span class="decl"><span class="istickedoff">broadcastSubagentSettled mBroker childSid =</span>
+<span class="lineno">  246 </span><span class="spaces">  </span><span class="istickedoff">broadcastSubagentEvent mBroker childSid &quot;subagent-settled&quot;</span></span>
+<span class="lineno">  247 </span>
+<span class="lineno">  248 </span>broadcastSubagentEvent :: Maybe StreamBroker -&gt; SessionId -&gt; Text -&gt; IO ()
+<span class="lineno">  249 </span><span class="decl"><span class="istickedoff">broadcastSubagentEvent mBroker childSid kind =</span>
+<span class="lineno">  250 </span><span class="spaces">  </span><span class="istickedoff">case mBroker of</span>
+<span class="lineno">  251 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  252 </span><span class="spaces">    </span><span class="istickedoff">Just broker -&gt;</span>
+<span class="lineno">  253 </span><span class="spaces">      </span><span class="istickedoff">broadcast broker (BeActivity childSid (object</span>
+<span class="lineno">  254 </span><span class="spaces">        </span><span class="istickedoff">[ &quot;kind&quot; .= (kind :: Text) ]))</span></span>
+<span class="lineno">  255 </span>
+<span class="lineno">  256 </span>-- | Push a per-session @reply-delivered@ activity signal to every WS
+<span class="lineno">  257 </span>-- subscriber focused on the session. Marks the last assistant reply as
+<span class="lineno">  258 </span>-- &quot;seen&quot; because it was delivered to ≥1 subscribed chat channel
+<span class="lineno">  259 </span>-- (Signal/Telegram/CLI), so the frontend transitions the tab to Idle Read.
+<span class="lineno">  260 </span>-- 'Nothing' broker (tests) is a no-op. The timestamp defaults to now.
+<span class="lineno">  261 </span>broadcastReplyDelivered :: Maybe StreamBroker -&gt; SessionId -&gt; IO ()
+<span class="lineno">  262 </span><span class="decl"><span class="istickedoff">broadcastReplyDelivered mBroker sid =</span>
+<span class="lineno">  263 </span><span class="spaces">  </span><span class="istickedoff">case mBroker of</span>
+<span class="lineno">  264 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  265 </span><span class="spaces">    </span><span class="istickedoff">Just broker -&gt; do</span>
+<span class="lineno">  266 </span><span class="spaces">      </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  267 </span><span class="spaces">      </span><span class="istickedoff">broadcast broker (BeActivity sid (object</span>
+<span class="lineno">  268 </span><span class="spaces">        </span><span class="istickedoff">[ &quot;kind&quot; .= (&quot;reply-delivered&quot; :: Text)</span>
+<span class="lineno">  269 </span><span class="spaces">        </span><span class="istickedoff">, &quot;timestamp&quot; .= T.pack (showIso now)</span>
+<span class="lineno">  270 </span><span class="spaces">        </span><span class="istickedoff">]))</span></span>
+<span class="lineno">  271 </span>
+<span class="lineno">  272 </span>-- | Push a per-session @turn-error@ activity signal to every WS subscriber
+<span class="lineno">  273 </span>-- focused on the session, so a client learns the turn failed /without/ a
+<span class="lineno">  274 </span>-- reload (requirement 3).
+<span class="lineno">  275 </span>--
+<span class="lineno">  276 </span>-- Carries the headline and reference only -- never the cause. The cause is
+<span class="lineno">  277 </span>-- deliberately withheld from any surface that could leave the machine, and the
+<span class="lineno">  278 </span>-- banner only needs enough to point at the durable transcript entry.
+<span class="lineno">  279 </span>--
+<span class="lineno">  280 </span>-- 'Nothing' broker (tests) is a no-op.
+<span class="lineno">  281 </span>broadcastTurnFailure :: Maybe StreamBroker -&gt; SessionId -&gt; TurnFailure -&gt; IO ()
+<span class="lineno">  282 </span><span class="decl"><span class="istickedoff">broadcastTurnFailure mBroker sid failure =</span>
+<span class="lineno">  283 </span><span class="spaces">  </span><span class="istickedoff">case mBroker of</span>
+<span class="lineno">  284 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  285 </span><span class="spaces">    </span><span class="istickedoff">Just broker -&gt; do</span>
+<span class="lineno">  286 </span><span class="spaces">      </span><span class="istickedoff">now &lt;- getCurrentTime</span>
+<span class="lineno">  287 </span><span class="spaces">      </span><span class="istickedoff">broadcast broker (BeActivity sid (object</span>
+<span class="lineno">  288 </span><span class="spaces">        </span><span class="istickedoff">[ &quot;kind&quot; .= (&quot;turn-error&quot; :: Text)</span>
+<span class="lineno">  289 </span><span class="spaces">        </span><span class="istickedoff">, &quot;headline&quot; .= tfHeadline failure</span>
+<span class="lineno">  290 </span><span class="spaces">        </span><span class="istickedoff">, &quot;ref&quot; .= tfRef failure</span>
+<span class="lineno">  291 </span><span class="spaces">        </span><span class="istickedoff">, &quot;timestamp&quot; .= T.pack (showIso now)</span>
+<span class="lineno">  292 </span><span class="spaces">        </span><span class="istickedoff">]))</span></span>
+<span class="lineno">  293 </span>
+<span class="lineno">  294 </span>-- | Push a per-session @tool-call@ activity signal to every WS subscriber.
+<span class="lineno">  295 </span>-- The chat-channel WS client receives this as an @activity@ event and
+<span class="lineno">  296 </span>-- renders a tool-progress bubble. The tool input is redacted for opcodes
+<span class="lineno">  297 </span>-- in the @secretOps@ set (e.g. @SECRET_MANAGE@) and truncated to 120
+<span class="lineno">  298 </span>-- characters for non-secret opcodes. 'Nothing' broker (tests) is a no-op.
+<span class="lineno">  299 </span>-- Pure input formatting (no IO beyond the broadcast itself).
+<span class="lineno">  300 </span>broadcastToolCall
+<span class="lineno">  301 </span>  :: Maybe StreamBroker
+<span class="lineno">  302 </span>  -&gt; SessionId
+<span class="lineno">  303 </span>  -&gt; OpName
+<span class="lineno">  304 </span>  -&gt; Text
+<span class="lineno">  305 </span>  -&gt; Set OpName
+<span class="lineno">  306 </span>  -&gt; IO ()
+<span class="lineno">  307 </span><span class="decl"><span class="istickedoff">broadcastToolCall mBroker sid opName input secretOps =</span>
+<span class="lineno">  308 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker $ \broker -&gt;</span>
+<span class="lineno">  309 </span><span class="spaces">    </span><span class="istickedoff">broadcast broker (BeActivity sid (object</span>
+<span class="lineno">  310 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;kind&quot; .= (&quot;tool-call&quot; :: Text)</span>
+<span class="lineno">  311 </span><span class="spaces">      </span><span class="istickedoff">, &quot;tool&quot; .= opNameText</span>
+<span class="lineno">  312 </span><span class="spaces">      </span><span class="istickedoff">, &quot;input&quot; .= inputDisplay</span>
+<span class="lineno">  313 </span><span class="spaces">      </span><span class="istickedoff">]))</span>
+<span class="lineno">  314 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  315 </span><span class="spaces">    </span><span class="istickedoff">OpName opNameText = opName</span>
+<span class="lineno">  316 </span><span class="spaces">    </span><span class="istickedoff">inputDisplay</span>
+<span class="lineno">  317 </span><span class="spaces">      </span><span class="istickedoff">| opName `Set.member` secretOps = &quot;&lt;redacted&gt;&quot; :: Text</span>
+<span class="lineno">  318 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = truncateInput input</span>
+<span class="lineno">  319 </span><span class="spaces">    </span><span class="istickedoff">truncateInput t =</span>
+<span class="lineno">  320 </span><span class="spaces">      </span><span class="istickedoff">if T.length t &gt; 120</span>
+<span class="lineno">  321 </span><span class="spaces">        </span><span class="istickedoff">then T.take 120 t &lt;&gt; &quot;...&quot;</span>
+<span class="lineno">  322 </span><span class="spaces">        </span><span class="istickedoff">else t</span></span>
+<span class="lineno">  323 </span>
+<span class="lineno">  324 </span>-- | Push an @agent-defs-changed@ signal to every WS subscriber. The
+<span class="lineno">  325 </span>-- frontend re-fetches GET /api/agents on receipt (invalidation, not
+<span class="lineno">  326 </span>-- payload — the full list is too large to inline). 'Nothing' broker
+<span class="lineno">  327 </span>-- (tests) is a no-op.
+<span class="lineno">  328 </span>broadcastAgentDefsChanged :: Maybe StreamBroker -&gt; IO ()
+<span class="lineno">  329 </span><span class="decl"><span class="istickedoff">broadcastAgentDefsChanged mBroker =</span>
+<span class="lineno">  330 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker SB.broadcastAgentDefsChanged</span></span>
+<span class="lineno">  331 </span>
+<span class="lineno">  332 </span>-- | Push a @skills-changed@ signal to every WS subscriber. The frontend
+<span class="lineno">  333 </span>-- re-fetches GET /api/skills on receipt. 'Nothing' broker (tests) is a
+<span class="lineno">  334 </span>-- no-op.
+<span class="lineno">  335 </span>broadcastSkillsChanged :: Maybe StreamBroker -&gt; IO ()
+<span class="lineno">  336 </span><span class="decl"><span class="istickedoff">broadcastSkillsChanged mBroker =</span>
+<span class="lineno">  337 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker SB.broadcastSkillsChanged</span></span>
+<span class="lineno">  338 </span>
+<span class="lineno">  339 </span>-- | Push a @repos-changed@ signal to every WS subscriber. The frontend
+<span class="lineno">  340 </span>-- re-fetches GET /api/repos on receipt. 'Nothing' broker (tests) is a
+<span class="lineno">  341 </span>-- no-op.
+<span class="lineno">  342 </span>broadcastReposChanged :: Maybe StreamBroker -&gt; IO ()
+<span class="lineno">  343 </span><span class="decl"><span class="istickedoff">broadcastReposChanged mBroker =</span>
+<span class="lineno">  344 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker <span class="nottickedoff">SB.broadcastReposChanged</span></span></span>
+<span class="lineno">  345 </span>
+<span class="lineno">  346 </span>-- | Push an @\&lt;area\&gt;-changed@ signal to every WS subscriber; the page
+<span class="lineno">  347 </span>-- showing that area loads it again. 'Nothing' broker (tests) is a no-op.
+<span class="lineno">  348 </span>broadcastChanged :: Maybe StreamBroker -&gt; ChangedArea -&gt; IO ()
+<span class="lineno">  349 </span><span class="decl"><span class="istickedoff">broadcastChanged mBroker area =</span>
+<span class="lineno">  350 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker (`SB.broadcastChanged` area)</span></span>
+<span class="lineno">  351 </span>
+<span class="lineno">  352 </span>-- | The stores agent turns write to, each announcing its area to open pages
+<span class="lineno">  353 </span>-- after a write is saved. This is how a change an agent makes (SKILL_MANAGE,
+<span class="lineno">  354 </span>-- AGENT_DEF_MANAGE, CRON_MANAGE and their older single-action forms) reaches
+<span class="lineno">  355 </span>-- the settings pages: the gateway wraps the stores it hands to turns, so no
+<span class="lineno">  356 </span>-- opcode gains a capability. A write that throws announces nothing.
+<span class="lineno">  357 </span>announceAgentWrites :: Maybe StreamBroker -&gt; Backends -&gt; Backends
+<span class="lineno">  358 </span><span class="decl"><span class="nottickedoff">announceAgentWrites mBroker b = b</span>
+<span class="lineno">  359 </span><span class="spaces">  </span><span class="nottickedoff">{ bSkills = announceSkillWrites mBroker (bSkills b)</span>
+<span class="lineno">  360 </span><span class="spaces">  </span><span class="nottickedoff">, bAgentDefs = announceAgentDefWrites mBroker (bAgentDefs b)</span>
+<span class="lineno">  361 </span><span class="spaces">  </span><span class="nottickedoff">, bCronStore = announceCronWrites mBroker (bCronStore b)</span>
+<span class="lineno">  362 </span><span class="spaces">  </span><span class="nottickedoff">}</span></span>
+<span class="lineno">  363 </span>
+<span class="lineno">  364 </span>-- | Announce @skills-changed@ after each saved skill write.
+<span class="lineno">  365 </span>announceSkillWrites :: Maybe StreamBroker -&gt; SkillBackend -&gt; SkillBackend
+<span class="lineno">  366 </span><span class="decl"><span class="istickedoff">announceSkillWrites mBroker sb = sb</span>
+<span class="lineno">  367 </span><span class="spaces">  </span><span class="istickedoff">{ sbCreate = <span class="nottickedoff">\x -&gt; sbCreate sb x &gt;&gt; announce</span></span>
+<span class="lineno">  368 </span><span class="spaces">  </span><span class="istickedoff">, sbUpdate = <span class="nottickedoff">\x -&gt; sbUpdate sb x &gt;&gt; announce</span></span>
+<span class="lineno">  369 </span><span class="spaces">  </span><span class="istickedoff">, sbDelete = \x -&gt; sbDelete sb x &gt;&gt; announce</span>
+<span class="lineno">  370 </span><span class="spaces">  </span><span class="istickedoff">}</span>
+<span class="lineno">  371 </span><span class="spaces">  </span><span class="istickedoff">where announce = broadcastSkillsChanged mBroker</span></span>
+<span class="lineno">  372 </span>
+<span class="lineno">  373 </span>-- | Announce @agent-defs-changed@ after each saved agent-definition write.
+<span class="lineno">  374 </span>announceAgentDefWrites :: Maybe StreamBroker -&gt; AgentDefBackend -&gt; AgentDefBackend
+<span class="lineno">  375 </span><span class="decl"><span class="istickedoff">announceAgentDefWrites mBroker adb = adb</span>
+<span class="lineno">  376 </span><span class="spaces">  </span><span class="istickedoff">{ adbUpdate = <span class="nottickedoff">\x -&gt; adbUpdate adb x &gt;&gt; announce</span></span>
+<span class="lineno">  377 </span><span class="spaces">  </span><span class="istickedoff">, adbDelete = \x -&gt; adbDelete adb x &gt;&gt; announce</span>
+<span class="lineno">  378 </span><span class="spaces">  </span><span class="istickedoff">}</span>
+<span class="lineno">  379 </span><span class="spaces">  </span><span class="istickedoff">where announce = broadcastAgentDefsChanged mBroker</span></span>
+<span class="lineno">  380 </span>
+<span class="lineno">  381 </span>-- | Announce @schedules-changed@ after each saved change to a schedule:
+<span class="lineno">  382 </span>-- its definition, and what Seal changes on it after a run (last run, run
+<span class="lineno">  383 </span>-- count, failures, switching it off), which open pages show. Run records
+<span class="lineno">  384 </span>-- themselves are left alone: they are not the schedule.
+<span class="lineno">  385 </span>announceCronWrites :: Maybe StreamBroker -&gt; CronStore -&gt; CronStore
+<span class="lineno">  386 </span><span class="decl"><span class="istickedoff">announceCronWrites mBroker cs = cs</span>
+<span class="lineno">  387 </span><span class="spaces">  </span><span class="istickedoff">{ csCreate = <span class="nottickedoff">\x -&gt; csCreate cs x &gt;&gt; announce</span></span>
+<span class="lineno">  388 </span><span class="spaces">  </span><span class="istickedoff">, csSave = <span class="nottickedoff">\x -&gt; csSave cs x &gt;&gt; announce</span></span>
+<span class="lineno">  389 </span><span class="spaces">  </span><span class="istickedoff">, csModify = \jid f -&gt; do</span>
+<span class="lineno">  390 </span><span class="spaces">      </span><span class="istickedoff">found &lt;- csModify cs jid f</span>
+<span class="lineno">  391 </span><span class="spaces">      </span><span class="istickedoff">for_ found (const announce)</span>
+<span class="lineno">  392 </span><span class="spaces">      </span><span class="istickedoff">pure <span class="nottickedoff">found</span></span>
+<span class="lineno">  393 </span><span class="spaces">  </span><span class="istickedoff">, csDelete = \x -&gt; csDelete cs x &gt;&gt; announce</span>
+<span class="lineno">  394 </span><span class="spaces">  </span><span class="istickedoff">}</span>
+<span class="lineno">  395 </span><span class="spaces">  </span><span class="istickedoff">where announce = broadcastChanged mBroker ChangedSchedules</span></span>
+<span class="lineno">  396 </span>
+<span class="lineno">  397 </span>-- | Announce the area an audited agent write changed. The vault is shared by
+<span class="lineno">  398 </span>-- reference, not handed to turns as a store, so SECRET_MANAGE is seen here,
+<span class="lineno">  399 </span>-- in the audit entry the agent loop records after a successful put or
+<span class="lineno">  400 </span>-- delete. The frame carries no secret name. Skills and agent definitions are
+<span class="lineno">  401 </span>-- announced by their stores ('announceAgentWrites'), so they are not
+<span class="lineno">  402 </span>-- announced again here.
+<span class="lineno">  403 </span>announceAudited :: Maybe StreamBroker -&gt; OpName -&gt; Maybe Text -&gt; IO ()
+<span class="lineno">  404 </span><span class="decl"><span class="istickedoff">announceAudited mBroker (OpName op) _</span>
+<span class="lineno">  405 </span><span class="spaces">  </span><span class="istickedoff">| op == &quot;SECRET_MANAGE&quot; = broadcastChanged mBroker ChangedSecrets</span>
+<span class="lineno">  406 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = pure <span class="nottickedoff">()</span></span></span>
+<span class="lineno">  407 </span>
+<span class="lineno">  408 </span>-- | Push a @machines-changed@ invalidation signal to every connection.
+<span class="lineno">  409 </span>broadcastMachinesChanged :: Maybe StreamBroker -&gt; IO ()
+<span class="lineno">  410 </span><span class="decl"><span class="istickedoff">broadcastMachinesChanged mBroker =</span>
+<span class="lineno">  411 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker <span class="nottickedoff">SB.broadcastMachinesChanged</span></span></span>
+<span class="lineno">  412 </span>
+<span class="lineno">  413 </span>-- | Wrap a 'ChannelCaps' so that 'ccPrompt' (the blocking ask primitive
+<span class="lineno">  414 </span>-- used by @ASK_HUMAN@ and the Untrusted confirmation gate) broadcasts a
+<span class="lineno">  415 </span>-- harness-status transition: @idle@ /before/ blocking on the human's
+<span class="lineno">  416 </span>-- reply, and @thinking@ /after/ the reply arrives (the turn is resuming).
+<span class="lineno">  417 </span>-- This ensures the web frontend shows the session as idle (not thinking)
+<span class="lineno">  418 </span>-- while it is waiting for human input — the core fix for the recurring
+<span class="lineno">  419 </span>-- \&quot;stuck on thinking during ASK_HUMAN\&quot; bug.
+<span class="lineno">  420 </span>--
+<span class="lineno">  421 </span>-- The wrapper uses 'onException' so the @thinking@ broadcast fires even
+<span class="lineno">  422 </span>-- if the inner 'ccPrompt' throws (e.g. a timeout/cancel from the
+<span class="lineno">  423 </span>-- AskReplyStore). Without this, an exception in the inner prompt would
+<span class="lineno">  424 </span>-- leave the session permanently idle in the broker's in-memory state
+<span class="lineno">  425 </span>-- (the turn's bracket cleanup would still broadcast idle at turn end,
+<span class="lineno">  426 </span>-- but the broker's thinking set would be inconsistent until then).
+<span class="lineno">  427 </span>--
+<span class="lineno">  428 </span>-- 'Nothing' broker (tests, standalone CLI) is a passthrough: the caps
+<span class="lineno">  429 </span>-- are returned unchanged except for the 'ccPrompt' wrapper which is a
+<span class="lineno">  430 </span>-- direct delegate (no broadcast, no overhead).
+<span class="lineno">  431 </span>--
+<span class="lineno">  432 </span>-- All other 'ChannelCaps' fields ('ccSend', 'ccShowHuman',
+<span class="lineno">  433 </span>-- 'ccPromptSecret', 'ccStreaming') are passed through unchanged.
+<span class="lineno">  434 </span>wrapCapsForAskStatus :: Maybe StreamBroker -&gt; SessionId -&gt; ChannelCaps -&gt; ChannelCaps
+<span class="lineno">  435 </span><span class="decl"><span class="istickedoff">wrapCapsForAskStatus mBroker sid caps =</span>
+<span class="lineno">  436 </span><span class="spaces">  </span><span class="istickedoff">caps { ccPrompt = \prompt -&gt; do</span>
+<span class="lineno">  437 </span><span class="spaces">           </span><span class="istickedoff">broadcastHarnessStatus mBroker sid &quot;idle&quot;</span>
+<span class="lineno">  438 </span><span class="spaces">           </span><span class="istickedoff">ans &lt;- ccPrompt caps prompt `onException` broadcastHarnessStatus mBroker sid &quot;thinking&quot;</span>
+<span class="lineno">  439 </span><span class="spaces">           </span><span class="istickedoff">broadcastHarnessStatus mBroker sid &quot;thinking&quot;</span>
+<span class="lineno">  440 </span><span class="spaces">           </span><span class="istickedoff">pure ans</span>
+<span class="lineno">  441 </span><span class="spaces">       </span><span class="istickedoff">}</span></span>
+<span class="lineno">  442 </span>
+<span class="lineno">  443 </span>-- | The @turn@ activity: a turn's id, its state, and how it ended (only
+<span class="lineno">  444 </span>-- with state @ended@).
+<span class="lineno">  445 </span>turnActivityJson :: Text -&gt; Text -&gt; Maybe TurnEnd -&gt; A.Value
+<span class="lineno">  446 </span><span class="decl"><span class="istickedoff">turnActivityJson tid state mEnd = object</span>
+<span class="lineno">  447 </span><span class="spaces">  </span><span class="istickedoff">[ &quot;kind&quot; .= (&quot;turn&quot; :: Text)</span>
+<span class="lineno">  448 </span><span class="spaces">  </span><span class="istickedoff">, &quot;turnId&quot; .= tid</span>
+<span class="lineno">  449 </span><span class="spaces">  </span><span class="istickedoff">, &quot;state&quot; .= state</span>
+<span class="lineno">  450 </span><span class="spaces">  </span><span class="istickedoff">, &quot;outcome&quot; .= fmap turnEndText mEnd</span>
+<span class="lineno">  451 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  452 </span>
+<span class="lineno">  453 </span>broadcastTurn :: StreamBroker -&gt; SessionId -&gt; LiveTurn -&gt; IO ()
+<span class="lineno">  454 </span><span class="decl"><span class="istickedoff">broadcastTurn broker sid t =</span>
+<span class="lineno">  455 </span><span class="spaces">  </span><span class="istickedoff">broadcast broker (BeActivity sid</span>
+<span class="lineno">  456 </span><span class="spaces">    </span><span class="istickedoff">(turnActivityJson (_liveTurn_id t) (turnPhaseText (_liveTurn_phase t)) Nothing))</span></span>
+<span class="lineno">  457 </span>
+<span class="lineno">  458 </span>-- | Record a newly accepted turn and tell every subscriber it is starting.
+<span class="lineno">  459 </span>-- 'Nothing' broker (tests) is a no-op.
+<span class="lineno">  460 </span>broadcastTurnStarting :: Maybe StreamBroker -&gt; SessionId -&gt; Text -&gt; IO ()
+<span class="lineno">  461 </span><span class="decl"><span class="istickedoff">broadcastTurnStarting mBroker sid tid =</span>
+<span class="lineno">  462 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker $ \broker -&gt; addLiveTurn broker sid tid &gt;&gt;= broadcastTurn broker sid</span></span>
+<span class="lineno">  463 </span>
+<span class="lineno">  464 </span>-- | Move a live turn to a new phase and tell every subscriber, unless it is
+<span class="lineno">  465 </span>-- already stopping or no longer live.
+<span class="lineno">  466 </span>broadcastTurnPhase :: Maybe StreamBroker -&gt; SessionId -&gt; Text -&gt; TurnPhase -&gt; IO ()
+<span class="lineno">  467 </span><span class="decl"><span class="istickedoff">broadcastTurnPhase mBroker sid tid phase =</span>
+<span class="lineno">  468 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker $ \broker -&gt;</span>
+<span class="lineno">  469 </span><span class="spaces">    </span><span class="istickedoff">setLiveTurnPhase broker sid tid phase &gt;&gt;= mapM_ (broadcastTurn broker sid)</span></span>
+<span class="lineno">  470 </span>
+<span class="lineno">  471 </span>-- | Mark the session's live turns as stopping and tell every subscriber.
+<span class="lineno">  472 </span>broadcastTurnsStopping :: Maybe StreamBroker -&gt; SessionId -&gt; IO ()
+<span class="lineno">  473 </span><span class="decl"><span class="istickedoff">broadcastTurnsStopping mBroker sid =</span>
+<span class="lineno">  474 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker $ \broker -&gt; stopLiveTurns broker sid &gt;&gt;= mapM_ (broadcastTurn broker sid)</span></span>
+<span class="lineno">  475 </span>
+<span class="lineno">  476 </span>-- | Forget a turn that ended, and the reply it was streaming, and tell
+<span class="lineno">  477 </span>-- every subscriber how it ended.
+<span class="lineno">  478 </span>broadcastTurnEnded :: Maybe StreamBroker -&gt; SessionId -&gt; Text -&gt; TurnEnd -&gt; IO ()
+<span class="lineno">  479 </span><span class="decl"><span class="istickedoff">broadcastTurnEnded mBroker sid tid end =</span>
+<span class="lineno">  480 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker $ \broker -&gt; do</span>
+<span class="lineno">  481 </span><span class="spaces">    </span><span class="istickedoff">_ &lt;- removeLiveTurn broker sid tid</span>
+<span class="lineno">  482 </span><span class="spaces">    </span><span class="istickedoff">clearLiveReply broker sid</span>
+<span class="lineno">  483 </span><span class="spaces">    </span><span class="istickedoff">broadcast broker (BeActivity sid (turnActivityJson tid &quot;ended&quot; (Just end)))</span></span>
+<span class="lineno">  484 </span>
+<span class="lineno">  485 </span>-- | Record how many open questions and approvals a session is waiting on,
+<span class="lineno">  486 </span>-- and tell every subscriber with a @needs-you@ activity. It carries the
+<span class="lineno">  487 </span>-- two counts only, never a question's text.
+<span class="lineno">  488 </span>broadcastNeedsYou :: Maybe StreamBroker -&gt; SessionId -&gt; Int -&gt; Int -&gt; IO ()
+<span class="lineno">  489 </span><span class="decl"><span class="istickedoff">broadcastNeedsYou mBroker sid questions approvals =</span>
+<span class="lineno">  490 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker $ \broker -&gt; do</span>
+<span class="lineno">  491 </span><span class="spaces">    </span><span class="istickedoff">setNeedsYou broker sid questions approvals</span>
+<span class="lineno">  492 </span><span class="spaces">    </span><span class="istickedoff">broadcast broker (BeActivity sid (object</span>
+<span class="lineno">  493 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;kind&quot; .= (&quot;needs-you&quot; :: Text)</span>
+<span class="lineno">  494 </span><span class="spaces">      </span><span class="istickedoff">, &quot;questions&quot; .= questions</span>
+<span class="lineno">  495 </span><span class="spaces">      </span><span class="istickedoff">, &quot;approvals&quot; .= approvals</span>
+<span class="lineno">  496 </span><span class="spaces">      </span><span class="istickedoff">]))</span></span>
+<span class="lineno">  497 </span>
+<span class="lineno">  498 </span>-- | After a turn of the session whose directory is given ended, record
+<span class="lineno">  499 </span>-- whether it failed, as the session's transcript now says. Best-effort: a
+<span class="lineno">  500 </span>-- transcript that cannot be read leaves the mark as it was.
+<span class="lineno">  501 </span>noteLastTurnOutcome :: Maybe StreamBroker -&gt; SessionId -&gt; FilePath -&gt; IO ()
+<span class="lineno">  502 </span><span class="decl"><span class="istickedoff">noteLastTurnOutcome mBroker sid dir =</span>
+<span class="lineno">  503 </span><span class="spaces">  </span><span class="istickedoff">for_ mBroker $ \broker -&gt;</span>
+<span class="lineno">  504 </span><span class="spaces">    </span><span class="istickedoff">(setSessionFailed broker sid =&lt;&lt; sessionLastTurnFailed dir)</span>
+<span class="lineno">  505 </span><span class="spaces">      </span><span class="istickedoff">`catch` <span class="nottickedoff">\(e :: SomeException) -&gt;</span></span>
+<span class="lineno">  506 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">globalLogIO WarningS (ls (&quot;failed-last-turn: could not read the transcript of &quot;</span></span>
+<span class="lineno">  507 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; sessionIdText sid &lt;&gt; &quot;: &quot; &lt;&gt; T.pack (show e)))</span></span></span>
+<span class="lineno">  508 </span>
+<span class="lineno">  509 </span>-- | At start-up, mark the sessions under the sessions folder whose last
+<span class="lineno">  510 </span>-- turn failed, without telling anyone (nobody is connected yet). Run after
+<span class="lineno">  511 </span>-- the turns cut off by the last stop were recorded, so they count.
+<span class="lineno">  512 </span>restoreFailedLastTurns :: StreamBroker -&gt; FilePath -&gt; IO ()
+<span class="lineno">  513 </span><span class="decl"><span class="nottickedoff">restoreFailedLastTurns broker root = do</span>
+<span class="lineno">  514 </span><span class="spaces">  </span><span class="nottickedoff">names &lt;- sessionsWithFailedLastTurn root</span>
+<span class="lineno">  515 </span><span class="spaces">  </span><span class="nottickedoff">setFailedSessions broker (Set.fromList (rights (map mkSessionId (Set.toList names))))</span></span>
+<span class="lineno">  516 </span>
+<span class="lineno">  517 </span>-- | At start-up, mark the sessions under the sessions folder that still wait
+<span class="lineno">  518 </span>-- for the answer to a question, without telling anyone.
+<span class="lineno">  519 </span>restoreOpenQuestions :: StreamBroker -&gt; FilePath -&gt; IO ()
+<span class="lineno">  520 </span><span class="decl"><span class="istickedoff">restoreOpenQuestions broker root = do</span>
+<span class="lineno">  521 </span><span class="spaces">  </span><span class="istickedoff">names &lt;- sessionsWaitingForAnswer root</span>
+<span class="lineno">  522 </span><span class="spaces">  </span><span class="istickedoff">setLeftAsking broker (Set.fromList (rights (map mkSessionId (Set.toList names))))</span></span>
+
+</pre>
+</body>
+</html>

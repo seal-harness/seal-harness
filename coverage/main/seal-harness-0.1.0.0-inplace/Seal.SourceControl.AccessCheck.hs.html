@@ -1,0 +1,542 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Whether Seal can read a repository with the sign-in it has stored.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- A token or bot-account repository is checked with one native HTTPS
+<span class="lineno">    5 </span>-- request: @GET https:\/\/github.com\/\&lt;owner\&gt;\/\&lt;name\&gt;.git\/info\/refs?service=git-upload-pack@
+<span class="lineno">    6 </span>-- with exactly the @Authorization@ header the clone sends
+<span class="lineno">    7 </span>-- ('Seal.SourceControl.Clone.renderPatHeader'). That is the first request
+<span class="lineno">    8 </span>-- @git clone@ makes, so a git upload-pack advertisement in answer means Git
+<span class="lineno">    9 </span>-- will let this token read this repository. No subprocess, no argv.
+<span class="lineno">   10 </span>--
+<span class="lineno">   11 </span>-- A deploy-key repository is checked with the existing @git ls-remote@ path
+<span class="lineno">   12 </span>-- ('Seal.SourceControl.Clone.lsRemoteRepo') under a timeout.
+<span class="lineno">   13 </span>--
+<span class="lineno">   14 </span>-- What leaves this module is a closed set: 'AccessOk' with how and how long,
+<span class="lineno">   15 </span>-- or 'AccessFailed' with one 'AccessCause'. The host's answer text, git's
+<span class="lineno">   16 </span>-- output and exception messages are never shown, logged or returned, and a
+<span class="lineno">   17 </span>-- 'Request' or 'HttpException' is never 'show'n (its 'Show' prints headers).
+<span class="lineno">   18 </span>module Seal.SourceControl.AccessCheck
+<span class="lineno">   19 </span>  ( -- * Results
+<span class="lineno">   20 </span>    AccessCause (..)
+<span class="lineno">   21 </span>  , accessCauseWire
+<span class="lineno">   22 </span>  , accessHeadline
+<span class="lineno">   23 </span>  , AccessHow (..)
+<span class="lineno">   24 </span>  , accessHowWire
+<span class="lineno">   25 </span>  , AccessResult (..)
+<span class="lineno">   26 </span>  , accessResultJson
+<span class="lineno">   27 </span>  , accessLogLine
+<span class="lineno">   28 </span>    -- * The probe
+<span class="lineno">   29 </span>  , ProbeTarget
+<span class="lineno">   30 </span>  , mkProbeTarget
+<span class="lineno">   31 </span>  , probeUrl
+<span class="lineno">   32 </span>  , probeRequest
+<span class="lineno">   33 </span>  , probeTimeoutMicros
+<span class="lineno">   34 </span>  , probeReadLimit
+<span class="lineno">   35 </span>  , ProbeReply (..)
+<span class="lineno">   36 </span>  , classifyProbe
+<span class="lineno">   37 </span>  , classifyHttpException
+<span class="lineno">   38 </span>    -- * Running a check
+<span class="lineno">   39 </span>  , AccessCheckDeps (..)
+<span class="lineno">   40 </span>  , checkRepoAccess
+<span class="lineno">   41 </span>  , httpProbeSend
+<span class="lineno">   42 </span>    -- * Listing branches
+<span class="lineno">   43 </span>  , BranchesResult (..)
+<span class="lineno">   44 </span>  , branchesResultJson
+<span class="lineno">   45 </span>  , branchesLogLine
+<span class="lineno">   46 </span>  , branchesReadLimit
+<span class="lineno">   47 </span>  , listRepoBranches
+<span class="lineno">   48 </span>    -- * One check per repository at a time
+<span class="lineno">   49 </span>  , SingleFlight
+<span class="lineno">   50 </span>  , newSingleFlight
+<span class="lineno">   51 </span>  , singleFlight
+<span class="lineno">   52 </span>  ) where
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, readMVar)
+<span class="lineno">   55 </span>import Control.Exception
+<span class="lineno">   56 </span>  ( Exception (..), SomeAsyncException, SomeException, mask, throwIO, try )
+<span class="lineno">   57 </span>import Control.Monad (mfilter)
+<span class="lineno">   58 </span>import Data.Aeson (Value, object, (.=))
+<span class="lineno">   59 </span>import Data.ByteString (ByteString)
+<span class="lineno">   60 </span>import Data.ByteString qualified as BS
+<span class="lineno">   61 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   62 </span>import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
+<span class="lineno">   63 </span>import Data.Map.Strict (Map)
+<span class="lineno">   64 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   65 </span>import Data.Maybe (fromMaybe, isJust)
+<span class="lineno">   66 </span>import Data.Text (Text)
+<span class="lineno">   67 </span>import Data.Text qualified as T
+<span class="lineno">   68 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   69 </span>import Data.Word (Word64)
+<span class="lineno">   70 </span>import Network.HTTP.Client
+<span class="lineno">   71 </span>  ( HttpException (..), HttpExceptionContent (..), Manager, Request, brReadSome
+<span class="lineno">   72 </span>  , defaultRequest, responseBody, responseHeaders, responseStatus
+<span class="lineno">   73 </span>  , responseTimeoutMicro, withResponse )
+<span class="lineno">   74 </span>import Network.HTTP.Client qualified as HC
+<span class="lineno">   75 </span>import Network.HTTP.Types (ResponseHeaders, hAuthorization, hContentType, hUserAgent, statusCode)
+<span class="lineno">   76 </span>import System.Timeout (timeout)
+<span class="lineno">   77 </span>
+<span class="lineno">   78 </span>import Seal.Security.Vault (VaultHandle (vhGet))
+<span class="lineno">   79 </span>import Seal.Security.Vault.Age (VaultError (..))
+<span class="lineno">   80 </span>import Seal.SourceControl.Clone
+<span class="lineno">   81 </span>  ( ClonePlan (..), CloneError (..), patAuthorization, planClone )
+<span class="lineno">   82 </span>import Seal.SourceControl.RefAdvert (RefAdvert (..), maxBranches, parseAdvertisement)
+<span class="lineno">   83 </span>import Seal.SourceControl.Repo (RepoCredential (..), SourceRepo (..), hostAllowed, repoIdText)
+<span class="lineno">   84 </span>import Seal.Tools.Args (branchNameText)
+<span class="lineno">   85 </span>
+<span class="lineno">   86 </span>----------------------------------------------------------------------------
+<span class="lineno">   87 </span>-- Results
+<span class="lineno">   88 </span>----------------------------------------------------------------------------
+<span class="lineno">   89 </span>
+<span class="lineno">   90 </span>-- | Why Seal could not read a repository. The wire names ('accessCauseWire')
+<span class="lineno">   91 </span>-- are a stable API: the web app words each one itself.
+<span class="lineno">   92 </span>data AccessCause
+<span class="lineno">   93 </span>  = AccessTokenRejected
+<span class="lineno">   94 </span>    -- ^ 401: the host does not accept the token.
+<span class="lineno">   95 </span>  | AccessNotFound
+<span class="lineno">   96 </span>    -- ^ 404: no such repository, or the token can't see it (GitHub does
+<span class="lineno">   97 </span>    -- not say which).
+<span class="lineno">   98 </span>  | AccessForbidden
+<span class="lineno">   99 </span>    -- ^ 403 with no single-sign-on or rate-limit mark: the token sees the
+<span class="lineno">  100 </span>    -- repository but may not read its files.
+<span class="lineno">  101 </span>  | AccessSsoRequired
+<span class="lineno">  102 </span>    -- ^ 403 with @X-GitHub-SSO@: the token is not authorized for the
+<span class="lineno">  103 </span>    -- organization's single sign-on.
+<span class="lineno">  104 </span>  | AccessRateLimited
+<span class="lineno">  105 </span>    -- ^ 429, or 403 with @X-RateLimit-Remaining: 0@.
+<span class="lineno">  106 </span>  | AccessMoved
+<span class="lineno">  107 </span>    -- ^ 3xx. Redirects are not followed, so the token never goes elsewhere.
+<span class="lineno">  108 </span>  | AccessHostError
+<span class="lineno">  109 </span>    -- ^ 5xx.
+<span class="lineno">  110 </span>  | AccessUnexpected
+<span class="lineno">  111 </span>    -- ^ An answer that is not a git upload-pack advertisement (a proxy or a
+<span class="lineno">  112 </span>    -- network login page), or another status.
+<span class="lineno">  113 </span>  | AccessUnreachable
+<span class="lineno">  114 </span>    -- ^ No connection: name lookup, connect, TLS or socket failure.
+<span class="lineno">  115 </span>  | AccessTimedOut
+<span class="lineno">  116 </span>    -- ^ No answer in time.
+<span class="lineno">  117 </span>  | AccessSecretMissing
+<span class="lineno">  118 </span>    -- ^ The vault has no entry under the repository's vault key.
+<span class="lineno">  119 </span>  | AccessKeyNotAccepted
+<span class="lineno">  120 </span>    -- ^ Deploy key: @git ls-remote@ failed.
+<span class="lineno">  121 </span>  | AccessUnsupported
+<span class="lineno">  122 </span>    -- ^ An address this check does not handle (not https, a host outside
+<span class="lineno">  123 </span>    -- the allow-list, a plain git server, an owner or name it refuses).
+<span class="lineno">  124 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Ord</span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Enum</span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Bounded</span></span></span></span>)
+<span class="lineno">  125 </span>
+<span class="lineno">  126 </span>accessCauseWire :: AccessCause -&gt; Text
+<span class="lineno">  127 </span><span class="decl"><span class="istickedoff">accessCauseWire = \case</span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="istickedoff">AccessTokenRejected -&gt; &quot;token-rejected&quot;</span>
+<span class="lineno">  129 </span><span class="spaces">  </span><span class="istickedoff">AccessNotFound -&gt; &quot;not-found&quot;</span>
+<span class="lineno">  130 </span><span class="spaces">  </span><span class="istickedoff">AccessForbidden -&gt; &quot;forbidden&quot;</span>
+<span class="lineno">  131 </span><span class="spaces">  </span><span class="istickedoff">AccessSsoRequired -&gt; &quot;sso-required&quot;</span>
+<span class="lineno">  132 </span><span class="spaces">  </span><span class="istickedoff">AccessRateLimited -&gt; &quot;rate-limited&quot;</span>
+<span class="lineno">  133 </span><span class="spaces">  </span><span class="istickedoff">AccessMoved -&gt; &quot;moved&quot;</span>
+<span class="lineno">  134 </span><span class="spaces">  </span><span class="istickedoff">AccessHostError -&gt; &quot;host-error&quot;</span>
+<span class="lineno">  135 </span><span class="spaces">  </span><span class="istickedoff">AccessUnexpected -&gt; &quot;unexpected-answer&quot;</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">AccessUnreachable -&gt; &quot;unreachable&quot;</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">AccessTimedOut -&gt; &quot;timed-out&quot;</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">AccessSecretMissing -&gt; &quot;secret-missing&quot;</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">AccessKeyNotAccepted -&gt; &quot;key-not-accepted&quot;</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="istickedoff">AccessUnsupported -&gt; &quot;unsupported&quot;</span></span>
+<span class="lineno">  141 </span>
+<span class="lineno">  142 </span>-- | A fixed English headline per cause, for clients that don't word the
+<span class="lineno">  143 </span>-- cause themselves. Never carries anything the host said.
+<span class="lineno">  144 </span>accessHeadline :: AccessCause -&gt; Text
+<span class="lineno">  145 </span><span class="decl"><span class="istickedoff">accessHeadline = \case</span>
+<span class="lineno">  146 </span><span class="spaces">  </span><span class="istickedoff">AccessTokenRejected -&gt; &quot;GitHub rejected the token&quot;</span>
+<span class="lineno">  147 </span><span class="spaces">  </span><span class="istickedoff">AccessNotFound -&gt; &quot;GitHub shows no such repository to this token&quot;</span>
+<span class="lineno">  148 </span><span class="spaces">  </span><span class="istickedoff">AccessForbidden -&gt; &quot;the token may not read this repository's files&quot;</span>
+<span class="lineno">  149 </span><span class="spaces">  </span><span class="istickedoff">AccessSsoRequired -&gt; &quot;the token is not authorized for the organization's single sign-on&quot;</span>
+<span class="lineno">  150 </span><span class="spaces">  </span><span class="istickedoff">AccessRateLimited -&gt; &quot;GitHub is limiting requests for this token&quot;</span>
+<span class="lineno">  151 </span><span class="spaces">  </span><span class="istickedoff">AccessMoved -&gt; &quot;GitHub says this repository has moved&quot;</span>
+<span class="lineno">  152 </span><span class="spaces">  </span><span class="istickedoff">AccessHostError -&gt; &quot;GitHub had a problem answering&quot;</span>
+<span class="lineno">  153 </span><span class="spaces">  </span><span class="istickedoff">AccessUnexpected -&gt; &quot;the answer was not a Git repository&quot;</span>
+<span class="lineno">  154 </span><span class="spaces">  </span><span class="istickedoff">AccessUnreachable -&gt; &quot;Seal could not reach the host&quot;</span>
+<span class="lineno">  155 </span><span class="spaces">  </span><span class="istickedoff">AccessTimedOut -&gt; &quot;the host did not answer in time&quot;</span>
+<span class="lineno">  156 </span><span class="spaces">  </span><span class="istickedoff">AccessSecretMissing -&gt; &quot;the stored secret is not in the vault&quot;</span>
+<span class="lineno">  157 </span><span class="spaces">  </span><span class="istickedoff">AccessKeyNotAccepted -&gt; &quot;the deploy key was not accepted&quot;</span>
+<span class="lineno">  158 </span><span class="spaces">  </span><span class="istickedoff">AccessUnsupported -&gt; &quot;Seal can't check this address&quot;</span></span>
+<span class="lineno">  159 </span>
+<span class="lineno">  160 </span>-- | How the check reached the repository.
+<span class="lineno">  161 </span>data AccessHow = AccessOverHttps | AccessOverSsh
+<span class="lineno">  162 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  163 </span>
+<span class="lineno">  164 </span>accessHowWire :: AccessHow -&gt; Text
+<span class="lineno">  165 </span><span class="decl"><span class="istickedoff">accessHowWire = \case</span>
+<span class="lineno">  166 </span><span class="spaces">  </span><span class="istickedoff">AccessOverHttps -&gt; &quot;https&quot;</span>
+<span class="lineno">  167 </span><span class="spaces">  </span><span class="istickedoff">AccessOverSsh -&gt; &quot;ssh&quot;</span></span>
+<span class="lineno">  168 </span>
+<span class="lineno">  169 </span>-- | The outcome of a check that really asked the host (or found nothing to
+<span class="lineno">  170 </span>-- ask with). A check that could not start (vault locked) is a 'VaultError'
+<span class="lineno">  171 </span>-- instead, so it can never read as a result.
+<span class="lineno">  172 </span>data AccessResult
+<span class="lineno">  173 </span>  = AccessOk !AccessHow !Word64
+<span class="lineno">  174 </span>    -- ^ Seal can read the repository; the latency in milliseconds.
+<span class="lineno">  175 </span>  | AccessFailed !AccessCause
+<span class="lineno">  176 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  177 </span>
+<span class="lineno">  178 </span>-- | @{ok:true, how, latencyMs}@ or @{ok:false, cause, error}@.
+<span class="lineno">  179 </span>accessResultJson :: AccessResult -&gt; Value
+<span class="lineno">  180 </span><span class="decl"><span class="istickedoff">accessResultJson = \case</span>
+<span class="lineno">  181 </span><span class="spaces">  </span><span class="istickedoff">AccessOk how ms -&gt; object</span>
+<span class="lineno">  182 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;ok&quot; .= True, &quot;how&quot; .= accessHowWire how, &quot;latencyMs&quot; .= ms ]</span>
+<span class="lineno">  183 </span><span class="spaces">  </span><span class="istickedoff">AccessFailed cause -&gt; object</span>
+<span class="lineno">  184 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;ok&quot; .= False, &quot;cause&quot; .= accessCauseWire cause, &quot;error&quot; .= accessHeadline cause ]</span></span>
+<span class="lineno">  185 </span>
+<span class="lineno">  186 </span>-- | One structured log line: the repository id, the cause code and the time.
+<span class="lineno">  187 </span>-- No address, header or answer text.
+<span class="lineno">  188 </span>accessLogLine :: SourceRepo -&gt; AccessResult -&gt; Text
+<span class="lineno">  189 </span><span class="decl"><span class="istickedoff">accessLogLine r = \case</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="istickedoff">AccessOk how ms -&gt; &quot;repo-check id=&quot; &lt;&gt; repoIdText (srId r) &lt;&gt; &quot; ok how=&quot; &lt;&gt; accessHowWire how &lt;&gt; &quot; ms=&quot; &lt;&gt; T.pack (show ms)</span>
+<span class="lineno">  191 </span><span class="spaces">  </span><span class="istickedoff">AccessFailed cause -&gt; &quot;repo-check id=&quot; &lt;&gt; repoIdText (srId r) &lt;&gt; &quot; cause=&quot; &lt;&gt; accessCauseWire cause</span></span>
+<span class="lineno">  192 </span>
+<span class="lineno">  193 </span>----------------------------------------------------------------------------
+<span class="lineno">  194 </span>-- The probe target
+<span class="lineno">  195 </span>----------------------------------------------------------------------------
+<span class="lineno">  196 </span>
+<span class="lineno">  197 </span>-- | Where the probe goes. Opaque: built only by 'mkProbeTarget', so it is
+<span class="lineno">  198 </span>-- always an https address on an allowed host with a validated owner and
+<span class="lineno">  199 </span>-- name, and it never holds a credential.
+<span class="lineno">  200 </span>data ProbeTarget = ProbeTarget
+<span class="lineno">  201 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_probeTarget_host</span></span></span> :: !Text
+<span class="lineno">  202 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_probeTarget_owner</span></span></span> :: !Text
+<span class="lineno">  203 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_probeTarget_name</span></span></span> :: !Text
+<span class="lineno">  204 </span>  }
+<span class="lineno">  205 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>)
+<span class="lineno">  206 </span>
+<span class="lineno">  207 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show ProbeTarget</span></span></span></span> where
+<span class="lineno">  208 </span>  <span class="decl"><span class="nottickedoff">show = T.unpack . probeUrl</span></span>
+<span class="lineno">  209 </span>
+<span class="lineno">  210 </span>-- | The probe target of a token or bot-account repository. Uses the clone's
+<span class="lineno">  211 </span>-- own plan ('planClone'), so the check and the clone agree on what is
+<span class="lineno">  212 </span>-- allowed and an SSH-form address is rewritten the same way. Then requires
+<span class="lineno">  213 </span>-- @https:\/\/@ (a Basic header never crosses plain HTTP), an allowed host
+<span class="lineno">  214 </span>-- with no user part or port, and exactly @\&lt;owner\&gt;\/\&lt;name\&gt;[.git]@ with
+<span class="lineno">  215 </span>-- each part made of letters, digits, @.@, @_@ and @-@, not starting with
+<span class="lineno">  216 </span>-- @.@ or @-@.
+<span class="lineno">  217 </span>mkProbeTarget :: SourceRepo -&gt; Either AccessCause ProbeTarget
+<span class="lineno">  218 </span><span class="decl"><span class="istickedoff">mkProbeTarget repo = case planClone repo of</span>
+<span class="lineno">  219 </span><span class="spaces">  </span><span class="istickedoff">Right (ClonePlanExtraHeader url _) -&gt; parseTarget url</span>
+<span class="lineno">  220 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; Left AccessUnsupported</span>
+<span class="lineno">  221 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  222 </span><span class="spaces">    </span><span class="istickedoff">parseTarget url = do</span>
+<span class="lineno">  223 </span><span class="spaces">      </span><span class="istickedoff">rest &lt;- maybe (Left AccessUnsupported) Right (T.stripPrefix &quot;https://&quot; url)</span>
+<span class="lineno">  224 </span><span class="spaces">      </span><span class="istickedoff">let (h, p) = T.breakOn &quot;/&quot; rest</span>
+<span class="lineno">  225 </span><span class="spaces">      </span><span class="istickedoff">ok (hostAllowed h)</span>
+<span class="lineno">  226 </span><span class="spaces">      </span><span class="istickedoff">let p1 = T.dropWhileEnd (== '/') (T.drop 1 p)</span>
+<span class="lineno">  227 </span><span class="spaces">          </span><span class="istickedoff">p2 = fromMaybe p1 (T.stripSuffix &quot;.git&quot; p1)</span>
+<span class="lineno">  228 </span><span class="spaces">      </span><span class="istickedoff">case T.splitOn &quot;/&quot; p2 of</span>
+<span class="lineno">  229 </span><span class="spaces">        </span><span class="istickedoff">[o, n] | validPart o &amp;&amp; validPart n -&gt;</span>
+<span class="lineno">  230 </span><span class="spaces">          </span><span class="istickedoff">Right ProbeTarget { _probeTarget_host = h, _probeTarget_owner = o, _probeTarget_name = n }</span>
+<span class="lineno">  231 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; Left AccessUnsupported</span>
+<span class="lineno">  232 </span><span class="spaces">    </span><span class="istickedoff">ok b = if <span class="tickonlytrue">b</span> then Right <span class="nottickedoff">()</span> else <span class="nottickedoff">Left AccessUnsupported</span></span>
+<span class="lineno">  233 </span><span class="spaces">    </span><span class="istickedoff">validPart t =</span>
+<span class="lineno">  234 </span><span class="spaces">      </span><span class="istickedoff">not (T.null t)</span>
+<span class="lineno">  235 </span><span class="spaces">        </span><span class="istickedoff">&amp;&amp; T.length t &lt;= 100</span>
+<span class="lineno">  236 </span><span class="spaces">        </span><span class="istickedoff">&amp;&amp; not (T.isPrefixOf &quot;.&quot; t)</span>
+<span class="lineno">  237 </span><span class="spaces">        </span><span class="istickedoff">&amp;&amp; not (T.isPrefixOf &quot;-&quot; t)</span>
+<span class="lineno">  238 </span><span class="spaces">        </span><span class="istickedoff">&amp;&amp; T.all partChar t</span>
+<span class="lineno">  239 </span><span class="spaces">    </span><span class="istickedoff">partChar c = isAsciiLower c || isAsciiUpper c || isDigit c || c `elem` (&quot;._-&quot; :: String)</span></span>
+<span class="lineno">  240 </span>
+<span class="lineno">  241 </span>-- | The probe address. Token-free by construction.
+<span class="lineno">  242 </span>probeUrl :: ProbeTarget -&gt; Text
+<span class="lineno">  243 </span><span class="decl"><span class="istickedoff">probeUrl t = &quot;https://&quot; &lt;&gt; _probeTarget_host t &lt;&gt; probePath t &lt;&gt; &quot;?service=git-upload-pack&quot;</span></span>
+<span class="lineno">  244 </span>
+<span class="lineno">  245 </span>probePath :: ProbeTarget -&gt; Text
+<span class="lineno">  246 </span><span class="decl"><span class="istickedoff">probePath t = &quot;/&quot; &lt;&gt; _probeTarget_owner t &lt;&gt; &quot;/&quot; &lt;&gt; _probeTarget_name t &lt;&gt; &quot;.git/info/refs&quot;</span></span>
+<span class="lineno">  247 </span>
+<span class="lineno">  248 </span>-- | How long the host may take to answer: 10 seconds.
+<span class="lineno">  249 </span>probeTimeoutMicros :: Int
+<span class="lineno">  250 </span><span class="decl"><span class="istickedoff">probeTimeoutMicros = 10000000</span></span>
+<span class="lineno">  251 </span>
+<span class="lineno">  252 </span>-- | How much of the answer is read: the first pkt-line and the content type
+<span class="lineno">  253 </span>-- decide, so 4 KiB is plenty.
+<span class="lineno">  254 </span>probeReadLimit :: Int
+<span class="lineno">  255 </span><span class="decl"><span class="istickedoff">probeReadLimit = 4096</span></span>
+<span class="lineno">  256 </span>
+<span class="lineno">  257 </span>-- | The one request the check sends: an HTTPS GET of the info/refs address
+<span class="lineno">  258 </span>-- with the given @Authorization@ value, following no redirect (a redirect
+<span class="lineno">  259 </span>-- must never carry the header to another host), with a response timeout.
+<span class="lineno">  260 </span>probeRequest :: ProbeTarget -&gt; ByteString -&gt; Request
+<span class="lineno">  261 </span><span class="decl"><span class="istickedoff">probeRequest t authorization = defaultRequest</span>
+<span class="lineno">  262 </span><span class="spaces">  </span><span class="istickedoff">{ HC.method = &quot;GET&quot;</span>
+<span class="lineno">  263 </span><span class="spaces">  </span><span class="istickedoff">, HC.secure = True</span>
+<span class="lineno">  264 </span><span class="spaces">  </span><span class="istickedoff">, HC.host = TE.encodeUtf8 (_probeTarget_host t)</span>
+<span class="lineno">  265 </span><span class="spaces">  </span><span class="istickedoff">, HC.port = 443</span>
+<span class="lineno">  266 </span><span class="spaces">  </span><span class="istickedoff">, HC.path = TE.encodeUtf8 (probePath t)</span>
+<span class="lineno">  267 </span><span class="spaces">  </span><span class="istickedoff">, HC.queryString = &quot;?service=git-upload-pack&quot;</span>
+<span class="lineno">  268 </span><span class="spaces">  </span><span class="istickedoff">, HC.requestHeaders =</span>
+<span class="lineno">  269 </span><span class="spaces">      </span><span class="istickedoff">[ (hAuthorization, authorization)</span>
+<span class="lineno">  270 </span><span class="spaces">      </span><span class="istickedoff">, (hUserAgent, &quot;seal-harness&quot;)</span>
+<span class="lineno">  271 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  272 </span><span class="spaces">  </span><span class="istickedoff">, HC.redirectCount = 0</span>
+<span class="lineno">  273 </span><span class="spaces">  </span><span class="istickedoff">, HC.responseTimeout = responseTimeoutMicro probeTimeoutMicros</span>
+<span class="lineno">  274 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  275 </span>
+<span class="lineno">  276 </span>----------------------------------------------------------------------------
+<span class="lineno">  277 </span>-- Classifying the answer
+<span class="lineno">  278 </span>----------------------------------------------------------------------------
+<span class="lineno">  279 </span>
+<span class="lineno">  280 </span>-- | What came back: the status, the headers and at most 'probeReadLimit'
+<span class="lineno">  281 </span>-- bytes of the body.
+<span class="lineno">  282 </span>data ProbeReply = ProbeReply
+<span class="lineno">  283 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_probeReply_status</span></span></span> :: !Int
+<span class="lineno">  284 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_probeReply_headers</span></span></span> :: !ResponseHeaders
+<span class="lineno">  285 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_probeReply_body</span></span></span> :: !ByteString
+<span class="lineno">  286 </span>  }
+<span class="lineno">  287 </span>
+<span class="lineno">  288 </span>-- | Pure: can the token read the repository, judged by the answer alone?
+<span class="lineno">  289 </span>-- Only a 200 whose content type is the git upload-pack advertisement and
+<span class="lineno">  290 </span>-- whose body starts with the service pkt-line can read.
+<span class="lineno">  291 </span>classifyProbe :: ProbeReply -&gt; Either AccessCause ()
+<span class="lineno">  292 </span><span class="decl"><span class="istickedoff">classifyProbe r</span>
+<span class="lineno">  293 </span><span class="spaces">  </span><span class="istickedoff">| s == 200 = if gitAdvertisement then Right () else Left AccessUnexpected</span>
+<span class="lineno">  294 </span><span class="spaces">  </span><span class="istickedoff">| s &gt;= 300 &amp;&amp; s &lt; 400 = Left AccessMoved</span>
+<span class="lineno">  295 </span><span class="spaces">  </span><span class="istickedoff">| s == 401 = Left AccessTokenRejected</span>
+<span class="lineno">  296 </span><span class="spaces">  </span><span class="istickedoff">| s == 403 &amp;&amp; has &quot;X-GitHub-SSO&quot; = Left AccessSsoRequired</span>
+<span class="lineno">  297 </span><span class="spaces">  </span><span class="istickedoff">| s == 403 &amp;&amp; header &quot;X-RateLimit-Remaining&quot; == Just &quot;0&quot; = Left AccessRateLimited</span>
+<span class="lineno">  298 </span><span class="spaces">  </span><span class="istickedoff">| s == 403 = Left AccessForbidden</span>
+<span class="lineno">  299 </span><span class="spaces">  </span><span class="istickedoff">| s == 404 = Left AccessNotFound</span>
+<span class="lineno">  300 </span><span class="spaces">  </span><span class="istickedoff">| s == 429 = Left AccessRateLimited</span>
+<span class="lineno">  301 </span><span class="spaces">  </span><span class="istickedoff">| s &gt;= 500 &amp;&amp; s &lt; 600 = Left AccessHostError</span>
+<span class="lineno">  302 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Left AccessUnexpected</span>
+<span class="lineno">  303 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  304 </span><span class="spaces">    </span><span class="istickedoff">s = _probeReply_status r</span>
+<span class="lineno">  305 </span><span class="spaces">    </span><span class="istickedoff">header n = lookup n (_probeReply_headers r)</span>
+<span class="lineno">  306 </span><span class="spaces">    </span><span class="istickedoff">has n = isJust (header n)</span>
+<span class="lineno">  307 </span><span class="spaces">    </span><span class="istickedoff">gitAdvertisement =</span>
+<span class="lineno">  308 </span><span class="spaces">      </span><span class="istickedoff">maybe <span class="nottickedoff">False</span> (&quot;application/x-git-upload-pack-advertisement&quot; `BS.isPrefixOf`) (header hContentType)</span>
+<span class="lineno">  309 </span><span class="spaces">        </span><span class="istickedoff">&amp;&amp; &quot;001e# service=git-upload-pack\n&quot; `BS.isPrefixOf` _probeReply_body r</span></span>
+<span class="lineno">  310 </span>
+<span class="lineno">  311 </span>-- | Classify a failed request by its constructor only. The exception (and
+<span class="lineno">  312 </span>-- the 'Request' it carries) is never shown.
+<span class="lineno">  313 </span>classifyHttpException :: HttpException -&gt; AccessCause
+<span class="lineno">  314 </span><span class="decl"><span class="istickedoff">classifyHttpException = \case</span>
+<span class="lineno">  315 </span><span class="spaces">  </span><span class="istickedoff">InvalidUrlException _ _ -&gt; <span class="nottickedoff">AccessUnsupported</span></span>
+<span class="lineno">  316 </span><span class="spaces">  </span><span class="istickedoff">HttpExceptionRequest _ content -&gt; case content of</span>
+<span class="lineno">  317 </span><span class="spaces">    </span><span class="istickedoff">ResponseTimeout -&gt; AccessTimedOut</span>
+<span class="lineno">  318 </span><span class="spaces">    </span><span class="istickedoff">ConnectionTimeout -&gt; AccessTimedOut</span>
+<span class="lineno">  319 </span><span class="spaces">    </span><span class="istickedoff">ConnectionFailure _ -&gt; AccessUnreachable</span>
+<span class="lineno">  320 </span><span class="spaces">    </span><span class="istickedoff">InternalException _ -&gt; AccessUnreachable</span>
+<span class="lineno">  321 </span><span class="spaces">    </span><span class="istickedoff">ProxyConnectException {} -&gt; <span class="nottickedoff">AccessUnreachable</span></span>
+<span class="lineno">  322 </span><span class="spaces">    </span><span class="istickedoff">NoResponseDataReceived -&gt; <span class="nottickedoff">AccessUnreachable</span></span>
+<span class="lineno">  323 </span><span class="spaces">    </span><span class="istickedoff">ConnectionClosed -&gt; <span class="nottickedoff">AccessUnreachable</span></span>
+<span class="lineno">  324 </span><span class="spaces">    </span><span class="istickedoff">TlsNotSupported -&gt; <span class="nottickedoff">AccessUnreachable</span></span>
+<span class="lineno">  325 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; AccessUnexpected</span></span>
+<span class="lineno">  326 </span>
+<span class="lineno">  327 </span>----------------------------------------------------------------------------
+<span class="lineno">  328 </span>-- Running a check
+<span class="lineno">  329 </span>----------------------------------------------------------------------------
+<span class="lineno">  330 </span>
+<span class="lineno">  331 </span>-- | The check's outside world, injected so tests never touch the network.
+<span class="lineno">  332 </span>data AccessCheckDeps = AccessCheckDeps
+<span class="lineno">  333 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_accessCheck_send</span></span></span> :: Int -&gt; Request -&gt; IO (Either HttpException ProbeReply)
+<span class="lineno">  334 </span>    -- ^ Send the probe, reading at most the given number of body bytes.
+<span class="lineno">  335 </span>    -- Production: 'httpProbeSend' on the provider TLS manager, never the
+<span class="lineno">  336 </span>    -- gateway's manager (it adds Seal's service token).
+<span class="lineno">  337 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_accessCheck_vault</span></span></span> :: IO (Maybe VaultHandle)
+<span class="lineno">  338 </span>    -- ^ The open vault, or 'Nothing' when it is locked.
+<span class="lineno">  339 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_accessCheck_lsRemote</span></span></span> :: SourceRepo -&gt; IO (Either CloneError Text)
+<span class="lineno">  340 </span>    -- ^ Deploy keys: the existing @git ls-remote@ path.
+<span class="lineno">  341 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_accessCheck_clockMs</span></span></span> :: IO Word64
+<span class="lineno">  342 </span>    -- ^ A monotonic clock in milliseconds.
+<span class="lineno">  343 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_accessCheck_timeoutMicros</span></span></span> :: Int
+<span class="lineno">  344 </span>    -- ^ The most a whole probe (or ls-remote) may take.
+<span class="lineno">  345 </span>  }
+<span class="lineno">  346 </span>
+<span class="lineno">  347 </span>-- | Check whether Seal can read the repository with its stored sign-in.
+<span class="lineno">  348 </span>-- 'Left' when nothing could be checked (the vault is not open).
+<span class="lineno">  349 </span>checkRepoAccess :: AccessCheckDeps -&gt; SourceRepo -&gt; IO (Either VaultError AccessResult)
+<span class="lineno">  350 </span><span class="decl"><span class="istickedoff">checkRepoAccess deps repo = case srCredential repo of</span>
+<span class="lineno">  351 </span><span class="spaces">  </span><span class="istickedoff">CredDeployKey _ -&gt; checkDeployKey deps <span class="nottickedoff">repo</span></span>
+<span class="lineno">  352 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; checkToken deps repo</span></span>
+<span class="lineno">  353 </span>
+<span class="lineno">  354 </span>checkToken :: AccessCheckDeps -&gt; SourceRepo -&gt; IO (Either VaultError AccessResult)
+<span class="lineno">  355 </span><span class="decl"><span class="istickedoff">checkToken deps repo =</span>
+<span class="lineno">  356 </span><span class="spaces">  </span><span class="istickedoff">fmap (either AccessFailed (\(ms, ()) -&gt; AccessOk AccessOverHttps ms))</span>
+<span class="lineno">  357 </span><span class="spaces">    </span><span class="istickedoff">&lt;$&gt; probeWithToken deps probeReadLimit repo (\_ r -&gt; classifyProbe r)</span></span>
+<span class="lineno">  358 </span>
+<span class="lineno">  359 </span>-- | Send the probe with the repository's token, reading at most @limit@
+<span class="lineno">  360 </span>-- bytes of the answer, and judge the answer with @judge@ while the token is
+<span class="lineno">  361 </span>-- still in scope (it gets the token's forms, to keep them out of what it
+<span class="lineno">  362 </span>-- returns). The token never leaves this function. 'Left' when nothing
+<span class="lineno">  363 </span>-- could be sent (the vault is not open).
+<span class="lineno">  364 </span>probeWithToken
+<span class="lineno">  365 </span>  :: AccessCheckDeps -&gt; Int -&gt; SourceRepo
+<span class="lineno">  366 </span>  -&gt; ([ByteString] -&gt; ProbeReply -&gt; Either AccessCause a)
+<span class="lineno">  367 </span>  -&gt; IO (Either VaultError (Either AccessCause (Word64, a)))
+<span class="lineno">  368 </span><span class="decl"><span class="istickedoff">probeWithToken deps limit repo judge = case mkProbeTarget repo of</span>
+<span class="lineno">  369 </span><span class="spaces">  </span><span class="istickedoff">Left cause -&gt; pure (Right (Left cause))</span>
+<span class="lineno">  370 </span><span class="spaces">  </span><span class="istickedoff">Right target -&gt; _accessCheck_vault deps &gt;&gt;= \case</span>
+<span class="lineno">  371 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure (Left VaultLocked)</span>
+<span class="lineno">  372 </span><span class="spaces">    </span><span class="istickedoff">Just vault -&gt; vhGet vault (cVaultKey (srCredential repo)) &gt;&gt;= \case</span>
+<span class="lineno">  373 </span><span class="spaces">      </span><span class="istickedoff">Left (VaultKeyNotFound _) -&gt; pure (Right (Left AccessSecretMissing))</span>
+<span class="lineno">  374 </span><span class="spaces">      </span><span class="istickedoff">Left VaultNotFound -&gt; <span class="nottickedoff">pure (Left VaultLocked)</span></span>
+<span class="lineno">  375 </span><span class="spaces">      </span><span class="istickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  376 </span><span class="spaces">      </span><span class="istickedoff">Right token -&gt; do</span>
+<span class="lineno">  377 </span><span class="spaces">        </span><span class="istickedoff">let authorization = patAuthorization repo token</span>
+<span class="lineno">  378 </span><span class="spaces">            </span><span class="istickedoff">secrets = filter (not . BS.null)</span>
+<span class="lineno">  379 </span><span class="spaces">              </span><span class="istickedoff">[token, fromMaybe <span class="nottickedoff">authorization</span> (BS.stripPrefix &quot;Basic &quot; authorization)]</span>
+<span class="lineno">  380 </span><span class="spaces">            </span><span class="istickedoff">req = probeRequest target authorization</span>
+<span class="lineno">  381 </span><span class="spaces">        </span><span class="istickedoff">started &lt;- _accessCheck_clockMs deps</span>
+<span class="lineno">  382 </span><span class="spaces">        </span><span class="istickedoff">outcome &lt;- timeout (_accessCheck_timeoutMicros deps) $</span>
+<span class="lineno">  383 </span><span class="spaces">          </span><span class="istickedoff">trySync (_accessCheck_send deps limit req) &gt;&gt;= \case</span>
+<span class="lineno">  384 </span><span class="spaces">            </span><span class="istickedoff">Left _ -&gt; pure (Left AccessUnreachable)</span>
+<span class="lineno">  385 </span><span class="spaces">            </span><span class="istickedoff">Right (Left e) -&gt; pure (Left (classifyHttpException e))</span>
+<span class="lineno">  386 </span><span class="spaces">            </span><span class="istickedoff">Right (Right r) -&gt; pure (judge secrets r)</span>
+<span class="lineno">  387 </span><span class="spaces">        </span><span class="istickedoff">ended &lt;- _accessCheck_clockMs deps</span>
+<span class="lineno">  388 </span><span class="spaces">        </span><span class="istickedoff">pure $ Right $ case outcome of</span>
+<span class="lineno">  389 </span><span class="spaces">          </span><span class="istickedoff">Nothing -&gt; Left AccessTimedOut</span>
+<span class="lineno">  390 </span><span class="spaces">          </span><span class="istickedoff">Just (Left cause) -&gt; Left cause</span>
+<span class="lineno">  391 </span><span class="spaces">          </span><span class="istickedoff">Just (Right a) -&gt; Right (ended - started, a)</span></span>
+<span class="lineno">  392 </span>
+<span class="lineno">  393 </span>checkDeployKey :: AccessCheckDeps -&gt; SourceRepo -&gt; IO (Either VaultError AccessResult)
+<span class="lineno">  394 </span><span class="decl"><span class="istickedoff">checkDeployKey deps repo = do</span>
+<span class="lineno">  395 </span><span class="spaces">  </span><span class="istickedoff">-- A locked vault must come back as such, not as a failed check, so the</span>
+<span class="lineno">  396 </span><span class="spaces">  </span><span class="istickedoff">-- ls-remote result is looked at before timing it into a result.</span>
+<span class="lineno">  397 </span><span class="spaces">  </span><span class="istickedoff">started &lt;- _accessCheck_clockMs deps</span>
+<span class="lineno">  398 </span><span class="spaces">  </span><span class="istickedoff">outcome &lt;- timeout (_accessCheck_timeoutMicros deps) (trySync (_accessCheck_lsRemote deps <span class="nottickedoff">repo</span>))</span>
+<span class="lineno">  399 </span><span class="spaces">  </span><span class="istickedoff">ended &lt;- _accessCheck_clockMs deps</span>
+<span class="lineno">  400 </span><span class="spaces">  </span><span class="istickedoff">let failed = pure . Right . AccessFailed</span>
+<span class="lineno">  401 </span><span class="spaces">  </span><span class="istickedoff">case outcome of</span>
+<span class="lineno">  402 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; failed AccessTimedOut</span>
+<span class="lineno">  403 </span><span class="spaces">    </span><span class="istickedoff">Just (Left _) -&gt; failed AccessKeyNotAccepted</span>
+<span class="lineno">  404 </span><span class="spaces">    </span><span class="istickedoff">Just (Right (Right _)) -&gt; pure (Right (AccessOk AccessOverSsh (ended - started)))</span>
+<span class="lineno">  405 </span><span class="spaces">    </span><span class="istickedoff">Just (Right (Left ce)) -&gt; case ce of</span>
+<span class="lineno">  406 </span><span class="spaces">      </span><span class="istickedoff">CloneVaultError VaultLocked -&gt; pure (Left VaultLocked)</span>
+<span class="lineno">  407 </span><span class="spaces">      </span><span class="istickedoff">CloneVaultError VaultNotFound -&gt; <span class="nottickedoff">pure (Left VaultLocked)</span></span>
+<span class="lineno">  408 </span><span class="spaces">      </span><span class="istickedoff">CloneVaultError (VaultKeyNotFound _) -&gt; failed AccessSecretMissing</span>
+<span class="lineno">  409 </span><span class="spaces">      </span><span class="istickedoff">CloneVaultError e -&gt; <span class="nottickedoff">pure (Left e)</span></span>
+<span class="lineno">  410 </span><span class="spaces">      </span><span class="istickedoff">CloneNoCredentialForUrl _ -&gt; <span class="nottickedoff">failed AccessUnsupported</span></span>
+<span class="lineno">  411 </span><span class="spaces">      </span><span class="istickedoff">CloneUnsupportedVcs _ -&gt; <span class="nottickedoff">failed AccessUnsupported</span></span>
+<span class="lineno">  412 </span><span class="spaces">      </span><span class="istickedoff">CloneHostNotSupported _ -&gt; failed AccessUnsupported</span>
+<span class="lineno">  413 </span><span class="spaces">      </span><span class="istickedoff">CloneTimedOut -&gt; failed AccessTimedOut</span>
+<span class="lineno">  414 </span><span class="spaces">      </span><span class="istickedoff">CloneAgentError _ -&gt; failed AccessKeyNotAccepted</span>
+<span class="lineno">  415 </span><span class="spaces">      </span><span class="istickedoff">CloneGitFailed _ -&gt; failed AccessKeyNotAccepted</span></span>
+<span class="lineno">  416 </span>
+<span class="lineno">  417 </span>-- | Catch synchronous exceptions only, so the timeout's own exception still
+<span class="lineno">  418 </span>-- reaches 'timeout'. The caught exception is dropped unseen.
+<span class="lineno">  419 </span>trySync :: IO a -&gt; IO (Either SomeException a)
+<span class="lineno">  420 </span><span class="decl"><span class="istickedoff">trySync act = try act &gt;&gt;= \case</span>
+<span class="lineno">  421 </span><span class="spaces">  </span><span class="istickedoff">Left e | Just (_ :: SomeAsyncException) &lt;- fromException e -&gt; throwIO e</span>
+<span class="lineno">  422 </span><span class="spaces">  </span><span class="istickedoff">other -&gt; pure other</span></span>
+<span class="lineno">  423 </span>
+<span class="lineno">  424 </span>-- | Send the probe on the given manager, reading at most @limit@ bytes of
+<span class="lineno">  425 </span>-- the body. Pass the provider TLS manager.
+<span class="lineno">  426 </span>httpProbeSend :: Manager -&gt; Int -&gt; Request -&gt; IO (Either HttpException ProbeReply)
+<span class="lineno">  427 </span><span class="decl"><span class="nottickedoff">httpProbeSend mgr limit req = try $ withResponse req mgr $ \resp -&gt; do</span>
+<span class="lineno">  428 </span><span class="spaces">  </span><span class="nottickedoff">body &lt;- brReadSome (responseBody resp) limit</span>
+<span class="lineno">  429 </span><span class="spaces">  </span><span class="nottickedoff">pure ProbeReply</span>
+<span class="lineno">  430 </span><span class="spaces">    </span><span class="nottickedoff">{ _probeReply_status = statusCode (responseStatus resp)</span>
+<span class="lineno">  431 </span><span class="spaces">    </span><span class="nottickedoff">, _probeReply_headers = responseHeaders resp</span>
+<span class="lineno">  432 </span><span class="spaces">    </span><span class="nottickedoff">, _probeReply_body = BL.toStrict body</span>
+<span class="lineno">  433 </span><span class="spaces">    </span><span class="nottickedoff">}</span></span>
+<span class="lineno">  434 </span>
+<span class="lineno">  435 </span>----------------------------------------------------------------------------
+<span class="lineno">  436 </span>-- Listing branches
+<span class="lineno">  437 </span>----------------------------------------------------------------------------
+<span class="lineno">  438 </span>
+<span class="lineno">  439 </span>-- | How much of the advertisement is read when listing branches: 128 KiB.
+<span class="lineno">  440 </span>-- A branch line is about 60 bytes plus the name, and git sorts
+<span class="lineno">  441 </span>-- @refs\/heads\/*@ before @refs\/pull\/*@ and @refs\/tags\/*@, so this
+<span class="lineno">  442 </span>-- holds 'maxBranches' branches with names averaging well over 100
+<span class="lineno">  443 </span>-- characters. A repository with many pull requests or tags advertises
+<span class="lineno">  444 </span>-- megabytes after its branches; those are never read.
+<span class="lineno">  445 </span>branchesReadLimit :: Int
+<span class="lineno">  446 </span><span class="decl"><span class="istickedoff">branchesReadLimit = 131072</span></span>
+<span class="lineno">  447 </span>
+<span class="lineno">  448 </span>-- | The branches of a repository, or why Seal could not list them.
+<span class="lineno">  449 </span>data BranchesResult
+<span class="lineno">  450 </span>  = BranchesOk !RefAdvert
+<span class="lineno">  451 </span>  | BranchesFailed !AccessCause
+<span class="lineno">  452 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  453 </span>
+<span class="lineno">  454 </span>-- | @{ok:true, branches, default, truncated}@ or @{ok:false, cause, error}@
+<span class="lineno">  455 </span>-- with the access check's cause codes.
+<span class="lineno">  456 </span>branchesResultJson :: BranchesResult -&gt; Value
+<span class="lineno">  457 </span><span class="decl"><span class="istickedoff">branchesResultJson = \case</span>
+<span class="lineno">  458 </span><span class="spaces">  </span><span class="istickedoff">BranchesOk a -&gt; object</span>
+<span class="lineno">  459 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;ok&quot; .= True</span>
+<span class="lineno">  460 </span><span class="spaces">    </span><span class="istickedoff">, &quot;branches&quot; .= map branchNameText (_refAdvert_branches a)</span>
+<span class="lineno">  461 </span><span class="spaces">    </span><span class="istickedoff">, &quot;default&quot; .= fmap branchNameText (_refAdvert_default a)</span>
+<span class="lineno">  462 </span><span class="spaces">    </span><span class="istickedoff">, &quot;truncated&quot; .= _refAdvert_truncated a</span>
+<span class="lineno">  463 </span><span class="spaces">    </span><span class="istickedoff">]</span>
+<span class="lineno">  464 </span><span class="spaces">  </span><span class="istickedoff">BranchesFailed cause -&gt; accessResultJson (AccessFailed cause)</span></span>
+<span class="lineno">  465 </span>
+<span class="lineno">  466 </span>-- | One structured log line: the repository id and the count or the cause.
+<span class="lineno">  467 </span>-- No address, header, answer text or branch name.
+<span class="lineno">  468 </span>branchesLogLine :: SourceRepo -&gt; BranchesResult -&gt; Text
+<span class="lineno">  469 </span><span class="decl"><span class="istickedoff">branchesLogLine r = \case</span>
+<span class="lineno">  470 </span><span class="spaces">  </span><span class="istickedoff">BranchesOk a -&gt; <span class="nottickedoff">&quot;repo-branches id=&quot; &lt;&gt; repoIdText (srId r) &lt;&gt; &quot; count=&quot; &lt;&gt; T.pack (show (length (_refAdvert_branches a)))</span></span>
+<span class="lineno">  471 </span><span class="spaces">  </span><span class="istickedoff">BranchesFailed cause -&gt; &quot;repo-branches id=&quot; &lt;&gt; repoIdText (srId r) &lt;&gt; &quot; cause=&quot; &lt;&gt; accessCauseWire cause</span></span>
+<span class="lineno">  472 </span>
+<span class="lineno">  473 </span>-- | The branches of a token or bot-account repository, from the same probe
+<span class="lineno">  474 </span>-- the access check sends, reading up to 'branchesReadLimit'. A deploy-key
+<span class="lineno">  475 </span>-- repository has no list ('AccessUnsupported'): its only way in is
+<span class="lineno">  476 </span>-- @git ls-remote@ over SSH, which Seal does not widen to this. A branch
+<span class="lineno">  477 </span>-- whose name holds the token is left out. 'Left' when nothing could be
+<span class="lineno">  478 </span>-- sent (the vault is not open).
+<span class="lineno">  479 </span>listRepoBranches :: AccessCheckDeps -&gt; SourceRepo -&gt; IO (Either VaultError BranchesResult)
+<span class="lineno">  480 </span><span class="decl"><span class="istickedoff">listRepoBranches deps repo = case srCredential repo of</span>
+<span class="lineno">  481 </span><span class="spaces">  </span><span class="istickedoff">CredDeployKey _ -&gt; pure (Right (BranchesFailed AccessUnsupported))</span>
+<span class="lineno">  482 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; fmap (either BranchesFailed (BranchesOk . snd))</span>
+<span class="lineno">  483 </span><span class="spaces">         </span><span class="istickedoff">&lt;$&gt; probeWithToken deps branchesReadLimit repo judge</span>
+<span class="lineno">  484 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  485 </span><span class="spaces">    </span><span class="istickedoff">judge secrets r = do</span>
+<span class="lineno">  486 </span><span class="spaces">      </span><span class="istickedoff">classifyProbe r</span>
+<span class="lineno">  487 </span><span class="spaces">      </span><span class="istickedoff">a &lt;- maybe <span class="nottickedoff">(Left AccessUnexpected)</span> Right (parseAdvertisement maxBranches (_probeReply_body r))</span>
+<span class="lineno">  488 </span><span class="spaces">      </span><span class="istickedoff">let clean b = not (any (`BS.isInfixOf` TE.encodeUtf8 (branchNameText b)) secrets)</span>
+<span class="lineno">  489 </span><span class="spaces">      </span><span class="istickedoff">pure a</span>
+<span class="lineno">  490 </span><span class="spaces">        </span><span class="istickedoff">{ _refAdvert_branches = filter clean (_refAdvert_branches a)</span>
+<span class="lineno">  491 </span><span class="spaces">        </span><span class="istickedoff">, _refAdvert_default = mfilter clean (_refAdvert_default a)</span>
+<span class="lineno">  492 </span><span class="spaces">        </span><span class="istickedoff">}</span></span>
+<span class="lineno">  493 </span>
+<span class="lineno">  494 </span>----------------------------------------------------------------------------
+<span class="lineno">  495 </span>-- Single flight
+<span class="lineno">  496 </span>----------------------------------------------------------------------------
+<span class="lineno">  497 </span>
+<span class="lineno">  498 </span>-- | At most one check per key at a time: a call made while one runs waits
+<span class="lineno">  499 </span>-- for that one and gets its result, so a double click sends one request.
+<span class="lineno">  500 </span>newtype SingleFlight k v = SingleFlight (MVar (Map k (MVar (Either SomeException v))))
+<span class="lineno">  501 </span>
+<span class="lineno">  502 </span>newSingleFlight :: IO (SingleFlight k v)
+<span class="lineno">  503 </span><span class="decl"><span class="istickedoff">newSingleFlight = SingleFlight &lt;$&gt; newMVar Map.empty</span></span>
+<span class="lineno">  504 </span>
+<span class="lineno">  505 </span>singleFlight :: Ord k =&gt; SingleFlight k v -&gt; k -&gt; IO v -&gt; IO v
+<span class="lineno">  506 </span><span class="decl"><span class="istickedoff">singleFlight (SingleFlight running) k act = mask $ \restore -&gt; do</span>
+<span class="lineno">  507 </span><span class="spaces">  </span><span class="istickedoff">(mine, slot) &lt;- modifyMVar running $ \m -&gt; case Map.lookup k m of</span>
+<span class="lineno">  508 </span><span class="spaces">    </span><span class="istickedoff">Just slot -&gt; pure (<span class="nottickedoff">m</span>, (False, slot))</span>
+<span class="lineno">  509 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">  510 </span><span class="spaces">      </span><span class="istickedoff">slot &lt;- newEmptyMVar</span>
+<span class="lineno">  511 </span><span class="spaces">      </span><span class="istickedoff">pure (Map.insert k slot m, (True, slot))</span>
+<span class="lineno">  512 </span><span class="spaces">  </span><span class="istickedoff">result &lt;- if mine</span>
+<span class="lineno">  513 </span><span class="spaces">    </span><span class="istickedoff">then do</span>
+<span class="lineno">  514 </span><span class="spaces">      </span><span class="istickedoff">r &lt;- try (restore act)</span>
+<span class="lineno">  515 </span><span class="spaces">      </span><span class="istickedoff">modifyMVar_ running (pure . Map.delete k)</span>
+<span class="lineno">  516 </span><span class="spaces">      </span><span class="istickedoff">putMVar slot r</span>
+<span class="lineno">  517 </span><span class="spaces">      </span><span class="istickedoff">pure r</span>
+<span class="lineno">  518 </span><span class="spaces">    </span><span class="istickedoff">else restore (readMVar slot)</span>
+<span class="lineno">  519 </span><span class="spaces">  </span><span class="istickedoff">either <span class="nottickedoff">throwIO</span> pure result</span></span>
+
+</pre>
+</body>
+</html>
