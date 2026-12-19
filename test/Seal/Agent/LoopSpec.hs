@@ -3339,6 +3339,59 @@ spec = describe "Seal.Agent.Loop" $ do
       let totals = [ t | e <- entries, Just t <- [tallyFromMeta (erMeta e)] ]
       sumTallies totals `shouldBe` Just (ToolTally 1 1)
 
+    it "records the tool-call id on the invocation entry (issue #477)" $ do
+      -- The transcript viewer pairs a call's machine with the tool_use that
+      -- asked for it by this id: the loop must pass the REAL id, not Nothing.
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      let caps = def
+          pingOp = TrustedOpcode (OpName "PING") Trusted "p" (object []) (object [])
+                     (const (Right ())) False
+                     (\_ _ -> pure (OpResult [TrpText "pong"] False Null))
+          script =
+            [ CompletionResponse [CbToolUse (ToolCallId "call_abc") (OpName "PING") (object [])] StopToolUse (Usage 0 0)
+            , CompletionResponse [CbText "all done"] StopEnd (Usage 0 0) ]
+      scriptRef <- newIORef script
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+            , aeProviderLabel = "ollama"
+            , aeModel = ModelId "m"
+            , aeSystem = Nothing
+            , aeRegistry = mkRegistry [pingOp]
+            , aeTranscript = h
+            , aeBackend = localBackend
+            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+            , aeCaps = caps
+            , aeSession = either (error "sid") id (mkSessionId "s1")
+            , aeMaxTurns = 8
+            , aeChannel = "test"
+            , aeMessageSource = Nothing
+            , aeAutonomy = Full
+            , aeApprovals = approvals
+            , aeDebugRequestsPath = Nothing
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
+            , aeOnUserMessage = Nothing
+            , aeOnStop = Nothing
+            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeOnToolCall = \_ _ -> pure ()
+            , aeOnTextDelta = Nothing
+            , aeOnDemandSchemas = False
+            , aeLogPath = Nothing
+            , aeAbortFlag = testAbortFlag
+            , aeRepeatTrack = testRepeatTrack
+            , aeToolTimeout = defaultToolTimeoutConfig
+            , aeStreamTimeout = defaultStreamTimeoutConfig
+            }
+      runTestApp (runTurn env "go")
+      (_, entries) <- readState
+      let ids = [ t | e <- entries, Just (String t) <- [Map.lookup "callId" (erMeta e)] ]
+      ids `shouldBe` ["call_abc"]
+
     it "records no tally when the only tool is ASK_HUMAN" $ do
       approvals <- newApprovalCache
       reqRef <- newIORef ([] :: [CompletionRequest])
