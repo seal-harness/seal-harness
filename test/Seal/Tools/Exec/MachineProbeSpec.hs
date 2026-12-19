@@ -8,15 +8,23 @@
 -- would still pass a test that only asserted "failed".
 module Seal.Tools.Exec.MachineProbeSpec (spec) where
 
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Text (Text)
 import Data.Text qualified as T
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
+import Seal.Logging.Global (setGlobalLogger, unsetGlobalLogger)
+import Seal.Logging.Logger (closeSealLogger, newSealLoggerWithScribe)
 import Seal.Tools.Exec.MachineProbe
   ( MachineOs (..), ctFailure, ctOk, osText, parseOsProbe, probeCommand
   , probeMachineConnection, probeOperatingSystem )
 import Seal.Tools.Exec.Remote (classifySshFailure, mkFakeRemoteRunner, sanitiseSshReason)
 import Seal.Tools.Exec.Types
   ( ExecError (..), MachineKey (..), SshConfig (..), mkRemotePath, mkSshHost, mkSshUser )
+
+import Katip (Severity (..), Scribe (..), permitItem, jsonFormat, Verbosity (V2))
 
 spec :: Spec
 spec = do
@@ -149,6 +157,33 @@ spec = do
       classifySshFailure "ssh: Could not resolve hostname nope.invalid"
         `shouldBe` ExecRemoteUnreachable
 
+  describe "probe logging" $ do
+    it "logs the target, pin lookup, and successful outcome" $
+      withSystemTempDirectory "seal-probe-log" $ \dir -> do
+        let knownHosts = dir </> "known_hosts"
+        writeFile knownHosts
+          "exec.internal ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+        (test, lines_) <- withCaptureGlobalLogger $
+          probeMachineConnection (mkFakeRemoteRunner (Right "os=Linux\narch=x86_64\n"))
+            sshCfg { scKnownHosts = knownHosts }
+        ctOk test `shouldBe` True
+        let allText = T.unlines lines_
+        allText `shouldSatisfy` ("agent@exec.internal" `T.isInfixOf`)
+        allText `shouldSatisfy` ("port=22" `T.isInfixOf`)
+        allText `shouldSatisfy` ("pin=Pinned" `T.isInfixOf`)
+        allText `shouldSatisfy` ("ok=True" `T.isInfixOf`)
+        allText `shouldSatisfy` ("os=linux" `T.isInfixOf`)
+
+    it "logs the failure classification when the command does not run" $ do
+      (test, lines_) <- withCaptureGlobalLogger $
+        probeMachineConnection
+          (mkFakeRemoteRunner (Left (ExecAuthFailed "agent@host: Permission denied (publickey).")))
+          sshCfg { scKnownHosts = "/tmp/seal-probe-spec-no-such-file" }
+      ctOk test `shouldBe` False
+      let allText = T.unlines lines_
+      allText `shouldSatisfy` ("ok=False" `T.isInfixOf`)
+      allText `shouldSatisfy` ("host key" `T.isInfixOf`)
+
   describe "sanitiseSshReason" $ do
     it "keeps the first meaningful line only" $
       sanitiseSshReason "line one: Permission denied\nline two\nline three"
@@ -188,6 +223,25 @@ sshCfg = SshConfig
 unpinnedCfg :: SshConfig
 unpinnedCfg = sshCfg { scKnownHosts = "/tmp/seal-probe-spec-no-such-file" }
 
+
+-- | A capture-logger wrapper (mirrors RemoteSpec / LogRedactionSpec).
+withCaptureGlobalLogger :: IO a -> IO (a, [Text])
+withCaptureGlobalLogger action = do
+  ref <- newIORef []
+  let scribe = Scribe
+        { liPush = \item -> do
+            let rendered = jsonFormat False V2 item
+            modifyIORef' ref (T.pack (show rendered) :)
+        , scribePermitItem = permitItem DebugS
+        , scribeFinalizer = pure ()
+        }
+  logger <- newSealLoggerWithScribe scribe DebugS
+  setGlobalLogger logger
+  result <- action
+  closeSealLogger logger
+  lines_ <- readIORef ref
+  unsetGlobalLogger
+  pure (result, reverse lines_)
 
 -- | ssh's stderr for a host key that has CHANGED, captured verbatim from
 -- OpenSSH 9.6p1. Note that it ends with "Host key verification failed." — the

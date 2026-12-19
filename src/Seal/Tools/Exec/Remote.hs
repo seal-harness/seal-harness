@@ -69,6 +69,7 @@ import Seal.Tools.Exec.Proc
   ( readBoundedMaybe, readBoundedBytesMaybe, withManagedProcess )
 import Seal.Tools.Exec.Types
 import Seal.Logging.Global (globalLogIO)
+import Seal.Security.Scrub (scrubDetail, scrubbedText)
 
 import Katip qualified as K (ls)
 import Katip (Severity (..))
@@ -290,8 +291,8 @@ mkRealRemoteRunner = RemoteRunner
                 ec  <- waitForProcess ph
                 pure (ec, out, err))
       case res of
-        Left _ioErr -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
+        Left ioErr -> do
+          logSshLaunchFailure argv ioErr
           pure (Left ExecRemoteUnreachable)  -- launch fail = unreachable
         Right (ExitSuccess, out, _) -> pure (Right out)
         Right (ExitFailure 255, _, err) -> do
@@ -299,11 +300,10 @@ mkRealRemoteRunner = RemoteRunner
           -- collapsing every case to "unreachable"; the old behaviour is why a
           -- rejected key looked identical to a dead network.
           let classified = classifySshFailure err
-          globalLogIO DebugS (K.ls (T.pack (show argv) <> " -> " <> T.pack (show classified)))
-          logRemoteResult (Left classified)
+          logSshFailure argv "exit=255" err classified
           pure (Left classified)
-        Right (ExitFailure 127, _, _) -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
+        Right (ExitFailure 127, _, err) -> do
+          logSshFailure argv "exit=127" err ExecRemoteUnreachable
           pure (Left ExecRemoteUnreachable)  -- ssh not on PATH
         Right (ExitFailure n, out, err) -> do
           let formatted = formatExitResult n out err
@@ -347,14 +347,16 @@ mkRealRemoteRunner = RemoteRunner
                 ec <- waitForProcess ph
                 pure (ec, outBytes, outTruncated, _errText))
       case res of
-        Left _ioErr -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
+        Left ioErr -> do
+          logSshLaunchFailure argv ioErr
           pure (Left ExecRemoteUnreachable)
         Right (ExitSuccess, out, trunc, _) -> pure (Right (out, trunc))
-        Right (ExitFailure 255, _, _, _) -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
-          pure (Left ExecRemoteUnreachable)
-        Right (ExitFailure _, _, _, _) ->
+        Right (ExitFailure 255, _, _, err) -> do
+          let classified = classifySshFailure err
+          logSshFailure argv "exit=255" err classified
+          pure (Left classified)
+        Right (ExitFailure n, _, _, err) -> do
+          logSshFailure argv ("exit=" <> T.pack (show n)) err ExecRemoteUnreachable
           pure (Left ExecRemoteUnreachable)
 
     -- | Run an argv and hand the stdout 'Handle' to a callback that decides
@@ -400,14 +402,12 @@ mkRealRemoteRunner = RemoteRunner
                 ec <- waitForProcess ph
                 pure (ec, r, _errText))
       case res of
-        Left _ioErr -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
+        Left ioErr -> do
+          logSshLaunchFailure argv ioErr
           pure (Left ExecRemoteUnreachable)
         Right (ExitSuccess, r, _) -> pure (Right r)
-        Right (ExitFailure 255, _, _) -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
-          pure (Left ExecRemoteUnreachable)
-        Right (ExitFailure _, _, _) ->
+        Right (ExitFailure n, _, err) -> do
+          logSshFailure argv ("exit=" <> T.pack (show n)) err ExecRemoteUnreachable
           pure (Left ExecRemoteUnreachable)
 
 -- | Classify a failed @ssh@ (exit 255) into an 'ExecError' that names what
@@ -513,12 +513,12 @@ redactLikelySecrets =
       | otherwise = w
 
 -- | Emit a katip log line for the result of a remote SSH exec. Transport
--- failures (launch fail, exit 255, exit 127) log at 'WarningS' so
--- operators see SSH connectivity issues in the server console. A
--- non-zero remote-command exit logs at 'DebugS' (the command ran but
--- failed — the formatted output with the exit code is logged for
--- diagnosis). Success (exit 0) is NOT logged (the common case; logging
--- every successful exec would be noise).
+-- failures (launch fail, exit 255, exit 127) log at 'WarningS' with the
+-- ssh argv, exit status, and redacted stderr so an operator can see what
+-- ssh itself reported. A non-zero remote-command exit logs at 'DebugS'
+-- (the command ran but failed — the formatted output with the exit code
+-- is logged for diagnosis). Success (exit 0) is NOT logged (the common
+-- case; logging every successful exec would be noise).
 logRemoteResult :: Either ExecError Text -> IO ()
 logRemoteResult result =
   case result of
@@ -528,6 +528,46 @@ logRemoteResult result =
       | "[exit code: " `T.isInfixOf` formatted ->
           globalLogIO DebugS (K.ls ("[remote ssh] remote command failed: " <> T.strip formatted))
       | otherwise -> pure ()  -- success (exit 0) — no log
+
+-- | Warning line for a transport failure, carrying enough detail to tell what
+-- ssh itself saw. The command after @--@ is replaced by a placeholder: it can
+-- carry token-bearing material (for example a git URL), and it is not what
+-- failed when ssh exits before running it.
+logSshFailure :: [String] -> Text -> Text -> ExecError -> IO ()
+logSshFailure argv status err classified =
+  globalLogIO WarningS (K.ls
+    ( "[remote ssh] transport failure: " <> T.pack (show classified)
+      <> "; " <> status
+      <> "; ssh=" <> describeSshArgv argv
+      <> "; stderr=" <> detailOrNone (sanitiseSshDetail err)))
+
+-- | Warning line for a failure to spawn the local child at all (missing ssh,
+-- permission error). Without the exception text the operator only saw
+-- "unreachable".
+logSshLaunchFailure :: [String] -> IOError -> IO ()
+logSshLaunchFailure argv ioErr =
+  globalLogIO WarningS (K.ls
+    ( "[remote ssh] transport failure: " <> T.pack (show ExecRemoteUnreachable)
+      <> "; could not launch: " <> sanitiseSshDetail (T.pack (show ioErr))
+      <> "; ssh=" <> describeSshArgv argv))
+
+describeSshArgv :: [String] -> Text
+describeSshArgv argv =
+  case break (== "--") argv of
+    (opts, _ : _) -> sanitiseSshDetail (T.pack (show opts)) <> " -- <command omitted>"
+    (opts, [])    -> sanitiseSshDetail (T.pack (show opts))
+
+detailOrNone :: Text -> Text
+detailOrNone t = if T.null (T.strip t) then "(none)" else t
+
+-- | Bounded, secret-redacted ssh output for a diagnostic log line. Unlike
+-- 'sanitiseSshReason', which keeps one line for an operator sentence, this
+-- keeps the whole message (up to the scrubber's cap) so a warning about
+-- ~/.ssh/config or a multiplexing failure is not lost behind the final line.
+sanitiseSshDetail :: Text -> Text
+sanitiseSshDetail =
+  scrubbedText . scrubDetail (Just [])
+    . T.unlines . map redactLikelySecrets . T.lines
 
 -- | Run a shell command via the remote SSH executor. The command is a
 -- validated 'ShellCommand' (NUL rejected). Returns the stdout or a
