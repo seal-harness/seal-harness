@@ -138,10 +138,14 @@ export function renderRows(turns: readonly Turn[], bundle: FoldBundle, sessionId
   const out: RenderedRow[] = []
   let lastDay: string | null = null
   for (const turn of turns) {
+    // Only the turn being written is open: a live row belongs to the last turn,
+    // and historical turns keep the position's shape while it streams.
+    const running = bundle.running && turn.rows.some((r) => r.streaming)
+    const key = foldKey(bundle, running)
     const cached = memo.get(turn.id)
-    const hit = cached !== undefined && sameTurn(cached, turn, foldKey(bundle))
-    const shown = hit ? cached.rows : build(turn, bundle, overrides, pinned)
-    if (!hit) memo.set(turn.id, { key: foldKey(bundle), rows: shown, source: turn.rows })
+    const hit = cached !== undefined && sameTurn(cached, turn, key)
+    const shown = hit ? cached.rows : build(turn, bundle, running, overrides, pinned)
+    if (!hit) memo.set(turn.id, { key, rows: shown, source: turn.rows })
     for (const r of shown) {
       const day = dayOf(r.row.at)
       const dayChange = day !== null && lastDay !== null && day !== lastDay ? day : undefined
@@ -160,8 +164,8 @@ function dayOf(iso: string): string | null {
 }
 
 /** One turn, from the bundle: its control, and whether its work is shown. */
-function build(turn: Turn, bundle: FoldBundle, overrides: Overrides, pinned: ReadonlySet<string>): RenderedRow[] {
-  const floor = turnFloor(bundle.level, overrides, turn.id, bundle.running)
+function build(turn: Turn, bundle: FoldBundle, running: boolean, overrides: Overrides, pinned: ReadonlySet<string>): RenderedRow[] {
+  const floor = turnFloor(bundle.level, overrides, turn.id, running)
   const open = turn.hasWork ? turnWorkIsOpen(turn, overrides, pinned, floor) : false
   const work = turn.hasWork ? workRow(turn) : null
   const rows = open ? expanded(turn.rows, turn, work) : conversation(turn.rows, turn, work)
@@ -235,8 +239,8 @@ function memoFor(sessionId: string): Map<string, Cached> {
 }
 
 /** What a turn's rendering depends on: the bundle's fold inputs, as a string. */
-function foldKey(bundle: FoldBundle): string {
-  return [bundle.version, bundle.level, bundle.running, bundle.replaced.size, bundle.anchor?.key ?? '', bundle.anchor?.step ?? '', bundle.pinned.join(',')].join('\u0002')
+function foldKey(bundle: FoldBundle, running: boolean): string {
+  return [bundle.version, bundle.level, running, bundle.replaced.size, bundle.anchor?.key ?? '', bundle.anchor?.step ?? '', bundle.pinned.join(',')].join('\u0002')
 }
 
 /**
