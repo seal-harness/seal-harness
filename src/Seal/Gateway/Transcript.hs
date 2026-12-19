@@ -24,6 +24,7 @@ module Seal.Gateway.Transcript
   , SessionEntryFacts (..)
   , showIso
   , reconEntryToFrontend
+  , reconEntriesToFrontend
   , teLineToFrontend
   , convLineToFrontend
   , trailingConvEntries
@@ -168,16 +169,6 @@ renderServerTiming t =
 setEncodeMs :: Integer -> Integer -> TranscriptTimings -> TranscriptTimings
 setEncodeMs encodeMs totalMs tt = tt { ttEncodeMs = encodeMs, ttTotalMs = totalMs }
 
--- | 'zipWith' + 'mapMaybe': apply a partial function across two lists
--- in lockstep, dropping the elements for which the function returns
--- 'Nothing'.
-zipWithMaybe :: (a -> b -> Maybe c) -> [a] -> [b] -> [c]
-zipWithMaybe _ [] _ = []
-zipWithMaybe _ _ [] = []
-zipWithMaybe f (a : as) (b : bs) = case f a b of
-  Just c  -> c : zipWithMaybe f as bs
-  Nothing -> zipWithMaybe f as bs
-
 -- | Read a session's transcript as the frontend's TranscriptEntry JSON shape.
 -- Returns @[]@ for a missing/invalid session. Discards timing information;
 -- see 'readTranscriptEntriesTimed' for the instrumented variant.
@@ -306,7 +297,7 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
                 let start = if fromBeginning then 0 else length evs - n
                 in (, start) <$> reconstructStreamingPage convPath idxPath evs start n
               _ -> (, 0) <$> reconstructStreaming convPath idxPath evs
-            let reconFrontend = zipWithMaybe reconEntryToFrontend [reconStartIdx..] reconstructed
+            let reconFrontend = reconEntriesToFrontend reconStartIdx reconstructed
             -- Read trailing conv lines. For ReadLastN, read the LAST
             -- trailingLimit lines (most recent). For ReadFirstN, read the
             -- FIRST trailingLimit lines (earliest, right after the entries).
@@ -840,6 +831,106 @@ reconEntryToFrontend idx te =
          -- path (teLineToFrontend) still ships the verbatim on-disk line.
          , "raw"       .= TE.decodeUtf8 (BL.toStrict (A.encode rawJson))
          ]
+
+-- | 'reconEntryToFrontend' over a whole list, folding the machine each
+-- untrusted call ran on onto the REQUEST entry that follows it (issue #477).
+--
+-- The gateway records the machine on an EKHarness entry (see
+-- 'Seal.Transcript.Reconstruct.harnessPayload'), but those entries are dropped
+-- before the browser sees them unless they are user-surfacing. The machine is
+-- therefore attached to the request entry that carries the tool_results, keyed
+-- by the tool-call id — so the frontend can pair each with the tool_use block
+-- that asked for it, regardless of transcript order.
+--
+-- The map is CLEARED after each attach: tool-call ids are synthesised per
+-- response ('call_xml_N') and repeat across turns, so a stale entry would
+-- name the wrong machine for a later call.
+reconEntriesToFrontend :: Int -> [TranscriptEntry] -> [A.Value]
+reconEntriesToFrontend startIdx tes = go Map.empty (zip [startIdx ..] tes)
+  where
+    go _ [] = []
+    go pending ((idx, te) : rest) =
+      let pending1 = case machineOfHarness te of
+            Just (cid, name, ran) ->
+              Map.insert cid (A.object [ "name" .= name, "ran" .= ran ]) pending
+            Nothing -> pending
+      in case reconEntryToFrontend idx te of
+           Nothing -> go pending1 rest
+           Just v
+             -- A harness invocation CONTRIBUTES but never RECEIVES: a
+             -- user-surfacing harness row (SETUP_REPO, SKILL_LOAD) is itself a
+             -- Request entry, and must not be handed a machine map meant for
+             -- the transcript entry that follows it.
+             | isHarnessPayload te -> v : go pending1 rest
+             -- The machine rides on the request entry that carries the
+             -- tool_results, and the map is then CLEARED: tool-call ids are
+             -- synthesised per response and repeat across turns.
+             | teDirection te == Request,
+               let mine = Map.filterWithKey (\cid _ -> cid `Set.member` resultIds te) pending1,
+               not (Map.null mine) ->
+                 withMachines mine v : go Map.empty rest
+             -- A request that answers none of the pending calls (a turn cut
+             -- short after its response: Loop writes no following request)
+             -- still clears them, so a machine can never ride onto a later
+             -- turn's request that happens to reuse a call id.
+             | teDirection te == Request, not (Map.null pending1) ->
+                 v : go Map.empty rest
+             | otherwise -> v : go pending1 rest
+
+    isHarnessPayload te = case tePayload te of
+      A.Object o -> KeyMap.member (Key.fromText "harness") o
+      _          -> False
+
+    -- The tool_use ids this request entry carries a tool_result for. The
+    -- machines map is filtered to these, so a pending entry can only ride on
+    -- the request that actually answers it.
+    --
+    -- NOTE the shape: @tePayload@ is the ON-DISK encoding (aeson's generic
+    -- tagged form, @{"tag":"CbToolResult","forId":"c1"}@). The anthropic
+    -- @tool_result@/@tool_use_id@ shape is produced later, inside
+    -- 'reconEntryToFrontend' by 'cbToFrontend', so it must not be matched here.
+    resultIds te = case tePayload te of
+      A.Object o ->
+        case KeyMap.lookup (Key.fromText "messages") o of
+          Just (A.Array msgs) -> Set.fromList (concatMap blockIds (V.toList msgs))
+          _                   -> Set.empty
+      _ -> Set.empty
+
+    blockIds (A.Object m) =
+      case KeyMap.lookup (Key.fromText "content") m of
+        Just (A.Array bs) -> concatMap resultId (V.toList bs)
+        _                 -> []
+    blockIds _ = []
+
+    resultId (A.Object b)
+      | KeyMap.lookup (Key.fromText "tag") b == Just (A.String "CbToolResult"),
+        Just (A.String i) <- KeyMap.lookup (Key.fromText "forId") b = [i]
+    resultId _ = []
+
+    withMachines m v = case v of
+      A.Object o ->
+        let km = KeyMap.fromList [ (Key.fromText cid, fate) | (cid, fate) <- Map.toList m ]
+        in A.Object (KeyMap.insert (Key.fromText "machines") (A.Object km) o)
+      other -> other
+
+-- | The machine a harness entry records, if it carries a call id and a
+-- machine name. @ran@ is False when the dispatcher recorded a resolution
+-- failure (meta.error == "machine"), in which case the name is the one the
+-- model ASKED for rather than one it ran on.
+machineOfHarness :: TranscriptEntry -> Maybe (Text, Text, Bool)
+machineOfHarness te =
+  case tePayload te of
+    A.Object o
+      | KeyMap.member (Key.fromText "harness") o,
+        Just (A.String cid) <- KeyMap.lookup (Key.fromText "callId") o,
+        Just (A.String nm)  <- KeyMap.lookup (Key.fromText "machine") o ->
+          -- @error@ is written into erMeta by the dispatcher and reaches us
+          -- as teMeta; harnessPayload does not project it into the payload.
+          let ran = case Map.lookup "error" (teMeta te) of
+                      Just (A.String "machine") -> False
+                      _                         -> True
+          in Just (cid, nm, ran)
+    _ -> Nothing
 
 -- | Rewrite a reconstructed payload 'Value' from GHC-Generics
 -- 'TaggedObject' encoding to the Anthropic-style JSON the frontend parses.
