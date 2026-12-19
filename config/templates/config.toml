@@ -110,7 +110,7 @@ abort_poll_micros = 100000
 # it. The complete raw output is always kept in the session's tool-output log.
 # An entry is a built-in name or an argv list for an operator command.
 transform = ["truncate"]
-# transform = ["agr"]
+# transform = ["agr"]   # agr runs on every output and applies its own size gating
 # transform = ["agr", ["head", "-n", "200"]]
 
 # ---------------------------------------------------------------------------

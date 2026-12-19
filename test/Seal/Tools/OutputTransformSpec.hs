@@ -121,16 +121,24 @@ spec = describe "Seal.Tools.OutputTransform" $ do
           raw `shouldBe` BS.replicate 1500 97
 
     it "runs agr - with text on stdin after a previous processor" $
-      withTempLogNamed "000008.log" (T.replicate 150 "a") $ \path size -> do
+      withTempLogNamed "000008.log" "a" $ \path size -> do
         withFakeAgr $ \_ -> do
           let cfg = TransformConfig [PCommand ["cat"], PAgr]
           out <- applyTransform cfg 100 path size
           out `shouldSatisfy` T.isInfixOf "agr-stdin:"
+          out `shouldSatisfy` T.isInfixOf "Dig deeper:"
 
-    it "leaves a small file alone under agr without running it" $
+    it "runs agr on a small file and lets agr do its own size gating" $
       withTempLog "small" $ \path size -> do
-        out <- applyTransform (TransformConfig [PAgr]) 100 path size
-        out `shouldBe` "small"
+        withFakeAgr $ \_ -> do
+          out <- applyTransform (TransformConfig [PAgr]) 100 path size
+          out `shouldSatisfy` T.isInfixOf ("agr-file:" <> T.pack path)
+
+    it "does not add dig-deeper hints when agr passes a file through verbatim" $
+      withTempLog "small" $ \path size -> do
+        withFakeAgrScript "#!/bin/sh\ncat \"$1\"\n" $ \_ -> do
+          out <- applyTransform (TransformConfig [PAgr]) 100 path size
+          out `shouldBe` "small"
 
 withTempLog :: Text -> (FilePath -> Integer -> IO a) -> IO a
 withTempLog = withTempLogNamed "000001.log"
@@ -144,11 +152,14 @@ withTempLogNamed name content k =
     k path (fromIntegral (BS.length bs))
 
 withFakeAgr :: (FilePath -> IO a) -> IO a
-withFakeAgr k =
+withFakeAgr = withFakeAgrScript
+  "#!/bin/sh\nif [ \"$1\" = \"-\" ]; then\n  printf 'agr-summary: v1\\nagr-stdin:%s\\n' \"$(cat)\"\nelse\n  printf 'agr-summary: v1\\nagr-file:%s\\n' \"$1\"\nfi\n"
+
+withFakeAgrScript :: String -> (FilePath -> IO a) -> IO a
+withFakeAgrScript contents k =
   withSystemTempDirectory "fake-bin" $ \bin -> do
     let script = bin </> "agr"
-    writeFile script
-      "#!/bin/sh\nif [ \"$1\" = \"-\" ]; then\n  echo \"agr-stdin:$(cat)\"\nelse\n  echo \"agr-file:$1\"\nfi\n"
+    writeFile script contents
     setFileMode script 0o755
     oldPath <- lookupEnv "PATH"
     setEnv "PATH" (bin <> maybe "" (":" <>) oldPath)

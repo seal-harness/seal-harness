@@ -365,7 +365,7 @@ data StageInput = FromFile FilePath Integer | FromText Text
 | processor | when input is the file | when input is text |
 |---|---|---|
 | `PTruncate` | `size ≤ cap` → the head as text; else head + marker | `capText cap t` (marker when cut) |
-| `PAgr` | `size ≤ cap` → the head; else run `agr <file>` | `capText`; else run `agr -` with `t` on stdin |
+| `PAgr` | run `agr <file>` (no cap gate; `agr` passes small files through itself) | run `agr -` with `t` on stdin (no cap gate) |
 | `PCommand argv` | stream the file to the command's stdin, read its stdout | pipe `t` to its stdin, read its stdout |
 
 After the chain, the final text is **cut at `cap` with the existing marker**
@@ -400,7 +400,7 @@ agr <file>            -- first in the chain: the log file itself
 agr -                 -- after another processor: its output on stdin
 ```
 
-and appends the **hints** the requirements ask for:
+and, when `agr` returns a summary (stdout starts with `agr-summary: v1`), appends the **hints** the requirements ask for:
 
 ```
 Dig deeper: SESSION_MANAGE {action: "summarize_output", file: "000008.log", find: "..."}

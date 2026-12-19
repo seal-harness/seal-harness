@@ -88,29 +88,25 @@ applyTransformWithTimeout
   -> IO Text
 applyTransformWithTimeout procTimeout cfg cap path size = do
   let name = T.pack (takeFileName path)
-  final <- foldM (step procTimeout cap path name) (FromFile path size) (tcProcessors cfg)
+  final <- foldM (step procTimeout cap name) (FromFile path size) (tcProcessors cfg)
   case final of
     FromFile p n -> do
       t <- readHeadWithMarker p n cap
       pure (capText cap t)
     FromText t -> pure (capText cap t)
 
-step :: Int -> Int -> FilePath -> Text -> StageInput -> Processor -> IO StageInput
-step procTimeout cap path name input = \case
+step :: Int -> Int -> Text -> StageInput -> Processor -> IO StageInput
+step procTimeout cap name input = \case
   PTruncate -> case input of
     FromFile p n -> FromText <$> readHeadWithMarker p n cap
     FromText t -> pure (FromText (capText cap t))
   PAgr -> case input of
-    FromFile _ n
-      | n <= fromIntegral cap -> pure input
-      | otherwise -> do
-          mOut <- runCommand ["agr", T.pack path] InputNone cap procTimeout
-          pure $ maybe input (\out -> FromText (out <> hints name out)) mOut
-    FromText t
-      | byteLength t <= cap -> pure input
-      | otherwise -> do
-          mOut <- runCommand ["agr", "-"] (InputText t) cap procTimeout
-          pure $ maybe input (\out -> FromText (out <> hints name out)) mOut
+    FromFile p _ -> do
+      mOut <- runCommand ["agr", T.pack p] InputNone cap procTimeout
+      pure $ maybe input (\out -> FromText (out <> hints name out)) mOut
+    FromText t -> do
+      mOut <- runCommand ["agr", "-"] (InputText t) cap procTimeout
+      pure $ maybe input (\out -> FromText (out <> hints name out)) mOut
   PCommand argv -> do
     let cmdInput = case input of
           FromFile p _ -> InputFile p
@@ -120,14 +116,16 @@ step procTimeout cap path name input = \case
   PUnknown _ -> pure input
 
 hints :: Text -> Text -> Text
-hints name out =
-  (if "\n" `T.isSuffixOf` out then "" else "\n")
-    <> "Dig deeper: SESSION_MANAGE {action: \"summarize_output\", file: \""
-    <> name
-    <> "\", find: \"...\"}\n"
-    <> "         or SESSION_MANAGE {action: \"read_output\", file: \""
-    <> name
-    <> "\", offset: 0, limit: 500}"
+hints name out
+  | not ("agr-summary: v1" `T.isPrefixOf` out) = ""
+  | otherwise =
+      (if "\n" `T.isSuffixOf` out then "" else "\n")
+        <> "Dig deeper: SESSION_MANAGE {action: \"summarize_output\", file: \""
+        <> name
+        <> "\", find: \"...\"}\n"
+        <> "         or SESSION_MANAGE {action: \"read_output\", file: \""
+        <> name
+        <> "\", offset: 0, limit: 500}"
 
 readHeadText :: FilePath -> Integer -> Int -> IO Text
 readHeadText path size cap
