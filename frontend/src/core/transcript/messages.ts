@@ -8,7 +8,7 @@
 
 import { compactCount } from '../sessions/model'
 import { attachmentUrl } from '../api/attachments'
-import type { WireEntry } from '../wire/entry'
+import type { MachineFate, WireEntry } from '../wire/entry'
 import { answerRow, approvalOf, type DecisionRow } from './decisions'
 import { rendererFor, type Message } from './rows'
 import { forkPoint, stepOf, stepsRow, type Step, type StepsRow } from './steps'
@@ -330,6 +330,33 @@ function shownRow(call: Call, result: Result | undefined): MessageRow | null {
 }
 
 /**
+ * Split consecutive calls into runs that share one machine fate, keeping
+ * call order. A `null` fate is NOT a machine: a machine-less run never joins
+ * a machine run beside it, and a failed `alpha` never joins one that really
+ * ran on `alpha` (their headings say different things).
+ */
+/** Whether two machine fates say the same thing. A null fate is not a machine. */
+const sameFate = (a: MachineFate | null, b: MachineFate | null): boolean =>
+  a === b || (a !== null && b !== null && a.name === b.name && a.ran === b.ran)
+
+function machineRuns(calls: readonly Call[], fateOf: (c: Call) => MachineFate | null): Call[][] {
+  const runs: Call[][] = []
+  let run: Call[] = []
+  let fate: MachineFate | null = null
+  for (const call of calls) {
+    const f = fateOf(call)
+    if (run.length > 0 && !sameFate(fate, f)) {
+      runs.push(run)
+      run = []
+    }
+    fate = f
+    run.push(call)
+  }
+  if (run.length > 0) runs.push(run)
+  return runs
+}
+
+/**
  * The rows for a session's entries, oldest first. `view` names the renderer
  * when the entries are another view of the session, e.g. a fork's copy, so
  * the session's own view is left as it is.
@@ -365,7 +392,15 @@ export function messageRows(
   const latest = new Map<string, Call>()
   const resultOf = new Map<Call, Result>()
   const callOf = new Map<Result, Call>()
+  // Each call remembers the machine it ran on. Written onto the Call OBJECT
+  // (not into a Map keyed by id: ids repeat across responses, so a string key
+  // would collide). Done in this pass, so `latest` holds only the calls that
+  // came BEFORE the entry naming them.
   for (const e of entries) {
+    for (const [id, fate] of Object.entries(e.machines ?? {})) {
+      const call = latest.get(id)
+      if (call) call.machine = fate
+    }
     for (const p of piecesOf.get(e)?.pieces ?? []) {
       if ('call' in p) latest.set(p.call.id, p.call)
       else if ('result' in p) {
@@ -380,17 +415,25 @@ export function messageRows(
   const order = new Map(entries.map((e, i) => [e.id, i]))
   const rows: TranscriptRow[] = []
   let group: Call[] = []
+  // The machine a call ran on, or null when an earlier entry named none.
+  const fateOf = (c: Call): MachineFate | null => c.machine ?? null
   const flush = () => {
     if (group.length === 0) return
-    const results = group.map((c) => resultOf.get(c))
-    const steps = group.map((c, i) => cachedStep(c, results[i]))
-    const newest = [...group.map((c) => c.entry), ...results.flatMap((r) => (r ? [r.entry] : []))]
-      .reduce((a, b) => ((order.get(b) ?? -1) > (order.get(a) ?? -1) ? b : a))
-    const had = stepsCache.get(group[0]!)
-    const same = had && had.entry === newest && had.steps.length === steps.length && had.steps.every((s, i) => s === steps[i])
-    const row = same ? had : stepsRow(sessionId, group, steps, results, newest)
-    stepsCache.set(group[0]!, row)
-    rows.push(row)
+    // Split into consecutive runs by machine BEFORE building rows, so the
+    // machine name is stated once per block and call order is untouched.
+    for (const run of machineRuns(group, fateOf)) {
+      const results = run.map((c) => resultOf.get(c))
+      const steps = run.map((c, i) => cachedStep(c, results[i]))
+      const machine = fateOf(run[0]!)
+      const newest = [...run.map((c) => c.entry), ...results.flatMap((r) => (r ? [r.entry] : []))]
+        .reduce((a, b) => ((order.get(b) ?? -1) > (order.get(a) ?? -1) ? b : a))
+      const had = stepsCache.get(run[0]!)
+      const same = had && had.entry === newest && sameFate(had.machine, machine)
+        && had.steps.length === steps.length && had.steps.every((s, i) => s === steps[i])
+      const row = same ? had : stepsRow(sessionId, run, steps, results, newest, machine)
+      stepsCache.set(run[0]!, row)
+      rows.push(row)
+    }
     group = []
   }
   for (const e of entries) {

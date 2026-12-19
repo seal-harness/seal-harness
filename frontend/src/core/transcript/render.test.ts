@@ -21,7 +21,7 @@ const step = (over: Record<string, unknown> = {}) => ({
 
 const steps = (count = 2, over: Partial<StepsRow> = {}): StepsRow => ({
   kind: 'steps', key: `st${next()}`, sessionId: 's1', entry: 'e1', at: '2026-11-30T14:02:01Z',
-  streaming: false, steps: Array.from({ length: count }, () => step() as never), failed: 0, ran: 'make', ms: 1000, ...over,
+  streaming: false, steps: Array.from({ length: count }, () => step() as never), failed: 0, ran: 'make', ms: 1000, machine: null, ...over,
 })
 
 const decision = (over: Partial<DecisionRow> = {}): DecisionRow => ({

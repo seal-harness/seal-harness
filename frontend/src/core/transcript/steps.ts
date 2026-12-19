@@ -4,6 +4,7 @@
  * line of its input and result.
  */
 
+import type { MachineFate } from '../wire/entry'
 import type { ResultPart } from './fullResult'
 import { callLabel, HIDDEN, inputLine, inputText, resultLine, type Call, type Result } from './tools'
 
@@ -53,6 +54,12 @@ export type StepsRow = {
   ran: string
   /** From the first step to the last result; null while no result is back. */
   ms: number | null
+  /**
+   * The machine every step in this run ran on; null when the run has none
+   * (a harness-internal call, or a transcript that recorded no machine).
+   * Stated ONCE in the block's header rather than repeated per row.
+   */
+  machine: MachineFate | null
 }
 
 /** "1 step", "23 steps". */
@@ -109,13 +116,13 @@ export function stepOf(call: Call, result: Result | undefined): Step {
 }
 
 /** Tool uses in a row as one steps row, from the first use to the newest result. */
-export function stepsRow(sessionId: string, calls: readonly Call[], steps: readonly Step[], results: readonly (Result | undefined)[], newestEntry: string): StepsRow {
+export function stepsRow(sessionId: string, calls: readonly Call[], steps: readonly Step[], results: readonly (Result | undefined)[], newestEntry: string, machine: MachineFate | null = null): StepsRow {
   const first = calls[0]!
   const start = Date.parse(first.at)
   const ends = results.flatMap((r) => (r ? [Date.parse(r.at)] : [])).filter((t) => !Number.isNaN(t))
   const ms = ends.length > 0 && !Number.isNaN(start) ? Math.max(...ends) - start : null
   return {
     kind: 'steps', key: `steps-${first.entry}-${first.id}`, sessionId, entry: newestEntry, at: first.at, streaming: false,
-    steps, failed: steps.filter((s) => s.failed).length, ran: ranText(steps.map((s) => s.label)), ms,
+    steps, failed: steps.filter((s) => s.failed).length, ran: ranText(steps.map((s) => s.label)), ms, machine,
   }
 }

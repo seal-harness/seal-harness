@@ -27,7 +27,7 @@ it('tool uses between two messages are one steps row, with each step, its result
   const rows = messageRows('s1', turn)
   expect(shape(rows)).toEqual(['you: tool: look around', 'steps', 'agent: **Tools used for:** look around'])
   expect(rows[1]).toEqual({
-    kind: 'steps', key: 'steps-1-call_0', sessionId: 's1', entry: '2', at: '2026-12-01T06:57:42.792Z', streaming: false, failed: 1, ms: 2003,
+    kind: 'steps', key: 'steps-1-call_0', sessionId: 's1', entry: '2', at: '2026-12-01T06:57:42.792Z', streaming: false, failed: 1, ms: 2003, machine: null,
     ran: 'HARNESS_LIST · NO_SUCH_TOOL',
     steps: [
       { key: '1-call_0', name: 'HARNESS_LIST', label: 'HARNESS_LIST', input: '', full: '', anchor: 'tc-call_0', entry: '1', result: '[]', parts: [{ text: '[]', more: null }], done: true, failed: false },
