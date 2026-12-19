@@ -25,6 +25,18 @@ export type WireEntry = {
   raw: string
   /** How a response ended (`stopped`, ...); left out when the gateway doesn't say. */
   outcome?: string
+  /**
+   * How each of this request's tool calls fared on a machine, by tool-call id.
+   * {@link MachineFate.ran} is false when the call could not be dispatched
+   * there, in which case `name` is the one that was asked for.
+   */
+  machines?: Record<string, MachineFate>
+}
+
+/** One tool call's fate on a machine. */
+export type MachineFate = {
+  name: string
+  ran: boolean
 }
 
 export function decodeEntry(v: unknown): Decoded<WireEntry> {
@@ -50,7 +62,39 @@ export function decodeEntry(v: unknown): Decoded<WireEntry> {
   }
   const outcome = strOrNull(v.outcome)
   if (outcome === undefined) return fail('entry outcome')
-  return ok({ id, timestamp, direction, payload, harness, model, convLen, channel, userId, internal, raw, ...(outcome !== null ? { outcome } : {}) })
+  const machines = decodeMachines(v.machines, direction)
+  return ok({
+    id, timestamp, direction, payload, harness, model, convLen, channel, userId, internal, raw,
+    ...(outcome !== null ? { outcome } : {}),
+    ...(machines !== null ? { machines } : {}),
+  })
+}
+
+/** The longest machine name the machine pages allow. */
+const MACHINE_NAME_MAX = 64
+/** A bound on the tool-call id (a provider id, well under this in practice). */
+const CALL_ID_MAX = 64
+/** Keys that must never index the map — assigning one would touch the prototype. */
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+/**
+ * The machines map: keyed by tool-call id, each a `{name, ran}`. Only a
+ * request entry carries it (it is the entry that answers the calls), and a
+ * damaged pair is dropped rather than failing the entry — an enrichment
+ * must not lose the transcript entry it rides on.
+ */
+function decodeMachines(v: unknown, direction: 'request' | 'response'): Record<string, MachineFate> | null {
+  if (direction !== 'request' || !isObj(v)) return null
+  const out: Record<string, MachineFate> = {}
+  for (const [id, fate] of Object.entries(v)) {
+    if (id.length === 0 || id.length > CALL_ID_MAX || UNSAFE_KEYS.has(id)) continue
+    if (!isObj(fate)) continue
+    const { name, ran } = fate
+    if (!isNonEmptyString(name) || name.length > MACHINE_NAME_MAX) continue
+    if (typeof ran !== 'boolean') continue
+    out[id] = { name, ran }
+  }
+  return Object.keys(out).length > 0 ? out : null
 }
 
 /** Decodes a list, keeping the good entries in order and counting the rest. */
