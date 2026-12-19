@@ -42,7 +42,7 @@ updates every call site in the same commit (the repo builds with `-Werror`).
 | U3 | `src/Seal/Gateway/Transcript.hs`, `test/Seal/Gateway/TranscriptSpec.hs` |
 | U4 | `frontend/src/core/wire/entry.ts`, `frontend/src/core/wire/entry.test.ts` |
 | U5 | `frontend/src/core/transcript/tools.ts`, `steps.ts`, `messages.ts`, `tools.test.ts` (new), `messages.test.ts`, and **every test that builds a full `StepsRow` literal** (they stop compiling under `tsc` when `machine` becomes required): `steps.test.ts`, `labels.test.ts`, `labels.secrecy.test.ts`, `render.test.ts`, `turns.test.ts`, `ui/session/RowTools.test.tsx` |
-| U6 | `frontend/src/ui/session/StepsRow.tsx`, `ui/session/StepsRow.test.tsx` (new), `ui/session/Transcript.browser.test.tsx` |
+| U6 | `frontend/src/ui/session/StepsRow.tsx`, `ui/session/StepsRow.test.tsx` (new), `ui/session/StepsRow.browser.test.tsx` (new — the plan named `Transcript.browser.test.tsx`; a focused component browser test is the right home, as `AskCard.browser.test.tsx` is) |
 | U7 | `src/Seal/Agent/Loop.hs` only — the one production site that passes the real `Just tcid` |
 
 `seal-harness.cabal` and `test/Main.hs` need **no** edit: U1-U3 add tests to
@@ -228,7 +228,9 @@ tests (create `tools.test.ts`; extend `messages.test.ts`).
 ## U6 — the header names the machine
 
 Depends on: U5. File scope: `StepsRow.tsx`, `StepsRow.test.tsx` (new),
-`Transcript.browser.test.tsx`.
+`StepsRow.browser.test.tsx` (new — replaced the planned
+`Transcript.browser.test.tsx`: a focused component browser test is the right
+home, as `AskCard.browser.test.tsx` is).
 
 **Change** — in the summary button (`:78`), between the count (`:80`) and
 `row.ran` (`:83`):
@@ -245,8 +247,9 @@ Depends on: U5. File scope: `StepsRow.tsx`, `StepsRow.test.tsx` (new),
   whitespace after sanitisation renders as the `null` case** (design §1.4); a
   long name is clipped with a title; the button's accessible name contains the
   machine
-- `Transcript.browser.test.tsx`: one header names the machine for a two-step
-  run and **no row repeats it**
+- `StepsRow.browser.test.tsx` (new; the plan named `Transcript.browser.test.tsx`):
+  one header names the machine for a three-step run and **no row repeats it** —
+  with the block OPEN, so the rows exist to repeat it
 
 **DoD**
 - [ ] `seal.css` not edited
