@@ -32,7 +32,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Seal.Config.Paths (SealPaths (..), sessionDir)
-import Seal.Core.Types (ModelId (..), SessionId, mkSessionId)
+import Seal.Core.Types (ModelId (..), SessionId, ToolCallId (..), mkSessionId)
 import Seal.Gateway.Transcript
   ( TranscriptSource (..)
   , TranscriptTimings (..)
@@ -55,10 +55,11 @@ import Seal.Transcript.ConvIndex (buildIndex)
 import Seal.Transcript.Entries qualified as Entries
 import Seal.Transcript.ToolTally (ToolTally (..), withTally)
 import Seal.Transcript.Types (Direction (..), TranscriptEntry (..))
+import Seal.Transcript.Reconstruct (reconstruct)
 import Seal.Transcript.Entries
   (EntryRecord (..), EntryKind (..), encodeEntryRecordRaw)
 
-import Seal.Providers.Class (ContentBlock (..), Message, pattern Message, Role (..), Usage (..))
+import Seal.Providers.Class (ContentBlock (..), Message, ToolResultPart (..), pattern Message, Role (..), Usage (..))
 import Seal.Providers.Class qualified as PC (pattern Message, Role (..))
 
 sampleTime :: UTCTime
@@ -1432,3 +1433,47 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           fateOf "c3" setupRow `shouldBe` Nothing
           fateOf "c3" req `shouldBe` Just ("local", True)
         other -> expectationFailure ("expected 2 entries, got " ++ show (length other))
+
+  -- ------------------------------------------------------------------
+  -- Issue #477, CROSS-UNIT: real EntryRecords through reconstruct (which
+  -- runs harnessPayload) and then reconEntriesToFrontend. Every other test
+  -- hand-builds its payload, so a key rename between U2 and U3 would leave
+  -- the suite green and the feature silently dead.
+  -- ------------------------------------------------------------------
+  describe "end to end: dispatcher erMeta -> reconstruct -> machines on the request (issue #477)" $ do
+
+    let ts = UTCTime (fromGregorian 2026 12 19) (secondsToDiffTime 0)
+        harnessEntry' machine cid mErr = EntryRecord
+          { erId = "h1", erTimestamp = ts, erKind = EKHarness, erConvLen = 0
+          , erEnvelope = Nothing, erUsage = Nothing, erStop = Nothing
+          , erDurationMs = Nothing, erHarness = Nothing, erCorrelation = Nothing
+          , erMeta = Map.fromList
+              ([ ("op", object ["name" .= String "SHELL_EXEC"])
+               , ("machine", String machine)
+               , ("callId", String cid)
+               ] <> maybe [] (\e -> [("error", String e)]) mErr)
+          }
+        toolCall = ToolCallId "c1"
+        -- The request's messages come from the CONVERSATION (reconstruct
+        -- slices erConvLen lines from `conv`), not from erMeta.
+        requestEntry = EntryRecord
+          { erId = "r1", erTimestamp = ts, erKind = EKRequest, erConvLen = 1
+          , erEnvelope = Nothing, erUsage = Nothing, erStop = Nothing
+          , erDurationMs = Nothing, erHarness = Nothing, erCorrelation = Nothing
+          , erMeta = Map.empty
+          }
+        conv = [ Message User [CbToolResult toolCall [TrpText "ok"] False] ]
+
+    it "carries a machine from an invocation entry to the request entry's map" $ do
+      let out = reconEntriesToFrontend 0
+                  (reconstruct conv [ harnessEntry' "local" "c1" Nothing, requestEntry ])
+      case out of
+        [v] -> fateOf "c1" v `shouldBe` Just ("local", True)
+        other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
+
+    it "a resolution failure keeps ran=False across the same path" $ do
+      let out = reconEntriesToFrontend 0
+                  (reconstruct conv [ harnessEntry' "forbidden" "c1" (Just "machine"), requestEntry ])
+      case out of
+        [v] -> fateOf "c1" v `shouldBe` Just ("forbidden", False)
+        other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
