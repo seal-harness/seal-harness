@@ -109,7 +109,7 @@ cfgWith dp dm defaults = defaultRuntimeConfig
   { rcDefaultProvider = dp
   , rcDefaultModel = dm
   , rcProviders = Map.fromList
-      [ (lbl, ProviderConfig { pcDefaultModel = mdl, pcBaseUrl = Nothing, pcModels = Nothing })
+      [ (lbl, ProviderConfig { pcDefaultModel = mdl, pcBaseUrl = Nothing, pcModels = Nothing, pcProviderType = Nothing })
       | (lbl, mdl) <- Map.toList defaults
       ]
   }
@@ -367,7 +367,7 @@ spec = do
     it "resolves the ollama cloud host from config, no key required" $ do
       let cfg = defaultRuntimeConfig
                   { rcProviders = Map.fromList
-                      [ ("ollama", ProviderConfig (Just "glm-5.3") (Just "https://ollama.com") Nothing) ] }
+                      [ ("ollama", ProviderConfig (Just "glm-5.3") (Just "https://ollama.com") Nothing Nothing) ] }
       endpointHostOf (providerBaseUrlForName cfg "ollama") `shouldBe` Just "ollama.com"
 
     it "is Just for a built-in provider with no configured base_url" $

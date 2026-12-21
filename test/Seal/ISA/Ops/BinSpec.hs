@@ -64,7 +64,7 @@ runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig;
 -- that @capture_output@ / @stdin_file@ reached the exec method unchanged.
 fakeUio :: IORef [(Text, [Text], Maybe Text, CaptureSpec)] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
-  { uioBinExec = \cs bin args mCwd -> do
+  { uioBinExec = \_sink cs bin args mCwd -> do
       modifyIORef' seen (++ [( textBinName bin
                              , map textBinArg args
                              , fmap getRemotePath mCwd, cs )])
@@ -76,7 +76,7 @@ fakeUio seen canned = mkRemoteUntrustedIOStub
 -- command line.
 fakeUioFlat :: IORef [Text] -> Text -> UntrustedIO
 fakeUioFlat seen canned = mkRemoteUntrustedIOStub
-  { uioBinExec = \_cs bin args _mCwd -> do
+  { uioBinExec = \_sink _cs bin args _mCwd -> do
       modifyIORef' seen (++ [textBinName bin <> " " <> T.intercalate " " (map textBinArg args)])
       pure (Right (ExecOutput canned emptyCaptureResult 0))
   }
@@ -105,7 +105,7 @@ data GhRecordedExec = GhRecordedExec
 ghFakeUio :: IORef [GhRecordedExec] -> Text -> Text -> UntrustedIO
 ghFakeUio seen remoteUrl finalOutput =
   mkRemoteUntrustedIOStub
-    { uioBinExec = \cs bin args mCwd -> do
+    { uioBinExec = \_sink cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
             output = if binText == "git" && "config" `elem` argTexts
@@ -113,12 +113,12 @@ ghFakeUio seen remoteUrl finalOutput =
                        else finalOutput
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) [] cs False False True])
         pure (Right (ExecOutput output emptyCaptureResult 0))
-    , uioBinExecEnv = \extras cs bin args mCwd -> do
+    , uioBinExecEnv = \_sink extras cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras cs False True False])
         pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
-    , uioBinExecGitEnv = \extras _mKnownHosts cs bin args mCwd -> do
+    , uioBinExecGitEnv = \_sink extras _mKnownHosts cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras cs True True False])
@@ -781,6 +781,7 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
         , "args" .= (["all"] :: [Text])
         , "capture_output" .= ("stdout" :: Text) ]))
       orParts r `shouldBe` [TrpText expected]
+      orTail r `shouldBe` "\n[exit code: 0]"
       -- A re-render would emit a second exit line.
       case [t | TrpText t <- orParts r] of
         [t] -> T.count "[exit code:" t `shouldBe` 1
@@ -887,6 +888,7 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
       r <- runTestApp (runOp uio Nothing op (object
         [ "binary" .= ("ls" :: Text), "args" .= (["nope"] :: [Text]) ]))
       orParts r `shouldBe` [TrpText failing]
+      orTail r `shouldBe` "\n[exit code: 2]"
       T.count "[exit code:" (T.concat [t | TrpText t <- orParts r]) `shouldBe` 1
       readIORef seen `shouldReturn` [("ls", ["nope"], Nothing, noCapture)]
 

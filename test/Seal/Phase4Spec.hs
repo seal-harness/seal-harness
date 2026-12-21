@@ -51,7 +51,7 @@ runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig;
 -- the fail-closed stub.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
-  { uioShellExec = \cmd _cwd -> do
+  { uioShellExec = \_sink cmd _cwd -> do
       modifyIORef' seen (++ [textShellCommand cmd])
       pure (Right canned)
   , uioWriteFile = \_ _ _ _ -> pure (Right 4)

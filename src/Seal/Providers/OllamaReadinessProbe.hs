@@ -20,9 +20,9 @@
 --
 -- 3. /Bounded, twice./ A short per-request timeout (default 2 s) and a 256 KiB
 --    accumulating body cap. The timeout is a liveness requirement, not a
---    nicety: the cache holds at most one in-flight probe /globally/, so a probe
---    that never returns would hold that slot forever and silently starve every
---    later refresh.
+--    nicety: a probe refused by the concurrency ceiling is simply retried on
+--    the next TTL tick, but a probe that never returns would hold its (name,
+--    url) slot forever and starve that instance's later refreshes.
 --
 -- 4. /Never inline./ A request handler reads the cached 'IORef' and returns; it
 --    never performs the outbound call. Refreshes happen out of band.
@@ -36,6 +36,8 @@ module Seal.Providers.OllamaReadinessProbe
   , ProbesConfig (..)
   , defaultProbesConfig
   , defaultTtlMicro
+  , maxConcurrentProbes
+  , ollamaSectionNames
   , mkOllamaProbes
   , bodyCapBytes
   , parseTagsBody
@@ -46,7 +48,7 @@ module Seal.Providers.OllamaReadinessProbe
 
 import Control.Concurrent (forkIO)
 import Control.Exception (SomeException, try)
-import Control.Monad (void, when)
+import Control.Monad (forM_, void, when)
 import Data.Aeson (Value, eitherDecodeStrict', withObject, (.!=), (.:), (.:?))
 import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString (ByteString)
@@ -55,7 +57,10 @@ import Data.ByteString.Lazy qualified as BL
 import Data.IORef
   ( IORef, atomicModifyIORef', newIORef, readIORef, writeIORef )
 import Data.Either (fromRight)
-import Data.Maybe (fromMaybe)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
@@ -70,6 +75,8 @@ import System.Process (readProcess)
 
 import Seal.Config.File (RuntimeConfig, providerBaseUrl)
 import Seal.Providers.Ollama (defaultOllamaBaseUrl)
+import Seal.Providers.Registry
+  ( KnownProvider (..), customProviderNames, resolvedKind )
 import Seal.Providers.OllamaReadiness
   ( OllamaHostKind (..), OllamaProbe (..), OllamaProbeError (..)
   , OllamaReadiness (..), OllamaTag (..), classifyOllamaReadiness
@@ -119,112 +126,164 @@ defaultTtlMicro = 30_000_000
 
 -- | The read side of the seam, plus the actions behind it.
 data OllamaProbes = OllamaProbes
-  { oprReadiness :: IO OllamaReadiness
-    -- ^ Returns the cached value /immediately/, kicking an async refresh when
-    --   the entry is older than the TTL. Blocks on the network only for the
-    --   first read after the configured address changed (one probe, bounded
-    --   by its timeout), so an answer about the old address is never given.
+  { oprReadiness :: Text -> IO OllamaReadiness
+    -- ^ The readiness of ONE instance, by NAME. Returns the cached value
+    --   /immediately/, kicking an async refresh when the entry is older than
+    --   the TTL. Blocks on the network only for the first read after that
+    --   instance's address changed (one probe, bounded by its timeout), so an
+    --   answer about the old address is never given. A name whose kind is not
+    --   Ollama answers 'RdPending' with no probe and no cache entry.
   , oprRefresh   :: IO ()
-    -- ^ Forks a probe and returns immediately. The startup warm only.
+    -- ^ Forks one probe per Ollama section and returns immediately. The
+    --   startup warm and the TTL tick.
   , oprTotalRam  :: IO (Maybe Word64)
     -- ^ Memoised on success (WU-B).
+  }
+
+-- | One instance's cached answer.
+data Entry = Entry
+  { eReadiness :: !OllamaReadiness
+  , eFetchedAt :: !(Maybe UTCTime)
+  , eModels    :: ![Text]        -- ^ the model names the stored answer saw
   }
 
 -- | The cache's mutable state. Every transition goes through
 -- 'atomicModifyIORef'' — never read-then-write, the race this repo has already
 -- been bitten by once (@claimToolCallIds@).
+--
+-- The entry is keyed by NAME (with the URL kept beside it), never by URL:
+-- keying purely by URL deletes the only state that tells "this name's address
+-- changed" apart from "never probed".
 data CacheState = CacheState
-  { csReadiness :: !OllamaReadiness
-  , csFetchedAt :: !(Maybe UTCTime)
-  , csInFlight  :: !(Maybe Text)  -- ^ the single-flight key currently probing
-  , csProbedKey :: !(Maybe Text)  -- ^ the single-flight key the stored answer is for
-  , csModels    :: ![Text]        -- ^ the model names the stored answer saw
+  { csEntries   :: !(Map Text Entry)   -- ^ keyed by instance name
+  , csProbedUrl :: !(Map Text Text)    -- ^ name -> the URL its entry came from
+  , csInFlight  :: !(Set Text)         -- ^ the (name, url) keys probing NOW
   }
 
+-- | The global ceiling on concurrent probes. Per-key slots let two different
+-- instances probe independently; this bounds the total so the per-TTL fan-out
+-- cannot turn into N simultaneous outbound requests.
+maxConcurrentProbes :: Int
+maxConcurrentProbes = 4
+
 -- | Build the seam. The returned actions close over one cache, so two sessions
--- observing one base URL cannot disagree, and the startup warm and the handlers
+-- observing one daemon cannot disagree, and the startup warm and the handlers
 -- share it.
 mkOllamaProbes :: ProbesConfig -> IO OllamaProbes
 mkOllamaProbes cfg = do
   cache    <- newIORef CacheState
-    { csReadiness = RdPending, csFetchedAt = Nothing, csInFlight = Nothing, csProbedKey = Nothing, csModels = [] }
+    { csEntries = Map.empty, csProbedUrl = Map.empty, csInFlight = Set.empty }
   ramCache <- newIORef Nothing
   pure OllamaProbes
     { oprReadiness = readWithRefresh cfg cache
-    , oprRefresh   = void (forkIO (refresh cfg cache))
+    , oprRefresh   = refreshAll cfg cache
     , oprTotalRam  = memoisedRam cfg ramCache
     }
 
--- | Read the cache; kick a refresh when stale or never probed. The value
--- returned is whatever the cache holds /now/, so the caller never waits —
--- except right after the configured address changed: the stored answer is
--- about the old address, so the new one is probed before the read replies
--- (once, bounded by the probe timeout). Otherwise a saved dead address would
--- still read as running until the TTL ran out and a second read came.
-readWithRefresh :: ProbesConfig -> IORef CacheState -> IO OllamaReadiness
-readWithRefresh cfg cache = do
-  st0 <- readIORef cache
-  runtimeCfg <- pcReadConfig cfg
-  let key = singleFlightKey (configuredBaseUrl runtimeCfg)
-  case csProbedKey st0 of
-    Just probed | probed /= key -> do
-      refresh cfg cache
-      st <- readIORef cache
-      pure (if csProbedKey st == Just key then csReadiness st else RdPending)
-    _ -> readCached cfg cache st0
+-- | The URL an instance name probes, or 'Nothing' when the name is not an
+-- Ollama instance at all (wrong kind, or a custom one with no address).
+--
+-- The built-in @ollama@ keeps 'defaultOllamaBaseUrl' when its section is
+-- absent (a fresh install has @rcProviders = Map.empty@), and only a CUSTOM
+-- Ollama-kind name with no @base_url@ is 'Nothing'.
+instanceUrl :: RuntimeConfig -> Text -> Maybe Text
+instanceUrl cfg name
+  | resolvedKind cfg name /= Just OllamaProvider = Nothing
+  | otherwise = case providerBaseUrl cfg name of
+      Just u | not (T.null u) -> Just u
+      _ -> if name == "ollama" then Just defaultOllamaBaseUrl else Nothing
 
-readCached :: ProbesConfig -> IORef CacheState -> CacheState -> IO OllamaReadiness
-readCached cfg cache st = do
+-- | Every provider name whose readiness is Ollama's: the literal plus every
+-- custom name whose kind is Ollama.
+ollamaSectionNames :: RuntimeConfig -> [Text]
+ollamaSectionNames cfg =
+  "ollama" : [ name
+             | name <- customProviderNames cfg
+             , resolvedKind cfg name == Just OllamaProvider
+             ]
+
+-- | Read one instance's cache; kick a refresh when stale or never probed.
+-- The value returned is whatever the cache holds /now/, so the caller never
+-- waits — except right after that instance's address changed: the stored
+-- answer is about the old address, so the new one is probed before the read
+-- replies (once, bounded by the probe timeout). Otherwise a saved dead address
+-- would still read as running until the TTL ran out and a second read came.
+readWithRefresh :: ProbesConfig -> IORef CacheState -> Text -> IO OllamaReadiness
+readWithRefresh cfg cache name = do
+  runtimeCfg <- pcReadConfig cfg
+  case instanceUrl runtimeCfg name of
+    -- not an Ollama instance: no probe, no cache entry
+    Nothing -> pure RdPending
+    Just url -> do
+      st0 <- readIORef cache
+      let key = singleFlightKey url
+      case Map.lookup name (csProbedUrl st0) of
+        Just probed | probed /= key -> do
+          refreshOne cfg cache name url
+          st <- readIORef cache
+          pure $ case Map.lookup name (csProbedUrl st) of
+            Just u | u == key -> maybe RdPending eReadiness (Map.lookup name (csEntries st))
+            _                 -> RdPending
+        _ -> readCached cfg cache name url st0
+
+-- | Serve the cached entry, kicking an async refresh when it is missing or
+-- stale (nothing is awaited).
+readCached :: ProbesConfig -> IORef CacheState -> Text -> Text -> CacheState -> IO OllamaReadiness
+readCached cfg cache name url st = do
   now <- pcNow cfg
-  let ageMicro = fmap (micros . diffUTCTime now) (csFetchedAt st)
+  let entry = Map.lookup name (csEntries st)
+      ageMicro = fmap (micros . diffUTCTime now) (entry >>= eFetchedAt)
       stale = case ageMicro of
         Nothing   -> True
         Just age  -> age >= fromIntegral (pcTtlMicro cfg)
-  if stale
-    then do
-      void (forkIO (refresh cfg cache))
-      pure (csReadiness st)
-    else pure (csReadiness st)
+      current = maybe RdPending eReadiness entry
+  when stale (void (forkIO (refreshOne cfg cache name url)))
+  pure current
 
 -- | Microseconds in a 'Data.Time.Clock.NominalDiffTime' (which is a
 -- 'Data.Fixed.Pico'). Exact, no floating point.
 micros :: RealFrac a => a -> Integer
 micros d = round (d * 1_000_000)
 
--- | One probe pass: re-read config, take the single-flight slot atomically,
+-- | One probe pass for one instance: take the (name,url) slot atomically,
 -- probe, store, release. The slot is released in both the success and the
 -- failure path — a leaked slot would starve every later refresh permanently.
 -- An answer that differs from the stored one runs 'pcOnChange'.
-refresh :: ProbesConfig -> IORef CacheState -> IO ()
-refresh cfg cache = do
-  runtimeCfg <- pcReadConfig cfg
-  let baseUrl = configuredBaseUrl runtimeCfg
-      key     = singleFlightKey baseUrl
-  claimed <- claimSlot cache key
+refreshOne :: ProbesConfig -> IORef CacheState -> Text -> Text -> IO ()
+refreshOne cfg cache name url = do
+  let key = singleFlightKey url
+      slot = name <> "\0" <> key
+  claimed <- claimSlot cache slot
   when claimed $ do
-    result <- try (probeWithModels cfg baseUrl) :: IO (Either SomeException (OllamaReadiness, [Text]))
+    result <- try (probeWithModels cfg url) :: IO (Either SomeException (OllamaReadiness, [Text]))
     now <- pcNow cfg
     let (readiness, models) = fromRight (RdUnknown, []) result
-    changed <- atomicModifyIORef' cache $ \old -> ( CacheState
-      { csReadiness = readiness
-      , csFetchedAt = Just now
-      , csInFlight  = Nothing
-      , csProbedKey = Just key
-      , csModels    = models
-      }, (csReadiness old, csModels old) /= (readiness, models) )
+    changed <- atomicModifyIORef' cache $ \old ->
+      let prev = Map.lookup name (csEntries old)
+          entry = Entry { eReadiness = readiness, eFetchedAt = Just now, eModels = models }
+          was = maybe (RdPending, []) (\e -> (eReadiness e, eModels e)) prev
+      in ( old { csEntries   = Map.insert name entry (csEntries old)
+               , csProbedUrl = Map.insert name key (csProbedUrl old)
+               , csInFlight  = Set.delete slot (csInFlight old)
+               }
+         , was /= (readiness, models) )
     when changed (pcOnChange cfg)
 
--- | The Ollama address the config names, or the default one.
-configuredBaseUrl :: RuntimeConfig -> Text
-configuredBaseUrl runtimeCfg = fromMaybe defaultOllamaBaseUrl (providerBaseUrl runtimeCfg "ollama")
+-- | Warm every Ollama section: one forked probe each, bounded by
+-- 'maxConcurrentProbes' through the per-key slots.
+refreshAll :: ProbesConfig -> IORef CacheState -> IO ()
+refreshAll cfg cache = do
+  runtimeCfg <- pcReadConfig cfg
+  forM_ [ (n, u) | n <- ollamaSectionNames runtimeCfg, Just u <- [instanceUrl runtimeCfg n] ] $ \(n, u) ->
+    void (forkIO (refreshOne cfg cache n u))
 
--- | Atomically take the single-flight slot, but only when nothing else holds
--- it. A global cap of one (D2.6) means a second URL waits rather than running
--- concurrently; a re-entry while a probe is in flight is a no-op.
+-- | Atomically take one (name,url) slot, but only when it is free AND the
+-- global ceiling is not reached. A re-entry for the SAME key is a no-op.
 claimSlot :: IORef CacheState -> Text -> IO Bool
-claimSlot cache key = atomicModifyIORef' cache $ \st -> case csInFlight st of
-  Just _  -> (st, False)
-  Nothing -> (st { csInFlight = Just key }, True)
+claimSlot cache slot = atomicModifyIORef' cache $ \st ->
+  if Set.member slot (csInFlight st) || Set.size (csInFlight st) >= maxConcurrentProbes
+    then (st, False)
+    else (st { csInFlight = Set.insert slot (csInFlight st) }, True)
 
 -- | One probe: URL-shape/floor validation, then the HTTP round-trip.
 probeOnce :: ProbesConfig -> Text -> IO OllamaReadiness

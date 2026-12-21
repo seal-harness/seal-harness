@@ -4,6 +4,7 @@ module Seal.Agent.LoopSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (try)
+import Control.Monad (when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Time (getCurrentTime)
 import Data.Aeson (Value (..), object, (.=))
@@ -42,12 +43,15 @@ import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Transcript.Conv (readConversation)
 import Seal.Transcript.Entries (EntryRecord (..), EntryKind (..))
 import Seal.Transcript.Reconstruct (reconstruct)
+import Seal.Transcript.ToolTally (ToolTally (..), sumTallies, tallyFromMeta)
 import Seal.Transcript.TurnFailure (FailureCause (..), ProviderFailed (..))
 import Seal.Transcript.Types (Direction (..), TranscriptEntry (..))
 import Seal.Logging.Logger (testSealLogger)
 import Seal.Types.App (App, runApp)
 import Seal.Types.Config (defaultConfig)
 import Seal.Types.Env (mkEnv)
+import Seal.Tools.OutputTransform (defaultTransform)
+import Seal.Tools.OutputLog (OutputLogDir (..))
 import Seal.Agent.Env
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
@@ -218,6 +222,8 @@ watchdogEnv prov h stopFanoutDoneRef = do
     , aeAbortFlag = testAbortFlag
     , aeRepeatTrack = testRepeatTrack
     , aeToolTimeout = defaultToolTimeoutConfig
+    , aeOutputLogDir = Nothing
+    , aeOutputTransform = defaultTransform
     , aeStreamTimeout = defaultStreamTimeoutConfig
     }
 
@@ -322,6 +328,8 @@ runStreamTurn mkProvider = do
         , aeAbortFlag = abortFlag
         , aeRepeatTrack = testRepeatTrack
         , aeToolTimeout = defaultToolTimeoutConfig
+        , aeOutputLogDir = Nothing
+        , aeOutputTransform = defaultTransform
         }
   ended <- try (runTestApp (runTurn env "hello"))
   (conv, entries) <- readState
@@ -414,6 +422,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
           runTestApp (runTurn env "hi")
@@ -519,6 +529,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hello")
@@ -566,6 +578,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hi")
@@ -631,6 +645,8 @@ spec = describe "Seal.Agent.Loop" $ do
                       , aeAbortFlag = testAbortFlag
                       , aeRepeatTrack = testRepeatTrack
                       , aeToolTimeout = defaultToolTimeoutConfig
+                      , aeOutputLogDir = Nothing
+                      , aeOutputTransform = defaultTransform
                       , aeStreamTimeout = defaultStreamTimeoutConfig
                       }
         runTestApp (runTurn mkEnv' "hi")
@@ -694,6 +710,8 @@ spec = describe "Seal.Agent.Loop" $ do
                       , aeAbortFlag = testAbortFlag
                       , aeRepeatTrack = testRepeatTrack
                       , aeToolTimeout = defaultToolTimeoutConfig
+                      , aeOutputLogDir = Nothing
+                      , aeOutputTransform = defaultTransform
                       , aeStreamTimeout = defaultStreamTimeoutConfig
                       }
         runTestApp (runTurn mkEnv' "hi")
@@ -773,6 +791,8 @@ spec = describe "Seal.Agent.Loop" $ do
                       , aeAbortFlag = testAbortFlag
                       , aeRepeatTrack = testRepeatTrack
                       , aeToolTimeout = defaultToolTimeoutConfig
+                      , aeOutputLogDir = Nothing
+                      , aeOutputTransform = defaultTransform
                       , aeStreamTimeout = defaultStreamTimeoutConfig
                       }
         runTestApp (runTurn mkEnv' "hi")
@@ -829,7 +849,7 @@ spec = describe "Seal.Agent.Loop" $ do
         mkRecordUntrustedIO = do
           ran <- newIORef False
           let uio = mkRemoteUntrustedIOStub
-                { uioShellExec = \_ _ -> do
+                { uioShellExec = \_sink _ _ -> do
                     writeIORef ran True
                     pure (Right "executed")
                 }
@@ -888,6 +908,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "run echo hi")
@@ -938,6 +960,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "run echo hi")
@@ -988,6 +1012,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "run echo hi")
@@ -1049,6 +1075,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "ping")
@@ -1100,6 +1128,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "run echo hi")
@@ -1150,6 +1180,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "run echo hi")
@@ -1203,6 +1235,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "run echo hi")
@@ -1256,6 +1290,8 @@ spec = describe "Seal.Agent.Loop" $ do
                       , aeAbortFlag = testAbortFlag
                       , aeRepeatTrack = testRepeatTrack
                       , aeToolTimeout = defaultToolTimeoutConfig
+                      , aeOutputLogDir = Nothing
+                      , aeOutputTransform = defaultTransform
                       , aeStreamTimeout = defaultStreamTimeoutConfig
                       }
           runTestApp (runTurn env "run echo hi")
@@ -1338,6 +1374,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "run echo hi")
@@ -1395,6 +1433,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi")
@@ -1443,6 +1483,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi") `shouldThrow` providerFailed CauseProviderError
@@ -1494,6 +1536,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hi") `shouldThrow` providerFailed CauseProviderUnreachable
@@ -1546,6 +1590,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hi")
@@ -1655,6 +1701,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hi") `shouldThrow` providerFailed CauseProviderKeyRejected
@@ -1701,6 +1749,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi")
@@ -1749,6 +1799,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi")
@@ -1798,6 +1850,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi")
@@ -1844,6 +1898,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi") `shouldThrow` providerFailed CauseUnusableResponse
@@ -1899,6 +1955,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi")
@@ -1950,6 +2008,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi")
@@ -1999,6 +2059,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi")
@@ -2045,6 +2107,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi")
@@ -2100,6 +2164,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi")
@@ -2133,6 +2199,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   , aeCaps = caps
                   , aeSession = either (error "sid") id (mkSessionId "s1")
@@ -2182,6 +2250,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   , aeCaps = caps
                   , aeSession = either (error "sid") id (mkSessionId "s1")
@@ -2234,6 +2304,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   , aeCaps = caps
                   , aeSession = either (error "sid") id (mkSessionId "s1")
@@ -2285,6 +2357,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   , aeCaps = caps
                   , aeSession = either (error "sid") id (mkSessionId "s1")
@@ -2360,6 +2434,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "loop")
@@ -2460,6 +2536,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "start")
@@ -2521,6 +2599,8 @@ spec = describe "Seal.Agent.Loop" $ do
               , aeAbortFlag = testAbortFlag
               , aeRepeatTrack = testRepeatTrack
               , aeToolTimeout = defaultToolTimeoutConfig
+              , aeOutputLogDir = Nothing
+              , aeOutputTransform = defaultTransform
               }
         first <- try (runTestApp (runTurn env "start")) :: IO (Either IOError ())
         first `shouldSatisfy` either (const True) (const False)
@@ -2582,6 +2662,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hi")
@@ -2636,6 +2718,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hi")
@@ -2686,6 +2770,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hi")
@@ -2737,6 +2823,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hi")
@@ -2798,6 +2886,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "ping")
@@ -2893,6 +2983,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hi")
@@ -2945,6 +3037,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hi")
@@ -3002,6 +3096,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "hi")
@@ -3112,6 +3208,8 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeAbortFlag = abortFlag
                 , aeRepeatTrack = testRepeatTrack
                 , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Nothing
+                , aeOutputTransform = defaultTransform
                 , aeStreamTimeout = defaultStreamTimeoutConfig
                 }
     runTestApp (runTurn env "hello")
@@ -3189,6 +3287,8 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = testRepeatTrack
             , aeToolTimeout = defaultToolTimeoutConfig
+            , aeOutputLogDir = Nothing
+            , aeOutputTransform = defaultTransform
             , aeStreamTimeout = defaultStreamTimeoutConfig
             }
       runTestApp (runTurn env "hello")
@@ -3266,6 +3366,8 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = testRepeatTrack
             , aeToolTimeout = defaultToolTimeoutConfig
+            , aeOutputLogDir = Nothing
+            , aeOutputTransform = defaultTransform
             , aeStreamTimeout = defaultStreamTimeoutConfig
             }
       runTestApp (runTurn env "hello")
@@ -3277,6 +3379,303 @@ spec = describe "Seal.Agent.Loop" $ do
         [] -> expectationFailure "provider was not called"
 
   -- ── No-progress repeat detection (session reads, WU4) ─────────────
+  describe "the tool-call tally" $ do
+    it "records ok and failed on the results entry: one tool works, one fails" $ do
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      let caps = def
+          goodOp = TrustedOpcode (OpName "HARNESS_LIST") Trusted "g" (object []) (object [])
+                      (const (Right ())) False
+                      (\_ _ -> pure (OpResult [TrpText "[]"] False Null))
+          badOp = TrustedOpcode (OpName "NO_SUCH_TOOL") Trusted "b" (object []) (object [])
+                      (const (Right ())) False
+                      (\_ _ -> pure (OpResult [TrpText "OpNotFound"] True Null))
+          script =
+            [ CompletionResponse
+                [ CbToolUse (ToolCallId "t1") (OpName "HARNESS_LIST") (object [])
+                , CbToolUse (ToolCallId "t2") (OpName "NO_SUCH_TOOL") (object []) ]
+                StopToolUse (Usage 0 0)
+            , CompletionResponse [CbText "all done"] StopEnd (Usage 0 0)
+            ]
+      scriptRef <- newIORef script
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+            , aeProviderLabel = "ollama"
+            , aeModel = ModelId "m"
+            , aeSystem = Nothing
+            , aeRegistry = mkRegistry [goodOp, badOp]
+            , aeTranscript = h
+            , aeBackend = localBackend
+            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+            , aeCaps = caps
+            , aeSession = either (error "sid") id (mkSessionId "s1")
+            , aeMaxTurns = 8
+            , aeChannel = "test"
+            , aeMessageSource = Nothing
+            , aeAutonomy = Full
+            , aeApprovals = approvals
+            , aeDebugRequestsPath = Nothing
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
+            , aeOnUserMessage = Nothing
+            , aeOnStop = Nothing
+            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeOnToolCall = \_ _ -> pure ()
+            , aeOnTextDelta = Nothing
+            , aeOnDemandSchemas = False
+            , aeLogPath = Nothing
+            , aeAbortFlag = testAbortFlag
+            , aeRepeatTrack = testRepeatTrack
+            , aeToolTimeout = defaultToolTimeoutConfig
+            , aeOutputLogDir = Nothing
+            , aeOutputTransform = defaultTransform
+            , aeStreamTimeout = defaultStreamTimeoutConfig
+            }
+      runTestApp (runTurn env "go")
+      (_, entries) <- readState
+      -- The tally rides the request entry that carries the results.
+      let totals = [ t | e <- entries, Just t <- [tallyFromMeta (erMeta e)] ]
+      sumTallies totals `shouldBe` Just (ToolTally 1 1)
+
+    it "records no tally when the only tool is ASK_HUMAN" $ do
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      let caps = def
+          askOp = TrustedOpcode (OpName "ASK_HUMAN") Trusted "q" (object []) (object [])
+                    (const (Right ())) True
+                    (\_ _ -> pure (OpResult [TrpText "Blue"] False Null))
+          script =
+            [ CompletionResponse [CbToolUse (ToolCallId "t1") (OpName "ASK_HUMAN") (object [])] StopToolUse (Usage 0 0)
+            , CompletionResponse [CbText "all done"] StopEnd (Usage 0 0) ]
+      scriptRef <- newIORef script
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+            , aeProviderLabel = "ollama"
+            , aeModel = ModelId "m"
+            , aeSystem = Nothing
+            , aeRegistry = mkRegistry [askOp]
+            , aeTranscript = h
+            , aeBackend = localBackend
+            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+            , aeCaps = caps
+            , aeSession = either (error "sid") id (mkSessionId "s1")
+            , aeMaxTurns = 8
+            , aeChannel = "test"
+            , aeMessageSource = Nothing
+            , aeAutonomy = Full
+            , aeApprovals = approvals
+            , aeDebugRequestsPath = Nothing
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
+            , aeOnUserMessage = Nothing
+            , aeOnStop = Nothing
+            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeOnToolCall = \_ _ -> pure ()
+            , aeOnTextDelta = Nothing
+            , aeOnDemandSchemas = False
+            , aeLogPath = Nothing
+            , aeAbortFlag = testAbortFlag
+            , aeRepeatTrack = testRepeatTrack
+            , aeToolTimeout = defaultToolTimeoutConfig
+            , aeOutputLogDir = Nothing
+            , aeOutputTransform = defaultTransform
+            , aeStreamTimeout = defaultStreamTimeoutConfig
+            }
+      runTestApp (runTurn env "ask")
+      (_, entries) <- readState
+      let stored = [ t | e <- entries, Just t <- [tallyFromMeta (erMeta e)] ]
+      stored `shouldBe` []
+      -- and no entry carries the key at all
+      [ () | e <- entries, Map.member "toolCalls" (erMeta e) ] `shouldBe` []
+
+    it "counts a repeat-blocked call as failed" $ do
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      let caps = def
+          spyOp = TrustedOpcode (OpName "SESSION_MANAGE") Trusted "spy" (object []) (object [])
+                    (const (Right ())) False
+                    (\_ _ -> pure (OpResult [TrpText "session data"] False Null))
+          identInput = object ["action" .= ("get" :: Text), "session_id" .= ("20261022-174851-823" :: Text)]
+          script = [ CompletionResponse [CbToolUse (ToolCallId tid) (OpName "SESSION_MANAGE") identInput] StopToolUse (Usage 0 0)
+                   | tid <- ["t1", "t2", "t3", "t4"] ]
+                   <> [ CompletionResponse [CbText "all done"] StopEnd (Usage 0 0) ]
+      scriptRef <- newIORef script
+      freshTrack <- newRepeatTrack
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+            , aeProviderLabel = "ollama"
+            , aeModel = ModelId "m"
+            , aeSystem = Nothing
+            , aeRegistry = mkRegistry [spyOp]
+            , aeTranscript = h
+            , aeBackend = localBackend
+            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+            , aeCaps = caps
+            , aeSession = either (error "sid") id (mkSessionId "s1")
+            , aeMaxTurns = 8
+            , aeChannel = "test"
+            , aeMessageSource = Nothing
+            , aeAutonomy = Full
+            , aeApprovals = approvals
+            , aeDebugRequestsPath = Nothing
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
+            , aeOnUserMessage = Nothing
+            , aeOnStop = Nothing
+            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeOnToolCall = \_ _ -> pure ()
+            , aeOnTextDelta = Nothing
+            , aeOnDemandSchemas = False
+            , aeLogPath = Nothing
+            , aeAbortFlag = testAbortFlag
+            , aeRepeatTrack = freshTrack
+            , aeToolTimeout = defaultToolTimeoutConfig
+            , aeOutputLogDir = Nothing
+            , aeOutputTransform = defaultTransform
+            , aeStreamTimeout = defaultStreamTimeoutConfig
+            }
+      runTestApp (runTurn env "read the session")
+      (_, entries) <- readState
+      let totals = [ t | e <- entries, Just t <- [tallyFromMeta (erMeta e)] ]
+      -- four calls: three ok, one blocked (failed)
+      sumTallies totals `shouldBe` Just (ToolTally 3 1)
+
+    it "counts a denied call as failed" $ do
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      sent <- newIORef ([] :: [Text])
+      let caps = def { ccSend = \t -> modifyIORef' sent (++ [t]) }
+          -- An opcode whose authorize refuses: dispatch returns Denied, which
+          -- the loop turns into an error result.
+          deniedOp = TrustedOpcode (OpName "SHELL_EXEC") Trusted "x" (object []) (object [])
+                       (const (Left "SHELL_EXEC denied by policy")) False
+                       (\_ _ -> pure (OpResult [] False Null))
+          script =
+            [ CompletionResponse [CbToolUse (ToolCallId "t1") (OpName "SHELL_EXEC") (object [])] StopToolUse (Usage 0 0)
+            , CompletionResponse [CbText "all done"] StopEnd (Usage 0 0) ]
+      scriptRef <- newIORef script
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+            , aeProviderLabel = "ollama"
+            , aeModel = ModelId "m"
+            , aeSystem = Nothing
+            , aeRegistry = mkRegistry [deniedOp]
+            , aeTranscript = h
+            , aeBackend = localBackend
+            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+            , aeCaps = caps
+            , aeSession = either (error "sid") id (mkSessionId "s1")
+            , aeMaxTurns = 8
+            , aeChannel = "test"
+            , aeMessageSource = Nothing
+            , aeAutonomy = Full
+            , aeApprovals = approvals
+            , aeDebugRequestsPath = Nothing
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
+            , aeOnUserMessage = Nothing
+            , aeOnStop = Nothing
+            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeOnToolCall = \_ _ -> pure ()
+            , aeOnTextDelta = Nothing
+            , aeOnDemandSchemas = False
+            , aeLogPath = Nothing
+            , aeAbortFlag = testAbortFlag
+            , aeRepeatTrack = testRepeatTrack
+            , aeToolTimeout = defaultToolTimeoutConfig
+            , aeOutputLogDir = Nothing
+            , aeOutputTransform = defaultTransform
+            , aeStreamTimeout = defaultStreamTimeoutConfig
+            }
+      runTestApp (runTurn env "go")
+      (_, entries) <- readState
+      let totals = [ t | e <- entries, Just t <- [tallyFromMeta (erMeta e)] ]
+      sumTallies totals `shouldBe` Just (ToolTally 0 1)
+
+    it "an aborted turn counts the call that completed, not the one interrupted" $ do
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      abortFlag <- newAbortFlag
+      calls <- newIORef (0 :: Int)
+      let caps = def
+          -- Deterministic: the abort flag is set by the pre-dispatch hook just
+          -- before the SECOND call runs. The first call completes and returns
+          -- a result; the second sees the flag already set
+          -- (check-before-attempt) and reports ToolAborted — never came back.
+          okOp = TrustedOpcode (OpName "HARNESS_LIST") Trusted "g" (object []) (object [])
+                   (const (Right ())) False
+                   (\_ _ -> pure (OpResult [TrpText "[]"] False Null))
+          script =
+            [ CompletionResponse
+                [ CbToolUse (ToolCallId "t1") (OpName "HARNESS_LIST") (object [])
+                , CbToolUse (ToolCallId "t2") (OpName "HARNESS_LIST") (object []) ]
+                StopToolUse (Usage 0 0)
+            , CompletionResponse [CbText "all done"] StopEnd (Usage 0 0)
+            ]
+      scriptRef <- newIORef script
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+            , aeProviderLabel = "ollama"
+            , aeModel = ModelId "m"
+            , aeSystem = Nothing
+            , aeRegistry = mkRegistry [okOp]
+            , aeTranscript = h
+            , aeBackend = localBackend
+            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+            , aeCaps = caps
+            , aeSession = either (error "sid") id (mkSessionId "s1")
+            , aeMaxTurns = 8
+            , aeChannel = "test"
+            , aeMessageSource = Nothing
+            , aeAutonomy = Full
+            , aeApprovals = approvals
+            , aeDebugRequestsPath = Nothing
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
+            , aeOnUserMessage = Nothing
+            , aeOnStop = Nothing
+            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeOnToolCall = \_ _ -> do
+                -- Fires before each dispatch: set the flag just before the 2nd.
+                n <- readIORef calls
+                writeIORef calls (n + 1)
+                when (n == 1) (setAbort abortFlag)
+            , aeOnTextDelta = Nothing
+            , aeOnDemandSchemas = False
+            , aeLogPath = Nothing
+            , aeAbortFlag = abortFlag
+            , aeRepeatTrack = testRepeatTrack
+            , aeToolTimeout = defaultToolTimeoutConfig
+            , aeOutputLogDir = Nothing
+            , aeOutputTransform = defaultTransform
+            , aeStreamTimeout = defaultStreamTimeoutConfig
+            }
+      runTestApp (runTurn env "go")
+      (_, entries) <- readState
+      let totals = [ t | e <- entries, Just t <- [tallyFromMeta (erMeta e)] ]
+      -- the completed call counts; the interrupted one is not counted at all
+      sumTallies totals `shouldBe` Just (ToolTally 1 0)
+
   describe "repeat detection (session reads)" $ do
     it "four identical SESSION_MANAGE calls: 2nd/3rd carry the warn note, 4th is blocked and never dispatched" $ do
       approvals <- newApprovalCache
@@ -3335,6 +3734,8 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = freshTrack
             , aeToolTimeout = defaultToolTimeoutConfig
+            , aeOutputLogDir = Nothing
+            , aeOutputTransform = defaultTransform
             , aeStreamTimeout = defaultStreamTimeoutConfig
             }
       runTestApp (runTurn env "read the session")
@@ -3410,6 +3811,8 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = freshTrack
             , aeToolTimeout = defaultToolTimeoutConfig
+            , aeOutputLogDir = Nothing
+            , aeOutputTransform = defaultTransform
             , aeStreamTimeout = defaultStreamTimeoutConfig
             }
       runTestApp (runTurn env "read the session")
@@ -3474,6 +3877,8 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = freshTrack
             , aeToolTimeout = defaultToolTimeoutConfig
+            , aeOutputLogDir = Nothing
+            , aeOutputTransform = defaultTransform
             , aeStreamTimeout = defaultStreamTimeoutConfig
             }
       runTestApp (runTurn env "ping repeatedly")
@@ -3644,6 +4049,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       let drain = do
@@ -3714,6 +4121,8 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
           drain = do
@@ -3728,6 +4137,136 @@ spec = describe "Seal.Agent.Loop" $ do
                        , CbText t <- blocks
                        , "pm completed" `T.isInfixOf` t ] `shouldBe` 1
         other -> expectationFailure ("expected 1 request, got " <> show (length other))
+
+  describe "tool output logs" $ do
+    it "writes a logged call to 000001.log and prepends the reference line" $
+      withSystemTempDirectory "seal-output-log" $ \dir -> do
+        approvals <- newApprovalCache
+        let uio = mkRemoteUntrustedIOStub
+              { uioShellExec = \_sink _ _ -> pure (Right "hello world") }
+            caps = def
+            wsRoot = WorkspaceRoot dir
+            policy = SecurityPolicy AllowAll Full
+            reg = mkRegistry [shellExecOp wsRoot policy []]
+        ref <- newIORef
+          [ CompletionResponse
+              [CbToolUse (ToolCallId "t1") (OpName "SHELL_EXEC") (object ["command" .= ("echo hi" :: Text)])]
+              StopToolUse (Usage 0 0)
+          , CompletionResponse [CbText "done"] StopEnd (Usage 0 0)
+          ]
+        withIndexedTranscript dir $ \h -> do
+          stopRef <- newIORef False
+          let env = AgentEnv
+                { aeProvider = SomeProvider (ScriptProvider ref)
+                , aeProviderLabel = "ollama"
+                , aeModel = ModelId "m"
+                , aeSystem = Nothing
+                , aeRegistry = reg
+                , aeTranscript = h
+                , aeBackend = localBackend
+                , aeUIOEnv = mkTestUIOEnv uio stubCloneDeps
+                , aeCaps = caps
+                , aeSession = either (error "sid") id (mkSessionId "s1")
+                , aeMaxTurns = 8
+                , aeChannel = "test"
+                , aeMessageSource = Nothing
+                , aeAutonomy = Full
+                , aeApprovals = approvals
+                , aeDebugRequestsPath = Nothing
+                , aeDebugResponsePath = Nothing
+                , aeOnEntry = pure ()
+                , aeMaxModelRetries = 3
+                , aeRetryBaseDelayMs = 1000
+                , aeOnUserMessage = Nothing
+                , aeOnStop = Nothing
+                , aeStopFanoutDone = stopRef
+                , aeOnToolCall = \_ _ -> pure ()
+                , aeOnTextDelta = Nothing
+                , aeOnDemandSchemas = False
+                , aeLogPath = Nothing
+                , aeAbortFlag = testAbortFlag
+                , aeRepeatTrack = testRepeatTrack
+                , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Just (OutputLogDir (dir </> "tool-output"))
+                , aeOutputTransform = defaultTransform
+                , aeStreamTimeout = defaultStreamTimeoutConfig
+                }
+          runTestApp (runTurn env "run echo hi")
+        readFile (dir </> "tool-output" </> "000001.log")
+          `shouldReturn` "hello world"
+        convBs <- BS8.readFile (dir </> "conversation.jsonl")
+        let conv = readConversation convBs
+            resultTexts = [ t | Message _ blocks <- conv
+                         , CbToolResult _ parts _ <- blocks, TrpText t <- parts ]
+        case resultTexts of
+          (t : _) -> t `shouldBe` "[output \x2192 000001.log, 11 bytes]\nhello world"
+          [] -> expectationFailure "expected a tool result carrying the reference line"
+
+    it "keeps the whole output in the log while truncating the inline result" $
+      withSystemTempDirectory "seal-output-log-big" $ \dir -> do
+        approvals <- newApprovalCache
+        let big = T.replicate 60000 "x"
+            uio = mkRemoteUntrustedIOStub
+              { uioShellExec = \_sink _ _ -> pure (Right big) }
+            caps = def
+            wsRoot = WorkspaceRoot dir
+            policy = SecurityPolicy AllowAll Full
+            reg = mkRegistry [shellExecOp wsRoot policy []]
+        ref <- newIORef
+          [ CompletionResponse
+              [CbToolUse (ToolCallId "t1") (OpName "SHELL_EXEC") (object ["command" .= ("echo hi" :: Text)])]
+              StopToolUse (Usage 0 0)
+          , CompletionResponse [CbText "done"] StopEnd (Usage 0 0)
+          ]
+        withIndexedTranscript dir $ \h -> do
+          stopRef <- newIORef False
+          let env = AgentEnv
+                { aeProvider = SomeProvider (ScriptProvider ref)
+                , aeProviderLabel = "ollama"
+                , aeModel = ModelId "m"
+                , aeSystem = Nothing
+                , aeRegistry = reg
+                , aeTranscript = h
+                , aeBackend = localBackend
+                , aeUIOEnv = mkTestUIOEnv uio stubCloneDeps
+                , aeCaps = caps
+                , aeSession = either (error "sid") id (mkSessionId "s1")
+                , aeMaxTurns = 8
+                , aeChannel = "test"
+                , aeMessageSource = Nothing
+                , aeAutonomy = Full
+                , aeApprovals = approvals
+                , aeDebugRequestsPath = Nothing
+                , aeDebugResponsePath = Nothing
+                , aeOnEntry = pure ()
+                , aeMaxModelRetries = 3
+                , aeRetryBaseDelayMs = 1000
+                , aeOnUserMessage = Nothing
+                , aeOnStop = Nothing
+                , aeStopFanoutDone = stopRef
+                , aeOnToolCall = \_ _ -> pure ()
+                , aeOnTextDelta = Nothing
+                , aeOnDemandSchemas = False
+                , aeLogPath = Nothing
+                , aeAbortFlag = testAbortFlag
+                , aeRepeatTrack = testRepeatTrack
+                , aeToolTimeout = defaultToolTimeoutConfig
+                , aeOutputLogDir = Just (OutputLogDir (dir </> "tool-output"))
+                , aeOutputTransform = defaultTransform
+                , aeStreamTimeout = defaultStreamTimeoutConfig
+                }
+          runTestApp (runTurn env "run echo hi")
+        logged <- readFile (dir </> "tool-output" </> "000001.log")
+        length logged `shouldBe` 60000
+        convBs <- BS8.readFile (dir </> "conversation.jsonl")
+        let conv = readConversation convBs
+            resultTexts = [ t | Message _ blocks <- conv
+                         , CbToolResult _ parts _ <- blocks, TrpText t <- parts ]
+        case resultTexts of
+          (t : _) -> do
+            t `shouldSatisfy` ("[output \x2192 000001.log, 60000 bytes]" `T.isPrefixOf`)
+            t `shouldSatisfy` ("output truncated" `T.isInfixOf`)
+          [] -> expectationFailure "expected a tool result carrying the reference line"
 
 -- | A Telegram 'MessageSource' for the requestMeta tests.
 requestMetaSampleSource :: Maybe Text -> MessageSource

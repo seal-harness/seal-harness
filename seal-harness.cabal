@@ -160,6 +160,7 @@ library
         Seal.Transcript.Error
         Seal.Transcript.Origin
         Seal.Transcript.ToolPairing
+        Seal.Transcript.ToolTally
         Seal.Transcript.InFlight
         Seal.Transcript.OpenQuestion
         Seal.Transcript.LastTurn
@@ -286,6 +287,8 @@ library
           Seal.Tools.Exec.WorkdirFs
           Seal.Tools.Ssh.Agent
           Seal.Tools.Timeout
+          Seal.Tools.OutputLog
+          Seal.Tools.OutputTransform
         Seal.Web.Search
         Seal.Web.SearXngSetup
         Seal.Web.Fetch
@@ -627,6 +630,7 @@ test-suite tests
         Seal.Transcript.EntriesSpec
         Seal.Transcript.OriginSpec
         Seal.Transcript.ToolPairingSpec
+        Seal.Transcript.ToolTallySpec
         Seal.Transcript.InFlightSpec
         Seal.Transcript.OpenQuestionSpec
         Seal.Transcript.LastTurnSpec
@@ -803,6 +807,8 @@ test-suite tests
          Seal.ISA.Ops.UIOUnrestrictedFailSpec
          Seal.ISA.Ops.UIOConstructionFailSpec
          Seal.Tools.TimeoutSpec
+         Seal.Tools.OutputLogSpec
+         Seal.Tools.OutputTransformSpec
           Seal.Tools.Exec.AbortSpec
           Seal.Tools.Exec.HostKeyAdoptionSpec
           Seal.Tools.Exec.TimeoutSpec

@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 -- | The Sessions opcode group. The consolidated entry point is
 -- 'sessionManageOp' (\"SESSION_MANAGE\"), which dispatches on an @action@
 -- field to one of four handlers: @new@, @list@, @search@, @get@.
@@ -28,6 +29,7 @@ module Seal.ISA.Ops.Session
   , sessionSendOp
   ) where
 
+import Control.Exception (IOException, try)
 import Control.Monad (join, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson
@@ -45,7 +47,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error (lenientDecode)
 import Data.Time (UTCTime, formatTime, defaultTimeLocale)
 import Seal.Types.App (App)
-import System.Directory (doesFileExist)
+import System.Directory (canonicalizePath, doesFileExist, getFileSize)
 import System.FilePath ((</>))
 
 import Seal.Config.File (defaultRuntimeConfig, loadRuntimeConfig)
@@ -54,7 +56,11 @@ import Seal.Config.Paths
   ( SealPaths, agentSessionDir, sessionConversationPath, sessionDir
   , sessionMetaPath, resolveChildSessionPath, configFilePath )
 import Seal.Core.Paging
-  ( Page (..), PageParams (..), clamp, paginate, paginateDesc, windowSize )
+  ( Page (..), PageParams (..), clamp, defaultPageParams, paginate, paginateDesc, windowSize )
+import Seal.Text.LineFile (maxScanBytes, readLineWindowFile, renderWindow)
+import Seal.Tools.OutputLog (isLogFileName)
+import Seal.Tools.OutputTransform (capText, runAgrSummary)
+import Seal.Tools.Timeout (ToolTimeoutConfig (..), defaultToolTimeoutConfig)
 import Seal.Core.Types
   ( ModelId (..), OpName (..), SessionId, TrustLevel (..), mkSessionId
   , sessionIdText, SendMode (..), SendPlainOutcome (..), PlainSendRequest (..) )
@@ -88,6 +94,8 @@ data SessionAction
   | SessList
   | SessSearch
   | SessGet
+  | SessSummarizeOutput
+  | SessReadOutput
 
 parseSessionAction :: Value -> Either Text SessionAction
 parseSessionAction v =
@@ -97,6 +105,8 @@ parseSessionAction v =
       "list"   -> Right SessList
       "search" -> Right SessSearch
       "get"    -> Right SessGet
+      "summarize_output" -> Right SessSummarizeOutput
+      "read_output" -> Right SessReadOutput
       other    -> Left ("unknown session action: " <> other)
     Nothing -> Left "missing or invalid action field"
 
@@ -959,6 +969,108 @@ authorizeGet v =
       | T.null (T.strip sid) -> Left "get: session_id is empty"
       | otherwise -> Right ()
 
+-- | Resolve the current session's tool-output file. The file name has already
+-- been validated by 'authorizeOutputFile'; this adds the canonical-path check
+-- under the session's own @tool-output/@ directory.
+resolveLogFile :: SealPaths -> [SessionId] -> Text -> IO (Either Text (Integer, FilePath))
+resolveLogFile paths lineage file = case lineage of
+  [] -> pure (Left "no current session")
+  (self : _) -> do
+    let dir = sessionDir paths self </> "tool-output"
+        path = dir </> T.unpack file
+    exists <- doesFileExist path
+    if not exists
+      then pure (Left ("tool output not found: " <> file))
+      else do
+        eChecked <- try @IOException $ do
+          cd <- canonicalizePath dir
+          cp <- canonicalizePath path
+          pure (T.pack (cd <> "/") `T.isPrefixOf` T.pack cp)
+        case eChecked of
+          Left ioErr -> pure (Left ("could not resolve tool output path: " <> T.pack (show ioErr)))
+          Right False -> pure (Left "invalid tool output path")
+          Right True -> do
+            eSize <- try @IOException (getFileSize path)
+            pure $ case eSize of
+              Left ioErr -> Left ("could not read tool output: " <> T.pack (show ioErr))
+              Right n -> Right (n, path)
+
+handleSummarizeOutput :: SealPaths -> [SessionId] -> Value -> App OpResult
+handleSummarizeOutput paths lineage v = do
+  let file = fromMaybe "" (textField v "file")
+      action = "summarize_output" :: Text
+      recorded = object [ "action" .= action, "file" .= file ]
+  eTarget <- liftIO (resolveLogFile paths lineage file)
+  case eTarget of
+    Left err -> pure (OpResult [TrpText err] True recorded)
+    Right (size, path) -> do
+      let flags = concat
+            [ maybe [] (\t -> ["-s", t]) (textField v "find")
+            , maybe [] (\t -> ["-k", t]) (textField v "kind")
+            , maybe [] (\t -> ["-x", t]) (textField v "extract")
+            , maybe [] (\n -> ["-n", T.pack (show n)]) (intField v "max_items")
+            ]
+          cap = ttcMaxOutputBytes defaultToolTimeoutConfig
+          recorded' = object
+            [ "action" .= action, "file" .= file, "size" .= size ]
+      mOut <- liftIO (runAgrSummary cap path flags)
+      pure $ case mOut of
+        Nothing ->
+          OpResult [TrpText ("could not summarize tool output: " <> file)] True recorded'
+        Just out ->
+          OpResult [TrpText (capText cap out)] False recorded'
+
+handleReadOutput :: SealPaths -> [SessionId] -> Value -> App OpResult
+handleReadOutput paths lineage v = do
+  let file = fromMaybe "" (textField v "file")
+      action = "read_output" :: Text
+      offset = fromMaybe 0 (intField v "offset")
+      mLimit = intField v "limit"
+      recorded = object
+        [ "action" .= action, "file" .= file
+        , "offset" .= offset, "limit" .= mLimit ]
+  eTarget <- liftIO (resolveLogFile paths lineage file)
+  case eTarget of
+    Left err -> pure (OpResult [TrpText err] True recorded)
+    Right (size, path) -> do
+      win <- liftIO (readLineWindowFile defaultPageParams offset mLimit maxScanBytes path)
+      let recorded' = object
+            [ "action" .= action, "file" .= file
+            , "size" .= size, "offset" .= offset, "limit" .= mLimit ]
+      pure (OpResult [TrpText (renderWindow win)] False recorded')
+
+authorizeOutputFile :: Text -> Value -> Either Text ()
+authorizeOutputFile action v =
+  case textField v "file" of
+    Nothing -> Left (action <> " requires {file:string}")
+    Just file
+      | not (isLogFileName file) ->
+          Left (action <> ": file must be a log name such as 000008.log")
+      | otherwise -> Right ()
+
+validateTextOpt :: Value -> Text -> Either Text ()
+validateTextOpt v key =
+  case fieldValue v key of
+    Nothing -> Right ()
+    Just (String t)
+      | T.length t > 500 -> Left (key <> " must be at most 500 characters")
+      | T.any (== '\0') t -> Left (key <> " must not contain NUL")
+      | otherwise -> Right ()
+    Just _ -> Left (key <> " must be a string")
+
+authorizeSummarizeOutput :: Value -> Either Text ()
+authorizeSummarizeOutput v = do
+  authorizeOutputFile "summarize_output" v
+  mapM_ (validateTextOpt v) ["find", "kind", "extract"]
+  case fieldValue v "max_items" of
+    Nothing -> Right ()
+    Just _ -> case intField v "max_items" of
+      Just n | n >= 1 && n <= 1000 -> Right ()
+      _ -> Left "max_items must be an integer between 1 and 1000"
+
+authorizeReadOutput :: Value -> Either Text ()
+authorizeReadOutput = authorizeOutputFile "read_output"
+
 -- | Authorize gate for SESSION_MANAGE — dispatches per-action validation.
 authorizeManage :: Value -> Either Text ()
 authorizeManage v =
@@ -969,6 +1081,8 @@ authorizeManage v =
       SessList   -> Right ()
       SessSearch -> authorizeSearch v
       SessGet    -> authorizeGet v
+      SessSummarizeOutput -> authorizeSummarizeOutput v
+      SessReadOutput -> authorizeReadOutput v
 
 -- ---------------------------------------------------------------------------
 -- Consolidated opcode: SESSION_MANAGE
@@ -987,7 +1101,7 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
       , "properties" .= object
           ([ fromText "action" .= object
               [ "type" .= ("string" :: Text)
-              , "enum" .= (["new", "list", "search", "get"] :: [Text])
+              , "enum" .= (["new", "list", "search", "get", "summarize_output", "read_output"] :: [Text])
               , "description" .= ("Operation to perform." :: Text)
               ]
           , fromText "provider" .= object
@@ -1026,6 +1140,26 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
               [ "type" .= ("string" :: Text)
               , "description" .= ("Session id to read (get). Cannot be a session in this session's lineage (self or an ancestor)." :: Text)
               ]
+          , fromText "file" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("Log file name, e.g. 000008.log (summarize_output/read_output)." :: Text)
+              ]
+          , fromText "find" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("Only items whose bytes match this pattern (summarize_output)." :: Text)
+              ]
+          , fromText "kind" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("Only items of this kind (summarize_output)." :: Text)
+              ]
+          , fromText "extract" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("Extract matching item bytes instead of a summary (summarize_output)." :: Text)
+              ]
+          , fromText "max_items" .= object
+              [ "type" .= ("integer" :: Text)
+              , "description" .= ("Maximum number of items to return (summarize_output)." :: Text)
+              ]
           , fromText "offset" .= object
               [ "type" .= ("integer" :: Text)
               , "description" .= ("Message offset, 0-based (get). In front-to-back mode, counts from start; in back-to-front mode, counts from end. Default: 0. Literal absolute paging; around_index is the anchor form." :: Text)
@@ -1057,6 +1191,8 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
           SessList   -> handleList paths v
           SessSearch -> handleSearch searchBackend paths lineage v
           SessGet    -> handleGet paths lineage v
+          SessSummarizeOutput -> handleSummarizeOutput paths lineage v
+          SessReadOutput -> handleReadOutput paths lineage v
   }
 
 
@@ -1069,7 +1205,7 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
 -- and the query cap.
 manageDescription :: Text
 manageDescription = T.concat
-  [ "Search sessions. Use action to select: new, list, search, get. For "
+  [ "Search sessions. Use action to select: new, list, search, get, summarize_output, read_output. For "
   , "search: from=user means text a HUMAN TYPED — it excludes assistant "
   , "prose, tool calls/results, thinking, and harness-injected notices. Use "
   , "from=user when the person asks what they said; use from=any (default) "
@@ -1094,14 +1230,14 @@ sessionSearchOnlyOp
 sessionSearchOnlyOp paths searchBackend lineage = TrustedOpcode
   { toName = OpName "SESSION_MANAGE"
   , toTrust = Trusted
-  , toDesc = T.replace "action to select: new, list, search, get"
-               "action to select: list, search, get" manageDescription
+  , toDesc = T.replace "action to select: new, list, search, get, summarize_output, read_output"
+               "action to select: list, search, get, summarize_output, read_output" manageDescription
   , toInSchema = object
       [ "type" .= ("object" :: Text)
       , "properties" .= object
           ( [ fromText "action" .= object
                 [ "type" .= ("string" :: Text)
-                , "enum" .= (["list", "search", "get"] :: [Text])
+                , "enum" .= (["list", "search", "get", "summarize_output", "read_output"] :: [Text])
                 , "description" .= ("Operation to perform." :: Text)
                 ]
             , fromText "query" .= object
@@ -1111,6 +1247,26 @@ sessionSearchOnlyOp paths searchBackend lineage = TrustedOpcode
             , fromText "session_id" .= object
                 [ "type" .= ("string" :: Text)
                 , "description" .= ("Session id to read (get)." :: Text)
+                ]
+            , fromText "file" .= object
+                [ "type" .= ("string" :: Text)
+                , "description" .= ("Log file name, e.g. 000008.log (summarize_output/read_output)." :: Text)
+                ]
+            , fromText "find" .= object
+                [ "type" .= ("string" :: Text)
+                , "description" .= ("Only items whose bytes match this pattern (summarize_output)." :: Text)
+                ]
+            , fromText "kind" .= object
+                [ "type" .= ("string" :: Text)
+                , "description" .= ("Only items of this kind (summarize_output)." :: Text)
+                ]
+            , fromText "extract" .= object
+                [ "type" .= ("string" :: Text)
+                , "description" .= ("Extract matching item bytes instead of a summary (summarize_output)." :: Text)
+                ]
+            , fromText "max_items" .= object
+                [ "type" .= ("integer" :: Text)
+                , "description" .= ("Maximum number of items to return (summarize_output)." :: Text)
                 ]
             , fromText "offset" .= object
                 [ "type" .= ("integer" :: Text)
@@ -1140,6 +1296,8 @@ sessionSearchOnlyOp paths searchBackend lineage = TrustedOpcode
         Right SessList   -> handleList paths v
         Right SessSearch -> handleSearch searchBackend paths lineage v
         Right SessGet    -> handleGet paths lineage v
+        Right SessSummarizeOutput -> handleSummarizeOutput paths lineage v
+        Right SessReadOutput -> handleReadOutput paths lineage v
         Right SessNew    ->
           pure (OpResult
             [TrpText "SESSION_MANAGE action=new is not available to a sub-agent; \
@@ -1157,6 +1315,8 @@ authorizeSearchOnly v =
     Right SessList -> Right ()
     Right SessSearch -> authorizeSearchInput v
     Right SessGet -> authorizeGet v
+    Right SessSummarizeOutput -> authorizeSummarizeOutput v
+    Right SessReadOutput -> authorizeReadOutput v
 
 -- ---------------------------------------------------------------------------
 -- Legacy shims (backward compatibility)
@@ -1295,10 +1455,15 @@ sessionGetOp paths lineage = TrustedOpcode
 -- Helpers
 -- ---------------------------------------------------------------------------
 
+fieldValue :: Value -> Text -> Maybe Value
+fieldValue v key = join (parseMaybe (withObject "in" (.:? fromText key)) v)
+
 -- | Extract a string field from a JSON object. Returns 'Nothing' when the
 -- field is absent or the value is not a string.
 textField :: Value -> Text -> Maybe Text
-textField v key = join (parseMaybe (withObject "in" (.:? fromText key)) v)
+textField v key = case fieldValue v key of
+  Just (String t) -> Just t
+  _ -> Nothing
 
 -- | Extract a boolean field from a JSON object.
 boolField :: Value -> Text -> Maybe Bool

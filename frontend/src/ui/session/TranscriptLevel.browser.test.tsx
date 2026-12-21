@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { MOST } from '../../core/transcript/detail'
-import type { MessageRow, TranscriptRow } from '../../core/transcript/messages'
+import type { MessageRow, StepsRow, TranscriptRow } from '../../core/transcript/messages'
 import { driftOf, frames, gapToEnd, keyAt, makeRows, mountTranscript, readAt, worstGapToEnd } from '../../test/browser/transcriptFixture'
 
 /** Rows with a turn that has work to fold: a reply, steps, then the turn's answer. */
@@ -191,6 +191,51 @@ describe('the control and the work row in a real browser', () => {
     const digit = getComputedStyle(box.querySelector('button')!)
     // Type comes from the house set: 12, 14, 16, 30.
     expect([12, 14, 16, 30]).toContain(parseFloat(digit.fontSize))
+  })
+})
+
+describe('a live turn at the first position', () => {
+  /** Ten turns each with work; a live row joining the last makes it the running turn. */
+  const turns = (): TranscriptRow[] => {
+    const msg = (key: string, from: 'you' | 'agent'): MessageRow => ({
+      kind: 'message', key, entry: key, from, sender: from === 'you' ? 'You' : 'seal-coder', at: '2026-11-30T14:03:00Z',
+      model: null, tokens: null, text: `${key} ${'padding text '.repeat(8)}`, streaming: false,
+    })
+    const steps = (key: string): StepsRow => ({
+      kind: 'steps', key, sessionId: 's1', entry: key, at: '2026-11-30T14:03:00Z', streaming: false,
+      failed: 0, ran: 'make', ms: 1000,
+      steps: [{ key: `${key}-s`, name: 'BIN_EXEC', label: 'make', input: '', full: '{"a":1}', anchor: `tc-${key}`, entry: key, result: 'ok', parts: [{ text: 'ok', more: null }], done: true, failed: false }],
+    })
+    const out: TranscriptRow[] = []
+    for (let i = 1; i <= 10; i++) out.push(msg(`u${i}`, 'you'), steps(`st${i}`), msg(`f${i}`, 'agent'))
+    return out
+  }
+
+  it('leaves earlier turns folded and the reader in place when a reply starts and ends', async () => {
+    const rows = turns()
+    const live: MessageRow = {
+      kind: 'message', key: 'live-0', entry: null, from: 'agent', sender: 'seal-coder',
+      at: '2026-11-30T14:04:00Z', model: null, tokens: null, text: 'working', streaming: true,
+    }
+    const m = await mountTranscript(rows, 600, 'start', undefined, undefined, false, 1)
+    // A historical turn is folded at position 1.
+    expect(m.scroller.querySelector('[data-scroll-key="st1"]')).toBeNull()
+    await readAt(m, 0.3)
+    const key = 'u1'
+    const startDrift = await driftOf(m, key, async () => {
+      m.setRows([...rows, live])
+      await frames(3)
+    })
+    expect(startDrift).toBeLessThanOrEqual(1)
+    // Only the running turn opens; the historical turn stays folded.
+    expect(m.scroller.querySelector('[data-scroll-key="st10"]')).not.toBeNull()
+    expect(m.scroller.querySelector('[data-scroll-key="st1"]')).toBeNull()
+    const endDrift = await driftOf(m, key, async () => {
+      m.setRows(rows)
+      await frames(3)
+    })
+    expect(endDrift).toBeLessThanOrEqual(1)
+    expect(m.scroller.querySelector('[data-scroll-key="st1"]')).toBeNull()
   })
 })
 

@@ -110,7 +110,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO logExecDebug (redacts secret env va
     bin <- either (const (error "fixture")) pure (mkBinName "gh")
     arg <- either (const (error "fixture")) pure (mkBinArg "pr")
     (_, lines_) <- withCaptureGlobalLogger $
-      uioBinExecEnv uio [("GH_TOKEN", "ghp_secretXYZ")] noCapture bin [arg] Nothing
+      uioBinExecEnv uio Nothing [("GH_TOKEN", "ghp_secretXYZ")] noCapture bin [arg] Nothing
     let allText = T.unlines lines_
     allText `shouldSatisfy` ("GH_TOKEN=<redacted>" `T.isInfixOf`)
     allText `shouldNotSatisfy` ("ghp_secretXYZ" `T.isInfixOf`)

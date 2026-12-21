@@ -61,6 +61,7 @@ import Seal.Providers.Class (ContentBlock (..), Message (..), Role (..), Usage (
 import Seal.Transcript.ConvIndex
   (convLineCount, ensureIndex, readConvLinesRaw)
 import Seal.Transcript.Entries (EntryRecord (..), EntryKind (..))
+import Seal.Transcript.ToolTally (ToolTally (..), sumTallies, tallyFromMeta)
 import Seal.Transcript.Reconstruct (reconstructStreaming, reconstructStreamingPage)
 import Seal.Transcript.Types (Direction (..), TranscriptEntry (..))
 import Seal.Util.StrictIO (readFileTextStrict, streamFirstMatch)
@@ -1057,6 +1058,10 @@ data SessionEntryFacts = SessionEntryFacts
   , sefTokensTotal       :: Maybe Int
     -- ^ The session's total: @input + output@ summed over every response
     -- that reported usage. 'Nothing' when none did.
+  , sefToolCalls         :: Maybe ToolTally
+    -- ^ The session's tool calls: every entry's recorded tally summed, over
+    -- the whole session. 'Nothing' when no entry carries one (a session from
+    -- before the tally existed, or one that has run no tool).
   } deriving stock (Eq, Show)
 
 -- | Read the session's @entries.jsonl@ ONCE and derive both per-session facts.
@@ -1074,7 +1079,7 @@ sessionEntryFactsFast paths sid = do
   let entriesPath = sessionEntriesPath paths sid
   entriesExist <- doesFileExist entriesPath
   if not entriesExist
-    then pure (SessionEntryFacts Nothing Nothing Nothing Nothing Nothing)
+    then pure (SessionEntryFacts Nothing Nothing Nothing Nothing Nothing Nothing)
     else do
       raw <- readFileTextStrict entriesPath
       let es = parseEntryRecordsLazy raw
@@ -1084,7 +1089,16 @@ sessionEntryFactsFast paths sid = do
         , sefLastEntryAt       = erTimestamp <$> listToMaybe (reverse es)
         , sefNewestEntry       = newestMessageEntry es
         , sefTokensTotal       = totalUsageTokens es
+        , sefToolCalls         = sessionToolCalls es
         }
+
+-- | The session's tool-call tally: every entry's recorded tally summed.
+-- 'Nothing' when no entry carries one. A malformed value on one entry simply
+-- contributes nothing (see 'tallyFromMeta'), so one damaged line cannot fail
+-- the whole session listing.
+sessionToolCalls :: [EntryRecord] -> Maybe ToolTally
+sessionToolCalls es =
+  sumTallies [ t | e <- es, Just t <- [tallyFromMeta (erMeta e)] ]
 
 -- | @input + output@ summed over every response that reported usage;
 -- 'Nothing' when the sum is zero (no response reported a measurement).

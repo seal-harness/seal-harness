@@ -60,8 +60,9 @@ it('tool uses across several responses without text between them stay one row; t
     ['HARNESS_LIST', '', '[]'], ['NO_SUCH_TOOL', 'nothing', 'OpNotFound (OpName "NO_SUCH_TOOL")'], ['FILE_READ', 'src/Main.hs', 'module Main where …'],
   ])
   expect(first!.entry).toBe('4')
-  // A non-zero exit code fails the step even when the tool did not say so.
-  expect(last).toMatchObject({ key: 'steps-5-call_0', failed: 1, steps: [{ name: 'SHELL_EXEC', input: 'make test', failed: true }] })
+  // A non-zero exit code is information for the model, not a failed call: the
+  // tool ran, and what the command exited with is the model's to read.
+  expect(last).toMatchObject({ key: 'steps-5-call_0', failed: 0, steps: [{ name: 'SHELL_EXEC', input: 'make test', failed: false }] })
 })
 
 it('rows stay the same objects while nothing they show changes; a result changes only its own steps row', () => {

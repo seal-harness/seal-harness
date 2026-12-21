@@ -262,9 +262,9 @@ transferSpec = describe "Seal.Session.AgentMetaCache (transfer)" $ do
 -- change the remote content hash between calls).
 mkFakeRemoteRunnerWithRef :: IORef T.Text -> RemoteRunner
 mkFakeRemoteRunnerWithRef ref = RemoteRunner
-  { runRemote      = \_ -> readIORef ref >>= \t -> pure (Right (t <> "  -\n"))
-  , runRemoteStdin = \_ _ -> readIORef ref >>= \t -> pure (Right (t <> "  -\n"))
-  , runRemoteEnv   = \_ _ -> readIORef ref >>= \t -> pure (Right (t <> "  -\n"))
+  { runRemote      = \_sink _ -> readIORef ref >>= \t -> pure (Right (t <> "  -\n"))
+  , runRemoteStdin = \_sink _ _ -> readIORef ref >>= \t -> pure (Right (t <> "  -\n"))
+  , runRemoteEnv   = \_sink _ _ -> readIORef ref >>= \t -> pure (Right (t <> "  -\n"))
   , runRemoteStream = \_ _ -> pure (Left ExecRemoteUnreachable)
   , runRemoteBytes = \_ -> pure (Right ("", False))
   }
@@ -375,9 +375,9 @@ seqFakeRunner :: [T.Text] -> RemoteRunner
 seqFakeRunner canned = unsafePerformIO $ do
   ref <- newIORef canned
   pure RemoteRunner
-    { runRemote      = \_ -> pop ref
-    , runRemoteStdin = \_ _ -> pop ref
-    , runRemoteEnv   = \_ _ -> pop ref
+    { runRemote      = \_sink _ -> pop ref
+    , runRemoteStdin = \_sink _ _ -> pop ref
+    , runRemoteEnv   = \_sink _ _ -> pop ref
     , runRemoteStream = \_ _ -> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \_ -> pure (Right ("", False))
     }

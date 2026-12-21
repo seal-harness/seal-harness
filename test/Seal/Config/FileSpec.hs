@@ -57,6 +57,7 @@ spec = describe "Seal.Config.File" $ do
         , rcSkills           = Nothing
         , rcAgent            = Nothing
         , rcMaxTurns         = Nothing
+        , rcToolOutput       = Nothing
         , rcToolTimeout      = Nothing
         , rcStreamTimeout    = Nothing
         , rcEmbedding        = Nothing
@@ -148,6 +149,7 @@ spec = describe "Seal.Config.File" $ do
               , rcSkills          = Nothing
               , rcAgent           = Nothing
               , rcMaxTurns        = Nothing
+              , rcToolOutput      = Nothing
               , rcToolTimeout     = Nothing
               , rcStreamTimeout    = Nothing
              , rcEmbedding       = Nothing
@@ -417,10 +419,36 @@ spec = describe "Seal.Config.File" $ do
     it "round-trips provider sections through save/load" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
         let path = dir </> "config.toml"
-            cfg  = upsertProvider "ollama" (const (ProviderConfig (Just "glm-5.2:cloud") (Just "http://localhost:11434") Nothing)) defaultRuntimeConfig
+            cfg  = upsertProvider "ollama" (const (ProviderConfig (Just "glm-5.2:cloud") (Just "http://localhost:11434") Nothing Nothing)) defaultRuntimeConfig
         saveRuntimeConfig path cfg
         Right back <- loadRuntimeConfig path
         rcProviders back `shouldBe` rcProviders cfg
+
+    -- Design test 20 (WU0). A hand-written section names its kind for a named
+    -- instance; the field must survive the round trip.
+    it "round-trips provider_type through save/load (design 20)" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+            cfg  = upsertProvider "arrakis-ollama"
+                     (\p -> p { pcProviderType = Just "ollama"
+                              , pcBaseUrl = Just "http://arrakis.local:11434" })
+                     defaultRuntimeConfig
+        saveRuntimeConfig path cfg
+        Right back <- loadRuntimeConfig path
+        (pcProviderType =<< Map.lookup "arrakis-ollama" (rcProviders back))
+          `shouldBe` Just "ollama"
+
+    -- Design test 20, the WRITE side: Constraint 7 (no config migration) and
+    -- rollback. A section that has no kind must not gain a provider_type line.
+    it "writes no provider_type line for a section that has none (design 20)" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+            cfg  = upsertProvider "local-vllm"
+                     (\p -> p { pcBaseUrl = Just "http://localhost:8000/v1" })
+                     defaultRuntimeConfig
+        saveRuntimeConfig path cfg
+        out <- TIO.readFile path
+        out `shouldNotSatisfy` ("provider_type" `T.isInfixOf`)
 
   describe "retrieval section" $ do
     it "parses a [retrieval] table with max_scan_bytes" $

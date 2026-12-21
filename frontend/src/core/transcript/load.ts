@@ -62,3 +62,9 @@ export function getResultSlice(ports: Ports, sessionId: string, ref: PartRef, of
   })
   return request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/transcript/tool-result?${q}` }, resultSlice)
 }
+
+/** One slice of a tool-output log file from `offset`, at most PART_BYTES. */
+export function getOutputSlice(ports: Ports, sessionId: string, file: string, offset: number): Promise<Result<ResultSlice>> {
+  const q = new URLSearchParams({ file, offset: String(offset), limit: String(PART_BYTES) })
+  return request(ports, { method: 'GET', path: `/api/sessions/${encodeURIComponent(sessionId)}/tool-output?${q}` }, resultSlice)
+}

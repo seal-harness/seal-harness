@@ -94,9 +94,9 @@ statusOk code out err =
 -- composed command and the credential payload.
 mkLocalShellRunner :: IORef [([String], Maybe ByteString)] -> RemoteRunner
 mkLocalShellRunner ref = Remote.RemoteRunner
-  { Remote.runRemote      = runAndRecord `flip` Nothing
-  , Remote.runRemoteStdin = \argv stdin -> runAndRecord argv (Just stdin)
-  , Remote.runRemoteEnv   = \_env argv -> runAndRecord argv Nothing
+  { Remote.runRemote      = \_sink argv -> runAndRecord argv Nothing
+  , Remote.runRemoteStdin = \_sink argv stdin -> runAndRecord argv (Just stdin)
+  , Remote.runRemoteEnv   = \_sink _env argv -> runAndRecord argv Nothing
   , Remote.runRemoteBytes = \argv -> do
       r <- runAndRecord argv Nothing
       pure $ case r of
@@ -134,7 +134,7 @@ runRemote canned cs b as = do
   calls <- newIORef []
   let runner = mkFakeRemoteRunnerRecording calls canned
       uio    = mkRemoteUntrustedIO (sshCfgAt "/srv/agent-workspace") runner
-  r <- uioBinExec uio cs (bin b) (bargs as) Nothing
+  r <- uioBinExec uio Nothing cs (bin b) (bargs as) Nothing
   recorded <- readIORef calls
   pure (recorded, r)
 
@@ -153,7 +153,7 @@ runRemoteReal root cs b as mCwd = do
       mCwdRp = case mCwd of
                  Nothing -> Nothing
                  Just p  -> Just (fromRight (error "fixture: bad cwd") (mkRemotePath p))
-  r <- uioBinExec uio cs (bin b) (bargs as) mCwdRp
+  r <- uioBinExec uio Nothing cs (bin b) (bargs as) mCwdRp
   recorded <- readIORef calls
   pure (recorded, r)
 
@@ -752,7 +752,7 @@ spec = describe "Seal.Tools.Exec.Capture (remote arm)" $ do
             bargsN = bargs []
             cs     = withStdin hostile (captureSpec CaptureStdout)
         -- envExtras carry a secret so the credential path is exercised too.
-        r <- uioBinExecEnv uio [("GH_TOKEN", "ghp_SECRET")] cs binN bargsN Nothing
+        r <- uioBinExecEnv uio Nothing [("GH_TOKEN", "ghp_SECRET")] cs binN bargsN Nothing
         recorded <- readIORef calls
         let (argv, mStdin) = onlyCall recorded
             cmd = composedOf (argv, mStdin)
@@ -807,7 +807,7 @@ runRemoteEnv canned cs extras b as = do
   calls <- newIORef []
   let runner = mkFakeRemoteRunnerRecording calls canned
       uio    = mkRemoteUntrustedIO (sshCfgAt "/srv/agent-workspace") runner
-  r <- uioBinExecEnv uio extras cs (bin b) (bargs as) Nothing
+  r <- uioBinExecEnv uio Nothing extras cs (bin b) (bargs as) Nothing
   recorded <- readIORef calls
   pure (recorded, r)
 
