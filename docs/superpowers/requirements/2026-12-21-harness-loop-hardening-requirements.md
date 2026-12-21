@@ -1,7 +1,23 @@
 # Harness loop hardening — Requirements
 
-**Status**: awaiting human approval.
+**Status**: approved 2026-12-21 by the operator (accepted all five defaults
+below). FROZEN — changing a requirement now needs an explicit scope-change
+request.
 **Branch**: `feat/harness-loop-hardening`
+
+**Decisions taken at approval** (the five flagged questions, all defaults):
+
+1. Compaction lands in this change.
+2. One retry policy governs provider errors and empty responses.
+3. Per-turn tool-output budget: 200,000 bytes, or 25% of the window when
+   smaller.
+4. One recovery attempt on a prompt-too-long rejection, then a distinct
+   failure cause.
+5. An unknown model's context window is 128,000 tokens.
+
+The "Needs your call (5)" section below is retained as the record of what was
+asked; it is no longer open.
+
 **Scope**: the agent loop's failure handling — a model call that fails or is
 retried, a tool call the harness cannot read, a request that does not fit the
 model's window, a prompt-too-long answer, a repeated identical call, and the
