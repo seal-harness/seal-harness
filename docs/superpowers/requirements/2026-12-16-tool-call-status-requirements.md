@@ -2,7 +2,8 @@
 
 **Issue**: #468
 
-**Status**: approved 2026-12-16 by the operator. FROZEN — changing a
+**Status**: approved 2026-12-16 by the operator. FROZEN. Amended by A2
+(2026-12-19) — see `2026-12-19-tool-call-failure-amendments.md`. — changing a
 requirement now needs an explicit scope-change request.
 **Branch**: `web/tool-call-status-468`
 **Scope**: the session page's status bar in the web app, and the whole-session
@@ -46,11 +47,13 @@ One tool call is one tool use the agent made and got an answer for.
 
 - **Counted**: every tool call the agent made, whatever the tool.
 - **Succeeded** means the call returned a result that is not an error — the
-  same judgement the transcript's step rows already show, so a command that
-  exited non-zero counts as a failure exactly as it does in the transcript.
-- **Failed** means the call's result was an error, the command exited
-  non-zero, the call was denied, or the call was blocked by the repeat
-  detector.
+  tool did its job. *(A2)* A command that exited non-zero **succeeded**: the
+  command ran, and its exit code is information for the model, not a failed
+  call (`grep` exits 1 when nothing matched).
+- **Failed** means the tool could not do its job: the call's result was an
+  error, the call was denied, it was blocked by the repeat detector, it timed
+  out or was interrupted, or the shell could not run the command at all
+  (exit code 126/127).
 - **Not counted**: a question to the person (`ASK_HUMAN`) or a message shown
   to the person (`SHOW_HUMAN`) — those are the person's own turns in the
   transcript, not tool steps. Also not counted: a call that never came back
@@ -104,7 +107,10 @@ Succeeded and failed always account for every counted call between them.
 3. A session with no tool calls shows neither figure.
 4. *(A1)* A session of calls that all succeeded shows the count with a `0`
    beside it; one where every call failed shows a `0` and the count.
-5. A command that exited non-zero counts as a failure, matching the transcript.
+5. *(A2)* A command that exited non-zero counts as a **success** — it ran,
+   and the call did its job. Only a call whose tool could not run (denied,
+   blocked, timed out, interrupted, or exit code 126/127) counts as a
+   failure.
 6. `ASK_HUMAN` and `SHOW_HUMAN` calls are not counted.
 7. *(A1)* In the tooltip, a share that rounds to zero reads `<1%`, and one
    that rounds to the whole reads `>99%`.
