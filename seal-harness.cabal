@@ -287,6 +287,8 @@ library
           Seal.Tools.Exec.WorkdirFs
           Seal.Tools.Ssh.Agent
           Seal.Tools.Timeout
+          Seal.Tools.OutputLog
+          Seal.Tools.OutputTransform
         Seal.Web.Search
         Seal.Web.SearXngSetup
         Seal.Web.Fetch
@@ -807,6 +809,8 @@ test-suite tests
          Seal.ISA.Ops.UIOUnrestrictedFailSpec
          Seal.ISA.Ops.UIOConstructionFailSpec
          Seal.Tools.TimeoutSpec
+         Seal.Tools.OutputLogSpec
+         Seal.Tools.OutputTransformSpec
           Seal.Tools.Exec.AbortSpec
           Seal.Tools.Exec.HostKeyAdoptionSpec
           Seal.Tools.Exec.TimeoutSpec

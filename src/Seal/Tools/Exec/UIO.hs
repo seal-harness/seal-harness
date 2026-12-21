@@ -32,6 +32,7 @@ module Seal.Tools.Exec.UIO
   , uioBinExecGitEnv
   , uioLiftIO
   , uioUntrustedIO
+  , uioOutputSink
   , WriteMode (..)
     -- * Output capture vocabulary (re-exported for opcodes)
   , CaptureOutput (..)

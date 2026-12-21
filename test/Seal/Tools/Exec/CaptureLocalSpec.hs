@@ -43,7 +43,7 @@ runSh :: FilePath -> CaptureSpec -> String -> IO (Either UntrustedErr ExecOutput
 runSh wsRoot cs script =
   case (mkBinName "sh", traverse mkBinArg ["-c", T.pack script]) of
     (Right n, Right as) ->
-      uioBinExec (mkLocalUntrustedIO (WorkspaceRoot wsRoot)) cs n as Nothing
+      uioBinExec (mkLocalUntrustedIO (WorkspaceRoot wsRoot)) Nothing cs n as Nothing
     _ -> error "unreachable: literal bin/args rejected"
 
 -- | The size of a file that the reply says is at @<wsRoot>/<rel>@.
@@ -282,7 +282,7 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
       case mkBinName "definitely-not-a-real-binary-xyz" of
         Left _ -> pendingWith "unreachable"
         Right n -> do
-          r <- uioBinExec (mkLocalUntrustedIO (WorkspaceRoot ".")) noCapture n [] Nothing
+          r <- uioBinExec (mkLocalUntrustedIO (WorkspaceRoot ".")) Nothing noCapture n [] Nothing
           case r of
             Left e -> show e `shouldSatisfy` \s -> "ExecNotImplemented" `isInfix` s
             Right _ -> expectationFailure "expected ExecNotImplemented"
@@ -340,7 +340,7 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
           case mkRemotePath "sub" of
             Left e -> expectationFailure ("bad path: " <> show e)
             Right cwd -> do
-              r <- uioBinExec (mkLocalUntrustedIO (WorkspaceRoot ws))
+              r <- uioBinExec (mkLocalUntrustedIO (WorkspaceRoot ws)) Nothing
                               (CaptureSpec CaptureStdout Nothing Nothing) n as (Just cwd)
               case r of
                 Left e -> expectationFailure ("capture failed: " <> show e)

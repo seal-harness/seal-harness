@@ -19,6 +19,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
 import Seal.Agent.Def.Backend qualified as Def
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.Loop (runTurn)
 import Seal.Agent.Runtime.Delegation
@@ -224,6 +225,8 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "run the capstone")

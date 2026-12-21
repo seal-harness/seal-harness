@@ -98,7 +98,7 @@ import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
   ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionMetaPath
   , sessionWorkdir, vaultFilePath, workdirsRoot
-  , SessionTranscriptFiles (..), sessionTranscriptDir
+  , sessionReadDir, SessionTranscriptFiles (..), sessionTranscriptDir
   , SessionLocation (Located), locateSession )
 import Seal.Config.Security
   ( SecurityConfig (scVaultPath), allowLocalhostFromSecurity )
@@ -189,6 +189,7 @@ import Seal.Agent.Runtime.AgentRecord
 import Seal.Gateway.Subagents
   ( SubagentList (..), SubagentRow (..), subagentListing )
 import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
+import Seal.Tools.OutputLog (isLogFileName)
 import Seal.Gateway.Transcript
   (ReadLimit (..), readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
 import Seal.Handles.Tab (TabIndex, TabKind (..), mkTabIndex, tabIndexToInt)
@@ -200,10 +201,11 @@ import Seal.Providers.Registry
   , parseProvider, providerLabel, vaultKeyName
   , customProviderNames, configuredCustomProviderNames, validateProviderName
   , providerRequiresBaseUrl, providerRequiresName
+  , kindLabel, resolvedKind, instanceKind
   , vaultKeyNameForName )
 import Seal.Providers.Ollama (defaultOllamaBaseUrl, ollamaNeedsKey)
 import Seal.Providers.OllamaReadiness
-  ( OllamaReadiness (..), readinessWire )
+  ( OllamaHostKind (..), OllamaReadiness (..), hostKindFor, readinessWire )
 import Seal.Security.Adoption
   (AdoptError (..), ConsentChannel, authorizeAdoption)
 import Seal.Session.Machine (machineForSession, renderMachineConfigError)
@@ -246,7 +248,7 @@ data ApiDeps = ApiDeps
   , adAgentDefs       :: AgentDefBackend      -- ^ for /api/agents (T11) + /api/agents CRUD
   , adSkills          :: SkillBackend         -- ^ for /api/skills CRUD
   , adProviders       :: IO [KnownProvider]   -- ^ for /api/providers; an action that yields the *configured* provider subset (T11). The handler emits all 'knownProviders', flagging each as @configured@ by membership here.
-  , adOllamaReadiness :: IO OllamaReadiness
+  , adOllamaReadiness :: Text -> IO OllamaReadiness
     -- ^ Ollama's *observed* readiness — the read side of the probe cache
     -- ('Seal.Providers.OllamaReadinessProbe.OllamaProbes.oprReadiness').
     --
@@ -532,6 +534,10 @@ dispatchApi deps req respond =
     -- result the transcript route sent shortened.
     (m', ["api", "sessions", sid, "transcript", "tool-result"]) | m' == methodGet ->
       respond =<< handleToolResultSlice deps sid req
+    -- GET /api/sessions/:id/tool-output?file=&offset=&limit= -> one slice of a
+    -- tool-output log file, addressed by its six-digit name.
+    (m', ["api", "sessions", sid, "tool-output"]) | m' == methodGet ->
+      respond =<< handleToolOutputSlice deps sid req
     -- POST /api/sessions/:id/send. When the agent-loop plumbing is wired
     -- ('adSend' = 'Just'), route the message through the real agent loop
     -- (slash registry vs plain turn) and return the outcome. When 'adSend'
@@ -976,16 +982,16 @@ dispatchApi deps req respond =
         mh <- readIORef (vrHandleRef (adVault deps))
         customs <- configuredCustomProviderNames mh cfg
         let cfgSet = Set.fromList (map providerLabel configured <> customs)
-            customInfos =
-              [ object
-                  [ "name" .= name
-                  , "type" .= ("openai-compatible" :: Text)
-                  , "configured" .= True
-                  , "models" .= providerModels cfg name
-                  ]
-              | name <- customs
-              ]
-        readiness <- adOllamaReadiness deps
+        customInfos <- mapM (\name -> do
+          r <- adOllamaReadiness deps name
+          pure (object (
+            [ "name" .= name
+            , "type" .= kindLabel cfg name
+            , "configured" .= True
+            , "models" .= providerModels cfg name
+            ] <> readinessFields (Just r) (resolvedKind cfg name == Just OllamaProvider) SnakeCaseKeys)))
+          customs
+        readiness <- adOllamaReadiness deps "ollama"
         pure (jsonLBS status200 (A.encode
           (map (providerInfoJson cfg cfgSet (Just readiness)) knownProviders
             <> customInfos))))
@@ -5095,6 +5101,53 @@ handleToolResultSlice deps sidTxt req =
       Object o | Just (String i) <- KeyMap.lookup "id" o -> Just i
       _ -> Nothing
 
+-- | GET /api/sessions/:id/tool-output?file=000008.log&offset=&limit=
+-- One slice of a session's tool-output log file, read through the same
+-- six-digit-name rule as SESSION_MANAGE and the same paging shape as
+-- 'handleToolResultSlice'. 404 when the session or file isn't there.
+handleToolOutputSlice :: ApiDeps -> Text -> Request -> IO Response
+handleToolOutputSlice deps sidTxt req =
+  case mkSessionId sidTxt of
+    Left _ -> pure (errJsonCode status404 ErrSessionNotFound "session not found")
+    Right sid -> case mFile of
+      Nothing -> pure (errJson status400 "file must be a log name such as 000008.log")
+      Just file -> do
+        let paths = srPaths (adSessionRuntime deps)
+        dir <- sessionReadDir paths sid
+        let logDir = dir </> "tool-output"
+            path = logDir </> T.unpack file
+        exists <- doesFileExist path
+        if not exists
+          then pure (errJson status404 "tool output not found")
+          else do
+            eChecked <- try @IOException $ do
+              cd <- canonicalizePath logDir
+              cp <- canonicalizePath path
+              pure (T.pack (cd <> "/") `T.isPrefixOf` T.pack cp)
+            case eChecked of
+              Left _ -> pure (errJson status404 "tool output not found")
+              Right False -> pure (errJson status404 "tool output not found")
+              Right True -> do
+                bytes <- BS.readFile path
+                let txt = TE.decodeUtf8Lenient bytes
+                case slicePart offset limit txt of
+                  Left e -> pure (errJson status400 e)
+                  Right sl -> pure (jsonOk (object
+                    [ "text" .= sliceText sl
+                    , "offset" .= sliceOffset sl
+                    , "nextOffset" .= sliceNext sl
+                    , "totalBytes" .= sliceTotal sl
+                    ]))
+  where
+    limit = maybe maxSliceBytes (max 1 . min maxSliceBytes) (parseNatQuery "limit" req)
+    offset = fromMaybe 0 (parseNatQuery "offset" req)
+    mFile = case lookup "file" (queryString req) of
+      Just (Just bs) | not (BS.null bs), BS.length bs <= 32 ->
+        case TE.decodeUtf8' bs of
+          Right t | isLogFileName t -> Just t
+          _ -> Nothing
+      _ -> Nothing
+
 -- | A non-negative whole number from the query string: digits only, at
 -- most twelve of them, so it can't overflow. 'Nothing' when absent or not
 -- such a number.
@@ -5432,7 +5485,7 @@ providerInfoJson cfg cfgSet mReadiness p =
     , "configured" .= Set.member (providerLabel p) cfgSet
     , "models" .= providerModels cfg (providerLabel p)
     ]
-    <> readinessFields mReadiness (providerLabel p) SnakeCaseKeys
+    <> readinessFields mReadiness (p == OllamaProvider) SnakeCaseKeys
 
 -- | Which casing an endpoint's count key uses. Each endpoint keeps its own
 -- existing convention (design "Wire format"): @\/api\/providers@ is lowercase
@@ -5440,13 +5493,14 @@ providerInfoJson cfg cfgSet mReadiness p =
 -- snake_case.
 data ReadinessKeyCasing = SnakeCaseKeys | CamelCaseKeys
 
--- | The two readiness fields, emitted for **Ollama only**. A non-Ollama row,
--- and a custom OpenAI-compatible instance (@typeId = "openai-compatible"@), emits neither
--- key — absent, not null — so the frontend's absent-field fallback covers them
+-- | The two readiness fields, emitted for an **Ollama-kind** row only
+-- (@isOllama@ is computed by the caller from the instance's kind). A
+-- non-Ollama row, and a generic OpenAI-compatible instance, emits neither key
+-- — absent, not null — so the frontend's absent-field fallback covers them
 -- and no consumer has to distinguish "no readiness" from "readiness is null".
-readinessFields :: Maybe OllamaReadiness -> Text -> ReadinessKeyCasing -> [Pair]
-readinessFields mReadiness name casing = case (name, mReadiness) of
-  (n, Just st) | n == "ollama" ->
+readinessFields :: Maybe OllamaReadiness -> Bool -> ReadinessKeyCasing -> [Pair]
+readinessFields mReadiness isOllama casing = case mReadiness of
+  Just st | isOllama ->
     [ Key.fromText "readiness" .= readinessWire st
     ] <> case st of
       RdReady count -> [ Key.fromText (countKey casing) .= count ]
@@ -5472,9 +5526,18 @@ handleProvidersAll deps = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
   withReadableConfig cfgPath $ \cfg -> do
     mh <- readIORef (vrHandleRef (adVault deps))
-    readiness <- adOllamaReadiness deps
-    details <- mapM (providerDetailJson cfg mh (Just readiness)) knownProviders
-    custom <- mapM (customProviderDetailJson cfg mh Nothing) (customProviderNames cfg)
+    -- Each row gets ITS OWN readiness: asking for one shared value would show
+    -- the built-in's badge on every instance (design §5.3).
+    let readinessFor n = do
+          r <- adOllamaReadiness deps n
+          pure (if resolvedKind cfg n == Just OllamaProvider then Just r else Nothing)
+    details <- mapM (\kp -> case providerLabel kp of
+                       lbl -> do
+                         r <- readinessFor lbl
+                         providerDetailJson cfg mh r kp) knownProviders
+    custom <- mapM (\name -> do
+                      r <- readinessFor name
+                      customProviderDetailJson cfg mh r name) (customProviderNames cfg)
     listed <- lmRecall (sdListedModels (adSetup deps))
     pure (jsonLBS status200 (A.encode (map (withListed listed) (details <> custom))))
 
@@ -5501,11 +5564,12 @@ providerDetailJson cfg mh mReadiness kp =
   where
     lbl = providerLabel kp
 
--- | Build the detailed JSON object for a custom OpenAI-compatible instance.
+-- | Build the detailed JSON object for a named instance. @typeId@ is the
+-- instance's own KIND ('kindLabel'), never a hardcoded "openai-compatible".
 customProviderDetailJson
   :: RuntimeConfig -> Maybe VaultHandle -> Maybe OllamaReadiness -> Text -> IO Value
 customProviderDetailJson cfg mh mReadiness name =
-  providerDetailJsonFor cfg mh mReadiness name "openai-compatible"
+  providerDetailJsonFor cfg mh mReadiness name (kindLabel cfg name)
 
 -- | The shared detail object. @typeId@ is the implementation ("anthropic",
 -- "ollama", "ollama-cloud", "openrouter", "openai", "openai-compatible");
@@ -5537,18 +5601,40 @@ providerDetailJsonFor cfg mh mReadiness name typeId = do
     , "requiresBaseUrl" .= requiresBaseUrl
     , "requiresName" .= requiresName
     ]
-    -- A custom OpenAI-compatible instance must NOT carry readiness (design
-    -- non-goal #1); the name check inside readinessFields already excludes it
-    -- unless the instance is literally named "ollama", hence the typeId guard.
-    <> [ r | typeId /= "openai-compatible" || name == "ollama", r <- readinessFields mReadiness name CamelCaseKeys ]
+    -- Only an Ollama-kind row carries readiness (design §5.5); the gate is
+    -- the instance's KIND, not its name and not the typeId string.
+    <> readinessFields mReadiness (resolvedKind cfg name == Just OllamaProvider) CamelCaseKeys
 
--- | Auth status for an instance name.
+-- | Auth status for an instance name. Kind-aware and PROBE-FIRST (§4.3): an
+-- Ollama instance probes the vault first — a stored key is "api-key" on ANY
+-- host (the key IS sent), and only with no key does the host decide: a
+-- non-cloud address is "keyless", a cloud one "none". An unresolvable kind
+-- (a bad provider_type) is never a usable provider: "none".
 providerAuthStatusByName :: Maybe VaultHandle -> RuntimeConfig -> Text -> IO Text
 providerAuthStatusByName mh cfg name = case parseProvider name of
+  -- a built-in: its own rule, unchanged
   Just kp -> providerAuthStatus mh cfg kp
-  Nothing -> case mh of
-    Nothing -> pure "none"
-    Just vh -> probeVault vh (vaultKeyNameForName name)
+  -- a named instance: ask its KIND
+  Nothing -> case instanceKind cfg name of
+    Left _ -> pure "none"
+    Right OllamaProvider -> instanceAuthStatus mh cfg name
+    -- a generic instance reads ITS OWN name-derived key (Constraint 3)
+    Right _ -> case mh of
+      Nothing -> pure "none"
+      Just vh -> probeVault vh (vaultKeyNameForName name)
+  where
+    instanceAuthStatus mvh c n = do
+      let isCloud = case providerBaseUrl c n of
+            Just u  -> hostKindFor u == OhCloud
+            Nothing -> False
+      case mvh of
+        Nothing -> pure (if isCloud then "none" else "keyless")
+        Just vh -> do
+          eKey <- vhGet vh (vaultKeyNameForName n)
+          case eKey of
+            Right _ -> pure "api-key"
+            Left VaultLocked -> pure "vault-locked"
+            Left _ -> pure (if isCloud then "none" else "keyless")
 
 -- | Determine the auth status for a provider by probing the vault. For
 -- Ollama, a keyless local base URL returns "keyless" without touching the
@@ -5621,10 +5707,15 @@ handleProviderCreate deps body =
             case vaultResult of
               Left r -> pure r
               Right () -> do
-                let seedCfg :: RuntimeConfig -> RuntimeConfig
+                let isOllamaInstance = typeId == "ollama"
+                    seedCfg :: RuntimeConfig -> RuntimeConfig
                     seedCfg cfg1 =
                       let cfg2 = cfg1 { rcDefaultProvider = rcDefaultProvider cfg1 <|> Just lbl }
-                          cfg3 = upsertProvider lbl (\p -> if isJust (pcDefaultModel p)
+                          -- The Ollama shape does NOT seed default_model: the
+                          -- built-in default ("llama3.2") is a name the remote
+                          -- daemon almost certainly does not have, and the model
+                          -- is required at creation (Decisions taken 2).
+                          cfg3 = upsertProvider lbl (\p -> if isOllamaInstance || isJust (pcDefaultModel p)
                                                               then p
                                                               else p { pcDefaultModel = Just (let ModelId t = defModel in t) }) cfg2
                           cfg4 = case mBaseUrl of
@@ -5636,7 +5727,14 @@ handleProviderCreate deps body =
                           cfg6 = case mModels of
                             Just ms -> upsertProvider lbl (\p -> p { pcModels = Just (normalizeModels ms) }) cfg5
                             _ -> cfg5
-                      in cfg6
+                          -- the kind is written ONLY for the Ollama shape: a
+                          -- built-in's name fixes its kind, and a generic
+                          -- instance keeps the absent-means-openai-compatible
+                          -- default (no config migration, Constraint 7).
+                          cfg7 = if isOllamaInstance
+                                   then upsertProvider lbl (\p -> p { pcProviderType = Just "ollama" }) cfg6
+                                   else cfg6
+                      in cfg7
                 eRes <- updateRuntimeConfig cfgPath seedCfg
                 case eRes of
                   Left e -> pure (errJson status500 e)
@@ -5644,7 +5742,7 @@ handleProviderCreate deps body =
                     eCfg <- loadRuntimeConfig cfgPath
                     let cfg = fromRight defaultRuntimeConfig eCfg
                     mh <- readIORef (vrHandleRef (adVault deps))
-                    readiness <- adOllamaReadiness deps
+                    readiness <- adOllamaReadiness deps lbl
                     detail <- providerDetailJsonFor cfg mh (Just readiness) lbl typeId
                     pure (jsonLBS status201 (A.encode detail))
 
@@ -5665,7 +5763,7 @@ resolveCreateTarget cfg name mType mBaseUrl = case parseProvider name of
     | otherwise ->
         Right (providerLabel kp, providerLabel kp, vaultKeyName kp, defaultModelFor kp)
   Nothing
-    | mType /= Just "openai-compatible" ->
+    | mType /= Just "openai-compatible" && mType /= Just "ollama" ->
         Left (status400, "unknown provider: " <> name)
     | otherwise -> case validateProviderName name of
         Left e -> Left (status400, e)
@@ -5674,6 +5772,11 @@ resolveCreateTarget cfg name mType mBaseUrl = case parseProvider name of
               Left (status409, "provider already exists: " <> name)
           | maybe True (T.null . T.strip) mBaseUrl ->
               Left (status400, "base_url is required for an OpenAI-compatible provider")
+          | mType == Just "ollama" ->
+              -- an Ollama instance: its own section, its own vault key, and
+              -- the Ollama default model (a hand-edited section may omit one)
+              Right ( name, "ollama", vaultKeyNameForName name
+                    , defaultModelFor OllamaProvider )
           | otherwise ->
               Right ( name, "openai-compatible", vaultKeyNameForName name
                     , defaultModelFor OpenAICompatibleProvider )
@@ -5685,7 +5788,9 @@ resolveExistingTarget cfg name = case parseProvider name of
   Just kp -> Just (providerLabel kp, providerLabel kp, vaultKeyName kp)
   Nothing
     | name `elem` customProviderNames cfg ->
-        Just (name, "openai-compatible", vaultKeyNameForName name)
+        -- the instance's OWN kind, never the literal "openai-compatible":
+        -- the PUT reply and the frontend's list.put both consume this typeId
+        Just (name, kindLabel cfg name, vaultKeyNameForName name)
     | otherwise -> Nothing
 
 -- | Store a non-empty API key in the vault. An absent/empty key is a no-op.
@@ -5762,7 +5867,7 @@ handleProviderUpdate deps name body = do
                 eCfg <- loadRuntimeConfig cfgPath
                 let cfg = fromRight defaultRuntimeConfig eCfg
                 mh <- readIORef (vrHandleRef (adVault deps))
-                readiness <- adOllamaReadiness deps
+                readiness <- adOllamaReadiness deps lbl
                 detail <- providerDetailJsonFor cfg mh (Just readiness) lbl typeId
                 pure (jsonOk detail)
 

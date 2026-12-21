@@ -52,11 +52,17 @@ module Seal.Tools.Exec.Types
   , mkLocalExecHandlePlaceholder
   , ExecBackend (..)
   , formatExitResult
+  , exitCodeAt
+  , toolFailureCode
+  , exitCodeNote
+  , shellStatusCommand
+  , insertExitNote
   ) where
 
 import Data.Char (isControl)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Text.Read (readMaybe)
 import GHC.Generics (Generic)
 
 import Seal.Tools.Args (BinName, BinArg, ShellCommand)
@@ -354,12 +360,15 @@ instance Eq ExecBackend where
   _ == _ = False
 
 -- | Format a non-zero exit result for the tool-call consumer. Combines
--- stdout and stderr (if non-empty) and annotates the exit code so the
--- frontend can surface it. The result is returned via 'Right' (not an
--- 'ExecError') so the dispatcher records @is_error = False@ — the
--- command ran successfully, it just returned a non-zero exit code. The
--- frontend treats the exit code annotation as the success/failure
--- signal.
+-- stdout and stderr (if non-empty) and annotates the exit code so the model
+-- can read it. The result is returned via 'Right' (not an 'ExecError') so
+-- the dispatcher records @is_error = False@ — the command ran, it just
+-- exited non-zero.
+--
+-- The annotation is *information for the model*, not a verdict: a non-zero
+-- exit does not by itself make the call a failure ('Seal.ISA.Opcode.orIsError'
+-- is the only verdict). @grep@ exiting 1 because nothing matched is the
+-- canonical case — the tool did its job.
 --
 -- Shared by the local executor ('Seal.Tools.Exec.Local'), the remote SSH
 -- executor ('Seal.Tools.Exec.Remote'), and the unified UntrustedIO
@@ -371,3 +380,106 @@ formatExitResult n out err =
   let parts = [ t | t <- [out, err], not (T.null (T.strip t)) ]
       body  = if null parts then "" else T.intercalate "\n" parts
   in body <> "\n[exit code: " <> T.pack (show n) <> "]"
+
+-- | The exit code a formatted exec result ends with, when it ends with one.
+-- The inverse of 'formatExitResult': the last non-empty line, when it is the
+-- @[exit code: N]@ annotation.
+--
+-- Total, so a result whose text is absent or malformed yields 'Nothing'
+-- rather than throwing. A tool whose own output happens to end with a line
+-- literally reading @[exit code: 7]@ is read as an exit code — nothing in the
+-- harness emits that shape except 'formatExitResult'.
+exitCodeAt :: Text -> Maybe Int
+exitCodeAt text =
+  case reverse (filter (not . T.null) (map T.strip (T.lines text))) of
+    (lastLine : _) -> readCode lastLine
+    [] -> Nothing
+  where
+    readCode line = case T.stripPrefix "[exit code:" line >>= T.stripSuffix "]" of
+      Nothing -> Nothing
+      Just digits -> readMaybe (T.unpack (T.strip digits))
+
+-- | Insert a note about an exit code just before the trailing
+-- @[exit code: N]@ annotation, so the annotation stays the last line (the
+-- 'exitCodeAt' rule and the loop's tail handling both depend on that).
+--
+-- No annotation present means a no-op: there is nothing to explain.
+insertExitNote :: Text -> Text -> Text
+insertExitNote note out
+  | T.null (T.strip note) = out
+  | otherwise =
+      let (before, after) = T.breakOnEnd "\n" out
+          lastLine = T.stripEnd after
+      in if "[exit code: " `T.isPrefixOf` lastLine && "]" `T.isSuffixOf` lastLine
+           then (if T.null before then "" else before) <> note <> "\n" <> after
+           else out
+
+-- | Whether an exit code means the *tool* could not run, rather than the
+-- command having produced a result. 126 is "found but not executable", 127
+-- is "not found" — the shell reporting it never got as far as running
+-- anything.
+--
+-- Every other code — including 1 — is the command's own answer, and the
+-- command answered: that is information for the model, not a failed tool
+-- call. This distinction is what keeps @grep@'s "no matches" (exit 1) from
+-- reading as a failure.
+toolFailureCode :: Int -> Bool
+toolFailureCode n = n == 126 || n == 127
+
+-- | A one-line explanation for a non-zero exit code whose meaning is not
+-- "the command failed". 'Nothing' when the code is either 0 or one the table
+-- says nothing about.
+--
+-- This is a *note for the model*, never a verdict ('toolFailureCode' decides
+-- that, and only 126/127 are tool failures). It exists because a quarter of
+-- the non-zero exits in real sessions arrive with no output at all, so the
+-- model's whole view of the call is @[exit code: 1]@ — which is unreadable
+-- unless you happen to know that @grep@ exits 1 when nothing matched.
+--
+-- The first argument is a command name: for a binary, its basename; for a
+-- shell line, the command that set the exit status (see 'shellStatusCommand').
+exitCodeNote :: Text -> Int -> Maybe Text
+exitCodeNote cmd code
+  | code == 0 = Nothing
+  | otherwise = case lookup cmd table of
+      Just byCode -> lookup code byCode
+      Nothing -> Nothing
+  where
+    table =
+      [ ("grep",  [(1, "No matches found (not an error)")])
+      , ("egrep", [(1, "No matches found (not an error)")])
+      , ("fgrep", [(1, "No matches found (not an error)")])
+      , ("rg",    [(1, "No matches found (not an error)")])
+      , ("diff",  [(1, "Files differ (expected, not an error)")])
+      , ("find",  [(1, "Some directories were inaccessible (partial results may still be valid)")])
+      , ("test",  [(1, "Condition evaluated to false (expected, not an error)")])
+      , ("git",   [(1, "Often normal — `git diff` and `git grep` exit 1 when they find nothing")])
+      , ("curl",  [ (6,  "Could not resolve host")
+                  , (7,  "Failed to connect to host")
+                  , (22, "HTTP response code indicated an error (e.g. 404, 500)")
+                  , (28, "Operation timed out") ])
+      ]
+
+-- | The command that set the exit status of a shell line: the last segment
+-- after @||@, @&&@, @|@ or @;@, with any @VAR=value@ prefix and a path
+-- stripped.
+--
+-- Heuristic and deliberately shallow — it only chooses which *note* to show,
+-- never a verdict, so a wrong answer costs a missing sentence and nothing
+-- else.
+shellStatusCommand :: Text -> Text
+shellStatusCommand line =
+  let segments = filter (not . T.null) (map T.strip (T.split (\c -> c == '|' || c == ';' || c == '&') line))
+      lastSeg = case reverse segments of
+        (x : _) -> x
+        [] -> line
+      wordsOf = T.words lastSeg
+      named = [ w | w <- wordsOf, not (isEnvAssignment w) ]
+  in case named of
+       (w : _) -> basenameOf w
+       [] -> ""
+  where
+    isEnvAssignment w = "=" `T.isInfixOf` w && not ("-" `T.isPrefixOf` w)
+    basenameOf w = case reverse (T.splitOn "/" w) of
+      (b : _) -> b
+      [] -> w

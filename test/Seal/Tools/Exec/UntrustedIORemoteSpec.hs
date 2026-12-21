@@ -173,7 +173,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
       let runner = mkFakeRemoteRunnerRecording calls (Right "ok\n")
           uio    = mkRemoteUntrustedIO sshCfg runner
       cmd <- either (const (error "fixture")) pure (mkShellCommand "echo ok")
-      res <- uioShellExec uio cmd Nothing
+      res <- uioShellExec uio Nothing cmd Nothing
       recorded <- readIORef calls
       -- The command reached the SSH runner (not ExecNotImplemented).
       recorded `shouldNotBe` []
@@ -191,7 +191,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
       let runner = mkFakeRemoteRunnerRecording calls (Right "")
           uio    = mkRemoteUntrustedIO sshCfg runner
       cmd <- either (const (error "fixture")) pure (mkShellCommand "pwd")
-      _ <- uioShellExec uio cmd Nothing
+      _ <- uioShellExec uio Nothing cmd Nothing
       recorded <- readIORef calls
       case recorded of
         [(argv, _)] ->
@@ -204,7 +204,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
           rp    = mkRemotePathOrDie ".."
       cmd <- either (const (error "fixture")) pure (mkShellCommand "ls")
-      res <- uioShellExec uio cmd (Just rp)
+      res <- uioShellExec uio Nothing cmd (Just rp)
       recorded <- readIORef calls
       recorded `shouldBe` []
       res `shouldSatisfy` \case Left (UePath _) -> True; _ -> False
@@ -217,7 +217,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
       cmd <- either (const (error "fixture")) pure
                (mkShellCommand "gh repo clone 'x' 'y'")
-      _ <- uioShellExecEnv uio [("GIT_TERMINAL_PROMPT", "0")] cmd Nothing
+      _ <- uioShellExecEnv uio Nothing [("GIT_TERMINAL_PROMPT", "0")] cmd Nothing
       recorded <- readIORef calls
       case recorded of
         [(argv, _)] ->
@@ -241,7 +241,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
           rp     = mkRemotePathOrDie "sub/dir"
       cmd <- either (const (error "fixture")) pure (mkShellCommand "make")
-      _ <- uioShellExecEnv uio [("GIT_TERMINAL_PROMPT", "0")] cmd (Just rp)
+      _ <- uioShellExecEnv uio Nothing [("GIT_TERMINAL_PROMPT", "0")] cmd (Just rp)
       recorded <- readIORef calls
       case recorded of
         [(argv, _)] ->
@@ -260,7 +260,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
           bin    = fromRight (error "fixture") (mkBinName "gh")
           bargs  = map (fromRight (error "fixture") . mkBinArg) ["pr", "create"]
-      _ <- uioBinExecEnv uio [("GH_TOKEN", "tok")] noCapture bin bargs Nothing
+      _ <- uioBinExecEnv uio Nothing [("GH_TOKEN", "tok")] noCapture bin bargs Nothing
       recorded <- readIORef calls
       case recorded of
         [(argv, mStdin)] -> do
@@ -303,7 +303,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
       cmd <- either (const (error "fixture")) pure
                (mkShellCommand "gh repo clone 'x' 'y'")
-      _ <- uioShellExecEnv uio [("GH_TOKEN", "ghp_secret123")] cmd Nothing
+      _ <- uioShellExecEnv uio Nothing [("GH_TOKEN", "ghp_secret123")] cmd Nothing
       recorded <- readIORef calls
       case recorded of
         [(argv, mStdin)] -> do
@@ -319,7 +319,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
       let runner = mkFakeRemoteRunnerRecording calls okRight
           uio    = mkRemoteUntrustedIO sshCfg runner
       cmd <- either (const (error "fixture")) pure (mkShellCommand "gh pr create")
-      _ <- uioShellExecEnv uio [("GH_TOKEN", "ghp_abc"), ("GIT_TERMINAL_PROMPT", "0")] cmd Nothing
+      _ <- uioShellExecEnv uio Nothing [("GH_TOKEN", "ghp_abc"), ("GIT_TERMINAL_PROMPT", "0")] cmd Nothing
       recorded <- readIORef calls
       case recorded of
         [(argv, mStdin)] -> do
@@ -335,7 +335,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
           bin    = fromRight (error "fixture") (mkBinName "gh")
           bargs  = map (fromRight (error "fixture") . mkBinArg) ["pr", "create"]
-      _ <- uioBinExecEnv uio [("GH_TOKEN", "ghp_xyz789")] noCapture bin bargs Nothing
+      _ <- uioBinExecEnv uio Nothing [("GH_TOKEN", "ghp_xyz789")] noCapture bin bargs Nothing
       recorded <- readIORef calls
       case recorded of
         [(argv, mStdin)] -> do
@@ -353,7 +353,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
       cmd <- either (const (error "fixture")) pure (mkShellCommand "git fetch")
       _ <- uioShellExecEnv uio
-             [("GIT_CONFIG_PARAMETERS", "'http.extraheader=Authorization: Basic dXNlcjp0b2tlbg=='")
+             Nothing [("GIT_CONFIG_PARAMETERS", "'http.extraheader=Authorization: Basic dXNlcjp0b2tlbg=='")
              ,("GIT_TERMINAL_PROMPT", "0")]
              cmd Nothing
       recorded <- readIORef calls
@@ -370,7 +370,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
       let runner = mkFakeRemoteRunnerRecording calls okRight
           uio    = mkRemoteUntrustedIO sshCfg runner
       cmd <- either (const (error "fixture")) pure (mkShellCommand "git status")
-      _ <- uioShellExecEnv uio [("GIT_TERMINAL_PROMPT", "0")] cmd Nothing
+      _ <- uioShellExecEnv uio Nothing [("GIT_TERMINAL_PROMPT", "0")] cmd Nothing
       recorded <- readIORef calls
       case recorded of
         [(argv, mStdin)] -> do
@@ -384,7 +384,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
       let runner = mkFakeRemoteRunner (Left ExecHostKeyMismatch)
           uio    = mkRemoteUntrustedIO sshCfg runner
       cmd <- either (const (error "fixture")) pure (mkShellCommand "echo hi")
-      res <- uioShellExec uio cmd Nothing
+      res <- uioShellExec uio Nothing cmd Nothing
       res `shouldBe` Left (UeExec ExecHostKeyMismatch)
 
     it "uioWriteFile surfaces 'UeExec ExecHostKeyMismatch' (never writes locally)" $
@@ -424,7 +424,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
           rp     = mkRemotePathOrDie "src"
       pat <- either (const (error "fixture")) pure (mkSearchPattern "Recent Sessions")
-      _ <- uioSearchFiles uio pat (Just rp) 100
+      _ <- uioSearchFiles uio Nothing pat (Just rp) 100
       recorded <- readIORef calls
       case recorded of
         [(argv, _)] ->
@@ -439,7 +439,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
           rp     = mkRemotePathOrDie "."
       pat <- either (const (error "fixture")) pure (mkSearchPattern "foo'bar")
-      _ <- uioSearchFiles uio pat (Just rp) 100
+      _ <- uioSearchFiles uio Nothing pat (Just rp) 100
       recorded <- readIORef calls
       case recorded of
         [(argv, _)] ->
