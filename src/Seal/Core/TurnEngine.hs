@@ -96,7 +96,7 @@ import Seal.Gateway.Broadcast
   (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastListsSnapshot,
    broadcastSubagentChanged, broadcastSubagentSettled,
    broadcastReplyDelivered, broadcastTurnEnded, broadcastTurnFailure, broadcastTurnPhase, broadcastTurnStarting,
-   ensureTabAndAnnounce, noteLastTurnOutcome, wrapCapsForAskStatus)
+   ensureTabAndAnnounce, contextWarningNotice, noteLastTurnOutcome, wrapCapsForAskStatus)
 import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, markContextWarned, takeNewEntries)
 import Seal.Gateway.Transcript (readTranscriptEntries, sessionEntryFactsFast, SessionEntryFacts (..), showIso)
 import Seal.Agent.ContextTruncation (ContextOccupancy (..), contextWarning, renderContextWarning)
