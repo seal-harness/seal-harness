@@ -62,7 +62,17 @@ function alwaysEmitted(r: TranscriptRow): boolean {
   // position, their body opening at the last one.
   if (r.kind === 'preamble') return true
   // A message row: Seal's notes, a turn's failure, a stopped reply, the repository setup.
-  return r.note === true || r.failed === true || r.stopped === true || r.purpose === 'repo'
+  if (r.note === true || r.failed === true || r.stopped === true || r.purpose === 'repo') return true
+  // A notice — a line Seal said in the session that is not part of its transcript (a host key
+  // pinned, the context nearly full). It is Seal speaking, not this turn's work or its reply, and
+  // it has no time and no entry to be folded against; at any position it is the whole of what it
+  // says. Without this it is dropped below the last position, where nobody would ever read it.
+  return isSealNotice(r)
+}
+
+/** A notice: Seal's own words, with no direction, time or entry to belong to a turn's work. */
+function isSealNotice(r: TranscriptRow): boolean {
+  return r.kind === 'message' && r.from === 'seal' && r.entry === null
 }
 
 /** A row emitted at a turn's conversation shape, when its work is folded away. */

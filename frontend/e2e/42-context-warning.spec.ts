@@ -105,7 +105,7 @@ test('a turn past the threshold says so once, and only once', async () => {
 
   const box = page.getByRole('textbox', { name: /Message to/ })
   await box.fill('hello')
-  await page.getByRole('button', { name: 'Send' }).click()
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
 
   const warning = page.getByText(/of the model's context window/)
   await expect(warning).toHaveCount(1, { timeout: 30_000 })
@@ -114,7 +114,7 @@ test('a turn past the threshold says so once, and only once', async () => {
 
   // A second turn at the same size adds nothing: the warning is once per session.
   await box.fill('hello again')
-  await page.getByRole('button', { name: 'Send' }).click()
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
   // Wait for that turn to END first: its end is when a warning would arrive, so
   // asserting before then would pass before the thing under test could happen.
   await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}/state`)).json()).turn, { timeout: 60_000 }).toBeNull()
