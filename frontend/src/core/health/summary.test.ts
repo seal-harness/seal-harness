@@ -32,8 +32,8 @@ function fakeLive() {
 
 it('says "All systems ready" only when every check that applies is ok', () => {
   expect(healthLook({ overall: 'ok', attention: 0, reasons: [] })).toEqual({ text: 'All systems ready', tone: 'ok' })
-  expect(healthLook({ overall: 'unknown', attention: 0, reasons: ['channels_not_checked'] })).toEqual({ text: 'Health unknown: channels not checked', tone: 'neutral' })
-  expect(healthLook({ overall: 'unknown', attention: 0, reasons: ['provider_not_used_yet', 'channels_not_checked'] })).toEqual({ text: 'Health unknown', tone: 'warn' })
+  expect(healthLook({ overall: 'unknown', attention: 0, reasons: ['channels_not_checked'] })).toEqual({ text: 'Status unknown: channels not checked', tone: 'neutral' })
+  expect(healthLook({ overall: 'unknown', attention: 0, reasons: ['provider_not_used_yet', 'channels_not_checked'] })).toEqual({ text: 'Status unknown', tone: 'warn' })
   expect(healthLook({ overall: 'attention', attention: 1, reasons: ['vault_locked'] })).toEqual({ text: 'Vault is locked', tone: 'bad' })
   expect(healthLook({ overall: 'attention', attention: 1, reasons: ['no_passkeys'] }).text).toBe('1 thing needs attention')
   expect(healthLook({ overall: 'attention', attention: 2, reasons: ['vault_locked', 'scheduler_not_running'] }).text).toBe('2 things need attention')

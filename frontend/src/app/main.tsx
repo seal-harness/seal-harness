@@ -73,7 +73,7 @@ function App() {
         {route.page === 'fork' ? <ForkDraftPage key={`${route.id}:${route.at}`} id={route.id} at={route.at} lists={lists} drafts={drafts} /> : null}
         {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
         {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}
-        {route.page === 'health' ? <HealthPage /> : null}
+        {route.page === 'status' ? <HealthPage /> : null}
         {route.page === 'files' ? <FilesPage path={route.path} /> : null}
         {route.page === 'machines' ? <MachinesPage /> : null}
         {route.page === 'harness' ? <HarnessPage key={route.index} index={route.index} lists={lists} /> : null}

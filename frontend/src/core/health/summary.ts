@@ -45,9 +45,10 @@ export function createHealthSummary(ports: Ports, live: LiveConnection): Store<H
 export type HealthLook = { text: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' }
 
 /**
- * The wording the health button and the health page use. "All systems
+ * The wording the top bar's status and the status page use. "All systems
  * ready" only when the server says every check that applies is ok; a check
- * that wasn't run is never shown as ready.
+ * that wasn't run is never shown as ready. The word for what is not known is
+ * "status", not "health": this says what Seal can see, not a diagnosis.
  */
 export function healthLook(s: HealthSummary): HealthLook {
   if (s.overall === 'ok') return { text: 'All systems ready', tone: 'ok' }
@@ -56,6 +57,6 @@ export function healthLook(s: HealthSummary): HealthLook {
     const n = Math.max(1, s.attention)
     return { text: n === 1 ? '1 thing needs attention' : `${n} things need attention`, tone: 'warn' }
   }
-  if (s.reasons.length === 1 && s.reasons[0] === 'channels_not_checked') return { text: 'Health unknown: channels not checked', tone: 'neutral' }
-  return { text: 'Health unknown', tone: 'warn' }
+  if (s.reasons.length === 1 && s.reasons[0] === 'channels_not_checked') return { text: 'Status unknown: channels not checked', tone: 'neutral' }
+  return { text: 'Status unknown', tone: 'warn' }
 }

@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures'
 import { FAKE_MODEL } from './fake-ollama'
 import { expectListFollowsHead, openSession } from './sameFacts'
+import { expectStatus, statusSettled, statusWord } from './status'
 
 /**
  * Every claim can turn false. For each status the new app states as a fact,
@@ -21,7 +22,7 @@ import { expectListFollowsHead, openSession } from './sameFacts'
  * | session list group and icon                     | each of the above                                 | here, through expectListFollowsHead      |
  * | "N tokens used" (status bar)                    | another turn uses more tokens                     | here                                     |
  * | "Connected" (top bar)                           | the live connection drops                         | 03-new-app: the top bar says whether ... |
- * | health text, e.g. "All systems ready" (top bar) | a turn fails at the provider; then one succeeds   | here                                     |
+ * | status words, e.g. "All systems ready" (top bar) | a turn fails at the provider; then one succeeds  | here                                     |
  * | "Vault is locked" (top bar)                     | the vault opens (no way to lock it from a test)   | ui: HealthButton.test.tsx                |
  * | "Saved HH:MM" (settings editor)                 | the item is edited again                          | here                                     |
  * | "answered" provider test result (settings)      | the provider is saved with an address that fails  | here                                     |
@@ -184,23 +185,22 @@ test.describe('session', () => {
   })
 })
 
-test('the top bar health follows a provider failure, and goes back once the provider answers', async ({ page }) => {
-  const id = await openedSession(page, `Claim health ${stamp()}`)
-  const health = page.locator('.topbar .health')
+test('the top bar status follows a provider failure, and goes back once the provider answers', async ({ page }) => {
+  const id = await openedSession(page, `Claim status ${stamp()}`)
   // A turn just succeeded, so the provider is fine; whatever else the
   // worker's gateway has (a channel, a schedule) is said here too.
-  await expect(health).not.toHaveText(/^(Connecting|Reconnecting)/)
-  const before = (await health.textContent())?.trim() ?? ''
+  await statusSettled(page)
+  const before = await statusWord(page)
   const count = /^(\d+) things? needs? attention$/.exec(before)
   const after = `${count ? Number(count[1]) + 1 : 1} ${count ? 'things need' : 'thing needs'} attention`
   const loads = countLoads(page)
   await send(page, 'fail: deploy to staging')
   await expect(head(page).locator('.pill')).toHaveText('Failed', { timeout: 30_000 })
-  await expect(health).toHaveText(after)
+  await expectStatus(page, after)
   await send(page, 'Deploy to staging')
   await expect.poll(() => responses(page, id), { timeout: 30_000 }).toBe(2)
   await turnEnded(page, id)
-  await expect(health).toHaveText(before)
+  await expectStatus(page, before)
   expect(loads()).toBe(0)
 })
 

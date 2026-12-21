@@ -1,10 +1,15 @@
 import type { Page } from '@playwright/test'
 import { chooseDetail, chooseModel, test, expect } from './fixtures'
+import { expectStatus, STATUS_SETTLED } from './status'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-/** What the top bar's status says once live updates arrive: Connected, or the server's health. */
-const connected = /^(Connected|All systems ready|Health unknown.*|Vault is locked|\d+ things? needs? attention)$/
+/**
+ * What the top bar's status says once live updates arrive: Connected, or the
+ * server's summary. It is read with `statusWord`, because the summary is drawn
+ * as one icon whose words are its label.
+ */
+const connected = STATUS_SETTLED
 
 /** Waits until two reads in a row agree, e.g. a scroll position after the wheel. */
 async function steady(read: () => Promise<number>): Promise<void> {
@@ -512,16 +517,15 @@ test('the top bar says whether live updates arrive, and a lost connection is exp
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
-  // Once connected, the top bar shows the server's health in place of "Connected".
-  const status = page.locator('.topbar .health')
-  await expect(status).toHaveText(connected)
+  // Once connected, the top bar shows the server's status in place of "Connected".
+  await expectStatus(page, connected)
   refuse = true
   await current!.close()
-  await expect(status).toHaveText('Reconnecting')
+  await expectStatus(page, 'Reconnecting')
   await expect(page.getByText('Live updates are disconnected. Reconnecting…')).toBeVisible()
   refuse = false
   await page.getByRole('button', { name: 'Reconnect now' }).click()
-  await expect(status).toHaveText(connected)
+  await expectStatus(page, connected)
   await expect(page.getByText('Live updates are disconnected. Reconnecting…')).toHaveCount(0)
 })
 
@@ -609,8 +613,7 @@ test('after a long disconnection, every message that arrived meanwhile is shown 
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
-  const status = page.locator('.topbar .health')
-  await expect(status).toHaveText(connected)
+  await expectStatus(page, connected)
   await expect(page.locator('section.transcript article')).toHaveCount(2)
 
   // More is written than the stream's catch-up replays (the newest 50
@@ -618,7 +621,7 @@ test('after a long disconnection, every message that arrived meanwhile is shown 
   // writes one note without a model call, so most entries are those.
   refuse = true
   await current!.close()
-  await expect(status).toHaveText('Reconnecting')
+  await expectStatus(page, 'Reconnecting')
   const turns = 4
   const stops = 14
   for (let k = 1; k <= turns; k++) {
@@ -634,7 +637,7 @@ test('after a long disconnection, every message that arrived meanwhile is shown 
   refuse = false
   replayEnds.length = 0
   await page.getByRole('button', { name: 'Reconnect now' }).click()
-  await expect(status).toHaveText(connected)
+  await expectStatus(page, connected)
   // The catch-up replay couldn't reach back far enough, and said so.
   await expect.poll(() => replayEnds.some((f) => f.includes('"resync":true'))).toBe(true)
   await expect(page.locator('.topline')).toHaveCount(0)
@@ -643,7 +646,7 @@ test('after a long disconnection, every message that arrived meanwhile is shown 
   // The page shows exactly what a freshly opened page shows.
   const fresh = await page.context().newPage()
   await fresh.goto(`/sessions/${id}`)
-  await expect(fresh.locator('.topbar .health')).toHaveText(connected)
+  await expectStatus(fresh, connected)
   await expect(fresh.locator('section.transcript article').last()).toBeVisible()
   expect(caughtUp).toEqual(await shownRows(fresh))
   expect(caughtUp.map(describeRow).filter((r) => r.startsWith('reply to'))).toEqual(
@@ -675,18 +678,17 @@ test('after the gateway restarts, the session is loaded again once and nothing i
   // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
   await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
   await chooseDetail(page, 3)
-  const status = page.locator('.topbar .health')
-  await expect(status).toHaveText(connected)
+  await expectStatus(page, connected)
   await expect(page.locator('section.transcript article')).toHaveCount(2)
   expect(loads).toBe(1)
 
   refuse = true
   await current!.close()
-  await expect(status).toHaveText('Reconnecting')
+  await expectStatus(page, 'Reconnecting')
   await sendEach(page, id, ['Catch-up 1', 'Catch-up 2'])
   refuse = false
   await page.getByRole('button', { name: 'Reconnect now' }).click()
-  await expect(status).toHaveText(connected)
+  await expectStatus(page, connected)
   await expect(page.locator('section.transcript article')).toHaveCount(6)
   await expect.poll(() => loads).toBe(2)
   expect((await shownRows(page)).map(describeRow)).toEqual(expectedRows(2, 0))

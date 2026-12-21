@@ -23,7 +23,7 @@ import { format, parse } from '../routes'
  * app's place, or the gateway's own path — never a file on the host.
  */
 const APP_WORDS = new Set([
-  'sessions', 'session', 'automation', 'settings', 'health', 'machines',
+  'sessions', 'session', 'automation', 'settings', 'status', 'machines',
   'harness', 'tab', 'files', 'api',
 ])
 

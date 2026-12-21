@@ -12,8 +12,8 @@ export type Route =
   | { page: 'child'; id: string; child: string }
   | { page: 'automation'; section?: AutomationSection }
   | { page: 'settings'; section?: SettingsSection }
-  /** Whether the parts of Seal are working now. */
-  | { page: 'health' }
+  /** What Seal can see of its own parts right now. */
+  | { page: 'status' }
   /** The host's files; `path` is absolute and already tidy. Without one the page opens the home folder. */
   | { page: 'files'; path?: string }
   /** The machines sessions run on. */
@@ -113,7 +113,7 @@ export function parse(address: string, query = ''): Route {
     const section = SETTINGS.find((s) => s === second)
     if (section) return { page: 'settings', section }
   }
-  if (first === 'health' && !second) return { page: 'health' }
+  if (first === 'status' && !second) return { page: 'status' }
   // The older address also opened the machines page at `/machines/<anything>`.
   if (first === 'machines') return { page: 'machines' }
   if (first === 'files' && !second) return { page: 'files' }
@@ -129,7 +129,7 @@ export function format(route: Route): string {
     case 'child': return `/sessions/${encodeURIComponent(route.id)}/subagents/${encodeURIComponent(route.child)}`
     case 'automation': return route.section ? `/automation/${route.section}` : '/automation'
     case 'settings': return route.section ? `/settings/${route.section}` : '/settings'
-    case 'health': return '/health'
+    case 'status': return '/status'
     case 'machines': return '/machines'
     case 'harness': return `/sessions/harness/${route.index}`
     case 'tab': return `/tab/${route.index}`

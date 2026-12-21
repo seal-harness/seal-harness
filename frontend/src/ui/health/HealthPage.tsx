@@ -37,8 +37,7 @@ function Row({ row }: { row: CheckRow }) {
   )
 }
 
-/** Whether the parts of Seal are working now. Read only: checks can't be run or channels reloaded from here yet. */
-export function HealthPage() {
+/** What Seal can see of its own parts now. Read only: checks can't be run or channels reloaded from here yet. */export function HealthPage() {
   const ports = usePorts()
   const live = useLive()
   const conn = useConnection()
@@ -49,9 +48,9 @@ export function HealthPage() {
   const look = summary ? healthLook(summary) : null
   const rows = v.data ? checkRows(v.data, (iso) => whenText(iso, ports.clock.now())) : null
   return (
-    <main className="main" aria-label="System health">
+    <main className="main" aria-label="Status">
       <div className="page-head">
-        <h1 className="t-head">System health</h1>
+        <h1 className="t-head">Status</h1>
         {look && (
           <span className={look.tone === 'warn' ? 'pill pill-warn' : look.tone === 'bad' ? 'pill pill-bad' : look.tone === 'ok' ? 'pill pill-ok' : 'pill'}>
             <LookIcon look={look} />{look.text}

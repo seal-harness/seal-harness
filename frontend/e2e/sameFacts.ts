@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { statusSettled } from './status'
 
 /**
  * "Same facts in every view": what a person sees about one session, read
@@ -54,7 +55,7 @@ export type SessionFacts = {
     /** The text in the box: kept per browser tab, so a second tab legitimately has none. */
     draft: string
   }
-  /** The top bar's connection / health word. */
+  /** The top bar's status words: the connection state, or the server's summary. */
   connection: string
 }
 
@@ -153,7 +154,13 @@ export async function readFacts(page: Page, id: string): Promise<SessionFacts> {
         sendEnabled: send ? !send.disabled : false,
         draft: textarea?.value ?? '',
       },
-      connection: fold(document.querySelector('.topbar .health')?.textContent),
+      // Once the summary is known the status is one icon: its words are its label, not text.
+      connection: fold((() => {
+        const el = document.querySelector('.topbar .health')
+        if (!el) return null
+        const named = /^Status: (.*)$/.exec(el.getAttribute('aria-label') ?? '')
+        return named ? named[1] : el.textContent
+      })()),
     }
   }, id)
 }
@@ -209,7 +216,7 @@ export async function settled(page: Page): Promise<void> {
   await expect(main).toBeVisible()
   await expect(main.locator('section.transcript')).not.toHaveAttribute('aria-busy', 'true', { timeout: 15_000 })
   await expect(page.locator('nav[aria-label="Sessions"] .srow, nav[aria-label="Sessions"] .hint').first()).toBeVisible()
-  await expect(page.locator('.topbar .health')).not.toHaveText(/^(Connecting|Reconnecting)/)
+  await statusSettled(page, 15_000)
 }
 
 /** The session-list row mark that goes with the page head's pill (null: not in an open group). */

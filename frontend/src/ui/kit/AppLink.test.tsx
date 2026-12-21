@@ -22,8 +22,8 @@ it.each([
   ['Alt', { altKey: true }],
   ['middle button', { button: 1 }],
 ])('leaves a %s click to the browser (a new tab or window)', (_, init) => {
-  render(<AppLink to={{ page: 'health' }}>Health</AppLink>)
-  const left = fireEvent.click(screen.getByRole('link', { name: 'Health' }), init)
+  render(<AppLink to={{ page: 'status' }}>Status</AppLink>)
+  const left = fireEvent.click(screen.getByRole('link', { name: 'Status' }), init)
   expect(left).toBe(true)
   expect(window.location.pathname).toBe('/')
 })
@@ -31,10 +31,10 @@ it.each([
 it('runs its own plain-click step in place of the plain navigation', () => {
   const onNavigate = vi.fn()
   render(<AppLink to={{ page: 'start' }} onNavigate={onNavigate}>New</AppLink>)
-  window.history.replaceState(null, '', '/health')
+  window.history.replaceState(null, '', '/status')
   expect(fireEvent.click(screen.getByRole('link', { name: 'New' }))).toBe(false)
   expect(onNavigate).toHaveBeenCalledTimes(1)
-  expect(window.location.pathname).toBe('/health')
+  expect(window.location.pathname).toBe('/status')
   fireEvent.click(screen.getByRole('link', { name: 'New' }), { ctrlKey: true })
   expect(onNavigate).toHaveBeenCalledTimes(1)
 })
