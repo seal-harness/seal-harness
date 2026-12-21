@@ -22,7 +22,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime, getCurrentTime)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, findExecutable)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -47,7 +47,7 @@ import Seal.Types.Config (defaultConfig)
 import Seal.Types.Env (mkEnv)
 import Seal.Logging.Logger (testSealLogger)
 
-import Data.Either (fromRight)
+import Data.Either (fromRight, isLeft)
 
 runTestApp :: App a -> IO a
 runTestApp act = do
@@ -718,6 +718,75 @@ spec = describe "Seal.ISA.Ops.Session" $ do
   -- -----------------------------------------------------------------------
   -- Self-read guard (a session cannot read its own transcript)
   -- -----------------------------------------------------------------------
+  describe "output log actions" $ do
+    it "read_output pages a log file from the current session's tool-output" $
+      withSystemTempDirectory "seal-session-log-read" $ \tmp -> do
+        let paths = mkPaths tmp
+            dir = sessionDir paths callerSessionId </> "tool-output"
+        createDirectoryIfMissing True dir
+        writeFile (dir </> "000001.log") "l1\nl2\nl3\nl4\n"
+        let op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
+        r <- runTestApp (opRun op localBackend (object
+          [ "action" .= ("read_output" :: Text)
+          , "file" .= ("000001.log" :: Text)
+          , "offset" .= (0 :: Int)
+          , "limit" .= (2 :: Int)
+          ]))
+        orIsError r `shouldBe` False
+        case orParts r of
+          [TrpText t] -> do
+            T.isInfixOf "l1" t `shouldBe` True
+            T.isInfixOf "l2" t `shouldBe` True
+            T.isInfixOf "offset=2" t `shouldBe` True
+          _ -> expectationFailure "expected one text part"
+
+    it "read_output reports a missing log cleanly" $
+      withSystemTempDirectory "seal-session-log-missing" $ \tmp -> do
+        let paths = mkPaths tmp
+            op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
+        r <- runTestApp (opRun op localBackend (object
+          [ "action" .= ("read_output" :: Text)
+          , "file" .= ("000009.log" :: Text)
+          ]))
+        orIsError r `shouldBe` True
+        case orParts r of
+          [TrpText t] -> t `shouldBe` "tool output not found: 000009.log"
+          _ -> expectationFailure "expected one text part"
+
+    it "rejects a file name that is not a six-digit log name" $ do
+      let op = sessionManageOp (mkPaths "/tmp") inMemorySessionSearchBackend [callerSessionId]
+      opAuthorize op (object
+        [ "action" .= ("read_output" :: Text)
+        , "file" .= ("../conversation.jsonl" :: Text)
+        ]) `shouldSatisfy` isLeft
+
+    it "summarize_output runs agr on the named file and records its size" $
+      withSystemTempDirectory "seal-session-log-summarize" $ \tmp -> do
+        hasAgr <- findExecutable "agr"
+        case hasAgr of
+          Nothing -> pendingWith "agr not installed"
+          Just _ -> do
+            let paths = mkPaths tmp
+                dir = sessionDir paths callerSessionId </> "tool-output"
+            createDirectoryIfMissing True dir
+            writeFile (dir </> "000001.log") "line one\nline two\nline three\n"
+            let op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
+            r <- runTestApp (opRun op localBackend (object
+              [ "action" .= ("summarize_output" :: Text)
+              , "file" .= ("000001.log" :: Text)
+              , "max_items" .= (5 :: Int)
+              ]))
+            orIsError r `shouldBe` False
+            case orParts r of
+              [TrpText t] -> T.null t `shouldBe` False
+              _ -> expectationFailure "expected one text part"
+            case orRecorded r of
+              A.Object o -> do
+                KeyMap.lookup (fromText "action") o `shouldBe` Just (A.String "summarize_output")
+                KeyMap.lookup (fromText "file") o `shouldBe` Just (A.String "000001.log")
+                KeyMap.lookup (fromText "size") o `shouldBe` Just (A.Number 29)
+              _ -> expectationFailure "expected recorded object"
+
   describe "self-read guard" $ do
     it "SESSION_MANAGE get on the current session is refused" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do

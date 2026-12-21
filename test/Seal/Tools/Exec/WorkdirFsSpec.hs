@@ -677,9 +677,9 @@ scriptedRunner :: IORef [Text] -> [Either ExecError Text] -> IO RemoteRunner
 scriptedRunner recRef canned0 = do
   qRef <- newIORef canned0
   pure RemoteRunner
-    { runRemote = recordAndPop recRef qRef . extractCmd
-    , runRemoteStdin = \argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
-    , runRemoteEnv = \_env argv -> recordAndPop recRef qRef (extractCmd argv)
+    { runRemote = \_sink argv -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteStdin = \_sink argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteEnv = \_sink _env argv -> recordAndPop recRef qRef (extractCmd argv)
     , runRemoteStream = \_ _action -> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \_ -> pure (Right ("", False))
     }

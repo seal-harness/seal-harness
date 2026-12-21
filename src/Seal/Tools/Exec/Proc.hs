@@ -32,6 +32,7 @@ module Seal.Tools.Exec.Proc
   , readBoundedBytes
   , readBoundedMaybe
   , readBoundedBytesMaybe
+  , readToSink
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -48,6 +49,8 @@ import System.Process
 import System.Process.Internals (ProcessHandle__ (..), withProcessHandle)
 import qualified System.Posix.Signals as Posix
 import qualified System.Posix.Types as Posix
+
+import Seal.Tools.OutputLog (OutputSink (..))
 
 -- | The default SIGTERM→SIGKILL grace period (5s). Matches
 -- 'Seal.Tools.Timeout.ttcKillGraceMicros'.
@@ -245,3 +248,31 @@ readBoundedMaybe (Just h) maxBytes = readBounded h maxBytes
 readBoundedBytesMaybe :: Maybe Handle -> Int -> IO (BS.ByteString, Bool)
 readBoundedBytesMaybe Nothing _          = pure (BS.empty, False)
 readBoundedBytesMaybe (Just h) maxBytes  = readBoundedBytes h maxBytes
+
+-- | Copy a stream to EOF into a sink (when present), keeping at most
+-- @maxBytes@ in memory. Returns the head text and whether the sink was
+-- written. The pipe is never closed at the cap, so the child does not get
+-- EPIPE; the caller's timeout and process-group kill bound the work.
+readToSink :: Maybe OutputSink -> Maybe Handle -> Int -> IO (Text, Bool)
+readToSink Nothing mH maxBytes = do
+  txt <- readBoundedMaybe mH maxBytes
+  pure (txt, False)
+readToSink (Just _sink) Nothing _ = pure ("", False)
+readToSink (Just sink) (Just h) maxBytes = go [] 0 False
+  where
+    marker = "\n[output truncated at " <> T.pack (show maxBytes)
+             <> " bytes — redirect to a file and FILE_READ with pagination for full output]"
+    go chunks !total !wrote = do
+      chunk <- BS.hGetSome h 32768
+      if BS.null chunk
+        then
+          let bs = BS.concat (reverse chunks)
+              content = TE.decodeUtf8With TEE.lenientDecode bs
+          in if total > maxBytes
+               then pure (content <> marker, wrote)
+               else pure (content, wrote)
+        else do
+          sinkWrite sink chunk
+          let room = maxBytes - total
+              kept = [BS.take room chunk | room > 0]
+          go (kept <> chunks) (total + BS.length chunk) True

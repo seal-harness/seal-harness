@@ -293,7 +293,7 @@ ensureAgentMetaSnapshot runner cfg cacheRoot normalizedUrl repoDir runTransfer =
     runProbe = case mkShellCommand (agentMetaProbeCmd repoDir) of
       Left _    -> pure Nothing   -- unreachable: internally-built, no NULs
       Right cmd -> do
-        eRes <- runRemoteShell runner cfg cmd
+        eRes <- runRemoteShell Nothing runner cfg cmd
         let mh = either (const Nothing) parseProbeHash eRes
         when (isNothing mh) $
           amcLog ("snapshot: content-hash probe failed for " <> T.pack repoDir
@@ -441,7 +441,7 @@ buildRoutingWorkdirFs env underlying wsRootAbs topDirs = do
     probeUrl rd = case mkShellCommand (probeRepoUrlCmd rd) of
       Left _    -> pure Nothing   -- unreachable: internally built, no NULs
       Right cmd -> do
-        eRes <- runRemoteShell (mceRunner env) (mceSshCfg env) cmd
+        eRes <- runRemoteShell Nothing (mceRunner env) (mceSshCfg env) cmd
         pure $ either (const Nothing) parseGitConfigUrl eRes
 
 -- | Apply prefix→localRoot routing over a WorkdirFs record. Matching reads

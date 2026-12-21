@@ -124,6 +124,10 @@ sessionInfoJson mFallback mSnippet facts mark m = object
   -- Every response's input+output summed over the whole session; null when
   -- no response reported usage.
   , "tokensTotal" .= sefTokensTotal facts
+  -- The session's tool calls: how many succeeded and how many failed, summed
+  -- over the whole session. Null when no entry recorded a tally (a session
+  -- from before the tally existed, or one that has run no tool).
+  , "toolCalls" .= sefToolCalls facts
   , "sealFrontMatter" .= smSealFrontMatter m
   -- The name of the one-off agent file the session uses instead of an
   -- agent; null when it uses none. (The file's text stays on the server.)

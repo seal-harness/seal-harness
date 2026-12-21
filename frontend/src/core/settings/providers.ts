@@ -19,11 +19,18 @@ const NAMES: Record<string, string> = {
 
 const CUSTOM = 'openai-compatible'
 
+/** The Add form's value for "Ollama (another machine)". Form-only: the body carries type: 'ollama'. */
+export const OLLAMA_INSTANCE = 'ollama-instance'
+
 /** The name to show. A custom OpenAI-compatible provider is shown by the name it was given. */
 export const providerLabel = (p: { name: string }): string => NAMES[p.name] ?? p.name
 
-/** A provider of the generic kind that was given its own name. */
-const isCustom = (p: Provider) => p.type === CUSTOM && p.name !== CUSTOM
+/**
+ * A provider given its own name: the generic kind, or an Ollama instance
+ * (type 'ollama' with a name that is not the built-in's).
+ */
+const isCustom = (p: Provider) =>
+  (p.type === CUSTOM && p.name !== CUSTOM) || (p.type === 'ollama' && p.name !== 'ollama')
 
 /**
  * Set up: a key or sign-in is stored, none is needed, or the vault is locked
@@ -89,7 +96,7 @@ export function splitProviders(all: readonly Provider[]): { setUp: Provider[]; n
 /** The kinds the Add form offers: built-ins not set up yet that take a key, and the generic kind. */
 export function offerable(all: readonly Provider[]): string[] {
   const builtIns = all.filter((p) => !isSetUp(p) && p.name !== CUSTOM && p.auth === 'none').map((p) => p.name)
-  return [...builtIns.filter((n) => n !== 'ollama'), CUSTOM]
+  return [...builtIns.filter((n) => n !== 'ollama'), OLLAMA_INSTANCE, CUSTOM]
 }
 
 /** Seal's rule for the name of a custom provider; the reserved words are its route words and built-in names. */
@@ -117,7 +124,7 @@ export const emptyNewProvider = (type = CUSTOM): NewProviderForm => ({ type, nam
 export function newProviderProblem(f: NewProviderForm, all: readonly Provider[]): string | null {
   if (!offerable(all).includes(f.type)) return 'Choose a provider.'
   const key = f.key.trim()
-  if (f.type !== CUSTOM) return key ? null : 'Add the API key.'
+  if (f.type !== CUSTOM && f.type !== OLLAMA_INSTANCE) return key ? null : 'Add the API key.'
   const name = f.name.trim()
   if (!name || !f.address.trim() || !f.model.trim()) return 'Add a name, an address and a model.'
   if (!NAME_RE.test(name) || name.includes('--')) return 'A name uses 1 to 32 lowercase letters, digits and single dashes, and starts and ends with a letter or digit.'
@@ -130,6 +137,8 @@ export function newProviderProblem(f: NewProviderForm, all: readonly Provider[])
 export function newProviderBody(f: NewProviderForm): NewProvider {
   const key = f.key.trim()
   const model = f.model.trim()
+  if (f.type === OLLAMA_INSTANCE)
+    return { name: f.name.trim(), type: 'ollama', base_url: f.address.trim(), default_model: model, ...(key ? { api_key: key } : {}) }
   if (f.type !== CUSTOM) return { name: f.type, ...(key ? { api_key: key } : {}), ...(model ? { default_model: model } : {}) }
   return { name: f.name.trim(), type: CUSTOM, base_url: f.address.trim(), default_model: model, ...(key ? { api_key: key } : {}) }
 }
@@ -177,6 +186,10 @@ export function editorStatus(s: { saving: Phase; testing: Phase; testFailed: boo
 /** Why the editor can't save, or null. */
 export function changeProblem(p: Provider, f: ProviderForm): string | null {
   if (f.key && !f.key.trim()) return 'The key is only spaces.'
+  // An Ollama instance's address is required: clearing it must refuse, not
+  // silently do nothing. Scoped to the instance kind — the generic
+  // OpenAI-compatible behaviour is frozen (Constraint 6).
+  if (p.type === 'ollama' && p.name !== 'ollama' && !f.address.trim()) return addressProblem(f.address)
   if (hasAddress(p) && f.address.trim() && f.address.trim() !== (p.baseUrl ?? '')) return addressProblem(f.address)
   return null
 }

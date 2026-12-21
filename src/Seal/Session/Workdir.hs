@@ -179,7 +179,7 @@ ensureRemoteSessionWorkdir sshCfg runner sid = do
       case mkShellCommand (T.pack cmdText) of
         Left _err -> pure (Left (WdRemoteMkdirFailed "invalid mkdir command"))
         Right cmd -> do
-          res <- runRemoteShell runner sshCfg cmd
+          res <- runRemoteShell Nothing runner sshCfg cmd
           pure $ case res of
             Left e   -> Left (WdRemoteMkdirFailed (T.pack (show e)))
             Right _  -> Right remoteWd
@@ -720,10 +720,11 @@ armRunner paths secret runner = do
         _ -> [a]
   writeMachineAskpassHelper helper
   pure runner
-    { runRemote      = runRemoteEnv runner (withOverrides []) . allowAskpass
+    { runRemote      = \mSink argv ->
+        runRemoteEnv runner mSink (withOverrides []) (allowAskpass argv)
     , runRemoteStdin = runRemoteStdin runner
-    , runRemoteEnv   = \extra argv ->
-        runRemoteEnv runner (withOverrides extra) (allowAskpass argv)
+    , runRemoteEnv   = \mSink extra argv ->
+        runRemoteEnv runner mSink (withOverrides extra) (allowAskpass argv)
     , runRemoteBytes = runRemoteBytes runner
     , runRemoteStream = runRemoteStream runner
     }

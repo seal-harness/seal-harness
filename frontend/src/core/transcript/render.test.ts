@@ -237,6 +237,18 @@ describe('a person\'s own choices', () => {
     expect(shown.map((r) => r.row.key)).toContain('a1')
   })
 
+  it('opens only the running turn at the first position, leaving earlier turns folded', () => {
+    const rows = [
+      msg('you', { key: 'y1' }), steps(1, { key: 'st1' }), msg('agent', { key: 'f1' }),
+      msg('you', { key: 'y2' }), steps(1, { key: 'st2' }), msg('agent', { key: 'f2' }),
+      msg('agent', { key: 'live', streaming: true, entry: null }),
+    ]
+    const shown = renderRows(groupTurns(rows), bundle({ level: 1, running: true }), 's1')
+    const keys = shown.map((r) => r.row.key)
+    expect(keys).toContain('st2')
+    expect(keys).not.toContain('st1')
+  })
+
   it('opens exactly the turn and step a link names, at the first position, without moving the level', () => {
     const rows = [msg('you', { key: 'y1' }), steps(2, { key: 'st1' }), msg('agent', { key: 'a1' })]
     const target = (groupTurns(rows)[0]!.rows.find((r) => r.kind === 'steps') as StepsRow).steps[1]!

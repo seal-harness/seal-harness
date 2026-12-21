@@ -124,6 +124,7 @@ noFacts = SessionEntryFacts
   , sefLastEntryAt = Nothing
   , sefNewestEntry = Nothing
   , sefTokensTotal = Nothing
+  , sefToolCalls = Nothing
   }
 
 -- | A fixed timestamp: the display assertions do not depend on time.

@@ -2,8 +2,8 @@ import type { Provider } from '../api/providers'
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import {
-  addModel, typedModels, addressProblem, addressWarning, changeOf, changeProblem, formOf, hasAddress, createProvidersPage, newProviderProblem, offerable, providerPill, splitProviders, testFailureSentence,
-  editorStatus, modelSuggestions, testStillHolds,
+  addModel, typedModels, addressProblem, addressWarning, changeOf, changeProblem, formOf, hasAddress, createProvidersPage, newProviderProblem, newProviderBody, offerable, providerPill, splitProviders, testFailureSentence,
+  editorStatus, modelSuggestions, testStillHolds, isSetUp, OLLAMA_INSTANCE,
 } from './providers'
 
 const tick = () => new Promise((done) => setTimeout(done))
@@ -57,7 +57,7 @@ it('lists set-up providers with the default first, and the rest as not set up', 
 
 it('the Add form refuses an empty or space-only key, a taken name and an address that is not http(s)', () => {
   const all = [prov('openai'), prov('anthropic', { auth: 'api-key' }), prov('team-llm', { type: 'openai-compatible' })]
-  expect(offerable(all)).toEqual(['openai', 'openai-compatible'])
+  expect(offerable(all)).toEqual(['openai', 'ollama-instance', 'openai-compatible'])
   expect(newProviderProblem({ type: 'openai', name: '', address: '', key: '   ', model: '' }, all)).toBe('Add the API key.')
   expect(newProviderProblem({ type: 'anthropic', name: '', address: '', key: 'k', model: '' }, all)).toBe('Choose a provider.')
   const custom = { type: 'openai-compatible', name: 'team-llm', address: 'https://llm.example.com/v1', key: '', model: 'm' }
@@ -230,4 +230,70 @@ it("Anthropic's address can be set and cleared in Settings; a custom provider's 
   const custom = prov('team-llm', { type: 'openai-compatible', requiresBaseUrl: true, baseUrl: 'http://localhost:8000/v1' })
   expect(changeOf(custom, { ...formOf(custom), address: '' })).toEqual({})
   expect(hasAddress(prov('openai'))).toBe(false)
+})
+
+// ---- WU5: an Ollama instance ("Ollama (another machine)") ------------------
+
+it('21: the dropdown offers Ollama (another machine) after the built-ins and before the generic kind', () => {
+  const all = [prov('anthropic', { auth: 'api-key' }), prov('openai'), prov('ollama', { auth: 'keyless' })]
+  // ollama is set up (keyless), so it is not offered; the instance option is.
+  expect(offerable(all)).toEqual(['openai', OLLAMA_INSTANCE, 'openai-compatible'])
+})
+
+it('21: the form value is ollama-instance, and a custom name cannot collide with it', () => {
+  expect(OLLAMA_INSTANCE).toBe('ollama-instance')
+  const all = [prov('openai')]
+  const form = { type: OLLAMA_INSTANCE, name: 'ollama-instance', address: 'http://arrakis.local:11434', key: '', model: 'qwen4' }
+  // not reserved: the NAME "ollama-instance" is an ordinary custom name
+  expect(newProviderProblem(form, all)).toBeNull()
+})
+
+it('22: the instance form needs a name, an address and a model, and accepts an empty key', () => {
+  const all = [prov('openai')]
+  const ok = { type: OLLAMA_INSTANCE, name: 'arrakis-ollama', address: 'http://arrakis.local:11434', key: '', model: 'qwen4' }
+  expect(newProviderProblem(ok, all)).toBeNull()
+  expect(newProviderProblem({ ...ok, name: '' }, all)).toBeTruthy()
+  expect(newProviderProblem({ ...ok, address: '' }, all)).toBeTruthy()
+  expect(newProviderProblem({ ...ok, model: '' }, all)).toBeTruthy()
+  // a key is optional, and a space-only key counts as none
+  expect(newProviderProblem({ ...ok, key: '   ' }, all)).toBeNull()
+})
+
+it('22b: the instance body sends type ollama and the address VERBATIM (no /v1 appended)', () => {
+  const body = newProviderBody({ type: OLLAMA_INSTANCE, name: 'arrakis-ollama', address: 'http://arrakis.local:11434', key: '', model: 'qwen4' })
+  expect(body).toEqual({ name: 'arrakis-ollama', type: 'ollama', base_url: 'http://arrakis.local:11434', default_model: 'qwen4' })
+})
+
+it('22b: the instance body carries api_key only when one was typed', () => {
+  const base = { type: OLLAMA_INSTANCE, name: 'arrakis-ollama', address: 'http://arrakis.local:11434', model: 'qwen4' }
+  expect('api_key' in newProviderBody({ ...base, key: '' })).toBe(false)
+  expect(newProviderBody({ ...base, key: 'k' }).api_key).toBe('k')
+})
+
+it('22c: changeProblem refuses an EMPTY address for an Ollama instance, and leaves the generic kind as it was', () => {
+  const inst = prov('arrakis-ollama', { type: 'ollama', requiresBaseUrl: true, baseUrl: 'http://arrakis.local:11434' })
+  expect(changeProblem(inst, { ...formOf(inst), address: '' })).not.toBeNull()
+  expect(changeProblem(inst, { ...formOf(inst), address: 'http://other:11434' })).toBeNull()
+  // Constraint 6: the generic OpenAI-compatible behaviour is unchanged
+  const generic = prov('team-llm', { type: 'openai-compatible', requiresBaseUrl: true, baseUrl: 'http://localhost:8000/v1' })
+  expect(changeProblem(generic, { ...formOf(generic), address: '' })).toBeNull()
+})
+
+it('23e: an Ollama instance is set up (lands in setUp) and keyless gets the No key needed pill', () => {
+  // The widening itself: type 'ollama' + its own name, auth none -> still SET UP
+  // (without the widening isSetUp is false and ProvidersPage would not list it).
+  const bare = prov('arrakis-ollama', { type: 'ollama', auth: 'none', requiresBaseUrl: true, baseUrl: 'http://arrakis.local:11434' })
+  expect(isSetUp(bare)).toBe(true)
+  const { setUp } = splitProviders([bare, prov('openai')])
+  expect(setUp.map((p) => p.name)).toContain('arrakis-ollama')
+  const inst = prov('arrakis-ollama', { type: 'ollama', auth: 'keyless', readiness: 'ready', requiresBaseUrl: true, baseUrl: 'http://arrakis.local:11434' })
+  expect(providerPill(inst)).toEqual({ text: 'Running', tone: 'ok' })
+  expect(providerPill({ ...inst, readiness: null })).toEqual({ text: 'No key needed', tone: 'plain' })
+  // the built-in ollama is NOT a custom instance
+  expect(isSetUp(prov('ollama', { type: 'ollama', auth: 'none' }))).toBe(false)
+})
+
+it('23: a provider row with type ollama and a readiness renders its badge', () => {
+  expect(providerPill(prov('arrakis-ollama', { type: 'ollama', auth: 'keyless', readiness: 'ready' })))
+    .toEqual({ text: 'Running', tone: 'ok' })
 })

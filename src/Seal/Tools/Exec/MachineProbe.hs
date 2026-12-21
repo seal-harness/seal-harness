@@ -43,10 +43,14 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
+import Katip qualified as K (ls)
+import Katip (Severity (..))
+
+import Seal.Logging.Global (globalLogIO)
 import Seal.Tools.Exec.HostKeyAdoption (PinLookup (..), queryPinnedHost)
 import Seal.Tools.Exec.Remote (RemoteRunner (..), runRemoteShell)
 import Seal.Tools.Exec.Types
-  ( ExecError (..), SshConfig (..), getSshHost, getSshUser )
+  ( ExecError (..), MachineKey (..), SshConfig (..), getSshHost, getSshUser )
 import Seal.Tools.Args (mkShellCommand)
 
 -- | The operating system a machine is running, as far as the harness needs to
@@ -132,7 +136,7 @@ probeOperatingSystem runner cfg =
   case mkShellCommand probeCommand of
     Left _    -> pure Nothing
     Right cmd -> do
-      res <- runRemoteShell runner cfg cmd
+      res <- runRemoteShell Nothing runner cfg cmd
       pure $ case res of
         Left _    -> Nothing
         Right out -> parseOsProbe out
@@ -167,35 +171,75 @@ renderConnectionFailure cfg ct = case ctFailure ct of
 -- silently trusted a new key would be a footgun with a friendly label.
 probeMachineConnection :: RemoteRunner -> SshConfig -> IO ConnectionTest
 probeMachineConnection runner cfg = do
+  globalLogIO NoticeS (K.ls ("[machine probe] testing " <> describeProbeTarget cfg))
   pinned <- queryPinnedHost cfg
+  globalLogIO DebugS (K.ls
+    ("[machine probe] host key lookup for " <> destination <> ": pin=" <> describePinLookup pinned))
   case pinned of
-    NoPins -> pure ConnectionTest
-      { ctOk = False
-      , ctOs = Nothing
-      , ctFailure = Just (unpinnedMessage cfg)
-      }
-    Pinned _ -> runProbe
-    LookupFailed -> runProbe
+    NoPins -> do
+      let ct = ConnectionTest
+            { ctOk = False
+            , ctOs = Nothing
+            , ctFailure = Just (unpinnedMessage cfg)
+            }
+      logProbeOutcome pinned ct "reason=unpinned host key"
+      pure ct
+    Pinned _ -> runProbe pinned
+    LookupFailed -> runProbe pinned
   where
-    runProbe = do
+    runProbe pinState = do
       res <- runProbeCommand
       case res of
         Right out -> case parseOsProbe out of
-          Just o  -> pure ConnectionTest { ctOk = True, ctOs = Just o, ctFailure = Nothing }
+          Just o -> do
+            let ct = ConnectionTest { ctOk = True, ctOs = Just o, ctFailure = Nothing }
+            logProbeOutcome pinState ct ("os=" <> osText o)
+            pure ct
           -- A command ran but said nothing we could read. The machine is
           -- reachable, so this is not a connection failure; say what happened.
-          Nothing -> pure ConnectionTest
-            { ctOk = True, ctOs = Nothing, ctFailure = Nothing }
-        Left err -> pure ConnectionTest
-          { ctOk = False
-          , ctOs = Nothing
-          , ctFailure = Just (explain err)
-          }
+          Nothing -> do
+            let ct = ConnectionTest
+                  { ctOk = True, ctOs = Nothing, ctFailure = Nothing }
+            logProbeOutcome pinState ct "output=unreadable"
+            pure ct
+        Left err -> do
+          let ct = ConnectionTest
+                { ctOk = False
+                , ctOs = Nothing
+                , ctFailure = Just (explain err)
+                }
+          logProbeOutcome pinState ct ("error=" <> T.pack (show err))
+          pure ct
+
+    logProbeOutcome pinState ct detail =
+      globalLogIO (if ctOk ct then NoticeS else WarningS) $ K.ls
+        ( "[machine probe] result for " <> destination
+          <> ": ok=" <> T.pack (show (ctOk ct))
+          <> "; pin=" <> describePinLookup pinState
+          <> "; " <> detail
+          <> maybe "" ("; message=" <>) (ctFailure ct) )
+
+    describeProbeTarget c =
+      destination
+        <> "; port=" <> T.pack (show (scPort c))
+        <> "; key=" <> describeKey (scKey c)
+        <> "; known_hosts=" <> T.pack (scKnownHosts c)
+
+    describeKey = \case
+      MkNone          -> "none"
+      MkGenerated p _ -> "generated(" <> T.pack p <> ")"
+      MkSupplied p _  -> "supplied(" <> T.pack p <> ")"
+      MkPassword _    -> "password"
+
+    describePinLookup = \case
+      NoPins      -> "NoPins"
+      Pinned _    -> "Pinned"
+      LookupFailed -> "LookupFailed"
 
     runProbeCommand =
       case mkShellCommand probeCommand of
         Left e    -> pure (Left (ExecNotImplementedReason e))
-        Right cmd -> runRemoteShell runner cfg cmd
+        Right cmd -> runRemoteShell Nothing runner cfg cmd
 
     -- ssh's own reason, when we have it. This is the sentence the operator
     -- actually needs: "Permission denied (publickey)" says the host is up and

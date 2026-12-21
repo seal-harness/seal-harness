@@ -156,7 +156,7 @@ data SetupEnv = SetupEnv
   , seConfigPath   :: FilePath
   , seSecurityPath :: FilePath
   , seProviders    :: IO [KnownProvider]
-  , seOllamaReadiness :: IO OllamaReadiness
+  , seOllamaReadiness :: Text -> IO OllamaReadiness
     -- ^ The observed Ollama readiness. Read once per @GET \/api\/setup@ so the
     -- card and the provider step's detail agree, and so the handler never
     -- probes inline (design D2.4). @pure RdPending@ in tests.
@@ -208,7 +208,7 @@ handleSetupState env = do
   security <- loadSecurityConfig (seSecurityPath env)
   runtime <- loadRuntimeConfig (seConfigPath env)
   mhandle <- readIORef (seHandleRef env)
-  readiness <- seOllamaReadiness env
+  readiness <- seOllamaReadiness env "ollama"
   let sec = fromRight defaultSecurityConfig security
       rt = fromRight defaultRuntimeConfig runtime
       vaultPath = maybe (vaultFilePath (sePaths env)) T.unpack (scVaultPath sec)

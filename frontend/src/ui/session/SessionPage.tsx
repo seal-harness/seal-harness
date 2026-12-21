@@ -58,7 +58,9 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const transcriptHandle = useRef<TranscriptHandle>(null)
   // The fold's inputs, as they are now, for the subscription below (which runs outside React).
   const foldNow = useRef<FoldInput>({ level: level.level, overrides: null, anchor: null, running: false })
-  foldNow.current = { level: level.level, overrides, anchor: null, running: false }
+  const foldView = transcript.get()
+  const foldRunning = foldView.phase === 'ready' && foldView.rows.some((r) => r.streaming)
+  foldNow.current = { level: level.level, overrides, anchor: null, running: foldRunning }
   const [place] = useState(() => readingPlace(ports.tabStore, id))
   const [seen] = useState(() => {
     const record = lastSeenFor(ports.sharedStore)
@@ -255,6 +257,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
             status={state}
             offlineSince={offlineSince}
             tokensTotal={session?.tokensTotal ?? null}
+            toolCalls={session?.toolCalls ?? null}
             context={session?.tokensUsed != null ? { used: session.tokensUsed, window: contextWindow?.key === modelKey ? contextWindow.window : null } : null}
             createdAt={session?.createdAt ?? null}
           />

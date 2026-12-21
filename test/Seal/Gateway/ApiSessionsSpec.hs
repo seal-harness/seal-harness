@@ -229,6 +229,62 @@ specWith sharedStateDir = do
       -- tokensTotal is the whole session's sum: (100+20) + (400+50).
       lookupK "tokensTotal" o `shouldBe` Just (A.Number 570)
 
+  it "GET /api/sessions carries the session's tool-call tally, and null when none" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-043"
+          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
+      saveSessionMeta paths meta
+      -- One entry carrying a tally: 3 ok, 1 failed.
+      BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
+        [ "{\"id\":\"\",\"ts\":\"2026-07-01T12:00:00.100Z\",\"kind\":\"request\",\"convLen\":1,\"meta\":{\"toolCalls\":{\"ok\":3,\"failed\":1}}}"
+        ]
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions"])
+      status `shouldBe` 200
+      let arr = case A.decode body :: Maybe [A.Value] of
+            Just xs -> xs
+            Nothing -> error ("could not decode sessions body: " ++ show body)
+      let o = case arr of
+            (A.Object m : _) -> m
+            _ -> error "first session not an object"
+      case lookupK "toolCalls" o of
+        Just (A.Object t) -> do
+          lookupK "ok" t `shouldBe` Just (A.Number 3)
+          lookupK "failed" t `shouldBe` Just (A.Number 1)
+        other -> expectationFailure ("expected a toolCalls object, got " <> show other)
+
+  it "GET /api/sessions sends toolCalls: null for a session that recorded none" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-044"
+          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
+      saveSessionMeta paths meta
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions"])
+      status `shouldBe` 200
+      let arr = case A.decode body :: Maybe [A.Value] of
+            Just xs -> xs
+            Nothing -> error ("could not decode sessions body: " ++ show body)
+      let o = case arr of
+            (A.Object m : _) -> m
+            _ -> error "first session not an object"
+      lookupK "toolCalls" o `shouldBe` Just A.Null
+
   it "GET /api/sessions reports lastActive as the newest entry's time, not the creation time" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }

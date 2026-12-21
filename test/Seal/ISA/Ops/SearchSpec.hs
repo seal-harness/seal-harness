@@ -38,7 +38,7 @@ runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig;
 -- and returns canned output.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
-  { uioSearchFiles = \pat _mPath _limit -> do
+  { uioSearchFiles = \_sink pat _mPath _limit -> do
       modifyIORef' seen (++ ["rg -n -- " <> textSearchPattern pat <> " ."])
       pure (Right canned)
   }
@@ -100,4 +100,37 @@ spec = describe "Seal.ISA.Ops.Search" $ do
         [ "pattern" .= ("x" :: String)
         , "path" .= ("." :: String)
         , "result_count" .= (2 :: Int)
+        ]
+
+    it "a no-match search is a success, says so, and counts zero results" $ do
+      -- rg exits 1 when nothing matched. That is the search succeeding with an
+      -- empty answer, not a failed call.
+      seen <- newIORef []
+      let uio = fakeUio seen "\n[exit code: 1]"
+          op = searchFilesOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) 100 []
+      r <- runTestApp (runOp uio Nothing op (object
+        [ "pattern" .= ("zzz" :: String)
+        , "path" .= ("." :: String)
+        ]))
+      orIsError r `shouldBe` False
+      orParts r `shouldBe` [TrpText "No matches found"]
+      orRecorded r `shouldBe` object
+        [ "pattern" .= ("zzz" :: String)
+        , "path" .= ("." :: String)
+        , "result_count" .= (0 :: Int)
+        ]
+
+    it "a real rg error (exit 2) is a failure and counts zero results" $ do
+      seen <- newIORef []
+      let uio = fakeUio seen "rg: regex parse error:\nerror: unclosed group\n[exit code: 2]"
+          op = searchFilesOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) 100 []
+      r <- runTestApp (runOp uio Nothing op (object
+        [ "pattern" .= ("(unclosed" :: String)
+        , "path" .= ("." :: String)
+        ]))
+      orIsError r `shouldBe` True
+      orRecorded r `shouldBe` object
+        [ "pattern" .= ("(unclosed" :: String)
+        , "path" .= ("." :: String)
+        , "result_count" .= (0 :: Int)
         ]

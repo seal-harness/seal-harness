@@ -7,7 +7,9 @@ import Test.Hspec
 #if !defined(REMOTE_ONLY_UNTRUSTED)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, cancel, waitCatch)
+import Data.ByteString qualified as BS
 import Data.Either (isRight)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text qualified as T
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
 import System.Directory (doesFileExist, removeFile)
@@ -20,6 +22,7 @@ import Seal.Tools.Exec.Local (mkLocalExecHandle)
 import Seal.Tools.Exec.Types (ExecError (..), LocalExecHandle (..))
 import Seal.Tools.Exec.Capture (ExecOutput (..), noCapture)
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), mkLocalUntrustedIO)
+import Seal.Tools.OutputLog (OutputSink (..))
 #endif
 
 #if defined(REMOTE_ONLY_UNTRUSTED)
@@ -148,7 +151,7 @@ spec = describe "Seal.Tools.Exec.Local" $ do
         -- so `pwd` must return the workdir, not the process cwd.
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
         cmd <- requireRight "fixture" (mkShellCommand "pwd")
-        res <- uioShellExec uio cmd Nothing
+        res <- uioShellExec uio Nothing cmd Nothing
         case res of
           Right out -> T.strip out `shouldBe` T.pack wd
           Left e    -> expectationFailure ("expected Right, got Left " ++ show e)
@@ -157,7 +160,7 @@ spec = describe "Seal.Tools.Exec.Local" $ do
       withSystemTempDirectory "seal-wsroot" $ \wd -> do
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
         bin <- requireRight "fixture" (mkBinName "pwd")
-        res <- uioBinExec uio noCapture bin [] Nothing
+        res <- uioBinExec uio Nothing noCapture bin [] Nothing
         case res of
           Right out -> T.strip (eoInline out) `shouldBe` T.pack wd
           Left e    -> expectationFailure ("expected Right, got Left " ++ show e)
@@ -179,7 +182,7 @@ spec = describe "Seal.Tools.Exec.Local" $ do
         let script = "echo $$ > " ++ marker ++ "; sleep 30"
         cmd <- requireRight "fixture" (mkShellCommand (T.pack script))
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
-        worker <- async (uioShellExec uio cmd Nothing)
+        worker <- async (uioShellExec uio Nothing cmd Nothing)
         -- Wait 200ms for the child to start + write the marker.
         threadDelay' 200_000
         -- Cancel the worker — this triggers the bracket cleanup which
@@ -209,7 +212,7 @@ spec = describe "Seal.Tools.Exec.Local" $ do
       start <- getCurrentTime
       cmd <- requireRight "fixture" (mkShellCommand "sleep 30")
       let uio = mkLocalUntrustedIO (WorkspaceRoot "/tmp")
-      worker <- async (uioShellExec uio cmd Nothing)
+      worker <- async (uioShellExec uio Nothing cmd Nothing)
       threadDelay' 200_000  -- let the sleep start
       cancel worker
       _ <- waitCatch worker
@@ -224,7 +227,7 @@ spec = describe "Seal.Tools.Exec.Local" $ do
       start <- getCurrentTime
       cmd <- requireRight "fixture" (mkShellCommand "true")
       let uio = mkLocalUntrustedIO (WorkspaceRoot "/tmp")
-      res <- uioShellExec uio cmd Nothing
+      res <- uioShellExec uio Nothing cmd Nothing
       end <- getCurrentTime
       res `shouldSatisfy` isRight
       diffUTCTime end start `shouldSatisfy` (< 2)
@@ -234,13 +237,30 @@ spec = describe "Seal.Tools.Exec.Local" $ do
         -- seq 1 100000 produces ~580KB of output — well over the 50KB cap.
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
         cmd <- requireRight "fixture" (mkShellCommand "seq 1 100000")
-        res <- uioShellExec uio cmd Nothing
+        res <- uioShellExec uio Nothing cmd Nothing
         case res of
           Right out -> do
             -- The output must be bounded + contain the truncation marker.
             T.length out `shouldSatisfy` (< 60000)  -- bounded (marker adds a few bytes)
             out `shouldSatisfy` T.isInfixOf "output truncated"
           Left e -> expectationFailure ("expected Right (bounded), got Left " ++ show e)
+
+
+    it "streams the complete 100KB output to the sink and keeps the capped head" $
+      withSystemTempDirectory "seal-sink" $ \wd -> do
+        let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
+        ref <- newIORef BS.empty
+        let sink = OutputSink (\chunk -> modifyIORef' ref (<> chunk))
+        cmd <- requireRight "fixture" (mkShellCommand "yes x | head -c 100000")
+        res <- uioShellExec uio (Just sink) cmd Nothing
+        bytes <- readIORef ref
+        BS.length bytes `shouldBe` 100000
+        BS.take 4 bytes `shouldBe` "x\nx\n"
+        case res of
+          Right out -> do
+            T.length out `shouldSatisfy` (< 51000)
+            out `shouldSatisfy` T.isInfixOf "output truncated"
+          Left e -> expectationFailure ("expected Right (streamed), got Left " ++ show e)
 
 requireRight :: String -> Either a b -> IO b
 requireRight _ (Right x) = pure x
