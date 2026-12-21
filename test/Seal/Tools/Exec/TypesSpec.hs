@@ -82,6 +82,30 @@ spec = describe "Seal.Tools.Exec.Types" $ do
     it "rejects empty" $
       mkSshUser "" `shouldSatisfy` isLeft
 
+  describe "exitCodeAt" $ do
+    it "reads the trailing bracket" $ do
+      exitCodeAt "out\n[exit code: 2]" `shouldBe` Just 2
+      exitCodeAt "[exit code: 0]" `shouldBe` Just 0
+      exitCodeAt "out\n[exit code: 12]\n" `shouldBe` Just 12
+
+    it "is Nothing when the text does not end with the bracket" $ do
+      exitCodeAt "no code here" `shouldBe` Nothing
+      exitCodeAt "[exit code: 2]\nand more after" `shouldBe` Nothing
+      exitCodeAt "" `shouldBe` Nothing
+      exitCodeAt "[exit code: ]" `shouldBe` Nothing
+      exitCodeAt "[exit code: x]" `shouldBe` Nothing
+
+  describe "toolFailureCode" $ do
+    it "treats 126 and 127 as the tool failing to run" $ do
+      toolFailureCode 126 `shouldBe` True
+      toolFailureCode 127 `shouldBe` True
+
+    it "treats every other code as the command's own answer" $ do
+      mapM_ (\n -> toolFailureCode n `shouldBe` False) [0, 1, 2, 8, 42, 255]
+
+    it "keeps grep's no-match exit (1) out of the tool-failure set" $
+      toolFailureCode 1 `shouldBe` False
+
   describe "TerminalBackend" $ do
 
     it "constructs all four variants" $ do

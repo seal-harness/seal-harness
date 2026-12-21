@@ -161,7 +161,7 @@ binExecOp wsRoot policy mAllowList selectable = UntrustedOpcode
                                       [ TrpText ("BIN_EXEC: `gh auth " <> sub <> "` is blocked — it writes secrets to disk on the untrusted machine (gh auth login stores a token in ~/.config/gh/hosts.yml; gh auth token prints the token to stdout → transcript). The harness injects GH_TOKEN from the vault automatically. Use gh pr create / gh repo clone / etc. directly — they authenticate via the injected GH_TOKEN.")
                                       ] True recorded)
                                   _ -> runGhWithCredentials capSpec bin args mCwdPath recorded
-                               else plainResult recorded
+                               else plainResult recorded (textBinName bin)
                                       <$> uioBinExec capSpec bin args mCwdPath
   }
 
@@ -171,10 +171,10 @@ binExecOp wsRoot policy mAllowList selectable = UntrustedOpcode
 -- __This is the one place the opcode renders.__ It never calls 'renderCapture':
 -- the executor applied it when it wrote the files, so rendering again here
 -- would emit a second @[exit code: N]@ line.
-plainResult :: Value -> Either UntrustedErr ExecOutput -> OpResult
-plainResult recorded res = case res of
+plainResult :: Value -> Text -> Either UntrustedErr ExecOutput -> OpResult
+plainResult recorded cmdName res = case res of
   Left err  -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-  Right out -> mkOpResult [TrpText (eoInline out)] False recorded (trailingExitTail (eoInline out))
+  Right out -> execOpResult cmdName [TrpText (eoInline out)] recorded (eoInline out)
 
 binExecSchema :: [Selectable] -> Value
 binExecSchema selectable =
@@ -235,7 +235,7 @@ runGitWithCredentials capSpec bin args mCwdPath recorded = do
     Left err -> pure (OpResult [TrpText err] True recorded)
     Right Nothing -> do
       -- Not a git repo (or no remote) — fall through to plain exec.
-      plainResult recorded <$> uioBinExec capSpec bin args mCwdPath
+      plainResult recorded (textBinName bin) <$> uioBinExec capSpec bin args mCwdPath
     Right (Just remoteUrl) -> do
       -- Look up the URL in the repo registry.
       eRepos <- uioCdRepoRegList
@@ -247,7 +247,7 @@ runGitWithCredentials capSpec bin args mCwdPath recorded = do
           case mRepo of
             Nothing -> do
               -- URL not registered — fall through to plain exec (public repo).
-              plainResult recorded <$> uioBinExec capSpec bin args mCwdPath
+              plainResult recorded (textBinName bin) <$> uioBinExec capSpec bin args mCwdPath
             Just repo -> do
               -- Resolve the credential via the clone seam.
               eTarget <- uioResolveClone repo
@@ -269,9 +269,9 @@ runGitWithCredentials capSpec bin args mCwdPath recorded = do
                         -- don't.
                         hasAgent = any (\(k, _) -> k == "SSH_AUTH_SOCK") envExtras
                     (if hasAgent
-                       then plainResult recorded
+                       then plainResult recorded (textBinName bin)
                               <$> uioBinExecGitEnv envExtras mKnownHosts capSpec bin args mCwdPath
-                       else plainResult recorded
+                       else plainResult recorded (textBinName bin)
                               <$> uioBinExecEnv envExtras capSpec bin args mCwdPath)
 
 -- | Run a @gh@ binary with credential injection when the cwd is inside a
@@ -300,10 +300,10 @@ runGhWithCredentials capSpec bin args mCwdPath recorded =
       res <- uioBinExec capSpec bin args mCwdPath
       pure $ case res of
         Left err -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-        Right out -> mkOpResult
+        Right out -> execOpResult (textBinName bin)
           [ TrpText (eoInline out)
           , TrpText "BIN_EXEC: gh -R/--repo detected — credential injection skipped (gh uses ambient auth). Run gh from the target repo's workdir for credential injection."
-          ] False recorded (trailingExitTail (eoInline out))
+          ] recorded (eoInline out)
     Nothing -> do
       -- Pre-flight: resolve the remote URL from the cwd's .git/config.
       -- Uses `git` (not `gh`) — gh doesn't expose `git config`.
@@ -312,7 +312,7 @@ runGhWithCredentials capSpec bin args mCwdPath recorded =
         Left err -> pure (OpResult [TrpText err] True recorded)
         Right Nothing -> do
           -- Not a git repo (or no origin) — fall through to plain exec.
-          plainResult recorded <$> uioBinExec capSpec bin args mCwdPath
+          plainResult recorded (textBinName bin) <$> uioBinExec capSpec bin args mCwdPath
         Right (Just remoteUrl) -> do
           eRepos <- uioCdRepoRegList
           case eRepos of
@@ -323,7 +323,7 @@ runGhWithCredentials capSpec bin args mCwdPath recorded =
               case mRepo of
                 Nothing -> do
                   -- URL not registered — fall through to plain exec.
-                  plainResult recorded <$> uioBinExec capSpec bin args mCwdPath
+                  plainResult recorded (textBinName bin) <$> uioBinExec capSpec bin args mCwdPath
                 Just repo -> do
                   eTarget <- uioResolveClone repo
                   case eTarget of
@@ -335,7 +335,7 @@ runGhWithCredentials capSpec bin args mCwdPath recorded =
                           Nothing -> do
                             -- Deploy key: gh can't use SSH. Fall through
                             -- to plain exec (gh surfaces its own auth error).
-                            plainResult recorded <$> uioBinExec capSpec bin args mCwdPath
+                            plainResult recorded (textBinName bin) <$> uioBinExec capSpec bin args mCwdPath
                           Just tokenBytes -> do
                             -- PAT/MachineUser: inject GH_TOKEN (byte-accurate
                             -- — map each Word8 to the Char with that
@@ -346,7 +346,7 @@ runGhWithCredentials capSpec bin args mCwdPath recorded =
                             let token = map (toEnum . fromIntegral) (BS.unpack tokenBytes)
                                 envExtras = ("GH_TOKEN", token)
                                           : ceEnvExtras cloneEnv
-                            plainResult recorded <$> uioBinExecEnv envExtras capSpec bin args mCwdPath
+                            plainResult recorded (textBinName bin) <$> uioBinExecEnv envExtras capSpec bin args mCwdPath
   where
     -- The pre-flight always runs `git` (not `gh`) — gh doesn't expose
     -- `git config`. The literal "git" always parses as a valid BinName.

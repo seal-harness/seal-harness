@@ -26,7 +26,7 @@ import Seal.Security.Policy (SecurityPolicy (..), AutonomyLevel (..))
 import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Tools.Args (mkShellCommand)
 import Seal.Tools.Exec.UIO (renderUntrustedErr, uioShellExec)
-import Seal.Tools.Exec.Types (mkRemotePath)
+import Seal.Tools.Exec.Types (mkRemotePath, shellStatusCommand)
 import Seal.Providers.Class (ToolResultPart (..))
 
 -- | @gh auth@ subcommands that write secrets to disk or print them to
@@ -80,7 +80,7 @@ shellExecOp _wsRoot policy selectable = UntrustedOpcode
               res <- uioShellExec cmd mCwdPath
               pure $ case res of
                 Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                Right out -> mkOpResult [TrpText out] False recorded (trailingExitTail out)
+                Right out -> execOpResult (shellStatusCommand cmdText) [TrpText out] recorded out
   }
 
 shellExecSchema :: [Selectable] -> Value

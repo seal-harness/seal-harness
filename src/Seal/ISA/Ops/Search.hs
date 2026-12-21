@@ -24,7 +24,7 @@ import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Security.Policy (SecurityPolicy (..), AutonomyLevel (..))
 import Seal.Tools.Args (mkSearchPattern)
 import Seal.Tools.Exec.UIO (renderUntrustedErr, uioSearchFiles)
-import Seal.Tools.Exec.Types (mkRemotePath)
+import Seal.Tools.Exec.Types (exitCodeAt, mkRemotePath)
 
 -- | SEARCH_FILES opcode. Input: @{ pattern: Text, path?: Text, max_results?:
 -- Int }@. The pattern must not start with @-@ (option injection). The
@@ -62,11 +62,26 @@ searchFilesOp _wsRoot policy maxResults selectable = UntrustedOpcode
             Left err -> pure (OpResult [TrpText (renderUntrustedErr err)] True
                               (object ["pattern" .= pat, "path" .= pth]))
             Right out -> do
-              let ls = take limit (T.lines out)
-                  count = length ls
-              let body = T.intercalate "\n" ls
-                  tail' = trailingExitTail out
-              pure (mkOpResult [TrpText body] False
+              -- The @[exit code: N]@ annotation is not a search result. Strip
+              -- it before counting lines: counting the raw text made a
+              -- no-match search report a result count of 2 (the empty line
+              -- plus the annotation).
+              let tail' = trailingExitTail out
+                  bodyOut = case T.stripSuffix tail' out of
+                    Just b | not (T.null tail') -> b
+                    _ -> out
+                  ls = take limit (T.lines bodyOut)
+                  code = exitCodeAt out
+                  -- rg: 0 = matches found, 1 = no matches, 2+ = a real error.
+                  -- On an error the text is rg's complaint, not matches, so
+                  -- the count is 0 either way.
+                  failed = maybe False (>= 2) code
+                  count = if failed then 0 else length ls
+                  noMatches = count == 0 && code == Just 1
+                  body
+                    | noMatches = "No matches found"
+                    | otherwise = T.intercalate "\n" ls
+              pure (mkOpResult [TrpText body] failed
                      (object ["pattern" .= pat, "path" .= pth, "result_count" .= count])
                      tail')
   }

@@ -68,30 +68,27 @@ spec = describe "ToolTally" $ do
       tallyOf none [use "a" "SHELL_EXEC"] [res "a" "was aborted by the user." True]
         `shouldBe` ToolTally 0 1
 
-    it "counts a non-zero exit as a failure and a zero exit as a success" $ do
+    it "counts a non-zero exit as a success: the command ran, that is not a failure" $ do
       tallyOf none [use "a" "SHELL_EXEC"] [res "a" "out\n[exit code: 2]" False]
-        `shouldBe` ToolTally 0 1
+        `shouldBe` ToolTally 1 0
       tallyOf none [use "a" "SHELL_EXEC"] [res "a" "out\n[exit code: 0]" False]
         `shouldBe` ToolTally 1 0
 
-    it "matches an exit annotation with trailing whitespace" $ do
+    it "counts grep's no-match exit (1) as a success, not a failure" $
+      tallyOf none [use "a" "SEARCH_FILES"] [res "a" "No matches found" False]
+        `shouldBe` ToolTally 1 0
+
+    it "counts a tool that could not run (126/127) as a failure, via is_error" $ do
+      tallyOf none [use "a" "SHELL_EXEC"] [res "a" "boom\n[exit code: 127]" True]
+        `shouldBe` ToolTally 0 1
+      tallyOf none [use "a" "SHELL_EXEC"] [res "a" "boom\n[exit code: 126]" True]
+        `shouldBe` ToolTally 0 1
+
+    it "ignores an exit annotation whatever its whitespace" $ do
       tallyOf none [use "a" "SHELL_EXEC"] [res "a" "boom\n[exit code: 7]\n" False]
-        `shouldBe` ToolTally 0 1
+        `shouldBe` ToolTally 1 0
       tallyOf none [use "a" "SHELL_EXEC"] [res "a" "boom\n[exit code: 7]  " False]
-        `shouldBe` ToolTally 0 1
-
-  describe "exitCodeAt" $ do
-    it "reads the trailing bracket" $ do
-      exitCodeAt "out\n[exit code: 2]" `shouldBe` Just 2
-      exitCodeAt "[exit code: 0]" `shouldBe` Just 0
-      exitCodeAt "out\n[exit code: 12]\n" `shouldBe` Just 12
-
-    it "is Nothing when the text does not end with the bracket" $ do
-      exitCodeAt "no code here" `shouldBe` Nothing
-      exitCodeAt "[exit code: 2]\nand more after" `shouldBe` Nothing
-      exitCodeAt "" `shouldBe` Nothing
-      exitCodeAt "[exit code: ]" `shouldBe` Nothing
-      exitCodeAt "[exit code: x]" `shouldBe` Nothing
+        `shouldBe` ToolTally 1 0
 
   describe "withTally and tallyFromMeta" $ do
     it "writes nothing when the batch counted no call" $
