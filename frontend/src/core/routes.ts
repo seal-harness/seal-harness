@@ -25,9 +25,9 @@ export type Route =
 
 export type AutomationSection = 'schedules' | 'channels'
 
-export type SettingsSection = 'agents' | 'skills' | 'providers' | 'repositories' | 'secrets' | 'access' | 'attachments' | 'appearance'
+export type SettingsSection = 'agents' | 'skills' | 'providers' | 'repositories' | 'secrets' | 'access' | 'attachments' | 'context' | 'appearance'
 
-const SETTINGS: readonly SettingsSection[] = ['agents', 'skills', 'providers', 'repositories', 'secrets', 'access', 'attachments', 'appearance']
+const SETTINGS: readonly SettingsSection[] = ['agents', 'skills', 'providers', 'repositories', 'secrets', 'access', 'attachments', 'context', 'appearance']
 
 /** The older top-level paths (`/agents`, `/cron`, …) and where they live now. */
 const OLD_SECTIONS: Record<string, Route> = {

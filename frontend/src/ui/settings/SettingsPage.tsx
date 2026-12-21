@@ -4,6 +4,7 @@ import { AccessPage } from './AccessPage'
 import { AgentsPage } from './AgentsPage'
 import { AppearancePage } from './AppearancePage'
 import { AttachmentsPage } from './AttachmentsPage'
+import { ContextPage } from './ContextPage'
 import { ProvidersPage } from './ProvidersPage'
 import { RepositoriesPage } from './RepositoriesPage'
 import { SecretsPage } from './SecretsPage'
@@ -28,6 +29,7 @@ export function SettingsPage({ section = 'agents' }: { section?: SettingsSection
     <main className="main" style={slim ? undefined : ROW} aria-label="Settings">
       <SettingsMenu active={section} />
       {section === 'attachments' ? <AttachmentsPage />
+        : section === 'context' ? <ContextPage />
         : section === 'appearance' ? <AppearancePage />
         : page && known ? <TwoSteps key={section} label={known}>{page}</TwoSteps>
         : <EditorEmpty text={known ? '' : 'This part of the settings is not in the new app yet.'} />}

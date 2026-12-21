@@ -35,6 +35,7 @@ import qualified Seal.Gateway.ApiTranscriptOwnMetaSpec
 import qualified Seal.Gateway.MediaTypeSpec
 import qualified Seal.Gateway.AttachmentsSpec
 import qualified Seal.Gateway.AttachmentSettingsSpec
+import qualified Seal.Gateway.ContextSettingsSpec
 import qualified Seal.AttachmentSpec
 import qualified Seal.Gateway.BroadcastSpec
 import qualified Seal.Gateway.EntryCursorSpec
@@ -278,6 +279,7 @@ import qualified Seal.Agent.ImagesSpec
 import qualified Seal.Agent.StreamTimeoutSpec
 
 import qualified Seal.Agent.ContextTruncationSpec
+import qualified Seal.Agent.ContextWarningSpec
 import qualified Seal.ISA.DispatchSpec
 import qualified Seal.RepoDiscoverySpec
 import qualified Seal.ISA.IntegrationSpec
@@ -367,6 +369,7 @@ specs = do
   Seal.Gateway.MediaTypeSpec.spec
   Seal.Gateway.AttachmentsSpec.spec
   Seal.Gateway.AttachmentSettingsSpec.spec
+  Seal.Gateway.ContextSettingsSpec.spec
   Seal.AttachmentSpec.spec
   Seal.Gateway.ApiIntegrationSpec.spec
   Seal.Gateway.AgentIntegrationSpec.spec
@@ -613,6 +616,7 @@ specs = do
   Seal.Agent.StreamTimeoutSpec.spec
 
   Seal.Agent.ContextTruncationSpec.spec
+  Seal.Agent.ContextWarningSpec.spec
   Seal.ISA.DispatchSpec.spec
   Seal.ISA.IntegrationSpec.spec
   Seal.ISA.Ops.HumanSpec.spec
