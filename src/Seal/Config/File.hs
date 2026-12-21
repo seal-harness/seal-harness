@@ -269,6 +269,11 @@ data ProviderConfig = ProviderConfig
     -- ^ Models the operator frequently uses with this provider. Surfaced as
     -- suggestions in the "new tab" model combobox; a free-form model id is
     -- still accepted. Absent means no suggestions.
+  , pcProviderType :: Maybe Text
+    -- ^ The implementation a named instance runs: @"ollama"@ or
+    -- @"openai-compatible"@. Absent means @"openai-compatible"@ — the
+    -- pre-existing meaning of a custom name. Ignored for a built-in name,
+    -- whose kind its name already fixes.
   } deriving stock (Eq, Show)
 
 -- | The @[retrieval]@ section: Dynamic Retrieval tuning. Every field is
@@ -365,7 +370,7 @@ data EmbeddingConfig = EmbeddingConfig
   } deriving stock (Eq, Show)
 
 emptyProviderConfig :: ProviderConfig
-emptyProviderConfig = ProviderConfig Nothing Nothing Nothing
+emptyProviderConfig = ProviderConfig Nothing Nothing Nothing Nothing
 
 -- | The @[web]@ section: web tool configuration. Every field is optional;
 -- a missing key decodes as 'Nothing' and the resolved default applies at
@@ -583,6 +588,7 @@ providerConfigCodec = ProviderConfig
   <$> Toml.dioptional (Toml.text "default_model") .= pcDefaultModel
   <*> Toml.dioptional (Toml.text "base_url")      .= pcBaseUrl
   <*> Toml.dioptional (arrayOfText "models")      .= pcModels
+  <*> Toml.dioptional (Toml.text "provider_type") .= pcProviderType
 
 -- | Bidirectional tomland codec for the @[tool_timeout]@ section. Every
 -- field is optional at the TOML layer; a missing key decodes as 'Nothing'

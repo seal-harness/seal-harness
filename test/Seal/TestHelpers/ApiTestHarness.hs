@@ -146,8 +146,8 @@ import Seal.Cron.Store (CronStore (..))
 -- "no probe result yet" value and is the one state the frontend renders as an
 -- empty readiness slot, so existing assertions about the auth badge keep
 -- passing unchanged (design test 34).
-noOllamaReadiness :: IO OllamaReadiness
-noOllamaReadiness = pure RdPending
+noOllamaReadiness :: Text -> IO OllamaReadiness
+noOllamaReadiness _ = pure RdPending
 
 -- | A pure 'CronStore' stub for ApiDeps literals that don't exercise cron.
 stubCronStore :: CronStore

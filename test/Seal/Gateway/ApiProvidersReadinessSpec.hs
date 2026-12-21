@@ -33,7 +33,7 @@ specWith sharedStateDir = do
       -- so the wire shape can be asserted (tests 9/10/11/31/32).
       mkAppWithReadiness r = do
         d <- mkDepsFor mkPaths
-        pure (apiApp d { adOllamaReadiness = pure r })
+        pure (apiApp d { adOllamaReadiness = \_ -> pure r })
 
   describe "readiness on the wire (tests 9-11, 30-33b)" $ do
 
@@ -171,7 +171,7 @@ specWith sharedStateDir = do
         ensureConfigRepo cfgRoot
         vault <- makeFakeVaultRuntime []
         deps <- mkProviderTestDeps tmp cfgRoot vault
-        let app = apiApp deps { adOllamaReadiness = pure RdNoModels }
+        let app = apiApp deps { adOllamaReadiness = \_ -> pure RdNoModels }
         req <- testWithBody methodPut ["api", "providers", "ollama"]
           (A.encode (A.object ["default_model" .= ("llama3.2" :: T.Text)]))
         (status, body) <- runAppBody app req
@@ -190,7 +190,7 @@ specWith sharedStateDir = do
         ensureConfigRepo cfgRoot
         vault <- makeFakeVaultRuntime []
         deps <- mkProviderTestDeps tmp cfgRoot vault
-        let app = apiApp deps { adOllamaReadiness = pure RdNotRunning }
+        let app = apiApp deps { adOllamaReadiness = \_ -> pure RdNotRunning }
         (status, body) <- runAppBody app (testRequest methodDelete ["api", "providers", "anthropic"])
         status `shouldBe` 204
         -- The bodiless 204 is asserted explicitly: DELETE returns noContent,

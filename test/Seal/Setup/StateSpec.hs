@@ -241,8 +241,8 @@ spec = describe "Seal.Setup.State" $ do
     it "providerCards name the model a new session would use and the configured address" $ do
       -- Positional: the card and the config share field names. Default model,
       -- address, frequent models.
-      let ollamaCfg = ProviderConfig Nothing (Just "http://gpu-box:11434") Nothing
-          anthropicCfg = ProviderConfig (Just "claude-haiku-4-5") Nothing Nothing
+      let ollamaCfg = ProviderConfig Nothing (Just "http://gpu-box:11434") Nothing Nothing
+          anthropicCfg = ProviderConfig (Just "claude-haiku-4-5") Nothing Nothing Nothing
       state <- deriveSetupState
         (emptySetupInputs fakePaths)
           { siRuntime = defaultRuntimeConfig
@@ -337,7 +337,7 @@ spec = describe "Seal.Setup.State" $ do
             , siIdentityReadable = Just True
             , siRuntime = defaultRuntimeConfig
                 { rcDefaultProvider = Just "anthropic"
-                , rcProviders = Map.fromList [("anthropic", ProviderConfig Nothing Nothing Nothing)]
+                , rcProviders = Map.fromList [("anthropic", ProviderConfig Nothing Nothing Nothing Nothing)]
                 }
             -- Reaching this would decrypt, i.e. ask for a touch.
             , siConfiguredProviders =
