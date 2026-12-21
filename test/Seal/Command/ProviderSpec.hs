@@ -116,7 +116,7 @@ spec = do
         vh <- makeFakeVault [("ANTHROPIC_API_KEY", "sk")]
         pr <- mkPR cfgPath (Just vh)
         (fc, caps) <- makeFakeCaps []
-        runProv pr { prOllamaReadiness = pure RdNotRunning } ["list"] caps
+        runProv pr { prOllamaReadiness = \_ -> pure RdNotRunning } ["list"] caps
         sent <- getSent fc
         T.unlines sent `shouldSatisfy` ("Not Running" `T.isInfixOf`)
 
@@ -126,7 +126,7 @@ spec = do
         vh <- makeFakeVault [("ANTHROPIC_API_KEY", "sk")]
         pr <- mkPR cfgPath (Just vh)
         (fc, caps) <- makeFakeCaps []
-        runProv pr { prOllamaReadiness = pure RdPending } ["list"] caps
+        runProv pr { prOllamaReadiness = \_ -> pure RdPending } ["list"] caps
         sent <- getSent fc
         let ollamaLines = [l | l <- sent, "ollama" `T.isInfixOf` l]
         length ollamaLines `shouldBe` 1
@@ -143,7 +143,7 @@ spec = do
         vh <- makeFakeVault [("ANTHROPIC_API_KEY", "sk")]
         pr <- mkPR cfgPath (Just vh)
         (fc, caps) <- makeFakeCaps []
-        runProv pr { prOllamaReadiness = pure RdNotRunning } ["list"] caps
+        runProv pr { prOllamaReadiness = \_ -> pure RdNotRunning } ["list"] caps
         sent <- getSent fc
         let anthropicLines = [l | l <- sent, "anthropic" `T.isInfixOf` l]
         length anthropicLines `shouldBe` 1

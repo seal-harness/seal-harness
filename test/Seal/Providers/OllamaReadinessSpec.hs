@@ -228,6 +228,55 @@ spec = describe "Seal.Providers.OllamaReadiness" $ do
         (Right [OllamaTag "a" Nothing Nothing]))
         `shouldBe` RdReady 1
 
+  -- Decisions taken 1 + design §5.4: for a host that is NOT this machine,
+  -- RAM is not evidence. This machine's readTotalRam must not decide whether a
+  -- remote daemon's model fits — the answer would be a claim about a machine
+  -- Seal has never measured.
+  describe "10/11: the RAM-fit claim is withheld for a remote host (D1, §5.4)" $ do
+
+    it "10: OhOtherHost with tags that would not fit HERE is RdReady, never RdNoFittingModel" $
+      classifyOllamaReadiness
+        (probe OhOtherHost (Right [OllamaTag "huge" (Just 51_000_000_000) Nothing]) False)
+          { opTotalRam = Just 16_000_000_000 }
+        `shouldBe` RdReady 1
+
+    it "10b: with several oversized tags on a remote host the count is still all of them" $
+      classifyOllamaReadiness
+        (probe OhOtherHost (Right [ OllamaTag "a" (Just 51_000_000_000) Nothing
+                                  , OllamaTag "b" (Just 90_000_000_000) Nothing ]) False)
+          { opTotalRam = Just 16_000_000_000 }
+        `shouldBe` RdReady 2
+
+    -- The guard: the SAME tags on the default loopback still produce the
+    -- advisory "No model fits" (today's behaviour must not change).
+    it "11: the same tags on the default loopback still say RdNoFittingModel" $
+      classifyOllamaReadiness
+        (probe OhDefaultLoopback (Right [OllamaTag "huge" (Just 51_000_000_000) Nothing]) True)
+          { opTotalRam = Just 16_000_000_000 }
+        `shouldBe` RdNoFittingModel
+
+    it "11 (guard): an OhLoopback address keeps the RAM-fit judgement too" $
+      classifyOllamaReadiness
+        (probe OhLoopback (Right [OllamaTag "huge" (Just 51_000_000_000) Nothing]) True)
+          { opTotalRam = Just 16_000_000_000 }
+        `shouldBe` RdNoFittingModel
+
+    -- Amendment A1: a remote refusal is RdUnknown — never a verdict about a
+    -- machine Seal cannot see.
+    it "11b: an OhOtherHost refusal is RdUnknown, never RdNotRunning or RdNotInstalled" $ do
+      classifyOllamaReadiness
+        (probe OhOtherHost (Left OpeRefused) True) `shouldBe` RdUnknown
+      classifyOllamaReadiness
+        (probe OhOtherHost (Left OpeRefused) False) `shouldBe` RdUnknown
+
+    -- A remote host with a known-fitting model is unaffected (the withholding
+    -- only removes a NEGATIVE claim).
+    it "10c: a remote host whose model does fit still reports RdReady" $
+      classifyOllamaReadiness
+        (probe OhOtherHost (Right [OllamaTag "small" (Just 1_000_000_000) Nothing]) False)
+          { opTotalRam = Just 16_000_000_000 }
+        `shouldBe` RdReady 1
+
   describe "14/18: unknown RAM never produces a claim (D5.3)" $ do
 
     it "14: models exist, RAM unknown -> RdReady (assume usable)" $

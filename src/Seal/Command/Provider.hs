@@ -86,11 +86,11 @@ data ProviderRuntime = ProviderRuntime
   , prVault       :: VaultRuntime
   , prManager     :: Manager
   , prCallCounter :: IORef Int
-  , prOllamaReadiness :: IO OllamaReadiness
-    -- ^ The observed Ollama readiness for @\/provider list@. The TUI runs in a
-    -- separate process and cannot share the gateway's cache, so the TUI builds
-    -- its own inline probes here (design D6.3); tests substitute
-    -- @pure RdPending@ so no spec touches the network or the real PATH.
+  , prOllamaReadiness :: Text -> IO OllamaReadiness
+    -- ^ The observed Ollama readiness for @\/provider list@, BY NAME. The TUI
+    -- runs in a separate process and cannot share the gateway's cache, so the
+    -- TUI builds its own inline probes here (design D6.3); tests substitute
+    -- @\_ -> pure RdPending@ so no spec touches the network or the real PATH.
   }
 
 providerCommandSpec :: ProviderRuntime -> CommandSpec
@@ -279,7 +279,7 @@ providerReadinessSegment :: ProviderRuntime -> KnownProvider -> IO Text
 providerReadinessSegment pr kp
   | providerLabel kp /= "ollama" = pure ""
   | otherwise = do
-      st <- prOllamaReadiness pr
+      st <- prOllamaReadiness pr (providerLabel kp)
       let txt = readinessText st
       pure (if T.null txt then "" else " — " <> txt)
 
