@@ -138,9 +138,9 @@ data SetupDeps = SetupDeps
   , sdRepoBranches    :: SourceRepo -> IO (Either VaultError BranchesResult)
   , sdRecordLocalExecution :: Bool -> IO (Either Text (Either LocalExecutionRefusal Bool))
     -- ^ The only writer of the setup wizard's one-time local-execution record:
-    -- 'updateAllowLocalhostSection' with the reached-machine check inside its
-    -- callback, plus the running gateway's view of the new value. 'Left' is a
-    -- write failure; 'Right (Left refusal)' is the callback's refusal.
+    -- 'updateAllowLocalhostSection', plus the running gateway's view of the new
+    -- value. 'Left' is a write failure; 'Right (Left refusal)' is the
+    -- callback's refusal.
     -- ^ The branches of a repository and its default one
     -- (@GET \/api\/repos\/:id\/branches@), from the same probe. 'Left'
     -- when nothing could be sent.
@@ -192,7 +192,7 @@ stubSetupDeps = SetupDeps
   , sdListedModels = noListedModels
   , sdCheckRepo = \_ -> pure (Left VaultLocked)
   , sdRepoBranches = \_ -> pure (Left VaultLocked)
-  , sdRecordLocalExecution = \_ -> pure (Right (Left LocalExecutionNoMachine))
+  , sdRecordLocalExecution = \_ -> pure (Right (Left LocalExecutionRecorded))
   }
   where
     stubError = ProvisionInvalidInput "stub setup deps"
@@ -615,9 +615,9 @@ reopenConfigured env sec recipient identity = do
 -- 200 @{allow_localhost, local_execution_recorded, default_machine}@; 400 a
 -- malformed body; 403 a non-person caller — the access-control middleware
 -- refuses the per-run service token on this path (@personOnlyPaths@), and the
--- @none@-mode gateway has no middleware at all; 409 already recorded; 422 no
--- reached machine for @false@; 422 the hardened build for @true@; 500 a write
--- failure, with a FIXED sentence (never the writer's text, which names a path).
+-- @none@-mode gateway has no middleware at all; 409 already recorded; 422 the
+-- hardened build for @true@; 500 a write failure, with a FIXED sentence (never
+-- the writer's text, which names a path).
 --
 -- Turning local execution off with no machine the default makes the
 -- lowest-named reached machine the default, in the same request: with no
@@ -649,10 +649,6 @@ handleSetupLocalExecution env req
                       pure (setupErrCode status409 ErrSetupRecorded
                         "the local-execution choice has already been recorded"
                         (Just "change allow_localhost in ~/.seal/security.toml and restart seal serve"))
-                    Right (Left LocalExecutionNoMachine) ->
-                      pure (setupErrCode status422 ErrNoWorkingMachine
-                        "add a machine and test it first: with local execution off, sessions can only run on a machine Seal has reached"
-                        Nothing)
                     Right (Right recorded) -> do
                       promoted <- if recorded then pure (Right Nothing)
                         else promoteDefault (sePaths env)
@@ -672,7 +668,7 @@ handleSetupLocalExecution env req
 -- | With local execution turned off and no machine the default, name the
 -- lowest-named REACHED machine the default so new sessions have somewhere to
 -- run. A default already set is left alone; so is an install with no reached
--- machine (the writer refuses that case before this runs).
+-- machine.
 promoteDefault :: SealPaths -> IO (Either Text (Maybe Text))
 promoteDefault paths = do
   loaded <- loadMachinesConfig paths

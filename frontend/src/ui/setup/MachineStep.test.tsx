@@ -23,7 +23,7 @@ function show(over: Props = {}, route: (req: HttpRequest) => HttpResponse | null
     const [choice, setChoice] = useState<boolean | null>(over.choice ?? null)
     return (
       <MachineStep rail={rail} step={{ id: 'machines', required: false, status: 'pending', code: 'no_machines', detail: 'Optional: add a remote machine.', actions: ['configure'] }}
-        reach={0} allowLocalhost hardened={false} recorded={false} busy={false} failure={null} defaultFailed={false} choice={choice}
+        reach={0} allowLocalhost={false} hardened={false} recorded={false} busy={false} failure={null} defaultFailed={false} choice={choice}
         onRecord={(a) => calls.record.push(a)} onStage={(a) => { setChoice(a); calls.stage.push(a) }}
         onAdded={() => { calls.added++ }} onContinue={() => { calls.cont++ }} onSkip={() => { calls.skip++ }}
         onReopen={() => { calls.reopen++ }} onReload={() => { calls.reload++ }}
@@ -36,48 +36,47 @@ function show(over: Props = {}, route: (req: HttpRequest) => HttpResponse | null
 
 it('E1: the risky answer carries the Notice and the Not recommended pill, unpicked', () => {
   show()
-  expect(screen.getByText('Running commands on this machine is not isolated')).toBeVisible()
-  expect(screen.getByText(/Commands run beside Seal itself/)).toBeVisible()
+  expect(screen.getByText('Executing models’ code on this machine is unsafe')).toBeVisible()
+  expect(screen.getByText(/mistakes made by the AI to delete or corrupt important data/)).toBeVisible()
   expect(screen.getByText('Not recommended')).toBeVisible()
 })
 
-it('E2: "Only on the machines you add" is disabled with a reason until a machine is reached', () => {
-  show({ reach: 0 })
-  const only = screen.getByRole('radio', { name: /Only on the machines/ })
-  expect(only).toBeDisabled()
-  expect(screen.getByText(/Add a machine and test it first/)).toBeVisible()
+it('E2: both answers are selectable even with no machine reached', () => {
+  const t = show()
+  const no = screen.getByRole('radio', { name: /only on the machines you add/ })
+  expect(no).toBeEnabled()
+  fireEvent.click(no)
+  expect(t.calls.stage).toContain(false)
 })
 
-it('E3: with a reached machine both answers are selectable, and Record sends the staged answer', () => {
-  const t = show({ reach: 1 })
-  const only = screen.getByRole('radio', { name: /Only on the machines/ })
-  expect(only).toBeEnabled()
-  fireEvent.click(only)
-  expect(t.calls.stage).toContain(false)
+it('E3: Record sends the staged answer', () => {
+  const t = show()
+  const no = screen.getByRole('radio', { name: /only on the machines you add/ })
+  fireEvent.click(no)
   fireEvent.click(screen.getByRole('button', { name: 'Record this choice' }))
   expect(t.calls.record).toEqual([false])
 })
 
 it('E4: Record is disabled until an answer is chosen', () => {
-  show({ reach: 1 })
+  show()
   expect(screen.getByRole('button', { name: 'Record this choice' })).toBeDisabled()
 })
 
 it('E5: once recorded the card is static text and the button is gone', () => {
-  show({ recorded: true, allowLocalhost: false, reach: 1 })
+  show({ recorded: true, allowLocalhost: false })
   expect(screen.queryByRole('button', { name: 'Record this choice' })).toBeNull()
   expect(screen.getByText(/Recorded: commands run only on the machines you add/)).toBeVisible()
 })
 
 it('E6: a hardened build offers only the remote answer', () => {
-  show({ hardened: true, reach: 1 })
+  show({ hardened: true })
   expect(screen.getByText(/This build has no local executor/)).toBeVisible()
   expect(screen.queryByRole('radio')).toBeNull()
 })
 
 it('E7: a refusal is an alert, and a vault-closed failure offers Reopen the vault', () => {
   const failure: ApiError = { kind: 'refused', message: 'the vault is locked', code: 'vault_locked' }
-  const t = show({ reach: 1, failure })
+  const t = show({ failure })
   expect(screen.getByRole('alert')).toHaveTextContent('the vault is locked')
   fireEvent.click(screen.getByRole('button', { name: 'Reopen the vault' }))
   expect(t.calls.reopen).toBe(1)
@@ -114,6 +113,33 @@ it('E11: the machine list is loaded on entry so the duplicate-name check is live
   await waitFor(() => expect(t.seen.some((q) => q.path === '/api/machines')).toBe(true))
 })
 
+it('E11b: Not now with local execution disabled and no reached machine asks for confirmation', () => {
+  const t = show({ recorded: true, allowLocalhost: false })
+  fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+  expect(screen.getByRole('dialog')).toHaveTextContent('You will not be able to run any tool calls')
+  expect(t.calls.skip).toBe(0)
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(t.calls.skip).toBe(0)
+  fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Continue without a machine' }))
+  expect(t.calls.skip).toBe(1)
+})
+
+it('E11c: Not now with local execution disabled but a reached machine skips directly', () => {
+  const t = show({ recorded: true, allowLocalhost: false, reach: 1 })
+  fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(t.calls.skip).toBe(1)
+})
+
+it('E11d: a staged answer that was not recorded leaves local execution allowed, so Not now does not warn', () => {
+  const t = show({ choice: false, recorded: false })
+  fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(t.calls.skip).toBe(1)
+})
+
 it('E12: a duplicate name is refused before anything is sent', async () => {
   const taken = { name: 'taken', host: null, user: null, port: null, workspace: null, is_default: false, is_local: false, selectable: true, reason: null, summary: null }
   const t = show({}, (req) => req.path === '/api/machines'
@@ -127,7 +153,7 @@ it('E12: a duplicate name is refused before anything is sent', async () => {
   expect(t.seen.filter((q) => q.method === 'POST')).toEqual([])
 })
 
-// ── Adding a machine: the save, then the test that makes it "reached" ──────
+// ── Adding a machine: the save, then the test of the stored row ────────────
 
 const detail = (name: string, auth: 'password' | null = null) => ({
   name, host: 'h.example.test', user: 'seal', port: 22, workspace: '/srv', is_default: false, is_local: false,
@@ -149,7 +175,7 @@ const fillForm = () => {
   fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: '/srv' } })
 }
 
-it('E13: a machine added in the wizard is tested again once saved, so it counts as reached', async () => {
+it('E13: a machine added in the wizard is tested again once saved', async () => {
   const t = show({}, addRoute(true))
   fillForm()
   // The form's own Test connection passes first; then Add is allowed.
@@ -169,6 +195,9 @@ it('E13: a machine added in the wizard is tested again once saved, so it counts 
   await waitFor(() => expect(t.calls.added).toBe(1))
   await waitFor(() => expect(screen.getByRole('list', { name: 'Machines you added' })).toHaveTextContent('builder'))
   expect(screen.getByRole('list', { name: 'Machines you added' })).not.toHaveTextContent('could not reach it again')
+  // After a machine is added the way on is Continue: Not now is redundant.
+  expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: 'Not now' })).toBeNull()
 })
 
 it('E14: when the post-save test fails, the machine stays added and the page says so', async () => {

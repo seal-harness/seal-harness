@@ -55,7 +55,7 @@ import Seal.Config.Paths
 import Seal.Config.Security
   ( CredentialFileConfig (..), SecurityConfig (..), UntrustedExecFileConfig (..)
   , LocalExecutionRefusal (..), WriteMode (..), allowLocalhostFromSecurity
-  , defaultSecurityConfig, loadSecurityConfig, restoreUntrustedExecSection
+  , defaultSecurityConfig, loadSecurityConfig
   , saveSecurityConfig, updateAllowLocalhostSection, updateVaultKeySection )
 import Seal.Core.Types (ModelId (..), mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp, unreadableSecurityConfig)
@@ -398,7 +398,7 @@ spec = describe "Seal.Gateway.Setup API" $ do
 #if defined(REMOTE_ONLY_UNTRUSTED)
     -- A hardened build can only record "no local": allow=true is refused.
     it "200: records allow_localhost false with the marker" $
-      withHarness defaultHarness { hcReached = 1 } $ \h -> do
+      withHarness defaultHarness $ \h -> do
         (status, _, body) <- runAppBody (hApp h)
           =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": false}"
         statusCode status `shouldBe` 200
@@ -433,7 +433,7 @@ spec = describe "Seal.Gateway.Setup API" $ do
     -- DoD 7: the running gateway sees the choice without a restart, so the
     -- new-machine picker stops offering `local`.
     it "the machine list stops offering local in the same process" $
-      withHarness defaultHarness { hcReached = 1 } $ \h -> do
+      withHarness defaultHarness $ \h -> do
         (_, _, listBefore) <- runAppBody (hApp h) =<< getReq "/api/machines" []
         listBefore `shouldSatisfy` contains "\"is_local\":true"
         r <- runApp (hApp h)
@@ -446,7 +446,7 @@ spec = describe "Seal.Gateway.Setup API" $ do
     -- machine the default, in the same request — with no default and no
     -- `local`, a new session would fail with MachineDefaultUnset.
     it "turning local off with no default names a reached machine the default" $
-      withHarness defaultHarness { hcReached = 1 } $ \h -> do
+      withHarness defaultHarness $ \h -> do
         -- One reached machine, no default.
         writeFile (machinesFilePath (hPaths h)) $ unlines
           [ "[machines.builder]"
@@ -462,19 +462,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         raw <- BL.readFile (machinesFilePath (hPaths h))
         raw `shouldSatisfy` contains "default = \"builder\""
 
-    -- WU-3: a machine deleted between the write and the re-check must not leave
-    -- local off with nothing to run on: the section is restored and the answer
-    -- is 422 no_working_machine.
-    it "a machine deleted mid-request restores the section and answers 422" $
-      withHarness defaultHarness { hcDeleteAfterWrite = True } $ \h -> do
-        (status, _, body) <- runAppBody (hApp h)
-          =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": false}"
-        statusCode status `shouldBe` 422
-        body `shouldSatisfy` contains "\"code\":\"no_working_machine\""
-        -- The previous section is back: no marker, so the choice can be made again.
-        Right sec <- loadSecurityConfig (securityFilePath (hPaths h))
-        fmap uefcLocalExecutionRecorded (scUntrustedExec sec) `shouldBe` Nothing
-
     it "400: a malformed body or a missing field" $
       withHarness defaultHarness $ \h -> do
         r1 <- runApp (hApp h) =<< postJson "/api/setup/local-execution" [] "not json"
@@ -483,7 +470,7 @@ spec = describe "Seal.Gateway.Setup API" $ do
         statusCode (responseStatus r2) `shouldBe` 400
 
     it "409: the second call is refused and the file is unchanged" $
-      withHarness defaultHarness { hcReached = 1 } $ \h -> do
+      withHarness defaultHarness $ \h -> do
         r1 <- runApp (hApp h) =<< postJson "/api/setup/local-execution" [] firstBody
         statusCode (responseStatus r1) `shouldBe` 200
         wasOnDisk <- TIO.readFile (securityFilePath (hPaths h))
@@ -494,15 +481,15 @@ spec = describe "Seal.Gateway.Setup API" $ do
         body2 `shouldSatisfy` contains "security.toml"
         TIO.readFile (securityFilePath (hPaths h)) `shouldReturn` wasOnDisk
 
-    it "422 no_working_machine: allow=false with nothing reached" $
+    it "200: allow=false is recorded even with nothing reached" $
       withHarness defaultHarness $ \h -> do
         (status, _, body) <- runAppBody (hApp h)
           =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": false}"
-        statusCode status `shouldBe` 422
-        body `shouldSatisfy` contains "\"code\":\"no_working_machine\""
-        -- Nothing was recorded.
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` hasBoolField "allow_localhost" False
+        body `shouldSatisfy` hasBoolField "local_execution_recorded" True
         Right sec <- loadSecurityConfig (securityFilePath (hPaths h))
-        fmap uefcLocalExecutionRecorded (scUntrustedExec sec) `shouldBe` Nothing
+        scUntrustedExec sec `shouldBe` Just (UntrustedExecFileConfig False True)
 
     it "500: a write failure answers with a fixed sentence carrying no path" $
       withHarness defaultHarness { hcRecordFails = True } $ \h -> do
@@ -738,13 +725,8 @@ data HarnessConfig = HarnessConfig
     -- ^ What the repo registry handle answers. 'Left' is an unreadable file.
   , hcSecurityUnreadable :: Bool
     -- ^ The gateway's security config read answers 'Left' (fail-closed test).
-  , hcReached :: Int
-    -- ^ How many machines the record callback treats as reached.
   , hcRecordFails :: Bool
     -- ^ The local-execution writer fails (the 500 test).
-  , hcDeleteAfterWrite :: Bool
-    -- ^ The machine disappears between the write and the re-check (the
-    -- delete-race case): the first check sees it, the re-check does not.
   }
 
 defaultHarness :: HarnessConfig
@@ -762,9 +744,7 @@ defaultHarness = HarnessConfig
   , hcKeyCheck = KeyProvenByList
   , hcRepos = Right []
   , hcSecurityUnreadable = False
-  , hcReached = 0
   , hcRecordFails = False
-  , hcDeleteAfterWrite = False
   }
 
 data Harness = Harness
@@ -1190,43 +1170,27 @@ fakeMeta =
        Nothing
        (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False
 
--- | The real writer, with the reached count the harness config names: the same
--- shape Serve wires (the recorded check and the reached check inside the
--- writer's callback).
+-- | The real writer, with the failure flag the harness config names: the same
+-- shape Serve wires (the recorded check inside the writer's callback).
 recordLocalExecution
   :: HarnessConfig -> SealPaths -> IORef (Either Text SecurityConfig)
   -> Bool -> IO (Either Text (Either LocalExecutionRefusal Bool))
 recordLocalExecution config paths secRef allow
   | hcRecordFails config = pure (Left "could not write /home/someone/.seal/security.toml")
   | otherwise = do
-      loadedBefore <- loadSecurityConfig (securityFilePath paths)
-      let previous = case loadedBefore of
-            Right sec0 -> scUntrustedExec sec0
-            Left _ -> Nothing
-          reachedFirst = hcReached config > 0 || hcDeleteAfterWrite config
-          decide cfg = case scUntrustedExec cfg of
+      let decide cfg = case scUntrustedExec cfg of
             Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
-            _ | not allow && not reachedFirst -> Left LocalExecutionNoMachine
             _ -> Right allow
       written <- updateAllowLocalhostSection (securityFilePath paths) decide
       case written of
         Left err -> pure (Left err)
         Right (Left r) -> pure (Right (Left r))
         Right (Right value) -> do
-          -- The delete race: hcDeleteAfterWrite makes the re-check see zero
-          -- reached machines, so the writer must restore the previous section
-          -- and refuse with no_working_machine.
-          let stillReached = if hcDeleteAfterWrite config then 0 else hcReached config
-          if not value && stillReached == 0
-            then do
-              _ <- restoreUntrustedExecSection (securityFilePath paths) previous
-              pure (Right (Left LocalExecutionNoMachine))
-            else do
-              loaded <- loadSecurityConfig (securityFilePath paths)
-              case loaded of
-                Right fresh -> writeIORef secRef (Right fresh)
-                Left _ -> pure ()
-              pure (Right (Right value))
+          loaded <- loadSecurityConfig (securityFilePath paths)
+          case loaded of
+            Right fresh -> writeIORef secRef (Right fresh)
+            Left _ -> pure ()
+          pure (Right (Right value))
 
 -- | The answer a build can record: a hardened build refuses @true@.
 #if defined(REMOTE_ONLY_UNTRUSTED)

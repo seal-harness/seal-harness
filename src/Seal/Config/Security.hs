@@ -59,7 +59,6 @@ module Seal.Config.Security
   , updateVaultKeySection
   , LocalExecutionRefusal (..)
   , updateAllowLocalhostSection
-  , restoreUntrustedExecSection
   , clearAccessControlSection
   , gatewayConfigFromSecurity
   , writeSecretFile
@@ -778,9 +777,6 @@ data LocalExecutionRefusal
   = LocalExecutionRecorded
     -- ^ The marker is already on disk: the choice was made once and cannot be
     -- changed from the web app again.
-  | LocalExecutionNoMachine
-    -- ^ Turning local execution off with no machine Seal actually reached would
-    -- leave every session with nowhere to run.
   deriving stock (Eq, Show)
 
 -- | Record the setup wizard's one-time local-execution choice, and nothing
@@ -823,39 +819,6 @@ updateAllowLocalhostSection path f = withMVar securityWriteLock $ \_ -> do
                 fmap (>> Right (Right allow))
                   (saveSecurityConfig path newCfg PreserveCredentials)
           _ -> pure (Left "refusing to write security.toml: the encoded document does not round-trip the local-execution record")
-  where
-    reDecode encoded = case Toml.parse encoded of
-      Left _     -> Nothing
-      Right toml -> case Toml.runTomlCodec securityConfigCodec toml of
-        Success c -> Just c
-        Failure _ -> Nothing
-
--- | Put the @[untrusted_execution]@ section back exactly as it was. The only
--- caller is the setup route's delete-race rollback: the choice was written, a
--- concurrent delete took the last reached machine between the write and the
--- re-check, and the whole section must go back to its pre-request value (marker
--- included, or not included). Same lock and round-trip assertion as the writer.
-restoreUntrustedExecSection
-  :: FilePath -> Maybe UntrustedExecFileConfig -> IO (Either Text ())
-restoreUntrustedExecSection path previous = withMVar securityWriteLock $ \_ -> do
-  loaded <- loadSecurityConfig path
-  case loaded of
-    Left err -> pure (Left err)
-    Right cfg -> do
-      let newCfg = cfg { scUntrustedExec = previous }
-          encoded = Toml.encode securityConfigCodec newCfg
-      case reDecode encoded of
-        Just roundTripped
-          | scUntrustedExec roundTripped == previous
-          , scAccessControl roundTripped == scAccessControl cfg
-          , scGateway       roundTripped == scGateway cfg
-          , scVaultPath     roundTripped == scVaultPath cfg
-          , scVaultUnlock   roundTripped == scVaultUnlock cfg
-          , scVaultRecipient roundTripped == scVaultRecipient cfg
-          , scVaultIdentity roundTripped == scVaultIdentity cfg
-          , scVaultKeyType  roundTripped == scVaultKeyType cfg ->
-              saveSecurityConfig path newCfg PreserveCredentials
-        _ -> pure (Left "refusing to restore security.toml: the encoded document does not round-trip the section")
   where
     reDecode encoded = case Toml.parse encoded of
       Left _     -> Nothing

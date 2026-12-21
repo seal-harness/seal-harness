@@ -648,7 +648,7 @@ it('M4b: a second Record while one is in flight sends one request', async () => 
 })
 
 it('M5: each server refusal code is kept for the page to word', async () => {
-  for (const [status, code] of [[422, 'no_working_machine'], [422, 'hardened_build'], [500, 'internal']] as const) {
+  for (const [status, code] of [[422, 'hardened_build'], [500, 'internal']] as const) {
     const t = atMachines((req) =>
       req.path === '/api/setup/local-execution' ? { status, body: { error: 'x', code } } : null)
     await t.flow.reload()

@@ -20,7 +20,6 @@
   "vault_not_open",
   "stale_version",
   "setup_recorded",
-  "no_working_machine",
   "hardened_build",
   "key_passphrase_required"
 ]

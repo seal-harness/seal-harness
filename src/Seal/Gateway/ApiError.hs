@@ -58,8 +58,6 @@ data ApiErrorCode
     -- since; nothing was saved.
   | ErrSetupRecorded
     -- ^ Setup: the local-execution choice has already been recorded once.
-  | ErrNoWorkingMachine
-    -- ^ Setup: turning local execution off needs a machine Seal has reached.
   | ErrHardenedBuild
     -- ^ Setup: this remote-only-untrusted build has no local executor.
   | ErrKeyPassphraseRequired
@@ -92,7 +90,6 @@ apiErrorCodeText = \case
   ErrVaultNotOpen -> "vault_not_open"
   ErrStaleVersion -> "stale_version"
   ErrSetupRecorded -> "setup_recorded"
-  ErrNoWorkingMachine -> "no_working_machine"
   ErrHardenedBuild -> "hardened_build"
   ErrKeyPassphraseRequired -> "key_passphrase_required"
 

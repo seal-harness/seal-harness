@@ -43,11 +43,10 @@ test('first-run setup — passkey, vault, then a local provider', async ({ page 
   // ── Machine: the optional fourth page. Not now is a first-class way on ──
   await expect(page.getByRole('heading', { level: 1, name: 'Add a machine' })).toBeVisible({ timeout: 20_000 })
   // The one-time local-execution question is on this page. Its risky answer
-  // carries the Notice and the pill, and refusing local is disabled until a
-  // machine Seal has reached exists.
-  await expect(page.getByText('Running commands on this machine is not isolated')).toBeVisible()
+  // carries the Notice and the pill; both answers are selectable.
+  await expect(page.getByText('Executing models’ code on this machine is unsafe')).toBeVisible()
   await expect(page.getByText('Not recommended')).toBeVisible()
-  await expect(page.getByRole('radio', { name: /Only on the machines you add/ })).toBeDisabled()
+  await expect(page.getByRole('radio', { name: /No — only on the machines you add/ })).toBeEnabled()
   const skipMachine = page.getByRole('button', { name: 'Not now' })
   await skipMachine.scrollIntoViewIfNeeded()
   await expect(skipMachine).toBeInViewport()

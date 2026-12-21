@@ -8,8 +8,8 @@ import { setUpToMachines } from './setupToRepository'
  * One file, one worker, one setup walk: the enrolment token a fresh gateway
  * writes is single-use, and the gateway fixture is worker-scoped.
  *
- * What this covers that no unit test can: the card's Notice and pill, the
- * disabled remote answer at 0 reached, Record disabled until a choice, the
+ * What this covers that no unit test can: the card's Notice and pill, both
+ * answers selectable at 0 reached, Record disabled until a choice, the
  * completion row's local-execution sentence, the reload going straight into the
  * app after skipping the step, and the one-time record (200) with its refusal
  * (409 setup_recorded) from the real route.
@@ -26,15 +26,16 @@ test('the machine step: warning, refusal, skip, and the one-time record', async 
   // The eyebrows and the bar count five.
   await expect(page.getByText('Step 4 of 5')).toBeVisible()
 
-  // The risky answer carries the Notice and the pill; refusing local is
-  // disabled until a machine Seal has actually reached exists.
-  await expect(page.getByText('Running commands on this machine is not isolated')).toBeVisible()
+  // The risky answer carries the Notice and the pill; both answers are
+  // selectable even with no machine reached.
+  await expect(page.getByText('Executing models’ code on this machine is unsafe')).toBeVisible()
   await expect(page.getByText('Not recommended')).toBeVisible()
-  await expect(page.getByRole('radio', { name: /Only on the machines you add/ })).toBeDisabled()
-  await expect(page.getByText(/Add a machine and test it first/)).toBeVisible()
+  await expect(page.getByRole('radio', { name: /No — only on the machines you add/ })).toBeEnabled()
 
-  // Record is disabled until an answer is chosen.
+  // Record is disabled until an answer is chosen; choosing one enables it.
   await expect(page.getByRole('button', { name: 'Record this choice' })).toBeDisabled()
+  await page.getByRole('radio', { name: /No — only on the machines you add/ }).check()
+  await expect(page.getByRole('button', { name: 'Record this choice' })).toBeEnabled()
 
   // ── Skipping: the optional repository step follows, then the completion page ──
   await page.getByRole('button', { name: 'Not now' }).click()
