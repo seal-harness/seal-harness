@@ -58,8 +58,11 @@ import Seal.Audit.Predicate (shouldAudit, extractAction, extractTargetId)
 import Seal.Tools.Exec.Abort (beginTurn, isAborted)
 import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), renderUntrustedErr)
-import Seal.Tools.Timeout (ToolError (..), renderToolError)
-import Seal.ISA.Opcode (OpResult (..), Opcode, opTrust, opBlocking)
+import Seal.Tools.Timeout (ToolError (..), ToolTimeoutConfig (..), renderToolError)
+import Seal.Tools.OutputLog
+  ( CallLog (..), OutputSink (..), allocateCallLog, loggedOpcode, referenceLine )
+import Seal.Tools.OutputTransform (applyTransform)
+import Seal.ISA.Opcode (OpResult (..), Opcode, opAuthorize, opTrust, opBlocking)
 import Seal.ISA.Registry (registryToolDefs', lookupOp)
 import Seal.ISA.RepeatDetect
   (RepeatVerdict (..), recordCall, repeatScope, repeatWarnNote, repeatBlockedMessage)
@@ -785,13 +788,53 @@ runTurnWithCompletions env drainCompletions userText attachments = do
       (result, interrupted) <- case mRepeat of
         Just RvBlock ->
           pure (CbToolResult tcid [TrpText (repeatBlockedMessage name)] True, False)
-        _ -> do
-          res <- case mConfirmed of
-            Left denyMsg -> pure (Left (Denied denyMsg))
-            Right () -> dispatch (aeRegistry env) (aeTranscript env) (aeBackend env) (aeUIOEnv env) (aeToolTimeout env) (aeAbortFlag env) (Just tcid) name input
-          pure $ case res of
-            Left e -> (CbToolResult tcid [TrpText (T.pack (show e))] True, wasAborted name e)
-            Right r -> (CbToolResult tcid (prependRepeatNote mRepeat (orParts r)) (orIsError r), False)
+        _ -> case mConfirmed of
+          Left denyMsg ->
+            pure (CbToolResult tcid [TrpText (T.pack (show (Denied denyMsg)))] True, False)
+          Right () -> do
+            eLog <- case ( loggedOpcode name input
+                         , mOp >>= \op -> either (const Nothing) (const (Just ())) (opAuthorize op input)
+                         , aeOutputLogDir env
+                         ) of
+              (True, Just (), Just dir) -> fmap (fmap Just) (liftIO (allocateCallLog dir))
+              _ -> pure (Right Nothing :: Either Text (Maybe CallLog))
+            case eLog of
+              Left err ->
+                pure (CbToolResult tcid [TrpText ("could not create output log: " <> err)] True, False)
+              Right Nothing -> do
+                res <- dispatch (aeRegistry env) (aeTranscript env) (aeBackend env) (aeUIOEnv env) (aeToolTimeout env) (aeAbortFlag env) (Just tcid) name input
+                pure $ case res of
+                  Left e -> (CbToolResult tcid [TrpText (T.pack (show e))] True, wasAborted name e)
+                  Right r -> (CbToolResult tcid (prependRepeatNote mRepeat (orParts r)) (orIsError r), False)
+              Right (Just cl) -> do
+                wroteRef <- liftIO (newIORef False)
+                let sink = OutputSink $ \chunk -> do
+                      unless (BS.null chunk) (writeIORef wroteRef True)
+                      clWrite cl chunk
+                    callEnv = (aeUIOEnv env) { uieOutputSink = Just sink }
+                res <- dispatch (aeRegistry env) (aeTranscript env) (aeBackend env) callEnv (aeToolTimeout env) (aeAbortFlag env) (Just tcid) name input
+                wrote <- liftIO (readIORef wroteRef)
+                let cap = ttcMaxOutputBytes (aeToolTimeout env)
+                    transform cfg = applyTransform cfg cap (clPath cl)
+                case res of
+                  Left e@(ExecFailed txt) -> do
+                    size <- liftIO $ do
+                      unless wrote (clWrite cl (TE.encodeUtf8 txt))
+                      clFinish cl
+                    body <- liftIO (transform (aeOutputTransform env) size)
+                    let modelText = referenceLine (clName cl) size <> "\n" <> body
+                    pure (CbToolResult tcid (prependRepeatNote mRepeat [TrpText modelText]) True, wasAborted name e)
+                  Left e -> do
+                    _ <- liftIO (clFinish cl)
+                    pure (CbToolResult tcid [TrpText (T.pack (show e))] True, wasAborted name e)
+                  Right r -> do
+                    size <- liftIO $ do
+                      unless wrote $
+                        clWrite cl (TE.encodeUtf8 (rawFallback (orParts r) (orTail r)))
+                      clFinish cl
+                    body <- liftIO (transform (aeOutputTransform env) size)
+                    let modelText = referenceLine (clName cl) size <> "\n" <> body <> orTail r
+                    pure (CbToolResult tcid (prependRepeatNote mRepeat [TrpText modelText]) (orIsError r), False)
       let (isErr, partCount) = case result of
             CbToolResult _ parts err -> (err, length parts)
             _ -> (False, 0)
@@ -912,6 +955,12 @@ runTurnWithCompletions env drainCompletions userText attachments = do
         -- parts when the repeat detector flagged this call. The note is
         -- model-visible only (a tool-result part); nothing content-bearing
         -- is added to the recorded metadata.
+        rawFallback :: [ToolResultPart] -> Text -> Text
+        rawFallback parts tailT =
+          let opText = T.intercalate "\n" [ t | TrpText t <- parts ]
+          in case T.stripSuffix tailT opText of
+               Just body | not (T.null tailT) -> body
+               _ -> opText
         prependRepeatNote :: Maybe RepeatVerdict -> [ToolResultPart] -> [ToolResultPart]
         prependRepeatNote (Just RvWarn) parts = TrpText repeatWarnNote : parts
         prependRepeatNote _ parts = parts

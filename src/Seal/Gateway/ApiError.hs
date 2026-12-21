@@ -56,6 +56,10 @@ data ApiErrorCode
   | ErrStaleVersion
     -- ^ A save named the version it was read at, and the item was changed
     -- since; nothing was saved.
+  | ErrSetupRecorded
+    -- ^ Setup: the local-execution choice has already been recorded once.
+  | ErrHardenedBuild
+    -- ^ Setup: this remote-only-untrusted build has no local executor.
   | ErrKeyPassphraseRequired
     -- ^ A machine's key file is encrypted and no passphrase was supplied. The
     -- client asks the human for one and retries. A code rather than a phrase
@@ -85,6 +89,8 @@ apiErrorCodeText = \case
   ErrConfigWriteFailed -> "config_write_failed"
   ErrVaultNotOpen -> "vault_not_open"
   ErrStaleVersion -> "stale_version"
+  ErrSetupRecorded -> "setup_recorded"
+  ErrHardenedBuild -> "hardened_build"
   ErrKeyPassphraseRequired -> "key_passphrase_required"
 
 -- | Every code, in declaration order.

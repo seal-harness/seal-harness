@@ -47,15 +47,18 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
     if (r.ok) setTested(r.value)
     return r
   }))
-  const keyless = p.auth === 'keyless'
+  // "is the built-in Ollama" is the NAME, never the type: an instance has
+  // type 'ollama' AND its own name.
+  const builtInOllama = p.name === 'ollama'
+  const ollamaInstance = p.type === 'ollama' && !builtInOllama
   const [remove] = useState(() => createAction(async () => {
-    const r = await (keyless ? page.reset(p.name) : page.remove(p.name))
+    const r = await (builtInOllama ? page.reset(p.name) : page.remove(p.name))
     setAt(ports.clock.now())
     setAsking(false)
     if (r.ok) {
       onTyped(false)
       // The list was loaded again; the form shows what Seal has now.
-      const now = keyless ? page.list.get().data?.find((x) => x.name === p.name) : undefined
+      const now = builtInOllama ? page.list.get().data?.find((x) => x.name === p.name) : undefined
       if (now) setForm(formOf(now))
     }
     return r
@@ -88,7 +91,7 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
           ? <VaultLocked what={lockedSave ? 'the key was not saved. It is still in the form' : `Seal can't use ${name} now`} onReopen={page.reopenVault} />
           : null}
         <div className="editor-form">
-          {p.auth === 'keyless' ? <p className="muted">Ollama on this machine needs no key.</p> : (
+          {p.auth === 'keyless' ? <p className="muted">{builtInOllama ? 'Ollama on this machine needs no key.' : 'This Ollama needs no key.'}</p> : (
             <div className="field">
               <label htmlFor="prKey">API key</label>
               <input id="prKey" className="input" type="password" autoComplete="new-password" spellCheck={false} value={form.key}
@@ -100,10 +103,10 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
             <div className="field">
               <label htmlFor="prAddr">Address</label>
               <input id="prAddr" className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} value={form.address}
-                placeholder={p.requiresBaseUrl ? 'https://models.example.com/v1' : 'Empty: its usual address'} onChange={(e) => edit({ ...form, address: e.target.value })}
+                placeholder={ollamaInstance ? 'http://arrakis.local:11434' : p.requiresBaseUrl ? 'https://models.example.com/v1' : 'Empty: its usual address'} onChange={(e) => edit({ ...form, address: e.target.value })}
                 aria-describedby="prAddrHint" />
               {addressWarning(form.address) ? <span className="hint warn" id="prAddrHint">{addressWarning(form.address)}</span>
-                : <span className="hint" id="prAddrHint">{p.requiresBaseUrl ? 'Where your server answers.' : `Leave empty to use ${name}'s usual address${p.name === 'ollama' ? ' on this machine' : ''}.`}</span>}
+                : <span className="hint" id="prAddrHint">{ollamaInstance ? 'Where Ollama answers.' : p.requiresBaseUrl ? 'Where your server answers.' : `Leave empty to use ${name}'s usual address${p.name === 'ollama' ? ' on this machine' : ''}.`}</span>}
             </div>
           ) : null}
           <div className="field">
@@ -118,7 +121,7 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
         </div>
       </div>
       {lockedSave ? null : <SaveFailed state={saving} at={at} />}
-      <SaveFailed state={removing} at={at} title={keyless ? `${name} was not reset` : 'The provider was not removed'} revert={false} />
+      <SaveFailed state={removing} at={at} title={builtInOllama ? `${name} was not reset` : 'The provider was not removed'} revert={false} />
       <div className="editor-actions">
         <div className="editor-status" role="status">
           {shows === 'save' ? <SaveStatus state={saving} at={at} what="the change" />
@@ -128,9 +131,9 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
         <button type="button" className="btn btn-primary" disabled={!changed || problem !== null || saving.phase === 'pending'} onClick={() => { setLast('save'); if (!testStillHolds(changeOf(p, form))) { test.reset(); setTested(null) } void save.start(form) }}>Save changes</button>
         {changed ? <button type="button" className="btn" onClick={() => edit(formOf(p))}>Revert</button> : null}
         <button type="button" className="btn" disabled={form.key !== '' || testing.phase === 'pending'} aria-describedby="prWhy" onClick={() => { setLast('test'); void test.start(undefined) }}>Test connection</button>
-        <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>{keyless ? 'Reset to defaults' : 'Remove provider'}</button>
+        <button type="button" className="btn btn-danger push" onClick={() => setAsking(true)}>{builtInOllama ? 'Reset to defaults' : 'Remove provider'}</button>
       </div>
-      {asking && keyless ? (
+      {asking && builtInOllama ? (
         <ConfirmDialog title={<>Reset {name}?</>} confirm="Reset to defaults" busy={removing.phase === 'pending'}
           onConfirm={() => void remove.start(undefined)} onCancel={() => setAsking(false)}>
           <p className="muted">Seal forgets the address, default model and models you saved for {name}, and uses Ollama on this machine with its own default model again.</p>
@@ -142,7 +145,7 @@ export function ProviderEditor({ provider: p, page, onTyped }: { provider: Provi
       ) : asking ? (
         <ConfirmDialog title={<>Remove {name}?</>} confirm="Remove provider" busy={removing.phase === 'pending'}
           onConfirm={() => void remove.start(undefined)} onCancel={() => setAsking(false)}>
-          <p className="muted">This removes {name}'s key from the vault{p.type === 'openai-compatible' && p.name !== 'openai-compatible' ? ' and its settings' : ''}. Other providers and secrets are not touched.</p>
+          <p className="muted">This removes {name}'s key from the vault{(p.type === 'openai-compatible' && p.name !== 'openai-compatible') || ollamaInstance ? ' and its settings' : ''}. Other providers and secrets are not touched.</p>
           <ul className="muted" style={{ paddingLeft: 20 }}>
             <li>Agents and sessions that use {name} stop working until it is set up again.</li>
             {p.isDefault ? <li>New sessions have no provider until you choose another one for them.</li> : null}

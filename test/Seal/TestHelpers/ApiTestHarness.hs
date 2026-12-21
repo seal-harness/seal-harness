@@ -146,8 +146,8 @@ import Seal.Cron.Store (CronStore (..))
 -- "no probe result yet" value and is the one state the frontend renders as an
 -- empty readiness slot, so existing assertions about the auth badge keep
 -- passing unchanged (design test 34).
-noOllamaReadiness :: IO OllamaReadiness
-noOllamaReadiness = pure RdPending
+noOllamaReadiness :: Text -> IO OllamaReadiness
+noOllamaReadiness _ = pure RdPending
 
 -- | A pure 'CronStore' stub for ApiDeps literals that don't exercise cron.
 stubCronStore :: CronStore
@@ -697,7 +697,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , adWsHealth = pure (StreamHealth "up" 8081)
         , adAbortReg = testAbortReg
         , adCronStore = stubCronStore
-        , adSecurityConfig = secCfg
+        , adSecurityConfig = pure (Right secCfg)
         , adMkSessionExec = Nothing
         , adFileExplorer = mkFailClosedFileExplorer
         , adFileExplorerEnabled = False
@@ -774,9 +774,9 @@ mkSetupRepoFakeRunner markerPath ref = do
           respondGhFake markerPath cloneCredOkRef cmd mStdin
         [] -> pure (Right "")
   pure RemoteRunner
-    { runRemote      = (`record` Nothing)
-    , runRemoteStdin = \argv stdin -> record argv (Just stdin)
-    , runRemoteEnv   = \_env argv -> record argv Nothing
+    { runRemote      = \_sink argv -> record argv Nothing
+    , runRemoteStdin = \_sink argv stdin -> record argv (Just stdin)
+    , runRemoteEnv   = \_sink _env argv -> record argv Nothing
     , runRemoteStream = \argv _action -> record argv Nothing >> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \argv -> record argv Nothing >> pure (Right ("", False))
     }
@@ -884,7 +884,7 @@ ghMarkerLines url effEnv = T.unpack (T.concat
 buildRemoteSecurityConfig :: SecurityConfig
 buildRemoteSecurityConfig =
   defaultSecurityConfig
-    { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+    { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
 
 -- | The @machines.toml@ half of the remote fixture: one machine named
 -- @default@, whose coordinates point at the local sshd the fixture starts.

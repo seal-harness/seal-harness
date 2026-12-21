@@ -157,6 +157,7 @@ openApiMeta = \case
   RouteSetupState -> api (match "setup" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSetupVault -> api (match "setup" ./ match "vault" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteSetupVaultReopen -> api (match "setup" ./ match "vault" ./ match "reopen" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
+  RouteSetupLocalExecution -> api (match "setup" ./ match "local-execution" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteProviderTest -> api (match "providers" ./ capture oaText ./ match "test" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteCronList -> api (match "cron" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteCronCreate -> api (match "cron" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post

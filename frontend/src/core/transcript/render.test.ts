@@ -161,6 +161,19 @@ describe('the rows the level never folds', () => {
     }
   })
 
+  it("shows a notice Seal said, which carries no time and no entry, at every position", () => {
+    // Exactly what `notices.ts` builds for a `notice` frame (the context warning,
+    // the host-key adoption): kind 'message', from 'seal', at '' and no note flag.
+    const notice = msg('seal', { key: 'notice-ctx', from: 'seal', at: '', entry: null, text: "This session is at 24% of the model's context window." })
+    expect(notice.note).toBeUndefined()
+    const rows = [msg('you', { key: 'you1' }), notice, msg('agent', { key: 'a1' })]
+    for (const level of [1, 2, 3]) {
+      const found = at(rows, level).find((r) => r.row.key === 'notice-ctx')
+      expect(found, `a notice must show at position ${level}`).toBeDefined()
+      expect(found!.row).toBe(notice)
+    }
+  })
+
   it('closes a loaded skill\'s body at the first two positions and opens it at the third', () => {
     const rows = [preamble({ key: 'skill', what: 'skill', title: 'Skill demo-skill' })]
     expect(at(rows, 1)[0]!.open).toBe(false)
@@ -235,6 +248,18 @@ describe('a person\'s own choices', () => {
     const rows = [msg('you', { key: 'y1' }), msg('agent', { key: 'a1' }), msg('agent', { key: 'live', streaming: true, entry: null })]
     const shown = renderRows(groupTurns(rows), bundle({ level: 1, running: true }), 's1')
     expect(shown.map((r) => r.row.key)).toContain('a1')
+  })
+
+  it('opens only the running turn at the first position, leaving earlier turns folded', () => {
+    const rows = [
+      msg('you', { key: 'y1' }), steps(1, { key: 'st1' }), msg('agent', { key: 'f1' }),
+      msg('you', { key: 'y2' }), steps(1, { key: 'st2' }), msg('agent', { key: 'f2' }),
+      msg('agent', { key: 'live', streaming: true, entry: null }),
+    ]
+    const shown = renderRows(groupTurns(rows), bundle({ level: 1, running: true }), 's1')
+    const keys = shown.map((r) => r.row.key)
+    expect(keys).toContain('st2')
+    expect(keys).not.toContain('st1')
   })
 
   it('opens exactly the turn and step a link names, at the first position, without moving the level', () => {

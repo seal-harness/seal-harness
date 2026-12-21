@@ -39,6 +39,7 @@ import Seal.Channel.Caps (AskPrompt (..), ChannelCaps)
 import Seal.Config.Machines (localMachineName, mkMachineName)
 import Seal.Config.File
   ( defaultMaxTurns, defaultMaxModelRetries, defaultModelRetryBaseDelayMs )
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Config.Paths
   ( SealPaths (..), agentSessionDir, sessionDir, sessionEntriesPath, sessionMetaPath )
 import Seal.Core.Types
@@ -1028,6 +1029,7 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
       -- (session-read hardening WU4).
     , dwdToolTimeout = defaultToolTimeoutConfig
     , dwdStreamTimeout = defaultStreamTimeoutConfig
+    , dwdOutputTransform = defaultTransform
     -- The loop limits: the fixture uses the compiled-in defaults (a real
     -- config.toml is not on this path), which is also what a worker given an
     -- absent config resolves to. The config-plumbing tests override these.

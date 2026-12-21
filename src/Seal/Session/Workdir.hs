@@ -179,7 +179,7 @@ ensureRemoteSessionWorkdir sshCfg runner sid = do
       case mkShellCommand (T.pack cmdText) of
         Left _err -> pure (Left (WdRemoteMkdirFailed "invalid mkdir command"))
         Right cmd -> do
-          res <- runRemoteShell runner sshCfg cmd
+          res <- runRemoteShell Nothing runner sshCfg cmd
           pure $ case res of
             Left e   -> Left (WdRemoteMkdirFailed (T.pack (show e)))
             Right _  -> Right remoteWd
@@ -480,11 +480,7 @@ bootstrapMachine
   -> MachineName
   -> CloneDeps
   -> IO (Either MachineError (UntrustedIO, CloneDeps))
-#if defined(REMOTE_ONLY_UNTRUSTED)
-bootstrapMachine _paths reg sid runner mAdoption name baseDeps = case Map.lookup name (regMachines reg) of
-#else
 bootstrapMachine paths reg sid runner mAdoption name baseDeps = case Map.lookup name (regMachines reg) of
-#endif
   Nothing -> pure (Left (MachineGone name))
 #if defined(REMOTE_ONLY_UNTRUSTED)
   -- The hardened build has no local executor, so @local@ cannot be reached
@@ -724,10 +720,11 @@ armRunner paths secret runner = do
         _ -> [a]
   writeMachineAskpassHelper helper
   pure runner
-    { runRemote      = runRemoteEnv runner (withOverrides []) . allowAskpass
+    { runRemote      = \mSink argv ->
+        runRemoteEnv runner mSink (withOverrides []) (allowAskpass argv)
     , runRemoteStdin = runRemoteStdin runner
-    , runRemoteEnv   = \extra argv ->
-        runRemoteEnv runner (withOverrides extra) (allowAskpass argv)
+    , runRemoteEnv   = \mSink extra argv ->
+        runRemoteEnv runner mSink (withOverrides extra) (allowAskpass argv)
     , runRemoteBytes = runRemoteBytes runner
     , runRemoteStream = runRemoteStream runner
     }

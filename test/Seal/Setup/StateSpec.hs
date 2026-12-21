@@ -27,8 +27,8 @@ import Seal.Config.Security (SecurityConfig (..), defaultSecurityConfig)
 import Seal.Providers.Registry (KnownProvider (..))
 import Seal.Security.Vault (VaultHandle)
 import Seal.Setup.State
-  ( ProviderCard (..), SetupInputs (..), SetupState (..), SetupStep (..)
-  , StepStatus (..), deriveSetupState, emptySetupInputs )
+  ( LocalExecution (..), ProviderCard (..), SetupInputs (..), SetupState (..)
+  , SetupStep (..), StepStatus (..), deriveSetupState, emptySetupInputs )
 import Seal.TestHelpers.FakeVault (makeFakeVault, makeLockedVault)
 
 spec :: Spec
@@ -42,7 +42,7 @@ spec = describe "Seal.Setup.State" $ do
       -- Vault, provider, and the optional repository step (design R2). The
       -- name of this case stays: only the two REQUIRED steps can be pending
       -- in a way that matters, and the third is deliberate.
-      stepStatuses state `shouldBe` [StepPending, StepPending, StepPending]
+      stepStatuses state `shouldBe` [StepPending, StepPending, StepPending, StepPending]
       actionsOf "vault" state `shouldBe` ["create"]
 
     it "a working vault is ready" $ do
@@ -241,8 +241,8 @@ spec = describe "Seal.Setup.State" $ do
     it "providerCards name the model a new session would use and the configured address" $ do
       -- Positional: the card and the config share field names. Default model,
       -- address, frequent models.
-      let ollamaCfg = ProviderConfig Nothing (Just "http://gpu-box:11434") Nothing
-          anthropicCfg = ProviderConfig (Just "claude-haiku-4-5") Nothing Nothing
+      let ollamaCfg = ProviderConfig Nothing (Just "http://gpu-box:11434") Nothing Nothing
+          anthropicCfg = ProviderConfig (Just "claude-haiku-4-5") Nothing Nothing Nothing
       state <- deriveSetupState
         (emptySetupInputs fakePaths)
           { siRuntime = defaultRuntimeConfig
@@ -337,7 +337,7 @@ spec = describe "Seal.Setup.State" $ do
             , siIdentityReadable = Just True
             , siRuntime = defaultRuntimeConfig
                 { rcDefaultProvider = Just "anthropic"
-                , rcProviders = Map.fromList [("anthropic", ProviderConfig Nothing Nothing Nothing)]
+                , rcProviders = Map.fromList [("anthropic", ProviderConfig Nothing Nothing Nothing Nothing)]
                 }
             -- Reaching this would decrypt, i.e. ask for a touch.
             , siConfiguredProviders =
@@ -348,13 +348,58 @@ spec = describe "Seal.Setup.State" $ do
       -- The card list is derived from config.toml alone.
       [ pcId c | c <- ssProviders state, pcConfigured c ] `shouldBe` ["anthropic"]
 
-    it "the emitted state has three steps, two of them required" $ do
+    it "the emitted state has four steps, two of them required" $ do
       state <- deriveSetupState (emptySetupInputs fakePaths)
-      map stRequired (ssSteps state) `shouldBe` [True, True, False]
-      map stId (ssSteps state) `shouldBe` ["vault", "provider", "repository"]
-      -- Only the required two can hold the wizard; the third reports itself.
+      map stRequired (ssSteps state) `shouldBe` [True, True, False, False]
+      map stId (ssSteps state) `shouldBe` ["vault", "provider", "machines", "repository"]
+      -- Only the required two can hold the wizard; the optional two report themselves.
       stStatus (stepById "repository" state) `shouldBe` StepPending
       stCode (stepById "repository" state) `shouldBe` "no_repository"
+      stStatus (stepById "machines" state) `shouldBe` StepPending
+      stCode (stepById "machines" state) `shouldBe` "no_machines"
+
+  describe "machines step (optional)" $ do
+
+    it "M2: an empty install reports it pending, not required, with the configure action" $ do
+      state <- deriveSetupState (emptySetupInputs fakePaths)
+      let step = stepById "machines" state
+      stRequired step `shouldBe` False
+      stStatus step `shouldBe` StepPending
+      stCode step `shouldBe` "no_machines"
+      stActions step `shouldBe` ["configure"]
+      fromMaybe "" (stDetail step) `shouldSatisfy` T.isInfixOf "Optional"
+
+    it "M1: one registered machine is ready" $ do
+      state <- deriveSetupState (emptySetupInputs fakePaths) { siMachineCount = 1 }
+      stStatus (stepById "machines" state) `shouldBe` StepReady
+      stCode (stepById "machines" state) `shouldBe` "machines_set_up"
+      stDetail (stepById "machines" state) `shouldBe` Just "Set up."
+      stActions (stepById "machines" state) `shouldBe` []
+
+    it "M0: an unreadable machine list is blocked and its advice names no absolute path" $ do
+      state <- deriveSetupState (emptySetupInputs fakePaths) { siMachinesUnreadable = True }
+      let step = stepById "machines" state
+      stStatus step `shouldBe` StepBlocked
+      stCode step `shouldBe` "machines_unreadable"
+      stActions step `shouldBe` ["recheck"]
+      fromMaybe "" (stDetail step) `shouldSatisfy` (not . T.isInfixOf "/home/alice")
+
+    it "the optional machine step never affects required_complete" $ do
+      let ready = configuredOnDisk
+            { siRuntime = defaultRuntimeConfig { rcDefaultProvider = Just "anthropic" } }
+      state <- deriveSetupState ready { siMachineCount = 0, siMachinesUnreadable = False }
+      -- The vault is the only required step left; the machine step cannot hold it.
+      ssRequiredComplete state `shouldBe`
+        (stStatus (vaultStep state) == StepReady)
+
+    it "reports the local-execution record and the harden flag as inputs" $ do
+      state <- deriveSetupState (emptySetupInputs fakePaths)
+        { siLocalExecutionRecorded = True, siAllowLocalhost = False
+        , siReachedMachines = 2, siHardenedBuild = True }
+      leRecorded (ssLocalExecution state) `shouldBe` True
+      leAllow (ssLocalExecution state) `shouldBe` False
+      ssReachedMachines state `shouldBe` 2
+      ssHardenedBuild state `shouldBe` True
 
   describe "repository step (optional)" $ do
 
@@ -531,5 +576,11 @@ inputsFor scenario = do
     -- state per the property's own scope (it only asserts required rows).
     , siRepoCount = 0
     , siRepoProblem = False
+    , siMachineCount = 0
+    , siReachedMachines = 0
+    , siMachinesUnreadable = False
+    , siLocalExecutionRecorded = False
+    , siAllowLocalhost = True
+    , siHardenedBuild = False
     , siHome = "/home/alice"
     }

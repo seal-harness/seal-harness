@@ -51,7 +51,7 @@ processManageOp _wsRoot policy selectable = UntrustedOpcode
               res <- uioProcessList
               pure $ case res of
                 Left err   -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                Right out -> OpResult [TrpText out] False recorded
+                Right out -> mkOpResult [TrpText out] False recorded (trailingExitTail out)
           | a == "kill" -> case mPid of
               Nothing -> pure (OpResult [TrpText "PROCESS_MANAGE: missing pid"] True recorded)
               Just pid -> do

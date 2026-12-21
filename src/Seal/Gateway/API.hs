@@ -18,6 +18,7 @@ module Seal.Gateway.API
   , keygenArgv
   , generateMachineKey
   , keyFileAlgorithmFromFile
+  , unreadableSecurityConfig
   ) where
 
 import Data.Aeson (Value (..), object, (.:), (.=), (.:?), withObject)
@@ -98,10 +99,11 @@ import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
   ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionMetaPath
   , sessionWorkdir, vaultFilePath, workdirsRoot
-  , SessionTranscriptFiles (..), sessionTranscriptDir
+  , sessionReadDir, SessionTranscriptFiles (..), sessionTranscriptDir
   , SessionLocation (Located), locateSession )
 import Seal.Config.Security
-  ( SecurityConfig (scVaultPath), allowLocalhostFromSecurity )
+  ( SecurityConfig (..), UntrustedExecFileConfig (..), allowLocalhostFromSecurity
+  , defaultSecurityConfig )
 import Seal.Session.AgentMetaCache
   ( MetaCacheEnv (..), agentMetaCacheDir, rsyncTransferIO )
 
@@ -165,12 +167,14 @@ import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOrigin
 import Seal.Attachment
   ( AttachmentKind (..), AttachmentRef (..), attachmentBytesCeiling, maxImageBytes, uploadNameText )
 import Seal.Gateway.AttachmentSettings (applyAttachmentSettings, attachmentSettingsJson)
+import Seal.Gateway.ContextSettings (applyContextSettings, contextSettingsJson)
 import Seal.Gateway.Attachments
   ( UploadRequest (..), attachmentErrorJson, attachmentErrorStatus, attachmentJson, handleUpload
   , loadAttachmentLimits
   , lookupAttachment )
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), collectBodyLimited, handleProviderTest, handleSetupState
+  , handleSetupLocalExecution
   , handleVaultCreate, handleVaultReopen, handleVaultStartOver, handleVaultUseKey )
 import Seal.Providers.ListedModels (Listed (..), ListedModels (..))
 import Seal.Gateway.StreamBroker
@@ -188,6 +192,7 @@ import Seal.Agent.Runtime.AgentRecord
 import Seal.Gateway.Subagents
   ( SubagentList (..), SubagentRow (..), subagentListing )
 import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
+import Seal.Tools.OutputLog (isLogFileName)
 import Seal.Gateway.Transcript
   (ReadLimit (..), readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
 import Seal.Handles.Tab (TabIndex, TabKind (..), mkTabIndex, tabIndexToInt)
@@ -199,10 +204,11 @@ import Seal.Providers.Registry
   , parseProvider, providerLabel, vaultKeyName
   , customProviderNames, configuredCustomProviderNames, validateProviderName
   , providerRequiresBaseUrl, providerRequiresName
+  , kindLabel, resolvedKind, instanceKind
   , vaultKeyNameForName )
 import Seal.Providers.Ollama (defaultOllamaBaseUrl, ollamaNeedsKey)
 import Seal.Providers.OllamaReadiness
-  ( OllamaReadiness (..), readinessWire )
+  ( OllamaHostKind (..), OllamaReadiness (..), hostKindFor, readinessWire )
 import Seal.Security.Adoption
   (AdoptError (..), ConsentChannel, authorizeAdoption)
 import Seal.Session.Machine (machineForSession, renderMachineConfigError)
@@ -245,7 +251,7 @@ data ApiDeps = ApiDeps
   , adAgentDefs       :: AgentDefBackend      -- ^ for /api/agents (T11) + /api/agents CRUD
   , adSkills          :: SkillBackend         -- ^ for /api/skills CRUD
   , adProviders       :: IO [KnownProvider]   -- ^ for /api/providers; an action that yields the *configured* provider subset (T11). The handler emits all 'knownProviders', flagging each as @configured@ by membership here.
-  , adOllamaReadiness :: IO OllamaReadiness
+  , adOllamaReadiness :: Text -> IO OllamaReadiness
     -- ^ Ollama's *observed* readiness — the read side of the probe cache
     -- ('Seal.Providers.OllamaReadinessProbe.OllamaProbes.oprReadiness').
     --
@@ -279,7 +285,13 @@ data ApiDeps = ApiDeps
     -- The port lives in this record too, so @\/api\/health@ reports the
     -- port the WS server actually attempted to bind — one source of truth
     -- for both the port and its status, so they can never disagree.
-  , adSecurityConfig   :: SecurityConfig        -- ^ the security config (for mkSessionExec in handleSessionAgents — remote-mode repo-agent discovery)
+  , adSecurityConfig   :: IO (Either Text SecurityConfig)
+    -- ^ The security config, read on each use. An 'IO' read because the setup
+    -- wizard writes @allow_localhost@ once and the running gateway must see it
+    -- without a restart; an 'IORef' seeded at boot and written only by that one
+    -- route. 'Left' is FAIL-CLOSED: the same answer the boot refusal gives,
+    -- never the permissive default. (For mkSessionExec in handleSessionAgents —
+    -- remote-mode repo-agent discovery.)
   , adMkSessionExec    :: Maybe (SessionId -> IO SessionExec)
     -- ^ Test injection seam for 'handleSessionAgents': when 'Just', the
     -- handler calls this instead of the real 'mkSessionExec' (which would
@@ -349,6 +361,23 @@ guardApplies req =
   requestMethod req `elem` [methodPost, methodPut, methodDelete]
     || pathInfo req == ["api", "setup"]
 
+-- | The security config for a site that needs a VALUE. FAIL-CLOSED: a read
+-- that fails yields a config with local execution NOT permitted, so no caller
+-- can turn a broken read into permission to run commands on this machine.
+readSecurityConfigOr :: ApiDeps -> IO SecurityConfig
+readSecurityConfigOr deps = fromRight unreadableSecurityConfig <$> adSecurityConfig deps
+
+-- | What a failed security.toml read stands for: the operator's defaults, with
+-- local execution explicitly refused (the absent section would mean @True@).
+unreadableSecurityConfig :: SecurityConfig
+unreadableSecurityConfig =
+  defaultSecurityConfig { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
+
+-- | May commands run on this machine? FAIL-CLOSED: a security config that
+-- cannot be read answers NO, never the permissive default.
+allowsLocalhost :: ApiDeps -> IO Bool
+allowsLocalhost deps = either (const False) allowLocalhostFromSecurity <$> adSecurityConfig deps
+
 -- | The setup handlers' view of the running gateway. 'adPaths' (not
 -- 'VaultRuntime.vrPaths', which is a test stub) supplies the real paths.
 setupEnv :: ApiDeps -> SetupEnv
@@ -404,6 +433,12 @@ dispatchApi deps req respond =
     (m', ["api", "setup", "vault", "start-over"]) | m' == methodPost -> do
       r <- handleVaultStartOver (setupEnv deps) req
       for_ (adHealth deps) _healthDeps_changed
+      respond r
+    -- POST /api/setup/local-execution -> record the one-time local-execution
+    -- choice. 409 once recorded; the middleware refuses the service token.
+    (m', ["api", "setup", "local-execution"]) | m' == methodPost -> do
+      r <- handleSetupLocalExecution (setupEnv deps) req
+      broadcastMachinesChanged (adBroker deps)
       respond r
     (m', ["api", "providers", name, "test"]) | m' == methodPost ->
       respond =<< handleProviderTest (setupEnv deps) (providerTested deps) name req
@@ -531,6 +566,10 @@ dispatchApi deps req respond =
     -- result the transcript route sent shortened.
     (m', ["api", "sessions", sid, "transcript", "tool-result"]) | m' == methodGet ->
       respond =<< handleToolResultSlice deps sid req
+    -- GET /api/sessions/:id/tool-output?file=&offset=&limit= -> one slice of a
+    -- tool-output log file, addressed by its six-digit name.
+    (m', ["api", "sessions", sid, "tool-output"]) | m' == methodGet ->
+      respond =<< handleToolOutputSlice deps sid req
     -- POST /api/sessions/:id/send. When the agent-loop plumbing is wired
     -- ('adSend' = 'Just'), route the message through the real agent loop
     -- (slash registry vs plain turn) and return the outcome. When 'adSend'
@@ -975,16 +1014,16 @@ dispatchApi deps req respond =
         mh <- readIORef (vrHandleRef (adVault deps))
         customs <- configuredCustomProviderNames mh cfg
         let cfgSet = Set.fromList (map providerLabel configured <> customs)
-            customInfos =
-              [ object
-                  [ "name" .= name
-                  , "type" .= ("openai-compatible" :: Text)
-                  , "configured" .= True
-                  , "models" .= providerModels cfg name
-                  ]
-              | name <- customs
-              ]
-        readiness <- adOllamaReadiness deps
+        customInfos <- mapM (\name -> do
+          r <- adOllamaReadiness deps name
+          pure (object (
+            [ "name" .= name
+            , "type" .= kindLabel cfg name
+            , "configured" .= True
+            , "models" .= providerModels cfg name
+            ] <> readinessFields (Just r) (resolvedKind cfg name == Just OllamaProvider) SnakeCaseKeys)))
+          customs
+        readiness <- adOllamaReadiness deps "ollama"
         pure (jsonLBS status200 (A.encode
           (map (providerInfoJson cfg cfgSet (Just readiness)) knownProviders
             <> customInfos))))
@@ -1075,6 +1114,13 @@ dispatchApi deps req respond =
     (m', ["api", "settings", "attachments"]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedAttachments =<< handleAttachmentSettingsPut deps body
+    -- GET /api/settings/context -> the context-warning threshold, its
+    -- default and bounds. PUT changes it (checked; written atomically).
+    (m', ["api", "settings", "context"]) | m' == methodGet ->
+      respond =<< handleContextSettingsGet deps
+    (m', ["api", "settings", "context"]) | m' == methodPut -> do
+      body <- collectBody req
+      respond =<< announceSaved deps ChangedContext =<< handleContextSettingsPut deps body
     (m', ["api", "ui", "state"]) | m' == methodGet -> do
       st <- getUiState (adUiState deps)
       respond (jsonLBS status200 (A.encode (uiStateJson st)))
@@ -1552,7 +1598,9 @@ parseSetupRepoBody body =
 metaCacheEnvForApi :: ApiDeps -> IO (Maybe MetaCacheEnv)
 metaCacheEnvForApi deps = case adSend deps of
   Just sendDeps | sdIsRemote sendDeps -> do
-    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    eReg <- adSecurityConfig deps >>= \case
+      Left err -> pure (Left err)
+      Right sec -> resolveRegistryForSecurity paths sec
     pure $ case eReg of
       Left _ -> Nothing
       Right reg -> case resolveRegistryTarget reg Nothing of
@@ -1768,13 +1816,17 @@ resolveMachineFromBody :: ApiDeps -> A.Value -> IO (Either Text (Maybe MachineNa
 resolveMachineFromBody deps v = case lookupMachineText v of
   Nothing -> do
     let paths = srPaths (adSessionRuntime deps)
-    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    eReg <- adSecurityConfig deps >>= \case
+      Left err -> pure (Left err)
+      Right sec -> resolveRegistryForSecurity paths sec
     pure $ Right $ case eReg of
       Right reg | Right (nm, _) <- resolveRegistryTarget reg Nothing -> Just nm
       _ -> Nothing
   Just raw -> do
     let paths = srPaths (adSessionRuntime deps)
-    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    eReg <- adSecurityConfig deps >>= \case
+      Left err -> pure (Left err)
+      Right sec -> resolveRegistryForSecurity paths sec
     pure $ case eReg of
       Left err -> Left ("could not read machines.toml: " <> err)
       Right reg
@@ -2073,8 +2125,9 @@ machinesWriteLock = unsafePerformIO (newMVar ())
 -- a request that fails in a way the UI cannot render.
 handleMachines :: ApiDeps -> IO Response
 handleMachines deps = do
-  eReg <- resolveRegistryForSecurity (srPaths (adSessionRuntime deps))
-                                     (adSecurityConfig deps)
+  eReg <- adSecurityConfig deps >>= \case
+    Left err -> pure (Left err)
+    Right sec -> resolveRegistryForSecurity (srPaths (adSessionRuntime deps)) sec
   case eReg of
     Left _ -> pure (jsonNoStore status200 (A.encode emptyPayload))
     Right reg -> pure (jsonNoStore status200 (A.encode (payload reg)))
@@ -2298,7 +2351,9 @@ handleMachineGet :: ApiDeps -> Text -> IO Response
 handleMachineGet deps name
   | name == "local" = do
       let paths = srPaths (adSessionRuntime deps)
-      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+      eReg <- adSecurityConfig deps >>= \case
+        Left err -> pure (Left err)
+        Right sec -> resolveRegistryForSecurity paths sec
       let isDef = case eReg of
             Right reg -> regDefault reg == Just localMachineName
             Left _ -> False
@@ -2312,7 +2367,9 @@ handleMachineGet deps name
           case Map.lookup name (mcMachines cfg) of
             Nothing -> pure (errJson status404 "machine not found")
             Just mfc -> do
-              eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+              eReg <- adSecurityConfig deps >>= \case
+                Left err -> pure (Left err)
+                Right sec -> resolveRegistryForSecurity paths sec
               let isDef = case eReg of
                     Right reg -> case mkMachineName name of
                       Right mn -> regDefault reg == Just mn
@@ -2536,8 +2593,8 @@ handleMachineCreate deps body =
                             -- no local, so every new session fails with
                             -- NoMachineSelected. An install where local is
                             -- allowed keeps its implicit local default.
-                            let localAllowed = allowLocalhostFromSecurity (adSecurityConfig deps)
-                                makeFirstDefault =
+                            localAllowed <- allowsLocalhost deps
+                            let makeFirstDefault =
                                   not localAllowed
                                     && isNothing (mcDefault cfg0)
                                     && Map.null (mcMachines cfg0)
@@ -2553,7 +2610,9 @@ handleMachineCreate deps body =
                             case eRes of
                               Left e -> pure (errJson status400 e)
                               Right () -> do
-                                eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                                eReg <- adSecurityConfig deps >>= \case
+                                  Left err -> pure (Left err)
+                                  Right sec -> resolveRegistryForSecurity paths sec
                                 let isDef = case eReg of
                                       Right reg -> regDefault reg == Just mn
                                       Left _ -> False
@@ -2674,7 +2733,9 @@ handleMachineUpdate deps name body
                                     -- the save still succeeds.
                                     when (mfcAuth existing == Just "password" && mAuth /= AuthPassword)
                                       (deleteMachinePassword deps mn)
-                                    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                                    eReg <- adSecurityConfig deps >>= \case
+                                      Left err -> pure (Left err)
+                                      Right sec -> resolveRegistryForSecurity paths sec
                                     let isDef = case eReg of
                                           Right reg -> regDefault reg == Just mn
                                           Left _ -> False
@@ -3059,7 +3120,9 @@ handleMachineDefault deps body =
                     Left e -> pure (errJson status500 e)
                     Right () -> broadcastMachinesChanged (adBroker deps) >> pure (jsonOk (object ["ok" .= True, "default" .= (Nothing :: Maybe Text)]))
               | otherwise -> do
-                  eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                  eReg <- adSecurityConfig deps >>= \case
+                    Left err -> pure (Left err)
+                    Right sec -> resolveRegistryForSecurity paths sec
                   case eReg of
                     Left e -> pure (errJson status500 e)
                     Right reg -> do
@@ -3205,11 +3268,13 @@ handleSessionAgents deps sid = do
         Nothing -> case adSend deps of
           Just sendDeps -> do
             cloneDeps <- cloneDepsForApiDeps deps
-            e <- cachedSessionExec (sdExecCache sendDeps) paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner Nothing mMachine
+            sec <- readSecurityConfigOr deps
+            e <- cachedSessionExec (sdExecCache sendDeps) paths sec sid cloneDeps mkRealRemoteRunner Nothing mMachine
             pure (e, Just (sdExecCache sendDeps))
           Nothing -> do
             cloneDeps <- cloneDepsForApiDeps deps
-            e <- mkSessionExecFor paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner Nothing mMachine
+            sec <- readSecurityConfigOr deps
+            e <- mkSessionExecFor paths sec sid cloneDeps mkRealRemoteRunner Nothing mMachine
             pure (e, Nothing)
       metaEnv <- metaCacheEnvForApi deps
       let wfs = seWorkdirFs exec
@@ -3259,8 +3324,9 @@ sessionExecFor deps sendDeps sid = case adMkSessionExec deps of
     -- The session's recorded machine, so files go where its work is.
     mMachine <- (>>= smMachine) <$> readSessionMeta paths sid
     mAdopt <- traverse ($ sid) (sdHostKeyAdoption sendDeps)
+    sec <- readSecurityConfigOr deps
     cachedSessionExec (sdExecCache sendDeps) paths
-      (adSecurityConfig deps) sid cloneDeps
+      sec sid cloneDeps
       (fromMaybe mkRealRemoteRunner (sdRemoteRunner sendDeps)) mAdopt mMachine
 
 -- | Handle POST /api/sessions/:id/attachments. The file name and the
@@ -3401,7 +3467,9 @@ handleSessionWorkdir deps sid = do
       -- resolver the turn engine uses, so the two cannot disagree about where a
       -- session runs.
       mSessionMeta <- readSessionMeta paths sid
-      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+      eReg <- adSecurityConfig deps >>= \case
+        Left err -> pure (Left err)
+        Right sec -> resolveRegistryForSecurity paths sec
       let wdPath = case (mSessionMeta, eReg) of
             (Just meta, Right reg) -> case machineForSession reg meta of
               Right (_, MtSsh sshCfg) -> remoteSessionWorkdirPath sshCfg sid
@@ -5087,6 +5155,53 @@ handleToolResultSlice deps sidTxt req =
       Object o | Just (String i) <- KeyMap.lookup "id" o -> Just i
       _ -> Nothing
 
+-- | GET /api/sessions/:id/tool-output?file=000008.log&offset=&limit=
+-- One slice of a session's tool-output log file, read through the same
+-- six-digit-name rule as SESSION_MANAGE and the same paging shape as
+-- 'handleToolResultSlice'. 404 when the session or file isn't there.
+handleToolOutputSlice :: ApiDeps -> Text -> Request -> IO Response
+handleToolOutputSlice deps sidTxt req =
+  case mkSessionId sidTxt of
+    Left _ -> pure (errJsonCode status404 ErrSessionNotFound "session not found")
+    Right sid -> case mFile of
+      Nothing -> pure (errJson status400 "file must be a log name such as 000008.log")
+      Just file -> do
+        let paths = srPaths (adSessionRuntime deps)
+        dir <- sessionReadDir paths sid
+        let logDir = dir </> "tool-output"
+            path = logDir </> T.unpack file
+        exists <- doesFileExist path
+        if not exists
+          then pure (errJson status404 "tool output not found")
+          else do
+            eChecked <- try @IOException $ do
+              cd <- canonicalizePath logDir
+              cp <- canonicalizePath path
+              pure (T.pack (cd <> "/") `T.isPrefixOf` T.pack cp)
+            case eChecked of
+              Left _ -> pure (errJson status404 "tool output not found")
+              Right False -> pure (errJson status404 "tool output not found")
+              Right True -> do
+                bytes <- BS.readFile path
+                let txt = TE.decodeUtf8Lenient bytes
+                case slicePart offset limit txt of
+                  Left e -> pure (errJson status400 e)
+                  Right sl -> pure (jsonOk (object
+                    [ "text" .= sliceText sl
+                    , "offset" .= sliceOffset sl
+                    , "nextOffset" .= sliceNext sl
+                    , "totalBytes" .= sliceTotal sl
+                    ]))
+  where
+    limit = maybe maxSliceBytes (max 1 . min maxSliceBytes) (parseNatQuery "limit" req)
+    offset = fromMaybe 0 (parseNatQuery "offset" req)
+    mFile = case lookup "file" (queryString req) of
+      Just (Just bs) | not (BS.null bs), BS.length bs <= 32 ->
+        case TE.decodeUtf8' bs of
+          Right t | isLogFileName t -> Just t
+          _ -> Nothing
+      _ -> Nothing
+
 -- | A non-negative whole number from the query string: digits only, at
 -- most twelve of them, so it can't overflow. 'Nothing' when absent or not
 -- such a number.
@@ -5424,7 +5539,7 @@ providerInfoJson cfg cfgSet mReadiness p =
     , "configured" .= Set.member (providerLabel p) cfgSet
     , "models" .= providerModels cfg (providerLabel p)
     ]
-    <> readinessFields mReadiness (providerLabel p) SnakeCaseKeys
+    <> readinessFields mReadiness (p == OllamaProvider) SnakeCaseKeys
 
 -- | Which casing an endpoint's count key uses. Each endpoint keeps its own
 -- existing convention (design "Wire format"): @\/api\/providers@ is lowercase
@@ -5432,13 +5547,14 @@ providerInfoJson cfg cfgSet mReadiness p =
 -- snake_case.
 data ReadinessKeyCasing = SnakeCaseKeys | CamelCaseKeys
 
--- | The two readiness fields, emitted for **Ollama only**. A non-Ollama row,
--- and a custom OpenAI-compatible instance (@typeId = "openai-compatible"@), emits neither
--- key — absent, not null — so the frontend's absent-field fallback covers them
+-- | The two readiness fields, emitted for an **Ollama-kind** row only
+-- (@isOllama@ is computed by the caller from the instance's kind). A
+-- non-Ollama row, and a generic OpenAI-compatible instance, emits neither key
+-- — absent, not null — so the frontend's absent-field fallback covers them
 -- and no consumer has to distinguish "no readiness" from "readiness is null".
-readinessFields :: Maybe OllamaReadiness -> Text -> ReadinessKeyCasing -> [Pair]
-readinessFields mReadiness name casing = case (name, mReadiness) of
-  (n, Just st) | n == "ollama" ->
+readinessFields :: Maybe OllamaReadiness -> Bool -> ReadinessKeyCasing -> [Pair]
+readinessFields mReadiness isOllama casing = case mReadiness of
+  Just st | isOllama ->
     [ Key.fromText "readiness" .= readinessWire st
     ] <> case st of
       RdReady count -> [ Key.fromText (countKey casing) .= count ]
@@ -5464,9 +5580,18 @@ handleProvidersAll deps = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
   withReadableConfig cfgPath $ \cfg -> do
     mh <- readIORef (vrHandleRef (adVault deps))
-    readiness <- adOllamaReadiness deps
-    details <- mapM (providerDetailJson cfg mh (Just readiness)) knownProviders
-    custom <- mapM (customProviderDetailJson cfg mh Nothing) (customProviderNames cfg)
+    -- Each row gets ITS OWN readiness: asking for one shared value would show
+    -- the built-in's badge on every instance (design §5.3).
+    let readinessFor n = do
+          r <- adOllamaReadiness deps n
+          pure (if resolvedKind cfg n == Just OllamaProvider then Just r else Nothing)
+    details <- mapM (\kp -> case providerLabel kp of
+                       lbl -> do
+                         r <- readinessFor lbl
+                         providerDetailJson cfg mh r kp) knownProviders
+    custom <- mapM (\name -> do
+                      r <- readinessFor name
+                      customProviderDetailJson cfg mh r name) (customProviderNames cfg)
     listed <- lmRecall (sdListedModels (adSetup deps))
     pure (jsonLBS status200 (A.encode (map (withListed listed) (details <> custom))))
 
@@ -5493,11 +5618,12 @@ providerDetailJson cfg mh mReadiness kp =
   where
     lbl = providerLabel kp
 
--- | Build the detailed JSON object for a custom OpenAI-compatible instance.
+-- | Build the detailed JSON object for a named instance. @typeId@ is the
+-- instance's own KIND ('kindLabel'), never a hardcoded "openai-compatible".
 customProviderDetailJson
   :: RuntimeConfig -> Maybe VaultHandle -> Maybe OllamaReadiness -> Text -> IO Value
 customProviderDetailJson cfg mh mReadiness name =
-  providerDetailJsonFor cfg mh mReadiness name "openai-compatible"
+  providerDetailJsonFor cfg mh mReadiness name (kindLabel cfg name)
 
 -- | The shared detail object. @typeId@ is the implementation ("anthropic",
 -- "ollama", "ollama-cloud", "openrouter", "openai", "openai-compatible");
@@ -5529,18 +5655,40 @@ providerDetailJsonFor cfg mh mReadiness name typeId = do
     , "requiresBaseUrl" .= requiresBaseUrl
     , "requiresName" .= requiresName
     ]
-    -- A custom OpenAI-compatible instance must NOT carry readiness (design
-    -- non-goal #1); the name check inside readinessFields already excludes it
-    -- unless the instance is literally named "ollama", hence the typeId guard.
-    <> [ r | typeId /= "openai-compatible" || name == "ollama", r <- readinessFields mReadiness name CamelCaseKeys ]
+    -- Only an Ollama-kind row carries readiness (design §5.5); the gate is
+    -- the instance's KIND, not its name and not the typeId string.
+    <> readinessFields mReadiness (resolvedKind cfg name == Just OllamaProvider) CamelCaseKeys
 
--- | Auth status for an instance name.
+-- | Auth status for an instance name. Kind-aware and PROBE-FIRST (§4.3): an
+-- Ollama instance probes the vault first — a stored key is "api-key" on ANY
+-- host (the key IS sent), and only with no key does the host decide: a
+-- non-cloud address is "keyless", a cloud one "none". An unresolvable kind
+-- (a bad provider_type) is never a usable provider: "none".
 providerAuthStatusByName :: Maybe VaultHandle -> RuntimeConfig -> Text -> IO Text
 providerAuthStatusByName mh cfg name = case parseProvider name of
+  -- a built-in: its own rule, unchanged
   Just kp -> providerAuthStatus mh cfg kp
-  Nothing -> case mh of
-    Nothing -> pure "none"
-    Just vh -> probeVault vh (vaultKeyNameForName name)
+  -- a named instance: ask its KIND
+  Nothing -> case instanceKind cfg name of
+    Left _ -> pure "none"
+    Right OllamaProvider -> instanceAuthStatus mh cfg name
+    -- a generic instance reads ITS OWN name-derived key (Constraint 3)
+    Right _ -> case mh of
+      Nothing -> pure "none"
+      Just vh -> probeVault vh (vaultKeyNameForName name)
+  where
+    instanceAuthStatus mvh c n = do
+      let isCloud = case providerBaseUrl c n of
+            Just u  -> hostKindFor u == OhCloud
+            Nothing -> False
+      case mvh of
+        Nothing -> pure (if isCloud then "none" else "keyless")
+        Just vh -> do
+          eKey <- vhGet vh (vaultKeyNameForName n)
+          case eKey of
+            Right _ -> pure "api-key"
+            Left VaultLocked -> pure "vault-locked"
+            Left _ -> pure (if isCloud then "none" else "keyless")
 
 -- | Determine the auth status for a provider by probing the vault. For
 -- Ollama, a keyless local base URL returns "keyless" without touching the
@@ -5613,10 +5761,15 @@ handleProviderCreate deps body =
             case vaultResult of
               Left r -> pure r
               Right () -> do
-                let seedCfg :: RuntimeConfig -> RuntimeConfig
+                let isOllamaInstance = typeId == "ollama"
+                    seedCfg :: RuntimeConfig -> RuntimeConfig
                     seedCfg cfg1 =
                       let cfg2 = cfg1 { rcDefaultProvider = rcDefaultProvider cfg1 <|> Just lbl }
-                          cfg3 = upsertProvider lbl (\p -> if isJust (pcDefaultModel p)
+                          -- The Ollama shape does NOT seed default_model: the
+                          -- built-in default ("llama3.2") is a name the remote
+                          -- daemon almost certainly does not have, and the model
+                          -- is required at creation (Decisions taken 2).
+                          cfg3 = upsertProvider lbl (\p -> if isOllamaInstance || isJust (pcDefaultModel p)
                                                               then p
                                                               else p { pcDefaultModel = Just (let ModelId t = defModel in t) }) cfg2
                           cfg4 = case mBaseUrl of
@@ -5628,7 +5781,14 @@ handleProviderCreate deps body =
                           cfg6 = case mModels of
                             Just ms -> upsertProvider lbl (\p -> p { pcModels = Just (normalizeModels ms) }) cfg5
                             _ -> cfg5
-                      in cfg6
+                          -- the kind is written ONLY for the Ollama shape: a
+                          -- built-in's name fixes its kind, and a generic
+                          -- instance keeps the absent-means-openai-compatible
+                          -- default (no config migration, Constraint 7).
+                          cfg7 = if isOllamaInstance
+                                   then upsertProvider lbl (\p -> p { pcProviderType = Just "ollama" }) cfg6
+                                   else cfg6
+                      in cfg7
                 eRes <- updateRuntimeConfig cfgPath seedCfg
                 case eRes of
                   Left e -> pure (errJson status500 e)
@@ -5636,7 +5796,7 @@ handleProviderCreate deps body =
                     eCfg <- loadRuntimeConfig cfgPath
                     let cfg = fromRight defaultRuntimeConfig eCfg
                     mh <- readIORef (vrHandleRef (adVault deps))
-                    readiness <- adOllamaReadiness deps
+                    readiness <- adOllamaReadiness deps lbl
                     detail <- providerDetailJsonFor cfg mh (Just readiness) lbl typeId
                     pure (jsonLBS status201 (A.encode detail))
 
@@ -5657,7 +5817,7 @@ resolveCreateTarget cfg name mType mBaseUrl = case parseProvider name of
     | otherwise ->
         Right (providerLabel kp, providerLabel kp, vaultKeyName kp, defaultModelFor kp)
   Nothing
-    | mType /= Just "openai-compatible" ->
+    | mType /= Just "openai-compatible" && mType /= Just "ollama" ->
         Left (status400, "unknown provider: " <> name)
     | otherwise -> case validateProviderName name of
         Left e -> Left (status400, e)
@@ -5666,6 +5826,11 @@ resolveCreateTarget cfg name mType mBaseUrl = case parseProvider name of
               Left (status409, "provider already exists: " <> name)
           | maybe True (T.null . T.strip) mBaseUrl ->
               Left (status400, "base_url is required for an OpenAI-compatible provider")
+          | mType == Just "ollama" ->
+              -- an Ollama instance: its own section, its own vault key, and
+              -- the Ollama default model (a hand-edited section may omit one)
+              Right ( name, "ollama", vaultKeyNameForName name
+                    , defaultModelFor OllamaProvider )
           | otherwise ->
               Right ( name, "openai-compatible", vaultKeyNameForName name
                     , defaultModelFor OpenAICompatibleProvider )
@@ -5677,7 +5842,9 @@ resolveExistingTarget cfg name = case parseProvider name of
   Just kp -> Just (providerLabel kp, providerLabel kp, vaultKeyName kp)
   Nothing
     | name `elem` customProviderNames cfg ->
-        Just (name, "openai-compatible", vaultKeyNameForName name)
+        -- the instance's OWN kind, never the literal "openai-compatible":
+        -- the PUT reply and the frontend's list.put both consume this typeId
+        Just (name, kindLabel cfg name, vaultKeyNameForName name)
     | otherwise -> Nothing
 
 -- | Store a non-empty API key in the vault. An absent/empty key is a no-op.
@@ -5701,8 +5868,8 @@ storeProviderKey deps vKey mApiKey = case mApiKey of
 -- message is the one this reply always had.
 vaultNotOpenJson :: ApiDeps -> IO Response
 vaultNotOpenJson deps = do
-  let path = maybe (vaultFilePath (adPaths deps)) T.unpack
-        (scVaultPath (adSecurityConfig deps))
+  sec <- readSecurityConfigOr deps
+  let path = maybe (vaultFilePath (adPaths deps)) T.unpack (scVaultPath sec)
   exists <- doesFileExist path
   pure $ responseLBS status500 [jsonHeader] $ A.encode $ object
     [ "error" .= ("vault not configured \x2014 run /vault setup" :: Text)
@@ -5754,7 +5921,7 @@ handleProviderUpdate deps name body = do
                 eCfg <- loadRuntimeConfig cfgPath
                 let cfg = fromRight defaultRuntimeConfig eCfg
                 mh <- readIORef (vrHandleRef (adVault deps))
-                readiness <- adOllamaReadiness deps
+                readiness <- adOllamaReadiness deps lbl
                 detail <- providerDetailJsonFor cfg mh (Just readiness) lbl typeId
                 pure (jsonOk detail)
 
@@ -5822,6 +5989,34 @@ handleAttachmentSettingsPut deps body = case A.decode body of
       case eRes of
         Left e -> pure (errJson status500 e)
         Right () -> withReadableConfig cfgPath (pure . jsonOk . attachmentSettingsJson)
+  where
+    cfgPath = srConfigPath (adSessionRuntime deps)
+
+-- | Handle GET /api/settings/context: the threshold in effect, its default
+-- and its bounds ('contextSettingsJson').
+handleContextSettingsGet :: ApiDeps -> IO Response
+handleContextSettingsGet deps =
+  withReadableConfig (srConfigPath (adSessionRuntime deps)) $ \cfg ->
+    pure (jsonOk (contextSettingsJson cfg))
+
+-- | Handle PUT /api/settings/context: set the threshold, or @null@ to go
+-- back to the default. 400 when the value is out of range or not a whole
+-- number, or the key is unknown; nothing is written then.
+--
+-- The response is the full settings JSON, because the page's @save@ shows
+-- what the gateway answered rather than what it sent.
+handleContextSettingsPut :: ApiDeps -> BL.ByteString -> IO Response
+handleContextSettingsPut deps body = case A.decode body of
+  Nothing -> pure (errJson status400 "invalid JSON body")
+  Just v -> withReadableConfig cfgPath $ \cfg0 -> case applyContextSettings v cfg0 of
+    Left e -> pure (errJson status400 e)
+    Right _ -> do
+      -- Re-apply inside the write, so a concurrent change to another section
+      -- (providers, channels, attachments) is kept.
+      eRes <- updateRuntimeConfig cfgPath (\c -> fromRight c (applyContextSettings v c))
+      case eRes of
+        Left e -> pure (errJson status500 e)
+        Right () -> withReadableConfig cfgPath (pure . jsonOk . contextSettingsJson)
   where
     cfgPath = srConfigPath (adSessionRuntime deps)
 

@@ -127,7 +127,7 @@ data GhRecordedExec = GhRecordedExec
 ghFakeUio :: IORef [GhRecordedExec] -> Text -> Text -> UntrustedIO
 ghFakeUio seen remoteUrl finalOutput =
   mkRemoteUntrustedIOStub
-    { uioBinExec = \_cs bin args mCwd -> do
+    { uioBinExec = \_sink _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
             output = if binText == "git" && "config" `elem` argTexts
@@ -135,12 +135,12 @@ ghFakeUio seen remoteUrl finalOutput =
                        else finalOutput
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) [] False False True])
         pure (Right (ExecOutput output emptyCaptureResult 0))
-    , uioBinExecEnv = \extras _cs bin args mCwd -> do
+    , uioBinExecEnv = \_sink extras _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras False True False])
         pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
-    , uioBinExecGitEnv = \extras _mKnownHosts _cs bin args mCwd -> do
+    , uioBinExecGitEnv = \_sink extras _mKnownHosts _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras True True False])
@@ -290,7 +290,7 @@ mkVaultDeps vr tmp = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-        , adSecurityConfig   = defaultSecurityConfig
+        , adSecurityConfig   = pure (Right defaultSecurityConfig)
         , adMkSessionExec    = Nothing
         }
   pure (deps, repoRegH)

@@ -267,15 +267,11 @@ spec = describe "Seal.ISA.Dispatch" $ do
       (h, readState) <- fakeIndexedTranscript
       let bodyText :: Text
           bodyText = "# greet\n\ngreeting skill\n\n---\n\nsay hi"
-          result = OpResult
-            { orParts = [TrpText bodyText]
-            , orIsError = False
-            , orRecorded = object
+          result = mkOpResult [TrpText bodyText] False (object
                 [ "id" .= ("greet" :: Text)
                 , "description" .= ("greeting skill" :: Text)
                 , "body" .= ("say hi" :: Text)
-                ]
-            }
+                ]) ""
       recordSkillLoadResult h (OpName "SKILL_LOAD") (object ["id" .= ("greet" :: Text)]) result Nothing
       (conv, _entries) <- readState
       -- The skill body must land in the conversation (the model's context
@@ -285,33 +281,21 @@ spec = describe "Seal.ISA.Dispatch" $ do
 
     it "does not write to conversation.jsonl for non-SKILL_LOAD opcodes" $ do
       (h, readState) <- fakeIndexedTranscript
-      let result = OpResult
-            { orParts = [TrpText "ok"]
-            , orIsError = False
-            , orRecorded = object []
-            }
+      let result = mkOpResult [TrpText "ok"] False (object []) ""
       recordSkillLoadResult h (OpName "SHELL_EXEC") (object []) result Nothing
       (conv, _entries) <- readState
       conv `shouldBe` []
 
     it "does not write to conversation.jsonl for error results" $ do
       (h, readState) <- fakeIndexedTranscript
-      let result = OpResult
-            { orParts = [TrpText "skill not found"]
-            , orIsError = True
-            , orRecorded = object ["id" .= ("nope" :: Text)]
-            }
+      let result = mkOpResult [TrpText "skill not found"] True (object ["id" .= ("nope" :: Text)]) ""
       recordSkillLoadResult h (OpName "SKILL_LOAD") (object ["id" .= ("nope" :: Text)]) result Nothing
       (conv, _entries) <- readState
       conv `shouldBe` []
 
     it "stamps the channel label into erMeta so the frontend can surface origin" $ do
       (h, readState) <- fakeIndexedTranscript
-      let result = OpResult
-            { orParts = [TrpText "body"]
-            , orIsError = False
-            , orRecorded = object ["id" .= ("greet" :: Text)]
-            }
+      let result = mkOpResult [TrpText "body"] False (object ["id" .= ("greet" :: Text)]) ""
       recordSkillLoadResult h (OpName "SKILL_LOAD") (object ["id" .= ("greet" :: Text)]) result (Just "telegram")
       (_conv, entries) <- readState
       case entries of
@@ -322,11 +306,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
 
     it "omits the channel key from erMeta when Nothing is supplied" $ do
       (h, readState) <- fakeIndexedTranscript
-      let result = OpResult
-            { orParts = [TrpText "body"]
-            , orIsError = False
-            , orRecorded = object ["id" .= ("greet" :: Text)]
-            }
+      let result = mkOpResult [TrpText "body"] False (object ["id" .= ("greet" :: Text)]) ""
       recordSkillLoadResult h (OpName "SKILL_LOAD") (object ["id" .= ("greet" :: Text)]) result Nothing
       (_conv, entries) <- readState
       case entries of
@@ -341,11 +321,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
       (h, readState) <- fakeIndexedTranscript
       let bodyText :: Text
           bodyText = "# start\n\nstart skill\n\n---\n\nbody"
-          result = OpResult
-            { orParts = [TrpText bodyText]
-            , orIsError = False
-            , orRecorded = object ["id" .= ("start" :: Text)]
-            }
+          result = mkOpResult [TrpText bodyText] False (object ["id" .= ("start" :: Text)]) ""
           input = object
             [ "id" .= ("start" :: Text)
             , "message" .= ("#123" :: Text)
@@ -360,11 +336,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
       (h, readState) <- fakeIndexedTranscript
       let bodyText :: Text
           bodyText = "skill body"
-          result = OpResult
-            { orParts = [TrpText bodyText]
-            , orIsError = False
-            , orRecorded = object ["id" .= ("greet" :: Text)]
-            }
+          result = mkOpResult [TrpText bodyText] False (object ["id" .= ("greet" :: Text)]) ""
           input = object
             [ "id" .= ("greet" :: Text)
             , "message" .= ("" :: Text)
@@ -378,11 +350,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
       (h, readState) <- fakeIndexedTranscript
       let bodyText :: Text
           bodyText = "skill body"
-          result = OpResult
-            { orParts = [TrpText bodyText]
-            , orIsError = False
-            , orRecorded = object ["id" .= ("greet" :: Text)]
-            }
+          result = mkOpResult [TrpText bodyText] False (object ["id" .= ("greet" :: Text)]) ""
           input = object ["id" .= ("greet" :: Text)]
       recordSkillLoadResult h (OpName "SKILL_LOAD") input result Nothing
       (conv, _entries) <- readState
@@ -393,11 +361,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
       (h, readState) <- fakeIndexedTranscript
       let bodyText :: Text
           bodyText = "skill body"
-          result = OpResult
-            { orParts = [TrpText bodyText]
-            , orIsError = False
-            , orRecorded = object ["id" .= ("greet" :: Text)]
-            }
+          result = mkOpResult [TrpText bodyText] False (object ["id" .= ("greet" :: Text)]) ""
       recordSkillLoadResult h (OpName "SKILL_LOAD") (object ["id" .= ("greet" :: Text)]) result Nothing
       (conv, _entries) <- readState
       case conv of
@@ -408,11 +372,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
       (h, readState) <- fakeIndexedTranscript
       let bodyText :: Text
           bodyText = "# start\n\nstart skill\n\n---\n\nbody"
-          result = OpResult
-            { orParts = [TrpText bodyText]
-            , orIsError = False
-            , orRecorded = object ["id" .= ("start" :: Text)]
-            }
+          result = mkOpResult [TrpText bodyText] False (object ["id" .= ("start" :: Text)]) ""
           input = object
             [ "id" .= ("start" :: Text)
             , "message" .= ("#123" :: Text)
@@ -431,11 +391,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
       (h, readState) <- fakeIndexedTranscript
       let bodyText :: Text
           bodyText = "Cloned git@github.com:seal-harness/seal-harness.git into seal-harness (shallow)."
-          result = OpResult
-            { orParts = [TrpText bodyText]
-            , orIsError = False
-            , orRecorded = object ["target" .= ("seal-harness" :: Text), "status" .= ("cloned" :: Text)]
-            }
+          result = mkOpResult [TrpText bodyText] False (object ["target" .= ("seal-harness" :: Text), "status" .= ("cloned" :: Text)]) ""
       recordSetupRepoResult h (OpName "SETUP_REPO") (object ["url" .= ("git@github.com:seal-harness/seal-harness.git" :: Text)]) result Nothing
       (conv, _entries) <- readState
       case conv of
@@ -446,11 +402,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
       (h, readState) <- fakeIndexedTranscript
       let bodyText :: Text
           bodyText = "SETUP_REPO: clone failed: connection refused"
-          result = OpResult
-            { orParts = [TrpText bodyText]
-            , orIsError = True
-            , orRecorded = object ["target" .= ("" :: Text), "status" .= ("failed" :: Text)]
-            }
+          result = mkOpResult [TrpText bodyText] True (object ["target" .= ("" :: Text), "status" .= ("failed" :: Text)]) ""
       recordSetupRepoResult h (OpName "SETUP_REPO") (object ["url" .= ("https://example.com/repo.git" :: Text)]) result Nothing
       (conv, _entries) <- readState
       case conv of

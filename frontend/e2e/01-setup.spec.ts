@@ -36,7 +36,21 @@ test('first-run setup — passkey, vault, then a local provider', async ({ page 
   // ── Connect: the same page. No key for a local Ollama; save, make default, test ──
   await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
   await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
-  await page.getByRole('button', { name: 'Finish setup' }).click()
+  // Continue: the wizard still has optional steps, so the button does not
+  // claim to finish setup.
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+
+  // ── Machine: the optional fourth page. Not now is a first-class way on ──
+  await expect(page.getByRole('heading', { level: 1, name: 'Add a machine' })).toBeVisible({ timeout: 20_000 })
+  // The one-time local-execution question is on this page. Its risky answer
+  // carries the Notice and the pill; both answers are selectable.
+  await expect(page.getByText('Executing models’ code on this machine is unsafe')).toBeVisible()
+  await expect(page.getByText('Not recommended')).toBeVisible()
+  await expect(page.getByRole('radio', { name: /No — only on the machines you add/ })).toBeEnabled()
+  const skipMachine = page.getByRole('button', { name: 'Not now' })
+  await skipMachine.scrollIntoViewIfNeeded()
+  await expect(skipMachine).toBeInViewport()
+  await skipMachine.click()
 
   // ── Repository: optional, so Not now is a first-class way on ─────────
   await expect(page.getByRole('heading', { level: 1, name: 'Add a repository' })).toBeVisible({ timeout: 20_000 })
@@ -64,6 +78,11 @@ test('first-run setup — passkey, vault, then a local provider', async ({ page 
   const repo = check.getByRole('listitem').filter({ has: page.getByText('Repository', { exact: true }) })
   await expect.soft(repo).toContainText('None yet')
   await expect.soft(repo).not.toContainText('Needs attention')
+  // The machine row states the local-execution position (still allowed: not recorded).
+  const machines = check.getByRole('listitem').filter({ has: page.getByText('Machines', { exact: true }) })
+  await expect.soft(machines).toContainText('None yet')
+  await expect.soft(machines).toContainText('Local execution is still allowed')
+  await expect.soft(machines).not.toContainText('Needs attention')
   // The stand-in lists only its own model, and none was chosen: no other model is named as ready.
   const model = check.getByRole('listitem').filter({ has: page.getByText('Model', { exact: true }) })
   await expect.soft(model).toContainText('None chosen')

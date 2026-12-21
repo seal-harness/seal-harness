@@ -119,11 +119,6 @@ function resultParts(content: unknown): ResultPart[] {
   })
 }
 
-function exitCode(text: string): number | null {
-  const m = /\[exit code:\s*(\d+)\]\s*$/.exec(text)
-  return m ? Number(m[1]) : null
-}
-
 const lines = (e: WireEntry) => (e.convLen !== null ? { convLen: e.convLen } : {})
 
 /** The tool uses a response asked for, in order. */
@@ -149,7 +144,6 @@ export function resultsOf(e: WireEntry): Result[] {
       if (b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') return []
       const parts = resultParts(b.content)
       const text = parts.map((p) => p.text).join('\n')
-      const code = exitCode(text)
-      return [{ id: b.tool_use_id, text, parts, failed: b.is_error === true || (code !== null && code !== 0), entry: e.id, at: e.timestamp, ...lines(e) }]
+      return [{ id: b.tool_use_id, text, parts, failed: b.is_error === true, entry: e.id, at: e.timestamp, ...lines(e) }]
     })
 }

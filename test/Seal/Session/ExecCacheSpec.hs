@@ -107,7 +107,7 @@ spec = describe "Seal.Session.ExecCache" $ do
           -- No machines.toml AND local execution off: nothing to run on, so
           -- the build fail-closes rather than silently running locally.
           brokenCfg = defaultSecurityConfig
-            { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+            { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
       e1 <- cachedSessionExec cache paths brokenCfg sidA deps (recordingRunner calls) Nothing Nothing
       execRoot e1 `shouldBe` "/nonexistent-workdir-fail-closed"
       -- The failed build was NOT cached; once a machine exists the same session
@@ -231,7 +231,7 @@ wsRoot = WorkspaceRoot "/srv/agent-workspace"
 -- take the machine from @machines.toml@.
 remoteSecCfg :: SecurityConfig
 remoteSecCfg = defaultSecurityConfig
-  { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+  { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
 
 -- | Write a @machines.toml@ naming one machine, with the given workspace.
 --
@@ -275,9 +275,9 @@ writeMachinesToml paths workspace = do
 -- returns empty stdout (enough for the mkdir -p workdir bootstrap).
 recordingRunner :: IORef [[String]] -> RemoteRunner
 recordingRunner ref = RemoteRunner
-  { runRemote      = \argv -> record argv >> pure (Right "")
-  , runRemoteStdin = \argv _ -> record argv >> pure (Right "")
-  , runRemoteEnv   = \_ argv -> record argv >> pure (Right "")
+  { runRemote      = \_sink argv -> record argv >> pure (Right "")
+  , runRemoteStdin = \_sink argv _ -> record argv >> pure (Right "")
+  , runRemoteEnv   = \_sink _ argv -> record argv >> pure (Right "")
   , runRemoteStream = \argv _ -> record argv >> pure (Left ExecRemoteUnreachable)
   , runRemoteBytes = \argv -> record argv >> pure (Right ("", False))
   }

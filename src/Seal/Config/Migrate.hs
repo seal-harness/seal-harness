@@ -540,12 +540,21 @@ stripRetiredSection sourcePath secPath = do
     Right toml -> do
       let withoutBlock = dropSection toml
           flag = retiredMode raw == Just "remote" -- remote => false
+      -- The setup wizard's one-time record outranks this migration's flag: a
+      -- section carrying local_execution_recorded is a decision the operator
+      -- made in the web app, and recomputing allow_localhost from the retired
+      -- mode here would silently undo it. The block is still stripped (this is
+      -- a boot path and must not re-run forever); the recorded value and its
+      -- marker are carried through unchanged.
+      recorded <- recordedChoice secPath
+      let allowed = maybe (not flag) uefcAllowLocalhost recorded
+          marker = maybe False uefcLocalExecutionRecorded recorded
       if sourcePath == secPath
         then do
           -- Rewrite security.toml with the flag and without the old table, in
           -- one write, so there is no window where the mode is gone and the flag
           -- is not yet there.
-          let rewritten = setAllowLocalhost (not flag) withoutBlock
+          let rewritten = setAllowLocalhost allowed marker withoutBlock
           outcome <- try @SomeException
             (writeSecretFile secPath
                (Toml.prettyOptions Toml.defaultOptions rewritten))
@@ -561,11 +570,20 @@ stripRetiredSection sourcePath secPath = do
             Right sec -> do
               written <- saveSecurityConfig secPath
                            (sec { scUntrustedExec =
-                                    Just (UntrustedExecFileConfig (not flag)) })
+                                    Just (UntrustedExecFileConfig allowed marker) })
                            PreserveCredentials
               case written of
                 Left err -> warnStripFailed secPath err
                 Right () -> pure ()
+
+-- | The setup wizard's record in this file, or 'Nothing' when the file is
+-- absent, unparseable, or carries no @[untrusted_execution]@ section.
+recordedChoice :: FilePath -> IO (Maybe UntrustedExecFileConfig)
+recordedChoice secPath = do
+  loaded <- loadSecurityConfig secPath
+  pure $ case loaded of
+    Right sec -> scUntrustedExec sec
+    Left _    -> Nothing
 
 -- | Drop the whole @[untrusted_execution]@ subtree from a parsed document.
 dropSection :: Toml.TOML -> Toml.TOML
@@ -580,13 +598,18 @@ dropSection toml =
        }
 
 -- | Set @allow_localhost@ in a parsed document, replacing any existing value.
-setAllowLocalhost :: Bool -> Toml.TOML -> Toml.TOML
-setAllowLocalhost allow toml =
+-- The marker, when it is set, is written beside it: absence means "not
+-- recorded", so a document that never had a record gains no line.
+setAllowLocalhost :: Bool -> Bool -> Toml.TOML -> Toml.TOML
+setAllowLocalhost allow recorded toml =
   toml { Toml.tomlTables = HashMap.insert (Toml.Piece "untrusted_execution")
            (Toml.Leaf (Toml.Piece "untrusted_execution" Toml.:|| [])
               (mempty { Toml.tomlPairs = HashMap.fromList
-                          [ (Toml.Piece "allow_localhost" Toml.:|| []
-                            , Toml.AnyValue (Toml.Bool allow)) ] }))
+                          ( [ (Toml.Piece "allow_localhost" Toml.:|| []
+                              , Toml.AnyValue (Toml.Bool allow)) ]
+                            <> [ (Toml.Piece "local_execution_recorded" Toml.:|| []
+                                 , Toml.AnyValue (Toml.Bool True))
+                               | recorded ] ) }))
            (Toml.tomlTables toml) }
 
 warnStripFailed :: FilePath -> Text -> IO ()

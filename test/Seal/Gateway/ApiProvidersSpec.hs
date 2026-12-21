@@ -7,13 +7,18 @@ import Control.Monad (forM_)
 import Data.Aeson ((.=))
 import Data.Aeson qualified as A
 import Data.ByteString qualified as BS
-import Data.IORef (newIORef, readIORef)
+import Data.ByteString.Lazy qualified as BL
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Map.Strict qualified as Map
-import Data.Either (isRight)
+import Data.Either (isLeft, isRight)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as V
-import Network.HTTP.Types (methodDelete, methodGet)
+import Network.HTTP.Client (defaultManagerSettings, newManager)
+import Network.HTTP.Types (methodDelete, methodGet, status200)
+import Network.Wai qualified as Wai
+import Network.Wai.Handler.Warp (testWithApplication)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -23,16 +28,17 @@ import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntime
 import Seal.Config.Paths (SealPaths (..), vaultFilePath)
 import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Gateway.API
-import Seal.Gateway.Setup (stubSetupDeps)
+import Seal.Gateway.Setup (SetupDeps (..), stubSetupDeps)
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Harness.Registry (newHarnessRegistry)
 import Seal.Providers.ContextWindow (modelContextWindow)
-import Seal.Providers.Registry (KnownProvider (..), knownProviders)
+import Seal.Providers.Registry (KnownProvider (..), knownProviders, resolveProviderByName)
 import Seal.Security.Adoption (ConsentChannel (..))
 import Seal.Security.Vault (VaultHandle (..))
-import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime, makeFakeVaultRuntime, makeLockedVault, vaultRuntimeFromHandle)
+import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime, makeFakeVaultRuntime, makeLockedVault, makeLockedVaultRuntime, vaultRuntimeFromHandle)
 import Seal.Session.Store (SessionRuntime (..))
+import Seal.Providers.OllamaReadiness (OllamaReadiness (..))
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.Tools.Exec.FileExplorer (mkFailClosedFileExplorer)
 import qualified Seal.Skills.Backend as Skill (noneBackend)
@@ -96,7 +102,7 @@ specWith sharedStateDir = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
                 }
           pure (apiApp deps)
@@ -379,7 +385,7 @@ specWith sharedStateDir = do
       createDirectoryIfMissing True cfgRoot
       ensureConfigRepo cfgRoot
       saveRuntimeConfig cfgPath defaultRuntimeConfig { rcProviders = Map.fromList
-        [("team-llm", ProviderConfig { pcDefaultModel = Just "m", pcBaseUrl = Just "http://localhost:8000/v1", pcModels = Nothing })] }
+        [("team-llm", ProviderConfig { pcDefaultModel = Just "m", pcBaseUrl = Just "http://localhost:8000/v1", pcModels = Nothing, pcProviderType = Nothing })] }
       vault <- makeFakeVaultRuntime []
       deps <- mkProviderTestDeps tmp cfgRoot vault
       let app = apiApp deps
@@ -465,7 +471,7 @@ specWith sharedStateDir = do
     withSystemTempDirectory "seal-prov" $ \tmp -> do
       let cfgRoot = tmp </> "config"
           cfgPath = cfgRoot </> "config.toml"
-          section = ProviderConfig { pcDefaultModel = Just "qwen3", pcBaseUrl = Just "http://gpu-box:11434", pcModels = Just ["qwen3"] }
+          section = ProviderConfig { pcDefaultModel = Just "qwen3", pcBaseUrl = Just "http://gpu-box:11434", pcModels = Just ["qwen3"], pcProviderType = Nothing }
       createDirectoryIfMissing True cfgRoot
       ensureConfigRepo cfgRoot
       saveRuntimeConfig cfgPath defaultRuntimeConfig
@@ -695,7 +701,8 @@ specWith sharedStateDir = do
         defaultRuntimeConfig { rcProviders = Map.fromList
           [("local-vllm", ProviderConfig { pcDefaultModel = Nothing
                                          , pcBaseUrl = Just "http://localhost:8000/v1"
-                                         , pcModels = Nothing })] }
+                                         , pcModels = Nothing
+                                         , pcProviderType = Nothing })] }
       vault <- makeFakeVaultRuntime []
       deps <- mkProviderTestDeps tmp cfgRoot vault
       let app = apiApp deps
@@ -734,7 +741,8 @@ specWith sharedStateDir = do
         , rcProviders = Map.fromList
             [("local-vllm", ProviderConfig { pcDefaultModel = Nothing
                                            , pcBaseUrl = Just "http://localhost:8000/v1"
-                                           , pcModels = Nothing }) ]
+                                           , pcModels = Nothing
+                                           , pcProviderType = Nothing }) ]
         }
       vault <- makeFakeVaultRuntime [("PROVIDER_APIKEY_LOCAL_VLLM", "sk-local")]
       deps <- mkProviderTestDeps tmp cfgRoot vault
@@ -810,3 +818,558 @@ specWith sharedStateDir = do
       (A.encode (A.object [ "provider" .= ("unknown" :: T.Text) ]))
     status <- runAppStatus app req
     status `shouldBe` 400
+
+  -- --------------------------------------------------------------------------
+  -- WU4: an Ollama INSTANCE through the gateway (design tests 14-19c, 6f, 4d)
+  -- --------------------------------------------------------------------------
+
+  it "14: POST /api/providers type=ollama creates the instance with provider_type and no seeded default_model" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      req <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("arrakis-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= ("http://arrakis.local:11434" :: T.Text)
+          , "default_model" .= ("qwen4" :: T.Text)
+          ]))
+      (status, body) <- runAppBody app req
+      status `shouldBe` 201
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> lookupK "type" o `shouldBe` Just (A.String "ollama")
+        _ -> expectationFailure "expected a JSON object"
+      eCfg <- loadRuntimeConfig (cfgRoot </> "config.toml")
+      case eCfg of
+        Left e -> expectationFailure ("config load failed: " <> T.unpack e)
+        Right cfg -> case Map.lookup "arrakis-ollama" (rcProviders cfg) of
+          Nothing -> expectationFailure "arrakis-ollama section missing"
+          Just p -> do
+            pcProviderType p `shouldBe` Just "ollama"
+            pcDefaultModel p `shouldBe` Just "qwen4"
+            pcBaseUrl p `shouldBe` Just "http://arrakis.local:11434"
+
+  it "14b: POST type=ollama with NO default_model does not seed one (no llama3.2 fallback written)" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      req <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("arrakis-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= ("http://arrakis.local:11434" :: T.Text)
+          ]))
+      (status, _) <- runAppBody app req
+      status `shouldBe` 201
+      eCfg <- loadRuntimeConfig (cfgRoot </> "config.toml")
+      case eCfg of
+        Left e -> expectationFailure ("config load failed: " <> T.unpack e)
+        Right cfg -> (pcDefaultModel =<< Map.lookup "arrakis-ollama" (rcProviders cfg))
+                       `shouldBe` Nothing
+
+  it "14c: the create reply carries the CREATED name's readiness, not the built-in ollama's" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      deps0 <- mkProviderTestDeps tmp cfgRoot vault
+      -- the seam answers per NAME: "arrakis-ollama" is Ready 2, anything else
+      -- (incl. the literal "ollama") is Pending. A reply built from the
+      -- built-in's value would read "pending".
+      let deps = deps0 { adOllamaReadiness = \n ->
+                    pure (if n == "arrakis-ollama" then RdReady 2 else RdPending) }
+      req <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("arrakis-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= ("http://arrakis.local:11434" :: T.Text)
+          , "default_model" .= ("qwen4" :: T.Text)
+          ]))
+      (status, body) <- runAppBody (apiApp deps) req
+      status `shouldBe` 201
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          lookupK "readiness" o `shouldBe` Just (A.String "ready")
+          lookupK "readinessModels" o `shouldBe` Just (A.Number 2)
+        _ -> expectationFailure "expected a JSON object"
+
+  it "14d: the update reply carries the UPDATED name's readiness, not the built-in ollama's" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcProviders = Map.fromList
+            [ ("arrakis-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                                 , pcBaseUrl = Just "http://arrakis.local:11434"
+                                                 , pcModels = Nothing
+                                                 , pcProviderType = Just "ollama" }) ] }
+      vault <- makeFakeVaultRuntime []
+      deps0 <- mkProviderTestDeps tmp cfgRoot vault
+      let deps = deps0 { adOllamaReadiness = \n ->
+                    pure (if n == "arrakis-ollama" then RdReady 3 else RdPending) }
+      req <- testPut ["api", "providers", "arrakis-ollama"]
+        (A.encode (A.object [ "default_model" .= ("qwen5" :: T.Text) ]))
+      (status, body) <- runAppBody (apiApp deps) req
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> lookupK "readiness" o `shouldBe` Just (A.String "ready")
+        _ -> expectationFailure "expected a JSON object"
+
+  it "15: POST type=ollama with no api_key and the vault CLOSED is 201; nothing is stored" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeLockedVaultRuntime
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      req <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("arrakis-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= ("http://arrakis.local:11434" :: T.Text)
+          , "default_model" .= ("qwen4" :: T.Text)
+          ]))
+      (status, _) <- runAppBody app req
+      status `shouldBe` 201
+      -- 15's second clause, with an UNLOCKED vault that can be enumerated: a
+      -- keyless create stores NOTHING — not even an empty string.
+      vault2 <- makeFakeVaultRuntime []
+      deps2 <- mkProviderTestDeps tmp cfgRoot vault2
+      req2 <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("second-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= ("http://arrakis.local:11435" :: T.Text)
+          , "default_model" .= ("qwen4" :: T.Text)
+          ]))
+      (status2, _) <- runAppBody (apiApp deps2) req2
+      status2 `shouldBe` 201
+      mh <- readIORef (vrHandleRef vault2)
+      case mh of
+        Nothing -> expectationFailure "vault handle missing"
+        Just vh -> do
+          keys <- vhList vh
+          keys `shouldBe` Right []
+
+  it "14b: POST type=ollama with NO default_model does not seed one (no llama3.2 fallback written)" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      req <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("arrakis-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= ("http://arrakis.local:11434" :: T.Text)
+          ]))
+      (status, _) <- runAppBody app req
+      status `shouldBe` 201
+      eCfg <- loadRuntimeConfig (cfgRoot </> "config.toml")
+      case eCfg of
+        Left e -> expectationFailure ("config load failed: " <> T.unpack e)
+        Right cfg -> (pcDefaultModel =<< Map.lookup "arrakis-ollama" (rcProviders cfg))
+                       `shouldBe` Nothing
+
+  it "14c: the create reply carries the CREATED name's readiness, not the built-in ollama's" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      deps0 <- mkProviderTestDeps tmp cfgRoot vault
+      -- the seam answers per NAME: "arrakis-ollama" is Ready 2, anything else
+      -- (incl. the literal "ollama") is Pending. A reply built from the
+      -- built-in's value would read "pending".
+      let deps = deps0 { adOllamaReadiness = \n ->
+                    pure (if n == "arrakis-ollama" then RdReady 2 else RdPending) }
+      req <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("arrakis-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= ("http://arrakis.local:11434" :: T.Text)
+          , "default_model" .= ("qwen4" :: T.Text)
+          ]))
+      (status, body) <- runAppBody (apiApp deps) req
+      status `shouldBe` 201
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> do
+          lookupK "readiness" o `shouldBe` Just (A.String "ready")
+          lookupK "readinessModels" o `shouldBe` Just (A.Number 2)
+        _ -> expectationFailure "expected a JSON object"
+
+  it "14d: the update reply carries the UPDATED name's readiness, not the built-in ollama's" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcProviders = Map.fromList
+            [ ("arrakis-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                                 , pcBaseUrl = Just "http://arrakis.local:11434"
+                                                 , pcModels = Nothing
+                                                 , pcProviderType = Just "ollama" }) ] }
+      vault <- makeFakeVaultRuntime []
+      deps0 <- mkProviderTestDeps tmp cfgRoot vault
+      let deps = deps0 { adOllamaReadiness = \n ->
+                    pure (if n == "arrakis-ollama" then RdReady 3 else RdPending) }
+      req <- testPut ["api", "providers", "arrakis-ollama"]
+        (A.encode (A.object [ "default_model" .= ("qwen5" :: T.Text) ]))
+      (status, body) <- runAppBody (apiApp deps) req
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> lookupK "readiness" o `shouldBe` Just (A.String "ready")
+        _ -> expectationFailure "expected a JSON object"
+
+  it "15b: POST type=ollama with an api_key stores it at PROVIDER_APIKEY_<NAME>, never OLLAMA_API_KEY" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      req <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("arrakis-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= ("http://arrakis.local:11434" :: T.Text)
+          , "api_key" .= ("sk-inst" :: T.Text)
+          ]))
+      (status, body) <- runAppBody app req
+      status `shouldBe` 201
+      -- the reply echoes no key
+      body `shouldNotSatisfy` (BS.isInfixOf "sk-inst" . BL.toStrict)
+      mh <- readIORef (vrHandleRef vault)
+      case mh of
+        Nothing -> expectationFailure "vault handle missing"
+        Just vh -> do
+          vhGet vh "PROVIDER_APIKEY_ARRAKIS_OLLAMA" `shouldReturn` Right "sk-inst"
+          vhGet vh "OLLAMA_API_KEY" >>= (`shouldSatisfy` isLeft)
+
+  it "16: GET /api/providers/all emits the instance with type ollama, baseUrl verbatim, and readiness" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      deps0 <- mkProviderTestDeps tmp cfgRoot vault
+      -- the trailing slash is the point: a normalising implementation
+      -- (stripTrailingSlash / T.strip) would drop it
+      let typed = "http://arrakis.local:11434/"
+      -- the readiness seam answers per NAME (WU3's signature); only the
+      -- instance's own name is Ready 2
+      let deps = deps0 { adOllamaReadiness = \n ->
+                    pure (if n == "arrakis-ollama" then RdReady 2 else RdPending) }
+          app = apiApp deps
+      req <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("arrakis-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= (typed :: T.Text)
+          , "default_model" .= ("qwen4" :: T.Text)
+          ]))
+      (createStatus, _) <- runAppBody app req
+      createStatus `shouldBe` 201
+      (_, body) <- runAppBody app (testRequest methodGet ["api", "providers", "all"])
+      let arr = fromMaybe [] (A.decode body :: Maybe [A.Value])
+          row = [ o | A.Object o <- arr, lookupK "name" o == Just (A.String "arrakis-ollama") ]
+      case row of
+        (o:_) -> do
+          lookupK "type" o `shouldBe` Just (A.String "ollama")
+          lookupK "baseUrl" o `shouldBe` Just (A.String typed)
+          -- its OWN readiness, gated on the KIND (an instance is not named
+          -- "ollama", so a name-gated readinessFields would emit neither key)
+          lookupK "readiness" o `shouldBe` Just (A.String "ready")
+          lookupK "readinessModels" o `shouldBe` Just (A.Number 2)
+        [] -> expectationFailure "arrakis-ollama missing from providers/all"
+
+  it "17: PUT on the instance does not change the kind and the reply echoes type ollama" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      req <- testPost ["api", "providers"]
+        (A.encode (A.object
+          [ "name" .= ("arrakis-ollama" :: T.Text)
+          , "type" .= ("ollama" :: T.Text)
+          , "base_url" .= ("http://arrakis.local:11434" :: T.Text)
+          , "default_model" .= ("qwen4" :: T.Text)
+          ]))
+      (createStatus, _) <- runAppBody app req
+      createStatus `shouldBe` 201
+      putReq <- testPut ["api", "providers", "arrakis-ollama"]
+        (A.encode (A.object
+          [ "default_model" .= ("qwen5" :: T.Text)
+          , "provider_type" .= ("openai-compatible" :: T.Text)
+          ]))
+      (status, body) <- runAppBody app putReq
+      status `shouldBe` 200
+      case A.decode body :: Maybe A.Value of
+        Just (A.Object o) -> lookupK "type" o `shouldBe` Just (A.String "ollama")
+        _ -> expectationFailure "expected a JSON object"
+      eCfg <- loadRuntimeConfig (cfgRoot </> "config.toml")
+      case eCfg of
+        Right cfg -> (pcProviderType =<< Map.lookup "arrakis-ollama" (rcProviders cfg))
+                       `shouldBe` Just "ollama"
+        Left e -> expectationFailure ("config load failed: " <> T.unpack e)
+
+  it "18: DELETE on the instance removes its section; DELETE on ollama still resets" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcProviders = Map.fromList
+            [ ("arrakis-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                                 , pcBaseUrl = Just "http://arrakis.local:11434"
+                                                 , pcModels = Nothing
+                                                 , pcProviderType = Just "ollama" })
+            , ("ollama", ProviderConfig { pcDefaultModel = Nothing
+                                        , pcBaseUrl = Just "http://gpu-box:11434"
+                                        , pcModels = Nothing
+                                        , pcProviderType = Nothing }) ] }
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      s1 <- runAppStatus app (testRequest methodDelete ["api", "providers", "arrakis-ollama"])
+      s1 `shouldBe` 204
+      e1 <- loadRuntimeConfig cfgPath
+      case e1 of
+        Right cfg -> Map.member "arrakis-ollama" (rcProviders cfg) `shouldBe` False
+        Left e -> expectationFailure ("config load failed: " <> T.unpack e)
+      s2 <- runAppStatus app (testRequest methodDelete ["api", "providers", "ollama"])
+      s2 `shouldBe` 204
+      e2 <- loadRuntimeConfig cfgPath
+      case e2 of
+        -- the built-in is reset by removing its section: the address it had
+        -- is gone, and the built-in falls back to its default
+        Right cfg -> Map.lookup "ollama" (rcProviders cfg) `shouldBe` Nothing
+        Left e -> expectationFailure ("config load failed: " <> T.unpack e)
+
+  it "19: GET /api/providers includes the configured Ollama instance with type ollama" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcProviders = Map.fromList
+            [ ("arrakis-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                                 , pcBaseUrl = Just "http://arrakis.local:11434"
+                                                 , pcModels = Nothing
+                                                 , pcProviderType = Just "ollama" }) ] }
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      (_, body) <- runAppBody app (testRequest methodGet ["api", "providers"])
+      let arr = fromMaybe [] (A.decode body :: Maybe [A.Value])
+          row = [ o | A.Object o <- arr, lookupK "name" o == Just (A.String "arrakis-ollama") ]
+      case row of
+        (o:_) -> lookupK "type" o `shouldBe` Just (A.String "ollama")
+        [] -> expectationFailure "arrakis-ollama missing from /api/providers"
+
+  it "19b: PUT /api/providers/default makes the instance the default" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcProviders = Map.fromList
+            [ ("arrakis-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                                 , pcBaseUrl = Just "http://arrakis.local:11434"
+                                                 , pcModels = Nothing
+                                                 , pcProviderType = Just "ollama" }) ] }
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      req <- testPut ["api", "providers", "default"]
+        (A.encode (A.object [ "provider" .= ("arrakis-ollama" :: T.Text) ]))
+      (status, _) <- runAppBody app req
+      status `shouldBe` 200
+      eCfg <- loadRuntimeConfig cfgPath
+      case eCfg of
+        Right cfg -> rcDefaultProvider cfg `shouldBe` Just "arrakis-ollama"
+        Left e -> expectationFailure ("config load failed: " <> T.unpack e)
+
+  it "19c: PUT on the instance stores an edited base_url and default_model" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcProviders = Map.fromList
+            [ ("arrakis-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                                 , pcBaseUrl = Just "http://arrakis.local:11434"
+                                                 , pcModels = Nothing
+                                                 , pcProviderType = Just "ollama" }) ] }
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      let app = apiApp deps
+      req <- testPut ["api", "providers", "arrakis-ollama"]
+        (A.encode (A.object
+          [ "base_url" .= ("http://new-host.local:11434" :: T.Text)
+          , "default_model" .= ("qwen5" :: T.Text)
+          ]))
+      (status, _) <- runAppBody app req
+      status `shouldBe` 200
+      eCfg <- loadRuntimeConfig cfgPath
+      case eCfg of
+        Right cfg -> case Map.lookup "arrakis-ollama" (rcProviders cfg) of
+          Nothing -> expectationFailure "section missing"
+          Just p -> do
+            pcBaseUrl p `shouldBe` Just "http://new-host.local:11434"
+            pcDefaultModel p `shouldBe` Just "qwen5"
+        Left e -> expectationFailure ("config load failed: " <> T.unpack e)
+
+  it "6f: an Ollama instance's authStatus is probe-first — key present, locked, or keyless" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcProviders = Map.fromList
+            [ ("arrakis-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                                 , pcBaseUrl = Just "http://arrakis.local:11434"
+                                                 , pcModels = Nothing
+                                                 , pcProviderType = Just "ollama" }) ] }
+      let authOf vault name = do
+            deps <- mkProviderTestDeps tmp cfgRoot vault
+            (_, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "providers", "all"])
+            let arr = fromMaybe [] (A.decode body :: Maybe [A.Value])
+                row = [ o | A.Object o <- arr, lookupK "name" o == Just (A.String name) ]
+            pure (case row of
+                    (o:_) -> lookupK "authStatus" o
+                    []    -> Nothing)
+      -- a stored key is "api-key", on any host
+      withKey <- makeFakeVaultRuntime [("PROVIDER_APIKEY_ARRAKIS_OLLAMA", "sk-inst")]
+      authOf withKey "arrakis-ollama" `shouldReturn` Just (A.String "api-key")
+      -- a LOCKED handle (accessors return VaultLocked) -> vault-locked
+      lockedHandle <- makeLockedVault
+      locked <- vaultRuntimeFromHandle (Just lockedHandle)
+      authOf locked "arrakis-ollama" `shouldReturn` Just (A.String "vault-locked")
+      -- NO handle at all (unconfigured) -> keyless on a non-cloud host
+      noHandle <- vaultRuntimeFromHandle Nothing
+      authOf noHandle "arrakis-ollama" `shouldReturn` Just (A.String "keyless")
+      -- no key -> keyless on a non-cloud host
+      noKey <- makeFakeVaultRuntime []
+      authOf noKey "arrakis-ollama" `shouldReturn` Just (A.String "keyless")
+
+  it "6f: a cloud Ollama instance with no key reports authStatus none (never keyless)" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcProviders = Map.fromList
+            [ ("cloud-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                              , pcBaseUrl = Just "https://ollama.com"
+                                              , pcModels = Nothing
+                                              , pcProviderType = Just "ollama" }) ] }
+      vault <- makeFakeVaultRuntime []
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      (_, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "providers", "all"])
+      let arr = fromMaybe [] (A.decode body :: Maybe [A.Value])
+          row = [ o | A.Object o <- arr, lookupK "name" o == Just (A.String "cloud-ollama") ]
+      case row of
+        (o:_) -> lookupK "authStatus" o `shouldBe` Just (A.String "none")
+        []    -> expectationFailure "cloud-ollama missing from providers/all"
+
+  it "4d: an unresolvable provider_type reports authStatus none and no readiness (never a configured row)" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      -- the section IS customProviderNames-visible (valid name), but its kind
+      -- is Left, so it must not read as set up
+      saveRuntimeConfig cfgPath defaultRuntimeConfig
+        { rcProviders = Map.fromList
+            [ ("broken-kind", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                             , pcBaseUrl = Just "http://h:1"
+                                             , pcModels = Nothing
+                                             , pcProviderType = Just "foo" }) ] }
+      -- the vault HOLDS the name-derived key, so a fall-through to the generic
+      -- probe (vaultKeyNameForName broken-kind -> PROVIDER_APIKEY_BROKEN_KIND)
+      -- would report "api-key" instead of "none"
+      vault <- makeFakeVaultRuntime [("PROVIDER_APIKEY_BROKEN_KIND", "sk-x")]
+      deps <- mkProviderTestDeps tmp cfgRoot vault
+      (_, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "providers", "all"])
+      let arr = fromMaybe [] (A.decode body :: Maybe [A.Value])
+          row = [ o | A.Object o <- arr, lookupK "name" o == Just (A.String "broken-kind") ]
+      case row of
+        (o:_) -> do
+          lookupK "authStatus" o `shouldBe` Just (A.String "none")
+          lookupK "type" o `shouldBe` Just (A.String "unknown")
+          lookupK "readiness" o `shouldBe` Nothing
+        [] -> expectationFailure "broken-kind missing from providers/all"
+
+  it "16b: POST /api/providers/<instance>/test reads the daemon's /api/tags" $
+    withSystemTempDirectory "seal-prov" $ \tmp -> do
+      let cfgRoot = tmp </> "config"
+          cfgPath = cfgRoot </> "config.toml"
+      createDirectoryIfMissing True cfgRoot
+      ensureConfigRepo cfgRoot
+      -- a fake daemon on a loopback port
+      seen <- newIORef (0 :: Int)
+      let tagsApp _req respond = do
+            modifyIORef' seen (+ 1)
+            respond (Wai.responseLBS status200 []
+              "{\"models\":[{\"name\":\"qwen4\"},{\"name\":\"llama3.2\"}]}")
+      testWithApplication (pure tagsApp) $ \port -> do
+        let url = "http://127.0.0.1:" <> T.pack (show port)
+        saveRuntimeConfig cfgPath defaultRuntimeConfig
+          { rcProviders = Map.fromList
+              [ ("arrakis-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                                   , pcBaseUrl = Just url
+                                                   , pcModels = Nothing
+                                                   , pcProviderType = Just "ollama" }) ] }
+        vault <- makeFakeVaultRuntime []
+        deps0 <- mkProviderTestDeps tmp cfgRoot vault
+        mgr <- newManager defaultManagerSettings
+        counter <- newIORef 0
+        let resolveName name model = do
+              mh <- readIORef (vrHandleRef vault)
+              eCfg <- loadRuntimeConfig cfgPath
+              case eCfg of
+                Left err -> pure (Left err)
+                Right rc -> resolveProviderByName mh mgr rc name model counter
+            deps = deps0 { adSetup = (adSetup deps0)
+                             { sdResolveProvider = resolveName } }
+        req <- testPost ["api", "providers", "arrakis-ollama", "test"] "{}"
+        (status, body) <- runAppBody (apiApp deps) req
+        status `shouldBe` 200
+        -- the test reports the daemon's own model list
+        let bodyT = TE.decodeUtf8 (BL.toStrict body)
+        bodyT `shouldSatisfy` ("\"ok\":true" `T.isInfixOf`)
+        -- qwen4 is also the configured default_model; llama3.2 is ONLY
+        -- obtainable from the daemon's /api/tags body, so it proves the
+        -- listing came from the daemon.
+        bodyT `shouldSatisfy` ("qwen4" `T.isInfixOf`)
+        bodyT `shouldSatisfy` ("llama3.2" `T.isInfixOf`)
+        hits <- readIORef seen
+        hits `shouldSatisfy` (> 0)
+

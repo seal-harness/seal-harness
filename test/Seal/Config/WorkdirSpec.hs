@@ -253,7 +253,7 @@ spec = describe "Seal.Session.Workdir" $ do
           cmdShell = case mkShellCommand "echo hi" of
             Right c -> c
             Left _e -> error "fixture: mkShellCommand failed"
-      _ <- uioShellExec uio cmdShell Nothing
+      _ <- uioShellExec uio Nothing cmdShell Nothing
       -- Both calls landed in the SAME IORef (one runner shared).
       recorded <- readIORef callsRef
       recorded `shouldNotBe` []
@@ -271,7 +271,7 @@ spec = describe "Seal.Session.Workdir" $ do
           -- [remote] block"; the coordinates moved to machines.toml, so the
           -- absent-block case is no longer representable here.)
           secCfg = defaultSecurityConfig
-                     { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+                     { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
       exec <- mkSessionExec paths secCfg sid stubCloneDeps runner Nothing
       -- Nothing was reached: the fail-closed path returns before any SSH.
       readIORef callsRef `shouldReturn` []
@@ -412,7 +412,7 @@ mkPathsRemote tmp = SealPaths
 -- @machines.toml@ — which 'writeRemoteMachinesToml' puts beside it.
 remoteSecurityConfig :: SecurityConfig
 remoteSecurityConfig = defaultSecurityConfig
-  { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+  { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
 
 -- | Write the @machines.toml@ naming one SSH machine whose workspace is the
 -- fixture's. The exec's coordinates come from here now, not from
@@ -460,7 +460,7 @@ withMachineKeyRunnerSpec =
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkNone }
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName Nothing cfg (recorder seen))
-    runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
+    runRemote out Nothing ["ssh", "x"] `shouldReturn` Right "ok"
     -- No key means nothing to decrypt, so no askpass variables are injected.
     readIORef seen `shouldReturn` [[]]
 
@@ -469,7 +469,7 @@ withMachineKeyRunnerSpec =
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName (Just vault) cfg (recorder seen))
-    runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
+    runRemote out Nothing ["ssh", "x"] `shouldReturn` Right "ok"
     envs <- readIORef seen
     last envs `shouldContain` [("SEAL_ASKPASS_SECRET", "s3cret")]
     last envs `shouldContain` [("SSH_ASKPASS_REQUIRE", "force")]
@@ -483,7 +483,7 @@ withMachineKeyRunnerSpec =
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkSupplied "/k/id" Nothing }
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName (Just vault) cfg (recorder seen))
-    runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
+    runRemote out Nothing ["ssh", "x"] `shouldReturn` Right "ok"
     envs <- readIORef seen
     last envs `shouldContain` [("SEAL_ASKPASS_SECRET", "s3cret")]
 
@@ -497,7 +497,7 @@ withMachineKeyRunnerSpec =
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName (Just vault) cfg (argvRecorder seen))
-    runRemote out ["ssh", "-o", "BatchMode=yes", "-o", "UserKnownHostsFile=x"]
+    runRemote out Nothing ["ssh", "-o", "BatchMode=yes", "-o", "UserKnownHostsFile=x"]
       `shouldReturn` Right "ok"
     argv <- last <$> readIORef seen
     argv `shouldSatisfy` elem "BatchMode=no"
@@ -508,7 +508,7 @@ withMachineKeyRunnerSpec =
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkSupplied "/k/id" Nothing }
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName Nothing cfg (argvRecorder seen))
-    runRemote out ["ssh", "-o", "BatchMode=yes"] `shouldReturn` Right "ok"
+    runRemote out Nothing ["ssh", "-o", "BatchMode=yes"] `shouldReturn` Right "ok"
     readIORef seen `shouldReturn` [["ssh", "-o", "BatchMode=yes"]]
 
   it "keeps the caller's own env overrides alongside the askpass ones" $ \wd -> do
@@ -516,7 +516,7 @@ withMachineKeyRunnerSpec =
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkSupplied "/k/id" (Just "vk") }
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName (Just vault) cfg (recorder seen))
-    runRemoteEnv out [("GIT_TERMINAL_PROMPT", "0")] ["ssh", "x"] `shouldReturn` Right "ok"
+    runRemoteEnv out Nothing [("GIT_TERMINAL_PROMPT", "0")] ["ssh", "x"] `shouldReturn` Right "ok"
     envs <- readIORef seen
     last envs `shouldContain` [("GIT_TERMINAL_PROMPT", "0")]
     last envs `shouldContain` [("SEAL_ASKPASS_SECRET", "s3cret")]
@@ -525,7 +525,7 @@ withMachineKeyRunnerSpec =
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkSupplied "/k/id" Nothing }
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName Nothing cfg (recorder seen))
-    runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
+    runRemote out Nothing ["ssh", "x"] `shouldReturn` Right "ok"
     readIORef seen `shouldReturn` [[]]
 
   it "fails closed for a password machine with no stored password" $ \wd -> do
@@ -541,7 +541,7 @@ withMachineKeyRunnerSpec =
     seen <- newIORef []
     let cfg = sshCfg { scKey = MkPassword (machinePasswordVaultKey testMachineName) }
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName (Just vault) cfg (recorder seen))
-    runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
+    runRemote out Nothing ["ssh", "x"] `shouldReturn` Right "ok"
     envs <- readIORef seen
     last envs `shouldContain` [("SEAL_ASKPASS_SECRET", "pw")]
 
@@ -549,7 +549,7 @@ withMachineKeyRunnerSpec =
     vault <- makeFakeVault []
     seen <- newIORef []
     out <- withDirectSecret (mkPaths wd) "typed" (recorder seen)
-    runRemote out ["ssh", "x"] `shouldReturn` Right "ok"
+    runRemote out Nothing ["ssh", "x"] `shouldReturn` Right "ok"
     envs <- readIORef seen
     last envs `shouldContain` [("SEAL_ASKPASS_SECRET", "typed")]
     vhList vault `shouldReturn` Right []
@@ -561,7 +561,7 @@ withMachineKeyRunnerSpec =
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName (Just vault) cfg (stdinRecorder payloads))
     -- Routing this through the env seam instead would drop the payload and
     -- turn every remote file write into an empty write.
-    runRemoteStdin out ["ssh", "x"] "payload" `shouldReturn` Right "ok"
+    runRemoteStdin out Nothing ["ssh", "x"] "payload" `shouldReturn` Right "ok"
     readIORef payloads `shouldReturn` ["payload"]
 
 rightRunner :: IO (Either T.Text RemoteRunner) -> IO RemoteRunner
@@ -582,29 +582,29 @@ testVaultKey = machinePassphraseVaultKey testMachineName
 -- | A runner that records the env overrides each call carried.
 recorder :: IORef [[(String, String)]] -> RemoteRunner
 recorder seen = RemoteRunner
-  { runRemote      = runRemoteEnv (recorder seen) []
-  , runRemoteStdin = \_argv _stdin -> pure (Right "ok")
+  { runRemote      = \mSink argv -> runRemoteEnv (recorder seen) mSink [] argv
+  , runRemoteStdin = \_sink _argv _stdin -> pure (Right "ok")
   , runRemoteStream = \_argv _act -> pure (Left ExecRemoteUnreachable)
-  , runRemoteEnv   = \env _argv -> modifyIORef' seen (env :) >> pure (Right "ok")
+  , runRemoteEnv   = \_sink env _argv -> modifyIORef' seen (env :) >> pure (Right "ok")
   , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)
   }
 
 -- | A runner that records the stdin payload each stdin call carried.
 stdinRecorder :: IORef [ByteString] -> RemoteRunner
 stdinRecorder payloads = RemoteRunner
-  { runRemote      = \_argv -> pure (Right "ok")
-  , runRemoteStdin = \_argv bytes -> modifyIORef' payloads (bytes :) >> pure (Right "ok")
+  { runRemote      = \_sink _argv -> pure (Right "ok")
+  , runRemoteStdin = \_sink _argv bytes -> modifyIORef' payloads (bytes :) >> pure (Right "ok")
   , runRemoteStream = \_argv _act -> pure (Left ExecRemoteUnreachable)
-  , runRemoteEnv   = \_env _argv -> pure (Right "ok")
+  , runRemoteEnv   = \_sink _env _argv -> pure (Right "ok")
   , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)
   }
 
 -- | A runner that records the argv each call carried (oldest-last).
 argvRecorder :: IORef [[String]] -> RemoteRunner
 argvRecorder seen = RemoteRunner
-  { runRemote      = \argv -> modifyIORef' seen (argv :) >> pure (Right "ok")
-  , runRemoteStdin = \_argv _stdin -> pure (Right "ok")
+  { runRemote      = \_sink argv -> modifyIORef' seen (argv :) >> pure (Right "ok")
+  , runRemoteStdin = \_sink _argv _stdin -> pure (Right "ok")
   , runRemoteStream = \_argv _act -> pure (Left ExecRemoteUnreachable)
-  , runRemoteEnv   = \_env argv -> modifyIORef' seen (argv :) >> pure (Right "ok")
+  , runRemoteEnv   = \_sink _env argv -> modifyIORef' seen (argv :) >> pure (Right "ok")
   , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)
   }

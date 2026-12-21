@@ -287,6 +287,8 @@ library
           Seal.Tools.Exec.WorkdirFs
           Seal.Tools.Ssh.Agent
           Seal.Tools.Timeout
+          Seal.Tools.OutputLog
+          Seal.Tools.OutputTransform
         Seal.Web.Search
         Seal.Web.SearXngSetup
         Seal.Web.Fetch
@@ -299,6 +301,7 @@ library
         Seal.Gateway.ApiError
          Seal.Gateway.OriginGuard
          Seal.Gateway.Setup
+         Seal.Gateway.Setup.Build
          Seal.Gateway.Audit
          Seal.Gateway.ProviderIcon
         Seal.Gateway.API
@@ -312,6 +315,7 @@ library
          Seal.Gateway.MediaType
          Seal.Gateway.Attachments
          Seal.Gateway.AttachmentSettings
+         Seal.Gateway.ContextSettings
          Seal.Attachment
          Seal.Gateway.Broadcast
          Seal.Gateway.Server
@@ -595,6 +599,7 @@ test-suite tests
         Seal.Gateway.MediaTypeSpec
         Seal.Gateway.AttachmentsSpec
         Seal.Gateway.AttachmentSettingsSpec
+        Seal.Gateway.ContextSettingsSpec
         Seal.AttachmentSpec
         Seal.Gateway.ApiIntegrationSpec
         Seal.Gateway.AgentIntegrationSpec
@@ -805,6 +810,8 @@ test-suite tests
          Seal.ISA.Ops.UIOUnrestrictedFailSpec
          Seal.ISA.Ops.UIOConstructionFailSpec
          Seal.Tools.TimeoutSpec
+         Seal.Tools.OutputLogSpec
+         Seal.Tools.OutputTransformSpec
           Seal.Tools.Exec.AbortSpec
           Seal.Tools.Exec.HostKeyAdoptionSpec
           Seal.Tools.Exec.TimeoutSpec
@@ -847,6 +854,7 @@ test-suite tests
         Seal.Vault.ProvisionSpec
         Seal.Setup.StateSpec
         Seal.Gateway.SetupApiSpec
+        Seal.Gateway.BuildSpec
         Seal.Vault.IdentityPathScopingFailSpec
         Seal.Vault.CommandsSpec
         Seal.Agent.LoopSpec
@@ -856,6 +864,7 @@ test-suite tests
         Seal.Agent.StreamTimeoutSpec
 
         Seal.Agent.ContextTruncationSpec
+        Seal.Agent.ContextWarningSpec
         Seal.Agent.ImagesSpec
         Seal.ISA.DispatchSpec
         Seal.ISA.IntegrationSpec

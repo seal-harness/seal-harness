@@ -34,10 +34,11 @@ module Seal.Core.TurnEngine
   , broadcastNewEntries
   , loadSessionMeta
   , broadcastSessionEntries
+  , announceContextWarning
   ) where
 
 import Control.Exception (SomeException, bracket, catch, throwIO)
-import Control.Monad (unless, void, when)
+import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
 import Data.Aeson qualified as Aeson
 import Data.Foldable (for_)
@@ -73,8 +74,9 @@ import Seal.Config.File
   ( RuntimeConfig, defaultRetrievalMaxScanBytes, defaultMaxTurns, loadRuntimeConfig
   , retrievalMaxScanBytes, onDemandSchemas, maxTurnsConfig, rcWeb, rcDelegation, rcDebugSessionTranscript, rcDebugModelResponses, rcMaxModelRetries, rcRetryBaseDelayMs, defaultMaxModelRetries, defaultModelRetryBaseDelayMs, streamTimeoutConfig
   , resolvedAutoloadSkill, resolvedAvailableSkills, resolvedAvailableAgents
-  , toolTimeoutConfig
-  , WebConfig (..), providerBaseUrl, defaultRuntimeConfig )
+  , toolTimeoutConfig, outputTransform
+  -- Added by this branch: the [context] threshold the warning reads.
+  , WebConfig (..), providerBaseUrl, defaultRuntimeConfig, resolveContextThreshold )
 import Seal.Config.Paths
   (SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath,
    sessionConversationIndexPath,
@@ -94,11 +96,15 @@ import Seal.Gateway.Broadcast
   (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastListsSnapshot,
    broadcastSubagentChanged, broadcastSubagentSettled,
    broadcastReplyDelivered, broadcastTurnEnded, broadcastTurnFailure, broadcastTurnPhase, broadcastTurnStarting,
-   ensureTabAndAnnounce, noteLastTurnOutcome, wrapCapsForAskStatus)
-import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, takeNewEntries)
-import Seal.Gateway.Transcript (readTranscriptEntries, showIso)
+   ensureTabAndAnnounce, contextWarningNotice, noteLastTurnOutcome, wrapCapsForAskStatus)
+import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, markContextWarned, takeNewEntries)
+import Seal.Gateway.Transcript (readTranscriptEntries, sessionEntryFactsFast, SessionEntryFacts (..), showIso)
+import Seal.Agent.ContextTruncation (ContextOccupancy (..), contextWarning, renderContextWarning)
+import Seal.Providers.ContextWindow (modelContextWindow)
 import Seal.Handles.AskReply (ApprovalCache)
 import Seal.Handles.Tab (TabKind (KindAi))
+import Seal.Tools.OutputLog (OutputLogDir (..))
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Handles.Transcript
   ( IndexedTranscriptHandle, withIndexedTranscript, itwSetSecretOps, itwReadEntries
   , itwLastFailure
@@ -735,6 +741,18 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
             else do
               fanoutLastReply (tdReplies td) (tdBroker td) paths sid
               broadcastReplyDelivered (tdBroker td) sid
+          -- Warn once that the context is nearly full. After the reply (so
+          -- the person sees the answer first) and BEFORE the wake-up hook
+          -- (whose synthetic turn would otherwise take the notice's anchor).
+          -- Never precedes the idle broadcast above: a session-scoped
+          -- broadcast refreshes the thinking stamp, which is only safe once
+          -- idle has cleared the session from the thinking set.
+          -- 'meta' is the turn's own input, already in scope: no re-read is
+          -- needed (and a re-read here would sit OUTSIDE any catch, in a
+          -- bracket release action, where a throw would mask the turn's own
+          -- exception and skip the wake-up hook below).
+          announceContextWarning td meta
+            `catch` \(_ :: SomeException) -> pure ()
           -- [engine] End-of-turn hook (the completion-delivery stranding
           -- fix, plan §3 D2): a completion that arrived while this turn
           -- was in flight has no other delivery scheduled — the idle
@@ -951,6 +969,8 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
               , teOnTextDelta   = taOnTextDelta adapter
               , teAbortFlag     = turnAbortFlag
               , teRepeatTrack   = turnRepeatTrack
+              , teOutputLogDir  = Just (OutputLogDir (sessionDir paths sid <> "/tool-output"))
+              , teOutputTransform = either (const defaultTransform) outputTransform eCfg
               , teToolTimeout   = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
               , teStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
               })
@@ -1286,6 +1306,54 @@ fanoutLastReply replies mBroker paths sid = do
         replyFanout replies sid reply
         count <- replySubscriberCount replies sid
         when (count > 0) (broadcastReplyDelivered mBroker sid)
+
+-- | Warn the person, once per session, that its context is nearly full.
+--
+-- Called from the turn-end bracket, AFTER the reply has been fanned out and
+-- BEFORE the end-of-turn wake-up hook. That position is load-bearing, and
+-- 'Seal.ContextWarning' in the design states all three reasons; the short
+-- version is that the idle signal must already have cleared the session from
+-- the thinking set, and a wake-up's synthetic turn must not come between this
+-- turn's reply and its warning (the web notice anchors to the newest entry the
+-- client holds, so it would otherwise render after the wrong turn).
+--
+-- Every step logs and skips on failure: a failed warning must never fail the
+-- turn.
+announceContextWarning :: TurnDeps -> SessionMeta -> IO ()
+announceContextWarning td meta =
+  withSessionLockSkipped $ do
+    eCfg <- loadRuntimeConfig (prConfigPath (tdProvider td))
+    case eCfg of
+      Left err -> do
+        -- Do NOT fall back to the default silently: the settings page would
+        -- answer "Seal can't read its settings file" while this quietly used
+        -- 80, and the two would contradict each other.
+        globalLogIO K2.DebugS (K2.ls ("[context-warning] config unreadable: " <> err))
+      Right cfg -> do
+        let (threshold, warns) = resolveContextThreshold cfg
+        forM_ warns (globalLogIO K2.WarningS . K2.ls)
+        -- The gate: without a broker there is nowhere to record the mark, so a
+        -- turn with no broker (every CLI/TUI turn) cannot warn. That is the
+        -- requirements' out-of-scope CLI case, structurally.
+        for_ (tdBroker td) $ \broker -> do
+          let window = modelContextWindow (smModel meta)
+          when (window > 0) $ do
+            facts <- sessionEntryFactsFast (tdPaths td) sid
+            let occ = ContextOccupancy <$> sefTokensUsed facts <*> pure window
+            for_ (contextWarning threshold occ) $ \warning -> do
+              claimed <- markContextWarned broker sid
+              when claimed $ do
+                let sentence = renderContextWarning warning
+                contextWarningNotice (tdBroker td) sid sentence
+                replyFanout (tdReplies td) sid sentence
+  where
+    sid = smId meta
+    -- The warning is a courtesy: any failure here is logged nowhere the person
+    -- can see, and the turn still ends normally.
+    withSessionLockSkipped act =
+      void (act `catch` \(e :: SomeException) ->
+              globalLogIO K2.WarningS (K2.ls
+                ("[context-warning] skipped: " <> T.pack (take 200 (show e)))))
 
 -- | Fan a failure notice out to the chat channels subscribed to this session.
 --
@@ -1720,6 +1788,7 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
       -- own counts.
     , dwdToolTimeout = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
     , dwdStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
+    , dwdOutputTransform = either (const defaultTransform) outputTransform eCfg
     -- The child's loop limits come from the SAME resolved config the parent
     -- turn uses — both go through 'loopLimits' — so a delegated session
     -- behaves like a top-level one. These were literals in the worker

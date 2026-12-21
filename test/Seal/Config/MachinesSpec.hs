@@ -167,6 +167,34 @@ machinesSpec = do
         Just (MtSsh _) -> pure ()
         other -> expectationFailure ("expected MtSsh, got " <> show other)
 
+  describe "reachedMachines" $ do
+
+    let reached :: MachinesConfig -> [T.Text]
+        reached cfg =
+          map machineNameText (reachedMachines cfg (resolveMachines False testSealPaths cfg))
+        withOs os = machineFixture { mfcOs = os }
+
+    it "a machine a Test connection reached counts (its os is recorded)" $
+      reached (machinesConfigWith Nothing [("builder", withOs (Just "linux"))])
+        `shouldBe` ["builder"]
+
+    it "a machine with no recorded os is not reached" $
+      reached (machinesConfigWith Nothing [("builder", withOs Nothing)])
+        `shouldBe` []
+
+    -- local is implicit, always MtLocal: it was not added, and it is not a
+    -- remote host a session can be sent to.
+    it "never counts local, even when allow_localhost is on" $ do
+      let cfg = machinesConfigWith Nothing [("builder", withOs (Just "linux"))]
+          reg = resolveMachines True testSealPaths cfg
+      machineNameText localMachineName `elem` map machineNameText (reachedMachines cfg reg)
+        `shouldBe` False
+
+    it "a machine that does not resolve (rejected) is not reached" $
+      reached (machinesConfigWith Nothing
+        [("loop", (withOs (Just "linux")) { mfcHost = Just "localhost" })])
+        `shouldBe` []
+
   describe "machine key: resolution" $ do
 
     let paths' = testSealPaths

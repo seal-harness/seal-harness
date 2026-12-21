@@ -202,13 +202,20 @@ scenes.push(
     act: async (page) => {
       await saveKey(page)
       await page.getByRole('button', { name: /^Continue anyway/ }).click()
-      // The provider is not reachable, but the wizard still ends with the
-      // optional repository step: Not now is how a first run without one goes on.
+      // The provider is not reachable, but the wizard still ends with two
+      // optional steps (machine, then repository): Not now on each is how a
+      // first run without either goes on.
+      await expect(page.getByRole('heading', { level: 1, name: 'Add a machine' })).toBeVisible({ timeout: 20_000 })
+      await page.getByRole('button', { name: 'Not now' }).click()
+      await expect(page.getByRole('heading', { level: 1, name: 'Add a repository' })).toBeVisible({ timeout: 20_000 })
       await page.getByRole('button', { name: 'Not now' }).click()
     },
     ready: heading('Seal Harness is almost ready'),
   },
 )
+// No scene draws the optional machine step (step 4 of 5): a scene is compared
+// with a reference drawn from the design, and the design's pages end at the
+// final check.
 
 // The narrow layouts: under 1,100 px the session list opens from the top bar; under 800 px list and editor are two steps.
 const agentsApi = {

@@ -24,6 +24,8 @@ import Seal.Security.Policy (AutonomyLevel)
 import Seal.Tools.Exec.Abort (AbortFlag)
 import Seal.Tools.Exec.UIO.Internal (UIOEnv)
 import Seal.Tools.Timeout (ToolTimeoutConfig)
+import Seal.Tools.OutputLog (OutputLogDir)
+import Seal.Tools.OutputTransform (TransformConfig)
 
 data AgentEnv = AgentEnv
   { aeProvider :: SomeProvider
@@ -68,6 +70,11 @@ data AgentEnv = AgentEnv
     -- never dispatched). Looked up per turn from the process-lifetime
     -- 'Seal.ISA.RepeatDetect.SessionRepeatRegistry' (same journey as
     -- 'aeAbortFlag'), so the window survives across turns.
+  , aeOutputLogDir :: Maybe OutputLogDir
+    -- ^ The session's tool-output directory, or 'Nothing' when output logging
+    -- is disabled (tests / direct env construction).
+  , aeOutputTransform :: TransformConfig
+    -- ^ The operator-configured transform chain applied to logged output.
   , aeToolTimeout :: ToolTimeoutConfig
     -- ^ The per-call timeout/retry config (default 120s, max 600s, 3
     -- retries, 2s base delay, 2.0 backoff, 50KB output cap). Loaded from
@@ -249,6 +256,8 @@ data TurnEnv = TurnEnv
     -- process-lifetime registry by 'SessionId' each turn (mirrors
     -- 'teAbortFlag'), so identical session reads across turns count
     -- against the same window.
+  , teOutputLogDir  :: Maybe OutputLogDir
+  , teOutputTransform :: TransformConfig
   , teToolTimeout   :: ToolTimeoutConfig
   , teStreamTimeout :: StreamTimeoutConfig
     -- ^ The provider-stream watchdog windows (see 'aeStreamTimeout').
@@ -291,6 +300,8 @@ mkSessionAgentEnv te = AgentEnv
   , aeLogPath    = teLogPath te
   , aeAbortFlag  = teAbortFlag te
   , aeRepeatTrack = teRepeatTrack te
+  , aeOutputLogDir = teOutputLogDir te
+  , aeOutputTransform = teOutputTransform te
   , aeToolTimeout = teToolTimeout te
   , aeStreamTimeout = teStreamTimeout te
   }

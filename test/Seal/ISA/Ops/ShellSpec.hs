@@ -6,7 +6,7 @@ import Data.Maybe (fromMaybe)
 import Seal.Tools.Exec.UIO (runUIOWithEnv)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (CloneDeps, stubCloneDeps)
-import Data.Aeson (Value, object, (.=))
+import Data.Aeson (Value (..), object, (.=))
 import Data.IORef
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -40,7 +40,7 @@ runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig;
 -- stub.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
-  { uioShellExec = \cmd _cwd -> do
+  { uioShellExec = \_sink cmd _cwd -> do
       modifyIORef' seen (++ [textShellCommand cmd])
       pure (Right canned)
   }
@@ -48,7 +48,7 @@ fakeUio seen canned = mkRemoteUntrustedIOStub
 -- | A fake 'UntrustedIO' whose 'uioShellExec' returns a fixed 'ExecError'.
 failUio :: ExecError -> UntrustedIO
 failUio e = mkRemoteUntrustedIOStub
-  { uioShellExec = \_ _ -> pure (Left (UeExec e))
+  { uioShellExec = \_sink _ _ -> pure (Left (UeExec e))
   }
 
 spec :: Spec
@@ -64,6 +64,34 @@ spec = describe "Seal.ISA.Ops.Shell" $ do
       orIsError r `shouldBe` False
       orParts r `shouldBe` [TrpText "hello\n"]
       readIORef seen `shouldReturn` ["echo hello"]
+
+    it "a non-zero exit is not a failure, and a benign one is explained" $ do
+      -- grep's 1 means "no matches": the command ran and answered.
+      seen <- newIORef []
+      let uio = fakeUio seen "\n[exit code: 1]"
+          op = shellExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) []
+      r <- runTestApp (runOp uio Nothing op (object ["command" .= ("grep x f" :: String)]))
+      orIsError r `shouldBe` False
+      orParts r `shouldBe` [TrpText "\nNo matches found (not an error)\n[exit code: 1]"]
+      orTail r `shouldBe` "\n[exit code: 1]"
+
+    it "a command that could not run (127) is a failure" $ do
+      seen <- newIORef []
+      let uio = fakeUio seen "\n[exit code: 127]"
+          op = shellExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) []
+      r <- runTestApp (runOp uio Nothing op (object ["command" .= ("nosuchcmd" :: String)]))
+      orIsError r `shouldBe` True
+
+    it "keeps the exit-code line in orTail as well as orParts" $ do
+      seen <- newIORef []
+      let uio = fakeUio seen "boom\n[exit code: 2]"
+          op = shellExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) []
+      r <- runTestApp (runOp uio Nothing op (object ["command" .= ("false" :: String)]))
+      orParts r `shouldBe` [TrpText "boom\n[exit code: 2]"]
+      orTail r `shouldBe` "\n[exit code: 2]"
+
+    it "three-argument OpResult construction defaults orTail to empty" $
+      orTail (OpResult [] False Null) `shouldBe` ""
 
     it "orRecorded captures the command (secret-free metadata)" $ do
       seen <- newIORef []

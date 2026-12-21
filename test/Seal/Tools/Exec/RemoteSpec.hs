@@ -265,6 +265,40 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       let allText = T.unlines lines_
       allText `shouldSatisfy` ("[exit code: 1]" `T.isInfixOf`)
 
+    -- The old warning named only the classified constructor, which is why a
+    -- failure whose real cause was in ssh's stderr looked like a dead network.
+    -- The diagnostic line must carry exit code, ssh argv, and the stderr text.
+    it "warning on exit 255 includes exit code, argv, and ssh's stderr" $ do
+      (_, lines_) <- withCaptureGlobalLogger'
+        (runRealSh 255 "" "ssh: connect to host b.example.com port 22: Connection timed out")
+      let allText = T.unlines lines_
+      allText `shouldSatisfy` ("ExecRemoteUnreachable" `T.isInfixOf`)
+      allText `shouldSatisfy` ("exit=255" `T.isInfixOf`)
+      allText `shouldSatisfy` ("Connection timed out" `T.isInfixOf`)
+      allText `shouldSatisfy` ("ssh=" `T.isInfixOf`)
+
+    it "warning on exit 127 includes exit code and stderr" $ do
+      (_, lines_) <- withCaptureGlobalLogger' (runRealSh 127 "" "ssh: not found on PATH")
+      let allText = T.unlines lines_
+      allText `shouldSatisfy` ("exit=127" `T.isInfixOf`)
+      allText `shouldSatisfy` ("not found on PATH" `T.isInfixOf`)
+
+    it "logs the launch error when the child cannot be started" $ do
+      (res, lines_) <- withCaptureGlobalLogger'
+        (runRemote mkRealRemoteRunner Nothing ["/nonexistent/seal-test-ssh-binary"])
+      res `shouldBe` Left ExecRemoteUnreachable
+      let allText = T.unlines lines_
+      allText `shouldSatisfy` ("ExecRemoteUnreachable" `T.isInfixOf`)
+      allText `shouldSatisfy` ("could not launch" `T.isInfixOf`)
+      allText `shouldSatisfy` ("seal-test-ssh-binary" `T.isInfixOf`)
+
+    it "redacts secret-shaped material from logged ssh stderr" $ do
+      (_, lines_) <- withCaptureGlobalLogger'
+        (runRealSh 255 "" "fatal: Authorization: Bearer ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+      let allText = T.unlines lines_
+      allText `shouldSatisfy` ("[redacted]" `T.isInfixOf`)
+      allText `shouldNotSatisfy` ("ghp_abcdefghijklmnop" `T.isInfixOf`)
+
     it "does NOT log on success (exit 0)" $ do
       (_, lines_) <- withCaptureGlobalLogger' (runRealSh 0 "ok" "")
       lines_ `shouldBe` []
@@ -387,7 +421,7 @@ runRealSh exitN out err =
   let script = "printf '%s' " <> shellQuoteStr (T.unpack out)
                <> "; printf '%s' " <> shellQuoteStr (T.unpack err)
                <> " >&2; exit " <> show exitN
-  in runRemote mkRealRemoteRunner ["sh", "-c", script]
+  in runRemote mkRealRemoteRunner Nothing ["sh", "-c", script]
 
 -- | Single-quote a String for embedding in a shell script.
 shellQuoteStr :: String -> String

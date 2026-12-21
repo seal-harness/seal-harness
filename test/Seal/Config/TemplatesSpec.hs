@@ -43,13 +43,14 @@ import Seal.Config.File
   , WorkdirConfig (..), defaultMaxModelRetries, defaultMaxTurns
   , defaultModelRetryBaseDelayMs, defaultRetrievalMaxScanBytes
   , defaultRuntimeConfig
-  , loadRuntimeConfig, maxTurnsConfig, onDemandSchemas
+  , loadRuntimeConfig, maxTurnsConfig, onDemandSchemas, outputTransform
   , resolvedAutoloadSkill, resolvedAvailableAgents
   , resolvedAvailableSkills
   , retrievalMaxScanBytes, runtimeConfigCodec
   , toolTimeoutConfig )
 import Seal.Agent.Runtime.Delegation (fromFileConfig, resolveDelegationConfig)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Tools.OutputTransform (Processor (..), TransformConfig (..), defaultTransform)
 import Seal.Config.Migrate
   ( configHasLegacySecurityFields, migrateSecurityConfig )
 import Seal.Config.Paths
@@ -174,6 +175,7 @@ spec = describe "Seal.Config.Templates" $ do
       maxTurnsConfig tpl `shouldBe` maxTurnsConfig absent
       maxTurnsConfig tpl `shouldBe` defaultMaxTurns
       toolTimeoutConfig tpl `shouldBe` defaultToolTimeoutConfig
+      outputTransform tpl `shouldBe` defaultTransform
       retrievalMaxScanBytes tpl `shouldBe` defaultRetrievalMaxScanBytes
       onDemandSchemas tpl `shouldBe` onDemandSchemas absent
       resolvedAutoloadSkill tpl `shouldBe` resolvedAutoloadSkill absent
@@ -329,7 +331,7 @@ sampleRuntimeConfig = RuntimeConfig
   , rcDefaultModel    = Just "claude-opus-4-8"
   , rcDefaultAgent    = Just "sample-agent"
   , rcProviders       = Map.fromList
-      [("sample", ProviderConfig (Just "sample-model") (Just "https://example.com") (Just ["sample-model", "sample-model-2"]))]
+      [("sample", ProviderConfig (Just "sample-model") (Just "https://example.com") (Just ["sample-model", "sample-model-2"]) Nothing)]
   , rcRetrieval       = Just (RetrievalConfig (Just 1024))
   , rcSignal          = Just (SignalConfig (Just "+15551230000") (Just 1998)
                                (AllowOnly (Set.singleton "+15551230001")))
@@ -337,6 +339,7 @@ sampleRuntimeConfig = RuntimeConfig
                                (AllowOnly (Set.singleton "12345")))
   , rcChannels        = Map.empty
   , rcAttachments     = Just (AttachmentsFileConfig (Just 200) (Just 20) (Just 10))
+  , rcContext         = Nothing
   , rcDebugSessionTranscript = Just True
   , rcDebugModelResponses    = Just True
   , rcMaxModelRetries        = Just 3
@@ -354,6 +357,7 @@ sampleRuntimeConfig = RuntimeConfig
   , rcSkills          = Just (SkillsConfig (Just "seal-usage") (Just True))
   , rcAgent           = Just (AgentConfig (Just True))
   , rcMaxTurns        = Just 90
+  , rcToolOutput      = Just (TransformConfig [PCommand ["sample-cmd"]])
   , rcToolTimeout     = Just (ToolTimeoutFileConfig (Just 120) (Just 600) (Just 3)
                                (Just 2000000) (Just 2.0) (Just 5000000)
                                (Just 50000) (Just 100000))
@@ -369,7 +373,7 @@ sampleSecurityConfig = SecurityConfig
   , scVaultIdentity  = Just "/identity.txt"
   , scVaultUnlock    = Just "startup"
   , scVaultKeyType   = Just "x25519"
-  , scUntrustedExec  = Just (UntrustedExecFileConfig False)
+  , scUntrustedExec  = Just (UntrustedExecFileConfig False False)
   , scAccessControl  = Just (AccessControlFileConfig (Just "passkey")
                                (Just "https://seal.example.com")
                                (Just "seal.example.com"))
