@@ -67,7 +67,7 @@ export const getUiState = (ports: Ports): Promise<Result<UiState>> =>
     return { last, typedModels: o.custom_models, repoHistory: o.repo_history }
   })
 
-/** Remember the choices for the next new session, in the shape the old app reads as well. */
+/** Remember the choices for the next new session, in the shape the server keeps them. */
 export const putLastOptions = (ports: Ports, o: LastOptions & { typed: boolean }): Promise<Result<unknown>> =>
   request(ports, { method: 'PUT', path: '/api/ui/state', body: { kind: 'provider', provider: o.provider, model: o.model, useCustomModel: o.typed, repo: o.repo } }, ok)
 

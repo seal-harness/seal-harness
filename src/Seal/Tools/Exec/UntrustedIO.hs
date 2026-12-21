@@ -36,7 +36,6 @@ module Seal.Tools.Exec.UntrustedIO
   , mkRemoteUntrustedIOFromRunner
   , mkRemoteUntrustedIOStub
   , mkRemoteUntrustedIOStubWithReason
-  , applyUnifiedDiff
   , lineWindowFromText
   , buildRgCmd
   , shellQuote
@@ -47,24 +46,32 @@ module Seal.Tools.Exec.UntrustedIO
   , redactEnv
   ) where
 
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, bracket, catch, try)
+import Control.Monad (void)
 import Data.ByteString qualified as BS
-import Data.Char (isDigit, isSpace)
+import Data.ByteString (ByteString)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes, isJust, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (canonicalizePath, createDirectoryIfMissing, renameFile)
+import System.Directory
+  ( canonicalizePath, createDirectoryIfMissing, getFileSize, removeFile
+  , renameFile )
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, (</>))
-import System.IO (hClose, hFileSize)
+import GHC.IO.Handle (hDuplicate)
+import System.IO (Handle, hClose, hFileSize, openBinaryFile, IOMode (ReadMode))
 import System.IO.Error (isAlreadyExistsError)
-import System.Posix.Files (getSymbolicLinkStatus, isDirectory)
+import System.Posix.Files
+  ( getFileStatus, getSymbolicLinkStatus, isDirectory, isRegularFile )
 import System.Posix.IO
-  ( OpenFileFlags (..), OpenMode (..), defaultFileFlags, fdToHandle, openFd )
+  ( OpenFileFlags (..), OpenMode (..), createPipe, defaultFileFlags, fdToHandle
+  , openFd )
 import System.Process
   ( CreateProcess (..), StdStream (..), proc, waitForProcess
   )
@@ -85,7 +92,11 @@ import Seal.Tools.Args
   , mkShellCommand, textBinArg, textBinName, textSearchPattern, textShellCommand
   )
 import Seal.Tools.Exec.Proc
-  ( readBounded, withManagedProcess )
+  ( readBoundedMaybe, withManagedProcess )
+import Seal.Tools.Exec.Capture
+  ( CaptureOutput (..), CaptureResult (..), CaptureRole (..), CaptureSpec (..)
+  , ExecOutput (..), captureBaseName, emptyCaptureResult, noCapture
+  , relativizeCapturePath, renderCapture, resolveToken )
 import Seal.Tools.Exec.Remote
   ( RemoteRunner (..), runRemoteShell
   , runRemoteStdin, sshExecArgv, sshExecArgvForwarding
@@ -135,12 +146,13 @@ data UntrustedIO = UntrustedIO
     -- an optional SafePath-confined cwd. Returns stdout (+ exit
     -- annotation) or a structured error.
 
-  , uioBinExec     :: BinName -> [BinArg] -> Maybe RemotePath
-                   -> IO (Either UntrustedErr Text)
-    -- ^ Run a named binary (no shell, fixed argv) with an optional cwd.
-    -- A relative 'RemotePath' is SafePath-confined to the workspace root;
-    -- an absolute 'RemotePath' is passed through verbatim (not confined).
-    -- Returns stdout or error.
+  , uioBinExec     :: CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath
+                   -> IO (Either UntrustedErr ExecOutput)
+    -- ^ Run a named binary (no shell, fixed argv) with an optional cwd,
+    -- capturing the streams the 'CaptureSpec' names. A relative 'RemotePath'
+    -- is SafePath-confined to the workspace root; an absolute one is passed
+    -- through verbatim (not confined). 'noCapture' reproduces the previous
+    -- behaviour exactly.
 
   , uioProcessList :: IO (Either UntrustedErr Text)
     -- ^ List processes on the untrusted plane (bounded output).
@@ -184,17 +196,17 @@ data UntrustedIO = UntrustedIO
     -- for deploy-key ops (the only credential kind that needs the
     -- agent + known_hosts).
 
-  , uioBinExecEnv :: [(String, String)] -> BinName -> [BinArg]
+  , uioBinExecEnv :: [(String, String)] -> CaptureSpec -> BinName -> [BinArg]
                  -> Maybe RemotePath
-                 -> IO (Either UntrustedErr Text)
+                 -> IO (Either UntrustedErr ExecOutput)
     -- ^ Like 'uioBinExec' but with env overrides (same merge strategy as
     -- 'uioShellExecEnv') and an optional cwd. Used by the PAT clone path
     -- (@http.extraHeader@ is an argv element, but the env override is
     -- still needed for @GIT_TERMINAL_PROMPT=0@).
 
   , uioBinExecGitEnv :: [(String, String)] -> Maybe BS.ByteString
-                   -> BinName -> [BinArg] -> Maybe RemotePath
-                   -> IO (Either UntrustedErr Text)
+                   -> CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath
+                   -> IO (Either UntrustedErr ExecOutput)
     -- ^ Like 'uioBinExecEnv' but with optional @known_hosts@ content for
     -- the REMOTE deploy-key path (mirrors 'uioShellExecGitEnv'). The
     -- local arm delegates to 'uioBinExecEnv' (ignoring the content). The
@@ -260,6 +272,9 @@ renderExecError = \case
   ExecLocalNotPermittedForUntrusted -> "local execution not permitted for untrusted opcodes in this configuration"
   ExecRemoteRequired -> "remote execution is required but no remote SSH backend is configured"
   ExecRemoteUnreachable -> "SSH connection to the remote execution host failed (unreachable or authentication failed)"
+  -- Naming the distinction for the model too: "the key was refused" is
+  -- actionable, "unreachable" sends it chasing the wrong thing.
+  ExecAuthFailed why -> "the remote host refused our credentials: " <> why
   ExecHostKeyMismatch -> "REMOTE HOST KEY MISMATCH — the remote host's key has changed. This is a hard security failure; never bypassed."
   ExecHostKeyUnknown -> "the remote host's key is not in known_hosts. Add it manually or use host-key adoption."
   ExecNotImplemented -> "the execution backend is not available (not implemented)"
@@ -347,15 +362,15 @@ mkLocalUntrustedIO wsRoot =
   , uioShellExec = \cmd mCwd ->
       let argv = ["/bin/sh", "-c", T.unpack (textShellCommand cmd)]
       in case mCwd of
-           Nothing -> runLocalFixedArgv False argv (Just wsRootPath)
+           Nothing -> runLocalFixedArgv wsRoot False argv (Just wsRootPath)
            Just rp -> case mkSafePathRemote wsRoot (T.unpack (getRemotePath rp)) of
              Left pe  -> pure (Left (UePath pe))
-             Right sp -> runLocalFixedArgv False argv (Just (getSafePath sp))
-  , uioBinExec = \bin bargs mCwd ->
+             Right sp -> runLocalFixedArgv wsRoot False argv (Just (getSafePath sp))
+  , uioBinExec = \cs bin bargs mCwd ->
       let argv = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
       in case resolveBinCwd wsRoot mCwd of
            Left pe       -> pure (Left (UePath pe))
-           Right cwdAbs -> runLocalFixedArgv True argv (Just cwdAbs)
+           Right cwdAbs -> runLocalFixedArgvEnv wsRoot True cs argv (Just cwdAbs) []
   , uioProcessList =
       case mkShellCommand "ps -o pid=,cmd=" of
         Left _   -> pure (Left (UeExec ExecNotImplemented))
@@ -376,25 +391,25 @@ mkLocalUntrustedIO wsRoot =
   , uioShellExecEnv = \extras cmd mCwd ->
       let argv = ["/bin/sh", "-c", T.unpack (textShellCommand cmd)]
       in case mCwd of
-           Nothing -> runLocalFixedArgvEnv False argv (Just wsRootPath) extras
+           Nothing -> fmap (fmap eoInline) (runLocalFixedArgvEnv wsRoot False noCapture argv (Just wsRootPath) extras)
            Just rp -> case mkSafePathRemote wsRoot (T.unpack (getRemotePath rp)) of
              Left pe  -> pure (Left (UePath pe))
-             Right sp -> runLocalFixedArgvEnv False argv (Just (getSafePath sp)) extras
+             Right sp -> fmap (fmap eoInline) (runLocalFixedArgvEnv wsRoot False noCapture argv (Just (getSafePath sp)) extras)
   , uioShellExecGitEnv = \extras _knownHosts cmd mCwd ->
       -- Local arm: the known_hosts temp file is already written by
       -- resolveCloneTarget (cdIsRemote=False path); ignore the content
       -- + delegate to uioShellExecEnv.
       uioShellExecEnv (mkLocalUntrustedIO wsRoot) extras cmd mCwd
-  , uioBinExecEnv = \extras bin bargs mCwd ->
+  , uioBinExecEnv = \extras cs bin bargs mCwd ->
       let argv = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
       in case resolveBinCwd wsRoot mCwd of
            Left pe       -> pure (Left (UePath pe))
-           Right cwdAbs -> runLocalFixedArgvEnv True argv (Just cwdAbs) extras
-  , uioBinExecGitEnv = \extras _mKnownHosts bin bargs mCwd ->
+           Right cwdAbs -> runLocalFixedArgvEnv wsRoot True cs argv (Just cwdAbs) extras
+  , uioBinExecGitEnv = \extras _mKnownHosts cs bin bargs mCwd ->
       -- Local arm: the known_hosts temp file is already written by
       -- resolveCloneTarget (cdIsRemote=False path); ignore the content
-      -- + delegate to uioBinExecEnv.
-      uioBinExecEnv (mkLocalUntrustedIO wsRoot) extras bin bargs mCwd
+      -- + delegate to uioBinExecEnv (the spec survives the delegation).
+      uioBinExecEnv (mkLocalUntrustedIO wsRoot) extras cs bin bargs mCwd
   , uioWriteUpload = writeUploadLocal wsRoot
   , uioReadUpload = readUploadLocal wsRoot
   }
@@ -541,23 +556,109 @@ readUploadRemote sshCfg runner name limit =
           | BS.length bs > limit -> Left (UeBounded limit)
           | otherwise -> Right bs
 
--- | Apply a unified diff to the local file at the validated 'SafePath':
--- read → apply in-process → atomic temp+rename write.
+-- | The argv for @patch(1)@, excluding nothing: the program name, the
+-- flags, and the target path.
+--
+-- Every flag is deliberate and was cross-checked against GNU patch 2.7.6 and
+-- 2.8 and BSD patch 2.0-12u11 (macOS), because CI runs Linux and macOS and the
+-- remote plane may run either:
+--
+--   * @--batch@ — never prompt. Without it, a patch whose header names no
+--     existing file makes @patch@ ask @File to patch:@ on stdin, which for an
+--     opcode is a hang.
+--   * @--fuzz=0@ — no fuzz factor. GNU's default fuzz is 2, which applies a
+--     hunk whose context does NOT match and still exits 0 (verified). That is
+--     precisely the silent-corruption failure this opcode exists to avoid.
+--   * @--ignore-whitespace@ — the one tolerance worth keeping. It costs
+--     nothing and cannot let a hunk land where it does not belong.
+--   * @-p0@ — the diff names the file with no leading path components. The
+--     explicit path argument overrides the header anyway.
+--   * @--no-backup-if-mismatch@ — no @.orig@ litter in the agent's workspace.
+--   * @-r -@ — discard rejects instead of writing @.rej@ files. A failed patch
+--     leaves the target untouched; the reason comes back on stderr.
+--   * @--@ — the target path is user-derived, so end option parsing. This is
+--     what stops a path beginning with @-@ from being read as a flag.
+patchArgv :: FilePath -> [String]
+patchArgv target =
+  [ "patch", "--batch", "--fuzz=0", "--ignore-whitespace"
+  , "-p0", "--no-backup-if-mismatch", "-r", "-", "--", target
+  ]
+
+-- | Reject anything that is not a single file's unified diff.
+--
+-- The explicit target path does confine the edit: @patch@ applies every hunk
+-- to the file it was told about, and a second @--- @ header in the same patch
+-- does NOT reach the file it names (verified on GNU and BSD). Relying on that
+-- would mean depending on @patch@'s argument-precedence rules rather than on
+-- our own check, and a multi-file patch silently applying to one file is
+-- confusing besides. Refuse it up front.
+singleFilePatch :: Text -> Either Text ()
+singleFilePatch patch
+  | T.null (T.strip patch) = Left "the patch is empty"
+  | headers > 1 =
+      Left ("the patch touches " <> T.pack (show headers)
+            <> " files; FILE_PATCH applies one file at a time. Split it into "
+            <> "one patch per file (each needs its own FILE_PATCH call).")
+  | otherwise = Right ()
+  where
+    headers = length [ () | l <- T.lines patch, "--- " `T.isPrefixOf` l ]
+
+-- | Apply a unified diff to the local file at the validated 'SafePath' by
+-- delegating to @patch(1)@ with the diff on stdin.
+--
+-- The file is never read into this process. That matters beyond memory: the
+-- previous in-process applier read the whole file and wrote it back, so any
+-- truncation on the read path silently became file corruption on the write
+-- path. @patch@ edits the file itself and is atomic (temp + rename).
+--
+-- On failure the target is left untouched and @patch@'s own diagnosis is
+-- returned, so the model sees which hunk failed and why instead of a generic
+-- error.
 patchLocal :: SafePath -> Text -> IO (Either UntrustedErr ())
-patchLocal sp patch = do
-  eContent <- try (BS.readFile (getSafePath sp)) :: IO (Either IOException BS.ByteString)
-  case eContent of
-    Left ioErr -> pure (Left (UeIo (T.pack (show ioErr))))
-    Right content -> case applyUnifiedDiff (TE.decodeUtf8Lenient content) patch of
-      Left applyErr -> pure (Left (UeIo applyErr))
-      Right newContent -> do
-        let path = getSafePath sp
-            tmp  = path <> ".seal-patch-tmp"
-        eUnit <- try (BS.writeFile tmp (TE.encodeUtf8 newContent) >> renameFile tmp path)
-                   :: IO (Either IOException ())
-        pure $ case eUnit of
-          Left ioErr -> Left (UeIo (T.pack (show ioErr)))
-          Right _    -> Right ()
+patchLocal sp patch =
+  case singleFilePatch patch of
+    Left err -> pure (Left (UeIo err))
+    Right () -> do
+      res <- runLocalStdin (patchArgv (getSafePath sp)) (TE.encodeUtf8 patch)
+      pure $ case res of
+        Left err                  -> Left err
+        Right (ExitSuccess, _, _) -> Right ()
+        Right (ExitFailure n, out, err) ->
+          Left (UeIo (patchFailure (T.pack (show n)) out err))
+
+-- | Render a failed @patch@ run for the model: its stderr if it said
+-- anything, else its stdout, else just the status.
+patchFailure :: Text -> Text -> Text -> Text
+patchFailure code out err
+  | not (T.null (T.strip err)) = T.strip err
+  | not (T.null (T.strip out)) = T.strip out
+  | otherwise = "patch failed with exit code " <> code
+
+-- | Read the exit status out of the remote arm's formatted output.
+--
+-- 'runRemote' folds a non-zero exit into the text as @[exit code: N]@
+-- ('formatExitResult') rather than returning the status, because most opcodes
+-- only want to show the model what a command printed. @patch@ is different:
+-- its exit status IS the outcome, and a failed hunk still prints
+-- @patching file …@ on stdout. So parse the annotation back out.
+--
+-- @Nothing@ means the remote @patch@ exited 0 (success); @Just msg@ is the
+-- failure to report.
+patchExitAnnotation :: Text -> Maybe Text
+patchExitAnnotation out = case status of
+    Nothing  -> Nothing
+    Just "0" -> Nothing
+    Just n   -> Just (patchFailure n body errText)
+  where
+    marker = "\n[exit code: "
+    (body, rest) = T.breakOn marker out
+    status
+      | T.null rest = Nothing
+      | otherwise   =
+          Just (T.takeWhile (/= ']') (T.drop (T.length marker) rest))
+    -- 'patch' explains failed hunks on stderr, which the remote arm appends
+    -- after stdout; keeping the tail preserves that text.
+    errText = rest
 
 -- | Run a fixed-argv program locally, capturing stdout + stderr as Text.
 -- @treat127AsMissing@: a 127 exit maps to 'Left ExecNotImplemented'
@@ -566,9 +667,51 @@ patchLocal sp patch = do
 -- annotation. Any 'IOException' becomes 'Left ExecNotImplemented'.
 -- No env overrides — delegates to 'runLocalFixedArgvEnv' with @[]@.
 runLocalFixedArgv
-  :: Bool -> [String] -> Maybe String -> IO (Either UntrustedErr Text)
-runLocalFixedArgv treat127AsMissing argv mCwd =
-  runLocalFixedArgvEnv treat127AsMissing argv mCwd []
+  :: WorkspaceRoot -> Bool -> [String] -> Maybe String
+  -> IO (Either UntrustedErr Text)
+runLocalFixedArgv wsRoot treat127AsMissing argv mCwd =
+  fmap (fmap eoInline)
+       (runLocalFixedArgvEnv wsRoot treat127AsMissing noCapture argv mCwd [])
+
+-- | Run a fixed-argv program locally with @stdin@ fed from a 'ByteString',
+-- returning the child's raw 'ExitCode' alongside its stdout and stderr.
+--
+-- This is the local counterpart of the remote arm's @runRemoteStdin@. It
+-- exists for FILE_PATCH: @patch(1)@ reads the diff from stdin, and piping it
+-- means the unified diff never has to be written anywhere -- in particular
+-- never to a temporary file inside the agent's workspace.
+--
+-- Unlike 'runLocalFixedArgvEnv' this reports the 'ExitCode' rather than folding
+-- it into an @[exit code: N]@ annotation, and that difference is load-bearing
+-- for @patch@: a failed hunk exits non-zero while still printing
+-- @patching file …@ on stdout, and a malformed patch exits 2. Treating
+-- "produced some output" as success would report an unpatched file as patched.
+runLocalStdin
+  :: [String] -> ByteString
+  -> IO (Either UntrustedErr (ExitCode, Text, Text))
+runLocalStdin argv stdinBytes = do
+  let (program, args) = case argv of
+        (p : as) -> (p, as)
+        []       -> error "runLocalStdin: empty argv (unreachable)"
+  logExecDebug "[local stdin]" argv Nothing []
+  inherited <- getEnvironment
+  let cp = (proc program args)
+             { std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe
+             , env = Just inherited
+             , create_group = True
+             }
+  res <- try @IOException
+         (withManagedProcess cp $ \ph mIn hOut hErr -> do
+            case mIn of
+              Nothing  -> pure ()
+              Just hIn -> BS.hPut hIn stdinBytes >> hClose hIn
+            out <- readBoundedMaybe hOut 50_000
+            err <- readBoundedMaybe hErr 50_000
+            ec  <- waitForProcess ph
+            pure (ec, out, err))
+  pure $ case res of
+    Left ioErr -> Left (UeIo (T.pack (show ioErr)))
+    Right t    -> Right t
 
 -- | Run a fixed-argv program locally with env overrides. The @extras@
 -- are MERGED over the inherited environment ('getEnvironment'): the
@@ -579,37 +722,629 @@ runLocalFixedArgv treat127AsMissing argv mCwd =
 -- non-secret values); the secret lives only in the forwarded agent's
 -- memory.
 runLocalFixedArgvEnv
-  :: Bool -> [String] -> Maybe String -> [(String, String)]
-  -> IO (Either UntrustedErr Text)
-runLocalFixedArgvEnv treat127AsMissing argv mCwd extras = do
-  let (program, args) = case argv of
-        (p : as) -> (p, as)
-        []       -> error "runLocalFixedArgvEnv: empty argv (unreachable)"
-  logExecDebug "[local]" argv mCwd extras
-  inherited <- getEnvironment
-  let env' = Just (mergeEnv inherited extras)
-      cp = (proc program args)
-              { std_in = NoStream, std_out = CreatePipe, std_err = CreatePipe
-              , cwd = mCwd, env = env'
-              , create_group = True
-              }
-      -- ^ @create_group = True@ puts the child in its own POSIX process
-      -- group so 'withManagedProcess' can kill the whole group on cleanup
-      -- (SIGTERM → grace → SIGKILL). This prevents orphans when the
-      -- dispatch wrapper cancels the Haskell worker thread.
-      maxOutput = 50_000  -- bounded output cap (Task 4, matches ttcMaxOutputBytes)
-  res <- try @IOException
-         (withManagedProcess cp $ \ph _mIn hOut hErr -> do
-            out <- readBounded hOut maxOutput
-            err <- readBounded hErr maxOutput
-            ec  <- waitForProcess ph
-            pure (ec, out, err))
-  pure $ case res of
-    Left _ioErr                     -> Left (UeExec ExecNotImplemented)
-    Right (ExitSuccess, out, _)    -> Right out
-    Right (ExitFailure 127, _, _)
-      | treat127AsMissing           -> Left (UeExec ExecNotImplemented)
-    Right (ExitFailure n, out, err) -> Right (formatExitResult n out err)
+  :: WorkspaceRoot -> Bool -> CaptureSpec -> [String] -> Maybe String
+  -> [(String, String)]
+  -> IO (Either UntrustedErr ExecOutput)
+runLocalFixedArgvEnv wsRoot treat127AsMissing cs argv mCwd extras
+  | csCapture cs == CaptureNone && isNothing (csStdin cs) = plain
+  | otherwise = capturing
+  where
+    (program, args) = case argv of
+      (p : as) -> (p, as)
+      []       -> error "runLocalFixedArgvEnv: empty argv (unreachable)"
+
+    -- The unchanged path (requirement 13): no capture, no stdin redirection.
+    -- Keeps the bounded reads and the success shape (bare stdout, no exit
+    -- annotation) exactly as before.
+    plain = do
+      logExecDebug "[local]" argv mCwd extras
+      inherited <- getEnvironment
+      let env' = Just (mergeEnv inherited extras)
+          cp = (proc program args)
+                  { std_in = NoStream, std_out = CreatePipe, std_err = CreatePipe
+                  , cwd = mCwd, env = env', create_group = True }
+      res <- try @IOException
+             (withManagedProcess cp $ \ph _mIn mOut mErr -> do
+                out <- readBoundedMaybe mOut 50_000
+                err <- readBoundedMaybe mErr 50_000
+                ec  <- waitForProcess ph
+                pure (ec, out, err))
+      pure $ case res of
+        Left _ioErr                     -> Left (UeExec ExecNotImplemented)
+        Right (ExitSuccess, out, _)     -> Right (ExecOutput out emptyCaptureResult 0)
+        Right (ExitFailure 127, _, _)
+          | treat127AsMissing           -> Left (UeExec ExecNotImplemented)
+        Right (ExitFailure n, out, err) ->
+          Right (ExecOutput (formatExitResult n out err) emptyCaptureResult n)
+
+    capturing = do
+      logExecDebug "[local]" argv mCwd extras
+      inherited <- getEnvironment
+      let env' = Just (mergeEnv inherited extras)
+      eIn <- localStdin wsRoot (csStdin cs)
+      case eIn of
+        Left e -> pure (Left e)
+        Right mInH -> do
+          eFiles <- openCaptureFiles wsRoot cs
+          case eFiles of
+            Left e -> pure (Left e)
+            Right files -> bracket (pure files) closeCaptureFiles $ \fs -> do
+              -- The capture handles are opened before the child runs and closed
+              -- after, so the timeout path (a cancellation path) cannot leak
+              -- them. 'createProcess' returns Nothing for a stream fed by
+              -- UseHandle, which is why withManagedProcess takes Maybe.
+              (stdOutStream, stdErrStream) <- captureStreams cs fs
+              res <- try @IOException
+                     (withManagedProcess
+                        ((proc program args)
+                          { std_in  = maybe NoStream UseHandle mInH
+                          , std_out = stdOutStream
+                          , std_err = stdErrStream
+                          , cwd = mCwd, env = env', create_group = True })
+                        (\ph _mInH mOutH mErrH -> do
+                           -- Order matters, and getting it wrong is silent:
+                           -- the child's writes land only after it exits, so
+                           -- sizes and pipe reads must follow waitForProcess.
+                           -- (Reading first reported 0 bytes for every stream.)
+                           ec <- waitForProcess ph
+                           (outTxt, mOutCr) <- readOne wsRoot cs fs (cfOut fs) mOutH
+                           (errTxt, mErrCr) <-
+                             if cfCombined fs
+                               -- One file holds both streams; naming it once
+                               -- and reporting one size is what the reply shows.
+                               then pure ("", mOutCr)
+                               else readOne wsRoot cs fs (cfErr fs) mErrH
+                           pure (ec, outTxt, mOutCr, errTxt, mErrCr)))
+              pure $ case res of
+                Left _ioErr -> Left (UeExec ExecNotImplemented)
+                Right (ExitFailure 127, _, _, _, _)
+                  | treat127AsMissing -> Left (UeExec ExecNotImplemented)
+                Right (ec, outTxt, mOutCr, errTxt, mErrCr) ->
+                  let code = case ec of ExitSuccess -> 0; ExitFailure n -> n
+                      cr = CaptureResult (csCapture cs) mOutCr mErrCr
+                  in Right (ExecOutput (renderCapture cr outTxt errTxt code) cr code)
+
+-- ---------------------------------------------------------------------------
+-- Local capture: opening, redirecting, reading back
+-- ---------------------------------------------------------------------------
+
+-- | The handles a capturing exec opened, so cleanup closes exactly those.
+data CaptureFiles = CaptureFiles
+  { cfOut :: Maybe (Handle, FilePath)   -- ^ the file this stream is written to
+  , cfErr :: Maybe (Handle, FilePath)   -- ^ stderr's own file (Nothing in
+                                        --   combined mode or when not captured)
+  , cfCombined :: Bool
+  , cfPipe :: Maybe (IORef Handle)      -- ^ combined mode: the shared pipe's
+                                        --   read end, filled in when the streams
+                                        --   are built (it cannot exist before)
+  }
+
+-- | Whether a stream is redirected to a file for this spec.
+capturesOut, capturesErr :: CaptureSpec -> Bool
+capturesOut cs = csCapture cs `elem` [CaptureStdout, CaptureBoth, CaptureBothCombined]
+capturesErr cs = csCapture cs `elem` [CaptureStderr, CaptureBoth, CaptureBothCombined]
+
+-- | Open the capture file(s) this spec needs, creating @<workdir>/tmp@ first.
+--
+-- The order matters: 'mkSafePathForWriteAllowAbs' canonicalizes the parent and
+-- fails with 'PathDoesNotExist' when it is missing, so resolving @tmp/x@ before
+-- @tmp/@ exists fails on the first capture in a fresh workdir.
+--
+-- Each file is opened @O_CREAT|O_EXCL|O_NOFOLLOW@ at @0600@. A collision is a
+-- refusal (requirements amendment A1), never a retry and never a clobber.
+openCaptureFiles :: WorkspaceRoot -> CaptureSpec -> IO (Either UntrustedErr CaptureFiles)
+openCaptureFiles wsRoot cs
+  | not (capturesOut cs) && not (capturesErr cs) =
+      pure (Right (CaptureFiles Nothing Nothing False Nothing))
+  | otherwise = do
+      eTmp <- ensureTmpDir wsRoot
+      case eTmp of
+        Left e -> pure (Left e)
+        Right tmpDir -> do
+          tok <- resolveToken cs
+          let combined = csCapture cs == CaptureBothCombined
+              outRole = if combined then RoleCombined else RoleOut
+              mOutName = if capturesOut cs || combined
+                           then Just (captureBaseName outRole tok) else Nothing
+              mErrName = if capturesErr cs && not combined
+                           then Just (captureBaseName RoleErr tok) else Nothing
+          -- Open stdout's file (if any), then stderr's. A failure on the
+          -- second removes the first, so no orphan names a half-made pair.
+          eOut <- openMaybe tmpDir mOutName
+          case eOut of
+            Left e -> pure (Left e)
+            Right mOut -> do
+              eErr <- openMaybe tmpDir mErrName
+              case eErr of
+                Left e -> do
+                  case mOut of
+                    Nothing      -> pure ()
+                    Just (h, fp) -> hClose h >> removeIfExists fp
+                  pure (Left e)
+                Right mErr -> do
+                  pipeRef <- if combined
+                               then Just <$> newIORef (error "unset")
+                               else pure Nothing
+                  pure (Right (CaptureFiles mOut mErr combined pipeRef))
+  where
+    openMaybe _ Nothing = pure (Right Nothing)
+    openMaybe dir (Just n) = fmap Just <$> openCaptureFile dir n
+
+-- | Read one stream after the child has exited.
+--
+-- Three cases, and they differ in *where the bytes went*, not in formatting:
+--
+--   * combined  — the child wrote into the shared pipe, so stream it into the
+--     capture file and count the bytes as they are copied;
+--   * captured  — the child wrote straight into our file, so its length is the
+--     size (measured now that every write has landed);
+--   * uncaptured — read the pipe, bounded, exactly as before.
+readOne
+  :: WorkspaceRoot -> CaptureSpec -> CaptureFiles
+  -> Maybe (Handle, FilePath) -> Maybe Handle
+  -> IO (Text, Maybe (Text, Integer))
+readOne wsRoot cs fs mTarget mH
+  | cfCombined fs, Just (hTarget, path) <- mTarget = do
+      -- Combined: one pipe, one file, read and counted exactly once. The
+      -- caller runs this for stdout only (see the call site); stderr's fields
+      -- are set from the same values so the record still describes one file.
+      mPipe <- traverse readIORef (cfPipe fs)
+      n <- maybe (pure 0) (`streamToFile` hTarget) mPipe
+      hClose hTarget
+      pure ("", Just (relativizeCapturePath (wsRootPath' wsRoot) path, n))
+  | capturesStream cs mTarget, Just (hTarget, path) <- mTarget = do
+      -- The child wrote through a dup of this handle; close ours (flushing
+      -- anything still buffered) and stat the path, which is the file the
+      -- reply will name. Reading the size from the path rather than the handle
+      -- also means a later writer (a backgrounded grandchild) cannot make our
+      -- number disagree with the path the model will open.
+      hClose hTarget
+      n <- getFileSize path
+      pure ("", Just (relativizeCapturePath (wsRootPath' wsRoot) path, n))
+  | otherwise = do
+      txt <- readBoundedMaybe mH 50_000
+      pure (txt, Nothing)
+
+-- | Is this stream redirected for this spec? 'mTarget' is 'Just' exactly when
+-- the executor opened a file for it.
+capturesStream :: CaptureSpec -> Maybe (Handle, FilePath) -> Bool
+capturesStream _ (Just _) = True
+capturesStream _ Nothing  = False
+
+wsRootPath' :: WorkspaceRoot -> FilePath
+wsRootPath' (WorkspaceRoot r) = r
+
+-- | @<workdir>/tmp@, created if absent, refusing a symlinked directory.
+ensureTmpDir :: WorkspaceRoot -> IO (Either UntrustedErr FilePath)
+ensureTmpDir (WorkspaceRoot root) = do
+  e <- try @IOException $ do
+    canonRoot <- canonicalizePath root
+    let dir = canonRoot </> "tmp"
+    createDirectoryIfMissing True dir
+    st <- getSymbolicLinkStatus dir
+    pure (dir, isDirectory st)
+  pure $ case e of
+    Left ioErr -> Left (UeIo (T.pack (show ioErr)))
+    Right (dir, True)  -> Right dir
+    Right (dir, False) -> Left (UePath (PathEscapesWorkspace dir))
+
+-- | Open one capture file exclusively at @0600@.
+openCaptureFile :: FilePath -> Text -> IO (Either UntrustedErr (Handle, FilePath))
+openCaptureFile tmpDir name = do
+  let path = tmpDir </> T.unpack name
+      flags = defaultFileFlags { exclusive = True, nofollow = True, creat = Just 0o600 }
+  e <- try @IOException $ do
+    fd <- openFd path WriteOnly flags
+    h <- fdToHandle fd
+    pure (h, path)
+  pure $ case e of
+    Left ioErr
+      | isAlreadyExistsError ioErr ->
+          Left (UeIo ("could not create the capture file in tmp/ (name collision); "
+                      <> "nothing was overwritten"))
+      | otherwise -> Left (UeIo (T.pack (show ioErr)))
+    Right ok -> Right ok
+
+removeIfExists :: FilePath -> IO ()
+removeIfExists p = void (removeFile p `catch` \(_ :: IOException) -> pure ())
+
+closeCaptureFiles :: CaptureFiles -> IO ()
+closeCaptureFiles fs = do
+  let close (h, _) = hClose h `catch` \(_ :: IOException) -> pure ()
+  maybe (pure ()) close (cfOut fs)
+  maybe (pure ()) close (cfErr fs)
+
+-- | The child's stdout/stderr streams. Combined mode points BOTH at one
+-- handle: one file offset, so the child's own interleaving survives (two pipes
+-- merged by our read order would not).
+-- | The child's stdout/stderr streams.
+--
+-- Two modes redirect to a file we opened: 'CaptureStdout'/'CaptureStderr'/
+-- 'CaptureBoth' give the child our file handle directly, so it writes at full
+-- speed and the size is the file's length at exit.
+--
+-- 'CaptureBothCombined' is different, and cannot reuse that route: it needs
+-- ONE stream shared by both fds, so the two write through a single offset and
+-- the child's own interleaving survives. That stream is a pipe — the child
+-- writes to it, we stream it into the file and count the bytes as we copy.
+-- | The child's two stream settings, built together because combined mode must
+-- give BOTH fds the SAME pipe.
+--
+-- Combined cannot use two pipes: copying each separately preserves *our* read
+-- order, not the child's write order, so @echo A; echo B >&2@ would come back
+-- as "AB" or "BA" rather than "A\nB". One pipe means one offset, so the
+-- interleaving the child produced is what the file contains. We then stream
+-- that single pipe into the capture file and count the bytes.
+--
+-- (Verified during design: the one-pipe form yields "A\nB\nC\nD\n" and counts
+-- 8 for 8 bytes; giving both fds the same *file* handle yields only the stderr
+-- bytes, because stdout is lost to the second open.)
+captureStreams :: CaptureSpec -> CaptureFiles -> IO (StdStream, StdStream)
+captureStreams cs fs
+  | cfCombined fs, Just _ <- cfOut fs = do
+      -- One pipe: hand the child a dup of the write end for each fd, keep the
+      -- read end for 'readOne' to stream into the capture file.
+      (r, w) <- createPipe
+      hRead <- fdToHandle r
+      hWrite <- fdToHandle w
+      hWrite2 <- hDuplicate hWrite
+      maybe (pure ()) (`writeIORef` hRead) (cfPipe fs)
+      pure (UseHandle hWrite, UseHandle hWrite2)
+  | otherwise = do
+      outS <- if capturesOut cs then streamTo (cfOut fs) else pure CreatePipe
+      errS <- if capturesErr cs then streamTo (cfErr fs) else pure CreatePipe
+      pure (outS, errS)
+
+-- | Hand the child a dup of the capture file, keeping the original open so it
+-- can be sized after the child exits (createProcess closes what it is given).
+streamTo :: Maybe (Handle, FilePath) -> IO StdStream
+streamTo Nothing = pure CreatePipe
+streamTo (Just (h, _)) = UseHandle <$> hDuplicate h
+
+-- | Copy a handle to EOF, counting the bytes copied. The count is what was
+-- written, not what a later @stat@ hopes agrees.
+streamToFile :: Handle -> Handle -> IO Integer
+streamToFile hIn hOut = go 0
+  where
+    go !n = do
+      chunk <- BS.hGetSome hIn 32768
+      if BS.null chunk
+        then pure n
+        else BS.hPut hOut chunk >> go (n + fromIntegral (BS.length chunk))
+
+-- | Open @stdin_file@, requiring it to exist and be a regular file.
+-- | Open @stdin_file@, resolved against the workdir.
+--
+-- Two properties matter and both are tested: the path is workdir-relative (a
+-- bare "in.txt" means @<workdir>/in.txt@, not the harness's own cwd), and it
+-- must be a REGULAR file — a FIFO or a device would be read unboundedly into a
+-- capture file, and @/dev/fd/N@ would read a descriptor the caller never
+-- opened.
+localStdin :: WorkspaceRoot -> Maybe Text -> IO (Either UntrustedErr (Maybe Handle))
+localStdin _ Nothing = pure (Right Nothing)
+localStdin wsRoot (Just p) = do
+  eSafe <- try @IOException (mkSafePathAllowAbs wsRoot (T.unpack p))
+  case eSafe of
+    Left ioErr -> pure (Left (UeIo (T.pack (show ioErr))))
+    Right (Left pe) -> pure (Left (UePath pe))
+    Right (Right sp) -> do
+      e <- try @IOException $ do
+        st <- getFileStatus (getSafePath sp)
+        if isRegularFile st
+          then Just <$> openBinaryFile (getSafePath sp) ReadMode
+          else pure Nothing
+      pure $ case e of
+        Left ioErr -> Left (UeIo (T.pack (show ioErr)))
+        Right Nothing -> Left (UePath (PathDoesNotExist (T.unpack p)))
+        Right (Just h) -> Right (Just h)
+
+-- | A @stdin_file@ as an absolute path: unchanged when already absolute,
+-- prefixed with the workdir root otherwise (the local arm's rule).
+absoluteStdin :: Text -> Text -> Text
+absoluteStdin root p
+  | "/" `T.isPrefixOf` p = p
+  | otherwise            = root <> "/" <> p
+
+-- | Does this call need the one-call capture protocol?
+wantsRemoteCapture :: CaptureSpec -> Bool
+wantsRemoteCapture cs = csCapture cs /= CaptureNone || isJust (csStdin cs)
+
+-- | The bytes piped on stdin for a credential call.
+--
+-- The remote credential paths already transport secrets this way (they never
+-- appear in the command string); the capture path reuses the same payload so
+-- there is one shape, not two. 'Nothing' when nothing secret is present, in
+-- which case the command's own @stdin_file@ owns stdin.
+credentialPayload :: [(String, String)] -> Maybe BS.ByteString
+credentialPayload extras
+  | hasSecretExtras extras =
+      Just (BS.intercalate (BS.singleton 10)
+              (map (TE.encodeUtf8 . T.pack . snd) extras) <> BS.singleton 10)
+  | otherwise = Nothing
+
+-- ---------------------------------------------------------------------------
+-- Remote capture: one SSH call
+-- ---------------------------------------------------------------------------
+
+-- | The streams a remote capture writes to files, resolved from the spec and
+-- one shared token.
+data RemoteCaptureNames = RemoteCaptureNames
+  { rcnOut :: Maybe Text   -- ^ basename for stdout, if captured
+  , rcnErr :: Maybe Text   -- ^ basename for stderr, if captured
+  , rcnShared :: Bool      -- ^ both streams into ONE file (combined)
+  }
+
+-- | Resolve the file names a capture writes. One token for the pair, so an
+-- @out-@/@err-@ pair visibly belongs together.
+remoteCaptureNames :: CaptureSpec -> Text -> RemoteCaptureNames
+remoteCaptureNames cs tok = case csCapture cs of
+  CaptureNone         -> RemoteCaptureNames Nothing Nothing False
+  CaptureStdout       -> RemoteCaptureNames (Just (captureBaseName RoleOut tok)) Nothing False
+  CaptureStderr       -> RemoteCaptureNames Nothing (Just (captureBaseName RoleErr tok)) False
+  CaptureBoth         -> RemoteCaptureNames (Just (captureBaseName RoleOut tok))
+                                            (Just (captureBaseName RoleErr tok)) False
+  CaptureBothCombined -> RemoteCaptureNames (Just (captureBaseName RoleCombined tok)) Nothing True
+
+-- | The in-shell containment check for a remote @stdin_file@.
+--
+-- @test -f@ is not a confinement check: it follows symlinks, so it confirms
+-- nothing about location (design §5.4). The check runs on the execution
+-- machine, in the same shell that then execs the command, so a refusal means
+-- the command never ran.
+--
+-- @pwd -P@ is used rather than @realpath -f@, which is GNU-only.
+stdinGuardSh :: Text -> Text
+stdinGuardSh p =
+  let qp = T.pack (shellQuote (T.unpack p))
+  in T.concat
+       -- @p@ is ABSOLUTE by the time it reaches here (the caller resolves a
+       -- relative @stdin_file@ against the workdir), so this never depends on
+       -- the shell's cwd -- which matters, because the command may run from
+       -- any @cwd:@.
+       [ "{ d=$(cd -- $(dirname -- ", qp, ") && pwd -P) || exit 1; "
+       -- Compare against the PHYSICAL root ($R), not the literal one: a path
+       -- under a symlinked root is still inside the workdir, and comparing to
+       -- the literal would refuse it.
+       , "case $d in \"$R\"|\"$R\"/*) ;; *) exit 1 ;; esac; "
+       , "[ ! -L $d/$(basename -- ", qp, ") ] || exit 1; "
+       , "[ -f $d/$(basename -- ", qp, ") ] || exit 1; }"
+       ]
+
+-- | The one shell payload a remote capture runs.
+--
+-- __Everything happens in one shell.__ A second round trip that sizes the file
+-- cannot distinguish "our output" from "a stale file at the same name" — the
+-- defect design §5.2 records, where a refused redirect left the command
+-- un-run and a @wc -c@ probe measured somebody else's bytes. So the status
+-- line is printed on the OUTER stdout and matched from its END.
+--
+-- __An uncaptured stream is not redirected.__ It flows to the outer stdout,
+-- so it arrives in the reply exactly as today; the status line is the last
+-- thing the shell prints, and everything before it is the inline text. (That
+-- is why the shell's own exit status is 0 even when the command failed: the
+-- @printf@ is last, so the text reaching us is not wrapped by
+-- 'formatExitResult'. The command's code travels in the status line.)
+--
+-- The order of the prefix is load-bearing, and each position was verified
+-- against a real shell:
+--
+--   * @mkdir -p@ first: a missing @tmp/@ is not a noclobber refusal.
+--   * @cd@ to the workdir, then @pwd -P@: @mkdir -p@ does not refuse a SYMLINKED
+--     @tmp/@, so the identity of the directory is checked in this shell and the
+--     redirect is then relative to it — checking one path and using another
+--     would be a different bug.
+--   * @stdin_guard@ next, still before the command runs.
+--   * @umask 077@ before @set -C@: both are per-shell, and the mode must apply
+--     to the file @set -C@ then guards.
+--   * The collision guard checks BOTH names before either is created, so a
+--     pair never collapses after one file exists.
+--   * The command runs in a SUBSHELL: the flat form would run it in @tmp/@,
+--     silently discarding @cwd:@.
+--   * The counts are read back in the same shell, with @-1@ for a stream that
+--     was not captured — one line carries both, which a single @bytes=@ could
+--     not.
+remoteCaptureSh
+  :: Text          -- ^ workdir root (absolute, on the execution machine)
+  -> Text          -- ^ the command's cwd (absolute)
+  -> [String]      -- ^ argv, already shell-quoted tokens
+  -> RemoteCaptureNames
+  -> Maybe Text    -- ^ absolute stdin_file path
+  -> Bool          -- ^ does the command read a credential from stdin?
+  -> Text
+remoteCaptureSh root cwd argv names mStdin readCredential =
+  T.concat
+    [ "mkdir -p ", q(root <> "/tmp")
+    -- Resolve the workdir root ONCE into $R and compare against it.
+    --
+    -- __Not against the literal root.__ @$(pwd -P)@ is physically resolved, so
+    -- comparing it with the literal path refuses every workdir reached through
+    -- a symlink -- @TMPDIR@ on macOS, a symlinked home on Linux -- which is a
+    -- real bug this test suite did not catch (it passed by luck on a machine
+    -- whose temp dir happened to be unresolved). The thing to catch is a
+    -- symlinked @tmp/@, not a symlinked root, so the check below compares
+    -- against @$R/tmp@: the physical root plus a literal @tmp@.
+    , " && R=$(cd -- ", q root, " && pwd -P) || exit 1"
+    -- A relative stdin_file means <workdir>/<it> -- the local arm's rule -- so
+    -- it is made absolute HERE (in Haskell, where we know whether it is
+    -- relative) and never depends on the shell's cwd.
+    , maybe "" (\p -> " && " <> stdinGuardSh (absoluteStdin root p)) mStdin
+    , " && [ \"$(cd -- ", q(root <> "/tmp"), " && pwd -P)\" = \"$R/tmp\" ]"
+    , " && cd -- \"$R/tmp\" && umask 077 && set -C"
+    , if readCredential then " && { read -r K; export K; }" else ""
+    , " && ", collisionGuard
+    , " && { ( cd -- ", q cwd, " && exec ", T.unwords (map T.pack argv)
+    , stdinRedirect, " )", redirect, "; rc=$?; }"
+    , " && { ", counts
+    , "printf 'seal-capture status=ok code=%s out=%s err=%s\\n' \"$rc\" \"$o\" \"$e\"; }"
+    ]
+  where
+    q t = T.pack (shellQuote (T.unpack t))
+    -- @read -r@ must consume the credential payload; @< <file>@ binds to the
+    -- exec'd command, so the two do not compete for stdin.
+    -- Deterministic stdin: a real file when asked for, otherwise /dev/null.
+    -- The credential read happens OUTSIDE the subshell, so closing the
+    -- command's stdin does not starve it (design §5.6).
+    stdinRedirect = case mStdin of
+      Nothing -> " </dev/null"
+      Just p  -> " < " <> q (absoluteStdin root p)
+    -- Only CAPTURED streams are redirected. An uncaptured stream falls
+    -- through to the outer stdout, which is how it reaches the reply.
+    redirect = case (rcnShared names, rcnOut names, rcnErr names) of
+      (True, Just o, _)   -> " > " <> q o <> " 2>&1"
+      (_, Just o, Just e) -> " > " <> q o <> " 2> " <> q e
+      (_, Just o, Nothing) -> " > " <> q o
+      (_, Nothing, Just e) -> " 2> " <> q e
+      (_, Nothing, Nothing) -> ""
+    collisionGuard =
+      case catMaybes [rcnOut names, rcnErr names] of
+        [] -> "true"
+        ns -> "{ "
+              <> T.intercalate "; " [ "if [ -e " <> q n
+                                       <> " ]; then printf 'seal-capture status=collision\\n'; exit 0; fi"
+                                    | n <- ns ]
+              <> "; }"
+    counts = case (rcnOut names, rcnErr names) of
+      (Just o, Just e)   -> "o=$(wc -c < " <> q o <> "); e=$(wc -c < " <> q e <> "); "
+      (Just o, Nothing)  -> "o=$(wc -c < " <> q o <> "); e=-1; "
+      (Nothing, Just e)  -> "o=-1; e=$(wc -c < " <> q e <> "); "
+      (Nothing, Nothing) -> "o=-1; e=-1; "
+
+-- | What a @seal-capture@ status line says.
+data RemoteStatus
+  = RemoteCaptureDone !Int !(Maybe Integer) !(Maybe Integer)
+    -- ^ exit code, stdout bytes, stderr bytes ('Nothing' = not captured)
+  | RemoteCaptureCollision
+
+-- | Parse the status line from the END of the outer stdout.
+--
+-- Matching from the end is what makes a command that prints the same literal
+-- harmless: the shell's line is the last thing emitted.
+parseRemoteStatus :: Text -> Maybe RemoteStatus
+parseRemoteStatus txt =
+  case [ l | l <- reverse (T.lines txt), statusPrefix `T.isPrefixOf` l ] of
+    (l : _) -> parseLine l
+    []      -> Nothing
+  where
+    statusPrefix = "seal-capture "
+    parseLine l
+      | l == "seal-capture status=collision" = Just RemoteCaptureCollision
+      | Just rest <- T.stripPrefix "seal-capture status=ok " l =
+          case T.words rest of
+            [kw, ow, ew] -> do
+              codeS <- T.stripPrefix "code=" kw
+              outS  <- T.stripPrefix "out=" ow
+              errS  <- T.stripPrefix "err=" ew
+              code  <- readInt codeS
+              pure (RemoteCaptureDone code (count outS) (count errS))
+            _ -> Nothing
+      | otherwise = Nothing
+    readInt s = case reads (T.unpack s) of
+      [(n, "")] -> Just n
+      _         -> Nothing
+    count s
+      | s == "-1" = Nothing
+      | otherwise = case reads (T.unpack s) of
+          [(n, "")] -> Just n
+          _         -> Nothing
+
+-- | Run a capture on the remote arm: one SSH call, status on the outer stdout.
+--
+-- Paths in the reply are workdir-relative (@tmp/out-...@), so the model can
+-- pass them straight to @FILE_READ@ — the remote half of design §11.18.
+runRemoteCapture
+  :: RemoteRunner
+  -> SshConfig
+  -> CaptureSpec
+  -> FilePath            -- ^ the command's cwd (absolute, on the remote machine)
+  -> [String]            -- ^ argv, unquoted
+  -> [(String, String)]  -- ^ env extras (the credential arms)
+  -> Maybe BS.ByteString -- ^ stdin payload (the credential payload), if any
+  -> IO (Either UntrustedErr ExecOutput)
+runRemoteCapture runner cfg cs cwd argv extras mPayload = do
+  tok <- resolveToken cs
+  let root = getRemotePath (scWorkspace cfg)
+      names = remoteCaptureNames cs tok
+      readCredential = isJust mPayload
+      payload = remoteCaptureSh root (T.pack cwd) (map shellQuote argv) names
+                                 (csStdin cs) readCredential
+      fullCmd | readCredential, Just _ <- mPayload =
+                  let keys = map fst extras
+                      readCmds = T.intercalate "; " (map (\k -> T.pack ("read -r " <> k)) keys)
+                      exportList = T.unwords (map T.pack keys)
+                      escaped = T.replace "'" "'\\''" payload
+                  in "sh -c '" <> readCmds <> "; export " <> exportList <> "; " <> escaped <> "'"
+              | otherwise = payload
+  case shellCmd fullCmd of
+    Left e -> pure (Left e)
+    Right cmd -> do
+      let sshArgv = sshExecArgv cfg (textShellCommand cmd)
+      logExecDebug "[remote ssh]" sshArgv Nothing
+        (if null extras then [] else redactEnv extras)
+      res <- case mPayload of
+        Just bs | readCredential -> runRemoteStdin runner sshArgv bs
+        _ -> runRemote runner sshArgv
+      pure $ case res of
+        Left e -> Left (UeExec e)
+        Right out -> case parseRemoteStatus out of
+          Just RemoteCaptureCollision ->
+            -- Named, never sized: a stale file would otherwise be measured as
+            -- this call's output (design §5.2's whole reason for one shell).
+            Left (UeExec (ExecNotImplementedReason
+              "could not create the capture file in tmp/ (name collision); nothing was overwritten"))
+          Just (RemoteCaptureDone code mOut mErr) ->
+            let outRole = if csCapture cs == CaptureBothCombined
+                            then RoleCombined else RoleOut
+                cr = CaptureResult (csCapture cs)
+                       (fmap (capturedPath (captureBaseName outRole tok)) mOut)
+                       (fmap (capturedPath (captureBaseName RoleErr tok)) mErr)
+                -- Whatever was NOT redirected arrives on the outer stdout. It
+                -- is one blob holding one stream's bytes, and which stream that
+                -- is follows from which one was captured: stdout captured means
+                -- the blob is stderr, and vice versa.
+                blob = inlineFromStatus out
+                (inlineOut, inlineErr) = case (mOut, mErr) of
+                  (Just _, Nothing) -> ("", blob)   -- stderr fell through
+                  (Nothing, Just _) -> (blob, "")   -- stdout fell through
+                  _                 -> (blob, blob)
+            in Right (ExecOutput (renderCapture cr inlineOut inlineErr code) cr code)
+          Nothing ->
+            Left (UeExec (ExecNotImplementedReason
+              "the remote capture did not report a status line"))
+
+-- | A captured stream as the reply reports it: a workdir-relative @tmp/@ path
+-- and the byte count the remote shell measured.
+capturedPath :: Text -> Integer -> (Text, Integer)
+capturedPath base n = ("tmp/" <> base, n)
+
+-- | The command's own output, stripped of the status line the shell appended.
+--
+-- An uncaptured stream arrives here verbatim; the trailing status line is the
+-- shell's, not the command's, so it is removed before the text reaches the
+-- reply.
+inlineFromStatus :: Text -> Text
+inlineFromStatus txt =
+  case reverse (T.lines txt) of
+    (l : rest)
+      | "seal-capture " `T.isPrefixOf` l -> T.intercalate "\n" (reverse rest)
+    _ -> txt
+
+-- | Adapt a plain remote exec to the capture-returning signature.
+--
+-- 'CaptureNone' with no @stdin_file@ is today's behaviour, unchanged: the
+-- caller has already run the command and 'eoInline' is its output.
+remotePlain
+  :: CaptureSpec -> IO (Either UntrustedErr Text)
+  -> IO (Either UntrustedErr ExecOutput)
+remotePlain cs act
+  | csCapture cs == CaptureNone && isNothing (csStdin cs) =
+      fmap (fmap (\t -> ExecOutput t emptyCaptureResult 0)) act
+  | otherwise =
+      -- The caller should have used 'runRemoteCapture' instead. Reaching here
+      -- means a capture was requested on a path that cannot serve it, and
+      -- running without capture would fill the context window silently -- so
+      -- refuse rather than degrade.
+      pure (Left (UeExec (ExecNotImplementedReason
+        "remote output capture was requested on an exec path that does not implement it")))
 
 -- | Merge env overrides over the inherited environment. The @overrides@
 -- WIN on collision (per-op auth env must shadow any ambient value — e.g.
@@ -649,6 +1384,11 @@ secretEnvKeys = Set.fromList
   , "GITHUB_TOKEN"
   , "GIT_CONFIG_PARAMETERS"
   , "http.extraHeader"
+  -- The machine-key passphrase, exported for SSH_ASKPASS. It must never appear
+  -- in a rendered command line: the helper reads it from the child's
+  -- environment, and 'redactEnv' is what keeps it out of any log written from
+  -- here.
+  , "SEAL_ASKPASS_SECRET"
   ]
 
 -- | True if the env extras contain any key in 'secretEnvKeys'. When True,
@@ -777,26 +1517,27 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
       let rel = T.unpack (getRemotePath rp)
       case mkSafePathRemoteAllowAbs (wsRootFromCfg sshCfg) rel of
         Left pe  -> pure (Left (UePath pe))
-        Right sp -> do
-          let absPath = getSafePath sp
-          -- Read remote (cat) → apply diff in-process → write remote via
-          -- a single SSH exec with stdin. The patched content is piped to
-          -- a remote sh -c that writes the temp + mv (atomic).
-          let readCmd = T.pack ("cat " <> shellQuote absPath)
-          rRead <- runRemoteShellText runner sshCfg readCmd
-          case rRead of
-            Left e       -> pure (Left e)
-            Right oldTxt -> case applyUnifiedDiff oldTxt patch of
-              Left applyErr -> pure (Left (UeIo applyErr))
-              Right newContent -> do
-                let tmpPath = absPath <> ".seal-patch-tmp"
-                    remoteSh = T.pack
-                      ("sh -c 'cat > " <> shellQuote tmpPath
-                       <> " && mv " <> shellQuote tmpPath
-                       <> " " <> shellQuote absPath <> "'")
-                    argv = sshExecArgv sshCfg remoteSh
-                res <- runRemoteStdin runner argv (TE.encodeUtf8 newContent)
-                pure (either (Left . UeExec) (const (Right ())) res)
+        Right sp -> case singleFilePatch patch of
+          Left err -> pure (Left (UeIo err))
+          Right () -> do
+            -- Delegate to the remote host's own patch(1), with the diff on
+            -- stdin. The file is never transported: the previous
+            -- cat -> apply-in-process -> tee path put the whole file through
+            -- this process, and the SSH transport caps a command's output at
+            -- 50 kB, so any file above that size was silently truncated,
+            -- patched from the truncated text, and written back corrupt. Now
+            -- the file stays on the remote disk and only the diff crosses the
+            -- wire, so that failure mode is gone rather than guarded against.
+            --
+            -- The command string is built from a fixed flag list plus the
+            -- confined SafePath, never from agent-supplied text.
+            let argv = sshExecArgv sshCfg (T.pack (unwords (patchArgv (getSafePath sp))))
+            res <- runRemoteStdin runner argv (TE.encodeUtf8 patch)
+            pure $ case res of
+              Left e -> Left (UeExec e)
+              Right out -> case patchExitAnnotation out of
+                Nothing  -> Right ()
+                Just msg -> Left (UeIo msg)
   , uioShellExec = \cmd mCwd ->
       let prefixCd p = "cd " <> shellQuote p <> " && "
       in case mCwd of
@@ -810,14 +1551,16 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
               let cdCmd = "cd " <> shellQuote (getSafePath sp)
                           <> " && " <> T.unpack (textShellCommand cmd)
               in runRemoteShellText runner sshCfg (T.pack cdCmd)
-  , uioBinExec = \bin bargs mCwd ->
+  , uioBinExec = \cs bin bargs mCwd ->
       let argv' = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
       in case resolveBinCwd (wsRootFromCfg sshCfg) mCwd of
            Left pe  -> pure (Left (UePath pe))
            Right cwdPath ->
-             let cmd = T.pack ("cd " <> shellQuote cwdPath <> " && "
-                             <> T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
-             in runRemoteShellText runner sshCfg cmd
+             if wantsRemoteCapture cs
+               then runRemoteCapture runner sshCfg cs cwdPath argv' [] Nothing
+               else let cmd = T.pack ("cd " <> shellQuote cwdPath <> " && "
+                                    <> T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
+                    in remotePlain cs (runRemoteShellText runner sshCfg cmd)
   , uioProcessList =
       runRemoteShellText runner sshCfg "ps -o pid=,cmd="
    , uioProcessKill = \pid -> do
@@ -874,17 +1617,21 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
                 let cdCmd = "cd " <> shellQuote (getSafePath sp) <> " && "
                     fullCmd = T.pack cdCmd <> remoteEnvPrefix <> T.pack (T.unpack (textShellCommand cmd))
                 in runRemoteShellForwardingEnvText runner sshCfg localEnv fullCmd
-     , uioBinExecEnv = \extras bin bargs mCwd ->
+     , uioBinExecEnv = \extras cs bin bargs mCwd ->
          let argv' = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
          in case resolveBinCwd (wsRootFromCfg sshCfg) mCwd of
             Left pe  -> pure (Left (UePath pe))
             Right cwdPath ->
-              let cdPart = T.pack ("cd " <> shellQuote cwdPath <> " && ")
-                  cmd = T.pack (T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
-              in if hasSecretExtras extras
-                   then runRemoteShellStdinEnv runner sshCfg cdPart extras cmd
-                   else runRemoteShellTextEnv runner sshCfg cdPart extras cmd
-    , uioBinExecGitEnv = \extras _mKnownHosts bin bargs mCwd ->
+              if wantsRemoteCapture cs
+                then runRemoteCapture runner sshCfg cs cwdPath argv' extras
+                       (credentialPayload extras)
+                else let cdPart = T.pack ("cd " <> shellQuote cwdPath <> " && ")
+                         cmd = T.pack (T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
+                     in remotePlain cs
+                          (if hasSecretExtras extras
+                             then runRemoteShellStdinEnv runner sshCfg cdPart extras cmd
+                             else runRemoteShellTextEnv runner sshCfg cdPart extras cmd)
+    , uioBinExecGitEnv = \extras _mKnownHosts cs bin bargs mCwd ->
         -- Remote deploy-key path: mirrors uioShellExecGitEnv. Strip
         -- SSH_AUTH_SOCK/SSH_AGENT_PID from the REMOTE env prefix (the
         -- forwarded agent replaces them). Keep them in the LOCAL ssh -A
@@ -903,7 +1650,12 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
            Right cwdPath ->
              let cdPart = T.pack ("cd " <> shellQuote cwdPath <> " && ")
                  cmd = T.pack (T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
-             in runRemoteShellForwardingEnvText runner sshCfg localEnv (cdPart <> remoteEnvPrefix <> cmd)
+             in if wantsRemoteCapture cs
+                  then runRemoteCapture runner sshCfg cs cwdPath argv' remoteExtras
+                         (credentialPayload extras)
+                  else remotePlain cs
+                  (runRemoteShellForwardingEnvText runner sshCfg localEnv
+                     (cdPart <> remoteEnvPrefix <> cmd))
     , uioWriteUpload = writeUploadRemote sshCfg runner
     , uioReadUpload = readUploadRemote sshCfg runner
    }
@@ -918,14 +1670,14 @@ mkRemoteUntrustedIOStub = UntrustedIO
   , uioWriteFile   = \_ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
   , uioPatchFile   = \_ _      -> pure (Left (UeExec ExecNotImplemented))
   , uioShellExec   = \_ _      -> pure (Left (UeExec ExecNotImplemented))
-  , uioBinExec     = \_ _ _  -> pure (Left (UeExec ExecNotImplemented))
+  , uioBinExec     = \_ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
   , uioProcessList =             pure (Left (UeExec ExecNotImplemented))
   , uioProcessKill = \_         -> pure (Left (UeExec ExecNotImplemented))
   , uioSearchFiles = \_ _ _     -> pure (Left (UeExec ExecNotImplemented))
   , uioShellExecEnv = \_ _ _    -> pure (Left (UeExec ExecNotImplemented))
   , uioShellExecGitEnv = \_ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
-  , uioBinExecEnv   = \_ _ _ _  -> pure (Left (UeExec ExecNotImplemented))
-  , uioBinExecGitEnv = \_ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
+  , uioBinExecEnv   = \_ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
+  , uioBinExecGitEnv = \_ _ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
   , uioWriteUpload = \_ _       -> pure (Left (UeExec ExecNotImplemented))
   , uioReadUpload  = \_ _       -> pure (Left (UeExec ExecNotImplemented))
   }
@@ -943,14 +1695,14 @@ mkRemoteUntrustedIOStubWithReason reason =
   , uioWriteFile   = \_ _ _ _ -> pure (Left err)
   , uioPatchFile   = \_ _      -> pure (Left err)
   , uioShellExec   = \_ _      -> pure (Left err)
-  , uioBinExec     = \_ _ _  -> pure (Left err)
+  , uioBinExec     = \_ _ _ _ -> pure (Left err)
   , uioProcessList =             pure (Left err)
   , uioProcessKill = \_         -> pure (Left err)
   , uioSearchFiles = \_ _ _     -> pure (Left err)
   , uioShellExecEnv = \_ _ _    -> pure (Left err)
   , uioShellExecGitEnv = \_ _ _ _ -> pure (Left err)
-  , uioBinExecEnv   = \_ _ _ _  -> pure (Left err)
-  , uioBinExecGitEnv = \_ _ _ _ _ -> pure (Left err)
+  , uioBinExecEnv   = \_ _ _ _ _ -> pure (Left err)
+  , uioBinExecGitEnv = \_ _ _ _ _ _ -> pure (Left err)
   , uioWriteUpload = \_ _       -> pure (Left err)
   , uioReadUpload  = \_ _       -> pure (Left err)
   }
@@ -1138,224 +1890,6 @@ runRemoteShellStdinEnv runner cfg cdPart extras cmd =
          logExecDebug "[remote ssh -stdin]" argv Nothing extras
          res <- runRemoteStdin runner argv stdinPayload
          pure (either (Left . UeExec) Right res)
-
--- ---------------------------------------------------------------------------
--- Pure diff applier (lifted from Seal.ISA.Ops.File so the local AND remote
--- arms share the same patch logic without an opcode-module import cycle).
--- ---------------------------------------------------------------------------
-
--- | Apply a minimal unified diff to the original content. Returns
--- @Left errMsg@ if the patch is malformed or the context doesn't match;
--- @Right newContent@ on success. This is the same applier that lived in
--- 'Seal.ISA.Ops.File.applyUnifiedDiff' — lifted here so both arms share
--- one implementation.
---
--- The applier is **content-based**, not position-based: for each hunk it
--- extracts the old lines (context @ @ + removed @-@), searches for that
--- sequence in the file starting near the hunk header's line-number hint,
--- and splices in the new lines (context @ @ + added @+@). The line number
--- is a hint to disambiguate duplicate matches, NOT a trusted insertion
--- index — this is the design used by OpenCode (@seek@ in patch.ts) and
--- Hermes (@fuzzy_find_and_replace@). A position-based applier that
--- blindly @splitAt@s at the header's oldStart corrupts the file when:
---   * the model's line number is stale (file changed since it read it),
---   * an earlier hunk in the same patch shifted line numbers, or
---   * the model miscounted lines.
--- All three were observed in session 20260810-123133-477 ("The patch is
--- inserting lines at wrong positions").
-applyUnifiedDiff :: Text -> Text -> Either Text Text
-applyUnifiedDiff original patch =
-  let origLines  = T.lines original
-      patchLines = T.lines patch
-  in go origLines patchLines
-  where
-    -- All hunks apply against the ORIGINAL file's line numbering; we
-    -- thread the already-patched lines through 'go' so successive hunks
-    -- see a consistent view. The search-start hint is carried in the
-    -- accumulator so a later hunk's line-number hint still points into
-    -- the original's coordinate space (we never let an earlier hunk's
-    -- insertions/deletions shift a later hunk's target).
-    go origLines [] = Right (joinLines origLines)
-    go origLines (h : rest)
-      | T.isPrefixOf "@@ " h  = applyHunk origLines h rest
-      | T.isPrefixOf "--- " h = go origLines rest
-      | T.isPrefixOf "+++ " h = go origLines rest
-      | T.null h              = go origLines rest
-      | otherwise             = Left ("unexpected line in patch: " <> h)
-
-    applyHunk origLines header rest =
-      case parseHunkHeader header of
-        Left err -> Left err
-        Right (oldStart, mOldLen) ->
-          let (hunkLines, remainingPatch) = span isHunkLine rest
-              (oldLines, _newLines) = splitHunk hunkLines
-              -- The line-number hint is a 0-based index into the file
-              -- pointing at where the hunk's old lines BEGIN. For a
-              -- normal hunk (oldLen >= 1) that's oldStart-1 (1-based ->
-              -- 0-based). For a PURE-INSERT hunk (oldLen == 0) the
-              -- header's oldStart is the line AFTER which to insert
-              -- (1-based), so the 0-based insertion index is oldStart
-              -- itself (insert after that line). The @@ -0,0 +1,N @@
-              -- form (insert at start of empty file) gives oldStart=0,
-              -- which clamps to index 0.
-              isPureInsert = case mOldLen of
-                Just 0  -> True
-                Nothing -> null oldLines   -- short-form header; infer
-                _       -> False
-              hint = if isPureInsert
-                       then max 0 oldStart        -- insert after line oldStart
-                       else max 0 (oldStart - 1) -- replace starting at oldStart
-          in case findMatch origLines oldLines hint of
-               Left err -> Left err
-               Right idx ->
-                 let (before, atAndAfter) = splitAt idx origLines
-                     matched = take (length oldLines) atAndAfter
-                     after   = drop (length oldLines) atAndAfter
-                     -- Build the replacement: walk the hunk body and the
-                     -- matched file lines in parallel. For context (' ')
-                     -- lines we prefer the FILE's actual text (so a
-                     -- fuzzy match doesn't drag the patch's trailing
-                     -- whitespace into the file); for '+' lines we use
-                     -- the patch's text; '-' lines are dropped.
-                     replacement = spliceHunk hunkLines matched
-                 in go (before ++ replacement ++ after) remainingPatch
-
-    -- | Walk the hunk body and the matched file lines in parallel,
-    -- producing the replacement line list. Context (' ') lines take
-    -- the FILE's line (preserving the file's actual whitespace);
-    -- '+' lines take the patch's text; '-' and '\\' lines are dropped.
-    spliceHunk :: [Text] -> [Text] -> [Text]
-    spliceHunk = go'
-      where
-        go' [] _ = []
-        go' (l : ls) fileLines =
-          case T.uncons l of
-            Just (' ', _) -> case fileLines of
-              (f : fs) -> f : go' ls fs
-              []       -> go' ls []   -- shouldn't happen; findMatch guards
-            Just ('+', body') -> body' : go' ls fileLines
-            Just ('-', _) -> go' ls (drop 1 fileLines)
-            Just ('\\', _) -> go' ls fileLines
-            _ -> go' ls fileLines   -- empty/malformed: skip, keep file pos
-
-    -- | Split hunk body lines into (oldLines, newLines). Context lines
-    -- (' ' prefix) appear in BOTH; removed lines ('-') in old only;
-    -- added lines ('+') in new only. '\\' (no-newline-at-eof) and empty
-    -- lines are ignored.
-    splitHunk :: [Text] -> ([Text], [Text])
-    splitHunk ls =
-      let go' []         = ([], [])
-          go' (l : rest) =
-            case T.uncons l of
-              Just (' ', body) -> let (o, n) = go' rest in (body : o, body : n)
-              Just ('-', body) -> let (o, n) = go' rest in (body : o, n)
-              Just ('+', body) -> let (o, n) = go' rest in (o, body : n)
-              Just ('\\', _)   -> go' rest
-              _                -> go' rest  -- empty or malformed: skip
-      in go' ls
-
-    -- | Find the index in @lines@ where the @pattern@ sequence matches,
-    -- searching near the @hint@ first, then the whole file. Tries four
-    -- comparison strategies in order (exact -> rstrip -> trim ->
-    -- normalized) so trailing-whitespace and Unicode punctuation
-    -- differences don't cause a hard failure — mirrors OpenCode's
-    -- @seek@ fallback ladder. An empty pattern (pure-insert hunk) lands
-    -- at the hint index (insert after the hinted line).
-    findMatch :: [Text] -> [Text] -> Int -> Either Text Int
-    findMatch _    []     hint = Right hint
-    findMatch xs pat    hint =
-      case searchNear xs pat hint of
-        Just idx -> Right idx
-        Nothing  ->
-          case searchAll xs pat of
-            Just idx -> Right idx
-            Nothing  ->
-              Left ("FILE_PATCH: context not found near line "
-                      <> T.pack (show (hint + 1)) <> ":\n"
-                      <> T.intercalate "\n" pat)
-
-    searchNear xs pat hint =
-      let n      = length xs
-          plen   = length pat
-          -- Search outward from the hint: try hint, hint±1, hint±2, ...
-          -- so the closest match to the claimed line wins (disambiguates
-          -- duplicates by proximity to the hint).
-          offsets = concatMap (\d -> [hint + d, hint - d]) [0..(n - 1)]
-          valid  = filter (\i -> i >= 0 && i <= n - plen) offsets
-      in firstMatch xs pat valid
-
-    searchAll xs pat =
-      let n    = length xs
-          plen = length pat
-      in firstMatch xs pat [0 .. n - plen]
-
-    firstMatch _    _   []       = Nothing
-    firstMatch xs pat (i : is) =
-      if matchesAt xs pat i
-        then Just i
-        else firstMatch xs pat is
-
-    matchesAt xs pat i =
-      any (\cmp -> and (zipWith cmp (drop i xs) pat))
-           [exactEq, rstripEq, trimEq, normalizedEq]
-
-    exactEq a b = a == b
-    rstripEq a b = T.dropWhileEnd isSpace a == T.dropWhileEnd isSpace b
-    trimEq a b = T.dropWhile isSpace (T.dropWhileEnd isSpace a)
-              == T.dropWhile isSpace (T.dropWhileEnd isSpace b)
-    normalizedEq a b = normalize (trimLine a) == normalize (trimLine b)
-      where
-        trimLine = T.dropWhile isSpace . T.dropWhileEnd isSpace
-        normalize = T.map (\c -> if c == '\t' then ' ' else c)
-
-    isHunkLine l =
-      T.null l
-      || T.isPrefixOf " " l
-      || T.isPrefixOf "-" l
-      || T.isPrefixOf "+" l
-      || T.isPrefixOf "\\" l
-
-    -- | Join lines back into text, preserving the trailing newline if
-    -- the original had one (T.lines drops it; we re-add it so a file
-    -- ending in a newline round-trips).
-    joinLines [] = ""
-    joinLines ls = T.intercalate "\n" ls <> "\n"
-
-    parseHunkHeader h =
-      case T.stripPrefix "@@ -" h of
-        Nothing -> Left ("malformed hunk header: " <> h)
-        Just rest0 ->
-          let (oldStartStr, afterOld) = breakNum rest0
-              (oldLenStr, afterOldLen) = breakLen afterOld
-              afterPlus0 = T.dropWhile (/= '+') afterOldLen
-              afterPlus  = T.drop 1 afterPlus0
-              (newStartStr, _) = breakNum afterPlus
-              oldStart = readMaybe (T.unpack oldStartStr) :: Maybe Int
-              _newStart = readMaybe (T.unpack newStartStr) :: Maybe Int
-          in case oldStart of
-               Just os_ -> Right (os_, readMaybe (T.unpack oldLenStr) :: Maybe Int)
-               Nothing  -> Left ("malformed hunk header numbers: " <> h)
-      where
-        breakNum :: Text -> (Text, Text)
-        breakNum s =
-          let (digits, rest) = T.span isDigit s
-          in case T.uncons rest of
-               Just (',', rest') -> (digits, T.dropWhile isDigit rest')
-               _                 -> (digits, rest)
-        -- | After the oldStart number, an optional @,len@ may follow.
-        -- Return the len string (empty if the short form was used) and
-        -- the rest after the @,len@ (or after the start number if short
-        -- form). The length is informational (the content search is the
-        -- source of truth); we keep it only for diagnostics.
-        breakLen :: Text -> (Text, Text)
-        breakLen s =
-          case T.uncons s of
-            Just (',', rest) -> T.span isDigit rest
-            _                -> ("", s)
-        readMaybe :: String -> Maybe Int
-        readMaybe s = case reads s :: [(Int, String)] of
-          [(n, _)] -> Just n
-          _        -> Nothing
 
 -- | Build a 'LineWindow' from raw text (the remote arm returns raw
 -- content via @cat@; the opcode renders it just like the local arm).

@@ -35,7 +35,6 @@ module Seal.Providers.OllamaReadiness
   , parseMemTotal
   , readinessText
   , readinessWire
-  , readinessUsableCount
   , classifyProbeFailure
   , probeTargetFor
   , hostKindFor
@@ -219,12 +218,6 @@ parseMemTotal line = do
     readDecimal t = case reads (T.unpack t) of
       [(n, "")] -> Just n
       _         -> Nothing
-
--- | How many models 'RdReady' counts. Exposed so the wire and the label
--- cannot disagree.
-readinessUsableCount :: OllamaReadiness -> Maybe Int
-readinessUsableCount (RdReady n) = Just n
-readinessUsableCount _           = Nothing
 
 -- | The CLI's rendering (@\/provider list@). Total over all eight
 -- constructors; 'RdPending' is the empty string, and the caller omits the

@@ -31,3 +31,12 @@ it('names a built-in provider only, and never passes on free text', () => {
   expect(known.rows).toContainEqual(['Request', 'POST /api/providers/ollama-cloud/test'])
   expect(known.rows).toContainEqual(['Cause', 'The provider refused the API key'])
 })
+
+it('names the provider step as the wizard names it, and never as the page that no longer exists', () => {
+  // The wizard has four steps and no "Connect it" page: choosing a provider and
+  // connecting it are one task. A report that named a page nobody can see would
+  // send a maintainer looking for it.
+  const r = setupReport({ step: 'connect', request: 'POST /api/providers', code: 'vault_locked', at: 0 }, build)
+  expect(r.rows).toContainEqual(['Step', 'Choose a provider'])
+  expect(r.text).not.toContain('Connect it')
+})

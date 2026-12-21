@@ -53,9 +53,6 @@ module Seal.Agent.Def.Workdir
   , loadDirAgentConfig
   , dirMTime
     -- * Protocol discovery (WorkdirFs-anchored)
-  , listAgentsDotAgents
-  , listProtocolAgentDefs
-  , isProtocolRoot
   , loadProjectAgentDef
   , loadProtocolSubAgent
     -- * Flat codecs (shared with the user store)
@@ -71,7 +68,6 @@ module Seal.Agent.Def.Workdir
   , sectionMarker
   , truncateSection
   , defaultSectionCharLimit
-  , maxBootstrapFileBytes
   , decodeDirTools
   , decodeTools
   , renderTools
@@ -254,12 +250,6 @@ sectionMarker MemoryK    = "--- MEMORY ---"
 sectionMarker IdentityK  = "--- IDENTITY ---"
 sectionMarker ToolsK     = "--- TOOLS ---"
 sectionMarker BootstrapK = "--- BOOTSTRAP ---"
-
--- | Maximum raw file size we will read. Anything larger is skipped. (The
--- 'WorkdirFs' byte ceiling is the live bound; this constant is retained as
--- the documented per-file cap and for the oversize test.)
-maxBootstrapFileBytes :: Integer
-maxBootstrapFileBytes = 1024 * 1024
 
 -- | Default per-file character limit for 'composeDirSystemPrompt'. Large
 -- enough that typical SOUL/USER/AGENTS files fit intact; sections beyond
@@ -579,50 +569,6 @@ loadProtocolSubAgent fs subDirName = do
     Left _        -> pure Nothing  -- symlink escape, missing, oversize → skip
     Right content -> pure (decodeProtocolAgentMd subDirName content)
 
--- | The detection predicate (§3.3): @.agents\/@ is a protocol root iff it
--- contains @agents.md@ (a file) OR an @agents\/@ subdirectory. The
--- 'WorkdirFs' is anchored at the @.agents\/@ directory.
-isProtocolRoot :: WorkdirFs -> IO Bool
-isProtocolRoot fs = do
-  hasAgentsMd  <- wfsDoesFileExist fs =<< rpOrDie "agents.md"
-  hasAgentsSub <- wfsDoesDirectoryExist fs =<< rpOrDie "agents"
-  pure (hasAgentsMd || hasAgentsSub)
-
--- | The protocol allow-list scan (§3.3). Scans only @agents\/\<id\>\/agent.md@
--- (sub-agents) + @agents.md@ (project def). Skips everything else
--- (@skills\/@, @tasks\/@, @memories\/@, @mcp.json@). The 'WorkdirFs' is
--- anchored at the @.agents\/@ directory.
-listProtocolAgentDefs :: WorkdirFs -> IO [AgentDef]
-listProtocolAgentDefs fs = do
-  -- The project-level agents.md (id agents-md).
-  mProject <- loadProjectAgentDef fs
-  -- Sub-agents under agents/<id>/agent.md.
-  subExists <- wfsDoesDirectoryExist fs =<< rpOrDie "agents"
-  subDefs <- if not subExists
-    then pure []
-    else do
-      eEntries <- wfsListDirectory fs =<< rpOrDie "agents"
-      let entries = fromRight [] eEntries
-          candidate e = do
-            isDir <- wfsDoesDirectoryExist fs =<< rpOrDie ("agents/" <> e)
-            pure (if isDir && isValidAgentDefId e then Just e else Nothing)
-      mEntries <- mapM candidate (sortOn id entries)
-      catMaybes <$> mapM (loadProtocolSubAgent fs) (catMaybes mEntries)
-  let allDefs = catMaybes [mProject] <> subDefs
-  pure (sortOn (agentDefIdText . adId) allDefs)
-
--- | Dispatch for the @.agents\/@ convention dir: protocol-root detection
--- (§3.3). When @.agents\/@ contains @agents.md@ OR an @agents\/@
--- subdirectory, scan the protocol allow-list; otherwise fall back to legacy
--- 'listAgentDefsFs' (DirScheme with @SOUL.md@\/@AGENTS.md@ bootstrap
--- files). The 'WorkdirFs' is anchored at the @.agents\/@ directory.
-listAgentsDotAgents :: WorkdirFs -> IO [AgentDef]
-listAgentsDotAgents fs = do
-  isProto <- isProtocolRoot fs
-  if isProto
-    then listProtocolAgentDefs fs
-    else listAgentDefsFs fs
-
 -- ---------------------------------------------------------------------------
 -- Workdir-scoped backend
 -- ---------------------------------------------------------------------------
@@ -806,56 +752,6 @@ prefixWorkdirDef repo d =
            { adId = aid
            , adName = repo <> "/" <> adName d
            })
-
--- ---------------------------------------------------------------------------
--- Workdir-local legacy enumerator (flat + dir, over WorkdirFs)
--- ---------------------------------------------------------------------------
-
--- | The workdir-local legacy enumerator (mirrors the user store's
--- 'listAgentDefs' but over 'WorkdirFs'). Enumerates flat @\<id\>.md@ files
--- + DirScheme @\<id\>\/@ subdirectories under the anchor, sorted by id.
--- Malformed entries are skipped. On flat/dir collision for the same id,
--- the flat file wins and the dir is dropped. The 'WorkdirFs' is anchored
--- at the agents directory.
-listAgentDefsFs :: WorkdirFs -> IO [AgentDef]
-listAgentDefsFs fs = do
-  eEntries <- wfsListDirectory fs =<< rpOrDie "."
-  let entries = fromRight [] eEntries
-  flatDefs <- collectFlatFs fs entries
-  dirDefs  <- collectDirsFs fs entries (map adId flatDefs)
-  pure (sortOn (agentDefIdText . adId) (flatDefs <> dirDefs))
-
--- | Decode all flat @.md@ files under the anchor (workdir-local legacy).
-collectFlatFs :: WorkdirFs -> [Text] -> IO [AgentDef]
-collectFlatFs fs entries = do
-  let mdFiles = [e | e <- entries, ".md" `T.isSuffixOf` e]
-  defs <- forM mdFiles $ \e -> do
-    eContent <- wfsReadFile fs =<< rpOrDie e
-    pure $ case eContent of
-      Left _    -> Nothing
-      Right txt -> decodeAgentDef txt
-  pure (catMaybes defs)
-
--- | Load DirScheme defs from subdirectories under the anchor (workdir-local
--- legacy), skipping ids already provided by the flat scheme (flat wins on
--- conflict).
-collectDirsFs :: WorkdirFs -> [Text] -> [AgentDefId] -> IO [AgentDef]
-collectDirsFs fs entries flatIds = do
-  let flatIdTexts = Set.fromList (map agentDefIdText flatIds)
-      candidate e = do
-        isDir <- wfsDoesDirectoryExist fs =<< rpOrDie e
-        let validDir = isDir && isValidAgentDefId e
-        pure (if validDir then Just e else Nothing)
-  mEntries <- mapM candidate entries
-  let dirNames = catMaybes mEntries
-  defs <- forM dirNames $ \e -> do
-    case mkAgentDefId e of
-      Left _   -> pure Nothing
-      Right aid ->
-        if agentDefIdText aid `Set.member` flatIdTexts
-          then pure Nothing  -- skip the dir def; flat wins
-          else loadDirAgentDef fs aid
-  pure (catMaybes defs)
 
 -- ---------------------------------------------------------------------------
 -- WorkdirFs re-anchoring + RemotePath helpers (internal)

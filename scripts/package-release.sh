@@ -9,8 +9,8 @@
 #             CI-only artifacts that are not tied to a release.
 #   basename  Output name without the .tar.gz suffix.
 #
-# Both ci.yml and release.yml call this, so asset naming cannot drift between
-# the rolling `latest` release and a versioned release.
+# release.yml calls this (and the gate, for its install-from-tarball check), so
+# asset naming cannot drift between a versioned release and a pre-release.
 #
 # The input is the `dist` output of the flake (a bin/ tree holding `seal` and,
 # on macOS, the shared libraries it needs beside it). The whole tree is

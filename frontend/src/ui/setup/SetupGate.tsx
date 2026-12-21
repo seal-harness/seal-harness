@@ -4,12 +4,13 @@ import { newSession } from '../../core/api/setup'
 import { createSetupFlow, stepOf } from '../../core/setup/flow'
 import { usePorts, useStore } from '../bind/core'
 import { navigate } from '../shell/router'
-import { connectFailed } from './ConnectResult'
-import { ConnectStep } from './ConnectStep'
+import { testOutcome } from './ConnectResult'
 import { DoneStep } from './DoneStep'
-import type { ConnectState } from '../../core/setup/flow'
+import { vaultClosed, type ConnectState, type RepoStepState } from '../../core/setup/flow'
+import type { ProviderCard } from '../../core/api/setup'
 import { FailCard, Frame, type RailStep } from './parts'
 import { ProviderStep } from './ProviderStep'
+import { RepositoryStep } from './RepositoryStep'
 import { providerName } from './providers'
 import { setupRail } from './rail'
 import { VAULT_FAILED, VaultStep } from './VaultStep'
@@ -33,13 +34,13 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
       <Frame subtitle="First-run setup">
         {s.load === 'failed' && s.error?.status === 403 ? (
           <div className="onb-content">
-            <FailCard title="Set up access first" actions={<button type="button" className="btn btn-sm btn-primary" onClick={() => void flow.reload()}>Check again</button>}>
+            <FailCard title="Set up access first" actions={<button type="button" className="btn btn-primary" onClick={() => void flow.reload()}>Check again</button>}>
               <div className="muted">Seal answers setup questions only once access to this page is set up. In a terminal on the machine that runs Seal Harness, run <span className="code">seal access-control enroll</span> and open the link it prints, then check again.</div>
             </FailCard>
           </div>
         ) : s.load === 'failed' && s.error ? (
           <div className="onb-content">
-            <FailCard title="Seal did not report its setup state" actions={<button type="button" className="btn btn-sm btn-primary" onClick={() => void flow.reload()}>Try again</button>}
+            <FailCard title="Seal did not report its setup state" actions={<button type="button" className="btn btn-primary" onClick={() => void flow.reload()}>Try again</button>}
               details={{ summary: s.error.status ? `Answered with HTTP ${s.error.status}` : 'No answer', lines: [`GET /api/setup: ${s.error.message}`] }}>
               <div className="muted">{s.error.message}</div>
             </FailCard>
@@ -56,32 +57,45 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
   const done = {
     passkey,
     vault: { hint: vaultShut ? 'Created · locked right now' : 'Vault open', tone: vaultShut ? ('warn' as const) : undefined },
-    provider: { hint: card ? providerName(card) : 'Chosen' },
-    connect: connectedHint(s.connect),
+    provider: providerHint(s.connect, card),
+    repository: s.data.steps.find((st) => st.id === 'repository')?.status === 'ready'
+      ? { hint: 'Set up' }
+      : { hint: 'Not set up', tone: 'faint' as const },
   }
 
-  // Finished steps after the vault can be opened again from the rail.
-  const back = (rail: RailStep[]): RailStep[] => rail.map((r, i) => (r.state !== 'done' ? r
-    : i === 2 ? { ...r, onOpen: flow.back }
-    : i === 3 && card ? { ...r, onOpen: flow.toKey }
+  // Finished steps can be opened again from the rail. Keyed by id, not by
+  // position, so a step inserted earlier cannot silently move a back link.
+  const back = (rail: RailStep[]): RailStep[] => rail.map((r) => (r.state !== 'done' ? r
+    : r.id === 'provider' ? { ...r, onOpen: flow.toProvider }
+    : r.id === 'repository' ? { ...r, onOpen: flow.toRepository }
     : r))
 
   switch (s.page) {
     case 'vault':
       return <VaultStep rail={setupRail('vault', done, s.vaultFailure ? VAULT_FAILED[s.vaultFailure.kind] : false)} step={stepOf(s.data, 'vault')} busy={s.vaultBusy} failure={s.vaultFailure}
-        onCreate={(spec) => void flow.createVault(spec)} onReopen={() => void flow.reopenVault()} onReload={() => void flow.reload()} />
+        onCreate={(spec) => void flow.createVault(spec)} onReopen={() => void flow.reopenVault()} onReload={() => void flow.reload()}
+        onUseKey={(input) => void flow.useKey(input)} onStartOver={(spec) => void flow.startOver(spec)}
+        onNext={flow.toProvider} />
     case 'provider':
-      return <ProviderStep rail={setupRail('provider', done)} providers={s.data.providers} selected={s.provider} loading={s.load === 'loading'} skipFailure={s.skipFailure}
-        onSelect={flow.selectProvider} onContinue={() => flow.toConnect()} onCheckAgain={() => void flow.reload()}
-        onOtherAddress={() => flow.toConnect(true)} onSkip={() => void flow.skip()} />
-    case 'connect':
-      if (!card) return null
-      return <ConnectStep rail={back(connectRail(setupRail('connect', done, connectFailed(s.connect, providerName(card))), s.connect))} card={card} state={s.connect}
-        onConnect={(input) => void flow.connect(input)} onTest={() => void flow.test()} onBack={flow.back} onFinish={() => void flow.finish()}
-        onReopen={() => void flow.reopenForKey()} onToVault={flow.toVault} onChooseModel={async (m) => (await flow.chooseModel(m)).ok} />
+      // Keyed by the chosen provider: a different provider is a different page,
+      // so a key typed for one can never be submitted under another.
+      return <ProviderStep key={s.provider ?? 'none'} rail={back(setupRail('provider', done, providerFailed(s.connect)))} providers={s.data.providers}
+        selected={s.provider} loading={s.load === 'loading'} skipFailure={s.skipFailure} state={s.connect}
+        vaultReady={stepOf(s.data, 'vault')?.status === 'ready'}
+        onSelect={flow.selectProvider} onConnect={(input) => void flow.connect(input)} onTest={() => void flow.test()}
+        onFinish={() => void flow.finish()} onBack={flow.backToVault} onReopen={() => void flow.reopenForKey()}
+        onToVault={flow.toVault} onChooseModel={async (m) => (await flow.chooseModel(m)).ok}
+        onCheckAgain={() => void flow.reload()} onOtherAddress={() => addressField()}
+        onSkip={() => void flow.skip()} />
+    case 'repository':
+      return <RepositoryStep rail={setupRail('repository', done, repoFailed(s.repo))} step={stepOf(s.data, 'repository')}
+        state={s.repo} onAdd={(f) => void flow.addRepo(f)} onCheck={() => void flow.checkRepo()}
+        onReplace={(t) => void flow.replaceToken(t)} onNext={flow.toDone} onSkip={flow.skipRepo} onAddAnother={flow.addAnother}
+        onReopen={() => void flow.reopenForKey()} />
     case 'done':
       return <DoneStep rail={back(setupRail('done', done))} data={s.data} isProtected={isProtected} card={card} connect={s.connect}
-        onOpen={flow.enter} onCheckAgain={() => void flow.recheck()} onFixVault={flow.toVault} onFixProvider={flow.toKey}
+        repos={s.repos}
+        onOpen={flow.enter} onCheckAgain={() => void flow.recheck()} onFixVault={flow.toVault} onFixProvider={flow.toProvider} onFixRepo={flow.toRepository}
         onSend={async (text) => {
           const created = await newSession(ports)
           if (!created.ok) return created.error.message
@@ -94,15 +108,53 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
   }
 }
 
-/** A throttled test leaves the step current, with a hint that the key isn't tested. */
-function connectRail(rail: RailStep[], state: ConnectState): RailStep[] {
-  if (state.phase !== 'test-failed' || state.cause !== 'provider-rate-limited') return rail
-  return rail.map((r, i) => (i === rail.length - 1 ? { ...r, hint: state.saved ? 'Key saved · not tested' : 'Not tested' } : r))
+/** Focus the address field: "Use Ollama on another machine" now that the field
+ *  is on this page rather than on a page of its own. */
+const addressField = (): void => { document.getElementById('connect-address')?.focus() }
+
+/** A failed save-and-test, as the rail words it, or false. */
+function providerFailed(state: ConnectState): string | false {
+  const closed = vaultClosed(state)
+  if (closed) return closed === 'locked' ? 'Key not saved (vault locked)' : 'Key not saved (no vault)'
+  switch (testOutcome(state)) {
+    case 'key-rejected': return 'Key rejected'
+    case 'unreachable': return 'Couldn’t reach it'
+    // A throttled test is not a failure: the step stays current.
+    case 'rate-limited': return false
+    case 'other': return 'Needs attention'
+    default: return state.phase === 'failed' ? 'Needs attention' : false
+  }
 }
 
-/** The rail's line for a finished connect step: "Connected" only when Seal really asked the provider. */
-function connectedHint(state: ConnectState): { hint: string; tone?: 'warn' } {
-  if (state.phase !== 'connected') return { hint: 'Saved, not tested', tone: 'warn' }
-  if (!state.verified) return { hint: 'Saved, not checked', tone: 'warn' }
-  return { hint: state.models !== null ? `Connected · ${state.models} ${state.models === 1 ? 'model' : 'models'}` : 'Connected' }
+/** The rail's line for the repository step, when its access check did not pass. */
+function repoFailed(state: RepoStepState): string | false {
+  if (state.phase !== 'added') return false
+  if (state.check.phase === 'checking') return false
+  if (state.check.phase === 'failed') return 'Not checked'
+  return state.check.result.ok ? false : 'Can’t read it'
+}
+
+
+/**
+ * The rail's line for the provider step: the chosen provider and how its key
+ * stands. One function for what three used to say separately — the chosen
+ * name, a failed test, and a throttled one that is neither a pass nor a failure.
+ */
+function providerHint(state: ConnectState, card: ProviderCard | undefined): { hint: string; tone?: 'warn' } {
+  if (!card) return { hint: 'Chosen' }
+  const name = providerName(card)
+  const closed = vaultClosed(state)
+  if (closed) return { hint: closed === 'locked' ? 'Key not saved (vault locked)' : 'Key not saved (no vault)', tone: 'warn' }
+  switch (testOutcome(state)) {
+    case 'key-rejected': return { hint: 'Key rejected', tone: 'warn' }
+    case 'unreachable': return { hint: `${state.phase === 'test-failed' && state.saved ? 'Key saved · ' : ''}Couldn’t reach it`, tone: 'warn' }
+    // A throttled test is not a failure: the key is saved, merely untested.
+    case 'rate-limited': return { hint: state.phase === 'test-failed' && state.saved ? 'Key saved · not tested' : 'Not tested', tone: 'warn' }
+    case 'other': return { hint: 'Needs attention', tone: 'warn' }
+  }
+  if (state.phase === 'connected') {
+    if (!state.verified) return { hint: 'Saved, not checked', tone: 'warn' }
+    return { hint: state.models !== null ? `${name} · ${state.models} ${state.models === 1 ? 'model' : 'models'}` : name }
+  }
+  return { hint: name }
 }

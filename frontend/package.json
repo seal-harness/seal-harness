@@ -8,7 +8,7 @@
     "build": "tsc && vite build && node scripts/write-manifest.mjs",
     "preview": "vite preview",
     "lint": "oxlint -c oxlint.config.ts --deny-warnings src/app src/core src/ui e2e && node scripts/lint/selftest.mjs",
-    "test": "node scripts/check-pins.mjs && npm run lint && vitest run --project core --project ui --project old",
+    "test": "node scripts/check-pins.mjs && npm run lint && vitest run --project core --project ui",
     "test:watch": "vitest",
     "coverage": "vitest run --project core --project ui --coverage",
     "test:e2e": "npm run build && playwright test",

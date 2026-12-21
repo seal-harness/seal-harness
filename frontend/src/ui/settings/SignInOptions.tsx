@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type { RepoSignIn } from '../../core/api/repos'
 import { SIGN_IN } from '../../core/settings/repos'
 
-const KINDS: RepoSignIn[] = ['deploy_key', 'pat', 'machine_user']
+const KINDS: RepoSignIn[] = ['pat', 'deploy_key', 'machine_user']
 
 /**
  * How Seal signs in, as option rows. Without `onChange` the rows only show

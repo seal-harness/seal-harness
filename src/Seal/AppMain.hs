@@ -21,6 +21,7 @@ import Seal.Types.Env
 import Seal.Types.App
 import qualified Seal.Tui
 import qualified Seal.Command.AccessControl
+import qualified Seal.Command.Profile
 import qualified Seal.Command.Serve
 import qualified Seal.Gateway.OpenApi
 
@@ -52,6 +53,11 @@ dispatch cfg =
         code <- liftIO (Seal.Command.AccessControl.runAccessControl action)
         liftIO (exitWith code)
       CommandGenOpenApi -> liftIO (BL.hPutStr stdout Seal.Gateway.OpenApi.encodeOpenApi)
+      CommandProfile opts -> do
+        -- The command returns its code; exiting stays here so every code is
+        -- assertable in-process (same contract as access-control).
+        code <- liftIO (Seal.Command.Profile.runProfile opts)
+        liftIO (exitWith code)
 
 -- | Map the process arguments so that an empty argument list behaves as if
 -- @--help@ was passed. Running @seal@ with no arguments should print usage
@@ -102,7 +108,7 @@ reorderGlobalArgs args =
     (_, []) -> args
     (pre, cmd : post) -> pre ++ hoistGlobals post ++ [cmd] ++ stripGlobals post
   where
-    subcommands = ["serve", "tui", "access-control", "gen-openapi"]
+    subcommands = ["serve", "tui", "access-control", "gen-openapi", "profile"]
     isSubcommand s = s `elem` subcommands
 
     -- Global option names (defined in pConfig, outside any hsubparser). Each

@@ -19,7 +19,6 @@ module Seal.Gateway.Transcript
   , renderServerTiming
   , setEncodeMs
   , firstUserMessageSnippet
-  , lastUserMessageAt
   , firstUserMessageSnippetFast
   , sessionEntryFactsFast
   , SessionEntryFacts (..)
@@ -54,13 +53,15 @@ import System.Process (readProcess)
 import Katip (Severity (DebugS), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
-  (SealPaths, sessionConversationPath, sessionConversationIndexPath
-  , sessionEntriesPath, sessionTranscriptPath)
+  (SealPaths, sessionConversationPath
+  , sessionEntriesPath, sessionTranscriptPath
+  , SessionTranscriptFiles (..), sessionTranscriptDir)
 import Seal.Core.Types (SessionId)
 import Seal.Providers.Class (ContentBlock (..), Message (..), Role (..), Usage (..))
 import Seal.Transcript.ConvIndex
   (convLineCount, ensureIndex, readConvLinesRaw)
 import Seal.Transcript.Entries (EntryRecord (..), EntryKind (..))
+import Seal.Transcript.ToolTally (ToolTally (..), sumTallies, tallyFromMeta)
 import Seal.Transcript.Reconstruct (reconstructStreaming, reconstructStreamingPage)
 import Seal.Transcript.Types (Direction (..), TranscriptEntry (..))
 import Seal.Util.StrictIO (readFileTextStrict, streamFirstMatch)
@@ -207,8 +208,13 @@ readTranscriptEntriesTimed
   :: SealPaths -> Text -> String -> SessionId -> ReadLimit -> IO ([Value], TranscriptTimings)
 readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
   tStart <- getCurrentTime
-  let legacyPath = sessionTranscriptPath paths sid
-      convPath   = sessionConversationPath paths sid
+  -- Every path below comes from ONE resolved directory, so a sub-agent's
+  -- transcript is read where it actually lives (under the parent that started
+  -- it) and its conversation index cannot point somewhere else. Resolving
+  -- once also means the fallback scan runs at most once per read.
+  SessionTranscriptFiles{ stfLegacy = legacyPath, stfConversation = convPath
+                        , stfEntries = entriesPath, stfIndex = idxPath
+                        } <- sessionTranscriptDir paths sid
   legacyExists <- doesFileExist legacyPath
   convExists   <- doesFileExist convPath
   if legacyExists
@@ -241,20 +247,20 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
       pure (limited, tt)
     else if convExists
       then do
-        entriesExist <- doesFileExist (sessionEntriesPath paths sid)
+        entriesExist <- doesFileExist entriesPath
         if entriesExist
           then do
             -- Indexed path: read entries.jsonl fully (small file), then
             -- read conversation lines on demand via the index.
             tFr2 <- getCurrentTime
-            eraw <- readFileTextStrict (sessionEntriesPath paths sid)
+            eraw <- readFileTextStrict entriesPath
             tFr3 <- getCurrentTime
             tPr2 <- getCurrentTime
             let evs = mapMaybe (A.decode . BL.fromStrict . TE.encodeUtf8)
                                (filter (not . T.null) (T.lines eraw)) :: [EntryRecord]
             tPr3 <- getCurrentTime
-            -- Ensure the conversation index exists and is current
-            let idxPath = sessionConversationIndexPath paths sid
+            -- Ensure the conversation index exists and is current. The
+            -- index lives beside the transcript, in the same resolved dir.
             rssIdx0 <- vmRSS
             tIdx0 <- getCurrentTime
             idxResult <- ensureIndex convPath idxPath
@@ -352,7 +358,6 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
           else do
             -- Conv-only path: no entries.jsonl. Use the index to read
             -- conversation lines in batches instead of the full file.
-            let idxPath = sessionConversationIndexPath paths sid
             _ <- ensureIndex convPath idxPath
             totalLines <- convLineCount idxPath
             -- Apply limit: read only the needed lines.
@@ -990,47 +995,10 @@ showIso = formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%S%3QZ"
 
 -- | The ISO timestamp of the most recent @request@-direction entry in a
 -- session's transcript (the last time the USER sent a message), or 'Nothing'
--- when the session has no transcript or no user message. Used by the sidebar
--- to sort tabs by last-user-message time (oldest first within each status
--- bucket). Reads the same transcript paths as 'firstUserMessageSnippet';
--- returns the timestamp as an ISO string (matching the frontend's
--- TranscriptEntry.timestamp shape).
-lastUserMessageAt :: SealPaths -> SessionId -> IO (Maybe Text)
-lastUserMessageAt paths sid = do
-  -- model + fallbackTs are only used for synthesized conversation.jsonl
-  -- entries that lack an entries.jsonl sidecar; the empty model + a
-  -- neutral fallback keep that path consistent without affecting the
-  -- entries.jsonl path (which carries real timestamps).
-  entries <- readTranscriptEntries paths "" "" sid
-  pure (lastRequestTimestamp entries)
-  where
-    -- Walk the frontend-shaped entries in reverse, return the first
-    -- (i.e. most recent) @request@-direction entry's timestamp.
-    lastRequestTimestamp :: [A.Value] -> Maybe Text
-    lastRequestTimestamp vals =
-      case reverse vals of
-        [] -> Nothing
-        xs -> go xs
-      where
-        k = Key.fromText
-        isBlank (A.String t) = T.null t
-        isBlank _ = True
-        go [] = Nothing
-        go (v : rest) =
-          case v of
-            A.Object o ->
-              case ( KeyMap.lookup (k "direction") o
-                   , KeyMap.lookup (k "timestamp") o ) of
-                (Just (A.String d), Just (A.String t))
-                  | d == "request" && not (isBlank (A.String t)) -> Just t
-                _ -> go rest
-            _ -> go rest
-
-
 -- ── Fast variants for buildListsSnapshot ───────────────────────────────
 --
 -- These functions avoid the full transcript read + parse + reconstruction
--- that 'firstUserMessageSnippet' and 'lastUserMessageAt' perform. They are
+-- that 'firstUserMessageSnippet' performs. They are
 -- used by 'buildListsSnapshot' which calls them for EVERY session (704+
 -- sessions × 2.7MB avg transcript = ~2GB of I/O on every call with the
 -- slow versions). 'firstUserMessageSnippetFast' goes further: it streams
@@ -1090,6 +1058,10 @@ data SessionEntryFacts = SessionEntryFacts
   , sefTokensTotal       :: Maybe Int
     -- ^ The session's total: @input + output@ summed over every response
     -- that reported usage. 'Nothing' when none did.
+  , sefToolCalls         :: Maybe ToolTally
+    -- ^ The session's tool calls: every entry's recorded tally summed, over
+    -- the whole session. 'Nothing' when no entry carries one (a session from
+    -- before the tally existed, or one that has run no tool).
   } deriving stock (Eq, Show)
 
 -- | Read the session's @entries.jsonl@ ONCE and derive both per-session facts.
@@ -1107,7 +1079,7 @@ sessionEntryFactsFast paths sid = do
   let entriesPath = sessionEntriesPath paths sid
   entriesExist <- doesFileExist entriesPath
   if not entriesExist
-    then pure (SessionEntryFacts Nothing Nothing Nothing Nothing Nothing)
+    then pure (SessionEntryFacts Nothing Nothing Nothing Nothing Nothing Nothing)
     else do
       raw <- readFileTextStrict entriesPath
       let es = parseEntryRecordsLazy raw
@@ -1117,7 +1089,16 @@ sessionEntryFactsFast paths sid = do
         , sefLastEntryAt       = erTimestamp <$> listToMaybe (reverse es)
         , sefNewestEntry       = newestMessageEntry es
         , sefTokensTotal       = totalUsageTokens es
+        , sefToolCalls         = sessionToolCalls es
         }
+
+-- | The session's tool-call tally: every entry's recorded tally summed.
+-- 'Nothing' when no entry carries one. A malformed value on one entry simply
+-- contributes nothing (see 'tallyFromMeta'), so one damaged line cannot fail
+-- the whole session listing.
+sessionToolCalls :: [EntryRecord] -> Maybe ToolTally
+sessionToolCalls es =
+  sumTallies [ t | e <- es, Just t <- [tallyFromMeta (erMeta e)] ]
 
 -- | @input + output@ summed over every response that reported usage;
 -- 'Nothing' when the sum is zero (no response reported a measurement).

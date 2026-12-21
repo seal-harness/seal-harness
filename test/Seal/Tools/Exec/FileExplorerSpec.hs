@@ -25,7 +25,7 @@ import Test.Hspec
 import Seal.Tools.Exec.FileExplorer
 import Seal.Tools.Exec.Remote (RemoteRunner (..))
 import Seal.Tools.Exec.Types
-  ( ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
+  (MachineKey (..),  ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
   )
 
 spec :: Spec
@@ -846,7 +846,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = rp "/srv/agent-workspace"
   }

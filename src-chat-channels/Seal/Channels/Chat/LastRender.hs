@@ -53,7 +53,7 @@ import Data.Vector qualified as V
 import Seal.Channels.Chat.Class (QuestionOption (..))
 import Seal.Channels.Chat.ToolRender (opEmoji)
 import Seal.Gateway.Types.Tab
-  ( TabIndex, tabIndexFromChar, tabIndexToChar )
+  ( TabIndex, tabIndexFromText, tabIndexToText )
 
 -- | Parsed @\/last@ arguments.
 data LastArgs = LastArgs
@@ -69,20 +69,20 @@ data LastArgs = LastArgs
 data LastError
   = LENoSuchTab Text      -- ^ the token was not a tab index
   | LEBadCount Text       -- ^ the second token was not a number
-  | LENoSession Char      -- ^ the tab is a harness tab (no session)
+  | LENoSession Text      -- ^ the tab is a harness tab (no session)
   | LENoCurrentTab        -- ^ no focused tab to default to
   | LETabs                -- ^ @GET \/api\/lists@ failed
-  | LETranscript Char     -- ^ the transcript fetch failed
-  | LEQuestions Char      -- ^ the pending-questions fetch failed
+  | LETranscript Text     -- ^ the transcript fetch failed
+  | LEQuestions Text      -- ^ the pending-questions fetch failed
   deriving stock (Eq, Show)
 
 -- | Parse the raw argument text carried by
 -- 'Seal.Channels.Chat.Route.ChatLast'.
 --
--- The first token is a tab iff it is exactly one character AND
--- 'tabIndexFromChar' accepts it. That is stricter than 'parseTabFocus' (which
--- takes the first character of an arbitrary token): @\/last bb@ naming a bad
--- token back is better than silently meaning tab @b@.
+-- The first token is a tab iff 'tabIndexFromText' accepts the whole token.
+-- That is stricter than 'parseTabFocus' (which takes the first token of an
+-- arbitrary line): @\/last bb@ naming a bad token back is better than
+-- silently meaning tab @b@.
 parseLastArgs :: Text -> Either LastError LastArgs
 parseLastArgs raw =
   case T.words (T.strip raw) of
@@ -91,10 +91,7 @@ parseLastArgs raw =
     (tabTok : countTok : _) ->
       LastArgs <$> (Just <$> tabOf tabTok) <*> countOf countTok
   where
-    tabOf tok = case T.uncons tok of
-      Just (c, rest)
-        | T.null rest -> either (const (Left (LENoSuchTab tok))) Right (tabIndexFromChar c)
-      _ -> Left (LENoSuchTab tok)
+    tabOf tok = either (const (Left (LENoSuchTab tok))) Right (tabIndexFromText tok)
 
     countOf tok
       | T.null t || not (T.all isDigit t) = Left (LEBadCount tok)
@@ -120,7 +117,8 @@ lastHelp = T.unlines
   , ""
   , "Usage: /last [tab] [n]"
   , ""
-  , "  tab     A tab (0-9a-z). Defaults to the tab you are on."
+  , "  tab     A tab (0-9a-z, or two chars with a digit). Defaults to the tab"
+  , "          you are on."
   , "  n       How many messages, 1-5. Defaults to 1."
   , ""
   , "The first argument is always the tab, so /last 3 means tab 3, not"
@@ -146,13 +144,13 @@ renderLastError err = case err of
   LENoSuchTab t   -> "last failed: no such tab " <> singleLine t <> " \8212 /tab list"
   LEBadCount t    -> "last failed: \"" <> singleLine t
                      <> "\" isn't a number \8212 use /last <tab> 1-5"
-  LENoSession c   -> "last failed: tab " <> T.singleton c
+  LENoSession t   -> "last failed: tab " <> t
                      <> " has no session (harness tab)"
   LENoCurrentTab  -> "last failed: no current tab"
   LETabs          -> "last failed: couldn't read the tab list \8212 try again in a moment"
-  LETranscript c  -> "last failed: couldn't read tab " <> T.singleton c
+  LETranscript t  -> "last failed: couldn't read tab " <> t
                      <> "'s transcript \8212 try again in a moment"
-  LEQuestions c   -> "last failed: couldn't read tab " <> T.singleton c
+  LEQuestions t   -> "last failed: couldn't read tab " <> t
                      <> "'s question \8212 try again in a moment"
 
 -- | Flatten and bound text that came from the user, before it is echoed back.
@@ -492,7 +490,7 @@ renderLast view = case view of
 -- | @📔 Tab b (title)@ — the title is omitted when empty.
 heading :: TabHeading -> Text
 heading h =
-  "\128212 Tab " <> T.singleton (tabIndexToChar (lthIndex h)) <> titlePart
+  "\128212 Tab " <> tabIndexToText (lthIndex h) <> titlePart
   where
     titlePart = case lthTitle h of
       Just t | not (T.null (T.strip t)) -> " (" <> t <> ")"
@@ -509,7 +507,7 @@ renderItems idx items = T.intercalate "\n\n" (map renderItem items)
   where
     -- More than one item ⇒ each is attributed, so a chunk boundary that falls
     -- between items still tells the reader which tab the text came from.
-    prefix = if length items > 1 then T.singleton (tabIndexToChar idx) <> ": " else ""
+    prefix = if length items > 1 then tabIndexToText idx <> ": " else ""
     renderItem item = prefix <> case item of
       LriText t -> t
       LriToolOnly o -> toolLine o <> " \8212 no reply text."
@@ -522,7 +520,7 @@ hintFor :: TabIndex -> Int -> [AssistantItem] -> Text
 hintFor idx n items
   | any isText items = ""
   | n >= 5 = " /b to switch to that tab."
-  | otherwise = " /last " <> T.singleton (tabIndexToChar idx) <> " 5 for more."
+  | otherwise = " /last " <> tabIndexToText idx <> " 5 for more."
   where
     isText (LriText _) = True
     isText _ = False
@@ -558,4 +556,4 @@ answerFooter idx q = case lqOptions q of
   [] -> "Answer with /" <> c <> " <your answer>."
   _  -> "Answer with /" <> c <> " 1 or /" <> c <> " <your answer>."
   where
-    c = T.singleton (tabIndexToChar idx)
+    c = tabIndexToText idx

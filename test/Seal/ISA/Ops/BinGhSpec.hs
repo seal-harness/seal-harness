@@ -57,8 +57,9 @@ import Seal.TestHelpers.FakeVault
   ( makeFakeVaultRuntime, makeLockedVaultRuntime )
 import Seal.Tools.Args (textBinArg, textBinName)
 import Seal.Tools.Exec.Types
-  ( ExecError (..), SshConfig (..), getRemotePath, mkRemotePath, mkSshHost
+  (MachineKey (..),  ExecError (..), SshConfig (..), getRemotePath, mkRemotePath, mkSshHost
   , mkSshUser )
+import Seal.Tools.Exec.Capture (ExecOutput (..), emptyCaptureResult)
 import Seal.Tools.Exec.UIO (runUIOWithEnv)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.Tools.Exec.UntrustedIO
@@ -96,24 +97,24 @@ data GhRecordedExec = GhRecordedExec
 ghFakeUio :: IORef [GhRecordedExec] -> Text -> Text -> UntrustedIO
 ghFakeUio seen remoteUrl finalOutput =
   mkRemoteUntrustedIOStub
-    { uioBinExec = \bin args mCwd -> do
+    { uioBinExec = \_cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
             output = if binText == "git" && "config" `elem` argTexts
                        then remoteUrl
                        else finalOutput
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) [] False False True])
-        pure (Right output)
-    , uioBinExecEnv = \extras bin args mCwd -> do
+        pure (Right (ExecOutput output emptyCaptureResult 0))
+    , uioBinExecEnv = \extras _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras False True False])
-        pure (Right finalOutput)
-    , uioBinExecGitEnv = \extras _mKnownHosts bin args mCwd -> do
+        pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
+    , uioBinExecGitEnv = \extras _mKnownHosts _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras True True False])
-        pure (Right finalOutput)
+        pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
     }
 
 -- | Build a fake 'UntrustedIO' whose pre-flight @git config@ (plain
@@ -123,24 +124,24 @@ ghFakeUio seen remoteUrl finalOutput =
 ghFakeUioPreFlightFail :: IORef [GhRecordedExec] -> Text -> UntrustedIO
 ghFakeUioPreFlightFail seen finalOutput =
   mkRemoteUntrustedIOStub
-    { uioBinExec = \bin args mCwd -> do
+    { uioBinExec = \_cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) [] False False True])
         -- Pre-flight git config returns Left (a structured exec error).
         if binText == "git" && "config" `elem` argTexts
           then pure (Left (UeExec ExecRemoteUnreachable))
-          else pure (Right finalOutput)
-    , uioBinExecEnv = \extras bin args mCwd -> do
+          else pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
+    , uioBinExecEnv = \extras _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras False True False])
-        pure (Right finalOutput)
-    , uioBinExecGitEnv = \extras _mKnownHosts bin args mCwd -> do
+        pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
+    , uioBinExecGitEnv = \extras _mKnownHosts _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) extras True True False])
-        pure (Right finalOutput)
+        pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
     }
 
 -- | Build a fake 'RepoRegistryHandle' that returns the given repos.
@@ -388,7 +389,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = case mkRemotePath "/srv/agent-workspace" of
       Right rp -> rp

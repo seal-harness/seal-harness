@@ -458,6 +458,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
@@ -468,6 +470,51 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
         _           -> expectationFailure "expected a single text part"
       -- Wait for the async worker to finish.
       threadDelay 100000  -- 100ms
+      readIORef ran `shouldReturn` 1
+
+    it "calls the spawn and settle callbacks with the CHILD's session id" $ do
+      -- The panel's live frames come from these two callbacks. If the opcode
+      -- never fires them, the panel only updates on a refetch, which the
+      -- requirements forbid (no polling).
+      backend <- noneBackend
+      rt <- newAgentRuntime
+      pauseFlag <- newSpawnPauseFlag
+      ran <- newIORef (0 :: Int)
+      spawned <- newIORef ([] :: [SessionId])
+      settled <- newIORef ([] :: [SessionId])
+      _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                             (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+      let childSid = mkSystemSessionId "kid-cb"
+          wiring = AgentStartWiring
+            { aswDefBackend = backend
+            , aswRuntime = rt
+            , aswConfig = pure defaultDelegationConfig
+            , aswPauseFlag = pauseFlag
+            , aswParentActivity = Nothing
+            , aswMintSession = pure childSid
+            , aswParentDepth = 0
+            , aswWorker = recordingWorker ran
+            , aswGate = gateOpen
+            , aswPaths = samplePaths
+            , aswParentSession = sampleSession
+            , aswRunRecords = Nothing
+            , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Just (\sid -> modifyIORef' spawned (sid :))
+            , aswOnSubagentSettle = Just (\sid -> modifyIORef' settled (sid :))
+            }
+      r <- runTestApp (opRun (agentStartOp wiring) localBackend
+                            (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
+      orIsError r `shouldBe` False
+      threadDelay 200000
+      -- The SPAWN callback gets the id the registry just registered, which is
+      -- the minted child session.
+      readIORef spawned `shouldReturn` [childSid]
+      -- The SETTLE callback gets the child session named by the finished
+      -- 'ChildResult' — the authoritative one, since a worker may report a
+      -- different session than the one minted for it. (This stub worker
+      -- reports a fixed "child".) That is the id the panel re-reads, so it
+      -- must be the result's, not a guess.
+      readIORef settled `shouldReturn` [mkSystemSessionId "child"]
       readIORef ran `shouldReturn` 1
 
     it "AGENT_START does not truncate long summaries (verified via AGENT_STATUS)" $ do
@@ -496,6 +543,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
@@ -530,6 +579,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("nope" :: Text), "goal" .= ("x" :: Text)]))
@@ -564,6 +615,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend (object ["id" .= ("a1" :: Text)]))
       orIsError r `shouldBe` True
@@ -589,6 +642,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["tasks" .= [ object ["id" .= ("a1" :: Text), "goal" .= ("task one" :: Text)]
@@ -619,6 +674,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["tasks" .= [ object ["id" .= ("a1" :: Text), "goal" .= ("t1" :: Text)]
@@ -658,6 +715,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text)]))
@@ -687,6 +746,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text), "isolate_workdir" .= True]))
@@ -718,6 +779,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text)]))
@@ -749,6 +812,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["tasks" .= [ object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text), "isolate_workdir" .= True] ]]))
@@ -865,8 +930,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           callback = putMVar resultMVar
           resolver _task = pure (Right ( undefined
                                         , recordingWorker ran))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
-      eResult <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+      eResult <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       case eResult of
         Left err -> expectationFailure ("expected Right but got Left: " <> T.unpack err)
         Right [info] -> do
@@ -887,8 +952,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           callback = putMVar resultMVar
           resolver _task = pure (Right ( undefined
                                         , recordingWorker ran))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
-      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsCompleted
       crSummary result `shouldBe` Just "done"
@@ -900,8 +965,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       let cfg = defaultDelegationConfig
           callback = putMVar resultMVar
           resolver _task = pure (Left "agent def not found: nope")
-          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing)
-      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing Nothing)
+      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsError
       crError result `shouldBe` Just "agent def not found: nope"
@@ -914,8 +979,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           crashingWorker :: Del.AgentWorkerBuilder
           crashingWorker _ _ _ _ = ioError (userError "boom")
           resolver _task = pure (Right (undefined, crashingWorker))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
-      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsError
       crExitReason result `shouldBe` CerError
@@ -932,8 +997,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             threadDelay 31000000  -- 31s, just over the 30s timeout
             pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "child")))
           resolver _task = pure (Right (undefined, slowWorker))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
-      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsTimeout
       crExitReason result `shouldBe` CerTimeout
@@ -946,8 +1011,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           dummyWorker :: Del.AgentWorkerBuilder
           dummyWorker _ _ _ _ = pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "child")))
           resolver _task = pure (Right (undefined, dummyWorker))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
-      eResult <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+      eResult <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       case eResult of
         Left err -> T.isInfixOf "paused" err `shouldBe` True
         Right _  -> expectationFailure "expected Left (paused)"
@@ -959,11 +1024,11 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       concurrencyState <- newMVar (0 :: Int, 0 :: Int)
       let cfg = defaultDelegationConfig { dcChildTimeoutSeconds = Just 30 }
           callback = const (pure ())
-          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing
+          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing Nothing
           tasks = [mkTask i | i <- [1..5 :: Int]]
           input = DiBatch tasks
           resolver _task = pure (Right (undefined, concurrencyTrackingWorker concurrencyState))
-      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       -- Wait a bit for all workers to finish
       threadDelay 500000  -- 500ms
       mc <- maxConcurrent concurrencyState
@@ -1007,7 +1072,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           resolver _task = pure (Right ( undefined
                                         , recordingWorker' "foreground done"
                                         , mkSystemSessionId "child"))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
       eResult <- runDelegate cfg pauseFlag Nothing 0 input resolver
       case eResult of
         Left err -> expectationFailure ("expected Right but got Left: " <> T.unpack err)
@@ -1023,7 +1088,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           crashingWorker :: Del.AgentWorkerBuilder
           crashingWorker _ _ _ _ = pure (ChildWorkerOutcome (Just "fail") CerError 0 0 Nothing)
           resolver _task = pure (Right (undefined, crashingWorker, mkSystemSessionId "child"))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
       eResult <- runDelegate cfg pauseFlag Nothing 0 input resolver
       case eResult of
         Right [result] -> crStatus result `shouldBe` CsError
@@ -1032,7 +1097,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
     it "batch foreground mode returns results for all children" $ do
       pauseFlag <- newSpawnPauseFlag
       let cfg = defaultDelegationConfig { dcChildTimeoutSeconds = Just 30 }
-          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing
+          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing Nothing
           tasks = [mkTask i | i <- [1..3 :: Int]]
           input = DiBatch tasks
           resolver _task = pure (Right ( undefined
@@ -1047,7 +1112,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       pauseFlag <- newSpawnPauseFlag
       let cfg = defaultDelegationConfig
           resolver _task = pure (Left "agent def not found: nope")
-          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing)
+          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing Nothing)
       eResult <- runDelegate cfg pauseFlag Nothing 0 input resolver
       case eResult of
         Right [result] -> do
@@ -1114,6 +1179,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
           }
         validInput = object ["id" .= ("a1" :: Text), "goal" .= ("g" :: Text)]
         auth gate = authorizeStart (mkWiring gate) validInput

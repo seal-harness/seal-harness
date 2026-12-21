@@ -4,6 +4,7 @@ module Seal.Agent.LoopSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (try)
+import Control.Monad (when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Time (getCurrentTime)
 import Data.Aeson (Value (..), object, (.=))
@@ -42,6 +43,7 @@ import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Transcript.Conv (readConversation)
 import Seal.Transcript.Entries (EntryRecord (..), EntryKind (..))
 import Seal.Transcript.Reconstruct (reconstruct)
+import Seal.Transcript.ToolTally (ToolTally (..), sumTallies, tallyFromMeta)
 import Seal.Transcript.TurnFailure (FailureCause (..), ProviderFailed (..))
 import Seal.Transcript.Types (Direction (..), TranscriptEntry (..))
 import Seal.Logging.Logger (testSealLogger)
@@ -3277,6 +3279,293 @@ spec = describe "Seal.Agent.Loop" $ do
         [] -> expectationFailure "provider was not called"
 
   -- ── No-progress repeat detection (session reads, WU4) ─────────────
+  describe "the tool-call tally" $ do
+    it "records ok and failed on the results entry: one tool works, one fails" $ do
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      let caps = def
+          goodOp = TrustedOpcode (OpName "HARNESS_LIST") Trusted "g" (object []) (object [])
+                      (const (Right ())) False
+                      (\_ _ -> pure (OpResult [TrpText "[]"] False Null))
+          badOp = TrustedOpcode (OpName "NO_SUCH_TOOL") Trusted "b" (object []) (object [])
+                      (const (Right ())) False
+                      (\_ _ -> pure (OpResult [TrpText "OpNotFound"] True Null))
+          script =
+            [ CompletionResponse
+                [ CbToolUse (ToolCallId "t1") (OpName "HARNESS_LIST") (object [])
+                , CbToolUse (ToolCallId "t2") (OpName "NO_SUCH_TOOL") (object []) ]
+                StopToolUse (Usage 0 0)
+            , CompletionResponse [CbText "all done"] StopEnd (Usage 0 0)
+            ]
+      scriptRef <- newIORef script
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+            , aeProviderLabel = "ollama"
+            , aeModel = ModelId "m"
+            , aeSystem = Nothing
+            , aeRegistry = mkRegistry [goodOp, badOp]
+            , aeTranscript = h
+            , aeBackend = localBackend
+            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+            , aeCaps = caps
+            , aeSession = either (error "sid") id (mkSessionId "s1")
+            , aeMaxTurns = 8
+            , aeChannel = "test"
+            , aeMessageSource = Nothing
+            , aeAutonomy = Full
+            , aeApprovals = approvals
+            , aeDebugRequestsPath = Nothing
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
+            , aeOnUserMessage = Nothing
+            , aeOnStop = Nothing
+            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeOnToolCall = \_ _ -> pure ()
+            , aeOnTextDelta = Nothing
+            , aeOnDemandSchemas = False
+            , aeLogPath = Nothing
+            , aeAbortFlag = testAbortFlag
+            , aeRepeatTrack = testRepeatTrack
+            , aeToolTimeout = defaultToolTimeoutConfig
+            , aeStreamTimeout = defaultStreamTimeoutConfig
+            }
+      runTestApp (runTurn env "go")
+      (_, entries) <- readState
+      -- The tally rides the request entry that carries the results.
+      let totals = [ t | e <- entries, Just t <- [tallyFromMeta (erMeta e)] ]
+      sumTallies totals `shouldBe` Just (ToolTally 1 1)
+
+    it "records no tally when the only tool is ASK_HUMAN" $ do
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      let caps = def
+          askOp = TrustedOpcode (OpName "ASK_HUMAN") Trusted "q" (object []) (object [])
+                    (const (Right ())) True
+                    (\_ _ -> pure (OpResult [TrpText "Blue"] False Null))
+          script =
+            [ CompletionResponse [CbToolUse (ToolCallId "t1") (OpName "ASK_HUMAN") (object [])] StopToolUse (Usage 0 0)
+            , CompletionResponse [CbText "all done"] StopEnd (Usage 0 0) ]
+      scriptRef <- newIORef script
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+            , aeProviderLabel = "ollama"
+            , aeModel = ModelId "m"
+            , aeSystem = Nothing
+            , aeRegistry = mkRegistry [askOp]
+            , aeTranscript = h
+            , aeBackend = localBackend
+            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+            , aeCaps = caps
+            , aeSession = either (error "sid") id (mkSessionId "s1")
+            , aeMaxTurns = 8
+            , aeChannel = "test"
+            , aeMessageSource = Nothing
+            , aeAutonomy = Full
+            , aeApprovals = approvals
+            , aeDebugRequestsPath = Nothing
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
+            , aeOnUserMessage = Nothing
+            , aeOnStop = Nothing
+            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeOnToolCall = \_ _ -> pure ()
+            , aeOnTextDelta = Nothing
+            , aeOnDemandSchemas = False
+            , aeLogPath = Nothing
+            , aeAbortFlag = testAbortFlag
+            , aeRepeatTrack = testRepeatTrack
+            , aeToolTimeout = defaultToolTimeoutConfig
+            , aeStreamTimeout = defaultStreamTimeoutConfig
+            }
+      runTestApp (runTurn env "ask")
+      (_, entries) <- readState
+      let stored = [ t | e <- entries, Just t <- [tallyFromMeta (erMeta e)] ]
+      stored `shouldBe` []
+      -- and no entry carries the key at all
+      [ () | e <- entries, Map.member "toolCalls" (erMeta e) ] `shouldBe` []
+
+    it "counts a repeat-blocked call as failed" $ do
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      let caps = def
+          spyOp = TrustedOpcode (OpName "SESSION_MANAGE") Trusted "spy" (object []) (object [])
+                    (const (Right ())) False
+                    (\_ _ -> pure (OpResult [TrpText "session data"] False Null))
+          identInput = object ["action" .= ("get" :: Text), "session_id" .= ("20261022-174851-823" :: Text)]
+          script = [ CompletionResponse [CbToolUse (ToolCallId tid) (OpName "SESSION_MANAGE") identInput] StopToolUse (Usage 0 0)
+                   | tid <- ["t1", "t2", "t3", "t4"] ]
+                   <> [ CompletionResponse [CbText "all done"] StopEnd (Usage 0 0) ]
+      scriptRef <- newIORef script
+      freshTrack <- newRepeatTrack
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+            , aeProviderLabel = "ollama"
+            , aeModel = ModelId "m"
+            , aeSystem = Nothing
+            , aeRegistry = mkRegistry [spyOp]
+            , aeTranscript = h
+            , aeBackend = localBackend
+            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+            , aeCaps = caps
+            , aeSession = either (error "sid") id (mkSessionId "s1")
+            , aeMaxTurns = 8
+            , aeChannel = "test"
+            , aeMessageSource = Nothing
+            , aeAutonomy = Full
+            , aeApprovals = approvals
+            , aeDebugRequestsPath = Nothing
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
+            , aeOnUserMessage = Nothing
+            , aeOnStop = Nothing
+            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeOnToolCall = \_ _ -> pure ()
+            , aeOnTextDelta = Nothing
+            , aeOnDemandSchemas = False
+            , aeLogPath = Nothing
+            , aeAbortFlag = testAbortFlag
+            , aeRepeatTrack = freshTrack
+            , aeToolTimeout = defaultToolTimeoutConfig
+            , aeStreamTimeout = defaultStreamTimeoutConfig
+            }
+      runTestApp (runTurn env "read the session")
+      (_, entries) <- readState
+      let totals = [ t | e <- entries, Just t <- [tallyFromMeta (erMeta e)] ]
+      -- four calls: three ok, one blocked (failed)
+      sumTallies totals `shouldBe` Just (ToolTally 3 1)
+
+    it "counts a denied call as failed" $ do
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      sent <- newIORef ([] :: [Text])
+      let caps = def { ccSend = \t -> modifyIORef' sent (++ [t]) }
+          -- An opcode whose authorize refuses: dispatch returns Denied, which
+          -- the loop turns into an error result.
+          deniedOp = TrustedOpcode (OpName "SHELL_EXEC") Trusted "x" (object []) (object [])
+                       (const (Left "SHELL_EXEC denied by policy")) False
+                       (\_ _ -> pure (OpResult [] False Null))
+          script =
+            [ CompletionResponse [CbToolUse (ToolCallId "t1") (OpName "SHELL_EXEC") (object [])] StopToolUse (Usage 0 0)
+            , CompletionResponse [CbText "all done"] StopEnd (Usage 0 0) ]
+      scriptRef <- newIORef script
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+            , aeProviderLabel = "ollama"
+            , aeModel = ModelId "m"
+            , aeSystem = Nothing
+            , aeRegistry = mkRegistry [deniedOp]
+            , aeTranscript = h
+            , aeBackend = localBackend
+            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+            , aeCaps = caps
+            , aeSession = either (error "sid") id (mkSessionId "s1")
+            , aeMaxTurns = 8
+            , aeChannel = "test"
+            , aeMessageSource = Nothing
+            , aeAutonomy = Full
+            , aeApprovals = approvals
+            , aeDebugRequestsPath = Nothing
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
+            , aeOnUserMessage = Nothing
+            , aeOnStop = Nothing
+            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeOnToolCall = \_ _ -> pure ()
+            , aeOnTextDelta = Nothing
+            , aeOnDemandSchemas = False
+            , aeLogPath = Nothing
+            , aeAbortFlag = testAbortFlag
+            , aeRepeatTrack = testRepeatTrack
+            , aeToolTimeout = defaultToolTimeoutConfig
+            , aeStreamTimeout = defaultStreamTimeoutConfig
+            }
+      runTestApp (runTurn env "go")
+      (_, entries) <- readState
+      let totals = [ t | e <- entries, Just t <- [tallyFromMeta (erMeta e)] ]
+      sumTallies totals `shouldBe` Just (ToolTally 0 1)
+
+    it "an aborted turn counts the call that completed, not the one interrupted" $ do
+      approvals <- newApprovalCache
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      abortFlag <- newAbortFlag
+      calls <- newIORef (0 :: Int)
+      let caps = def
+          -- Deterministic: the abort flag is set by the pre-dispatch hook just
+          -- before the SECOND call runs. The first call completes and returns
+          -- a result; the second sees the flag already set
+          -- (check-before-attempt) and reports ToolAborted — never came back.
+          okOp = TrustedOpcode (OpName "HARNESS_LIST") Trusted "g" (object []) (object [])
+                   (const (Right ())) False
+                   (\_ _ -> pure (OpResult [TrpText "[]"] False Null))
+          script =
+            [ CompletionResponse
+                [ CbToolUse (ToolCallId "t1") (OpName "HARNESS_LIST") (object [])
+                , CbToolUse (ToolCallId "t2") (OpName "HARNESS_LIST") (object []) ]
+                StopToolUse (Usage 0 0)
+            , CompletionResponse [CbText "all done"] StopEnd (Usage 0 0)
+            ]
+      scriptRef <- newIORef script
+      (h, readState) <- fakeIndexedTranscript
+      stopFanoutDoneRef <- newIORef False
+      let env = AgentEnv
+            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+            , aeProviderLabel = "ollama"
+            , aeModel = ModelId "m"
+            , aeSystem = Nothing
+            , aeRegistry = mkRegistry [okOp]
+            , aeTranscript = h
+            , aeBackend = localBackend
+            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+            , aeCaps = caps
+            , aeSession = either (error "sid") id (mkSessionId "s1")
+            , aeMaxTurns = 8
+            , aeChannel = "test"
+            , aeMessageSource = Nothing
+            , aeAutonomy = Full
+            , aeApprovals = approvals
+            , aeDebugRequestsPath = Nothing
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
+            , aeOnUserMessage = Nothing
+            , aeOnStop = Nothing
+            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeOnToolCall = \_ _ -> do
+                -- Fires before each dispatch: set the flag just before the 2nd.
+                n <- readIORef calls
+                writeIORef calls (n + 1)
+                when (n == 1) (setAbort abortFlag)
+            , aeOnTextDelta = Nothing
+            , aeOnDemandSchemas = False
+            , aeLogPath = Nothing
+            , aeAbortFlag = abortFlag
+            , aeRepeatTrack = testRepeatTrack
+            , aeToolTimeout = defaultToolTimeoutConfig
+            , aeStreamTimeout = defaultStreamTimeoutConfig
+            }
+      runTestApp (runTurn env "go")
+      (_, entries) <- readState
+      let totals = [ t | e <- entries, Just t <- [tallyFromMeta (erMeta e)] ]
+      -- the completed call counts; the interrupted one is not counted at all
+      sumTallies totals `shouldBe` Just (ToolTally 1 0)
+
   describe "repeat detection (session reads)" $ do
     it "four identical SESSION_MANAGE calls: 2nd/3rd carry the warn note, 4th is blocked and never dispatched" $ do
       approvals <- newApprovalCache

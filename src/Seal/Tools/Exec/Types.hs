@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | The @TerminalBackend@ family — the typed selector for *where* a tool
@@ -27,6 +28,12 @@ module Seal.Tools.Exec.Types
   ( TerminalBackend (..)
   , TmuxConfig (..)
   , SshConfig (..)
+  , MachineKey (..)
+  , keyFilePath
+  , mkVaultKeyName
+  , keyIsSealOwned
+  , machineNeedsVaultSecret
+  , authOptions
   , ContainerSpec (..)
   , ContainerTarget
   , mkContainerTarget
@@ -84,11 +91,97 @@ data SshConfig = SshConfig
   { scHost       :: SshHost
   , scUser       :: SshUser
   , scPort       :: Int            -- ^ 1..65535 (validated by the caller)
-  , scIdentity   :: Maybe FilePath -- ^ SSH key file (or ssh-agent)
+  , scKey        :: MachineKey     -- ^ generated, supplied, or none
   , scKnownHosts :: FilePath       -- ^ pinned; StrictHostKeyChecking=yes
   , scWorkspace  :: RemotePath     -- ^ remote workspace root (validated)
   }
   deriving stock (Eq, Show)
+
+-- | Which identity a machine authenticates with.
+--
+-- Three states, and the distinction between the first two is load-bearing: an
+-- instal that has no @key@ at all must keep behaving exactly as it did before
+-- this feature existed, while an explicitly blank @key@ asks Seal to mint one.
+-- Collapsing them would make every existing @machines.toml@ generate a fresh
+-- keypair on first boot (constraint: no silent change).
+--
+-- 'MkGenerated' carries no passphrase and 'MkSupplied' carries no passphrase
+-- either — both live in the vault. This type is constructed by resolution, may
+-- appear in a log, and derives 'Show' for that reason; it therefore holds only
+-- non-secret data (a path, and a vault /key name/, which is not a secret).
+data MachineKey
+  = MkNone
+    -- ^ No key field: ssh's defaults, or the legacy @identity@ path. Today's
+    -- behaviour, unchanged.
+  | MkGenerated FilePath Text
+    -- ^ Seal generated (and owns) this keypair.
+    --   Field 1 is the ciphertext ed25519 private key Seal created; field 2 is
+    --   the vault key holding the passphrase Seal generated.
+  | MkSupplied FilePath (Maybe Text)
+    -- ^ The operator named an existing key file. Seal will not delete it.
+    --   Field 1 is that path; field 2 is the vault key holding its passphrase,
+    --   or 'Nothing' when the key is unencrypted and needs no secret.
+  | MkPassword Text
+    -- ^ Sign in with a password stored in the vault under this key name (not a
+    --   secret). No key file: 'keyFilePath' is 'Nothing', ssh is offered no
+    --   identity.
+  deriving stock (Eq, Show)
+
+-- | The vault key holding this machine's key passphrase, when there is one. An
+-- unencrypted supplied key needs no secret, so this is 'Nothing' for it — and
+-- 'Nothing' for 'MkNone', which has no key at all.
+mkVaultKeyName :: MachineKey -> Maybe Text
+mkVaultKeyName = \case
+  MkNone                  -> Nothing
+  MkGenerated _ vk        -> Just vk
+  MkSupplied  _ Nothing   -> Nothing
+  MkSupplied  _ (Just vk) -> Just vk
+  MkPassword vk           -> Just vk
+
+-- | The key file to pass to @-i@, when there is one. 'Nothing' means "do not
+-- name a key" — ssh then uses its defaults, which is the pre-existing
+-- behaviour and must stay reachable.
+keyFilePath :: MachineKey -> Maybe FilePath
+keyFilePath = \case
+  MkNone              -> Nothing
+  MkGenerated p _     -> Just p
+  MkSupplied  p _     -> Just p
+  MkPassword _        -> Nothing
+
+-- | Whether Seal created this key (and may therefore delete it).
+keyIsSealOwned :: MachineKey -> Bool
+keyIsSealOwned = \case
+  MkNone          -> False
+  MkGenerated _ _ -> True
+  MkSupplied  _ _ -> False
+  MkPassword _    -> False
+
+-- | Does resolving this machine require a vault read (a passphrase or a
+-- password)? Pure and exportable because it needs only 'MachineKey'.
+machineNeedsVaultSecret :: MachineKey -> Bool
+machineNeedsVaultSecret = \case
+  MkNone          -> False
+  MkGenerated _ _ -> True
+  MkSupplied  _ _ -> True
+  MkPassword _    -> True
+
+-- | The @-o@ options the authentication mode owns. @BatchMode@ lives here and
+-- nowhere else: ssh honours the FIRST value of an option, so a base prefix that
+-- also set it would make the password arm silently unreachable.
+authOptions :: MachineKey -> [(String, String)]
+authOptions = \case
+  MkNone          -> [("BatchMode", "yes")]
+  MkGenerated _ _ -> [("BatchMode", "yes")]
+  MkSupplied  _ _ -> [("BatchMode", "yes")]
+  MkPassword  _   ->
+    [ ("BatchMode", "no")
+    , ("PreferredAuthentications", "password")
+    , ("PubkeyAuthentication", "no")
+    , ("NumberOfPasswordPrompts", "1")
+    -- Correct HERE: with no -i we want the agent's keys gone.
+    , ("IdentitiesOnly", "yes")
+    , ("IdentityAgent", "none")
+    ]
 
 data ContainerSpec = ContainerSpec
   { csTarget :: ContainerTarget
@@ -182,6 +275,15 @@ data ExecError
   | ExecRemoteUnreachable         -- ^ SSH connect failed (not a host-key mismatch)
   | ExecHostKeyMismatch           -- ^ hard security failure; never bypassed
   | ExecHostKeyUnknown            -- ^ no host key in known_hosts (TOFU adoption candidate)
+  | ExecAuthFailed Text
+    -- ^ ssh reached the machine and it refused our credentials. Carries the
+    -- sanitised reason ssh gave ("Permission denied (publickey)"), because that
+    -- sentence is the whole diagnosis: it says the host is up, the network is
+    -- fine, and the key it was offered is not in that machine's authorized_keys.
+    --
+    -- Distinct from 'ExecRemoteUnreachable' on purpose. Both arrive as ssh exit
+    -- 255, and collapsing them reported a rejected key as "unreachable", which
+    -- sent the operator to look at the network when the problem was the key.
   | ExecNotImplemented            -- ^ the backend is stubbed (e.g. TbContainer, TbTmux-as-tool-call)
   | ExecNotImplementedReason Text -- ^ the backend is stubbed with a specific reason
   deriving stock (Eq, Show)

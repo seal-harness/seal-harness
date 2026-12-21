@@ -8,11 +8,15 @@
 module Seal.Tabs.Partition
   ( PartitionedSessions (..)
   , partitionSessions
+  , limitSessions
   ) where
 
-import Data.List (partition)
+import Data.List (partition, sortOn)
+import Data.Ord (Down (..))
+import Data.Set (Set)
 import Data.Set qualified as Set
 
+import Seal.Core.Types (SessionId)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (..))
 
@@ -50,3 +54,17 @@ partitionSessions tl recent archived =
        , psRecentSessions = recent'
        , psArchivedSessions = archived
        }
+
+-- | Keep at most @n@ sessions from a newest-first list, but never drop a
+-- session whose id is in @keep@.
+--
+-- The lists snapshot used to carry every session on disk, which made it
+-- hundreds of kilobytes and slowed every WS connect. The sidebar only ever
+-- shows the recent ones, plus whatever is still active (a turn running or
+-- waiting on a person, or a failed last turn), so those are kept regardless
+-- of age and the rest are capped. The result stays newest-first.
+limitSessions :: Set SessionId -> Int -> [SessionMeta] -> [SessionMeta]
+limitSessions keep n xs =
+  let ordered = sortOn (Down . smLastActive) xs
+      (kept, rest) = partition (\s -> smId s `Set.member` keep) ordered
+  in sortOn (Down . smLastActive) (kept <> take (max 0 n) rest)

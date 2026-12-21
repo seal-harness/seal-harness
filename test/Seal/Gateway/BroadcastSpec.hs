@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 module Seal.Gateway.BroadcastSpec (spec) where
@@ -7,22 +8,29 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM (TVar, newTVarIO)
 import Control.Exception (catch, SomeException, ErrorCall (..), throwIO, try)
 import Control.Monad (void)
+import Data.List (sort)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock (addUTCTime)
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Data.Default (def)
 import Data.Aeson qualified as A
+import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Handles.AskReply (AskKind (..))
-import Seal.Core.Types (mkSessionId, OpName (..), SessionId)
-import Seal.Gateway.Broadcast (announceAgentDefWrites, announceAudited, announceCronWrites, announceSkillWrites, broadcastToolCall, wrapCapsForAskStatus)
+import Seal.Core.Types (mkSessionId, OpName (..), SessionId, sessionIdText)
+import Seal.Config.Paths (SealPaths (..))
+import Seal.Gateway.Broadcast (announceAgentDefWrites, announceAudited, announceCronWrites, announceSkillWrites, broadcastSubagentChanged, broadcastSubagentSettled, broadcastToolCall, ensureTabAndAnnounce, wrapCapsForAskStatus)
 import Seal.Gateway.Types.Stream (ChangedArea (..))
+import Seal.Handles.Tab (TabKind (..))
+import Seal.Tabs (newTabsHandle, snapshotTabs)
+import Seal.Tabs.Types (Tab (..), TabRef (..), tlTabs)
 import Seal.Skills.Backend qualified as Skill
 import Seal.Skills.Types (mkSkillId)
 import Seal.Agent.Def.Backend qualified as Def
@@ -37,6 +45,36 @@ import Seal.Gateway.StreamBroker
 
 mkSid :: Text -> SessionId
 mkSid t = case mkSessionId t of Right s -> s; Left _ -> error "bad sid"
+
+-- | Seal paths rooted in a temp dir, so the snapshot builder's session
+-- scans read an empty tree instead of the operator's real state.
+tmpPaths :: FilePath -> SealPaths
+tmpPaths root = SealPaths
+  { spHome = root
+  , spConfig = root <> "/config"
+  , spState = root <> "/state"
+  , spKeys = root <> "/keys"
+  , spCache = root <> "/cache"
+  }
+
+-- | The session ids a @lists@ frame names as bound to a tab, in tab order.
+listsTabSids :: BrokerEvent -> Maybe [Text]
+listsTabSids (BeListsSnapshot payload) =
+  case payload of
+    A.Object o -> case KM.lookup "tabs" o of
+      Just (A.Array tabs) -> Just [ sid | t <- foldr (:) [] tabs, Just sid <- [boundSid t] ]
+      _ -> Nothing
+    _ -> Nothing
+  where
+    boundSid (A.Object t) = case KM.lookup "session_id" t of
+      Just (A.String s) -> Just s
+      _ -> Nothing
+    boundSid _ = Nothing
+listsTabSids _ = Nothing
+
+-- | Every @lists@ frame's bound session ids, oldest first.
+listsAt :: [BrokerEvent] -> [[Text]]
+listsAt = foldr (\e acc -> maybe acc (: acc) (listsTabSids e)) []
 
 -- | Subscribe with a no-op close action and collect events into an IORef.
 collectEvents :: StreamBroker -> SessionId -> IO (TVar SessionId, IORef [BrokerEvent])
@@ -54,6 +92,16 @@ activityKind (BeActivity _ payload) =
       _ -> Nothing
     _ -> Nothing
 activityKind _ = Nothing
+
+-- | The session id a BeActivity event is keyed on.
+eventSession :: BrokerEvent -> Maybe SessionId
+eventSession (BeActivity sid _) = Just sid
+eventSession _ = Nothing
+
+-- | The keys of an object payload, sorted.
+keysOf :: A.Value -> [T.Text]
+keysOf (A.Object o) = sort (map Key.toText (KM.keys o))
+keysOf _ = []
 
 -- | Extract the tool name from a BeActivity tool-call event payload.
 activityToolName :: BrokerEvent -> Maybe Text
@@ -348,3 +396,113 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       events <- readIORef ref
       hasStatus "idle" events `shouldBe` True
       hasStatus "thinking" events `shouldBe` True
+
+  describe "ensureTabAndAnnounce" $ do
+    -- A handoff (AGENT_MANAGE action=handoff) inserts a tab for the new
+    -- top-level session but used to announce nothing, so an open page kept
+    -- the session invisible until some unrelated state change happened to
+    -- broadcast a `lists` frame. These pin the announce.
+
+    it "tells every connection about the new tab, with the session it binds" $
+      withSystemTempDirectory "seal-tab-announce" $ \tmp -> do
+        broker <- newStreamBroker 10
+        (_, ref) <- collectEvents broker (mkSid "watcher")
+        tabsH <- newTabsHandle
+        let sid = mkSid "20261206-205047-786-b0bb"
+        ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
+        announced <- waitFor 5000000 (readIORef ref) (not . null . listsAt)
+        announced `shouldBe` True
+        events <- readIORef ref
+        listsAt events `shouldBe` [[sessionIdText sid]]
+
+    it "still inserts the tab when there is no broker (CLI, tests)" $
+      withSystemTempDirectory "seal-tab-nobroker" $ \tmp -> do
+        tabsH <- newTabsHandle
+        let sid = mkSid "s-cli"
+        ensureTabAndAnnounce Nothing (tmpPaths tmp) tabsH KindAi sid
+        tl <- snapshotTabs tabsH
+        map tRef (tlTabs tl) `shouldBe` [BoundSession sid]
+
+    it "does not announce when the tab was already there" $
+      withSystemTempDirectory "seal-tab-idempotent" $ \tmp -> do
+        broker <- newStreamBroker 10
+        (_, ref) <- collectEvents broker (mkSid "watcher")
+        tabsH <- newTabsHandle
+        let sid = mkSid "s-dup"
+        ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
+        -- Drop the first frame so only a second announce could be seen.
+        _ <- waitFor 5000000 (readIORef ref) (not . null)
+        modifyIORef' ref (const [])
+        ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
+        threadDelay 200000
+        events <- readIORef ref
+        filter (\case BeListsSnapshot _ -> True; _ -> False) events `shouldBe` []
+
+    it "announces only once for the same session (a second call is a no-op)" $
+      withSystemTempDirectory "seal-tab-once" $ \tmp -> do
+        broker <- newStreamBroker 10
+        (_, ref) <- collectEvents broker (mkSid "watcher")
+        tabsH <- newTabsHandle
+        let sid = mkSid "s-once"
+        ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
+        ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
+        threadDelay 200000
+        events <- readIORef ref
+        length (filter (\case BeListsSnapshot _ -> True; _ -> False) events) `shouldBe` 1
+
+    it "leaves the tab list unchanged when the session is already bound" $
+      withSystemTempDirectory "seal-tab-bound" $ \tmp -> do
+        tabsH <- newTabsHandle
+        let sid = mkSid "s-bound"
+        ensureTabAndAnnounce Nothing (tmpPaths tmp) tabsH KindAi sid
+        ensureTabAndAnnounce Nothing (tmpPaths tmp) tabsH KindProvider sid
+        tl <- snapshotTabs tabsH
+        length (tlTabs tl) `shouldBe` 1
+        map tKind (tlTabs tl) `shouldBe` [KindAi]
+
+-- ---------------------------------------------------------------------------
+-- Sub-agent frames
+-- ---------------------------------------------------------------------------
+
+  describe "broadcastSubagentChanged / broadcastSubagentSettled" $ do
+    it "sends a subagent-changed frame keyed on the CHILD, to a parent-focused subscriber" $ do
+      -- The property the panel depends on: a person watching session A must
+      -- receive a frame about A's child. 'BeActivity' is the one frame the
+      -- broker does not filter by focus, so this is the frame these use.
+      broker <- newStreamBroker 10
+      let parent = mkSid "parent-1"
+          childSid = mkSid "child-1"
+      (_, ref) <- collectEvents broker parent
+      broadcastSubagentChanged (Just broker) childSid
+      threadDelay 100000
+      events <- readIORef ref
+      map activityKind events `shouldBe` [Just "subagent-changed"]
+      -- And the envelope names the CHILD, not the subscriber's focus.
+      map eventSession events `shouldBe` [Just childSid]
+
+    it "sends a subagent-settled frame, distinguishable from the spawn frame" $ do
+      broker <- newStreamBroker 10
+      let parent = mkSid "parent-2"
+          childSid = mkSid "child-2"
+      (_, ref) <- collectEvents broker parent
+      broadcastSubagentSettled (Just broker) childSid
+      threadDelay 100000
+      events <- readIORef ref
+      map activityKind events `shouldBe` [Just "subagent-settled"]
+
+    it "is a no-op with no broker" $ do
+      -- Test wirings pass Nothing; the emitters must not throw.
+      broadcastSubagentChanged Nothing (mkSid "child-3")
+      broadcastSubagentSettled Nothing (mkSid "child-3")
+      True `shouldBe` True
+
+    it "carries no state, only the kind" $ do
+      -- A frame that carried the state would be a second source of truth for
+      -- it; the record is the one that survives a restart. The client re-reads.
+      broker <- newStreamBroker 10
+      let parent = mkSid "parent-4"
+      (_, ref) <- collectEvents broker parent
+      broadcastSubagentSettled (Just broker) (mkSid "child-4")
+      threadDelay 100000
+      events <- readIORef ref
+      [ keysOf payload | BeActivity _ payload <- events ] `shouldSatisfy` all (== ["kind"])

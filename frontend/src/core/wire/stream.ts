@@ -20,6 +20,13 @@ export type Activity =
   | { kind: 'turn-error'; headline: string; ref: string; timestamp: string | null }
   | { kind: 'turn'; turnId: string; state: TurnState; outcome: string | null }
   | { kind: 'needs-you'; questions: number; approvals: number }
+  /**
+   * A sub-agent's state changed, keyed on the CHILD's session id. Carries no
+   * state: the record on the server is the one that survives a restart, so the
+   * answer to either kind is to read the list again.
+   */
+  | { kind: 'subagent-changed' }
+  | { kind: 'subagent-settled' }
 
 export type AskOption = { label: string; description?: string }
 export type Ask = { id: string; question: string; options: AskOption[]; kind: string | null }
@@ -54,6 +61,11 @@ export type Frame =
    */
   | { type: 'hello'; serverStartedAt: string; bootId: string | null; features?: string[] }
   | { type: 'heartbeat' }
+  /**
+   * A connect-time liveness/status frame. It is not a full snapshot: the
+   * lists are loaded over REST, so this must not replace them.
+   */
+  | { type: 'lists-status' }
   | ListsFrame
   | ({ type: 'activity'; sessionId: string; activity: Activity } & Seq)
   | ({ type: 'entry'; sessionId: string; entry: WireEntry } & Seq)
@@ -282,6 +294,9 @@ function decodeActivity(a: unknown): Activity | null {
       if (state !== 'starting' && state !== 'running' && state !== 'stopping' && state !== 'ended') return null
       return { kind: a.kind, turnId, state, outcome }
     }
+    case 'subagent-changed':
+    case 'subagent-settled':
+      return { kind: a.kind }
     case 'needs-you': {
       const { questions, approvals } = a
       return typeof questions === 'number' && typeof approvals === 'number' ? { kind: a.kind, questions, approvals } : null
@@ -311,7 +326,10 @@ function decodeAsk(a: unknown): Ask | null {
   return { id: a.id, question: a.question, options, kind }
 }
 
-function decodeLists(v: Obj): Decoded<ListsFrame> {
+function decodeLists(v: Obj): Decoded<Frame> {
+  // The connect-time frame carries status ids only; the full lists are
+  // loaded over REST and must not be replaced with empty arrays here.
+  if (v.partial === true) return ok({ type: 'lists-status' })
   const sessions = (x: unknown): (Obj & { id: string })[] | null =>
     Array.isArray(x) && x.every((s) => isObj(s) && isNonEmptyString(s.id)) ? (x as (Obj & { id: string })[]) : null
   const recentSessions = sessions(v.recentSessions)

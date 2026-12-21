@@ -395,6 +395,40 @@ Presenting a verification you did not perform is not.
 
 ---
 
+## Releasing
+
+Releases are **explicit**: you push a tag, and `release.yml` builds, verifies
+and publishes it. Nothing is published automatically from `main`, and there is
+no rolling/nightly channel.
+
+```bash
+git switch main && git pull
+git tag beta-0          # or v0.1.0 for a stable release, rc-0.1.0, alpha-1
+git push origin beta-0
+```
+
+Tag naming decides how the release is presented:
+
+| Tag | Kind | Tarball name |
+|---|---|---|
+| `v0.1.0` | stable | `seal-0.1.0-<platform>.tar.gz` |
+| `beta-0`, `alpha-1`, `rc-0.1.0` | pre-release | `seal-<tag-without-keyword>-<platform>.tar.gz` |
+
+A stable `v*` tag **must** match the `version:` in `seal-harness.cabal`; the
+workflow fails otherwise. Pre-release tags with no version in them (`beta-0`)
+skip that check with a warning.
+
+The release gate is the same `gate.yml` that guards `main`, plus the
+`release-checks` input that turns on the portable-artifact build and the
+hardened (`-f remote-only-untrusted`) build and suite. That is the one place
+those run — see `docs/ci-test-time-audit-2026-12-06.md` for why they are not
+in the per-PR gate.
+
+`scripts/install.sh` installs the newest published release by default (it asks
+the GitHub API), or a specific one with `--version`.
+
+---
+
 ## Planning & design
 
 Larger work starts as a design doc and an implementation plan under

@@ -39,9 +39,10 @@ import Seal.Tools.Exec.Remote
   ( mkFakeRemoteRunner, mkFakeRemoteRunnerRecording
   )
 import Seal.Tools.Exec.Types
-  ( ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost
+  (MachineKey (..),  ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost
   , mkSshUser
   )
+import Seal.Tools.Exec.Capture (noCapture)
 import Seal.Tools.Exec.UntrustedIO
   ( UntrustedIO (..), UntrustedErr (..), WriteMode (..)
   , buildRgCmd, mkRemoteUntrustedIO, renderUntrustedErr, shellQuote
@@ -259,7 +260,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
           bin    = fromRight (error "fixture") (mkBinName "gh")
           bargs  = map (fromRight (error "fixture") . mkBinArg) ["pr", "create"]
-      _ <- uioBinExecEnv uio [("GH_TOKEN", "tok")] bin bargs Nothing
+      _ <- uioBinExecEnv uio [("GH_TOKEN", "tok")] noCapture bin bargs Nothing
       recorded <- readIORef calls
       case recorded of
         [(argv, mStdin)] -> do
@@ -334,7 +335,7 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
           bin    = fromRight (error "fixture") (mkBinName "gh")
           bargs  = map (fromRight (error "fixture") . mkBinArg) ["pr", "create"]
-      _ <- uioBinExecEnv uio [("GH_TOKEN", "ghp_xyz789")] bin bargs Nothing
+      _ <- uioBinExecEnv uio [("GH_TOKEN", "ghp_xyz789")] noCapture bin bargs Nothing
       recorded <- readIORef calls
       case recorded of
         [(argv, mStdin)] -> do
@@ -476,7 +477,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = mkRemotePathOrDie "/srv/agent-workspace"
   }

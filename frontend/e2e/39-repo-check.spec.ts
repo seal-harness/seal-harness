@@ -6,12 +6,12 @@ const settings = (page: Page) => page.getByRole('main', { name: 'Settings' })
 
 /** Fill in and send the Add repository form for a token repository. */
 async function addTokenRepo(page: Page, owner: string, name: string, token: string) {
-  await page.goto('/settings/repositories?ui=new')
+  await page.goto('/settings/repositories')
   const list = settings(page).getByRole('region', { name: 'Repositories' })
   await list.getByRole('button', { name: /Add (a )?repository/ }).first().click()
   await page.getByLabel('Owner').fill(owner)
   await page.getByLabel('Repository', { exact: true }).fill(name)
-  await page.getByRole('radio', { name: /Access token/ }).check()
+  await page.getByRole('radio', { name: /Personal Access Token/ }).check()
   await page.getByLabel('Access token', { exact: true }).fill(token)
   await settings(page).locator('.editor-actions').getByRole('button', { name: 'Add repository', exact: true }).click()
   return list.getByRole('button', { name: new RegExp(name) })
@@ -59,11 +59,12 @@ test('repository check: a repository the token cannot see is reported with its o
 test('repository check: a deploy key is not checked on Add and offers Test access on its key card', async ({ page }) => {
   const checks: string[] = []
   page.on('request', (r) => { if (r.url().endsWith('/check')) checks.push(r.url()) })
-  await page.goto('/settings/repositories?ui=new')
+  await page.goto('/settings/repositories')
   const list = settings(page).getByRole('region', { name: 'Repositories' })
   await list.getByRole('button', { name: /Add (a )?repository/ }).first().click()
   await page.getByLabel('Owner').fill('acme')
   await page.getByLabel('Repository', { exact: true }).fill('e2e-keyed')
+  await page.getByRole('radio', { name: /Deploy key/ }).check()
   await settings(page).locator('.editor-actions').getByRole('button', { name: 'Add repository', exact: true }).click()
   await expect(settings(page).getByLabel('Public key')).toBeVisible()
   await expect(settings(page)).toContainText('After adding the key on GitHub, press Test access.')

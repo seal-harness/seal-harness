@@ -17,7 +17,7 @@ const models = (page: Page) => page.getByRole('listbox', { name: 'Models' })
 
 test('the model box takes a name Seal does not list, remembers it, and brings the choice back next time', async ({ page }) => {
   const typed = `gemma4:e2e-${Date.now().toString(36)}`
-  await page.goto('/?ui=new')
+  await page.goto('/')
   // Provider first: Default, then each provider, naming the default one and Ollama's state.
   await expect(providerList(page)).toHaveValue('')
   await expect(providerList(page).locator('option').first()).toHaveText(/^Default/)
@@ -37,7 +37,7 @@ test('the model box takes a name Seal does not list, remembers it, and brings th
   await expect(page).toHaveURL(/\/sessions\/[^/?]+/)
   expect(await listed(page, sessionId(page))).toMatchObject({ model: typed, runtime: 'session:ollama' })
 
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await expect(providerList(page)).toHaveValue('ollama')
   await expect(modelBox(page)).toHaveValue(typed)
   await providerList(page).selectOption('')
@@ -53,7 +53,7 @@ test('the model box takes a name Seal does not list, remembers it, and brings th
 })
 
 test('a listed model is picked by keyboard', async ({ page }) => {
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await providerList(page).focus()
   await providerList(page).selectOption('ollama')
   await modelBox(page).fill('fake')
@@ -71,7 +71,7 @@ test('with a default agent, None starts a session without any agent; agents adde
   expect((await page.request.post('/api/agents', { data: { id: agent, provider: 'ollama', model: FAKE_MODEL, system: 'Default.', tools: [] } })).ok()).toBe(true)
   expect((await page.request.put('/api/agents/default', { data: { agent } })).ok()).toBe(true)
   try {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     const picker = page.getByRole('combobox', { name: 'Agent' })
     await expect(picker.locator('option:checked')).toHaveText(`Default (${agent})`)
     await page.request.post('/api/agents', { data: { id: later, provider: 'ollama', model: FAKE_MODEL, system: 'Later.', tools: [] } })
@@ -93,7 +93,7 @@ test('a session with no messages yet can still change its agent and front matter
   expect((await page.request.post('/api/agents', { data: { id: agent, provider: 'ollama', model: FAKE_MODEL, system: 'Empty.', tools: [] } })).ok()).toBe(true)
   try {
     const id = (await (await page.request.post('/api/sessions/new', { data: {} })).json()).session_id as string
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
     const setup = page.getByRole('region', { name: 'Session setup' })
     await expect(setup).toContainText('No messages yet.')
     await setup.getByRole('combobox', { name: 'Agent' }).selectOption(agent)

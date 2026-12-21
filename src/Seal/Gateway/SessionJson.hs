@@ -32,6 +32,7 @@ import Seal.Gateway.Transcript
   (firstUserMessageSnippetFast, sessionEntryFactsFast, SessionEntryFacts (..), showIso)
 import Seal.Handles.Tab (TabKind (..), tabIndexToInt)
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Mark (SessionMark, markWire, readSessionMark)
 import Seal.Tabs.Types (Tab (..), TabRef (..), TabStatus (..))
 
 import Control.Applicative ((<|>))
@@ -86,8 +87,8 @@ sessionWire (BoundHarness _)   = Nothing
 -- agent is effective — either a bound 'smAgent' or a one-off uploaded
 -- file's frontmatter id), falling back to 'smAgent'\'s id for
 -- backwards-compat with old session.json files that predate smAgentName.
-sessionInfoJson :: Maybe MachineName -> Maybe Text -> SessionEntryFacts -> SessionMeta -> Value
-sessionInfoJson mFallback mSnippet facts m = object
+sessionInfoJson :: Maybe MachineName -> Maybe Text -> SessionEntryFacts -> SessionMark -> SessionMeta -> Value
+sessionInfoJson mFallback mSnippet facts mark m = object
   -- The machine is NEVER null (design §5.6): a legacy session that recorded
   -- none reports the machine it RESOLVES to. 'smMachine' is the raw record;
   -- when it is absent the caller-supplied fallback (the registry's default,
@@ -123,12 +124,21 @@ sessionInfoJson mFallback mSnippet facts m = object
   -- Every response's input+output summed over the whole session; null when
   -- no response reported usage.
   , "tokensTotal" .= sefTokensTotal facts
+  -- The session's tool calls: how many succeeded and how many failed, summed
+  -- over the whole session. Null when no entry recorded a tally (a session
+  -- from before the tally existed, or one that has run no tool).
+  , "toolCalls" .= sefToolCalls facts
   , "sealFrontMatter" .= smSealFrontMatter m
   -- The name of the one-off agent file the session uses instead of an
   -- agent; null when it uses none. (The file's text stays on the server.)
   , "agentFile" .= (agentFileName <$ smSystemOverride m)
   -- The session this one was forked from; null when it wasn't forked.
   , "branchedFrom" .= (sessionIdText <$> smBranchedFrom m)
+  -- The session's mark: `active`, `on_hold`, `done` or `abandoned`. Rides on
+  -- each session object, so it reaches `lists`, GET /api/lists and
+  -- GET /api/sessions with no new snapshot key. Passed in rather than read
+  -- here so this JSON builder stays pure and directly testable.
+  , "mark" .= markWire mark
   ]
   where
     agentFileName = fromMaybe "agent file" (smAgentName m)
@@ -146,7 +156,10 @@ sessionInfoJsonWithSnippet :: Maybe MachineName -> SealPaths -> SessionMeta -> I
 sessionInfoJsonWithSnippet mFallback paths m = do
   mSnippet <- firstUserMessageSnippetFast paths (smId m)
   facts <- sessionEntryFactsFast paths (smId m)
-  pure (sessionInfoJson mFallback mSnippet facts m)
+  -- One extra small read per session, on a path that already reads
+  -- conversation.jsonl and entries.jsonl (design §1a).
+  mark <- readSessionMark paths (smId m)
+  pure (sessionInfoJson mFallback mSnippet facts mark m)
 
 -- | The machine a session that recorded none resolves to: the registry's
 -- default, else the implicit @local@ when permitted. 'Nothing' when the

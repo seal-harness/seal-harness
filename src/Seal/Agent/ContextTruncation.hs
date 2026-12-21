@@ -31,6 +31,7 @@ import Data.Text qualified as T
 
 import Seal.Attachment (AttachmentRef (..), ImageSize (..))
 import Seal.Providers.Class
+import Seal.Agent.Injection (Injection (..), injectionMarker)
 
 -- | Configuration for the truncation strategy.
 data TruncationConfig = TruncationConfig
@@ -118,9 +119,7 @@ aggressiveKeepCount = 5
 -- agnostic 'Message' type has no @System@ role (system prompt is a separate
 -- 'crSystem' field).
 truncationNotice :: Text
-truncationNotice =
-  "[System: Older conversation context was truncated to fit the model's \
-  \context window. Some earlier messages are no longer available.]"
+truncationNotice = injectionMarker InTruncationNotice
 
 tshow :: Show a => a -> Text
 tshow = T.pack . show

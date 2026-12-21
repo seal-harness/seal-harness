@@ -2,6 +2,50 @@
 
 ## 0.1.0.0 — unreleased
 
+* **Delegated sessions now honour `config.toml`.** An agent session you hand
+  off (or one an agent spawns) used to run on baked-in loop limits — 90 turns,
+  3 model retries, a 1-second first retry — no matter what the file said, so a
+  handoff given a long job died at 90 turns while the session that spawned it
+  kept going to `max_turns`. Children and handoffs now resolve `max_turns`,
+  `max_model_retries` and `model_retry_base_delay_ms` from the same config the
+  top-level turn uses.
+
+  **A handoff session can now be named when you start it.** `AGENT_MANAGE`
+  `action=handoff` takes an optional `description` — what the session is
+  working on, in 3–5 words — which becomes the new session's title in the
+  sidebar, the chat header and `/tab list`. Without it the session keeps its
+  previous name (its agent's), so nothing changes for callers that do not pass
+  one.
+
+  Why a per-call name instead of a config default: the caller is the only party
+  that knows what the session is *for*. A single global default would title
+  every handoff the same thing, which reads worse than the agent's name as soon
+  as there are three.
+
+  ```
+  AGENT_MANAGE action=handoff id=coder goal="..." description="Setup repo step"
+  ```
+
+  Delegated sessions still do not write a `seal.log` of their own (`aeLogPath`
+  is `Nothing` in the worker), so their per-turn diagnostics remain invisible;
+  that is unchanged here and is follow-up work, not a regression.
+
+* **Restarting `seal serve` no longer loses the enrollment code.** With no
+  passkey registered, every start now mints and prints a fresh code, so the
+  code is on the console at each startup instead of only on the first one.
+
+  Before, a restart kept the grant the previous start had minted (10-minute
+  lifetime) and printed only "an enrollment grant … is still valid for 42s". The
+  plaintext code is never stored — only its digest — so a code that had scrolled
+  past was unrecoverable, and with nothing enrolled there was no passkey whose
+  assertion could authorize a new one. Changing the bind host or origin and
+  restarting, the case in issue #417, left the gateway with no way in. The old
+  grant is now replaced: the code you were holding stops working when you
+  restart.
+
+  Once any passkey is registered the old behaviour stands — a live grant is
+  preserved, because there a restart must not invalidate a token you minted.
+
 * **Untrusted tool calls can now run on several named machines.** A new
   `~/.seal/machines.toml` declares execution machines by name, and a session
   picks one. Every untrusted opcode (`SHELL_EXEC`, `BIN_EXEC`, `FILE_READ`,

@@ -17,7 +17,7 @@ const pickable = (r: ModelRow): r is Pickable => r.kind === 'pick' || r.kind ===
  * name, or pick one Seal knows from the list under it. ↑/↓ move, Enter
  * picks, Esc closes. Default means the default model, which the Provider
  * list names; a newly chosen provider starts on its default model. Leaving
- * the box keeps what was typed, as the old app's model box did.
+ * the box keeps what was typed.
  */
 export function ModelBox({ facts, value, onChange, disabled, label = 'Model' }: {
   facts: ModelFacts

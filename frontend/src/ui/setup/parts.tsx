@@ -17,7 +17,7 @@ export const WarnIcon = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5 L15 14 H1 Z" /></svg>
 )
 
-export type RailStep = { title: string; hint: string; state: 'todo' | 'current' | 'done' | 'failed'; tone?: 'ok' | 'acc' | 'faint' | 'warn'; /** Go back to this step. */ onOpen?: () => void }
+export type RailStep = { id: string; title: string; hint: string; state: 'todo' | 'current' | 'done' | 'failed'; tone?: 'ok' | 'acc' | 'faint' | 'warn'; /** Go back to this step. */ onOpen?: () => void }
 
 /** The page frame of sign-in and setup: brand and steps on the side, the step on the right. */
 export function Frame({ subtitle, steps, foot, children }: { subtitle: string; steps?: RailStep[]; foot?: ReactNode; children: ReactNode }) {

@@ -39,8 +39,10 @@ import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.Images (ImageCache, ImageLoader (..), loadImages, newImageCache)
 import Seal.Attachment (AttachmentRef)
 import Seal.Agent.StreamTimeout
+import Seal.Agent.Injection (Injection (..), injectionMarker)
 import Seal.Agent.ContextTruncation
   ( TruncationConfig (..), estimateTokenCount, imageCostModelFor, truncateMessages, defaultTruncationConfig )
+
 import Seal.Core.ChannelKind (channelKindToText)
 import Seal.Core.MessageSource
   ( MessageSource (..), conversationIdText, userIdText )
@@ -56,6 +58,7 @@ import Seal.Audit.Predicate (shouldAudit, extractAction, extractTargetId)
 import Seal.Tools.Exec.Abort (beginTurn, isAborted)
 import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), renderUntrustedErr)
+import Seal.Tools.Timeout (ToolError (..), renderToolError)
 import Seal.ISA.Opcode (OpResult (..), Opcode, opTrust, opBlocking)
 import Seal.ISA.Registry (registryToolDefs', lookupOp)
 import Seal.ISA.RepeatDetect
@@ -73,6 +76,7 @@ import Seal.Transcript.Entries
   ( EnvelopeDelta (..), EntryKind (..), EntryRecord (..) )
 import Seal.Transcript.Origin (annotateOrigins, originFromSource)
 import Seal.Transcript.ToolPairing (closeOpenToolCalls)
+import Seal.Transcript.ToolTally (tallyOf, withTally)
 import Seal.Transcript.TurnFailure (FailureCause (..), ProviderFailed (..), classifyProviderError)
 import Seal.Types.App (App)
 
@@ -159,10 +163,7 @@ denialReasonText DrChildNoPrompt = "child_no_prompt"
 -- with no tool calls, asking the model to continue exactly where it left off
 -- without repeating prior text. Mirrors Hermes' @_get_continuation_prompt@.
 continuationPrompt :: Text
-continuationPrompt =
-  "[System: Your previous response was truncated by the output length \
-  \limit. Continue exactly where you left off. Do not restart or repeat \
-  \prior text. Finish the answer directly.]"
+continuationPrompt = injectionMarker InContinuation
 
 -- | Record how a response ended (@completed@, @stopped@ or @max_turns@) in
 -- its entry's @erMeta@.
@@ -667,7 +668,13 @@ runTurnWithCompletions env drainCompletions userText attachments = do
                     logDegenerateResponse (aeLogPath env') (rsStop resp) (rsContent resp)
                   deliverFinal alreadySentText (prefix <> T.intercalate "\n" texts)
         else do
-          results <- mapM dispatchOne toolUses
+          dispatched <- mapM dispatchOne toolUses
+          let results = map fst dispatched
+              -- The calls an abort cut short are not counted at all (they
+              -- never came back); the calls beside them did come back.
+              interrupted = Set.fromList
+                [ i | (CbToolUse i _ _, True) <- zip toolUses (map snd dispatched) ]
+              tally = tallyOf interrupted toolUses results
           -- Abort guard: if a tool call was aborted mid-flight (the user
           -- clicked stop, set the abort flag), terminate the turn
           -- immediately instead of feeding the aborted tool results back
@@ -697,7 +704,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
                     , erDurationMs = Nothing
                     , erHarness = Nothing
                     , erCorrelation = Nothing
-                    , erMeta = responseOutcome "stopped" Map.empty
+                    , erMeta = withTally tally (responseOutcome "stopped" Map.empty)
                     }
               itwRecordAndAck (aeTranscript env') (IndexedTranscriptWrite conv entry)
               aeOnEntry env'
@@ -719,7 +726,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
                       , erDurationMs = Nothing
                       , erHarness = Nothing
                       , erCorrelation = Nothing
-                      , erMeta = Map.empty
+                      , erMeta = withTally tally Map.empty
                       }
                 itwRecordAndAck (aeTranscript env') (IndexedTranscriptWrite conv2 entry2)
                 aeOnEntry env'
@@ -737,13 +744,23 @@ runTurnWithCompletions env drainCompletions userText attachments = do
                   nextN = if hadBlocking then aeMaxTurns env' else n - 1
               go imageCache nextN 0 (msgs <> [assistantMsg, resultMsg])
 
+    -- | Whether a dispatch error is the abort the stop button set: the
+    -- dispatcher renders a cancelled call as 'renderToolError' /ToolAborted/.
+    -- Only that exact sentence means "never came back" — any other failure is
+    -- a real failure and is counted as one.
+    wasAborted :: OpName -> DispatchError -> Bool
+    wasAborted name (ExecFailed txt) = txt == renderToolError name ToolAborted
+    wasAborted _ _ = False
+
     -- | Check whether a tool-use block targets a blocking opcode (ASK_HUMAN).
     isBlockingTool :: ContentBlock -> Bool
     isBlockingTool (CbToolUse _ name _) =
       maybe False opBlocking (lookupOp (aeRegistry env) name)
     isBlockingTool _ = False
 
-    dispatchOne :: ContentBlock -> App ContentBlock
+    -- | Run one tool call: the result block, and whether an abort cut the
+    -- call short (it never came back, so it is not counted in the tally).
+    dispatchOne :: ContentBlock -> App (ContentBlock, Bool)
     dispatchOne (CbToolUse tcid name input) = do
       let mOp = lookupOp (aeRegistry env) name
       -- Notify the stream progress manager (if wired) that a tool call
@@ -765,16 +782,16 @@ runTurnWithCompletions env drainCompletions userText attachments = do
           | Set.member name repeatScope ->
               Just <$> liftIO (recordCall (aeRepeatTrack env) name input)
           | otherwise -> pure Nothing
-      result <- case mRepeat of
+      (result, interrupted) <- case mRepeat of
         Just RvBlock ->
-          pure (CbToolResult tcid [TrpText (repeatBlockedMessage name)] True)
+          pure (CbToolResult tcid [TrpText (repeatBlockedMessage name)] True, False)
         _ -> do
           res <- case mConfirmed of
             Left denyMsg -> pure (Left (Denied denyMsg))
             Right () -> dispatch (aeRegistry env) (aeTranscript env) (aeBackend env) (aeUIOEnv env) (aeToolTimeout env) (aeAbortFlag env) name input
           pure $ case res of
-            Left e -> CbToolResult tcid [TrpText (T.pack (show e))] True
-            Right r -> CbToolResult tcid (prependRepeatNote mRepeat (orParts r)) (orIsError r)
+            Left e -> (CbToolResult tcid [TrpText (T.pack (show e))] True, wasAborted name e)
+            Right r -> (CbToolResult tcid (prependRepeatNote mRepeat (orParts r)) (orIsError r), False)
       let (isErr, partCount) = case result of
             CbToolResult _ parts err -> (err, length parts)
             _ -> (False, 0)
@@ -790,7 +807,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
           globalAuditWrite now (Just (aeSession env)) name
                      (extractAction input) (extractTargetId input)
       liftIO (logToolDispatch (aeLogPath env) name isErr partCount)
-      pure result
+      pure (result, interrupted)
       where
         -- | The human-confirmation gate. 'Full' autonomy (@--yolo@) bypasses
         -- the gate. 'Supervised' checks the approval cache first; on a miss,
@@ -946,7 +963,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
                 }
           itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite [] entry)
           aeOnEntry env
-    dispatchOne other = pure other  -- non-tool blocks never reach dispatchOne
+    dispatchOne other = pure (other, False)  -- non-tool blocks never reach dispatchOne
 
 -- | Is a provider error text transient (worth retrying)? Transport failures
 -- (the common "Ollama not running" case), rate limits (HTTP 429), and server

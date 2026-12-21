@@ -4,7 +4,7 @@ import { test, expect } from './fixtures'
 const automation = (page: Page) => page.getByRole('main', { name: 'Automation' })
 
 test('schedules and channels sit in the settings menu and open by their address', async ({ page }) => {
-  await page.goto('/automation?ui=new')
+  await page.goto('/automation')
   const main = page.getByRole('navigation', { name: 'Main' })
   await expect(main.getByRole('link')).toHaveText(['Sessions', 'Files', 'Machines', 'Settings'])
   await expect(main.locator('[aria-current=page]')).toHaveText('Settings')
@@ -18,7 +18,7 @@ test('schedules and channels sit in the settings menu and open by their address'
   await menu.getByRole('link', { name: 'Schedules' }).click()
   await expect(page).toHaveURL(/\/automation\/schedules/)
   await expect(automation(page)).toBeVisible()
-  await page.goto('/cron?ui=new')
+  await page.goto('/cron')
   await expect(page).toHaveURL(/\/automation\/schedules/)
   await expect(automation(page)).toBeVisible()
 })
@@ -43,7 +43,7 @@ test('schedules are listed in plain words, open with their figures, and a failed
   await schedule(page, 'e2e-nightly', { enabled: true, timezone: 'Europe/Berlin' })
   await schedule(page, 'e2e-weekly', { schedule: '0 8 * * 1' })
   const changes = writes(page)
-  await page.goto('/automation/schedules?ui=new')
+  await page.goto('/automation/schedules')
   const list = automation(page).getByRole('region', { name: 'Schedules' })
   await expect(list.getByRole('button', { name: /e2e-nightly/ })).toContainText('On')
   await expect(list.getByRole('button', { name: /e2e-nightly/ })).toContainText('Every day at 03:00')
@@ -72,7 +72,7 @@ test('an edit is kept after reloading, Save stores only what changed, and the ga
   const id = await schedule(page, 'e2e-edit', { timezone: 'Europe/Berlin' })
   const bodies: string[] = []
   page.on('request', (r) => { if (r.method() === 'PUT' && r.url().includes('/api/cron/')) bodies.push(r.postData() ?? '') })
-  await page.goto('/automation/schedules?ui=new')
+  await page.goto('/automation/schedules')
   const list = automation(page).getByRole('region', { name: 'Schedules' })
   await list.getByRole('button', { name: /e2e-edit/ }).click()
   await page.getByLabel('Schedule', { exact: true }).fill('30 8 * * 1-5')
@@ -92,7 +92,7 @@ test('an edit is kept after reloading, Save stores only what changed, and the ga
 test('a schedule with a mistake says so beside the field, Save stays off, and Revert drops the edit', async ({ page }) => {
   await schedule(page, 'e2e-invalid')
   const changes = writes(page)
-  await page.goto('/automation/schedules?ui=new')
+  await page.goto('/automation/schedules')
   await automation(page).getByRole('region', { name: 'Schedules' }).getByRole('button', { name: /e2e-invalid/ }).click()
   const field = page.getByLabel('Schedule', { exact: true })
   await field.fill('0 25 * * *')
@@ -111,7 +111,7 @@ test('a schedule with a mistake says so beside the field, Save stays off, and Re
 
 test('a save the gateway refuses shows its reason and keeps the edit', async ({ page }) => {
   await schedule(page, 'e2e-refused')
-  await page.goto('/automation/schedules?ui=new')
+  await page.goto('/automation/schedules')
   await automation(page).getByRole('region', { name: 'Schedules' }).getByRole('button', { name: /e2e-refused/ }).click()
   await page.getByLabel('Name').fill('e2e-refused-renamed')
   await page.route('**/api/cron/*', (route) => (route.request().method() === 'PUT'
@@ -126,7 +126,7 @@ test('a save the gateway refuses shows its reason and keeps the edit', async ({ 
 
 test('a schedule changed elsewhere since it was opened is refused by Seal, keeps the edit, and asks which version to go on with', async ({ page }) => {
   const id = await schedule(page, 'e2e-stale')
-  await page.goto('/automation/schedules?ui=new')
+  await page.goto('/automation/schedules')
   await automation(page).getByRole('region', { name: 'Schedules' }).getByRole('button', { name: /e2e-stale/ }).click()
   await page.getByLabel('Message to the agent').fill('Mine')
   expect((await page.request.put(`/api/cron/${id}`, { data: { prompt: 'Theirs' } })).ok()).toBe(true)
@@ -151,7 +151,7 @@ test('Enabled switches the saved schedule at once and leaves unsaved edits alone
   const id = await schedule(page, 'e2e-switch')
   const bodies: string[] = []
   page.on('request', (r) => { if (r.method() === 'PUT' && r.url().includes('/api/cron/')) bodies.push(r.postData() ?? '') })
-  await page.goto('/automation/schedules?ui=new')
+  await page.goto('/automation/schedules')
   const list = automation(page).getByRole('region', { name: 'Schedules' })
   await list.getByRole('button', { name: /e2e-switch/ }).click()
   await page.getByLabel('Name').fill('e2e-switch-draft')
@@ -170,7 +170,7 @@ test('Enabled switches the saved schedule at once and leaves unsaved edits alone
 
 test('a new schedule is created only by Create schedule, is kept after reloading, and opens once made', async ({ page }) => {
   const changes = writes(page)
-  await page.goto('/automation/schedules?ui=new')
+  await page.goto('/automation/schedules')
   const list = automation(page).getByRole('region', { name: 'Schedules' })
   await list.getByRole('button', { name: 'New schedule' }).click()
   await expect(list.getByRole('button', { name: /New schedule.*Not created/ })).toBeVisible()
@@ -198,7 +198,7 @@ test('Delete asks first, Cancel sends nothing, and only the chosen schedule goes
   const doomed = await schedule(page, 'e2e-doomed')
   await schedule(page, 'e2e-kept')
   const changes = writes(page)
-  await page.goto('/automation/schedules?ui=new')
+  await page.goto('/automation/schedules')
   const list = automation(page).getByRole('region', { name: 'Schedules' })
   await list.getByRole('button', { name: /e2e-doomed/ }).click()
   await automation(page).getByRole('button', { name: 'Delete schedule' }).click()
@@ -217,7 +217,7 @@ test('Delete asks first, Cancel sends nothing, and only the chosen schedule goes
 test('the schedule helper writes the schedule from plain choices, and Cancel changes nothing', async ({ page }) => {
   await schedule(page, 'e2e-helper')
   const changes = writes(page)
-  await page.goto('/automation/schedules?ui=new')
+  await page.goto('/automation/schedules')
   await automation(page).getByRole('region', { name: 'Schedules' }).getByRole('button', { name: /e2e-helper/ }).click()
   await automation(page).getByRole('button', { name: 'Help me set it up' }).click()
   const dialog = page.getByRole('dialog', { name: 'Set up the schedule' })
@@ -252,7 +252,7 @@ async function channel(page: Page, data: Record<string, unknown>): Promise<void>
 test('channels are listed with who may write, open without a token, and a failed load never looks empty', async ({ page }) => {
   await channel(page, { id: 'e2e-oncall', kind: 'signal', label: 'e2e on-call', account: '+447700900001', allow_from: ['+447700900117', '+447700900163'] })
   const changes = writes(page)
-  await page.goto('/automation/channels?ui=new')
+  await page.goto('/automation/channels')
   const list = automation(page).getByRole('region', { name: 'Channels' })
   await expect(list.getByRole('button', { name: /Signal: e2e on-call/ })).toContainText('2 people may write')
   await list.getByRole('button', { name: /Signal: e2e on-call/ }).click()
@@ -272,7 +272,7 @@ test('channels are listed with who may write, open without a token, and a failed
 })
 
 test('live: a channel added or removed elsewhere shows on the open list without a reload', async ({ page }) => {
-  await page.goto('/automation/channels?ui=new')
+  await page.goto('/automation/channels')
   const list = automation(page).getByRole('region', { name: 'Channels' })
   await expect(list).toHaveAttribute('data-loaded', 'true')
   await channel(page, { id: 'e2e-live-chan', kind: 'signal', label: 'e2e live', account: '+447700900002' })
@@ -287,7 +287,7 @@ test('with the vault locked, a Telegram channel shows why in place of a form tha
     contentType: 'application/json',
     body: JSON.stringify([{ id: 'team', kind: 'telegram', label: 'team bot', account: null, textChunkLimit: null, allowFrom: ['100000001'], authStatus: 'vault-locked' }]),
   }))
-  await page.goto('/automation/channels?ui=new')
+  await page.goto('/automation/channels')
   await automation(page).getByRole('region', { name: 'Channels' }).getByRole('button', { name: /Telegram: team bot/ }).click()
   const card = automation(page).getByRole('alert')
   await expect(card).toContainText("Seal cannot read the channel's token")
@@ -300,7 +300,7 @@ test('editing a channel: remove a person, save, and Seal says it takes effect af
   await channel(page, { id: 'e2e-edit-ch', kind: 'signal', label: 'e2e edit', account: '+447700900001', allow_from: ['+447700900117', '+447700900163'] })
   const bodies: string[] = []
   page.on('request', (r) => { if (r.method() === 'PUT' && r.url().includes('/api/channels/')) bodies.push(r.postData() ?? '') })
-  await page.goto('/automation/channels?ui=new')
+  await page.goto('/automation/channels')
   const list = automation(page).getByRole('region', { name: 'Channels' })
   await list.getByRole('button', { name: /Signal: e2e edit/ }).click()
   await expect(automation(page).getByRole('radio', { name: /Anyone/ })).toBeDisabled()
@@ -322,7 +322,7 @@ test('a new bot token is write-only: sent once with Save, never shown or kept, a
   await channel(page, { id: 'e2e-tg', kind: 'telegram', label: 'e2e bot', token: '111:first-example-token', allow_from: ['100000001'] })
   const bodies: string[] = []
   page.on('request', (r) => { if (r.method() !== 'GET' && r.url().includes('/api/channels')) bodies.push(r.postData() ?? '') })
-  await page.goto('/automation/channels?ui=new')
+  await page.goto('/automation/channels')
   await automation(page).getByRole('region', { name: 'Channels' }).getByRole('button', { name: /Telegram: e2e bot/ }).click()
   const field = page.getByLabel('Bot token')
   await expect(field).toHaveAttribute('type', 'password')
@@ -341,7 +341,7 @@ test('a new bot token is write-only: sent once with Save, never shown or kept, a
 test('adding a Signal number checks it in the dialog, and the person joins the list once the channel is saved', async ({ page }) => {
   await channel(page, { id: 'e2e-add-num', kind: 'signal', label: 'e2e numbers', account: '+447700900001', allow_from: [] })
   const changes = writes(page)
-  await page.goto('/automation/channels?ui=new')
+  await page.goto('/automation/channels')
   await automation(page).getByRole('region', { name: 'Channels' }).getByRole('button', { name: /Signal: e2e numbers/ }).click()
   await automation(page).getByRole('button', { name: 'Add person' }).click()
   const dialog = page.getByRole('dialog', { name: 'Add a person to Signal: e2e numbers' })
@@ -363,7 +363,7 @@ test('adding a Signal number checks it in the dialog, and the person joins the l
 
 test('a Telegram person is added by digits only', async ({ page }) => {
   await channel(page, { id: 'e2e-add-id', kind: 'telegram', label: 'e2e ids', token: '333:example-token', allow_from: ['100000001'] })
-  await page.goto('/automation/channels?ui=new')
+  await page.goto('/automation/channels')
   await automation(page).getByRole('region', { name: 'Channels' }).getByRole('button', { name: /Telegram: e2e ids/ }).click()
   await automation(page).getByRole('button', { name: 'Add person' }).click()
   const dialog = page.getByRole('dialog', { name: 'Add a person to Telegram: e2e ids' })
@@ -381,7 +381,7 @@ test('a Telegram person is added by digits only', async ({ page }) => {
 test('a new Telegram channel is added with its token, which is never kept, and opens once made', async ({ page }) => {
   const bodies: string[] = []
   page.on('request', (r) => { if (r.method() !== 'GET' && r.url().includes('/api/channels')) bodies.push(r.postData() ?? '') })
-  await page.goto('/automation/channels?ui=new')
+  await page.goto('/automation/channels')
   const list = automation(page).getByRole('region', { name: 'Channels' })
   await list.getByRole('button', { name: 'New channel' }).click()
   const create = automation(page).getByRole('button', { name: 'Add channel', exact: true })
@@ -406,7 +406,7 @@ test('a new Telegram channel is added with its token, which is never kept, and o
 })
 
 test('a new Signal channel checks its account number beside the field', async ({ page }) => {
-  await page.goto('/automation/channels?ui=new')
+  await page.goto('/automation/channels')
   await automation(page).getByRole('region', { name: 'Channels' }).getByRole('button', { name: 'New channel' }).click()
   await automation(page).getByRole('radio', { name: 'Signal' }).check()
   await page.getByLabel('Label').fill('e2e signal')
@@ -424,7 +424,7 @@ test('a new Signal channel checks its account number beside the field', async ({
 test('removing a channel says a running one keeps running until Seal restarts, and Cancel sends nothing', async ({ page }) => {
   await channel(page, { id: 'e2e-del-ch', kind: 'signal', label: 'e2e doomed', account: '+447700900001', allow_from: [] })
   const changes = writes(page)
-  await page.goto('/automation/channels?ui=new')
+  await page.goto('/automation/channels')
   const list = automation(page).getByRole('region', { name: 'Channels' })
   await list.getByRole('button', { name: /Signal: e2e doomed/ }).click()
   await automation(page).getByRole('button', { name: 'Remove channel' }).click()

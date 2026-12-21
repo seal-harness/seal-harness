@@ -61,7 +61,8 @@ import Seal.Config.Security
 import Seal.Gateway.AccessControl
 import Seal.Gateway.Audit (auditLogPath)
 import Seal.Security.EnrollmentGrant
-  ( Grant (..), GrantSource (..), MintedGrant (..), enrollGrant, loadGrantFile )
+  ( Grant (..), GrantSource (..), MintedGrant (..), enrollGrant, loadGrantFile
+  , tokenDigest )
 import Seal.Gateway.Config (GatewayConfig (..), defaultGatewayConfig)
 import Seal.Security.AccessControl (credentialFromFile)
 import Seal.Security.WebAuthn.Types (AccessMode (..), Credential)
@@ -96,13 +97,45 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         st `shouldBe` status401'
 
   -- Design §7.3 / §16.9: a restart must not invalidate a token the operator is
-  -- holding. Boot reads the outstanding grant, keeps it, and the banner reports
-  -- its source and remaining lifetime instead of printing a new token.
-  describe "boot does not clobber an outstanding grant" $ do
-    it "preserves a grant minted by the CLI and mints no second one" $
+  -- holding *when a registered key can still sign in*. With nothing enrolled
+  -- there is no such authority and no way back to a code that scrolled past —
+  -- only the digest is stored, so a preserved grant's token can never be
+  -- printed again. Boot therefore replaces it (issue #417).
+  describe "boot and an outstanding grant" $ do
+    it "replaces it on every boot while nothing is enrolled, and prints the new code" $
       withHome Nothing $ \paths -> do
-        Right minted <- enrollGrant paths CliToken (10 * 60) False
+        -- A grant a previous boot (or the CLI) left behind.
+        Right previous <- enrollGrant paths CliToken (10 * 60) False
         na <- bootHandle paths Nothing Map.empty
+        token <- setupCodeOf na
+        case naGrant na of
+          Nothing -> expectationFailure "boot reported no grant"
+          Just banner -> gbFresh banner `shouldBe` True
+        -- The token printed is the token the store now holds: this is the
+        -- property the whole change exists for, since the plaintext is never
+        -- recoverable from the file.
+        loaded <- loadGrantFile (enrollmentGrantPath paths)
+        (grId <$> loaded) `shouldSatisfy` (/= Just (grId (mgGrant previous)))
+        (grTokenSha <$> loaded) `shouldBe` Just (Just (tokenDigest token))
+
+    it "prints a fresh code again after a restart, at the banner" $
+      withHome Nothing $ \paths -> do
+        first <- bootHandle paths Nothing Map.empty
+        firstToken <- setupCodeOf first
+        -- A second run of `seal serve` against the same SEAL_HOME.
+        second <- bootHandle paths Nothing Map.empty
+        secondToken <- setupCodeOf second
+        secondToken `shouldSatisfy` (/= firstToken)
+        lines' <- captureBanner True paths second
+        T.concat lines' `shouldSatisfy` T.isInfixOf secondToken
+
+    -- The preserved case that remains: credentials exist but none can sign in
+    -- here (rp_mismatch), so a token the operator minted is still the authority
+    -- and must not be invalidated by a restart.
+    it "preserves a grant minted by the CLI once credentials are enrolled" $
+      withHome (Just foreignSection) $ \paths -> do
+        Right minted <- enrollGrant paths CliToken (10 * 60) False
+        na <- bootHandle paths (Just foreignSection) passkeyCreds
         naToken na `shouldBe` Nothing
         case naGrant na of
           Nothing -> expectationFailure "boot reported no grant"
@@ -112,14 +145,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
             gbRemaining banner `shouldSatisfy` (> 0)
         loaded <- loadGrantFile (enrollmentGrantPath paths)
         (grId <$> loaded) `shouldBe` Just (grId (mgGrant minted))
-
-    it "mints a fresh grant when nothing is outstanding" $
-      withHome Nothing $ \paths -> do
-        na <- bootHandle paths Nothing Map.empty
-        naToken na `shouldSatisfy` isNonEmptyString
-        case naGrant na of
-          Nothing -> expectationFailure "boot reported no grant"
-          Just banner -> gbFresh banner `shouldBe` True
 
     it "a healthy passkey boot mints nothing and reports no grant" $
       withHome (Just passkeySection) $ \paths -> do
@@ -828,9 +853,11 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         printed `shouldSatisfy` (not . T.isInfixOf "enroll --force")
 
     it "reports a preserved grant's minted_via and remaining TTL" $
-      withHome Nothing $ \paths -> do
+      -- With credentials enrolled but unusable here (rp_mismatch) the grant is
+      -- preserved, which is the state this banner branch reports on.
+      withHome (Just foreignSection) $ \paths -> do
         Right _ <- enrollGrant paths CliToken (10 * 60) False
-        na <- bootHandle paths Nothing Map.empty
+        na <- bootHandle paths (Just foreignSection) passkeyCreds
         lines' <- captureBanner True paths na
         let printed = T.concat lines'
         printed `shouldSatisfy` T.isInfixOf "cli_token"

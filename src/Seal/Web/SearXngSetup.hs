@@ -3,7 +3,6 @@
 -- and if not, starts one via Docker with JSON format enabled.
 module Seal.Web.SearXngSetup
   ( ensureSearXng
-  , searXngDefaultUrl
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -16,9 +15,6 @@ import Network.HTTP.Client
 import Network.HTTP.Types (statusCode)
 import System.Exit (ExitCode (..))
 import System.Process (readProcessWithExitCode)
-
-searXngDefaultUrl :: Text
-searXngDefaultUrl = "http://localhost:8888"
 
 -- | Check if SearXNG is reachable at the given URL. Returns 'True' if
 -- the instance responds with HTTP 200 on the @/search@ endpoint.

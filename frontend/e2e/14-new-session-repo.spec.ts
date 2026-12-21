@@ -11,7 +11,7 @@ test.afterAll(async () => { await repo.close() })
 const message = (page: import('@playwright/test').Page) => page.getByRole('textbox', { name: 'First message to the agent' })
 
 test('a session started with a repository clones it before the first message and uses its agent and skill', async ({ page }) => {
-  await page.goto('/?ui=new')
+  await page.goto('/')
   const text = `prompt-has: ${REPO_AGENT_TEXT} | ${REPO_SKILL} | seal-usage | ${Date.now()}`
   await message(page).fill(text)
   await page.getByRole('combobox', { name: 'Repository' }).fill(repo.url)
@@ -37,7 +37,7 @@ test('a session started with a repository clones it before the first message and
 test('a repository that cannot be cloned keeps the message; Send anyway sends it to the same session', async ({ page }) => {
   const creates: string[] = []
   page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/api/sessions/new')) creates.push(r.url()) })
-  await page.goto('/?ui=new')
+  await page.goto('/')
   const text = `Clone this ${Date.now()}`
   await message(page).fill(text)
   // Refused here already, before any session is made.
@@ -67,7 +67,7 @@ test("a one-off agent file without Seal's front matter is the whole prompt", asy
   const file = join(info.outputDir, 'one-off.md')
   await mkdir(info.outputDir, { recursive: true })
   await writeFile(file, 'You are the one-off reviewer.\n')
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await message(page).fill(`prompt-has: You are the one-off reviewer. | seal-usage | ${Date.now()}`)
   await page.getByLabel('Agent file').setInputFiles(file)
   await expect(page.getByText('one-off.md')).toBeVisible()
@@ -100,7 +100,7 @@ test('a repository from Settings is picked by its name, cloned with its sign-in,
   await writeFile(cloneFrom, `https://127.0.0.1/e2e/ ${repo.url.replace(/e2e-repo$/, '')}\n`)
   const other = { id: `e2e-other-${Date.now().toString(36)}`, url: 'https://github.com/acme/e2e-other.git' }
   await withRepos(page, [mine, other], async () => {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await message(page).fill(`prompt-has: ${REPO_AGENT_TEXT} | ${Date.now()}`)
     const box = page.getByRole('combobox', { name: 'Repository' })
     await expect(box).toHaveAttribute('placeholder', 'No repository')
@@ -125,7 +125,7 @@ test('a repository from Settings is picked by its name, cloned with its sign-in,
     expect([...lists.tabSessions, ...lists.recentSessions].find((s) => s.id === id)?.agent).toMatch(/agents-md$/)
 
     // Next time it is chosen already, and every other choice is still offered.
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await expect(box).toHaveValue(mine.id)
     await box.click()
     await expect(list.getByRole('option', { name: new RegExp(other.id) })).toBeVisible()
@@ -138,7 +138,7 @@ test('a repository from Settings is picked by its name, cloned with its sign-in,
 })
 
 test('with a repository the agents from Settings stay on offer, its own agent is the default; without one an agent file can be chosen too', async ({ page }, info) => {
-  await page.goto('/?ui=new')
+  await page.goto('/')
   const agent = page.getByRole('combobox', { name: 'Agent' })
   const frontMatter = page.getByRole('checkbox', { name: 'Add Seal Harness front matter' })
   await expect(agent).toBeVisible()

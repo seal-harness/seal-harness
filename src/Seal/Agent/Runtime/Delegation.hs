@@ -346,6 +346,13 @@ data ChildTask = ChildTask
     -- the run. Only read for a **top-level / handoff** spawn
     -- (@AGENT_MANAGE action=handoff@, which also sets 'ctIsolateWorkdir').
     -- Plain @AGENT_START@ children always pass 'Nothing'.
+  , ctDescription :: !(Maybe Text)
+    -- ^ What this session is working on, in 3–5 words — the name the caller
+    -- gives the session it spawns. Only read for a **top-level / handoff**
+    -- spawn: it becomes the new session's 'smDescription', which the sidebar,
+    -- the chat header and @\/tab list@ show as the title (ahead of the
+    -- agent's name). 'Nothing' keeps the previous behaviour — the session is
+    -- named after its agent. Plain @AGENT_START@ children pass 'Nothing'.
   } deriving stock (Eq, Show)
 
 -- | Why a child stopped.
@@ -543,6 +550,19 @@ data ChildRunHooks = ChildRunHooks
 -- NOT fill @crTaskIndex@ / @crSubagentId@ / @crDurationSeconds@ — those are
 -- filled in by the orchestrator. It DOES fill in the summary, tokens, exit
 -- reason, and child session id it observed.
+-- | The error text a crashed child should report, or 'Nothing' for a clean
+-- exit. #398: the reason a child stopped is carried in 'cwoSummary' (the
+-- worker's catch handler puts @show e@ there, and the provider-resolution path
+-- puts its message there too), while 'crError' was left 'Nothing'.
+-- 'registerCompletedAgentResult' renders 'Crashed' from 'crError', so every
+-- provider failure surfaced as @crashed: unknown error@ — and the parent, and
+-- the operator, learned nothing. Carrying the summary across fixes the display
+-- without a second source of truth.
+errorFromOutcome :: ChildWorkerOutcome -> Maybe Text
+errorFromOutcome o = case cwoExitReason o of
+  CerError -> cwoSummary o
+  _        -> Nothing
+
 data ChildWorkerOutcome = ChildWorkerOutcome
   { cwoSummary      :: !(Maybe Text)
     -- ^ The final text response from the child (or an error message).
@@ -765,7 +785,7 @@ runDelegate cfg pauseFlag mParentActivity parentDepth input resolveTask = do
                   , crTokensInput = cwoTokensInput outcome
                   , crTokensOutput = cwoTokensOutput outcome
                   , crToolTrace = reverse traceList
-                  , crError = Nothing
+                  , crError = errorFromOutcome outcome
                   , crFilesRead = reverse filesRead
                   , crFilesWritten = reverse filesWritten
                   , crChildSession = cwoChildSession outcome
@@ -803,8 +823,12 @@ runDelegateAsync
   -> IO SessionId
      -- ^ mint a fresh 'SessionId' for each child (called before forking
      -- so the session is available in 'SpawnInfo' immediately).
+  -> (ChildResult -> IO ())
+     -- ^ record how the run ended. Called from the forked thread with the
+     -- finished 'ChildResult' — the only place that can tell a timeout from
+     -- a kill, which is what the durable record's state depends on.
   -> IO (Either Text [SpawnInfo])
-runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask callback spawnCallback mintSession = do
+runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask callback spawnCallback mintSession settle = do
   paused <- isSpawnPaused pauseFlag
   if paused
     then pure (Left "Delegation spawning is paused. Clear the pause via the TUI or the AGENT_INTERRUPT RPC before retrying.")
@@ -866,7 +890,7 @@ runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask cal
                 end <- getCurrentTime
                 let dur = realToFrac (end `diffUTCTime` start) :: Double
                     result = mkErrorResult idx subagentId dur err Nothing
-                void (forkIO (callback result))
+                void (forkIO (settle result >> callback result))
               Right (def, worker) -> do
                 -- Fork the worker execution (async). The spawn callback
                 -- (which registers the child in the runtime) is called
@@ -929,12 +953,17 @@ runDelegateAsync cfg pauseFlag mParentActivity parentDepth input resolveTask cal
                 , crTokensInput = cwoTokensInput outcome
                 , crTokensOutput = cwoTokensOutput outcome
                 , crToolTrace = reverse traceList
-                , crError = Nothing
+                , crError = errorFromOutcome outcome
                 , crFilesRead = reverse filesRead
                 , crFilesWritten = reverse filesWritten
                 , crChildSession = cwoChildSession outcome
                 , crProvider = providerInfo
                 }
+          -- Settle the child's durable record here, where the ChildResult
+          -- exists. The worker cannot: it sees a timeout and a kill as the
+          -- same async exception. This is the only place that can tell them
+          -- apart, so it decides what the panel's row says.
+          settle result
           callback result
 
     -- Acquire / release the counting semaphore around an IO action.

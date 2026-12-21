@@ -86,6 +86,7 @@ import Seal.Skills.Backend qualified as SkillBackend
 import Seal.Skills.Types (skBody)
 import Seal.Text.LineFile (maxScanBytes)
 import Seal.Tools.Args (textShellCommand)
+import Seal.Tools.Exec.Capture (ExecOutput (..), emptyCaptureResult)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
 import Seal.Tools.Exec.Abort (newAbortFlag)
@@ -183,7 +184,7 @@ fakeUio seen canned = mkRemoteUntrustedIOStub
   { uioShellExec = \cmd _cwd -> do
       modifyIORef' seen (++ [textShellCommand cmd])
       pure (Right canned)
-  , uioBinExec = \_ _ _ -> pure (Right canned)
+  , uioBinExec = \_ _ _ _ -> pure (Right (ExecOutput canned emptyCaptureResult 0))
   , uioProcessList = pure (Right canned)
   , uioSearchFiles = \_ _ _ -> do
       pure (Right canned)
@@ -772,6 +773,8 @@ spec = describe "Seal.ISA.Integration" $ do
             , aswParentSession = sid
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
           op = agentStartOp wiring
           reg = Registry.mkRegistry [op]

@@ -487,6 +487,12 @@ remoteBlockCodec =
       <*> Toml.dioptional (Toml.text "user")       .= mfcUser
       <*> Toml.dioptional (Toml.int "port")        .= mfcPort
       <*> Toml.dioptional (Toml.string "identity") .= mfcIdentity
+      -- The retired block predates the @key@ field, so there is nothing to
+      -- migrate: a machine from it keeps its @identity@ and gets no key. Adding
+      -- @key@ here would invent a value the old file never had.
+      <*> pure Nothing                             .= mfcKey
+      <*> pure Nothing                             .= mfcAuth
+      <*> pure Nothing                             .= mfcOs
       -- known_hosts is deliberately NOT read: it is dropped. Leaving it out of
       -- the codec is what makes "we drop it" a property rather than a comment.
       <*> Toml.dioptional (Toml.text "workspace")  .= mfcWorkspace

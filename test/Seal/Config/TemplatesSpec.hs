@@ -27,10 +27,9 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
-import Language.Haskell.TH (litE, stringL)
-import Language.Haskell.TH qualified as TH (runIO)
+import Seal.TestHelpers.SourceTree qualified as SourceTree
 import System.Directory
-  ( createDirectoryIfMissing, doesFileExist, getCurrentDirectory, getFileSize )
+  ( createDirectoryIfMissing, doesFileExist, getFileSize )
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (fileMode, getFileStatus, intersectFileModes)
@@ -46,9 +45,8 @@ import Seal.Config.File
   , defaultRuntimeConfig
   , loadRuntimeConfig, maxTurnsConfig, onDemandSchemas
   , resolvedAutoloadSkill, resolvedAvailableAgents
-  , resolvedAvailableSkills, resolvedCredentialToolGuidance
-  , resolvedParallelToolGuidance, resolvedTaskCompletionGuidance
-  , resolvedToolUseEnforcement, retrievalMaxScanBytes, runtimeConfigCodec
+  , resolvedAvailableSkills
+  , retrievalMaxScanBytes, runtimeConfigCodec
   , toolTimeoutConfig )
 import Seal.Agent.Runtime.Delegation (fromFileConfig, resolveDelegationConfig)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
@@ -98,7 +96,8 @@ spec = describe "Seal.Config.Templates" $ do
       $ \(label, path, embedded) ->
           it ("matches " <> path) $
             withSystemTempDirectory "seal-templates" $ \_ -> do
-              onDisk <- TIO.readFile (buildRoot </> path)
+              root <- SourceTree.sourceRootFor "Seal.Config.Templates"
+              onDisk <- TIO.readFile (root </> path)
               if onDisk == embedded
                 then pure ()
                 else expectationFailure
@@ -179,10 +178,6 @@ spec = describe "Seal.Config.Templates" $ do
       onDemandSchemas tpl `shouldBe` onDemandSchemas absent
       resolvedAutoloadSkill tpl `shouldBe` resolvedAutoloadSkill absent
       resolvedAvailableSkills tpl `shouldBe` resolvedAvailableSkills absent
-      resolvedParallelToolGuidance tpl `shouldBe` resolvedParallelToolGuidance absent
-      resolvedToolUseEnforcement tpl `shouldBe` resolvedToolUseEnforcement absent
-      resolvedTaskCompletionGuidance tpl `shouldBe` resolvedTaskCompletionGuidance absent
-      resolvedCredentialToolGuidance tpl `shouldBe` resolvedCredentialToolGuidance absent
       resolvedAvailableAgents tpl `shouldBe` resolvedAvailableAgents absent
 
     it "agrees on the delegation tuple" $ withDecodedTemplate $ \tpl ->
@@ -358,8 +353,7 @@ sampleRuntimeConfig = RuntimeConfig
                                (Just "http://localhost:8888") (Just "sample-key"))
   , rcWorkdir         = Just (WorkdirConfig (Just True))
   , rcSkills          = Just (SkillsConfig (Just "seal-usage") (Just True))
-  , rcAgent           = Just (AgentConfig (Just True) (Just True) (Just True)
-                               (Just True) (Just True))
+  , rcAgent           = Just (AgentConfig (Just True))
   , rcMaxTurns        = Just 90
   , rcToolTimeout     = Just (ToolTimeoutFileConfig (Just 120) (Just 600) (Just 3)
                                (Just 2000000) (Just 2.0) (Just 5000000)
@@ -409,11 +403,6 @@ serveSource, tuiSource, accessControlSource :: Text
 serveSource = TE.decodeUtf8 $(embedFile "src/Seal/Command/Serve.hs")
 tuiSource = TE.decodeUtf8 $(embedFile "src/Seal/Tui.hs")
 accessControlSource = TE.decodeUtf8 $(embedFile "src/Seal/Command/AccessControl.hs")
-
--- | The package root at compile time. Embedding it keeps the staleness checks
--- independent of the test process's working directory (other specs move it).
-buildRoot :: FilePath
-buildRoot = $((litE . stringL) =<< TH.runIO getCurrentDirectory)
 
 -- | Key names of the template's /active/ assignment lines: not a comment, not
 -- a table header.

@@ -67,6 +67,13 @@ const turn = (state: string, outcome: string | null = null) =>
   ({ type: 'activity', sessionId: 's1', activity: { kind: 'turn', turnId: 't', state, outcome } }) as Frame
 const groupsOf = (l: Lists | undefined) => ({ working: l?.workingSessionIds, failed: l?.failedSessionIds ?? [], needsYou: l?.needsYouSessionIds })
 
+it('the connect-time status frame does not replace the REST-loaded lists', async () => {
+  const { lists, push } = following(async () => ({ ok: true, value: { ...empty, needsYouSessionIds: ['kept'] } }))
+  await tick()
+  push({ type: 'lists-status' } as Frame)
+  expect(lists.get().data?.needsYouSessionIds).toEqual(['kept'])
+})
+
 it('turn frames move their session at once: starting or running joins Working, ending leaves it', async () => {
   const { lists, push } = following(async () => ({ ok: true, value: empty }))
   await tick()

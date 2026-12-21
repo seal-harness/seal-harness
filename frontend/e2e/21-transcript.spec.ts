@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { test, expect } from './fixtures'
+import { chooseDetail, test, expect } from './fixtures'
 import { openSession } from './sameFacts'
 
 type Entry = { id: string; direction: string; payload: { content?: { type: string; id?: string; name?: string }[] } }
@@ -30,7 +30,10 @@ const transcript = (page: Page) => page.getByRole('region', { name: 'Messages' }
 
 test('what the agent shows the person is a message; thinking, the system prompt and the tools can be opened', async ({ page }) => {
   const id = await session(page, 'think: the plan', 'show: **Look** at the plan')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   const t = transcript(page)
 
   // The person's own message says "show:"; the agent's shows the text alone, as Markdown.
@@ -39,13 +42,27 @@ test('what the agent shows the person is a message; thinking, the system prompt 
   await expect(shown.locator('strong')).toHaveText('Look')
 
   // Closed, the box previews the first line of the thought; opened, it shows all of it.
+  // Position 3 already opens this, so the toggle is exercised the other way: close it, assert
+  // it is really gone, then reopen. Without the closed-state assertion this would pass with a
+  // dead control.
   const thought = t.getByRole('button', { name: /^Thinking\s+Thinking about the plan/ })
+  await expect(thought).toHaveAttribute('aria-expanded', 'true')
   await thought.click()
-  await expect(t).toContainText('Thinking about the plan')
+  await expect(thought).toHaveAttribute('aria-expanded', 'false')
+  // Scoped to this block's own region, not the whole transcript: the same words also appear
+  // in the system prompt's body, so a page-wide "not" would never be true.
+  await expect(t.locator('p').filter({ hasText: 'Thinking about the plan' })).toHaveCount(0)
+  await thought.click()
+  await expect(t.locator('p').filter({ hasText: 'Thinking about the plan' })).toHaveCount(1)
 
   const system = t.getByRole('group', { name: 'System prompt' })
   await expect(system).toBeVisible()
-  await system.getByRole('button', { name: /System prompt/ }).click()
+  const sysToggle = system.getByRole('button', { name: /System prompt/ })
+  await expect(sysToggle).toHaveAttribute('aria-expanded', 'true')
+  await sysToggle.click()
+  await expect(sysToggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(system.locator('pre')).toHaveCount(0)
+  await sysToggle.click()
   await expect(system.locator('pre')).not.toBeEmpty()
   const tools = t.getByRole('group', { name: 'Tools' })
   await expect(tools.getByRole('button', { name: /Tools \d+ tools: / })).toContainText('SHOW_HUMAN')
@@ -53,9 +70,25 @@ test('what the agent shows the person is a message; thinking, the system prompt 
 
 test("a step's whole input shows; a message's entry shows as recorded, as a tree or as text, and Escape closes it", async ({ page }) => {
   const id = await session(page, 'tool: look around')
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
   const t = transcript(page)
-  await t.getByRole('button', { name: /2 steps/ }).click()
+  // Position 3 already opens the steps row and each step's input, so both toggles are exercised
+  // the other way — close, assert it is gone, reopen — which still proves they work.
+  const stepsToggle = t.getByRole('button', { name: /2 steps/ })
+  await expect(stepsToggle).toHaveAttribute('aria-expanded', 'true')
+  await stepsToggle.click()
+  await expect(stepsToggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(t.getByRole('listitem')).toHaveCount(0)
+  await stepsToggle.click()
+  await expect(t.getByRole('listitem').first()).toBeVisible()
+  const inputToggle = t.getByRole('listitem').filter({ hasText: 'NO_SUCH_TOOL' }).getByRole('button', { name: /Hide input|Show input/ })
+  if ((await inputToggle.textContent())?.includes('Hide')) {
+    await inputToggle.click()
+    await expect(t.getByLabel('Input of NO_SUCH_TOOL')).toHaveCount(0)
+  }
   await t.getByRole('listitem').filter({ hasText: 'NO_SUCH_TOOL' }).getByRole('button', { name: 'Show input' }).click()
   await expect(t.getByLabel('Input of NO_SUCH_TOOL')).toContainText('"path": "nothing"')
 
@@ -90,7 +123,7 @@ test('a link to a message or a step opens the session there, marked; Copy link p
   await expect(reply).toHaveClass(/is-target/)
 
   const call = (await entriesOf(page, id)).flatMap((e) => e.payload.content ?? []).find((b) => b.name === 'NO_SUCH_TOOL')
-  await page.goto(`/sessions/${id}?ui=new#tc-${call!.id}`)
+  await page.goto(`/sessions/${id}#tc-${call!.id}`)
   const step = t.getByRole('listitem').filter({ hasText: 'NO_SUCH_TOOL' })
   await expect(step).toHaveClass(/is-target/)
   await expect(step).toBeInViewport()
@@ -101,9 +134,12 @@ test('Go to start takes the reader to the first message of a long session, loadi
   test.setTimeout(120_000)
   const id = await session(page, ...Array.from({ length: 27 }, (_, i) => `message ${i + 1}`))
   await page.setViewportSize({ width: 1200, height: 600 })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   const t = transcript(page)
+  // Wait for the rows before choosing a position: the control is in the page head as soon as
+  // that renders, but folding before the transcript has loaded folds nothing.
   await expect(t.getByRole('article').last()).toContainText('message 27')
+  await chooseDetail(page, 3)
   await page.getByRole('button', { name: 'Go to start' }).click()
   await expect(t.getByText('message 1', { exact: true })).toBeInViewport()
   await expect(page.getByText('Start of session')).toBeVisible()

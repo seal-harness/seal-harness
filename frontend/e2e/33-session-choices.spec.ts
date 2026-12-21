@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import { FAKE_MODEL } from './fake-ollama'
-import { test, expect } from './fixtures'
+import { chooseDetail, test, expect } from './fixtures'
 import { REPO_AGENT_TEXT, serveGitRepo } from './gitRepo'
 
 /** What a person chooses for a session is what it keeps: its agent, its agent file, its machine. */
@@ -46,7 +46,7 @@ async function startWithRepo(page: Page, text: string, url = repo.url) {
 test('repository + an agent chosen from Settings: the chosen agent is used, not agents.md', async ({ page }) => {
   const chosen = 'You are the agent chosen for this session.'
   await withAgent(page, chosen, async (agent) => {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await page.getByRole('combobox', { name: 'Agent' }).selectOption(agent)
     await startWithRepo(page, `prompt-has: ${chosen} | ${REPO_AGENT_TEXT} | ${Date.now()}`)
     await expect(promptRow(page)).toContainText(`${chosen}=yes; ${REPO_AGENT_TEXT}=no`)
@@ -57,7 +57,7 @@ test('repository + an agent chosen from Settings: the chosen agent is used, not 
 test('a repository without .agents still offers the agents from Settings, and the one chosen is used', async ({ page }) => {
   const chosen = 'You are the Settings agent for a bare repository.'
   await withAgent(page, chosen, async (agent) => {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await page.getByRole('combobox', { name: 'Repository' }).fill(bare.url)
     await expect(page.getByRole('combobox', { name: 'Branch' })).toBeVisible()
     const picker = page.getByRole('combobox', { name: 'Agent' })
@@ -73,7 +73,7 @@ test('a repository without .agents still offers the agents from Settings, and th
 test('repository + nothing chosen uses agents.md', async ({ page }) => {
   const usual = 'You are the usual default agent.'
   await withAgent(page, usual, async () => {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await startWithRepo(page, `prompt-has: ${usual} | ${REPO_AGENT_TEXT} | ${Date.now()}`)
     await expect(promptRow(page)).toContainText(`${usual}=no; ${REPO_AGENT_TEXT}=yes`)
     expect((await listed(page, sessionId(page)))?.agent).toMatch(/agents-md$/)
@@ -83,7 +83,7 @@ test('repository + nothing chosen uses agents.md', async ({ page }) => {
 test('repository + None: the session runs without an agent, not even the repository\'s', async ({ page }) => {
   const usual = 'You are the usual default agent.'
   await withAgent(page, usual, async () => {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await page.getByRole('combobox', { name: 'Agent' }).selectOption({ label: 'None' })
     await startWithRepo(page, `prompt-has: ${usual} | ${REPO_AGENT_TEXT} | ${Date.now()}`)
     await expect(promptRow(page)).toContainText(`${usual}=no; ${REPO_AGENT_TEXT}=no`)
@@ -95,7 +95,7 @@ test('an empty session that uses an agent file still shows the file after a relo
   const id = (await (await page.request.post('/api/sessions/new', { data: {} })).json()).session_id as string
   expect((await page.request.put(`/api/sessions/${id}/prompt`, { data: { prompt: 'You answer in one line.', name: 'drop.md' } })).ok()).toBe(true)
   for (const visit of ['open', 'reload']) {
-    if (visit === 'open') await page.goto(`/sessions/${id}?ui=new`)
+    if (visit === 'open') await page.goto(`/sessions/${id}`)
     else await page.reload()
     const setup = page.getByRole('region', { name: 'Session setup' })
     const picker = setup.getByRole('combobox', { name: 'Agent' })
@@ -114,7 +114,7 @@ test('a session started on the default machine stays there when the default chan
   const name = `e2e-stay-${Date.now()}`
   expect((await page.request.post('/api/machines', { data: { name, host: 'stay.example.invalid', user: 'seal', workspace: '/srv/seal' } })).status()).toBe(201)
   try {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     const picker = page.getByRole('combobox', { name: 'Machine' })
     await expect(picker.locator('option').first()).toHaveText('Default (local)')
     await message(page).fill(`Stay here ${Date.now()}`)
@@ -124,11 +124,14 @@ test('a session started on the default machine stays there when the default chan
     expect((await listed(page, id))?.machine).toBe('local')
 
     expect((await page.request.put('/api/machines/default', { data: { name } })).ok()).toBe(true)
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await expect(page.getByRole('combobox', { name: 'Machine' }).locator('option').first()).toHaveText(`Default (${name})`)
     expect((await listed(page, id))?.machine).toBe('local')
 
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
     const replies = page.getByRole('region', { name: 'Messages' }).getByRole('article')
     await expect(replies).toHaveCount(2)
     await replies.nth(1).getByRole('link', { name: 'Branch session from here' }).click()

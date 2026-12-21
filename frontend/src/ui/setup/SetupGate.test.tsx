@@ -35,7 +35,8 @@ it('a key whose test did not pass is not called connected, and setup can only co
     if (req.path === '/api/providers/anthropic/test') return { status: 200, body: { ok: false, error: 'HTTP 401 Unauthorized' } }
     return { status: 200, body: {} }
   })
-  fireEvent.click(await screen.findByRole('button', { name: 'Continue with Anthropic' }))
+  // One page now: choosing the provider and connecting it are the same step.
+  fireEvent.click(await screen.findByRole('radio', { name: /Anthropic/ }))
   fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-secret' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save and test' }))
   expect(await screen.findByText('Anthropic did not pass the test')).toBeInTheDocument()
@@ -49,7 +50,7 @@ it('a key whose test did not pass is not called connected, and setup can only co
 
 it('coming back to the window does not read the setup state again', async () => {
   const fake = show(() => ({ status: 200, body: setupBody(false) }))
-  expect(await screen.findByRole('button', { name: 'Continue with Anthropic' })).toBeInTheDocument()
+  expect(await screen.findByRole('radiogroup', { name: 'Model provider' })).toBeInTheDocument()
   const reads = () => fake.seen.filter((r) => r.path === '/api/setup').length
   const before = reads()
   fireEvent.focus(window)
@@ -89,4 +90,62 @@ it('when the default could not be saved, Seal says so and stays on setup', async
 it('the provider list names the model each provider would use', async () => {
   show(() => ({ status: 200, body: { ...setupBody(false), providers: [{ ...anthropic, model: 'claude-opus-4-8' }] } }))
   expect(await screen.findByText('claude-opus-4-8')).toBeInTheDocument()
+})
+
+// ---------- the rail's line for the provider step (B7) ----------
+//
+// One function now says what three used to. It is module-private to this file's
+// component, so it is exercised through the rail the gate renders — not through
+// ProviderStep, which cannot reach it.
+//
+// The rail renders once a step is done, so each case drives the flow to the
+// completion page and reads the Provider row's hint from there.
+
+it('a rejected key, an unreachable provider and a throttled test read differently in the rail', async () => {
+  // Driven through the page's own button, so the state is the flow's, not a prop.
+  const run = async (answer: unknown) => {
+    const fake = show((req) => {
+      if (req.path === '/api/setup') return { status: 200, body: { ...setupBody(false), providers: [{ ...anthropic, configured: true, isDefault: false }] } }
+      if (req.path.startsWith('/api/providers/') && req.path.endsWith('/test')) return { status: 200, body: answer }
+      return { status: 200, body: {} }
+    })
+    fireEvent.click(await screen.findByRole('radio', { name: /Anthropic/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Use Anthropic and test/ }))
+    await screen.findByRole('button', { name: /Continue anyway|Finish setup/ })
+    return fake
+  }
+  // Rejected: a failure, said in the rail.
+  await run({ ok: false, cause: 'provider-key-rejected', models: null })
+  expect(await screen.findByText('Key rejected')).toBeInTheDocument()
+
+  // Unreachable: also a failure, and the key is named as saved.
+  await run({ ok: false, cause: 'provider-timeout', models: null })
+  expect(await screen.findByText(/Couldn’t reach it/)).toBeInTheDocument()
+})
+
+it('a throttled test is not a failure: the rail says "not tested", never "rejected"', async () => {
+  show((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: { ...setupBody(false), providers: [{ ...anthropic, configured: true, isDefault: false }] } }
+    if (req.path.startsWith('/api/providers/') && req.path.endsWith('/test')) return { status: 200, body: { ok: false, cause: 'provider-rate-limited', models: null } }
+    return { status: 200, body: {} }
+  })
+  fireEvent.click(await screen.findByRole('radio', { name: /Anthropic/ }))
+  fireEvent.click(screen.getByRole('button', { name: /^Use Anthropic and test/ }))
+  expect(await screen.findByRole('button', { name: 'Finish setup (key not tested)' })).toBeInTheDocument()
+  expect(screen.queryByText('Key rejected')).toBeNull()
+})
+
+it('a passing test offers Finish setup, and the step is still current until it is left', async () => {
+  show((req) => {
+    if (req.path === '/api/setup') return { status: 200, body: { ...setupBody(false), providers: [{ ...anthropic, configured: true, isDefault: false }] } }
+    if (req.path.startsWith('/api/providers/') && req.path.endsWith('/test')) return { status: 200, body: { ok: true, cause: null, models: 38, verified: true, latencyMs: 212 } }
+    return { status: 200, body: {} }
+  })
+  fireEvent.click(await screen.findByRole('radio', { name: /Anthropic/ }))
+  fireEvent.click(screen.getByRole('button', { name: /^Use Anthropic and test/ }))
+  expect(await screen.findByRole('button', { name: 'Finish setup' })).toBeInTheDocument()
+  // The rail's provider row is where the person still is, so it says so.
+  const rail = screen.getByRole('list', { name: 'Setup steps' })
+  expect(rail).toHaveTextContent('Choose a provider')
+  expect(rail).not.toHaveTextContent('Connect it')
 })

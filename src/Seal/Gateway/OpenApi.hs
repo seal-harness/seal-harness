@@ -170,6 +170,9 @@ openApiMeta = \case
   RouteMachineDefault -> api (match "machines" ./ match "default" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteMachineUpdate -> api (match "machines" ./ capture oaText ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteMachineDelete -> api (match "machines" ./ capture oaText ./ end) qend bodyless (resp (one ffBody)) M.delete
+  RouteMachineKeyCreate -> api (match "machines" ./ capture oaText ./ match "key" ./ end) qend bodyless (resp (one ffBody)) M.post
+  RouteMachineKeyDiscard -> api (match "machines" ./ capture oaText ./ match "key" ./ capture oaText ./ end) qend bodyless (resp (one ffBody)) M.delete
+  RouteMachineKeyClassify -> api (match "machines" ./ match "key" ./ match "classify" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
 
 -- | Prefix a path with @match "api"@ so the rendered OpenAPI paths include the
 -- @\/api@ prefix the client sees (the gateway strips it before dispatching to

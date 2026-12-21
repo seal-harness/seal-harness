@@ -20,7 +20,7 @@
 set -euo pipefail
 
 REPO="seal-harness/seal-harness"
-VERSION=""                 # empty means the rolling `latest` tag
+VERSION=""                 # empty means "resolve the newest release"
 MODIFY_PATH=1
 LOCAL_TARBALL=""           # install from a local artifact instead of a release
 
@@ -53,7 +53,9 @@ Usage: install.sh [options]
 
 Options:
   --version <v>       Install a specific release version (e.g. 0.1.0).
-                      Default: the rolling `latest` build.
+                      Default: the newest published release.
+                      There is no rolling/nightly channel. To run unreleased
+                      code from main, build it from source (see the README).
   --no-modify-path    Do not touch shell config files; print the PATH line
                       to add instead.
   --from-tarball <p>  Install from a local .tar.gz instead of downloading.
@@ -123,20 +125,54 @@ detect_platforms() {
 }
 
 # ── release URL ────────────────────────────────────────────────────────────
-# `latest` is a prerelease tag, so the /releases/latest/download/ redirect does
-# not apply — it resolves to the newest *non*-prerelease, which may not exist.
-# Addressing the tag explicitly works for both the rolling and versioned cases.
+# Every release is a versioned tag (`v<version>`) or a pre-release tag
+# (`beta-0`, `rc-0.1.0`, ...). There is deliberately no rolling `latest`
+# tag any more: it rebuilt on every push to main, which meant a musl
+# cross-compile on every CI run for a channel nobody could verify. Releasing
+# is now an explicit act (push a tag), so this script must *discover* the
+# newest release when the caller did not name one.
+#
+# Uses the GitHub API rather than /releases/latest/download/, because that
+# redirect resolves only to the newest *non*-prerelease and this project's
+# releases are prereleases while it is pre-1.0.
+resolve_newest_tag() {
+  local url="https://api.github.com/repos/${REPO}/releases"
+  local json tag
+  # Pick the first (newest) release that is not a draft; pre-releases count,
+  # since every release this project publishes is currently a pre-release.
+  json="$(curl -fsSL --retry 3 --retry-delay 1 \
+            -H 'Accept: application/vnd.github+json' "$url" 2>/dev/null)" \
+    || return 1
+  # No jq dependency: the tag_name is the first "tag_name" field of each
+  # element, and the API returns newest-first order. The retired rolling
+  # `latest` tag is filtered out — it is not a version and must never be
+  # selected as "the newest release".
+  tag="$(printf '%s' "$json" \
+    | tr ',' '\n' \
+    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    | grep -vx 'latest' \
+    | head -1)"
+  [ -n "$tag" ] || return 1
+  printf '%s' "$tag"
+}
+
 release_base() {
-  local tag="${VERSION:-latest}"
+  local tag="$VERSION"
+  if [ -z "$tag" ]; then
+    tag="$(resolve_newest_tag)" || die \
+      "could not determine the newest release from the GitHub API.
+Pass --version explicitly, e.g. --version 0.1.0, or check your network."
+    info "Newest release: ${tag}" >&2
+  fi
   case "$tag" in
     v*) tag="${tag#v}" ;;
   esac
-  # A versioned release tags itself `v<version>`; the rolling one is `latest`.
-  if [ -n "$VERSION" ]; then
-    echo "https://github.com/${REPO}/releases/download/v${tag}"
-  else
-    echo "https://github.com/${REPO}/releases/download/latest"
-  fi
+  # Pre-release tags (beta-*, rc-*, alpha-*) publish under their own name;
+  # stable ones under `v<version>`.
+  case "$tag" in
+    beta-*|alpha-*|rc-*) echo "https://github.com/${REPO}/releases/download/${tag}" ;;
+    *)                   echo "https://github.com/${REPO}/releases/download/v${tag}" ;;
+  esac
 }
 
 # ── tooling ────────────────────────────────────────────────────────────────
@@ -165,7 +201,13 @@ command -v curl >/dev/null 2>&1 || die "curl is required but was not found"
 command -v tar  >/dev/null 2>&1 || die "tar is required but was not found"
 
 PLATFORM="$(detect_platforms)"
-BASE="$(release_base)"
+# A local tarball needs no release at all, so do not require the network or a
+# published release to resolve one. (This is the offline/test path.)
+if [ -n "$LOCAL_TARBALL" ]; then
+  BASE=""
+else
+  BASE="$(release_base)"
+fi
 
 info "Installing seal for ${PLATFORM}${VERSION:+ (version ${VERSION})}"
 
@@ -184,10 +226,10 @@ else
     || die "could not download checksums from $BASE — check that the release exists"
 
   # Pick the asset for this platform. The checksums file is the source of truth
-  # for the exact asset name: the rolling release calls it
-  # seal-aarch64-darwin.tar.gz while a versioned one calls it
+  # for the exact asset name: a pre-release tag like beta-0 calls it
+  # seal-0-aarch64-darwin.tar.gz while a stable one calls it
   # seal-0.1.0-aarch64-darwin.tar.gz. Matching on the platform suffix handles
-  # both, so this script does not need to know which channel it is talking to.
+  # both, so this script does not need to know the tag's shape.
   ASSET=""
   EXPECTED=""
   # Candidates in preference order. Rosetta already resolves to aarch64 inside

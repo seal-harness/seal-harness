@@ -23,7 +23,7 @@ it('names a model with its provider', () => {
   expect(choiceLabel({ provider: 'mockai', model: 'mock-gpt' })).toBe('mock-gpt · mockai')
 })
 
-it("labels Ollama's readiness the way the old app did", () => {
+it("labels Ollama's readiness as the server reports it", () => {
   expect(readinessLabel('ready', 1)).toBe('Ready · 1 Model')
   expect(readinessLabel('ready', 3)).toBe('Ready · 3 Models')
   expect(readinessLabel('ready', null)).toBe('Ready')

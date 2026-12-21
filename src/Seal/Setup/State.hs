@@ -64,9 +64,9 @@ data SetupStep = SetupStep
   , stDetail   :: Maybe Text
     -- ^ Path-free: tilde form at most. Never a secret or a credential value.
   , stActions  :: [Text]
-    -- ^ @create@ | @resume@ | @reopen@ | @recheck@ | @configure@.
-    -- @configure@ renders no action-bar button (the provider step has its own
-    -- inline form); the rest map to buttons.
+    -- ^ @create@ | @resume@ | @reopen@ | @recheck@ | @configure@ |
+    -- @use-key@ | @start-over@. @configure@ renders no action-bar button (the
+    -- provider step has its own inline form); the rest map to buttons.
   } deriving stock (Eq, Show)
 
 -- | One row of the provider step's list. Carried on 'SetupState' so the
@@ -124,6 +124,11 @@ data SetupInputs = SetupInputs
   , siIdentityReadable   :: Maybe Bool
     -- ^ 'Nothing' = no identity recorded; @Just False@ = recorded but not a
     -- readable regular file.
+  , siKeyOpensVault      :: Maybe Bool
+    -- ^ Does the recorded identity decrypt the vault file? 'Nothing' = not
+    -- determined (no key, no vault file, or a YubiKey whose probe would need a
+    -- touch); @Just False@ = readable key that does not open this file. This is
+    -- the fact #431 was missing: the other three vault inputs are proxies.
   , siHome               :: FilePath
     -- ^ The user's home directory, the base for the tilde form a detail may
     -- show. 'emptySetupInputs' guesses it as the seal home's parent, which is
@@ -137,6 +142,15 @@ data SetupInputs = SetupInputs
     -- an action: 'deriveSetupState' is already in 'IO', and threading a value
     -- keeps 'providerCards' pure. The stub default is 'RdPending', so no
     -- existing test touches the network.
+  , siRepoCount :: Int
+    -- ^ How many repositories @repos.toml@ holds. Read by the handler from the
+    -- existing 'RepoRegistryHandle'; 0 in 'emptySetupInputs'. A count, not the
+    -- list: this module stays pure and cannot leak a repository's URL.
+  , siRepoProblem :: Bool
+    -- ^ True when the registry could not be read at all — unparseable, or an
+    -- IO failure — so the step says "cannot be read" rather than falsely
+    -- saying "none yet". A flag, not a summary: a toml parse error can embed a
+    -- source line, and the advice is the same either way.
   }
 
 -- | An "empty install": no config files on disk, no handle, no vault, no
@@ -150,6 +164,9 @@ emptySetupInputs paths = SetupInputs
   , siHandle = Nothing
   , siVaultFileExists = False
   , siIdentityReadable = Nothing
+  , siKeyOpensVault = Nothing
+  , siRepoCount = 0
+  , siRepoProblem = False
   , siConfiguredProviders = pure []
   , siOllamaReadiness = RdPending
   , siHome = takeDirectory (spHome paths)
@@ -162,7 +179,8 @@ deriveSetupState inputs = do
   configured <- configuredProviderIds inputs
   let readiness = siOllamaReadiness inputs
       provider = classifyProvider inputs configured readiness
-      steps = [vault, provider]
+      repository = classifyRepository inputs
+      steps = [vault, provider, repository]
   pure SetupState
     { ssRequiredComplete = all isSatisfied steps
     , ssSteps = steps
@@ -190,10 +208,20 @@ classifyVault inputs
   -- both are wrong the operator must attach a key first, and the reverse order
   -- would give advice that cannot fix the blocker.
   | siVaultFileExists inputs, isNothing recipient =
-      pure (blockedVault "vault_file_without_key" (orphanDetail inputs) ["recheck"])
-  -- V2: the recorded identity cannot be read.
+      pure (blockedVault "vault_file_without_key" (orphanDetail inputs)
+        ["use-key", "start-over", "recheck"])
+  -- V2a: the recorded identity cannot be read. The old card offered only
+  -- "Check again", which cannot change anything; every blocked vault state now
+  -- offers at least one action that can.
   | isJust recipient, Just False <- siIdentityReadable inputs =
-      pure (blockedVault "key_file_unreadable" (identityDetail inputs) ["recheck"])
+      pure (blockedVault "key_file_unreadable" (identityDetail inputs)
+        (["use-key"] <> ["start-over" | siVaultFileExists inputs] <> ["recheck"]))
+  -- V2b: the identity is readable but does not open the vault file. Reporting
+  -- this as "ready" was #431: every proxy passed while the one fact that
+  -- matters failed.
+  | isJust recipient, Just False <- siKeyOpensVault inputs =
+      pure (blockedVault "key_no_match" (keyMismatchDetail inputs)
+        ["use-key", "start-over"])
   | otherwise = do
       locked <- handleLocked (siHandle inputs)
       pure (classifyWith locked)
@@ -241,6 +269,12 @@ identityDetail inputs =
   "security.toml names `" <> identityBasename inputs <> "`, which cannot be \
   \read. Fix ~/.seal/security.toml or re-run `/vault setup` in `seal tui`, \
   \then Re-check."
+
+keyMismatchDetail :: SetupInputs -> Text
+keyMismatchDetail _inputs =
+  "The key recorded in ~/.seal/security.toml is readable, but it does not open \
+  \the vault file on this machine. Use the key this vault was made with, or \
+  \start this vault over."
 
 identityBasename :: SetupInputs -> Text
 identityBasename inputs = case scVaultIdentity (siSecurity inputs) of
@@ -370,12 +404,44 @@ isYubiKeyVault :: SetupInputs -> Bool
 isYubiKeyVault inputs = scVaultKeyType (siSecurity inputs) == Just "yubikey"
 
 -- ---------------------------------------------------------------------------
+-- Repository step (optional — design §1.1)
+-- ---------------------------------------------------------------------------
+
+-- | The optional repository step. It is never 'stRequired', so
+-- 'ssRequiredComplete' short-circuits on @not . stRequired@ and a 'StepBlocked'
+-- row here can never trap a first-run operator in the wizard: a corrupt
+-- @repos.toml@ is a Settings problem, and the page offers the fix without
+-- demanding it.
+--
+-- Order matters: an unreadable registry is reported before the count, because
+-- a count taken from a file that did not parse is not a fact.
+classifyRepository :: SetupInputs -> SetupStep
+classifyRepository inputs
+  | siRepoProblem inputs =
+      repoStep StepBlocked "repositories_unreadable"
+        "Seal could not read its list of repositories. This is fixed in a \
+        \terminal: run `seal repo list` to see the problem. Optional: press \
+        \Not now to finish setup."
+        ["recheck"]
+  | siRepoCount inputs > 0 =
+      repoStep StepReady "repository_set_up" "Set up." []
+  | otherwise =
+      repoStep StepPending "no_repository"
+        "Optional: add a GitHub repository so sessions can clone it. You can \
+        \do this later in Settings."
+        ["configure"]
+  where
+    repoStep status code detail =
+      SetupStep repositoryStepId False status code (Just detail)
+
+-- ---------------------------------------------------------------------------
 -- Constructors
 -- ---------------------------------------------------------------------------
 
-vaultStepId, providerStepId :: Text
+vaultStepId, providerStepId, repositoryStepId :: Text
 vaultStepId = "vault"
 providerStepId = "provider"
+repositoryStepId = "repository"
 
 readyVault :: Text -> Text -> SetupStep
 readyVault code detail = SetupStep vaultStepId True StepReady code (Just detail) []

@@ -8,6 +8,7 @@ module Seal.Command.Serve
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (withMVar)
 import Control.Exception (SomeException, catch, try)
 import Control.Monad (when, filterM, void, forever)
 import Data.Foldable (for_, forM_)
@@ -22,6 +23,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.X509.CertificateStore
   (CertificateStore, listCertificates, makeCertificateStore, readCertificateStore)
+import Data.Set qualified as Set
 import Network.Connection (TLSSettings (..))
 import Network.HTTP.Client
   ( Manager, ManagerSettings (..), Request (..), defaultManagerSettings
@@ -64,7 +66,7 @@ import Seal.Channels.Cursor.Persist (loadCursorMap)
 import Seal.Channels.Loop (ChannelDeps (..), newChannelDeps, mkTabCloseNotifier)
 import Seal.Command.Call (callCommandSpec)
 import Seal.Command.Skill (skillCommandSpec)
-import Seal.Core.Types (OpName (..), sessionIdText)
+import Seal.Core.Types (OpName (..), mkSessionId, sessionIdText)
 import Seal.ISA.Dispatch (DispatchError (OpNotFound))
 import Seal.Command.New (NewDeps (..), newCommandSpec)
 import Seal.Command.Provider (ProviderRuntime (..))
@@ -104,6 +106,8 @@ import Seal.Gateway.AccessControl
   ( NewAccess (..), accessControlCredentialCount, accessControlMode
   , newAccessControlHandle, printAccessControlBannerTo )
 import Seal.Gateway.API (ApiDeps (..))
+import Seal.Gateway.MachineKeys
+  ( machineKeysLock, recoverPendingMachineKeyPromotions, sweepPendingMachineKeys )
 import Seal.Gateway.ProviderIcon (newIconCache)
 import Seal.Gateway.ToolResultPreview (newPartCache)
 import Seal.Gateway.Config
@@ -152,7 +156,9 @@ import Seal.SourceControl.AgentRegistry (AgentRegistryHandle, mkAgentRegistryHan
 import Seal.SourceControl.Registry (RepoRegistryHandle, mkRepoRegistryHandle)
 import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
 import Seal.Session.Store (SessionRuntime (..), initSessionMeta, newSession, resolveDefaultAgent, defaultSessionSelection)
-import Seal.Tabs (newPersistingTabsHandle, insertTabH, seedTabsHandle)
+import Seal.Tabs (newPersistingTabsHandle, insertTabH, seedTabsHandle, ensureTabUnlessClosed)
+import Seal.Transcript.LastTurn (sessionsWithFailedLastTurn)
+import Seal.Transcript.OpenQuestion (sessionsWaitingForAnswer)
 import Seal.Tabs.Persist (loadTabList)
 import Seal.Text.LineFile (maxScanBytes)
 import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (..))
@@ -360,6 +366,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   printAccessControlBanner paths access
   mHandle <- tryOpenVault paths secCfg logger
   ref     <- newIORef mHandle
+  -- Finish or undo any promotion a crash interrupted before serving requests.
+  withMVar machineKeysLock $ \_ -> do
+    recoverPendingMachineKeyPromotions paths mHandle
+    sweepPendingMachineKeys paths mHandle
   let rt = VaultRuntime
             { vrPaths      = paths
             , vrConfigPath = cfgPath
@@ -659,6 +669,23 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
     Just tl -> do
       kept <- filterM (sessionTabExists paths) (tlTabs tl)
       seedTabsHandle tabsH (renumberTabs kept)
+  -- Give a tab back to the sessions a person is looking at that have none: a
+  -- session waiting on an answer (or whose last turn failed) shows in Active
+  -- tabs whether or not it holds a tab, so without one its row has no id (no
+  -- chat address) and its /watch notifications read "Tab ?". The turn-start
+  -- and turn-end auto-tab calls prevent this going forward; this repairs what
+  -- was already open when the last process stopped (a question that outlived
+  -- a restart, a turn cut off mid-ask). Best-effort: a failure must not stop
+  -- the gateway.
+  (do
+      openQ <- sessionsWaitingForAnswer (sessionsRoot paths)
+      failed <- sessionsWithFailedLastTurn (sessionsRoot paths)
+      for_ (Set.toList (Set.union openQ failed)) $ \sidTxt ->
+        case mkSessionId sidTxt of
+          Left _ -> pure ()
+          Right sid -> ensureTabUnlessClosed paths tabsH KindAi sid)
+    `catch` (\e -> logIO logger WarningS
+                 (ls ("active tabs: startup repair failed: " <> T.pack (show (e :: SomeException)))))
   -- Persisting cursor store: load + seed so existing Telegram/Signal
   -- conversations re-resolve to their prior sessions (carrying the user's
   -- /model use choice) after a seal serve restart. A cursor pointing at a

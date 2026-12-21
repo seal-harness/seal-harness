@@ -37,7 +37,7 @@ test('a repository from Settings offers its branches, the default first; the one
   const asked: string[] = []
   page.on('request', (r) => { if (r.url().includes('/branches')) asked.push(new URL(r.url()).pathname) })
   await withRepos(page, [tokenRepo(id, 'ghp_e2e-readable')], async () => {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await message(page).fill(`Work on the login branch ${Date.now()}`)
     await pickRepo(page, id)
     await expect(branchBox(page)).toHaveAttribute('placeholder', 'Default (main)')
@@ -59,7 +59,7 @@ test('a repository from Settings offers its branches, the default first; the one
 test('when the branches cannot be listed the box says why in fixed words and still takes a typed name', async ({ page }) => {
   const id = `e2e-unlisted-${Date.now().toString(36)}`
   await withRepos(page, [tokenRepo(id, REJECTED_TOKEN)], async () => {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await message(page).fill(`Anything ${Date.now()}`)
     await pickRepo(page, id)
     await branchBox(page).click()
@@ -79,7 +79,7 @@ test('a deploy-key repository or an address typed in asks for no branches', asyn
   const asked: string[] = []
   page.on('request', (r) => { if (r.url().includes('/branches')) asked.push(r.url()) })
   await withRepos(page, [{ id, url: `git@github.com:acme/${id}.git`, credential: { kind: 'deploy_key', vault_key: `seal-deploy_key-${id}` }, generate_key: true }], async () => {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await pickRepo(page, id)
     await branchBox(page).click()
     await expect(branchList(page)).toContainText('Seal lists branches only for repositories that sign in with a token.')

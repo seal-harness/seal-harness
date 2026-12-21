@@ -96,7 +96,7 @@ sshPlaceholder = SshConfig
   { scHost       = either (error "test fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "test fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = either (error "test fixture") id (mkRemotePath "/srv/agent-workspace")
   }

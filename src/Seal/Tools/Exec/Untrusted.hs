@@ -19,7 +19,6 @@
 module Seal.Tools.Exec.Untrusted
   ( UntrustedExecBackend
   , mkUntrustedExecBackend
-  , untrustedBackendSshConfig
   , UntrustedExecConfig (..)
   , selectUntrustedBackend
   , selectExecBackend
@@ -71,11 +70,6 @@ enforceRemoteOnly cfg
         <> "(the local executor is absent from this binary). Set "
         <> "allow_localhost = false in ~/.seal/security.toml, or use a "
         <> "default build."
-
--- | Recover the 'SshConfig' from an 'UntrustedExecBackend' (the remote
--- executor in 4g consumes this).
-untrustedBackendSshConfig :: UntrustedExecBackend -> SshConfig
-untrustedBackendSshConfig (UntrustedExecBackend cfg) = cfg
 
 -- ---------------------------------------------------------------------------
 -- UntrustedExecConfig + the two pure select functions (4a-T2)

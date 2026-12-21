@@ -10,8 +10,9 @@ export type FailedMessage = { text: string; attachments: readonly RowAttachment[
 
 /**
  * The message of the turn that failed at `failureKey`: the person's newest
- * message before it. Null when that message isn't loaded, or another
- * failure comes first.
+ * message before it. Null when that message isn't loaded, when another
+ * failure comes first, or when the turn was opened by a message another
+ * session sent (SESSION_SEND) — that is not the reader's to send again.
  */
 export function failedMessage(rows: readonly TranscriptRow[], failureKey: string): FailedMessage | null {
   const at = rows.findIndex((r) => r.key === failureKey)
@@ -19,6 +20,9 @@ export function failedMessage(rows: readonly TranscriptRow[], failureKey: string
     const r = rows[i]!
     if (r.kind !== 'message') continue
     if (r.failed) return null
+    // Another session's message ends the search without a result: the person
+    // did not write it, so there is nothing of theirs to put back.
+    if (r.from === 'session') return null
     if (r.from === 'you') return { text: r.text, attachments: r.attachments ?? [] }
   }
   return null

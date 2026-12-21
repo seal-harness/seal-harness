@@ -30,7 +30,6 @@ module Seal.Command.New
   ( NewDeps (..)
   , newCommandSpec
   , renderNewConfirmation
-  , mintNewSession
   , NewArgs (..)
   , parseNewArgs
   , emptyNewArgs
@@ -57,8 +56,7 @@ import Seal.Config.File (RuntimeConfig)
 import Seal.Config.Paths (SealPaths)
 import Seal.Core.Types (SessionId, sessionIdText)
 import Seal.Session.Meta (SessionMeta (..))
-import Seal.Session.Store
-  ( defaultSessionSelection, newSession, resolveDefaultAgent )
+import Seal.Session.Store (newSession)
 import Seal.SourceControl.Repo (SourceRepo (..), mkRepoId, srUrl)
 import Seal.SourceControl.Registry (RepoRegistryHandle (..))
 
@@ -282,18 +280,6 @@ mintNewSessionWith args oldMeta deps =
   where
     provider = fromMaybe (smProvider oldMeta) (naProvider args)
     model    = fromMaybe (smModel oldMeta) (naModel args)
-
--- | Mint a fresh 'SessionMeta' from the config defaults (or the given
--- overrides). Used when there is no "old session" to inherit from (e.g.
--- the loop-level path on first conversation message).
-mintNewSession :: NewArgs -> NewDeps -> IO SessionMeta
-mintNewSession args deps = do
-  cfg <- ndCfg deps
-  (mAgent, mProv, mModel) <- resolveDefaultAgent (bAgentDefs (ndAgentDefs deps)) cfg
-  let (cfgProv, cfgModel) = defaultSessionSelection cfg
-      provider = fromMaybe (fromMaybe cfgProv mProv) (naProvider args)
-      model    = fromMaybe (fromMaybe cfgModel mModel) (naModel args)
-  newSession (ndPaths deps) provider model (ndChannelLabel deps) mAgent Nothing
 
 -- | Render the one-line confirmation. Names the old session + resume hint
 -- so the safety net (old session kept on disk) is user-visible, per

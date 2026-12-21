@@ -9,7 +9,7 @@ import { useAccess } from './access'
 import { useLayout } from './layout'
 
 const AREAS: { label: string; route: Route; matches: Route['page'][] }[] = [
-  { label: 'Sessions', route: { page: 'start' }, matches: ['start', 'session', 'fork', 'harness', 'tab'] },
+  { label: 'Sessions', route: { page: 'start' }, matches: ['start', 'session', 'fork', 'child', 'harness', 'tab'] },
   { label: 'Files', route: { page: 'files' }, matches: ['files'] },
   { label: 'Machines', route: { page: 'machines' }, matches: ['machines'] },
   { label: 'Settings', route: { page: 'settings' }, matches: ['settings', 'automation'] },

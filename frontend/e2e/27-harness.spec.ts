@@ -41,7 +41,7 @@ const rail = (page: Page) => page.getByRole('navigation', { name: 'Sessions', ex
 test('a harness is listed under Harnesses, opens its own page under Sessions, and Destroy takes it away', async ({ page }) => {
   const label = `e2e-harness-${Date.now()}`
   try {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await expect(rail(page)).toBeVisible()
     const index = await newHarness(page.request, label)
     // The list follows live: the new harness shows without a reload.
@@ -56,7 +56,7 @@ test('a harness is listed under Harnesses, opens its own page under Sessions, an
     await expect(main.getByText('No session associated yet.')).toBeVisible()
     await expect(main.getByRole('button', { name: 'Close tab' })).toBeVisible()
     await main.getByRole('button', { name: 'Destroy harness' }).click()
-    await expect(page).toHaveURL(/\/\?ui=new$|\/$/)
+    await expect(page).toHaveURL(/\/$/)
     await expect(row).toHaveCount(0)
     expect((await tabs(page.request)).some((t) => t.label === label)).toBe(false)
   } finally {
@@ -68,7 +68,7 @@ test('the Harnesses group closes, and opens again when a new harness appears', a
   const label = `e2e-group-${Date.now()}`
   try {
     await newHarness(page.request, label)
-    await page.goto('/?ui=new')
+    await page.goto('/')
     const group = rail(page).getByRole('button', { name: /Harnesses/ })
     await group.click()
     await expect(group).toHaveAttribute('aria-expanded', 'false')
@@ -85,8 +85,8 @@ test("today's /tab/<n> address leads to the tab's session, or to the harness's p
   const label = `e2e-tab-${Date.now()}`
   try {
     const harness = await newHarness(page.request, label)
-    await page.goto(`/tab/${harness}?ui=new`)
-    await expect(page).toHaveURL(new RegExp(`/sessions/harness/${harness}\\?ui=new`))
+    await page.goto(`/tab/${harness}`)
+    await expect(page).toHaveURL(new RegExp(`/sessions/harness/${harness}$`))
     await expect(page.getByRole('main', { name: 'Harness' }).getByRole('heading', { name: label })).toBeVisible()
 
     const id = (await (await page.request.post('/api/sessions/new', { data: {} })).json()).session_id as string
@@ -96,11 +96,11 @@ test("today's /tab/<n> address leads to the tab's session, or to the harness's p
       expect((await page.request.post('/api/tabs/new', { data: { kind: 'resume', session_id: id } })).ok()).toBe(true)
       sessionTab = (await tabs(page.request)).find((t) => t.session_id === id)
     }
-    await page.goto(`/tab/${sessionTab!.index}?ui=new`)
-    await expect(page).toHaveURL(new RegExp(`/sessions/${id}\\?ui=new`))
+    await page.goto(`/tab/${sessionTab!.index}`)
+    await expect(page).toHaveURL(new RegExp(`/sessions/${id}$`))
 
-    await page.goto('/tab/999?ui=new')
-    await expect(page).toHaveURL(/\/\?ui=new$/)
+    await page.goto('/tab/999')
+    await expect(page).toHaveURL(/\/$/)
   } finally {
     await closeAll(page.request, label)
   }

@@ -66,6 +66,33 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
         (prog : _) -> prog `shouldBe` "ssh"
         [] -> expectationFailure "ssh argv is empty"
 
+    -- B15: naming a key must make it the ONLY identity offered (#424). Without
+    -- these options the named key competes against the agent and all five
+    -- default identity files inside MaxAuthTries=6.
+    it "pins exclusivity when a key is configured" $ do
+      let cfg = sshCfg { scKey = MkSupplied "/k/id" Nothing }
+          argv = sshExecArgv cfg "echo hi"
+      argv `shouldContain` ["-i", "/k/id"]
+      checkAdjacentPair argv "IdentitiesOnly" "yes"
+      checkAdjacentPair argv "IdentityAgent" "none"
+
+    -- The other half of the rule, and the one that is a real trap: with NO key
+    -- named, IdentitiesOnly=yes suppresses the agent keys you want on macOS's
+    -- bundled ssh (SourceControl/Clone.hs:479). Exclusivity must be conditional.
+    it "does NOT pin exclusivity when no key is configured" $ do
+      let cfg = sshCfg { scKey = MkNone }
+          argv = sshExecArgv cfg "echo hi"
+      argv `shouldNotContain` ["IdentityAgent", "none"]
+      argv `shouldNotContain` ["IdentitiesOnly", "yes"]
+      argv `shouldNotContain` ["-i"]
+
+    it "pins exclusivity on the agent-forwarding variant too" $ do
+      let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
+          argv = sshExecArgvForwarding cfg "echo hi"
+      argv `shouldContain` ["-i", "/k/gen"]
+      checkAdjacentPair argv "IdentitiesOnly" "yes"
+      checkAdjacentPair argv "IdentityAgent" "none"
+
     -- The assertion is about the OPTION region, not the whole argv: the
     -- command is passed as the final argv element verbatim, so a command
     -- that happens to be the two characters "-c" (or "-A", or anything
@@ -88,6 +115,25 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
   -- -----------------------------------------------------------------------
   -- W2: opt-in -A invariant (design §5.6)
   -- -----------------------------------------------------------------------
+  describe "password auth argv" $ do
+    it "uses password-only options, BatchMode=no, and no -i" $ do
+      let cfg = sshCfg { scKey = MkPassword "machine-password:web" }
+          argv = sshExecArgv cfg "echo hi"
+      checkAdjacentPair argv "BatchMode" "no"
+      checkAdjacentPair argv "PreferredAuthentications" "password"
+      checkAdjacentPair argv "PubkeyAuthentication" "no"
+      checkAdjacentPair argv "NumberOfPasswordPrompts" "1"
+      argv `shouldSatisfy` notElem "-i"
+      argv `shouldSatisfy` elem "--"
+
+    it "does not forward an agent for a password machine" $ do
+      let cfg = sshCfg { scKey = MkPassword "machine-password:web" }
+      "-A" `notElem` sshExecArgvForwarding cfg "git fetch"
+
+    it "keeps BatchMode=yes for key machines" $ do
+      let cfg = sshCfg { scKey = MkGenerated "/k" "vk" }
+      checkAdjacentPair (sshExecArgv cfg "echo hi") "BatchMode" "yes"
+
   describe "sshExecArgv opt-in -A invariant (W2)" $ do
 
     it "sshExecArgv (non-credential ops) contains NO -A" $ do
@@ -219,6 +265,40 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       let allText = T.unlines lines_
       allText `shouldSatisfy` ("[exit code: 1]" `T.isInfixOf`)
 
+    -- The old warning named only the classified constructor, which is why a
+    -- failure whose real cause was in ssh's stderr looked like a dead network.
+    -- The diagnostic line must carry exit code, ssh argv, and the stderr text.
+    it "warning on exit 255 includes exit code, argv, and ssh's stderr" $ do
+      (_, lines_) <- withCaptureGlobalLogger'
+        (runRealSh 255 "" "ssh: connect to host b.example.com port 22: Connection timed out")
+      let allText = T.unlines lines_
+      allText `shouldSatisfy` ("ExecRemoteUnreachable" `T.isInfixOf`)
+      allText `shouldSatisfy` ("exit=255" `T.isInfixOf`)
+      allText `shouldSatisfy` ("Connection timed out" `T.isInfixOf`)
+      allText `shouldSatisfy` ("ssh=" `T.isInfixOf`)
+
+    it "warning on exit 127 includes exit code and stderr" $ do
+      (_, lines_) <- withCaptureGlobalLogger' (runRealSh 127 "" "ssh: not found on PATH")
+      let allText = T.unlines lines_
+      allText `shouldSatisfy` ("exit=127" `T.isInfixOf`)
+      allText `shouldSatisfy` ("not found on PATH" `T.isInfixOf`)
+
+    it "logs the launch error when the child cannot be started" $ do
+      (res, lines_) <- withCaptureGlobalLogger'
+        (runRemote mkRealRemoteRunner ["/nonexistent/seal-test-ssh-binary"])
+      res `shouldBe` Left ExecRemoteUnreachable
+      let allText = T.unlines lines_
+      allText `shouldSatisfy` ("ExecRemoteUnreachable" `T.isInfixOf`)
+      allText `shouldSatisfy` ("could not launch" `T.isInfixOf`)
+      allText `shouldSatisfy` ("seal-test-ssh-binary" `T.isInfixOf`)
+
+    it "redacts secret-shaped material from logged ssh stderr" $ do
+      (_, lines_) <- withCaptureGlobalLogger'
+        (runRealSh 255 "" "fatal: Authorization: Bearer ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+      let allText = T.unlines lines_
+      allText `shouldSatisfy` ("[redacted]" `T.isInfixOf`)
+      allText `shouldNotSatisfy` ("ghp_abcdefghijklmnop" `T.isInfixOf`)
+
     it "does NOT log on success (exit 0)" $ do
       (_, lines_) <- withCaptureGlobalLogger' (runRealSh 0 "ok" "")
       lines_ `shouldBe` []
@@ -327,7 +407,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = either (error "fixture") id (mkRemotePath "/srv/agent-workspace")
   }

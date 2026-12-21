@@ -13,7 +13,7 @@ async function fixture(home: string): Promise<string> {
   return dir
 }
 
-const filesUrl = (path: string) => `/files?ui=new&path=${encodeURIComponent(path)}`
+const filesUrl = (path: string) => `/files?path=${encodeURIComponent(path)}`
 const BLOCKED = "Seal doesn't show this location."
 
 async function openFolder(page: Page, dir: string) {
@@ -71,7 +71,7 @@ test("the session's files panel words a refusal and a gateway failure, never the
   })
   await page.route('**/api/files/content?*', (route) =>
     route.fulfill({ status: 500, json: { error: 'exec error: Host key verification failed (/home/u/.ssh/known_hosts)' } }))
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   await page.getByRole('button', { name: 'Files', exact: true }).click()
   const panel = page.getByRole('complementary', { name: "Files in this session's working copy" })
   await panel.getByRole('button', { name: /README\.md/ }).click()

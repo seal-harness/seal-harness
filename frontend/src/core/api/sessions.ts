@@ -1,7 +1,7 @@
 import type { Ports } from '../ports'
 import { arr, DecodeError, nullable, num, obj, str } from '../decode'
 import type { SendReply } from '../sessions/commands'
-import { lists, type Lists } from '../wire/session'
+import { lists, type Lists, type SessionMark } from '../wire/session'
 import { request, type Result } from './client'
 
 export const getLists = (ports: Ports): Promise<Result<Lists>> =>
@@ -62,6 +62,13 @@ export const listProviderModels = (ports: Ports): Promise<Result<ProviderModels[
 /** Archive a session, or bring it back. */
 export const setArchived = (ports: Ports, sessionId: string, archived: boolean): Promise<Result<unknown>> =>
   request(ports, { method: 'PUT', path: `/api/sessions/${encodeURIComponent(sessionId)}/archived`, body: { archived } }, (v) => v)
+
+/**
+ * Set a session's mark. Seal closes the session's tab itself for a non-active
+ * mark, so this is the one request.
+ */
+export const setMark = (ports: Ports, sessionId: string, mark: SessionMark): Promise<Result<unknown>> =>
+  request(ports, { method: 'PUT', path: `/api/sessions/${encodeURIComponent(sessionId)}/mark`, body: { mark } }, (v) => v)
 
 /** Whether the session has a turn running, from its state route. */
 export const getTurnRunning = (ports: Ports, sessionId: string): Promise<Result<boolean>> =>

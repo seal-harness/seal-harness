@@ -33,7 +33,7 @@ export function LinkField({ replacing, onUse }: { replacing: boolean; onUse: (to
       <div className="row-12">
         <input id={id} className="input grow" type="text" autoComplete="off" spellCheck={false} value={text}
           placeholder="Paste what seal access-control enroll printed" aria-describedby={`${id}-hint`} onChange={(e) => setText(e.target.value)} />
-        <button type="submit" className="btn btn-sm" disabled={!token}>Use it</button>
+        <button type="submit" className="btn" disabled={!token}>Use it</button>
       </div>
       <span className="hint" id={`${id}-hint`}>{replacing
         ? 'Replaces the link this page was opened with.'
@@ -49,7 +49,7 @@ export function LinkReceived({ onUse }: { onUse: (token: string) => void }) {
   return (
     <p className="hint">
       Enrolment link received. There is nothing to type.{' '}
-      <button type="button" className="btn btn-sm btn-quiet" onClick={() => setReplacing(true)}>Use a different link</button>
+      <button type="button" className="btn" onClick={() => setReplacing(true)}>Use a different link</button>
     </p>
   )
 }

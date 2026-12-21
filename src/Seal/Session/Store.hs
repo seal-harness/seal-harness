@@ -6,14 +6,18 @@
 -- between the /session and /model commands and the chat handler.
 module Seal.Session.Store
   ( formatSessionId
+  , writeJsonFileAtomic
   , newSession
   , newSessionMeta
   , saveSessionMeta
+  , saveSessionMetaAt
   , saveChildSessionMeta
   , listSessions
   , listArchivedSessions
   , listChildSessions
   , updateSessionArchived
+  , updateSessionMark
+  , reactivateForMessage
   , defaultSessionSelection
   , resolveDefaultAgent
   , initSession
@@ -21,7 +25,6 @@ module Seal.Session.Store
   , updateSessionAgent
   , updateSessionSystemOverride
   , updateSessionDescription
-  , updateSessionRepoUrl
   , updateSessionRepo
   , updateSessionSealFrontMatter
   , autoBindRepoAgent
@@ -30,7 +33,7 @@ module Seal.Session.Store
   ) where
 
 import Control.Monad (filterM, forM, forM_, unless, when)
-import Data.Aeson (encode)
+import Data.Aeson (ToJSON, encode)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef)
 import Data.List (sortOn)
@@ -53,9 +56,10 @@ import Seal.Agent.Def.Backend (AgentDefBackend (..), workdirAgentDefBackend)
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText, mkAgentDefId)
 import Seal.Config.File (RuntimeConfig (..))
 import Seal.Config.Paths
-  ( SealPaths, agentSessionDir, sessionArchivedMarkerPath
-  , sessionMetaPath, sessionsRoot )
-import Seal.Core.Types (ModelId (..), SessionId, mkSessionId)
+  ( SealPaths, SessionLocation (..), locateSession, sessionArchivedMarkerPath
+  , sessionDir, sessionMetaPath, sessionsRoot )
+import Seal.Session.Mark (SessionMark (..), readSessionMark, writeSessionMark)
+import Seal.Core.Types (ModelId (..), SessionId, mkSessionId, sessionIdText)
 import Seal.Providers.Registry (resolveDefaultModelForName)
 import Seal.Config.Machines (MachineName)
 import Seal.Session.Meta (SessionMeta (..))
@@ -126,8 +130,30 @@ newSession paths provider model channel mAgent mMachine = do
 -- so concurrent saves from multiple threads (channel loop + gateway API +
 -- /model command) don't collide on a shared @.tmp@ path ("resource busy"
 -- / "does not exist" rename race). The rename is atomic on POSIX.
+-- | Persist a session's @session.json@ to a directory the CALLER resolved.
+--
+-- Use this when the directory is already known (e.g. a nested session's real
+-- home, from 'locateSession'). 'writeMetaFileAtomic' does
+-- @createDirectoryIfMissing True dir@ on whatever path it is handed, so passing
+-- a path derived from a bare 'SessionId' creates a phantom directory — which is
+-- exactly how @state/sessions/<nested-sid>/@ came to exist behind session
+-- 20261213-194258-599.
+saveSessionMetaAt :: FilePath -> SessionMeta -> IO ()
+saveSessionMetaAt dir = writeMetaFileAtomic (dir </> "session.json")
+
+-- | Persist a session's @session.json@, LOCATING its directory first.
+--
+-- 'sessionDir' is correct only for a top-level session; a nested one lives
+-- under an ancestor's @agents/@ tree. This resolves the real directory, so the
+-- ~20 existing call sites become correct without changing.
 saveSessionMeta :: SealPaths -> SessionMeta -> IO ()
-saveSessionMeta paths meta = writeMetaFileAtomic (sessionMetaPath paths (smId meta)) meta
+saveSessionMeta paths meta = do
+  loc <- locateSession paths (smId meta)
+  let dir = case loc of
+        Located d -> d
+        -- A brand-new session has no directory yet: the formula is right.
+        _         -> sessionDir paths (smId meta)
+  saveSessionMetaAt dir meta
 
 -- | Persist a child (sub-agent) session's @session.json@ under
 -- @sessions\/\<parent\>\/agents\/\<child\>@ atomically. The same
@@ -135,9 +161,18 @@ saveSessionMeta paths meta = writeMetaFileAtomic (sessionMetaPath paths (smId me
 -- file, chmod 0600, rename). The child meta is nested one level below
 -- the top-level dirs that 'listSessions' scans, so it never appears in
 -- the SESSION_MANAGE list.
-saveChildSessionMeta :: SealPaths -> SessionId -> SessionId -> SessionMeta -> IO ()
-saveChildSessionMeta paths parentSid childSid =
-  writeMetaFileAtomic (agentSessionDir paths parentSid childSid </> "session.json")
+-- | Persist a child session's @session.json@ given its PARENT's real
+-- directory, at @<parentDir>/agents/<child>/session.json@.
+--
+-- Takes the parent's directory rather than its id deliberately: a
+-- 'SessionId' does not determine a session's directory (a nested parent lives
+-- under ITS parent's @agents/@ tree, not at @sessions/<parent-sid>/@), so the
+-- caller must supply the located path. Passing an id here is what created the
+-- phantom directories behind session 20261213-194258-599.
+saveChildSessionMeta :: SealPaths -> FilePath -> SessionId -> SessionMeta -> IO ()
+saveChildSessionMeta _paths parentDir childSid =
+  writeMetaFileAtomic (parentDir </> "agents" </> T.unpack (sessionIdText childSid)
+                        </> "session.json")
 
 -- | The shared temp-write-chmod-rename body of 'saveSessionMeta' and
 -- 'saveChildSessionMeta': create the containing dir (0700), write a
@@ -145,12 +180,22 @@ saveChildSessionMeta paths parentSid childSid =
 -- file is unique per call (via 'openBinaryTempFile') so concurrent
 -- saves don't collide; the rename is atomic on POSIX.
 writeMetaFileAtomic :: FilePath -> SessionMeta -> IO ()
-writeMetaFileAtomic path meta = do
+writeMetaFileAtomic = writeJsonFileAtomic
+
+-- | Write any JSON value to @path@ with the durability @session.json@ gets:
+-- the containing directory created 0700, a unique temp file (never a fixed
+-- @path.tmp@, which a hostile writer could pre-plant as a symlink), chmod 0600
+-- before the rename, then an atomic rename over the destination.
+--
+-- Parameterised rather than copied so a new record cannot silently lose one of
+-- those three guarantees, which are not visible in the shape of the code.
+writeJsonFileAtomic :: ToJSON a => FilePath -> a -> IO ()
+writeJsonFileAtomic path value = do
   let dir = takeDirectory path
   createDirectoryIfMissing True dir
   setFileMode dir 0o700
   (tmp, h) <- openBinaryTempFile dir (takeBaseName path <> ".tmp")
-  BL.hPut h (encode meta)
+  BL.hPut h (encode value)
   hClose h
   setFileMode tmp 0o600
   renameFile tmp path
@@ -249,6 +294,41 @@ updateSessionArchived paths sid archived = do
       if archived
         then unless markerExists (writeFile marker "")
         else when markerExists (removeFile marker)
+      pure True
+
+-- | Set or clear a session's mark by writing/removing the @mark@ marker file
+-- (see 'Seal.Session.Mark'). Returns 'False' when the session's
+-- @session.json@ is not on disk (the caller surfaces a 404); 'True' on
+-- success.
+--
+-- /The meta is never decoded/, so a corrupt @session.json@ cannot block a
+-- mark change — the same property 'updateSessionArchived' has. The transcript
+-- and @session.json@ are never touched: the mark is a filing hint.
+--
+-- No lock, and none is needed: this is the only writer of the marker file, so
+-- there is no snapshot that could carry a stale value.
+updateSessionMark :: SealPaths -> SessionId -> SessionMark -> IO Bool
+updateSessionMark paths sid mark = do
+  exists <- doesFileExist (sessionMetaPath paths sid)
+  if not exists
+    then pure False
+    else do
+      writeSessionMark paths sid mark
+      pure True
+
+-- | Bring a session back to @active@ because a person sent it a message.
+-- Returns whether anything changed ('True' only when a non-active mark was
+-- cleared), so the caller knows whether to open a tab and broadcast.
+--
+-- The gateway owns the tab and the broadcast: this stays a leaf in the store,
+-- with no dependency on 'Seal.Tabs' or the stream broker.
+reactivateForMessage :: SealPaths -> SessionId -> IO Bool
+reactivateForMessage paths sid = do
+  mark <- readSessionMark paths sid
+  case mark of
+    MarkActive -> pure False
+    _ -> do
+      writeSessionMark paths sid MarkActive
       pure True
 
 -- | The provider label + model a new session should start with: the configured
@@ -468,12 +548,6 @@ updateSessionRepo paths sid mUrl mBranch = do
         | not (T.null (T.strip t)) -> Just t
         | otherwise                -> Nothing
       Nothing                      -> Nothing
-
--- | Record only the repo URL (see 'updateSessionRepo'). Kept for callers
--- that have no branch to record; equivalent to passing 'Nothing' as the
--- branch.
-updateSessionRepoUrl :: SealPaths -> SessionId -> Maybe Text -> IO Bool
-updateSessionRepoUrl paths sid mUrl = updateSessionRepo paths sid mUrl Nothing
 
 -- | Set (or clear) whether the harness injects its own front matter into
 -- the session's system prompt. 'True' injects the static guidance blocks,

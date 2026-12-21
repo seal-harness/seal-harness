@@ -40,7 +40,6 @@ module Seal.Providers.OllamaReadinessProbe
   , bodyCapBytes
   , parseTagsBody
   , probeOnce
-  , findOllamaExecutable
   , readTotalRam
   , memTotalPath
   ) where
@@ -344,10 +343,6 @@ parseTags = withObject "tags" $ \o -> do
     -- list into "unknown" (design D5.3).
     parseOne = withObject "model" $ \m ->
       OllamaTag <$> m .: "name" <*> m .:? "size" <*> m .:? "remote_host"
-
--- | @findExecutable "ollama"@, tolerant of a missing PATH.
-findOllamaExecutable :: IO (Maybe FilePath)
-findOllamaExecutable = findExecutable "ollama"
 
 -- | Memoise the RAM reader, but /only/ on success: a transient PATH miss must
 -- not permanently disable the judgement (WU-B DoD 9).

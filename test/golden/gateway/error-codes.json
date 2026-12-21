@@ -18,5 +18,6 @@
   "vault_unreadable",
   "config_write_failed",
   "vault_not_open",
-  "stale_version"
+  "stale_version",
+  "key_passphrase_required"
 ]

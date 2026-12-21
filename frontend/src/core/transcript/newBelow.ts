@@ -5,14 +5,24 @@
  */
 
 /** What is read of a row here. */
-type Row = { key: string; streaming: boolean }
+type Row = { key: string; streaming: boolean; kind?: string }
+
+/**
+ * Whether a row is a message the reader could count as new.
+ *
+ * A turn's work line is synthesized, not received, so it is never a new message. The
+ * skip is by **kind**, not by `entry: null`: that field is not unique to synthesized
+ * rows — the reply being written and Seal's notices both have it — so skipping on it
+ * would stop a growing reply from counting as new once it finished.
+ */
+const isNewsworthy = (row: Row): boolean => row.kind !== 'turnwork'
 
 export type SeenMark = { lastFinished: string | null; live: string | null }
 
 export function markSeen(rows: readonly Row[]): SeenMark {
   let lastFinished: string | null = null
   for (let i = rows.length - 1; i >= 0; i--) {
-    if (!rows[i]!.streaming) {
+    if (!rows[i]!.streaming && isNewsworthy(rows[i]!)) {
       lastFinished = rows[i]!.key
       break
     }
@@ -25,7 +35,7 @@ export function markSeen(rows: readonly Row[]): SeenMark {
 export function firstNew(rows: readonly Row[], mark: SeenMark): string | null {
   const from = mark.lastFinished === null ? 0 : rows.findIndex((r) => r.key === mark.lastFinished) + 1
   if (from <= 0 && mark.lastFinished !== null) return null
-  for (let i = from; i < rows.length; i++) if (rows[i]!.key !== mark.live) return rows[i]!.key
+  for (let i = from; i < rows.length; i++) if (rows[i]!.key !== mark.live && isNewsworthy(rows[i]!)) return rows[i]!.key
   return null
 }
 
@@ -37,7 +47,7 @@ export function countNew(rows: readonly Row[], mark: SeenMark): number {
     from = at + 1
   }
   let n = 0
-  for (let i = from; i < rows.length; i++) if (rows[i]!.key !== mark.live) n++
+  for (let i = from; i < rows.length; i++) if (rows[i]!.key !== mark.live && isNewsworthy(rows[i]!)) n++
   return n
 }
 

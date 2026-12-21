@@ -1,9 +1,17 @@
 cabal-version: 3.0
 extra-source-files:
-    -- Inputs for the `file-embed` splices in Seal.Config.Templates, and what
-    -- makes a source distribution buildable.
+    -- Inputs for the `file-embed` splices in Seal.Config.Templates and
+    -- Seal.Skills.Builtins, and what makes a source distribution buildable.
+    -- Listing them is what makes an edit reach the binary: the splices call
+    -- qAddDependentFile, but that only helps once GHC runs — and cabal skips
+    -- the whole component unless it knows the input is part of the source.
     config/templates/config.toml
     config/templates/security.toml
+    config/templates/machines.toml
+    config/skills/core/seal-usage.md
+    config/skills/core/codegraph.md
+    config/skills/core/self-reflect-skill.md
+    src/Seal/SourceControl/data/github-known-hosts
 
 name: seal-harness
 version: 0.1.0.0
@@ -90,6 +98,7 @@ library seal-chat-channels
         Seal.Channels.Chat.Bubble
         Seal.Channels.Chat.TabRender
         Seal.Channels.Chat.LastRender
+        Seal.Channels.Chat.Frame
         Seal.Channels.Chat.Signal
         Seal.Channels.Chat.Telegram
         Seal.Channels.Chat.TelegramCommands
@@ -112,6 +121,8 @@ library seal-chat-channels
       , async
       , process
       , vector
+      , crypton
+      , base64-bytestring
       , seal-gateway-types
     hs-source-dirs: src-chat-channels
 
@@ -149,6 +160,7 @@ library
         Seal.Transcript.Error
         Seal.Transcript.Origin
         Seal.Transcript.ToolPairing
+        Seal.Transcript.ToolTally
         Seal.Transcript.InFlight
         Seal.Transcript.OpenQuestion
         Seal.Transcript.LastTurn
@@ -172,7 +184,6 @@ library
         Seal.Tabs.Persist
         Seal.Tabs.Partition
         Seal.Tabs.Relay
-        Seal.Tabs.Runtimes
         Seal.Tabs.Types
         Seal.Tabs.Wizard
         Seal.AppMain
@@ -196,6 +207,11 @@ library
         Seal.Command.Agent
         Seal.Command.Background
         Seal.Command.Machine
+        Seal.Profile.Analyse
+        Seal.Profile.Render
+        Seal.Profile.Write
+        Seal.Profile.Types
+        Seal.Command.Profile
         Seal.Command.AccessControl
         Seal.Command.Call
         Seal.Command.New
@@ -208,6 +224,7 @@ library
         Seal.Config.Migrate
         Seal.Config.Machines
         Seal.Tools.Exec.Machine
+        Seal.Tools.Exec.MachineProbe
         Seal.ISA.Ops.Machine
         Seal.Config.Paths
         Seal.Config.Security
@@ -219,10 +236,12 @@ library
         Seal.Session.ExecCache
         Seal.Session.Branch
         Seal.Session.Machine
+        Seal.Session.Mark
         Seal.Session.Meta
         Seal.Session.Store
         Seal.Session.Workdir
         Seal.Session.Search
+        Seal.ISA.Ops.Session.SearchSchema
          Seal.Session.Log
           Seal.SourceControl.Repo
           Seal.SourceControl.Registry
@@ -257,6 +276,7 @@ library
            Seal.Tools.Exec.HostKeyAdoption.Internal
            Seal.Tools.Exec.Remote
           Seal.Tools.Exec.Timeout
+          Seal.Tools.Exec.Capture
           Seal.Tools.Exec.Types
           Seal.Tools.Exec.Untrusted
           Seal.Tools.Exec.UntrustedIO
@@ -282,8 +302,10 @@ library
          Seal.Gateway.Audit
          Seal.Gateway.ProviderIcon
         Seal.Gateway.API
+         Seal.Gateway.MachineKeys
          Seal.Gateway.Embedded
          Seal.Gateway.Route
+         Seal.Gateway.DispatchRoutes
          Seal.Gateway.Send
          Seal.Gateway.SessionJson
          Seal.Gateway.ListsSnapshot
@@ -299,6 +321,7 @@ library
          Seal.Gateway.Stream
          Seal.Gateway.StreamBroker
          Seal.Gateway.ToolResultPreview
+         Seal.Gateway.Subagents
          Seal.Gateway.Transcript
         Seal.Tui
         Seal.Types.App
@@ -313,7 +336,10 @@ library
         Seal.Vault.Commands
         Seal.Agent.Env
         Seal.Agent.Loop
+
+        Seal.Agent.Injection
         Seal.Agent.StreamTimeout
+
         Seal.Agent.ContextTruncation
         Seal.Agent.Images
         Seal.Agent.PromptParts
@@ -323,6 +349,7 @@ library
         Seal.Agent.Runtime.Registry
         Seal.Agent.Runtime.Delegation
         Seal.Agent.Runtime.Delegation.Worker
+        Seal.Agent.Runtime.AgentRecord
         Seal.Agent.Runtime.RunRecord
         Seal.ISA.Dispatch
         Seal.ISA.Opcode
@@ -536,7 +563,35 @@ test-suite tests
         Seal.Gateway.AuditSpec
         Seal.Gateway.ApiErrorSpec
        Seal.Gateway.ApiRouteSpec
+       Seal.Gateway.DispatchRoutesSpec
+        Seal.Gateway.MachineKeygenSpec
+        Seal.Gateway.MachineKeysSpec
         Seal.Gateway.ApiSpec
+        Seal.Gateway.ApiFixtures
+        Seal.Gateway.ApiPreambleSpec
+        Seal.Gateway.ApiProvidersReadinessSpec
+        Seal.Gateway.ApiHealthSpec
+        Seal.Gateway.ApiTabsSpec
+        Seal.Gateway.ApiSessionsNewSpec
+        Seal.Gateway.ApiSetupSpec
+        Seal.Gateway.ApiMachinesSpec
+        Seal.Gateway.ApiHarnessSpec
+        Seal.Gateway.ApiSessionsSpec
+        Seal.Gateway.ApiTranscriptSpec
+        Seal.Gateway.ApiTranscriptOwnMetaSpec
+        Seal.Gateway.ApiListsSpec
+        Seal.Gateway.ApiSessionSettingsSpec
+        Seal.Gateway.ApiAgentsSpec
+        Seal.Gateway.ApiSkillsSpec
+        Seal.Gateway.ApiReposSpec
+        Seal.Gateway.ApiSecretsSpec
+        Seal.Gateway.ApiRepoAuthSpec
+        Seal.Gateway.ApiProvidersSpec
+        Seal.Gateway.ApiChannelsSpec
+        Seal.Gateway.ApiUiStateSpec
+        Seal.Gateway.ApiCronSpec
+        Seal.Gateway.ApiSessionAgentsSpec
+        Seal.Gateway.ApiSendSpec
         Seal.Gateway.ApiFilesSpec
         Seal.Gateway.MediaTypeSpec
         Seal.Gateway.AttachmentsSpec
@@ -549,6 +604,7 @@ test-suite tests
         Seal.Gateway.EntryCursorSpec
         Seal.Gateway.PatIngestionSpec
         Seal.Gateway.SendSpec
+        Seal.Gateway.SendPlainSpec
         Seal.Gateway.ServerSpec
         Seal.Gateway.StreamBrokerSpec
         Seal.Gateway.StreamSpec
@@ -574,6 +630,7 @@ test-suite tests
         Seal.Transcript.EntriesSpec
         Seal.Transcript.OriginSpec
         Seal.Transcript.ToolPairingSpec
+        Seal.Transcript.ToolTallySpec
         Seal.Transcript.InFlightSpec
         Seal.Transcript.OpenQuestionSpec
         Seal.Transcript.LastTurnSpec
@@ -598,8 +655,8 @@ test-suite tests
         Seal.Cron.SchedulerSpec
         Seal.Gateway.HealthSpec
         Seal.Gateway.ToolResultPreviewSpec
+        Seal.Gateway.SubagentsSpec
         Seal.VersionSpec
-        Seal.Skills.AutoloadSpec
         Seal.Skills.PromptSpec
         Seal.Skills.BuiltinsSpec
         Seal.Agent.Def.TypesSpec
@@ -609,6 +666,7 @@ test-suite tests
         Seal.Agent.Runtime.RegistrySpec
         Seal.Agent.Runtime.Delegation.WorkerSpec
         Seal.Agent.Runtime.Delegation.ConcurrentSpec
+        Seal.Agent.Runtime.AgentRecordSpec
         Seal.Agent.Runtime.RunRecordSpec
         Seal.ISA.Ops.MemorySpec
         Seal.ISA.Ops.SkillsSpec
@@ -616,6 +674,9 @@ test-suite tests
         Seal.ISA.Ops.AgentSpec
         Seal.ISA.Ops.AgentHandoffSpec
         Seal.ISA.Ops.SessionSpec
+        Seal.ISA.Ops.Session.SearchFilterSpec
+        Seal.ISA.Ops.Session.Wu5Spec
+        Seal.ISA.Ops.Session.Wu6Spec
         Seal.ISA.Ops.RegistrySpec
         Seal.Phase6aSpec
         Seal.Phase6bSpec
@@ -640,8 +701,10 @@ test-suite tests
         Seal.Channels.Chat.BubbleSpec
         Seal.Channels.Chat.AdmitSpec
         Seal.Channels.CursorSpec
+        Seal.Channels.Chat.FrameSpec
         Seal.Channels.Chat.SignalAdapterSpec
         Seal.Channels.Chat.TelegramAdapterSpec
+        Seal.Channels.Chat.TelegramFetchSpec
         Seal.Channels.Chat.TelegramCommandsSpec
         Seal.Command.HelpSpec
         Seal.Command.ModelSpec
@@ -655,6 +718,10 @@ test-suite tests
         Seal.Command.AgentSpec
         Seal.Command.BackgroundSpec
         Seal.Command.MachineSpec
+        Seal.Command.ProfileSpec
+        Seal.CapabilityScopingProfileSpec
+        Seal.Profile.AnalyseSpec
+        Seal.Profile.RenderSpec
         Seal.Command.CallSpec
         Seal.Command.AccessControlSpec
         Seal.Command.ChannelSpec
@@ -674,6 +741,7 @@ test-suite tests
         Seal.ISA.Ops.MachineSpec
         Seal.ISA.DispatchMachineSpec
         Seal.Config.PathsSpec
+        Seal.Config.PathsReadDirSpec
         Seal.Config.TemplatesSpec
         Seal.ConfigSpec
         Seal.IngestSpec
@@ -695,6 +763,7 @@ test-suite tests
         Seal.Session.ExecCacheSpec
         Seal.Session.BranchSpec
         Seal.Session.MachineSpec
+        Seal.Session.MarkSpec
         Seal.Session.MetaSpec
         Seal.Session.StoreSpec
         Seal.Session.LogSpec
@@ -709,6 +778,9 @@ test-suite tests
         Seal.SourceControl.RefAdvertSpec
         Seal.Text.LineFileSpec
          Seal.Tools.Ssh.AgentSpec
+         Seal.Tools.Exec.CaptureLocalSpec
+        Seal.Tools.Exec.CaptureRemoteSpec
+         Seal.Tools.Exec.CaptureSpec
          Seal.Tools.Exec.TypesSpec
          Seal.Tools.Exec.UntrustedSpec
          Seal.Tools.Exec.UntrustedIORemoteSpec
@@ -723,6 +795,7 @@ test-suite tests
          Seal.ISA.Ops.MachineSchemaSpec
          Seal.ISA.Ops.MachinePromptSpec
          Seal.Gateway.MachineDisplaySpec
+         Seal.Tools.Exec.MachineProbeSpec
          Seal.Tools.Exec.RemoteSpec
           Seal.Tools.ArgsSpec
           Seal.Tools.Exec.CapabilityScopingFailSpec
@@ -744,13 +817,16 @@ test-suite tests
         Seal.Security.Vault.AgeSpec
         Seal.Security.VaultSpec
         Seal.TestHelpers.Arbitrary
+        Seal.TestHelpers.ArbitraryGuardSpec
         Seal.TestHelpers.CompileFail
         Seal.TestHelpers.FakeCaps
         Seal.TestHelpers.FakeRegistry
         Seal.TestHelpers.FakeVault
         Seal.TestHelpers.SshAgentGuard
         Seal.TestHelpers.SshAgentGuardSpec
+        Seal.Scripts.InstallScriptSpec
         Seal.TestHelpers.TimingFormatter
+        Seal.TestHelpers.SourceTree
         Seal.TestHelpers.FixtureRepo
         Seal.TestHelpers.FreePort
         Seal.TestHelpers.RawHttpServer
@@ -776,7 +852,11 @@ test-suite tests
         Seal.Vault.IdentityPathScopingFailSpec
         Seal.Vault.CommandsSpec
         Seal.Agent.LoopSpec
+
+        Seal.Agent.InjectionSpec
+        Seal.Transcript.ConvIndexReadSpec
         Seal.Agent.StreamTimeoutSpec
+
         Seal.Agent.ContextTruncationSpec
         Seal.Agent.ContextWarningSpec
         Seal.Agent.ImagesSpec

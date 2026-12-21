@@ -45,8 +45,10 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import GHC.Clock (getMonotonicTime)
+import System.Directory (getCurrentDirectory)
 import System.Environment (lookupEnv)
 import System.IO (hFlush, hPutStrLn, stderr)
+import System.FilePath ((</>))
 import Text.Printf (printf)
 import Text.Read (readMaybe)
 
@@ -72,6 +74,16 @@ data TimingEntry = TimingEntry
 data TimingState = TimingState
   { tsEntries :: !(TVar [TimingEntry])
     -- ^ Completed test entries (newest first).
+  , tsTimingFile :: !FilePath
+    -- ^ Absolute path of @test-timings.txt@, resolved once at startup.
+    -- The suite contains specs that call 'setCurrentDirectory' (e.g.
+    -- Seal.Tools.Exec.WorkdirFsSpec, Seal.ISA.Ops.RepoSpec), and a relative
+    -- @appendFile@ after that point silently writes into whatever temporary
+    -- directory the spec cd'd into — which is then deleted. That lost ~72% of
+    -- the timings (1,649 of 5,994 examples) before this was made absolute.
+  , tsRunningFile :: !FilePath
+    -- ^ Absolute path of @currently-running.txt@, resolved at startup for the
+    -- same reason.
   , tsCurrent :: !(TVar (Maybe Text))
     -- ^ The currently-running test path (Nothing if idle).
   , tsCurrentStart :: !(TVar Double)
@@ -83,6 +95,16 @@ data TimingState = TimingState
   , tsExpectedTotal :: !(TVar Int)
     -- ^ Expected total test count (from config, 0 if unknown).
   }
+
+-- | Resolve the two output files to absolute paths, once, before any spec can
+-- change the process CWD. Falls back to the bare filename if the CWD has
+-- already vanished.
+resolveOutputPaths :: IO (FilePath, FilePath)
+resolveOutputPaths = do
+  cwd <- try @SomeException getCurrentDirectory
+  pure $ case cwd of
+    Right d -> (d </> "test-timings.txt", d </> "currently-running.txt")
+    Left _ -> ("test-timings.txt", "currently-running.txt")
 
 -- | A 'Format' that delegates to 'specdoc' for human-readable output,
 -- streams per-item timing data to @test-timings.txt@ as each test
@@ -99,7 +121,7 @@ timingFormat st slowCount heartbeatSecs cfg = do
   -- Start the heartbeat thread.
   hbTid <- forkIO (heartbeat st heartbeatSecs)
   -- Write the TSV header to test-timings.txt (best-effort).
-  _ <- try @SomeException $ TIO.writeFile "test-timings.txt"
+  _ <- try @SomeException $ TIO.writeFile (tsTimingFile st)
     "duration_secs\tresult\ttest_path\n"
   pure $ \event -> do
     -- Always delegate to the base formatter first for normal output.
@@ -115,7 +137,7 @@ timingFormat st slowCount heartbeatSecs cfg = do
           writeTVar (tsCurrent st) (Just p)
           writeTVar (tsCurrentStart st) now
         -- Write currently-running.txt so it survives a kill.
-        _ <- try @SomeException $ TIO.writeFile "currently-running.txt" p
+        _ <- try @SomeException $ TIO.writeFile (tsRunningFile st) p
         pure ()
       ItemDone path item -> do
         let dur = case itemDuration item of Seconds d -> d
@@ -133,9 +155,9 @@ timingFormat st slowCount heartbeatSecs cfg = do
           modifyTVar' (tsCount st) (+ 1)
           writeTVar (tsCurrent st) Nothing
         -- Stream this test's timing to the file immediately.
-        appendTimingFile entry
+        appendTimingFile (tsTimingFile st) entry
         -- Clear currently-running.txt.
-        _ <- try @SomeException $ TIO.writeFile "currently-running.txt" ""
+        _ <- try @SomeException $ TIO.writeFile (tsRunningFile st) ""
         -- Log slow tests inline (> 1s) for immediate visibility.
         when (dur >= 1.0) $
           hPutStrLn stderr $ "  [slow] " <> formatDuration dur <> "  ["
@@ -143,7 +165,7 @@ timingFormat st slowCount heartbeatSecs cfg = do
       Done _allItems -> do
         killThread hbTid
         -- Clear currently-running.txt on successful completion.
-        _ <- try @SomeException $ TIO.writeFile "currently-running.txt" ""
+        _ <- try @SomeException $ TIO.writeFile (tsRunningFile st) ""
         entries <- readTVarIO (tsEntries st)
         let sorted = sortBy (comparing (Down . teDuration)) entries
             topN = take slowCount sorted
@@ -182,9 +204,11 @@ heartbeat st interval = loop
       loop
 
 -- | Append one timing row to @test-timings.txt@ (best-effort).
-appendTimingFile :: TimingEntry -> IO ()
-appendTimingFile entry =
-  void $ try @SomeException $ TIO.appendFile "test-timings.txt" line
+-- Takes the destination explicitly: it is absolute (see 'tsTimingFile'), so a
+-- spec that changes the process CWD cannot redirect the write.
+appendTimingFile :: FilePath -> TimingEntry -> IO ()
+appendTimingFile dest entry =
+  void $ try @SomeException $ TIO.appendFile dest line
   where
     line = T.pack (show (teDuration entry)) <> "\t"
       <> T.singleton (teResult entry) <> "\t"
@@ -201,6 +225,7 @@ getMonotonicSeconds st = do
 -- 'configFormat'. This is the public entry point.
 timingFormatter :: IO (FormatConfig -> IO Format)
 timingFormatter = do
+  (timingFile, runningFile) <- resolveOutputPaths
   entries <- newTVarIO []
   current <- newTVarIO Nothing
   currentStart <- newTVarIO 0
@@ -209,6 +234,8 @@ timingFormatter = do
   expectedTotal <- newTVarIO 0
   let st = TimingState
         { tsEntries = entries
+        , tsTimingFile = timingFile
+        , tsRunningFile = runningFile
         , tsCurrent = current
         , tsCurrentStart = currentStart
         , tsRunStart = runStart

@@ -14,7 +14,7 @@ function sent(page: Page, prefix: string): string[] {
 }
 
 test('providers: several model names typed at once become one model each', async ({ page }) => {
-  await page.goto('/settings/providers?ui=new')
+  await page.goto('/settings/providers')
   await settings(page).getByRole('region', { name: 'Providers' }).getByRole('button', { name: /Ollama \(local\)/ }).click()
   const field = page.getByLabel('Model to add')
   await field.fill('e2e-m1, e2e-m2 e2e-m3')
@@ -31,7 +31,7 @@ test('repositories: changing only the bot account keeps the stored token', async
   await page.request.post('/api/repos', { data: { id: 'e2e-bot38', url: 'https://github.com/acme/e2e-bot38.git', vcs_kind: 'github', credential: { kind: 'machine_user', vault_key: 'seal-machine_user-e2e-bot38', username: 'old-bot' }, token: 'ghp_old-example' } })
   const changes = sent(page, '/api/repos')
   try {
-    await page.goto('/settings/repositories?ui=new')
+    await page.goto('/settings/repositories')
     await settings(page).getByRole('region', { name: 'Repositories' }).getByRole('button', { name: /e2e-bot38/ }).click()
     await settings(page).getByRole('button', { name: 'Change sign-in…' }).click()
     const dialog = page.getByRole('dialog')
@@ -52,7 +52,7 @@ test('repositories: changing only the bot account keeps the stored token', async
 })
 
 test('agents and skills: a group that is not a plain name is pointed out while typing', async ({ page }) => {
-  await page.goto('/settings/agents?ui=new')
+  await page.goto('/settings/agents')
   await settings(page).getByRole('region', { name: 'Agents' }).getByRole('button', { name: 'New agent' }).click()
   const group = page.getByLabel('Group', { exact: true })
   await group.fill('my.team')
@@ -62,7 +62,7 @@ test('agents and skills: a group that is not a plain name is pointed out while t
   await expect(group).not.toHaveAttribute('aria-invalid')
   await settings(page).getByRole('button', { name: 'Cancel' }).click()
 
-  await page.goto('/settings/skills?ui=new')
+  await page.goto('/settings/skills')
   await settings(page).getByRole('region', { name: 'Skills' }).getByRole('button', { name: 'New skill' }).click()
   const skillGroup = page.getByLabel('Group', { exact: true })
   await skillGroup.fill('-team')

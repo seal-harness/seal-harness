@@ -73,6 +73,16 @@ export const createVault = (ports: Ports, spec: VaultSpec): Promise<Result<unkno
 export const reopenVault = (ports: Ports): Promise<Result<unknown>> =>
   request(ports, { method: 'POST', path: '/api/setup/vault/reopen', body: {} }, anything, VAULT_DEADLINE_MS)
 
+/** A key the operator already has: a path on this machine, or its text. */
+export type RecoveryKeyInput = { identity_path: string } | { identity_text: string }
+
+export const useExistingKey = (ports: Ports, input: RecoveryKeyInput): Promise<Result<unknown>> =>
+  request(ports, { method: 'POST', path: '/api/setup/vault/use-key', body: input }, anything, VAULT_DEADLINE_MS)
+
+/** Move the current vault file aside and make a fresh one under a new key. */
+export const startOverVault = (ports: Ports, spec: VaultSpec): Promise<Result<unknown>> =>
+  request(ports, { method: 'POST', path: '/api/setup/vault/start-over', body: spec }, anything, VAULT_DEADLINE_MS)
+
 /** Start a new session for the first message. */
 export const newSession = (ports: Ports): Promise<Result<{ session_id: string }>> =>
   request(ports, { method: 'POST', path: '/api/sessions/new', body: {} }, obj({ session_id: str }))

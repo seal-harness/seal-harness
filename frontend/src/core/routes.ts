@@ -4,6 +4,12 @@ export type Route =
   | { page: 'session'; id: string }
   /** A fork of session `id` not started yet: its first `at` conversation lines, and a message box. */
   | { page: 'fork'; id: string; at: number }
+  /**
+   * One sub-agent's own page, read-only: its transcript, what it cost and what
+   * it reported, with no message box. `id` is the parent session, so the
+   * breadcrumb back to it needs no second lookup.
+   */
+  | { page: 'child'; id: string; child: string }
   | { page: 'automation'; section?: AutomationSection }
   | { page: 'settings'; section?: SettingsSection }
   /** Whether the parts of Seal are working now. */
@@ -14,7 +20,7 @@ export type Route =
   | { page: 'machines' }
   /** One open harness (or raw shell) tab, by its place in the tab list. */
   | { page: 'harness'; index: number }
-  /** Today's app's address of an open tab; it leads on to the tab's session or harness. */
+  /** The older `/tab/<n>` address of an open tab; it leads on to the tab's session or harness. */
   | { page: 'tab'; index: number }
 
 export type AutomationSection = 'schedules' | 'channels'
@@ -23,7 +29,7 @@ export type SettingsSection = 'agents' | 'skills' | 'providers' | 'repositories'
 
 const SETTINGS: readonly SettingsSection[] = ['agents', 'skills', 'providers', 'repositories', 'secrets', 'access', 'attachments', 'context', 'appearance']
 
-/** Today's app's top-level paths and where they live now. */
+/** The older top-level paths (`/agents`, `/cron`, …) and where they live now. */
 const OLD_SECTIONS: Record<string, Route> = {
   agents: { page: 'settings', section: 'agents' },
   skills: { page: 'settings', section: 'skills' },
@@ -55,7 +61,7 @@ function filesPath(segments: string[], decoded = false): string | null {
 
 /**
  * The files page keeps its path in the query, `/files?path=/home/user`, as
- * today's app does: the gateway logs request paths, and a host path has no
+ * the app always has: the gateway logs request paths, and a host path has no
  * place there.
  */
 function queryFilesPath(search: string): string | null {
@@ -89,6 +95,11 @@ export function parse(address: string, query = ''): Route {
     const id = decode(second)
     return id ? { page: 'session', id } : { page: 'start' }
   }
+  if (first === 'sessions' && second && rest.length === 2 && rest[0] === 'subagents') {
+    const id = decode(second)
+    const child = decode(rest[1]!)
+    return id && child ? { page: 'child', id, child } : { page: 'start' }
+  }
   if (first === 'sessions' && second && rest.length === 2 && rest[0] === 'fork' && /^\d+$/.test(rest[1]!)) {
     const id = decode(second)
     return id ? { page: 'fork', id, at: Number(rest[1]) } : { page: 'start' }
@@ -103,7 +114,7 @@ export function parse(address: string, query = ''): Route {
     if (section) return { page: 'settings', section }
   }
   if (first === 'health' && !second) return { page: 'health' }
-  // Today's app also opens the machines page at `/machines/<anything>`.
+  // The older address also opened the machines page at `/machines/<anything>`.
   if (first === 'machines') return { page: 'machines' }
   if (first === 'files' && !second) return { page: 'files' }
   return OLD_SECTIONS[first] ?? { page: 'start' }
@@ -115,6 +126,7 @@ export function format(route: Route): string {
     case 'start': return '/'
     case 'session': return `/sessions/${encodeURIComponent(route.id)}`
     case 'fork': return `/sessions/${encodeURIComponent(route.id)}/fork/${route.at}`
+    case 'child': return `/sessions/${encodeURIComponent(route.id)}/subagents/${encodeURIComponent(route.child)}`
     case 'automation': return route.section ? `/automation/${route.section}` : '/automation'
     case 'settings': return route.section ? `/settings/${route.section}` : '/settings'
     case 'health': return '/health'
@@ -128,7 +140,7 @@ export function format(route: Route): string {
 
 /**
  * The address to show instead of `pathname` + `search` for `route`, or null
- * when it is already the route's own. Other query words (like `ui`) stay; on
+ * when it is already the route's own. Other query words stay; on
  * the files page, the path moves into the query.
  */
 export function normalAddress(route: Route, pathname: string, search: string): string | null {
@@ -144,11 +156,6 @@ export function normalAddress(route: Route, pathname: string, search: string): s
 /** Whether the session list sits beside this page: only where sessions are started or read. */
 export function showsSessions(route: Route): boolean {
   return route.page === 'start' || route.page === 'session' || route.page === 'fork' || route.page === 'harness' || route.page === 'tab'
-}
-
-/** Where today's app opens a session, and the switch to it. */
-export function currentAppSession(id: string): string {
-  return `/session/${encodeURIComponent(id)}?ui=old`
 }
 
 /**

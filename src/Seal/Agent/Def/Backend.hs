@@ -58,7 +58,6 @@ module Seal.Agent.Def.Backend
   , decodeAgentDef
   , composeDirSystemPrompt
   , defaultSectionCharLimit
-  , maxBootstrapFileBytes
   , DirAgentConfig (..)
   , defaultDirAgentConfig
   , dirAgentConfigCodec

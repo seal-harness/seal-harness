@@ -181,11 +181,6 @@ autoload = "seal-usage"
 available_skills = true
 
 [agent]
-# Static behavioural guidance blocks. Set any of them to false to drop it.
-parallel_tool_guidance = true
-tool_use_enforcement = true
-task_completion_guidance = true
-credential_tool_guidance = true
 # Inject the <available_agents> catalog so the model can delegate.
 available_agents = true
 

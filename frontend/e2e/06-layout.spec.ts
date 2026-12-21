@@ -55,7 +55,7 @@ for (const size of SIZES) {
     const asking = await session(page, 'ask: Shall I update the description? | Yes | No')
     await expect.poll(async () => (await (await page.request.get(`/api/sessions/${asking}/questions`)).json()).length).toBe(1)
     for (const path of ['/', `/sessions/${id}`, `/sessions/${asking}`, '/settings/agents', '/settings/providers', '/settings/skills', '/settings/repositories', '/settings/secrets', '/settings/access', '/automation/schedules', '/automation/channels']) {
-        await page.goto(`${path}?ui=new`)
+        await page.goto(`${path}`)
         await expect(root(page)).toHaveClass(/is-narrow/)
         await expect(root(page)).toHaveClass(/is-slim/)
         await expect(page.getByRole('main')).toBeVisible()
@@ -66,7 +66,7 @@ for (const size of SIZES) {
     test('the session list opens from the top bar and opening a session closes it', async ({ page }) => {
       await session(page, `Narrow list ${size.tag}: first`)
       const second = await session(page, `Narrow list ${size.tag}: second`)
-      await page.goto(`/sessions/${second}?ui=new`)
+      await page.goto(`/sessions/${second}`)
       // No list beside the page; a button in the top bar instead.
       await expect(page.getByRole('navigation', { name: 'Sessions' })).toHaveCount(0)
       const opener = page.getByRole('button', { name: 'Session list', exact: true })
@@ -88,14 +88,14 @@ for (const size of SIZES) {
       await expect(panel).toHaveCount(0)
       // Opening a session from it shows that session, with the list closed.
       await opener.click()
-      await panel.getByRole('link', { name: new RegExp(`Narrow list ${size.tag}: first`) }).click()
+      await panel.getByRole('link').filter({ hasText: `Narrow list ${size.tag}: first` }).click()
       await expect(panel).toHaveCount(0)
       await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Narrow list ${size.tag}: first`)
     })
 
     test('the session page keeps its message box and status bar reachable', async ({ page }) => {
       const id = await session(page, 'Narrow session page')
-      await page.goto(`/sessions/${id}?ui=new`)
+      await page.goto(`/sessions/${id}`)
       const box = page.getByRole('textbox', { name: /Message to/ })
       await box.scrollIntoViewIfNeeded()
       await expect(box).toBeInViewport()
@@ -106,7 +106,7 @@ for (const size of SIZES) {
 
     test('settings: the menu is a select, and list and editor are two steps with a way back', async ({ page }) => {
       await page.request.post('/api/agents', { data: { id: `e2e-agent-${size.tag}`, provider: 'ollama', model: 'gemma4:31b', system: 'Narrow.', tools: [] } })
-      await page.goto('/settings/agents?ui=new')
+      await page.goto('/settings/agents')
       const main = page.getByRole('main', { name: 'Settings' })
       await expect(page.getByRole('navigation', { name: 'Settings' })).toHaveCount(0)
       const area = main.getByLabel('Settings area')
@@ -131,7 +131,7 @@ for (const size of SIZES) {
     })
 
     test('settings: what was typed in the editor survives going back to the list', async ({ page }) => {
-      await page.goto('/settings/repositories?ui=new')
+      await page.goto('/settings/repositories')
       const main = page.getByRole('main', { name: 'Settings' })
       const list = main.getByRole('region', { name: 'Repositories' })
       await list.getByRole('button', { name: /Add (a )?repository/ }).first().click()
@@ -148,7 +148,7 @@ for (const size of SIZES) {
       await page.request.post('/api/agents', { data: { id: agent, provider: 'ollama', model: 'gemma4:31b', system: 'Narrow.', tools: [] } })
       let fail = true
       await page.route('**/api/agents', (route) => (fail ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }) : route.continue()))
-      await page.goto('/settings/agents?ui=new')
+      await page.goto('/settings/agents')
       const main = page.getByRole('main', { name: 'Settings' })
       await expect(main.getByRole('region', { name: 'Agents' })).toContainText('List not loaded')
       const card = main.getByRole('alert')
@@ -162,7 +162,7 @@ for (const size of SIZES) {
     test('automation: schedules are two steps too, and an edit survives the list step', async ({ page }) => {
       const made = await page.request.post('/api/cron', { data: { name: `e2e-narrow-${size.tag}`, schedule: '0 3 * * *', prompt: 'Check the dependencies.' } })
       expect(made.ok()).toBe(true)
-      await page.goto('/automation/schedules?ui=new')
+      await page.goto('/automation/schedules')
       const main = page.getByRole('main', { name: 'Automation' })
       await expect(main.getByLabel('Settings area')).toHaveValue('schedules')
       const list = main.getByRole('region', { name: 'Schedules' })
@@ -183,10 +183,10 @@ test.describe('between 800 and 1,100 px', () => {
   test.use({ viewport: { width: 1000, height: 800 } })
 
   test('the session list opens from the top bar on session pages only, and list and editor stand side by side', async ({ page }) => {
-    await page.goto('/?ui=new')
+    await page.goto('/')
     await expect(root(page)).toHaveClass(/is-narrow/)
     await expect(page.getByRole('button', { name: 'Session list', exact: true })).toBeVisible()
-    await page.goto('/settings/agents?ui=new')
+    await page.goto('/settings/agents')
     await expect(root(page)).toHaveClass(/is-narrow/)
     await expect(root(page)).not.toHaveClass(/is-slim/)
     await expect(page.getByRole('main', { name: 'Settings' })).toBeVisible()
@@ -204,7 +204,7 @@ test.describe('between 800 and 1,100 px', () => {
 
 test('in a wide window the session list stands beside the page and there is no list button', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await expect(root(page)).not.toHaveClass(/is-narrow/)
   await expect(page.getByRole('navigation', { name: 'Sessions' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Session list', exact: true })).toHaveCount(0)
@@ -215,19 +215,19 @@ test('the session list stands beside start, session and fork pages, and not besi
   const id = await session(page, 'Rail check')
   const rail = page.getByRole('navigation', { name: 'Sessions', exact: true })
   for (const path of ['/', `/sessions/${id}`, `/sessions/${id}/fork/1`]) {
-    await page.goto(`${path}?ui=new`)
+    await page.goto(`${path}`)
     await expect(page.getByRole('main')).toBeVisible()
     await expect(rail).toBeVisible()
   }
   for (const path of ['/settings/agents', '/settings/appearance', '/automation/schedules', '/automation/channels', '/files', '/machines', '/health']) {
-    await page.goto(`${path}?ui=new`)
+    await page.goto(`${path}`)
     await expect(page.getByRole('main')).toBeVisible()
     await expect(rail).toHaveCount(0)
   }
 })
 
 test('the Files link in the top bar opens the files page', async ({ page }) => {
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['Sessions', 'Files', 'Machines', 'Settings'])
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Files' }).click()
   await expect(page).toHaveURL(/\/files/)
@@ -282,7 +282,7 @@ test.describe('dark theme', () => {
     const asking = await session(page, 'ask: Shall I update the description? | Yes | No')
     await expect.poll(async () => (await (await page.request.get(`/api/sessions/${asking}/questions`)).json()).length).toBe(1)
     for (const path of ['/', `/sessions/${id}`, `/sessions/${asking}`, '/settings/agents', '/settings/providers', '/settings/skills', '/settings/repositories', '/settings/secrets', '/settings/access', '/automation/schedules', '/automation/channels']) {
-      await page.goto(`${path}?ui=new`)
+      await page.goto(`${path}`)
       await expect(root(page)).toHaveClass(/seal-dark/)
       await expect(root(page)).toHaveCSS('background-color', 'rgb(11, 18, 32)')
       await expect(root(page)).toHaveCSS('color', 'rgb(230, 237, 247)')
@@ -293,7 +293,7 @@ test.describe('dark theme', () => {
 
   test('dialogs and panels draw with the dark tokens', async ({ page }) => {
     const id = await session(page, 'Dark dialogs')
-    await page.goto(`/sessions/${id}?ui=new`)
+    await page.goto(`/sessions/${id}`)
     await page.getByRole('button', { name: 'Files', exact: true }).click()
     await expect(page.getByRole('complementary')).toBeVisible()
     await drawsDark(page)
@@ -313,7 +313,7 @@ test.describe('390 px phone', () => {
   test('the top bar fits: nothing in it runs past the right edge', async ({ page }) => {
     const id = await session(page, 'A phone width session')
     for (const path of [`/sessions/${id}`, '/settings/providers']) {
-      await page.goto(`${path}?ui=new`)
+      await page.goto(`${path}`)
       await expect(page.locator('.topbar .health')).toBeVisible()
       const out = await page.evaluate(() => {
         const width = document.documentElement.clientWidth

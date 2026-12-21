@@ -1,6 +1,7 @@
 test-results/
 playwright-report/
 result
+result-tests
 result-static
 *.o
 *.hi

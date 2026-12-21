@@ -239,6 +239,14 @@ maxAuthBody = 64 * 1024
 -- running gateway cannot change what it trusts. Minting follows
 -- 'bpMintGrant' — nothing is minted when a usable credential exists, because
 -- there is already an authority the operator can present.
+--
+-- While nothing is enrolled, a live grant is *replaced* rather than preserved.
+-- Only the digest is ever stored, so a token that was printed and then scrolled
+-- past is unrecoverable, and there is no credential whose assertion could
+-- authorize a new one: a restart that kept the old grant left the operator with
+-- a gateway they could not enroll into (issue #417). Once any credential is
+-- enrolled the grant is preserved as before — a token the operator minted must
+-- not be invalidated by a restart.
 newAccessControlHandle :: SealPaths -> BootPlan -> IO NewAccess
 newAccessControlHandle paths plan = do
   serviceToken <- generateToken 32
@@ -246,17 +254,21 @@ newAccessControlHandle paths plan = do
   let creds = bpCreds plan
       mOrigin = bpOrigin plan
       mRpId = bpRpId plan
-  -- Boot never clobbers an outstanding grant (design §7.3, §16.9). The CLI
-  -- mints while the daemon runs, so a restart that minted unconditionally would
-  -- invalidate a token the operator is holding. Minting is also skipped
-  -- entirely when a usable credential exists: an assertion is already the
-  -- authority.
+      -- Nothing enrolled: no registered key can sign in here and no code is
+      -- recoverable, so boot is the only thing that can hand the operator one.
+      nothingEnrolled = Map.null creds
+  -- Boot never clobbers an outstanding grant while a credential is enrolled
+  -- (design §7.3, §16.9): the CLI mints while the daemon runs, so a restart
+  -- that minted unconditionally would invalidate a token the operator is
+  -- holding. With nothing enrolled there is nothing to preserve — see
+  -- 'newAccessControlHandle'. Minting is skipped entirely when a usable
+  -- credential exists: an assertion is already the authority.
   (mCode, naBanner) <- case bpMintGrant plan of
     Nothing -> pure (Nothing, Nothing)
     Just source -> do
       outstanding <- loadGrantFile (enrollmentGrantPath paths)
       case outstanding of
-        Just grant | grantLiveAt now grant ->
+        Just grant | grantLiveAt now grant, not nothingEnrolled ->
           pure (Nothing, Just (banner (grSource grant) now grant False))
         _ -> do
           minted <- enrollGrant paths source (defaultTtlFor source) True

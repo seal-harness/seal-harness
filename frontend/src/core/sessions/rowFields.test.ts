@@ -6,7 +6,7 @@ const s: SessionInfo = {
   id: 's1', agent: 'reviewer', model: 'claude-sonnet-4-20250514', runtime: 'session:anthropic', channel: 'telegram', channelUserId: '42',
   repoUrl: 'git@github.com:acme/widgets.git', description: 'x', autoSummary: null, firstMessageSnippet: null,
   createdAt: '2026-11-30T10:00:00Z', lastActive: '2026-11-30T10:00:00Z', tokensUsed: null, tokensTotal: null,
-  lastEntryId: null, lastEntryAt: null, machine: 'gpu-box',
+  lastEntryId: null, lastEntryAt: null, mark: 'active', machine: 'gpu-box',
 }
 
 it('reads a remembered choice, and falls back to the default for anything broken', () => {

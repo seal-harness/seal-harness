@@ -24,6 +24,8 @@
  * distinguishes new/changed entries from cached ones.
  */
 
+import { labelFor } from './origin'
+
 // ── Types ────────────────────────────────────────────────────────────────
 
 export type AgentStatus = 'needs-input' | 'thinking' | 'idle' | 'completed'
@@ -623,9 +625,9 @@ function processEntry(e: TranscriptEntry, ctx: ProcessContext): Message[] {
               id: e.id + '-user',
               entryId: e.id,
               convLen: e.convLen ?? undefined,
-              agentName: e.channel
-                ? (e.userId ? `You · ${e.channel}:${e.userId}` : `You · ${e.channel}`)
-                : 'You',
+              // Never "You · agent:<sid>" for a message another session sent:
+              // see `labelFor`.
+              agentName: labelFor({ channel: e.channel, userId: e.userId }),
               agentStatus: 'completed',
               timestamp: ts,
               blocks: [

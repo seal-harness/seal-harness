@@ -5,7 +5,6 @@
 -- lands in 6a; a codex/generic observer is a follow-up.
 module Seal.Harness.Observer
   ( observeClaudeCode
-  , livenessToActivity
   ) where
 
 import Data.Map.Strict (Map)
@@ -52,12 +51,3 @@ lastLine s = case filter (not . T.null) (T.lines s) of
   []  -> ""
   xs  -> last xs
 
--- | Map a 'Liveness' to the activity-stream tag the frontend (Phase 7)
--- consumes.
-livenessToActivity :: Liveness -> Text
-livenessToActivity = \case
-  LvIdle          -> "idle"
-  LvThinking      -> "thinking"
-  LvAwaitingInput -> "awaiting_input"
-  LvExited        -> "exited"
-  LvOrphaned      -> "orphaned"

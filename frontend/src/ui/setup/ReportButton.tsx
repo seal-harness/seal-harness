@@ -7,7 +7,7 @@ export function ReportButton({ facts }: { facts: SetupFacts }) {
   const [open, setOpen] = useState(false)
   return (
     <>
-      <button type="button" className="btn btn-sm" onClick={() => setOpen(true)}>Copy report</button>
+      <button type="button" className="btn" onClick={() => setOpen(true)}>Copy report</button>
       {open ? <ReportDialog make={(build) => setupReport(facts, build)} onClose={() => setOpen(false)} /> : null}
     </>
   )

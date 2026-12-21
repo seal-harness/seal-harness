@@ -2,15 +2,17 @@
 module Seal.TabsSpec (spec) where
 
 import Data.Either (isLeft, isRight)
+import Control.Monad (forM_)
 import Data.Text (Text)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import Seal.Config.Paths (SealPaths (..), sessionArchivedMarkerPath, sessionDir)
-
+import Seal.Config.Paths
+  ( SealPaths (..), sessionArchivedMarkerPath, sessionDir, sessionMarkPath )
 import Seal.Core.Types (mkSessionId, SessionId)
+import Seal.Session.Mark (SessionMark (..), writeSessionMark)
 import Seal.Handles.Tab
 import Seal.Tabs
 import Seal.Tabs.Types
@@ -32,13 +34,13 @@ tmpPaths root = SealPaths
 
 spec :: Spec
 spec = describe "Seal.Tabs.TabsHandle" $ do
-  describe "ensureTabUnlessArchived" $ do
-    it "opens a tab for a session that is not archived" $
+  describe "ensureTabUnlessClosed" $ do
+    it "opens a tab for a session that is neither archived nor marked" $
       withSystemTempDirectory "seal-tabs" $ \root -> do
         let paths = tmpPaths root
         createDirectoryIfMissing True (sessionDir paths (sid "a"))
         h <- newTabsHandle
-        ensureTabUnlessArchived paths h KindAi (sid "a")
+        ensureTabUnlessClosed paths h KindAi (sid "a")
         snap <- snapshotTabs h
         map tRef (tlTabs snap) `shouldBe` [BoundSession (sid "a")]
 
@@ -48,9 +50,34 @@ spec = describe "Seal.Tabs.TabsHandle" $ do
         createDirectoryIfMissing True (sessionDir paths (sid "a"))
         writeFile (sessionArchivedMarkerPath paths (sid "a")) ""
         h <- newTabsHandle
-        ensureTabUnlessArchived paths h KindAi (sid "a")
+        ensureTabUnlessClosed paths h KindAi (sid "a")
         snap <- snapshotTabs h
         tabCount snap `shouldBe` 0
+
+    -- The requirement's "the tab slot is freed": without this, a background
+    -- turn ending would re-open a tab the mark just closed.
+    it "opens no tab for a session marked on hold, done or abandoned" $
+      forM_ [MarkOnHold, MarkDone, MarkAbandoned] $ \mark ->
+        withSystemTempDirectory "seal-tabs" $ \root -> do
+          let paths = tmpPaths root
+          createDirectoryIfMissing True (sessionDir paths (sid "a"))
+          writeSessionMark paths (sid "a") mark
+          h <- newTabsHandle
+          ensureTabUnlessClosed paths h KindAi (sid "a")
+          snap <- snapshotTabs h
+          tabCount snap `shouldBe` 0
+
+    -- An absent mark file means no mark to respect.
+    it "opens a tab when the mark file is absent" $
+      withSystemTempDirectory "seal-tabs" $ \root -> do
+        let paths = tmpPaths root
+        createDirectoryIfMissing True (sessionDir paths (sid "a"))
+        exists <- doesFileExist (sessionMarkPath paths (sid "a"))
+        exists `shouldBe` False
+        h <- newTabsHandle
+        ensureTabUnlessClosed paths h KindAi (sid "a")
+        snap <- snapshotTabs h
+        map tRef (tlTabs snap) `shouldBe` [BoundSession (sid "a")]
 
   describe "closeTabForSession" $ do
     it "closes only the tab bound to that session" $ do

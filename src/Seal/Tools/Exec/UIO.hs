@@ -3,7 +3,7 @@
 -- IO an opcode can perform is the lifted 'UntrustedIO'/'CloneDeps' surface.
 -- NO 'MonadIO' — a bare 'liftIO'\/'IO' action in an opcode body typed
 -- @UIO OpResult@ won't compile. Constructed ONLY by 'mkLocalUIO'/
--- 'mkRemoteUIO'\/'mkUIOStub'; the constructor + 'unUIO' + 'UIOEnv' are NOT
+-- 'mkUIOStub'; the constructor + 'unUIO' + 'UIOEnv' are NOT
 -- exported from this module (they live in 'Seal.Tools.Exec.UIO.Internal',
 -- imported only by this module + 'Seal.Tools.Exec.UIOGit'). 'runUIOWithEnv'
 -- is exported to the dispatcher + 'WorkdirFs' (NOT to opcode modules — W6
@@ -17,7 +17,6 @@
 module Seal.Tools.Exec.UIO
   ( UIO
   , mkLocalUIO
-  , mkRemoteUIO
   , mkUIOStub
   , runUIOWithEnv
   , mkTestUIOEnv
@@ -29,15 +28,26 @@ module Seal.Tools.Exec.UIO
   , uioProcessList
   , uioProcessKill
   , uioSearchFiles
-  , uioShellExecEnv
-  , uioShellExecGitEnv
   , uioBinExecEnv
   , uioBinExecGitEnv
   , uioLiftIO
   , uioUntrustedIO
   , WriteMode (..)
+    -- * Output capture vocabulary (re-exported for opcodes)
+  , CaptureOutput (..)
+  , CaptureSpec (..)
+  , CaptureResult (..)
+  , ExecOutput (..)
+  , noCapture
+  , emptyCaptureResult
+  , parseCaptureOutput
+  , renderCapture
+  , resolveToken
   , UntrustedErr (..)
   , renderUntrustedErr
   ) where
 
+import Seal.Tools.Exec.Capture
+  ( CaptureOutput (..), CaptureResult (..), CaptureSpec (..), ExecOutput (..)
+  , emptyCaptureResult, noCapture, parseCaptureOutput, renderCapture, resolveToken )
 import Seal.Tools.Exec.UIO.Internal

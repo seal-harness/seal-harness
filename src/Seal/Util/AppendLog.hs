@@ -14,7 +14,6 @@
 -- no lock.
 module Seal.Util.AppendLog
   ( appendLogLine
-  , createLog
   , readLogLines
   , repairLogTail
   ) where
@@ -59,10 +58,6 @@ readLogLines path = do
       pure (filter (not . BS.null) (dropLast parts))
   where
     dropLast xs = take (length xs - 1) xs
-
--- | Create the log, empty and private, if it isn't there yet.
-createLog :: FilePath -> IO ()
-createLog path = writeDurably path ""
 
 -- | End a torn last line with a newline, so the next append is not glued to
 -- it. A missing or empty file, or one that already ends in a newline, is

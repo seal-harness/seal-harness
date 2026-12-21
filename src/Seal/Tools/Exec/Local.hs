@@ -27,12 +27,11 @@
 -- (default 50KB) with a truncation marker.
 module Seal.Tools.Exec.Local
   ( mkLocalExecHandle
-  , mkLocalExecHandleFromFns
   , LocalExecHandle (..)
   , withManagedProcess
   , killProcessGroup
-  , readBounded
-  , readBoundedBytes
+  , readBoundedMaybe
+  , readBoundedBytesMaybe
   ) where
 
 import Control.Exception (try)
@@ -44,10 +43,10 @@ import System.Process
 
 import Seal.Security.Path (WorkspaceRoot (..), mkSafePath, getSafePath)
 import Seal.Tools.Args
-  (BinName, BinArg, ShellCommand, textBinName, textBinArg, textShellCommand)
+  (textBinName, textBinArg, textShellCommand)
 import Seal.Tools.Exec.Types
 import Seal.Tools.Exec.Proc
-  ( killProcessGroup, readBounded, readBoundedBytes, withManagedProcess )
+  ( killProcessGroup, readBoundedMaybe, readBoundedBytesMaybe, withManagedProcess )
 
 -- | The default bounded-output cap (50KB). Matches
 -- 'Seal.Tools.Timeout.ttcMaxOutputBytes'.
@@ -81,18 +80,6 @@ mkLocalExecHandle wsRoot = LocalExecHandle
              case e of
                Left _err -> pure (Left ExecNotImplemented)
                Right sp  -> runProgram argv (Just (getSafePath sp))
-  }
-
--- | A 'LocalExecHandle' built from explicit IO action functions — the form
--- the opcode tests use (mirrors the 'TmuxRunner' fake pattern). Real
--- callers use 'mkLocalExecHandle'.
-mkLocalExecHandleFromFns
-  :: (ShellCommand -> Maybe RemotePath -> IO (Either ExecError Text))
-  -> (BinName -> [BinArg] -> Maybe RemotePath -> IO (Either ExecError Text))
-  -> LocalExecHandle
-mkLocalExecHandleFromFns shellFn binFn = LocalExecHandle
-  { lehExecShell = shellFn
-  , lehExecBin = binFn
   }
 
 -- | Run a shell command via @/bin/sh -c@. The shell itself always launches
@@ -134,9 +121,12 @@ runFixedArgv treat127AsMissing argv mCwd = do
       -- (SIGTERM → grace → SIGKILL). This prevents orphans when the
       -- dispatch wrapper cancels the Haskell worker thread.
   res <- try @IOError
-         (withManagedProcess cp $ \ph _mIn hOut hErr -> do
-            out <- readBounded hOut defaultMaxOutputBytes
-            err <- readBounded hErr defaultMaxOutputBytes
+         (withManagedProcess cp $ \ph _mIn mOut mErr -> do
+            -- Both streams are CreatePipe here, so the handles are always
+            -- present; the Maybe shape exists for the capture path's
+            -- caller-supplied combined stream.
+            out <- readBoundedMaybe mOut defaultMaxOutputBytes
+            err <- readBoundedMaybe mErr defaultMaxOutputBytes
             ec  <- waitForProcess ph
             pure (ec, out, err))
   case res of

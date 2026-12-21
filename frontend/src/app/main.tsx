@@ -33,6 +33,7 @@ import { PerfPanel } from '../ui/perf/PerfPanel'
 import { ForkDraftPage } from '../ui/session/ForkDraftPage'
 import { NewSessionPage } from '../ui/session/NewSessionPage'
 import { SessionPage } from '../ui/session/SessionPage'
+import { SubagentPage } from '../ui/session/SubagentPage'
 import { SettingsPage } from '../ui/settings/SettingsPage'
 import { AccessGate } from '../ui/setup/AccessGate'
 import { SetupGate } from '../ui/setup/SetupGate'
@@ -50,7 +51,7 @@ function App() {
   useEffect(() => listsResource.follow(), [listsResource])
   const [drafts] = useState(() => createDrafts(ports.tabStore))
   // Sessions opened recently stay in memory, so switching back shows them at once.
-  const [transcripts] = useState(() => createSessionCache((id, isOpen) => openTranscript(ports, id, live, isOpen)))
+    const [transcripts] = useState(() => createSessionCache((id, isOpen) => openTranscript(ports, id, live, isOpen)))
   const [health] = useState(() => createHealthSummary(ports, live))
   useEffect(() => health.follow(), [health])
   const lists = useStore(listsResource).data
@@ -68,6 +69,7 @@ function App() {
         {showsSessions(route) ? <SessionRail lists={lists} unread={unread} counts={counts} activeId={activeId} harnessIndex={route.page === 'harness' ? route.index : undefined} starting={route.page === 'start'} now={ports.clock.now()} shownAsOf={offlineSince} /> : null}
         {route.page === 'start' ? <NewSessionPage drafts={drafts} first={lists !== undefined && noSessions(lists)} /> : null}
         {route.page === 'session' ? <SessionPage key={route.id} id={route.id} lists={lists} drafts={drafts} transcripts={transcripts} /> : null}
+        {route.page === 'child' ? <SubagentPage key={`${route.id}:${route.child}`} parentId={route.id} childId={route.child} /> : null}
         {route.page === 'fork' ? <ForkDraftPage key={`${route.id}:${route.at}`} id={route.id} at={route.at} lists={lists} drafts={drafts} /> : null}
         {route.page === 'automation' ? <AutomationPage section={route.section} /> : null}
         {route.page === 'settings' ? <SettingsPage section={route.section} /> : null}

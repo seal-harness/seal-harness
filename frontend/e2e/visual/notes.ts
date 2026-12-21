@@ -58,6 +58,7 @@ export const NOTES: NoteSection[] = [
       '**Page head: "Stop this turn" shown and "Fork" left out.** While a question waits, Seal reports the turn as still running, so the app offers Stop. Fork is offered at each reply that ends a turn, and only when the server lists it; the example data doesn\'t.',
       '**Question card: no "asked 2 min ago", and "Yes, update it" isn\'t drawn as the main button.** The app shows every choice alike.',
       '**"Send answer" is disabled until something is typed.** The design draws it enabled with an empty box.',
+      '**The question card\'s header has a fold control, which the design has no equivalent of.** The card sits above the message box, outside the scrolling transcript, so a long question leaves very little to read; folding it down to the header gives that room back. Folded, the header carries the question itself, and the card opens unfolded — the design\'s state is the default.',
       '**Message box: no agent and model pickers; "Attach files" and "Send" instead of "Queue message", with "Answer the question above first. This box does not answer it."** Changing agent or model per message and the waiting-message queue aren\'t built; a message sent while a turn runs is refused.',
       '**Status bar (context use, last turn length, "Waiting for you since 14:15") left out.** Seal doesn\'t send context use or turn timing to the page yet. The message box moves down.',
     ],
@@ -87,7 +88,7 @@ export const NOTES: NoteSection[] = [
     items: [
       '**Agent and model pickers say "Default (seal-coder)" and "Default", not "seal-coder" and "gemma4:31b".** Nothing chosen means the server\'s defaults, and the app says so instead of naming them.',
       '**Repository comes first, before the agent and model pickers; "Attach files" added, so the bar wraps.** The repository is the first choice: one that is picked brings its own agent, so the Agent picker then goes away.',
-      '**"Add Seal Harness front matter" and "Use a one-off agent file" (a file, or a pasted definition) added under the message box.** The old app offered both when a session was set up.',
+      '**"Add Seal Harness front matter" and "Use a one-off agent file" (a file, or a pasted definition) added under the message box.** The design offered both when a session was set up.',
       '**The first hint says "Agent and model come from setup unless you choose others here."** No choice is remembered for the next session.',
       '**"Start session" is disabled until something is typed.** The design draws it enabled with an empty box.',
     ],
@@ -137,6 +138,8 @@ export const NOTES: NoteSection[] = [
     scenes: ['Onb2VaultNeedsAge', 'Onb2VaultCannotOpen', 'Onb2VaultYubiKey', 'Onb4KeyRejected', 'Onb4Unreachable', 'Onb4RateLimited', 'Onb4VaultLocked', 'Onb4Connected', 'Onb4ConnectedDetails', 'OnbDoneCheckFailed'].map((n) => `${n}.light`),
     intro: 'Each failure scene is caused by the gateway\'s answer to the person\'s own click, and shows its screen only for its own code.',
     items: [
+      '**Choosing a provider and entering its key are one page here, where the design has two (its page 3 and page 4).** So every Onb4 scene shows the whole provider list above the key field and its result, and the rail reads "Step 3 of 4" where the design is on its page 4.',
+      '**The final check has a Repository row the design has no page for**, so it counts five checks, not four, and a first run that skips the optional step shows "None yet" there.',
       '**Help links ("Help for this step", "When you need them") left out of the side column.** There are no help pages to link to yet.',
       '**The vault step has no Back button in its footer**, and the finished vault step says "Vault open", not "Local key · age1qx…7k2m": the setup state carries no recipient.',
       '**Technical details name the cause, not an HTTP status or provider address** ("the key was not accepted", "got no answer in time"). The provider test answers with a cause code only; no provider text reaches the page.',
@@ -145,7 +148,7 @@ export const NOTES: NoteSection[] = [
       '**Throttling: no countdown ("Available in 30 seconds").** Seal doesn\'t pass on how long the provider asked to wait, so "Test again" is a normal button with advice to wait. The notice never says the key works.',
       '**No YubiKey answered: the page isn\'t scrolled**, so the card sits lower than in the design.',
       '**Connected: no "Change model" button, and the details list facts (response time, models listed, key checked), not requests.** No list of requests, as decided.',
-      '**The final check words its rows and the sentence under them differently** ("3 of 4 checks passed", "Passkey registered for this address"), and has no "Change model" button.',
+      '**The final check words its rows and the sentence under them differently** ("3 of 5 checks passed", "Passkey registered for this address"), and has no "Change model" button.',
     ],
   },
   {

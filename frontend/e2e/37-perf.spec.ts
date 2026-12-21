@@ -15,7 +15,7 @@ const panel = (page: import('@playwright/test').Page) => page.getByRole('complem
 
 test('Ctrl+Shift+P shows the performance panel, which times loading a session; the choice is kept', async ({ page }) => {
   const id = await sessionWithReply(page)
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   await expect(page.getByRole('region', { name: 'Messages' })).toContainText('hello there')
   await expect(panel(page)).toHaveCount(0)
 
@@ -40,6 +40,6 @@ test('Ctrl+Shift+P shows the performance panel, which times loading a session; t
 test('a setting made in the earlier app carries over', async ({ page }) => {
   const id = await sessionWithReply(page)
   await page.addInitScript(() => localStorage.setItem('seal.perf', '1'))
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
   await expect(panel(page).getByRole('region', { name: 'Transcript' })).toContainText('transcript.rows')
 })

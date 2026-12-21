@@ -61,7 +61,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Builder qualified as BSB
 import Data.Char (isAsciiLower, isAsciiUpper, isSpace)
 import Data.Foldable (toList)
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe, mapMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -89,13 +89,13 @@ import Seal.Channel.Cli (Backends (..), newBackends)
 import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Command.Spec (mkRegistry)
 import Seal.Command.Tab (noTabCloseNotifier)
-import Seal.Config.File (updateRuntimeConfig, DelegationFileConfig (..), rcDelegation)
+import Seal.Config.File (updateRuntimeConfig, DelegationFileConfig (..), rcDelegation, rcMaxTurns)
 import Seal.Config.Paths
   ( SealPaths (..), machinesFilePath, securityFilePath, sshAgentsDir )
 import Seal.Config.Security
   ( SecurityConfig (..), UntrustedExecFileConfig (..), defaultSecurityConfig
   , WriteMode (PreserveCredentials), saveSecurityConfig )
-import Seal.Core.Types (ModelId (..), mkSessionId)
+import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..), mkSessionId)
 import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.Setup (stubSetupDeps)
 import Seal.Gateway.Attachments (newAttachmentStore)
@@ -109,7 +109,8 @@ import Seal.Harness.Tmux (mkRealTmuxRunner)
 import Seal.Ingest (emptyChain)
 import Seal.Logging.Logger (testSealLogger)
 import Seal.Providers.Class
-  ( CompletionResponse (..), SomeProvider (..) )
+  ( CompletionResponse (..), ContentBlock (..), Provider (..), SomeProvider (..)
+  , StopReason (..), Usage (..) )
 import Seal.Providers.OllamaReadiness (OllamaReadiness (..))
 import Seal.Providers.Registry (knownProviders)
 import Seal.Security.Adoption (ConsentChannel (..))
@@ -231,6 +232,20 @@ data ApiTestOptions = ApiTestOptions
     -- the SAME 'ScriptProvider' ref the top-level 'sdResolve' seam wraps,
     -- so child turns pop the same scripted queue as the parent turn
     -- ('setScript' drives both). 'False' (default) = production resolver.
+  , atoChildOnlyProvider :: Bool
+    -- ^ When 'True', the harness wires 'sdResolveProviderOverride' to a
+    -- resolver that hands a spawned child its OWN provider — a model call
+    -- that asks for one more tool call and never answers — instead of the
+    -- parent's script queue. That makes the child's own turn budget the only
+    -- thing that can end its turn, with no race against the parent's script
+    -- (the nondeterminism that makes the shared-queue seam unsuitable for
+    -- ordering assertions). Used to observe the budget a delegated session
+    -- actually runs on (#160).
+  , atoMaxTurnsConfig :: Maybe Int
+    -- ^ When 'Just', written into the harness's config.toml as the top-level
+    -- @max_turns@ key before boot. Lets a test drive a delegated session's
+    -- turn budget through the real config-load path (#160). 'Nothing' (the
+    -- default) leaves the key absent — the compiled-in default.
   , atoDelegationConfig :: Maybe DelegationFileConfig
     -- ^ When 'Just', written into the harness's config.toml
     -- @[delegation]@ section before boot (max_spawn_depth /
@@ -238,12 +253,29 @@ data ApiTestOptions = ApiTestOptions
     -- default) leaves the delegation config absent (defaults).
   }
 
+-- | A provider that never finishes a turn: every model call asks for one more
+-- tool call and no final answer ever arrives, so the session's own turn budget
+-- is the only thing that can stop it. A deterministic probe for "which
+-- @max_turns@ did this session actually run on?" (#160).
+newtype ForeverToolProvider = ForeverToolProvider (IORef Int)
+
+instance Provider ForeverToolProvider where
+  complete (ForeverToolProvider nRef) _ = do
+    n <- atomicModifyIORef' nRef (\k -> (k + 1, k))
+    pure (Right (CompletionResponse
+      [ CbToolUse (ToolCallId ("t" <> T.pack (show n))) (OpName "SHELL_EXEC")
+          (A.object ["command" .= ("true" :: Text)]) ]
+      StopToolUse (Usage 0 0)))
+  listModels _ = pure (Right [])
+
 defaultApiTestOptions :: ApiTestOptions
 defaultApiTestOptions = ApiTestOptions
   { atoFakeRemoteRunner = False
   , atoChildWorker = Nothing
   , atoStubWorkerFromDepth = 2
   , atoChildProvider = False
+  , atoChildOnlyProvider = False
+  , atoMaxTurnsConfig = Nothing
   , atoDelegationConfig = Nothing
   }
 
@@ -426,7 +458,22 @@ runApiTestRemote mRepoCfg opts body = it "remote" $ do
       -- verified live ssh-to-localhost, because CI runners may have sshd
       -- listening without pubkey auth configured.
       if atoFakeRemoteRunner opts
-        then runBody
+        then do
+          -- Even with the fake runner the fixture must build a machine list,
+          -- and 'selfHostName' can only do that from a non-loopback
+          -- interface. In a network-isolated sandbox (the nix check, unlike
+          -- `cabal test` on a developer machine) the only interface is
+          -- loopback, so it falls back to "localhost", which
+          -- 'isLoopbackHost' correctly refuses as "this machine" — the
+          -- machine lands in regRejected, regMachines is empty, and
+          -- SETUP_REPO fails closed with NoMachineSelected. That is the
+          -- guard doing its job, not a defect in the code under test, so
+          -- pend here rather than assert a 200 the environment cannot
+          -- produce.
+          host <- selfHostName
+          if host == "localhost"
+            then pendingWith "no non-loopback interface; a machine list naming this host is refused"
+            else runBody
         else do
           agentExe <- findExecutable "ssh-agent"
           keyscanExe <- findExecutable "ssh-keyscan"
@@ -467,6 +514,15 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
     Just dfc -> do
       _ <- updateRuntimeConfig (configRoot </> "config.toml")
              (\rc -> rc { rcDelegation = Just dfc })
+      pure ()
+  -- The loop-limit override (#160), written the same way and for the same
+  -- reason: before boot, so the config load the turn engine and the
+  -- delegation worker both perform resolves it.
+  case atoMaxTurnsConfig opts of
+    Nothing -> pure ()
+    Just n -> do
+      _ <- updateRuntimeConfig (configRoot </> "config.toml")
+             (\rc -> rc { rcMaxTurns = Just n })
       pure ()
   let configRepo = openConfigRepo configRoot
   backends <- newBackends (SealPaths { spHome = configRoot, spState = configRoot </> "state", spConfig = configRoot, spKeys = configRoot </> "keys", spCache = configRoot </> "cache" }) configRepo nullEmbeddingBackend
@@ -610,9 +666,13 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , sdOnTurnFailure = Nothing
         , sdOnProviderAnswered = Nothing
         , sdResolveProviderOverride =
-            if atoChildProvider opts
-              then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))
-              else Nothing
+            if atoChildOnlyProvider opts
+              then Just (\_ -> do
+                nRef <- newIORef 0
+                pure (Right (SomeProvider (ForeverToolProvider nRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))
+              else if atoChildProvider opts
+                then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))
+                else Nothing
         }
       deps = ApiDeps
         { adSessionRuntime = sr

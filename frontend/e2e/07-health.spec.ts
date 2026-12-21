@@ -19,21 +19,21 @@ async function failTurn(page: Page): Promise<string> {
 }
 
 test('a failed session is marked Failed in Active tabs live and its head says Failed, also after a reload', async ({ page }) => {
-  await page.goto('/?ui=new')
+  await page.goto('/')
   const rail = page.getByRole('navigation', { name: 'Sessions' })
   await expect(rail).toBeVisible()
   const id = await failTurn(page)
   // The open page follows without a reload.
-  await expect(rail.getByRole('link', { name: new RegExp(PRIVATE) }).getByRole('img', { name: 'Failed' })).toBeVisible({ timeout: 30_000 })
-  await page.goto(`/sessions/${id}?ui=new`)
+  await expect(rail.getByRole('link').filter({ hasText: PRIVATE }).getByRole('img', { name: 'Failed' })).toBeVisible({ timeout: 30_000 })
+  await page.goto(`/sessions/${id}`)
   await expect(rail.locator('.rail-group', { hasText: 'Active tabs' })).toBeVisible()
-  await expect(rail.getByRole('link', { name: new RegExp(PRIVATE) }).getByRole('img', { name: 'Failed' })).toBeVisible()
+  await expect(rail.getByRole('link').filter({ hasText: PRIVATE }).getByRole('img', { name: 'Failed' })).toBeVisible()
   await page.reload()
   await expect(page.locator('.page-head .pill', { hasText: 'Failed' })).toBeVisible()
 })
 
 test('the status page lists the checks and the top bar shows the health summary', async ({ page }) => {
-  await page.goto('/?ui=new')
+  await page.goto('/')
   const health = page.getByRole('link', { name: /^System health: / })
   await expect(health).toBeVisible()
   await expect(health).toHaveAttribute('href', '/health')

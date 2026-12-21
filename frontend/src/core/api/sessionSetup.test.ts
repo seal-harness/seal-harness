@@ -41,7 +41,7 @@ it('reads the remembered choices, the typed models and the addresses in one go',
   expect(await getUiState(portsAnswering(200, { last_options: null }).ports)).toEqual({ ok: true, value: { last: null, typedModels: [], repoHistory: [] } })
 })
 
-it('remembers the last choices in the shape the old app reads too, and a typed model', async () => {
+it('remembers the last choices in the shape the server keeps, and a typed model', async () => {
   const p = portsAnswering(200, { ok: true })
   await putLastOptions(p.ports, { provider: 'ollama', model: 'qwen3', typed: true, repo: '' })
   await addTypedModel(p.ports, ' qwen3 ')

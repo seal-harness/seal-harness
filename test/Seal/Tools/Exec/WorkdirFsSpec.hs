@@ -21,7 +21,7 @@ import Seal.Security.Path (WorkspaceRoot (..), mkSafePathRemote, getSafePath)
 import Seal.TestHelpers.FixtureRepo (stubCloneDeps)
 import Seal.Tools.Exec.Remote (RemoteRunner (..))
 import Seal.Tools.Exec.Types
-  ( ExecError (..), RemotePath, SshConfig (..), getRemotePath, mkRemotePath
+  (MachineKey (..),  ExecError (..), RemotePath, SshConfig (..), getRemotePath, mkRemotePath
   , mkSshHost, mkSshUser
   )
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
@@ -659,7 +659,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = rp "/srv/agent-workspace"
   }

@@ -39,6 +39,13 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: ApiError }
 
 export const DEFAULT_DEADLINE_MS = 15_000
 
+/**
+ * Reaching a machine over ssh can take as long as ssh is willing to wait, so a
+ * connection test gets more room than an ordinary call. Still bounded: a test
+ * that never answers is a failure to report, not a request to hang on.
+ */
+export const TEST_DEADLINE_MS = 45_000
+
 function refusal(kind: ApiError['kind'], status: number, body: unknown, fallback: string): ApiError {
   const b = (typeof body === 'object' && body !== null ? body : {}) as { error?: unknown; code?: unknown; hint?: unknown; reason?: unknown; state?: unknown; details?: unknown }
   return {

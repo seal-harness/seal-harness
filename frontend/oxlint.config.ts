@@ -2,7 +2,7 @@ import { defineConfig } from 'oxlint'
 
 /**
  * Lint rules for the new app (src/app, src/core, src/ui) and the browser
- * tests in e2e/. The old app is not linted; it is deleted, not fixed.
+ * tests in e2e/.
  *
  * Every rule here is proven to fire by `scripts/lint-selftest.mjs`, which
  * lints the deliberately broken files under lint-fixtures/ (same folder
@@ -63,7 +63,7 @@ const coreImports = {
     '**/components/**', '**/hooks/**', '**/lib/**', '**/proto/**', '**/styles/**', '**/test/**',
     '**/types', '**/App', '**/boot', '**/chooseUi', '**/main', '*.css',
   ],
-  message: 'The core imports no React, no UI, no app and nothing from the old app.',
+  message: 'The core imports no React, no UI and no app.',
 }
 
 // Tests build fixture DOM freely; the no-fixed-wait rule (scripts/lint/plugin.mjs) covers their waits.

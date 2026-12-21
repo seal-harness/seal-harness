@@ -1,11 +1,14 @@
 import { useState } from 'react'
+import type { Repo } from '../../core/api/repos'
 import type { ProviderCard, SetupState } from '../../core/api/setup'
 import type { ConnectState } from '../../core/setup/flow'
 import { stepOf, unknownSteps } from '../../core/setup/flow'
+import type { Resource } from '../../core/resources/resource'
 import { BusyLabel, CheckIcon, CrossIcon, Frame, Heading, WarnIcon, type RailStep } from './parts'
 import { providerName } from './providers'
 
-type Row = { name: string; text: string; state: 'ok' | 'warn' | 'bad'; fix?: () => void }
+type RowState = 'ok' | 'warn' | 'bad' | 'none'
+type Row = { name: string; text: string; state: RowState; fix?: () => void; required?: boolean }
 
 const plain = (s: string | null | undefined) => (s ?? '').replace(/`/g, '')
 
@@ -38,14 +41,14 @@ function vaultRow(data: SetupState): Pick<Row, 'text' | 'state'> {
   return { state: 'bad', text: 'Not ready' }
 }
 
-function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undefined, connect: ConnectState, fix: { vault: () => void; provider: () => void }): Row[] {
+function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undefined, connect: ConnectState, fix: { vault: () => void; provider: () => void; repo: () => void; }, repos: Resource<Repo[]>): Row[] {
   const provider = stepOf(data, 'provider')
   // Only a model chosen for the provider is named. The server's provider line names the model it falls
   // back to, which the provider may not have, so it is never shown as ready.
   const model = card?.default_model ?? null
   const vault = vaultRow(data)
   const list: Row[] = [
-    { name: 'Access', state: isProtected ? 'ok' : 'warn', text: isProtected ? 'Passkey registered for this address' : 'Not protected: anyone who can reach this address can use Seal' },
+    { name: 'Access', state: isProtected ? 'ok' : 'warn', required: false, text: isProtected ? 'Passkey registered for this address' : 'Not protected: anyone who can reach this address can use Seal' },
     { name: 'Vault', ...vault, ...(vault.state === 'bad' ? { fix: fix.vault } : {}) },
   ]
   // Steps a newer Seal asks for that this page can't show: finished in the terminal.
@@ -53,40 +56,74 @@ function rows(data: SetupState, isProtected: boolean, card: ProviderCard | undef
     name: st.id, state: 'bad',
     text: `${plain(st.detail) || 'Seal reports a setup step this page does not know.'} Finish it in a terminal with seal tui, then check again.`,
   }))
-  if (!card) return [...list, { name: 'Provider', state: 'warn', text: plain(provider?.detail) || 'Not chosen' }, ...others]
+  const repo = repoRow(repos, fix.repo)
+  if (!card) return [...list, repo, { name: 'Provider', state: 'warn', text: plain(provider?.detail) || 'Not chosen' }, ...others]
   const p = providerRow(card, connect)
   return [
     ...list,
     ...others,
     { name: 'Provider', ...p, ...(p.state === 'bad' ? { fix: fix.provider } : {}) },
     model
-      ? { name: 'Model', state: 'ok', text: `${model} is used for new sessions` }
-      : { name: 'Model', state: 'warn', text: 'None chosen. Choose the model for new sessions in Settings, Providers.' },
+      ? { name: 'Model', state: 'ok', required: false, text: `${model} is used for new sessions` }
+      : { name: 'Model', state: 'warn', required: false, text: 'None chosen. Choose the model for new sessions in Settings, Providers.' },
+    repo,
   ]
 }
 
-const MARK = { ok: 'mark-ok', warn: 'mark-warn', bad: 'mark-bad' } as const
-const PILL = { ok: 'pill-ok', warn: 'pill-warn', bad: 'pill-bad' } as const
-const PILL_TEXT = { ok: 'Ready', warn: 'Check', bad: 'Needs attention' } as const
-const MARK_LABEL = { ok: 'Passed', warn: 'Needs a look', bad: 'Failed' } as const
+/**
+ * The optional repository row. A failed *read* is not "none yet" — the gateway
+ * answers 500 for a corrupt registry, so the two are told apart. A step the
+ * person deliberately skipped is `none`: no marker, no pill, so a skip reads as
+ * a skip rather than as something that needs a look.
+ */
+function repoRow(repos: Resource<Repo[]>, onFix: () => void): Row {
+  const count = repos.data?.length ?? 0
+  if (repos.phase === 'failed') return { name: 'Repository', state: 'bad', required: false, text: 'The repository list could not be read.', fix: onFix }
+  if (count > 0) return { name: 'Repository', state: 'ok', required: false, text: 'Set up.' }
+  return { name: 'Repository', state: 'none', required: false, text: 'None yet. You can add one in Settings, Repositories.', fix: onFix }
+}
 
-export function DoneStep({ rail, data, isProtected, card, connect, onSend, onOpen, onCheckAgain, onFixVault, onFixProvider }: {
+/**
+ * Which of the four steps a check row belongs to. Access is step 1; Model
+ * belongs to the provider step, because the model is chosen there. The bar has
+ * four cells for five rows, so a row cannot simply be its own cell.
+ */
+const ROW_STEP: Record<string, 1 | 2 | 3 | 4> = { Access: 1, Vault: 2, Provider: 3, Model: 3, Repository: 4 }
+
+/** The progress bar: four cells, a failing row marking the step it belongs to. */
+function bar(bad: Row[]): ('on' | 'bad' | 'off')[] {
+  const cells: ('on' | 'bad' | 'off')[] = ['on', 'on', 'on', 'on']
+  for (const r of bad) cells[(ROW_STEP[r.name] ?? 1) - 1] = 'bad'
+  return cells
+}
+
+const MARK = { ok: 'mark-ok', warn: 'mark-warn', bad: 'mark-bad', none: '' } as const
+const PILL = { ok: 'pill-ok', warn: 'pill-warn', bad: 'pill-bad', none: '' } as const
+const PILL_TEXT = { ok: 'Ready', warn: 'Check', bad: 'Needs attention', none: '' } as const
+const MARK_LABEL = { ok: 'Passed', warn: 'Needs a look', bad: 'Failed', none: '' } as const
+
+export function DoneStep({ rail, data, isProtected, card, connect, repos, onSend, onOpen, onCheckAgain, onFixVault, onFixProvider, onFixRepo }: {
   rail: RailStep[]
   data: SetupState
   isProtected: boolean
   card: ProviderCard | undefined
   connect: ConnectState
+  /** The registered repositories, as the repository step read them. */
+  repos: Resource<Repo[]>
   onSend: (text: string) => Promise<string | null>
   onOpen: () => void
   onCheckAgain: () => void
   onFixVault: () => void
   onFixProvider: () => void
+  onFixRepo: () => void
 }) {
   const [text, setText] = useState('Say hello and list the tools you can use.')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const list = rows(data, isProtected, card, connect, { vault: onFixVault, provider: onFixProvider })
-  const allOk = data.required_complete && list.every((r) => r.state === 'ok')
+  const list = rows(data, isProtected, card, connect, { vault: onFixVault, provider: onFixProvider, repo: onFixRepo }, repos)
+  // A deliberate skip (`none`) is not a failure, and neither is a `warn` — a
+  // throttled provider test is saved-not-tested by design. Only `bad` is.
+  const allOk = data.required_complete && list.every((r) => r.state === 'ok' || r.state === 'none')
   const bad = list.filter((r) => r.state === 'bad')
   const passed = list.filter((r) => r.state === 'ok').length
   const checking = connect.phase === 'testing'
@@ -113,11 +150,11 @@ export function DoneStep({ rail, data, isProtected, card, connect, onSend, onOpe
       }
     >
       {bad.length ? (
-        <Heading eyebrow={`${passed} of ${list.length} checks passed`} progress={['on', 'on', 'on', 'bad']} title="Seal Harness is almost ready">
+        <Heading eyebrow={`${passed} of ${list.length} checks passed`} progress={bar(bad)} title="Seal Harness is almost ready">
           This is what Seal reports right now. Fix what needs attention, or finish setup and fix it later in Settings.
         </Heading>
       ) : (
-        <Heading eyebrow={allOk ? 'All four steps passed' : 'Setup finished'} eyebrowTone={allOk ? 'ok' : undefined} progress={['on', 'on', 'on', 'on']} title="Seal Harness is ready">
+        <Heading eyebrow={allOk ? 'All steps passed' : 'Setup finished'} eyebrowTone={allOk ? 'ok' : undefined} progress={bar([])} title="Seal Harness is ready">
           This is what Seal reports right now.
         </Heading>
       )}
@@ -125,18 +162,20 @@ export function DoneStep({ rail, data, isProtected, card, connect, onSend, onOpe
         <ul className="card" aria-label="Setup check" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
           {list.map((r) => (
             <li key={r.name} className="card-row">
-              <span className={`mark ${MARK[r.state]}`} role="img" aria-label={MARK_LABEL[r.state]}>{r.state === 'ok' ? <CheckIcon /> : r.state === 'bad' ? <CrossIcon /> : <WarnIcon />}</span>
+              {r.state === 'none'
+                ? <span className="mark" aria-hidden="true" />
+                : <span className={`mark ${MARK[r.state]}`} role="img" aria-label={MARK_LABEL[r.state]}>{r.state === 'ok' ? <CheckIcon /> : r.state === 'bad' ? <CrossIcon /> : <WarnIcon />}</span>}
               <span className="strong" style={{ width: 84, flexShrink: 0 }}>{r.name}</span>
               <span className="muted grow">{r.text}</span>
-              {r.fix ? <button type="button" className="btn btn-sm" onClick={r.fix}>Fix this</button> : null}
-              <span className={`pill ${PILL[r.state]}`}>{PILL_TEXT[r.state]}</span>
+              {r.fix ? <button type="button" className="btn" onClick={r.fix}>Fix this</button> : null}
+              {r.state === 'none' ? null : <span className={`pill ${PILL[r.state]}`}>{PILL_TEXT[r.state]}</span>}
             </li>
           ))}
         </ul>
         {bad.length ? (
           <div className="row-16">
             <span className="muted grow">Only what is marked Needs attention failed. You can finish setup now and fix it later in Settings.</span>
-            <button type="button" className="btn btn-sm" disabled={checking} onClick={onCheckAgain}>
+            <button type="button" className="btn" disabled={checking} onClick={onCheckAgain}>
               <BusyLabel busy={checking} idle="Check again" working="Checking…" />
             </button>
           </div>
