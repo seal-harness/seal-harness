@@ -205,10 +205,11 @@ are `UntrustedOpcode`s (`Ops/File.hs:145,239,327`) and *do* resolve a machine �
 (`Dispatch.hs:399-400`), so they get a machine and a heading. Only
 Trusted/Audited opcodes (`ASK_HUMAN`, `SKILL_MANAGE`, `MEMORY_MANAGE`,
 `AGENT_MANAGE`, …) never resolve one: those keep `machine === undefined` and no
-heading. The requirements' "reading a file" example is the one place the frozen
-text and the code disagree; the design follows the rule the requirements state
-("calls that never touch a machine"), and this note is the explanation, not a
-scope change.
+heading. The requirements' "reading a file" example was the one place the frozen
+text and the code disagreed. **Resolved 2026-12-19 by the operator: follow the
+code** — file opcodes are Untrusted and do run on a machine, so they take a
+heading. Recorded as requirements amendment A1
+(`2026-12-19-tool-call-machine-requirements-amendments.md`).
 
 ## 3. Group the calls into machine-headed blocks
 

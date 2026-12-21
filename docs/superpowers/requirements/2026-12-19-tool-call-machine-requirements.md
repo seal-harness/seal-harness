@@ -50,8 +50,12 @@ duration, and the machine name is added to that line.
 ### Calls that never touched a machine
 
 Tool calls that do not run on a machine (harness-internal and audited opcodes:
-reading a file, asking a question, loading a skill) get **no machine heading**
-— they are not grouped under a machine name, because they never used one.
+asking a question, loading a skill) get **no machine heading** — they are not
+grouped under a machine name, because they never used one.
+
+*(Amended 2026-12-19 — A1: "reading a file" was removed from this list. File
+opcodes are Untrusted and do run on a machine, so they take a heading. See
+`2026-12-19-tool-call-machine-requirements-amendments.md`.)*
 
 ### A call that could not be dispatched
 
