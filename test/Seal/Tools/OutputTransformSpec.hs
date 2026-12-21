@@ -120,25 +120,38 @@ spec = describe "Seal.Tools.OutputTransform" $ do
           raw <- BS.readFile path
           raw `shouldBe` BS.replicate 1500 97
 
-    it "runs agr - with text on stdin after a previous processor" $
-      withTempLogNamed "000008.log" "a" $ \path size -> do
+    it "runs agr - with text on stdin after a previous processor when over the cap" $
+      withTempLogNamed "000008.log" (T.replicate 1500 "a") $ \path size -> do
         withFakeAgr $ \_ -> do
           let cfg = TransformConfig [PCommand ["cat"], PAgr]
-          out <- applyTransform cfg 100 path size
+          out <- applyTransform cfg 1000 path size
           out `shouldSatisfy` T.isInfixOf "agr-stdin:"
           out `shouldSatisfy` T.isInfixOf "Dig deeper:"
 
-    it "runs agr on a small file and lets agr do its own size gating" $
+    it "does not run agr on a file at or under the cap" $
       withTempLog "small" $ \path size -> do
         withFakeAgr $ \_ -> do
           out <- applyTransform (TransformConfig [PAgr]) 100 path size
-          out `shouldSatisfy` T.isInfixOf ("agr-file:" <> T.pack path)
+          out `shouldBe` "small"
+
+    it "leaves a file exactly at the cap unchanged without running agr" $
+      withTempLog (T.replicate 100 "a") $ \path size -> do
+        withFakeAgr $ \_ -> do
+          out <- applyTransform (TransformConfig [PAgr]) 100 path size
+          out `shouldBe` T.replicate 100 "a"
+
+    it "does not run agr - on text at or under the cap after a previous processor" $
+      withTempLog "small" $ \path size -> do
+        withFakeAgr $ \_ -> do
+          let cfg = TransformConfig [PCommand ["cat"], PAgr]
+          out <- applyTransform cfg 100 path size
+          out `shouldBe` "small"
 
     it "does not add dig-deeper hints when agr passes a file through verbatim" $
-      withTempLog "small" $ \path size -> do
-        withFakeAgrScript "#!/bin/sh\ncat \"$1\"\n" $ \_ -> do
+      withTempLog (T.replicate 150 "a") $ \path size -> do
+        withFakeAgrScript "#!/bin/sh\nhead -c 50 \"$1\"\n" $ \_ -> do
           out <- applyTransform (TransformConfig [PAgr]) 100 path size
-          out `shouldBe` "small"
+          out `shouldBe` T.replicate 50 "a"
 
 withTempLog :: Text -> (FilePath -> Integer -> IO a) -> IO a
 withTempLog = withTempLogNamed "000001.log"
@@ -153,7 +166,7 @@ withTempLogNamed name content k =
 
 withFakeAgr :: (FilePath -> IO a) -> IO a
 withFakeAgr = withFakeAgrScript
-  "#!/bin/sh\nif [ \"$1\" = \"-\" ]; then\n  printf 'agr-summary: v1\\nagr-stdin:%s\\n' \"$(cat)\"\nelse\n  printf 'agr-summary: v1\\nagr-file:%s\\n' \"$1\"\nfi\n"
+  "#!/bin/sh\nif [ \"$1\" = \"-\" ]; then\n  printf 'agr-summary: v1\\nagr-stdin:%s\\n' \"$(head -c 20)\"\nelse\n  printf 'agr-summary: v1\\nagr-file:%s\\n' \"$1\"\nfi\n"
 
 withFakeAgrScript :: String -> (FilePath -> IO a) -> IO a
 withFakeAgrScript contents k =

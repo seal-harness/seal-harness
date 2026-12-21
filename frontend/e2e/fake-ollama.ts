@@ -115,7 +115,14 @@ export function replyToAnswer(answer: string): string {
   return `**Answer received:** ${answer}`
 }
 
-export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; server: Server }> {
+export function startFakeOllama(
+  port = 0,
+  delayMs = 15,
+  // Token counts the stand-in reports as used. The defaults are deliberately
+  // tiny (30 tokens) so that existing specs never trip the context-warning
+  // threshold; a spec that needs to trip it passes bigger numbers.
+  usage: { prompt: number; eval: number } = { prompt: 10, eval: 20 },
+): Promise<{ url: string; server: Server }> {
   const server = createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/api/tags') {
       res.setHeader('content-type', 'application/json')
@@ -148,7 +155,7 @@ export function startFakeOllama(port = 0, delayMs = 15): Promise<{ url: string; 
             model: FAKE_MODEL,
             message: { role: 'assistant', content, ...(thinking ? { thinking } : {}), ...(toolCalls ? { tool_calls: toolCalls } : {}) },
             done,
-            ...(done ? { done_reason: 'stop', prompt_eval_count: 10, eval_count: 20 } : {}),
+            ...(done ? { done_reason: 'stop', prompt_eval_count: usage.prompt, eval_count: usage.eval } : {}),
           }) + '\n'
         const calls = tools ?? (ask ? [ask] : null)
         if (calls) {
