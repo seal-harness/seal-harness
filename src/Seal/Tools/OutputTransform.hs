@@ -101,12 +101,16 @@ step procTimeout cap name input = \case
     FromFile p n -> FromText <$> readHeadWithMarker p n cap
     FromText t -> pure (FromText (capText cap t))
   PAgr -> case input of
-    FromFile p _ -> do
-      mOut <- runCommand ["agr", T.pack p] InputNone cap procTimeout
-      pure $ maybe input (\out -> FromText (out <> hints name out)) mOut
-    FromText t -> do
-      mOut <- runCommand ["agr", "-"] (InputText t) cap procTimeout
-      pure $ maybe input (\out -> FromText (out <> hints name out)) mOut
+    FromFile p n
+      | n <= fromIntegral cap -> pure input
+      | otherwise -> do
+          mOut <- runCommand ["agr", T.pack p] InputNone cap procTimeout
+          pure $ maybe input (\out -> FromText (out <> hints name out)) mOut
+    FromText t
+      | byteLength t <= cap -> pure input
+      | otherwise -> do
+          mOut <- runCommand ["agr", "-"] (InputText t) cap procTimeout
+          pure $ maybe input (\out -> FromText (out <> hints name out)) mOut
   PCommand argv -> do
     let cmdInput = case input of
           FromFile p _ -> InputFile p

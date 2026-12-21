@@ -158,8 +158,9 @@ The file name is the one in the reference line — never a path. A session's
 logs are private to that session; a branch or sub-agent starts with no logs.
 The operator configures the inline transform in `[tool_output] transform` in
 `config.toml` (default `["truncate"]`; entries can be built-in names or argv
-lists for an operator command). With `"agr"`, `agr` runs on every output and
-decides for itself whether to summarize or pass a small output through.
+lists for an operator command). With `"agr"`, `agr` runs only when the output
+is larger than `max_output_bytes` (from `[tool_timeout]`); smaller outputs
+pass through unchanged.
 
 ## GitHub
 
