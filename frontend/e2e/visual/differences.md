@@ -14,9 +14,9 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 
 | Scene | Differing pixels | Share | Gate | Screenshot SHA-256 |
 |---|---:|---:|---|---|
-| AutoScheduleHelper.light | 616,049 of 1,296,000 | 47.5% | reported: not approved yet | `c4d90b625f88` |
-| AutoSchedules.dark | 739,468 of 1,296,000 | 57.1% | reported: dark scene, not approved yet | `a0a3f81054e1` |
-| AutoSchedules.light | 738,359 of 1,296,000 | 57.0% | reported: not approved yet | `ca262ee0ca8c` |
+| AutoScheduleHelper.light | 616,049 of 1,296,000 | 47.5% | reported: not approved yet | `424055f7f6cb` |
+| AutoSchedules.dark | 739,468 of 1,296,000 | 57.1% | reported: dark scene, not approved yet | `a57dda793589` |
+| AutoSchedules.light | 738,359 of 1,296,000 | 57.0% | reported: not approved yet | `702e1b173ef8` |
 | Onb2VaultCannotOpen.light | 256,511 of 912,000 | 28.1% | reported: not approved yet | `85bf5bd95556` |
 | Onb2VaultNeedsAge.light | 50,090 of 912,000 | 5.5% | reported: not approved yet | `5629f03850fe` |
 | Onb2VaultYubiKey.light | 302,219 of 912,000 | 33.1% | reported: not approved yet | `b142c688d6b1` |
@@ -33,8 +33,8 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 | SetNarrowEditor.light | 293,752 of 540,000 | 54.4% | reported: not approved yet | `6e366cec1227` |
 | SetNarrowList.dark | 219,622 of 540,000 | 40.7% | reported: dark scene, not approved yet | `0894f10325f5` |
 | SetNarrowList.light | 219,537 of 540,000 | 40.7% | reported: not approved yet | `e25a8a60555b` |
-| SetSkills.dark | 657,955 of 1,296,000 | 50.8% | reported: dark scene, not approved yet | `c61327b96f2e` |
-| SetSkills.light | 656,544 of 1,296,000 | 50.7% | reported: not approved yet | `d609d566514a` |
+| SetSkills.dark | 657,955 of 1,296,000 | 50.8% | reported: dark scene, not approved yet | `d0be334c861d` |
+| SetSkills.light | 656,544 of 1,296,000 | 50.7% | reported: not approved yet | `a4504f742241` |
 | WorkFirstSession.dark | 116,151 of 1,296,000 | 9.0% | reported: dark scene, not approved yet | `920f090d886b` |
 | WorkFirstSession.light | 115,946 of 1,296,000 | 8.9% | reported: not approved yet | `065cb56829a8` |
 | WorkFork.light | 183,480 of 1,296,000 | 14.2% | reported: not approved yet | `e13b4825a8b1` |
