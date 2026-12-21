@@ -36,13 +36,15 @@ test.beforeAll(async ({ browser }) => {
   await gw.start()
   context = await browser.newContext({ baseURL: gw.url })
   page = await context.newPage()
-  await page.goto('/?ui=new')
+  await page.goto('/')
   await page.getByRole('button', { name: 'Create vault' }).click({ timeout: 30_000 })
   await page.getByRole('radio', { name: /^ollama \(local\)/i }).check({ timeout: 30_000 })
-  await page.getByRole('button', { name: 'Continue with Ollama (local)' }).click()
+  // Provider and Connect are one page now: choose Ollama, then save and test.
   await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
   await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: 'Finish setup' }).click()
+  // Setup gained a fourth step (add a repository); Not now is its way past.
+  await page.getByRole('button', { name: 'Not now' }).click()
   await page.getByRole('button', { name: 'Open Seal without sending' }).click()
   await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
 })
@@ -54,7 +56,7 @@ test.afterAll(async () => {
 })
 
 test('the Context page shows the threshold in effect, its range and its default', async () => {
-  await page.goto('/settings/context?ui=new')
+  await page.goto('/settings/context')
   await expect(page.getByLabel(/Warn at/)).toHaveValue('80')
   await expect(page.getByText('From 1 to 100 percent. Default 80 percent.')).toBeVisible()
   // The only place a person learns the warning fires once per session.
@@ -62,7 +64,7 @@ test('the Context page shows the threshold in effect, its range and its default'
 })
 
 test('a threshold set here is refused when out of range, and saved when in range', async () => {
-  await page.goto('/settings/context?ui=new')
+  await page.goto('/settings/context')
   const field = page.getByLabel(/Warn at/)
   await field.fill('101')
   await expect(page.getByText('Warn at is a whole number of percent from 1 to 100.')).toBeVisible()
@@ -72,7 +74,7 @@ test('a threshold set here is refused when out of range, and saved when in range
   await page.getByRole('button', { name: 'Save changes' }).click()
   await expect(page.getByRole('status')).toHaveText(/^Saved/)
   // Reload: the change is in the file, not just in this tab.
-  await page.goto('/settings/context?ui=new')
+  await page.goto('/settings/context')
   await expect(page.getByLabel(/Warn at/)).toHaveValue(String(THRESHOLD))
 })
 
@@ -87,10 +89,13 @@ test('a turn past the threshold says so once, and only once', async () => {
     if (text.includes("of the model's context window")) sent.push(text)
   }))
 
+  // Both fields: naming only the model leaves the provider on the config
+  // default, and the turn then fails as provider-unresolved instead of
+  // reaching the stand-in.
   const id = (await (await page.request.post('/api/sessions/new', {
-    data: { model: 'llama3-e2e' },
+    data: { provider: 'ollama', model: 'llama3-e2e' },
   })).json()).session_id as string
-  await page.goto(`/sessions/${id}?ui=new`)
+  await page.goto(`/sessions/${id}`)
 
   // The session's own model decides the window; if it did not take, the
   // warning is never considered and this test would pass for the wrong reason.
