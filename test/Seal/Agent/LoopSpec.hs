@@ -3486,6 +3486,8 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeLogPath = Nothing
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = testRepeatTrack
+            , aeOutputLogDir = Nothing
+            , aeOutputTransform = defaultTransform
             , aeToolTimeout = defaultToolTimeoutConfig
             , aeStreamTimeout = defaultStreamTimeoutConfig
             }
