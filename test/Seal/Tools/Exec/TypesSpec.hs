@@ -106,6 +106,49 @@ spec = describe "Seal.Tools.Exec.Types" $ do
     it "keeps grep's no-match exit (1) out of the tool-failure set" $
       toolFailureCode 1 `shouldBe` False
 
+  describe "exitCodeNote" $ do
+    it "explains grep's no-match exit and git's contextual 1" $ do
+      exitCodeNote "grep" 1 `shouldBe` Just "No matches found (not an error)"
+      exitCodeNote "rg" 1 `shouldBe` Just "No matches found (not an error)"
+      exitCodeNote "diff" 1 `shouldBe` Just "Files differ (expected, not an error)"
+      exitCodeNote "git" 1 `shouldSatisfy` maybe False ("exit 1" `T.isInfixOf`)
+      exitCodeNote "curl" 28 `shouldBe` Just "Operation timed out"
+
+    it "says nothing for a code it does not know, or for zero" $ do
+      exitCodeNote "grep" 0 `shouldBe` Nothing
+      exitCodeNote "grep" 2 `shouldBe` Nothing
+      exitCodeNote "ls" 1 `shouldBe` Nothing
+
+    it "never turns a code into a verdict: 1 is still not a tool failure" $ do
+      exitCodeNote "grep" 1 `shouldSatisfy` (/= Nothing)
+      toolFailureCode 1 `shouldBe` False
+
+  describe "shellStatusCommand" $ do
+    it "takes the command that set the exit status" $ do
+      shellStatusCommand "grep -rn foo src/" `shouldBe` "grep"
+      shellStatusCommand "cd /x && git -C repo diff" `shouldBe` "git"
+      shellStatusCommand "cat a | rg pattern" `shouldBe` "rg"
+      shellStatusCommand "a; b||c" `shouldBe` "c"
+
+    it "strips a VAR=value prefix and a path" $ do
+      shellStatusCommand "LC_ALL=C /usr/bin/grep x ." `shouldBe` "grep"
+      shellStatusCommand "/usr/bin/rg pat" `shouldBe` "rg"
+
+    it "is empty for an empty or all-env line" $ do
+      shellStatusCommand "" `shouldBe` ""
+      shellStatusCommand "VAR=1" `shouldBe` ""
+
+  describe "insertExitNote" $ do
+    it "puts the note just before the annotation, which stays last" $ do
+      insertExitNote "NOTE" "out\n[exit code: 1]" `shouldBe` "out\nNOTE\n[exit code: 1]"
+      insertExitNote "NOTE" "\n[exit code: 1]" `shouldBe` "\nNOTE\n[exit code: 1]"
+
+    it "leaves text with no annotation alone" $
+      insertExitNote "NOTE" "no annotation" `shouldBe` "no annotation"
+
+    it "keeps the annotation the last line, so exitCodeAt still reads it" $
+      exitCodeAt (insertExitNote "NOTE" "out\n[exit code: 1]") `shouldBe` Just 1
+
   describe "TerminalBackend" $ do
 
     it "constructs all four variants" $ do

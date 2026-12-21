@@ -65,6 +65,23 @@ spec = describe "Seal.ISA.Ops.Shell" $ do
       orParts r `shouldBe` [TrpText "hello\n"]
       readIORef seen `shouldReturn` ["echo hello"]
 
+    it "a non-zero exit is not a failure, and a benign one is explained" $ do
+      -- grep's 1 means "no matches": the command ran and answered.
+      seen <- newIORef []
+      let uio = fakeUio seen "\n[exit code: 1]"
+          op = shellExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) []
+      r <- runTestApp (runOp uio Nothing op (object ["command" .= ("grep x f" :: String)]))
+      orIsError r `shouldBe` False
+      orParts r `shouldBe` [TrpText "\nNo matches found (not an error)\n[exit code: 1]"]
+      orTail r `shouldBe` "\n[exit code: 1]"
+
+    it "a command that could not run (127) is a failure" $ do
+      seen <- newIORef []
+      let uio = fakeUio seen "\n[exit code: 127]"
+          op = shellExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) []
+      r <- runTestApp (runOp uio Nothing op (object ["command" .= ("nosuchcmd" :: String)]))
+      orIsError r `shouldBe` True
+
     it "keeps the exit-code line in orTail as well as orParts" $ do
       seen <- newIORef []
       let uio = fakeUio seen "boom\n[exit code: 2]"
