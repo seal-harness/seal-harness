@@ -82,6 +82,7 @@ dispatchRoutes =
   , rt "POST"   [Lit "api", Lit "setup", Lit "vault", Lit "reopen"]     -- API.hs:390
   , rt "POST"   [Lit "api", Lit "setup", Lit "vault", Lit "use-key"]    -- API.hs:394
   , rt "POST"   [Lit "api", Lit "setup", Lit "vault", Lit "start-over"] -- API.hs:398
+  , rt "POST"   [Lit "api", Lit "setup", Lit "local-execution"]          -- API.hs:setup arm
   , rt "POST"   [Lit "api", Lit "providers", Cap, Lit "test"]           -- API.hs:402
   , rt "GET"    [Lit "api", Lit "commands"]                            -- API.hs:410
   , rt "GET"    [Lit "api", Lit "machines"]                            -- API.hs:416

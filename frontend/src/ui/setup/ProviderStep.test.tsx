@@ -86,14 +86,16 @@ it('a locked vault offers to reopen it; a missing one offers to go back to step 
   expect(foot()).toContain('Go back to step 2')
 })
 
-// ---------- Finish setup is the merged page's exit ----------
+// ---------- Continue is the merged page's exit ----------
 
-it('a passing test offers Finish setup, which is what reaches the repository step', () => {
+it('a passing test offers Continue, which is what reaches the next step', () => {
   const finished: string[] = []
   render(<ProviderStep {...props()} onFinish={() => finished.push('finish')} selected="ollama-cloud"
     state={{ phase: 'connected', saved: true, models: 2, verified: true, latencyMs: 5, modelNames: [] }} />, { wrapper: withPorts })
-  fireEvent.click(screen.getByRole('button', { name: 'Finish setup' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
   expect(finished).toEqual(['finish'])
+  // It does not say "Finish setup": the wizard still has optional steps.
+  expect(screen.queryByRole('button', { name: /Finish setup/ })).toBeNull()
 })
 
 // ---------- Back leads somewhere ----------

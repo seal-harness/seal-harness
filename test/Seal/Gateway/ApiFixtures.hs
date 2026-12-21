@@ -385,7 +385,7 @@ mkDepsFor paths = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
     }
 
@@ -621,7 +621,7 @@ mkProviderTestDeps tmp cfgRoot vr = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig   = defaultSecurityConfig
+    , adSecurityConfig   = pure (Right defaultSecurityConfig)
     , adMkSessionExec    = Nothing
     }
 
@@ -830,7 +830,7 @@ defaultAgentApp tmp ids = do
         , adIconCache = Nothing
         , adHealth = Nothing
         , adPartCache = Nothing
-        , adSecurityConfig = defaultSecurityConfig
+        , adSecurityConfig = pure (Right defaultSecurityConfig)
         , adMkSessionExec = Nothing
         }
   pure (apiApp deps, cfgPath)

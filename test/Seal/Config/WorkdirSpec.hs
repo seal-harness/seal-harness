@@ -271,7 +271,7 @@ spec = describe "Seal.Session.Workdir" $ do
           -- [remote] block"; the coordinates moved to machines.toml, so the
           -- absent-block case is no longer representable here.)
           secCfg = defaultSecurityConfig
-                     { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+                     { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
       exec <- mkSessionExec paths secCfg sid stubCloneDeps runner Nothing
       -- Nothing was reached: the fail-closed path returns before any SSH.
       readIORef callsRef `shouldReturn` []
@@ -412,7 +412,7 @@ mkPathsRemote tmp = SealPaths
 -- @machines.toml@ — which 'writeRemoteMachinesToml' puts beside it.
 remoteSecurityConfig :: SecurityConfig
 remoteSecurityConfig = defaultSecurityConfig
-  { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+  { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
 
 -- | Write the @machines.toml@ naming one SSH machine whose workspace is the
 -- fixture's. The exec's coordinates come from here now, not from

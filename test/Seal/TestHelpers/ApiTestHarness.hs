@@ -697,7 +697,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , adWsHealth = pure (StreamHealth "up" 8081)
         , adAbortReg = testAbortReg
         , adCronStore = stubCronStore
-        , adSecurityConfig = secCfg
+        , adSecurityConfig = pure (Right secCfg)
         , adMkSessionExec = Nothing
         , adFileExplorer = mkFailClosedFileExplorer
         , adFileExplorerEnabled = False
@@ -884,7 +884,7 @@ ghMarkerLines url effEnv = T.unpack (T.concat
 buildRemoteSecurityConfig :: SecurityConfig
 buildRemoteSecurityConfig =
   defaultSecurityConfig
-    { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+    { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
 
 -- | The @machines.toml@ half of the remote fixture: one machine named
 -- @default@, whose coordinates point at the local sshd the fixture starts.

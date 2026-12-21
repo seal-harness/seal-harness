@@ -19,5 +19,7 @@
   "config_write_failed",
   "vault_not_open",
   "stale_version",
+  "setup_recorded",
+  "hardened_build",
   "key_passphrase_required"
 ]

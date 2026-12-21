@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | WU5 tests (plan rev 3, tests 18b–33): the setup routes and handlers.
 --
@@ -38,6 +39,7 @@ import System.Directory
   ( createDirectoryIfMissing, doesFileExist, findExecutable, removeFile )
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
+import Data.Text.IO qualified as TIO
 import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
@@ -48,14 +50,18 @@ import Seal.Config.BootPlan
 import Seal.Config.File
   ( RuntimeConfig (..), updateRuntimeConfig )
 import Seal.Config.Paths
-  ( SealPaths (..), configFilePath, securityFilePath, sshAgentsDir, vaultFilePath )
+  ( SealPaths (..), configFilePath, machinesFilePath, securityFilePath, sshAgentsDir
+  , vaultFilePath )
 import Seal.Config.Security
-  ( CredentialFileConfig (..), SecurityConfig (..), defaultSecurityConfig
-  , saveSecurityConfig, updateVaultKeySection, WriteMode (..) )
+  ( CredentialFileConfig (..), SecurityConfig (..), UntrustedExecFileConfig (..)
+  , LocalExecutionRefusal (..), WriteMode (..), allowLocalhostFromSecurity
+  , defaultSecurityConfig, loadSecurityConfig
+  , saveSecurityConfig, updateAllowLocalhostSection, updateVaultKeySection )
 import Seal.Core.Types (ModelId (..), mkSessionId)
-import Seal.Gateway.API (ApiDeps (..), apiApp)
+import Seal.Gateway.API (ApiDeps (..), apiApp, unreadableSecurityConfig)
 import Seal.Gateway.AccessControl
   ( NewAccess (..), accessControlMiddleware, newAccessControlHandle )
+import Seal.Gateway.Setup.Build (hardenBuild)
 import Seal.Gateway.Setup (SetupDeps (..), stubSetupDeps)
 import Seal.Gateway.Health (HealthDeps (..), HealthSources (..), ProviderOutcome (..))
 import Seal.Gateway.Stream (StreamHealth (..))
@@ -140,6 +146,22 @@ spec = describe "Seal.Gateway.Setup API" $ do
         -- Path-free: the temp home never appears in a web-readable body.
         body `shouldSatisfy` (not . contains (T.pack (spHome (hPaths h))))
 
+    it "WU-1: reports the machines step and the five local/machine facts" $
+      withHarness defaultHarness $ \h -> do
+        (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/setup" []
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` contains "\"id\":\"machines\""
+        body `shouldSatisfy` contains "\"code\":\"no_machines\""
+        body `shouldSatisfy` contains "\"machine_count\":0"
+        body `shouldSatisfy` contains "\"reached_machines\":0"
+        body `shouldSatisfy` contains "\"machines_unreadable\":false"
+        body `shouldSatisfy` contains "\"local_execution_recorded\":false"
+        body `shouldSatisfy` contains "\"allow_localhost\":true"
+        -- The build flag is the build's own answer: true in a
+        -- remote-only-untrusted build, false in the default one.
+        body `shouldSatisfy` contains
+          (if hardenBuild then "\"hardened_build\":true" else "\"hardened_build\":false")
+
     it "A1: reports the optional repository step, marked not required" $
       withHarness defaultHarness $ \h -> do
         (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/setup" []
@@ -204,6 +226,28 @@ spec = describe "Seal.Gateway.Setup API" $ do
         (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/setup" []
         statusCode status `shouldBe` 200
         body `shouldSatisfy` contains "blocked"
+
+  describe "fail-closed on an unreadable security config" $ do
+
+    -- A security config the gateway cannot read must answer as the boot
+    -- refusal does — local execution NOT permitted, the registry unresolved —
+    -- never the permissive default.
+    it "GET /api/machines lists no machine (the registry does not resolve)" $
+      withHarness defaultHarness { hcSecurityUnreadable = True } $ \h -> do
+        (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/machines" []
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` contains "\"machines\":[]"
+
+    -- The sites that take a VALUE (session exec, vaultNotOpen) read through
+    -- readSecurityConfigOr, which answers with `local` refused on a failed read:
+    -- never the permissive default. A resolved registry from that value has no
+    -- `local`, so nothing can be offered or run on this machine.
+    it "a failed read yields a config that refuses local execution" $
+      withHarness defaultHarness { hcSecurityUnreadable = True } $ \_h -> do
+        allowLocalhostFromSecurity unreadableSecurityConfig `shouldBe` False
+        -- ...and the default config it is derived from WOULD permit it, so the
+        -- assertion above is not vacuous.
+        allowLocalhostFromSecurity defaultSecurityConfig `shouldBe` True
 
   describe "the passkey middleware" $
     it "the setup routes sit behind the passkey middleware" $
@@ -348,6 +392,112 @@ spec = describe "Seal.Gateway.Setup API" $ do
             statusCode gStatus `shouldBe` 200
             gBody `shouldSatisfy` contains "\"ready\""
           _ -> pendingWith "age-keygen/age not on PATH"
+
+  describe "POST /api/setup/local-execution" $ do
+
+#if defined(REMOTE_ONLY_UNTRUSTED)
+    -- A hardened build can only record "no local": allow=true is refused.
+    it "200: records allow_localhost false with the marker" $
+      withHarness defaultHarness $ \h -> do
+        (status, _, body) <- runAppBody (hApp h)
+          =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": false}"
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` hasBoolField "allow_localhost" False
+        body `shouldSatisfy` hasBoolField "local_execution_recorded" True
+        Right sec <- loadSecurityConfig (securityFilePath (hPaths h))
+        scUntrustedExec sec `shouldBe` Just (UntrustedExecFileConfig False True)
+#else
+    it "200: records allow_localhost true with the marker" $
+      withHarness defaultHarness $ \h -> do
+        (status, _, body) <- runAppBody (hApp h)
+          =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": true}"
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` hasBoolField "allow_localhost" True
+        body `shouldSatisfy` hasBoolField "local_execution_recorded" True
+        Right sec <- loadSecurityConfig (securityFilePath (hPaths h))
+        scUntrustedExec sec `shouldBe` Just (UntrustedExecFileConfig True True)
+#endif
+
+#if defined(REMOTE_ONLY_UNTRUSTED)
+    -- A hardened build has no local executor, so asking for local execution is
+    -- refused outright (belt-and-braces: enforceRemoteOnly refuses boot on
+    -- allow_localhost = true too).
+    it "422 hardened_build: allow=true is refused in a hardened build" $
+      withHarness defaultHarness $ \h -> do
+        (status, _, body) <- runAppBody (hApp h)
+          =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": true}"
+        statusCode status `shouldBe` 422
+        body `shouldSatisfy` contains "\"code\":\"hardened_build\""
+#endif
+
+    -- DoD 7: the running gateway sees the choice without a restart, so the
+    -- new-machine picker stops offering `local`.
+    it "the machine list stops offering local in the same process" $
+      withHarness defaultHarness $ \h -> do
+        (_, _, listBefore) <- runAppBody (hApp h) =<< getReq "/api/machines" []
+        listBefore `shouldSatisfy` contains "\"is_local\":true"
+        r <- runApp (hApp h)
+          =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": false}"
+        statusCode (responseStatus r) `shouldBe` 200
+        (_, _, listAfter) <- runAppBody (hApp h) =<< getReq "/api/machines" []
+        listAfter `shouldSatisfy` (not . contains "\"is_local\":true")
+
+    -- WU-3: turning local execution off with no default makes the reached
+    -- machine the default, in the same request — with no default and no
+    -- `local`, a new session would fail with MachineDefaultUnset.
+    it "turning local off with no default names a reached machine the default" $
+      withHarness defaultHarness $ \h -> do
+        -- One reached machine, no default.
+        writeFile (machinesFilePath (hPaths h)) $ unlines
+          [ "[machines.builder]"
+          , "host = \"builder.example.com\""
+          , "user = \"seal\""
+          , "workspace = \"/srv/seal\""
+          , "os = \"linux\""
+          ]
+        (status, _, body) <- runAppBody (hApp h)
+          =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": false}"
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` contains "\"default_machine\":\"builder\""
+        raw <- BL.readFile (machinesFilePath (hPaths h))
+        raw `shouldSatisfy` contains "default = \"builder\""
+
+    it "400: a malformed body or a missing field" $
+      withHarness defaultHarness $ \h -> do
+        r1 <- runApp (hApp h) =<< postJson "/api/setup/local-execution" [] "not json"
+        statusCode (responseStatus r1) `shouldBe` 400
+        r2 <- runApp (hApp h) =<< postJson "/api/setup/local-execution" [] "{}"
+        statusCode (responseStatus r2) `shouldBe` 400
+
+    it "409: the second call is refused and the file is unchanged" $
+      withHarness defaultHarness $ \h -> do
+        r1 <- runApp (hApp h) =<< postJson "/api/setup/local-execution" [] firstBody
+        statusCode (responseStatus r1) `shouldBe` 200
+        wasOnDisk <- TIO.readFile (securityFilePath (hPaths h))
+        (status2, _, body2) <- runAppBody (hApp h)
+          =<< postJson "/api/setup/local-execution" [] secondBody
+        statusCode status2 `shouldBe` 409
+        body2 `shouldSatisfy` contains "\"code\":\"setup_recorded\""
+        body2 `shouldSatisfy` contains "security.toml"
+        TIO.readFile (securityFilePath (hPaths h)) `shouldReturn` wasOnDisk
+
+    it "200: allow=false is recorded even with nothing reached" $
+      withHarness defaultHarness $ \h -> do
+        (status, _, body) <- runAppBody (hApp h)
+          =<< postJson "/api/setup/local-execution" [] "{\"allow_localhost\": false}"
+        statusCode status `shouldBe` 200
+        body `shouldSatisfy` hasBoolField "allow_localhost" False
+        body `shouldSatisfy` hasBoolField "local_execution_recorded" True
+        Right sec <- loadSecurityConfig (securityFilePath (hPaths h))
+        scUntrustedExec sec `shouldBe` Just (UntrustedExecFileConfig False True)
+
+    it "500: a write failure answers with a fixed sentence carrying no path" $
+      withHarness defaultHarness { hcRecordFails = True } $ \h -> do
+        (status, _, body) <- runAppBody (hApp h)
+          =<< postJson "/api/setup/local-execution" [] firstBody
+        statusCode status `shouldBe` 500
+        body `shouldSatisfy` (not . contains (T.pack (spHome (hPaths h))))
+        body `shouldSatisfy` contains "could not be written"
 
   describe "POST /api/setup/vault/reopen" $ do
     it "reports no key, no file, unreadable" $
@@ -573,6 +723,10 @@ data HarnessConfig = HarnessConfig
   , hcKeyCheck         :: KeyCheck
   , hcRepos            :: Either Text [SourceRepo]
     -- ^ What the repo registry handle answers. 'Left' is an unreadable file.
+  , hcSecurityUnreadable :: Bool
+    -- ^ The gateway's security config read answers 'Left' (fail-closed test).
+  , hcRecordFails :: Bool
+    -- ^ The local-execution writer fails (the 500 test).
   }
 
 defaultHarness :: HarnessConfig
@@ -589,6 +743,8 @@ defaultHarness = HarnessConfig
   , hcListed = Nothing
   , hcKeyCheck = KeyProvenByList
   , hcRepos = Right []
+  , hcSecurityUnreadable = False
+  , hcRecordFails = False
   }
 
 data Harness = Harness
@@ -598,6 +754,8 @@ data Harness = Harness
   , hCalls :: IORef [(Text, ModelId)]
   , hTested :: IORef [ProviderOutcome]
     -- ^ What the provider health check was told, newest first.
+  , hSecRef :: IORef (Either Text SecurityConfig)
+    -- ^ The gateway's view of security.toml, as Serve owns it.
   }
 
 withHarness :: HarnessConfig -> (Harness -> IO a) -> IO a
@@ -609,21 +767,28 @@ withHarness config action =
     ref <- newIORef Nothing
     calls <- newIORef []
     tested <- newIORef []
-    app <- harnessAppWith config paths ref calls tested
-    action Harness { hApp = app, hPaths = paths, hRef = ref, hCalls = calls, hTested = tested }
+    secRef <- newIORef $
+      if hcSecurityUnreadable config
+        then Left "security.toml could not be parsed"
+        else Right defaultSecurityConfig
+    app <- harnessAppWith config paths ref calls tested secRef
+    action Harness { hApp = app, hPaths = paths, hRef = ref, hCalls = calls
+                   , hTested = tested, hSecRef = secRef }
 
 harnessApp :: HarnessConfig -> SealPaths -> IO Application
 harnessApp config paths = do
   ref <- newIORef Nothing
   calls <- newIORef []
   tested <- newIORef []
-  harnessAppWith config paths ref calls tested
+  secRef <- newIORef (Right defaultSecurityConfig)
+  harnessAppWith config paths ref calls tested secRef
 
 harnessAppWith
   :: HarnessConfig -> SealPaths
   -> IORef (Maybe VaultHandle) -> IORef [(Text, ModelId)] -> IORef [ProviderOutcome]
+  -> IORef (Either Text SecurityConfig)
   -> IO Application
-harnessAppWith config paths ref calls tested = do
+harnessAppWith config paths ref calls tested secRef = do
   tabsH <- newTabsHandle
   reg <- newHarnessRegistry
   adb <- noneBackend
@@ -683,9 +848,10 @@ harnessAppWith config paths ref calls tested = do
             , sdListedModels = listedStore
             , sdCheckRepo = sdCheckRepo stubSetupDeps
             , sdRepoBranches = sdRepoBranches stubSetupDeps
+            , sdRecordLocalExecution = recordLocalExecution config paths secRef
             }
         , adWsHealth = pure (StreamHealth "up" 8081)
-        , adSecurityConfig = defaultSecurityConfig
+        , adSecurityConfig = readIORef secRef
         , adMkSessionExec = Nothing
         , adAbortReg = testAbortReg
         , adCronStore = stubCronStore
@@ -1003,3 +1169,41 @@ fakeMeta =
        Nothing Nothing Nothing
        Nothing
        (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False
+
+-- | The real writer, with the failure flag the harness config names: the same
+-- shape Serve wires (the recorded check inside the writer's callback).
+recordLocalExecution
+  :: HarnessConfig -> SealPaths -> IORef (Either Text SecurityConfig)
+  -> Bool -> IO (Either Text (Either LocalExecutionRefusal Bool))
+recordLocalExecution config paths secRef allow
+  | hcRecordFails config = pure (Left "could not write /home/someone/.seal/security.toml")
+  | otherwise = do
+      let decide cfg = case scUntrustedExec cfg of
+            Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
+            _ -> Right allow
+      written <- updateAllowLocalhostSection (securityFilePath paths) decide
+      case written of
+        Left err -> pure (Left err)
+        Right (Left r) -> pure (Right (Left r))
+        Right (Right value) -> do
+          loaded <- loadSecurityConfig (securityFilePath paths)
+          case loaded of
+            Right fresh -> writeIORef secRef (Right fresh)
+            Left _ -> pure ()
+          pure (Right (Right value))
+
+-- | The answer a build can record: a hardened build refuses @true@.
+#if defined(REMOTE_ONLY_UNTRUSTED)
+firstBody :: ByteString
+firstBody = "{\"allow_localhost\": false}"
+#else
+firstBody :: ByteString
+firstBody = "{\"allow_localhost\": true}"
+#endif
+
+-- | A second, DIFFERENT answer for the 409 case. It is @false@ in BOTH builds:
+-- a hardened build cannot even ask for @true@ (422 hardened_build precedes the
+-- marker check), and in the default build the first call recorded @true@, so
+-- @false@ is still a change the marker must refuse.
+secondBody :: ByteString
+secondBody = "{\"allow_localhost\": false}"

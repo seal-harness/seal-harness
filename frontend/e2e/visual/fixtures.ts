@@ -256,6 +256,8 @@ const PROVIDER_READY = { id: 'provider', required: true, status: 'ready', code: 
 
 const setupState = (vault: unknown, provider: unknown, cloudSaved = false) => ({
   required_complete: vault === VAULT_OPEN && provider === PROVIDER_READY, steps: [vault, provider], providers: setupCards(cloudSaved),
+  machine_count: 0, reached_machines: 0, machines_unreadable: false,
+  local_execution_recorded: false, allow_localhost: true, hardened_build: false,
 })
 
 /** Step 2, with creating (or reopening) the vault answered by `failure`. */
@@ -281,5 +283,7 @@ export function connectAnswers(save: { status: number; body: unknown }, test: un
     },
     'PUT /api/providers/default': {},
     'POST /api/providers/ollama-cloud/test': test,
+    // The machine step (step 5) reads its list on entry.
+    'GET /api/machines': { machines: [], default: null },
   }
 }

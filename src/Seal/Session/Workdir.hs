@@ -480,11 +480,7 @@ bootstrapMachine
   -> MachineName
   -> CloneDeps
   -> IO (Either MachineError (UntrustedIO, CloneDeps))
-#if defined(REMOTE_ONLY_UNTRUSTED)
-bootstrapMachine _paths reg sid runner mAdoption name baseDeps = case Map.lookup name (regMachines reg) of
-#else
 bootstrapMachine paths reg sid runner mAdoption name baseDeps = case Map.lookup name (regMachines reg) of
-#endif
   Nothing -> pure (Left (MachineGone name))
 #if defined(REMOTE_ONLY_UNTRUSTED)
   -- The hardened build has no local executor, so @local@ cannot be reached

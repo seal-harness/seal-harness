@@ -41,7 +41,7 @@ it('a key whose test did not pass is not called connected, and setup can only co
   fireEvent.click(screen.getByRole('button', { name: 'Save and test' }))
   expect(await screen.findByText('Anthropic did not pass the test')).toBeInTheDocument()
   expect(screen.queryByText(/Connected to/)).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Finish setup' })).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Continue$/ })).toBeNull()
   expect(screen.getByRole('button', { name: /Continue anyway/ })).toBeInTheDocument()
   // The typed key is gone from the page once it was sent.
   expect(screen.getByLabelText('API key')).toHaveValue('')
@@ -111,7 +111,7 @@ it('a rejected key, an unreachable provider and a throttled test read differentl
     })
     fireEvent.click(await screen.findByRole('radio', { name: /Anthropic/ }))
     fireEvent.click(screen.getByRole('button', { name: /^Use Anthropic and test/ }))
-    await screen.findByRole('button', { name: /Continue anyway|Finish setup/ })
+    await screen.findByRole('button', { name: /Continue anyway|^Continue$/ })
     return fake
   }
   // Rejected: a failure, said in the rail.
@@ -131,11 +131,11 @@ it('a throttled test is not a failure: the rail says "not tested", never "reject
   })
   fireEvent.click(await screen.findByRole('radio', { name: /Anthropic/ }))
   fireEvent.click(screen.getByRole('button', { name: /^Use Anthropic and test/ }))
-  expect(await screen.findByRole('button', { name: 'Finish setup (key not tested)' })).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: 'Continue (key not tested)' })).toBeInTheDocument()
   expect(screen.queryByText('Key rejected')).toBeNull()
 })
 
-it('a passing test offers Finish setup, and the step is still current until it is left', async () => {
+it('a passing test offers Continue, and the step is still current until it is left', async () => {
   show((req) => {
     if (req.path === '/api/setup') return { status: 200, body: { ...setupBody(false), providers: [{ ...anthropic, configured: true, isDefault: false }] } }
     if (req.path.startsWith('/api/providers/') && req.path.endsWith('/test')) return { status: 200, body: { ok: true, cause: null, models: 38, verified: true, latencyMs: 212 } }
@@ -143,7 +143,7 @@ it('a passing test offers Finish setup, and the step is still current until it i
   })
   fireEvent.click(await screen.findByRole('radio', { name: /Anthropic/ }))
   fireEvent.click(screen.getByRole('button', { name: /^Use Anthropic and test/ }))
-  expect(await screen.findByRole('button', { name: 'Finish setup' })).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: 'Continue' })).toBeInTheDocument()
   // The rail's provider row is where the person still is, so it says so.
   const rail = screen.getByRole('list', { name: 'Setup steps' })
   expect(rail).toHaveTextContent('Choose a provider')
