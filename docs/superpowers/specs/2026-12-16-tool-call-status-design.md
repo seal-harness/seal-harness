@@ -107,21 +107,24 @@ Rules, each a test:
   new-session repo setup) never reach this function at all: they are `EKHarness`
   entries with no `CbToolUse` in a response, so there is nothing to count and
   there is no name-based exclusion here.
-- **Failed** = the result's `cbIsError` is `True`, **or** its text's last line
-  is `[exit code: N]` with `N /= 0` — the same two rules the transcript's step
-  rows apply (`frontend/src/core/transcript/tools.ts:140`,
-  `steps.ts:106`). `exitCodeAt` mirrors the frontend regex
-  `/\[exit code:\s*(\d+)\]\s*$/`: trailing whitespace stripped, the digits
-  read with `readMaybe` (no partial `read`).
+- **Failed** = the result's `cbIsError` is `True`. *(Amended 2026-12-19 by
+  requirements A2; the original rule also read the exit code.)* The exit code
+  is **not** part of the verdict: a command that ran and exited non-zero did
+  its job, and the code is information for the model. Only 126/127 — the shell
+  reporting that it never ran anything — make the *tool* the thing that
+  failed, and those arrive as `cbIsError = True` from the opcode
+  (`Seal.ISA.Opcode.execOpResult`). The transcript's step rows use the same
+  single rule.
 - **`withTally` writes nothing when the batch counted no call** (`ttOk + ttFailed
   == 0`), so a request entry keeps its `Map.empty` meta and `Nothing` stays
   meaning "no tool call recorded".
 - **`tallyFromMeta` is total**: a missing `toolCalls` key, a non-object, a
   non-integer, or a negative count yields `Nothing` rather than throwing.
 
-`isError` alone would be wrong: a non-zero exit arrives as `is_error = false`
-(`Seal.Tools.Exec.Types:357-365`), and the transcript already shows such a step
-as failed — the figures must agree with what a reader sees.
+`isError` alone is the whole rule (A2). A non-zero exit arrives as
+`is_error = false` (`Seal.Tools.Exec.Types`), and that is correct — the call
+ran. The transcript's step rows agree, because both read the same flag and
+neither reads the code.
 
 **Nothing secret is copied.** The tally is computed from the in-memory results
 the loop holds (`Loop.hs:669`), before the writer's secret redaction
@@ -358,11 +361,11 @@ written:**
   never a miscount of it as a failure. The match is the exact sentence
   `renderToolError name ToolAborted`, so a genuine failure whose text happens to
   mention being aborted is not mistaken for one.
-- **The exit-code rule is a suffix match on the last line**, as the frontend's
-  is. A tool whose own output happens to end with a line literally reading
-  `[exit code: 7]` would be read as a failure. Nothing in the harness emits
-  that shape except `formatExitResult` (`Seal.Tools.Exec.Types:369-373`) and
-  the remote path that copies it (`Exec/Remote.hs:528`).
+- **There is no exit-code rule in the tally** (A2, 2026-12-19). The code is
+  read for the *note* the model sees, never for the verdict; the verdict is
+  `cbIsError`. `exitCodeAt` moved to `Seal.Tools.Exec.Types`, where it is the
+  inverse of `formatExitResult` and is used only to explain a code — never to
+  fail a call.
 
 ## 7. Review status
 

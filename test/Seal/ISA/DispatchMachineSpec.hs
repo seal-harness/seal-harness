@@ -42,7 +42,7 @@ import Seal.Tools.Args (mkShellCommand)
 -- remote stub, so a call that accidentally runs here is still observable.
 countingIO :: IORef Int -> UntrustedIO
 countingIO ref = mkRemoteUntrustedIOStub
-  { uioShellExec = \_ _ -> do
+  { uioShellExec = \_sink _ _ -> do
       modifyIORef' ref (+ 1)
       pure (Right "ran")
   }
@@ -320,7 +320,7 @@ nm s = case mkMachineName (T.pack s) of
 -- Built from the remote stub so no real IO is reachable.
 failingIO :: IORef Int -> UntrustedIO
 failingIO ref = mkRemoteUntrustedIOStub
-  { uioShellExec = \_ _ -> do
+  { uioShellExec = \_sink _ _ -> do
       modifyIORef' ref (+ 1)
       pure (Left (UeExec (ExecNotImplementedReason "no transport")))
   }

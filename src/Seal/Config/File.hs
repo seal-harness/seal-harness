@@ -56,6 +56,7 @@ module Seal.Config.File
   , deleteChannel
   , toolTimeoutConfig
   , toolTimeoutConfigCodec
+  , outputTransform
   , streamTimeoutConfig
   , streamTimeoutConfigCodec
   ) where
@@ -86,6 +87,9 @@ import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Gateway.Config (loadLegacyGatewayTable)
 import Seal.Tools.Timeout
   ( ToolTimeoutConfig (..), defaultToolTimeoutConfig )
+import Seal.Tools.OutputTransform
+  ( TransformConfig (..), defaultTransform, transformConfigCodec
+  , preprocessToolOutputToml, restoreToolOutputToml )
 
 import Seal.Agent.StreamTimeout
   ( StreamTimeoutConfig (..), defaultStreamTimeoutConfig )
@@ -169,6 +173,7 @@ data RuntimeConfig = RuntimeConfig
     -- tool-use iterations per turn before the loop stops. Absent →
     -- 'defaultMaxTurns' (200). Values < 1 are clamped to 1 at resolution
     -- time. Mirrors Hermes' default.
+  , rcToolOutput :: Maybe TransformConfig
   , rcToolTimeout :: Maybe ToolTimeoutFileConfig
     -- ^ Optional @[tool_timeout]@ section (per-call timeout/abort/retry
     -- behavior for opcode dispatch). Absent means
@@ -417,6 +422,7 @@ defaultRuntimeConfig = RuntimeConfig
   , rcSkills           = Nothing
   , rcAgent            = Nothing
   , rcMaxTurns         = Nothing
+  , rcToolOutput       = Nothing
   , rcToolTimeout      = Nothing
   , rcStreamTimeout    = Nothing
   , rcEmbedding        = Nothing
@@ -514,6 +520,10 @@ toolTimeoutConfig cfg = case rcToolTimeout cfg of
     , ttcAbortPollMicros = fromMaybe (ttcAbortPollMicros defaultToolTimeoutConfig) (ttfcAbortPollMicros ttfc)
     }
 
+-- | Resolve the effective output transform chain.
+outputTransform :: RuntimeConfig -> TransformConfig
+outputTransform cfg = fromMaybe defaultTransform (rcToolOutput cfg)
+
 -- | Resolve the effective 'StreamTimeoutConfig': the config-file section
 -- if present (with defaults filling absent fields), else
 -- 'defaultStreamTimeoutConfig'. Values below 1 clamp to 1 — a
@@ -558,6 +568,7 @@ runtimeConfigCodec = RuntimeConfig
   <*> Toml.dioptional (Toml.table skillsConfigCodec "skills")   .= rcSkills
   <*> Toml.dioptional (Toml.table agentConfigCodec "agent")     .= rcAgent
   <*> Toml.dioptional (Toml.int "max_turns")                    .= rcMaxTurns
+  <*> Toml.dioptional (Toml.table transformConfigCodec "tool_output") .= rcToolOutput
   <*> Toml.dioptional (Toml.table toolTimeoutConfigCodec "tool_timeout") .= rcToolTimeout
   <*> Toml.dioptional (Toml.table streamTimeoutConfigCodec "stream_timeout") .= rcStreamTimeout
   <*> Toml.dioptional (Toml.table embeddingConfigCodec "embedding")       .= rcEmbedding
@@ -765,7 +776,7 @@ loadRuntimeConfig path = do
     then pure (Right defaultRuntimeConfig)
     else do
       contents <- TIO.readFile path
-      pure $ case Toml.parse contents of
+      pure $ case Toml.parse (preprocessToolOutputToml contents) of
         Left err   -> Left (Toml.unTomlParseError err)
         Right toml -> case Toml.runTomlCodec runtimeConfigCodec (normalizeChannelsTable (normalizeProvidersTable toml)) of
           Success cfg  -> Right (migrateLegacyChannels cfg)
@@ -776,7 +787,7 @@ loadRuntimeConfig path = do
 -- unlike vault.age / security.toml which are handled with 0600).
 saveRuntimeConfig :: FilePath -> RuntimeConfig -> IO ()
 saveRuntimeConfig path cfg = do
-  let encoded = Toml.encode runtimeConfigCodec cfg
+  let encoded = restoreToolOutputToml (Toml.encode runtimeConfigCodec cfg)
       tmp     = path <> ".tmp"
   TIO.writeFile tmp encoded
   renameFile tmp path

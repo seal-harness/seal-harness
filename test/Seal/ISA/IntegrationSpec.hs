@@ -34,6 +34,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
 import Seal.Agent.Def.Backend qualified as AgentDefBackend
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.Loop (runTurn)
 import Seal.Agent.Runtime.Delegation
@@ -181,12 +182,12 @@ sid = either (error "sid") id (mkSessionId "s1")
 -- (no real FS write). Other methods are the fail-closed stub.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
-  { uioShellExec = \cmd _cwd -> do
+  { uioShellExec = \_sink cmd _cwd -> do
       modifyIORef' seen (++ [textShellCommand cmd])
       pure (Right canned)
-  , uioBinExec = \_ _ _ _ -> pure (Right (ExecOutput canned emptyCaptureResult 0))
-  , uioProcessList = pure (Right canned)
-  , uioSearchFiles = \_ _ _ -> do
+  , uioBinExec = \_sink _ _ _ _ -> pure (Right (ExecOutput canned emptyCaptureResult 0))
+  , uioProcessList = \_sink -> pure (Right canned)
+  , uioSearchFiles = \_sink _ _ _ -> do
       pure (Right canned)
   }
 
@@ -260,7 +261,7 @@ spec = describe "Seal.ISA.Integration" $ do
         let env = AgentEnv
                     (SomeProvider (ScriptProvider ref))
                     "ollama" (ModelId "m") Nothing reg h localBackend
-                    (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) abortFlag testRepeatTrack defaultToolTimeoutConfig defaultStreamTimeoutConfig
+                    (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) abortFlag testRepeatTrack Nothing defaultTransform defaultToolTimeoutConfig defaultStreamTimeoutConfig
                     caps sid 8 "test" Nothing Full approvals Nothing Nothing 3 1000 (pure ()) Nothing Nothing stopFanoutDoneRef (\_ _ -> pure ()) Nothing False Nothing
         runTestApp (runTurn env "Read the file notes.txt and show me what's in it.")
         sent' <- readIORef sent

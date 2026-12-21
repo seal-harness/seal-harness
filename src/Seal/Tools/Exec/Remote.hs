@@ -66,7 +66,8 @@ import System.Process
 
 import Seal.Tools.Args (ShellCommand, textShellCommand)
 import Seal.Tools.Exec.Proc
-  ( readBoundedMaybe, readBoundedBytesMaybe, withManagedProcess )
+  ( readBoundedMaybe, readToSink, readBoundedBytesMaybe, withManagedProcess )
+import Seal.Tools.OutputLog (OutputSink)
 import Seal.Tools.Exec.Types
 import Seal.Logging.Global (globalLogIO)
 import Seal.Security.Scrub (scrubDetail, scrubbedText)
@@ -222,9 +223,9 @@ ensureMuxDirAt d = do
 -- host-key-mismatch / canned-stdout, and records the argv + stdin for
 -- assertions.
 data RemoteRunner = RemoteRunner
-  { runRemote      :: [String] -> IO (Either ExecError Text)
-  , runRemoteStdin :: [String] -> ByteString -> IO (Either ExecError Text)
-  , runRemoteEnv   :: [(String, String)] -> [String] -> IO (Either ExecError Text)
+  { runRemote      :: Maybe OutputSink -> [String] -> IO (Either ExecError Text)
+  , runRemoteStdin :: Maybe OutputSink -> [String] -> ByteString -> IO (Either ExecError Text)
+  , runRemoteEnv   :: Maybe OutputSink -> [(String, String)] -> [String] -> IO (Either ExecError Text)
     -- ^ Run an argv with local env overrides MERGED over the inherited
     -- environment. Used by the deploy-key remote clone path: the local
     -- @ssh -A@ process needs the SEAL agent's @SSH_AUTH_SOCK@ (not the
@@ -244,15 +245,15 @@ data RemoteRunner = RemoteRunner
 -- failure, never bypassed).
 mkRealRemoteRunner :: RemoteRunner
 mkRealRemoteRunner = RemoteRunner
-  { runRemote      = runReal Nothing []
-  , runRemoteStdin = \argv stdinBytes -> runReal (Just stdinBytes) [] argv
+  { runRemote      = \mSink -> runReal mSink Nothing []
+  , runRemoteStdin = \mSink argv stdinBytes -> runReal mSink (Just stdinBytes) [] argv
   , runRemoteStream = runRealStream Nothing []
-  , runRemoteEnv   = runReal Nothing
+  , runRemoteEnv   = (`runReal` Nothing)
   , runRemoteBytes = runRealBytes Nothing []
   }
   where
-    runReal :: Maybe ByteString -> [(String, String)] -> [String] -> IO (Either ExecError Text)
-    runReal mStdin envExtras argv = do
+    runReal :: Maybe OutputSink -> Maybe ByteString -> [(String, String)] -> [String] -> IO (Either ExecError Text)
+    runReal mSink mStdin envExtras argv = do
       -- Re-ensure the mux socket dir before every spawn (guards against a
       -- mid-run deletion; ssh fatals if ControlPath is uncreatable).
       ensureMuxDirAt sshMuxBaseDir
@@ -286,8 +287,8 @@ mkRealRemoteRunner = RemoteRunner
                     BS.hPut hIn bs
                     hClose hIn
                   _ -> pure ()
-                out <- readBoundedMaybe mOut maxOutput
-                err <- readBoundedMaybe mErr maxOutput
+                (out, _) <- readToSink mSink mOut maxOutput
+                (err, _) <- readToSink mSink mErr maxOutput
                 ec  <- waitForProcess ph
                 pure (ec, out, err))
       case res of
@@ -573,20 +574,20 @@ sanitiseSshDetail =
 -- validated 'ShellCommand' (NUL rejected). Returns the stdout or a
 -- structured 'ExecError'. Agent forwarding is OFF (no @-A@); the
 -- git-credential path uses the forwarding exec variants instead.
-runRemoteShell :: RemoteRunner -> SshConfig -> ShellCommand -> IO (Either ExecError Text)
-runRemoteShell runner cfg cmd =
+runRemoteShell :: Maybe OutputSink -> RemoteRunner -> SshConfig -> ShellCommand -> IO (Either ExecError Text)
+runRemoteShell mSink runner cfg cmd =
   let argv = sshExecArgv cfg (textShellCommand cmd)
-  in runRemote runner argv
+  in runRemote runner mSink argv
 
 -- | A fake 'RemoteRunner' that always returns a canned result (the
 -- 'Either' is supplied by the caller). The argv + stdin are ignored.
 -- Useful for the unreachable / host-key-mismatch tests.
 mkFakeRemoteRunner :: Either ExecError Text -> RemoteRunner
 mkFakeRemoteRunner canned = RemoteRunner
-  { runRemote      = \_argv -> pure canned
-  , runRemoteStdin = \_argv _stdin -> pure canned
+  { runRemote      = \_sink _argv -> pure canned
+  , runRemoteStdin = \_sink _argv _stdin -> pure canned
   , runRemoteStream = \_argv _action -> pure (Left ExecRemoteUnreachable)
-  , runRemoteEnv   = \_env _argv -> pure canned
+  , runRemoteEnv   = \_sink _env _argv -> pure canned
   , runRemoteBytes = \_argv -> pure $ case canned of
       Left e  -> Left e
       Right t -> Right (TE.encodeUtf8 t, False)
@@ -603,16 +604,16 @@ mkFakeRemoteRunnerRecording
   -> Either ExecError Text
   -> RemoteRunner
 mkFakeRemoteRunnerRecording ref canned = RemoteRunner
-  { runRemote      = \argv -> do
+  { runRemote      = \_sink argv -> do
       modifyIORef' ref (++ [(argv, Nothing)])
       pure canned
-  , runRemoteStdin = \argv stdin -> do
+  , runRemoteStdin = \_sink argv stdin -> do
       modifyIORef' ref (++ [(argv, Just stdin)])
       pure canned
   , runRemoteStream = \argv _action -> do
       modifyIORef' ref (++ [(argv, Nothing)])
       pure (Left ExecRemoteUnreachable)
-  , runRemoteEnv = \_env argv -> do
+  , runRemoteEnv = \_sink _env argv -> do
       modifyIORef' ref (++ [(argv, Nothing)])
       pure canned
   , runRemoteBytes = \argv -> do

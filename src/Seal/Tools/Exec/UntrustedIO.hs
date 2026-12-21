@@ -92,7 +92,8 @@ import Seal.Tools.Args
   , mkShellCommand, textBinArg, textBinName, textSearchPattern, textShellCommand
   )
 import Seal.Tools.Exec.Proc
-  ( readBoundedMaybe, withManagedProcess )
+  ( readToSink, withManagedProcess )
+import Seal.Tools.OutputLog (OutputSink (..))
 import Seal.Tools.Exec.Capture
   ( CaptureOutput (..), CaptureResult (..), CaptureRole (..), CaptureSpec (..)
   , ExecOutput (..), captureBaseName, emptyCaptureResult, noCapture
@@ -140,13 +141,13 @@ data UntrustedIO = UntrustedIO
     -- atomically (temp + rename on the target plane). Returns '()' or
     -- a structured error.
 
-  , uioShellExec   :: ShellCommand -> Maybe RemotePath
+  , uioShellExec   :: Maybe OutputSink -> ShellCommand -> Maybe RemotePath
                    -> IO (Either UntrustedErr Text)
     -- ^ Run a validated shell command (single arg to @/bin/sh -c@), with
     -- an optional SafePath-confined cwd. Returns stdout (+ exit
     -- annotation) or a structured error.
 
-  , uioBinExec     :: CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath
+  , uioBinExec     :: Maybe OutputSink -> CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath
                    -> IO (Either UntrustedErr ExecOutput)
     -- ^ Run a named binary (no shell, fixed argv) with an optional cwd,
     -- capturing the streams the 'CaptureSpec' names. A relative 'RemotePath'
@@ -154,21 +155,21 @@ data UntrustedIO = UntrustedIO
     -- through verbatim (not confined). 'noCapture' reproduces the previous
     -- behaviour exactly.
 
-  , uioProcessList :: IO (Either UntrustedErr Text)
+  , uioProcessList :: Maybe OutputSink -> IO (Either UntrustedErr Text)
     -- ^ List processes on the untrusted plane (bounded output).
 
-  , uioProcessKill :: Int -> IO (Either UntrustedErr ())
+  , uioProcessKill :: Maybe OutputSink -> Int -> IO (Either UntrustedErr ())
     -- ^ Kill a process by PID (validated positive integer) on the
     -- untrusted plane.
 
-  , uioSearchFiles :: SearchPattern -> Maybe RemotePath -> Int
+  , uioSearchFiles :: Maybe OutputSink -> SearchPattern -> Maybe RemotePath -> Int
                    -> IO (Either UntrustedErr Text)
     -- ^ Search workspace files for a pattern (@rg -n -- <pattern>
     -- <path>@). The path defaults to the workspace root. The result
     -- count is bounded by the operator ceiling. Returns matching lines
     -- or error.
 
-  , uioShellExecEnv :: [(String, String)] -> ShellCommand -> Maybe RemotePath
+  , uioShellExecEnv :: Maybe OutputSink -> [(String, String)] -> ShellCommand -> Maybe RemotePath
                    -> IO (Either UntrustedErr Text)
     -- ^ Like 'uioShellExec' but with env overrides MERGED over the
     -- inherited environment (local arm) / @env VAR=val@-prefixed into the
@@ -178,7 +179,7 @@ data UntrustedIO = UntrustedIO
     -- @SSH_AUTH_SOCK@ / @GIT_SSH_COMMAND@ for deploy-key ops (the
     -- forwarded agent + pinned @known_hosts@, never the key bytes).
 
-  , uioShellExecGitEnv :: [(String, String)] -> Maybe BS.ByteString
+  , uioShellExecGitEnv :: Maybe OutputSink -> [(String, String)] -> Maybe BS.ByteString
                    -> ShellCommand -> Maybe RemotePath
                    -> IO (Either UntrustedErr Text)
     -- ^ Like 'uioShellExecEnv' but with an optional @known_hosts@
@@ -196,7 +197,7 @@ data UntrustedIO = UntrustedIO
     -- for deploy-key ops (the only credential kind that needs the
     -- agent + known_hosts).
 
-  , uioBinExecEnv :: [(String, String)] -> CaptureSpec -> BinName -> [BinArg]
+  , uioBinExecEnv :: Maybe OutputSink -> [(String, String)] -> CaptureSpec -> BinName -> [BinArg]
                  -> Maybe RemotePath
                  -> IO (Either UntrustedErr ExecOutput)
     -- ^ Like 'uioBinExec' but with env overrides (same merge strategy as
@@ -204,7 +205,7 @@ data UntrustedIO = UntrustedIO
     -- (@http.extraHeader@ is an argv element, but the env override is
     -- still needed for @GIT_TERMINAL_PROMPT=0@).
 
-  , uioBinExecGitEnv :: [(String, String)] -> Maybe BS.ByteString
+  , uioBinExecGitEnv :: Maybe OutputSink -> [(String, String)] -> Maybe BS.ByteString
                    -> CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath
                    -> IO (Either UntrustedErr ExecOutput)
     -- ^ Like 'uioBinExecEnv' but with optional @known_hosts@ content for
@@ -359,57 +360,57 @@ mkLocalUntrustedIO wsRoot =
       case eSafe of
         Left pe  -> pure (Left (UePath pe))
         Right sp -> patchLocal sp patch
-  , uioShellExec = \cmd mCwd ->
+  , uioShellExec = \mSink cmd mCwd ->
       let argv = ["/bin/sh", "-c", T.unpack (textShellCommand cmd)]
       in case mCwd of
-           Nothing -> runLocalFixedArgv wsRoot False argv (Just wsRootPath)
+           Nothing -> runLocalFixedArgv mSink wsRoot False argv (Just wsRootPath)
            Just rp -> case mkSafePathRemote wsRoot (T.unpack (getRemotePath rp)) of
              Left pe  -> pure (Left (UePath pe))
-             Right sp -> runLocalFixedArgv wsRoot False argv (Just (getSafePath sp))
-  , uioBinExec = \cs bin bargs mCwd ->
+             Right sp -> runLocalFixedArgv mSink wsRoot False argv (Just (getSafePath sp))
+  , uioBinExec = \mSink cs bin bargs mCwd ->
       let argv = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
       in case resolveBinCwd wsRoot mCwd of
            Left pe       -> pure (Left (UePath pe))
-           Right cwdAbs -> runLocalFixedArgvEnv wsRoot True cs argv (Just cwdAbs) []
-  , uioProcessList =
+           Right cwdAbs -> runLocalFixedArgvEnv mSink wsRoot True cs argv (Just cwdAbs) []
+  , uioProcessList = \mSink ->
       case mkShellCommand "ps -o pid=,cmd=" of
         Left _   -> pure (Left (UeExec ExecNotImplemented))
-        Right sh -> uioShellExec (mkLocalUntrustedIO wsRoot) sh Nothing
-  , uioProcessKill = \pid ->
+        Right sh -> uioShellExec (mkLocalUntrustedIO wsRoot) mSink sh Nothing
+  , uioProcessKill = \mSink pid ->
       case mkShellCommand ("kill " <> T.pack (show pid)) of
         Left _   -> pure (Left (UeExec ExecNotImplemented))
         Right sh -> do
-          res <- uioShellExec (mkLocalUntrustedIO wsRoot) sh Nothing
+          res <- uioShellExec (mkLocalUntrustedIO wsRoot) mSink sh Nothing
           pure (const (Right ()) =<< res)
-  , uioSearchFiles = \pat mPath _limit -> do
+  , uioSearchFiles = \mSink pat mPath _limit -> do
       let mRel = maybe "" (T.unpack . getRemotePath) mPath
       case mkSafePathRemote wsRoot mRel of
         Left pe  -> pure (Left (UePath pe))
         Right sp -> case mkShellCommand (buildRgCmd pat (Just sp)) of
           Left _   -> pure (Left (UeExec ExecNotImplemented))
-          Right sh -> uioShellExec (mkLocalUntrustedIO wsRoot) sh Nothing
-  , uioShellExecEnv = \extras cmd mCwd ->
+          Right sh -> uioShellExec (mkLocalUntrustedIO wsRoot) mSink sh Nothing
+  , uioShellExecEnv = \mSink extras cmd mCwd ->
       let argv = ["/bin/sh", "-c", T.unpack (textShellCommand cmd)]
       in case mCwd of
-           Nothing -> fmap (fmap eoInline) (runLocalFixedArgvEnv wsRoot False noCapture argv (Just wsRootPath) extras)
+           Nothing -> fmap (fmap eoInline) (runLocalFixedArgvEnv mSink wsRoot False noCapture argv (Just wsRootPath) extras)
            Just rp -> case mkSafePathRemote wsRoot (T.unpack (getRemotePath rp)) of
              Left pe  -> pure (Left (UePath pe))
-             Right sp -> fmap (fmap eoInline) (runLocalFixedArgvEnv wsRoot False noCapture argv (Just (getSafePath sp)) extras)
-  , uioShellExecGitEnv = \extras _knownHosts cmd mCwd ->
+             Right sp -> fmap (fmap eoInline) (runLocalFixedArgvEnv mSink wsRoot False noCapture argv (Just (getSafePath sp)) extras)
+  , uioShellExecGitEnv = \mSink extras _knownHosts cmd mCwd ->
       -- Local arm: the known_hosts temp file is already written by
       -- resolveCloneTarget (cdIsRemote=False path); ignore the content
       -- + delegate to uioShellExecEnv.
-      uioShellExecEnv (mkLocalUntrustedIO wsRoot) extras cmd mCwd
-  , uioBinExecEnv = \extras cs bin bargs mCwd ->
+      uioShellExecEnv (mkLocalUntrustedIO wsRoot) mSink extras cmd mCwd
+  , uioBinExecEnv = \mSink extras cs bin bargs mCwd ->
       let argv = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
       in case resolveBinCwd wsRoot mCwd of
            Left pe       -> pure (Left (UePath pe))
-           Right cwdAbs -> runLocalFixedArgvEnv wsRoot True cs argv (Just cwdAbs) extras
-  , uioBinExecGitEnv = \extras _mKnownHosts cs bin bargs mCwd ->
+           Right cwdAbs -> runLocalFixedArgvEnv mSink wsRoot True cs argv (Just cwdAbs) extras
+  , uioBinExecGitEnv = \mSink extras _mKnownHosts cs bin bargs mCwd ->
       -- Local arm: the known_hosts temp file is already written by
       -- resolveCloneTarget (cdIsRemote=False path); ignore the content
       -- + delegate to uioBinExecEnv (the spec survives the delegation).
-      uioBinExecEnv (mkLocalUntrustedIO wsRoot) extras cs bin bargs mCwd
+      uioBinExecEnv (mkLocalUntrustedIO wsRoot) mSink extras cs bin bargs mCwd
   , uioWriteUpload = writeUploadLocal wsRoot
   , uioReadUpload = readUploadLocal wsRoot
   }
@@ -534,7 +535,7 @@ writeUploadRemote sshCfg runner name bytes
                             <> " && test -d " <> dir <> " && test ! -L " <> dir
                             <> " && cat > " <> file
                             <> " && printf '%s' " <> T.unpack uploadStoredMarker)
-          res <- runRemoteStdin runner (sshExecArgv sshCfg cmd) bytes
+          res <- runRemoteStdin runner Nothing (sshExecArgv sshCfg cmd) bytes
           pure $ case res of
             Left e -> Left (UeExec e)
             Right out
@@ -619,7 +620,7 @@ patchLocal sp patch =
   case singleFilePatch patch of
     Left err -> pure (Left (UeIo err))
     Right () -> do
-      res <- runLocalStdin (patchArgv (getSafePath sp)) (TE.encodeUtf8 patch)
+      res <- runLocalStdin Nothing (patchArgv (getSafePath sp)) (TE.encodeUtf8 patch)
       pure $ case res of
         Left err                  -> Left err
         Right (ExitSuccess, _, _) -> Right ()
@@ -667,11 +668,11 @@ patchExitAnnotation out = case status of
 -- annotation. Any 'IOException' becomes 'Left ExecNotImplemented'.
 -- No env overrides — delegates to 'runLocalFixedArgvEnv' with @[]@.
 runLocalFixedArgv
-  :: WorkspaceRoot -> Bool -> [String] -> Maybe String
+  :: Maybe OutputSink -> WorkspaceRoot -> Bool -> [String] -> Maybe String
   -> IO (Either UntrustedErr Text)
-runLocalFixedArgv wsRoot treat127AsMissing argv mCwd =
+runLocalFixedArgv mSink wsRoot treat127AsMissing argv mCwd =
   fmap (fmap eoInline)
-       (runLocalFixedArgvEnv wsRoot treat127AsMissing noCapture argv mCwd [])
+       (runLocalFixedArgvEnv mSink wsRoot treat127AsMissing noCapture argv mCwd [])
 
 -- | Run a fixed-argv program locally with @stdin@ fed from a 'ByteString',
 -- returning the child's raw 'ExitCode' alongside its stdout and stderr.
@@ -687,9 +688,9 @@ runLocalFixedArgv wsRoot treat127AsMissing argv mCwd =
 -- @patching file …@ on stdout, and a malformed patch exits 2. Treating
 -- "produced some output" as success would report an unpatched file as patched.
 runLocalStdin
-  :: [String] -> ByteString
+  :: Maybe OutputSink -> [String] -> ByteString
   -> IO (Either UntrustedErr (ExitCode, Text, Text))
-runLocalStdin argv stdinBytes = do
+runLocalStdin mSink argv stdinBytes = do
   let (program, args) = case argv of
         (p : as) -> (p, as)
         []       -> error "runLocalStdin: empty argv (unreachable)"
@@ -705,8 +706,8 @@ runLocalStdin argv stdinBytes = do
             case mIn of
               Nothing  -> pure ()
               Just hIn -> BS.hPut hIn stdinBytes >> hClose hIn
-            out <- readBoundedMaybe hOut 50_000
-            err <- readBoundedMaybe hErr 50_000
+            (out, _) <- readToSink mSink hOut 50_000
+            (err, _) <- readToSink mSink hErr 50_000
             ec  <- waitForProcess ph
             pure (ec, out, err))
   pure $ case res of
@@ -722,10 +723,10 @@ runLocalStdin argv stdinBytes = do
 -- non-secret values); the secret lives only in the forwarded agent's
 -- memory.
 runLocalFixedArgvEnv
-  :: WorkspaceRoot -> Bool -> CaptureSpec -> [String] -> Maybe String
+  :: Maybe OutputSink -> WorkspaceRoot -> Bool -> CaptureSpec -> [String] -> Maybe String
   -> [(String, String)]
   -> IO (Either UntrustedErr ExecOutput)
-runLocalFixedArgvEnv wsRoot treat127AsMissing cs argv mCwd extras
+runLocalFixedArgvEnv mSink wsRoot treat127AsMissing cs argv mCwd extras
   | csCapture cs == CaptureNone && isNothing (csStdin cs) = plain
   | otherwise = capturing
   where
@@ -745,8 +746,8 @@ runLocalFixedArgvEnv wsRoot treat127AsMissing cs argv mCwd extras
                   , cwd = mCwd, env = env', create_group = True }
       res <- try @IOException
              (withManagedProcess cp $ \ph _mIn mOut mErr -> do
-                out <- readBoundedMaybe mOut 50_000
-                err <- readBoundedMaybe mErr 50_000
+                (out, _) <- readToSink mSink mOut 50_000
+                (err, _) <- readToSink mSink mErr 50_000
                 ec  <- waitForProcess ph
                 pure (ec, out, err))
       pure $ case res of
@@ -787,13 +788,13 @@ runLocalFixedArgvEnv wsRoot treat127AsMissing cs argv mCwd extras
                            -- sizes and pipe reads must follow waitForProcess.
                            -- (Reading first reported 0 bytes for every stream.)
                            ec <- waitForProcess ph
-                           (outTxt, mOutCr) <- readOne wsRoot cs fs (cfOut fs) mOutH
+                           (outTxt, mOutCr) <- readOne mSink wsRoot cs fs (cfOut fs) mOutH
                            (errTxt, mErrCr) <-
                              if cfCombined fs
                                -- One file holds both streams; naming it once
                                -- and reporting one size is what the reply shows.
                                then pure ("", mOutCr)
-                               else readOne wsRoot cs fs (cfErr fs) mErrH
+                               else readOne mSink wsRoot cs fs (cfErr fs) mErrH
                            pure (ec, outTxt, mOutCr, errTxt, mErrCr)))
               pure $ case res of
                 Left _ioErr -> Left (UeExec ExecNotImplemented)
@@ -880,16 +881,16 @@ openCaptureFiles wsRoot cs
 --     size (measured now that every write has landed);
 --   * uncaptured — read the pipe, bounded, exactly as before.
 readOne
-  :: WorkspaceRoot -> CaptureSpec -> CaptureFiles
+  :: Maybe OutputSink -> WorkspaceRoot -> CaptureSpec -> CaptureFiles
   -> Maybe (Handle, FilePath) -> Maybe Handle
   -> IO (Text, Maybe (Text, Integer))
-readOne wsRoot cs fs mTarget mH
+readOne mSink wsRoot cs fs mTarget mH
   | cfCombined fs, Just (hTarget, path) <- mTarget = do
       -- Combined: one pipe, one file, read and counted exactly once. The
       -- caller runs this for stdout only (see the call site); stderr's fields
       -- are set from the same values so the record still describes one file.
       mPipe <- traverse readIORef (cfPipe fs)
-      n <- maybe (pure 0) (`streamToFile` hTarget) mPipe
+      n <- maybe (pure 0) (\hIn -> streamToFile mSink hIn hTarget) mPipe
       hClose hTarget
       pure ("", Just (relativizeCapturePath (wsRootPath' wsRoot) path, n))
   | capturesStream cs mTarget, Just (hTarget, path) <- mTarget = do
@@ -902,7 +903,7 @@ readOne wsRoot cs fs mTarget mH
       n <- getFileSize path
       pure ("", Just (relativizeCapturePath (wsRootPath' wsRoot) path, n))
   | otherwise = do
-      txt <- readBoundedMaybe mH 50_000
+      (txt, _) <- readToSink mSink mH 50_000
       pure (txt, Nothing)
 
 -- | Is this stream redirected for this spec? 'mTarget' is 'Just' exactly when
@@ -1003,14 +1004,17 @@ streamTo (Just (h, _)) = UseHandle <$> hDuplicate h
 
 -- | Copy a handle to EOF, counting the bytes copied. The count is what was
 -- written, not what a later @stat@ hopes agrees.
-streamToFile :: Handle -> Handle -> IO Integer
-streamToFile hIn hOut = go 0
+streamToFile :: Maybe OutputSink -> Handle -> Handle -> IO Integer
+streamToFile mSink hIn hOut = go 0
   where
     go !n = do
       chunk <- BS.hGetSome hIn 32768
       if BS.null chunk
         then pure n
-        else BS.hPut hOut chunk >> go (n + fromIntegral (BS.length chunk))
+        else do
+          BS.hPut hOut chunk
+          maybe (pure ()) (`sinkWrite` chunk) mSink
+          go (n + fromIntegral (BS.length chunk))
 
 -- | Open @stdin_file@, requiring it to exist and be a regular file.
 -- | Open @stdin_file@, resolved against the workdir.
@@ -1252,7 +1256,8 @@ parseRemoteStatus txt =
 -- Paths in the reply are workdir-relative (@tmp/out-...@), so the model can
 -- pass them straight to @FILE_READ@ — the remote half of design §11.18.
 runRemoteCapture
-  :: RemoteRunner
+  :: Maybe OutputSink
+  -> RemoteRunner
   -> SshConfig
   -> CaptureSpec
   -> FilePath            -- ^ the command's cwd (absolute, on the remote machine)
@@ -1260,7 +1265,7 @@ runRemoteCapture
   -> [(String, String)]  -- ^ env extras (the credential arms)
   -> Maybe BS.ByteString -- ^ stdin payload (the credential payload), if any
   -> IO (Either UntrustedErr ExecOutput)
-runRemoteCapture runner cfg cs cwd argv extras mPayload = do
+runRemoteCapture mSink runner cfg cs cwd argv extras mPayload = do
   tok <- resolveToken cs
   let root = getRemotePath (scWorkspace cfg)
       names = remoteCaptureNames cs tok
@@ -1281,8 +1286,8 @@ runRemoteCapture runner cfg cs cwd argv extras mPayload = do
       logExecDebug "[remote ssh]" sshArgv Nothing
         (if null extras then [] else redactEnv extras)
       res <- case mPayload of
-        Just bs | readCredential -> runRemoteStdin runner sshArgv bs
-        _ -> runRemote runner sshArgv
+        Just bs | readCredential -> runRemoteStdin runner mSink sshArgv bs
+        _ -> runRemote runner mSink sshArgv
       pure $ case res of
         Left e -> Left (UeExec e)
         Right out -> case parseRemoteStatus out of
@@ -1497,7 +1502,7 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
              -- the remote user's home CWD.
              let absPath = getSafePath sp
                  cmd = T.pack ("head -c " <> show scanBytes <> " " <> shellQuote absPath)
-             res <- runRemoteShellText runner sshCfg cmd
+             res <- runRemoteShellText Nothing runner sshCfg cmd
              pure (Right . lineWindowFromText =<< res)
   , uioWriteFile = \rp content mode _ceiling' -> do
       let rel       = T.unpack (getRemotePath rp)
@@ -1511,7 +1516,7 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
               teeFlag = case mode of WMWrite -> "" ; WMAppend -> "-a "
               cmd  = T.pack ("tee " <> teeFlag <> shellQuote absPath)
               argv = sshExecArgv sshCfg cmd
-          res <- runRemoteStdin runner argv (TE.encodeUtf8 content)
+          res <- runRemoteStdin runner Nothing argv (TE.encodeUtf8 content)
           pure (either (Left . UeExec) (const (Right byteCount)) res)
   , uioPatchFile = \rp patch -> do
       let rel = T.unpack (getRemotePath rp)
@@ -1532,16 +1537,16 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
             -- The command string is built from a fixed flag list plus the
             -- confined SafePath, never from agent-supplied text.
             let argv = sshExecArgv sshCfg (T.pack (unwords (patchArgv (getSafePath sp))))
-            res <- runRemoteStdin runner argv (TE.encodeUtf8 patch)
+            res <- runRemoteStdin runner Nothing argv (TE.encodeUtf8 patch)
             pure $ case res of
               Left e -> Left (UeExec e)
               Right out -> case patchExitAnnotation out of
                 Nothing  -> Right ()
                 Just msg -> Left (UeIo msg)
-  , uioShellExec = \cmd mCwd ->
+  , uioShellExec = \mSink cmd mCwd ->
       let prefixCd p = "cd " <> shellQuote p <> " && "
       in case mCwd of
-        Nothing -> runRemoteShellText runner sshCfg
+        Nothing -> runRemoteShellText mSink runner sshCfg
                      (T.pack (prefixCd wsRootPath
                               <> T.unpack (textShellCommand cmd)))
         Just rp ->
@@ -1550,36 +1555,36 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
             Right sp ->
               let cdCmd = "cd " <> shellQuote (getSafePath sp)
                           <> " && " <> T.unpack (textShellCommand cmd)
-              in runRemoteShellText runner sshCfg (T.pack cdCmd)
-  , uioBinExec = \cs bin bargs mCwd ->
+              in runRemoteShellText mSink runner sshCfg (T.pack cdCmd)
+  , uioBinExec = \mSink cs bin bargs mCwd ->
       let argv' = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
       in case resolveBinCwd (wsRootFromCfg sshCfg) mCwd of
            Left pe  -> pure (Left (UePath pe))
            Right cwdPath ->
              if wantsRemoteCapture cs
-               then runRemoteCapture runner sshCfg cs cwdPath argv' [] Nothing
+               then runRemoteCapture mSink runner sshCfg cs cwdPath argv' [] Nothing
                else let cmd = T.pack ("cd " <> shellQuote cwdPath <> " && "
                                     <> T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
-                    in remotePlain cs (runRemoteShellText runner sshCfg cmd)
-  , uioProcessList =
-      runRemoteShellText runner sshCfg "ps -o pid=,cmd="
-   , uioProcessKill = \pid -> do
-       res <- runRemoteShellText runner sshCfg ("kill " <> T.pack (show pid))
+                    in remotePlain cs (runRemoteShellText mSink runner sshCfg cmd)
+  , uioProcessList = \mSink ->
+      runRemoteShellText mSink runner sshCfg "ps -o pid=,cmd="
+   , uioProcessKill = \mSink pid -> do
+       res <- runRemoteShellText mSink runner sshCfg ("kill " <> T.pack (show pid))
        pure (const (Right ()) =<< res)
-   , uioSearchFiles = \pat mPath _limit ->
+   , uioSearchFiles = \mSink pat mPath _limit ->
        let mRel = maybe "" (T.unpack . getRemotePath) mPath
        in case mkSafePathRemote (wsRootFromCfg sshCfg) mRel of
             Left pe  -> pure (Left (UePath pe))
-            Right sp -> runRemoteShellText runner sshCfg (buildRgCmd pat (Just sp))
-    , uioShellExecEnv = \extras cmd mCwd ->
+            Right sp -> runRemoteShellText mSink runner sshCfg (buildRgCmd pat (Just sp))
+    , uioShellExecEnv = \mSink extras cmd mCwd ->
        let prefixCd p = "cd " <> shellQuote p <> " && "
            cmdText = T.pack (T.unpack (textShellCommand cmd))
        in case mCwd of
          Nothing ->
            if hasSecretExtras extras
-             then runRemoteShellStdinEnv runner sshCfg
+             then runRemoteShellStdinEnv mSink runner sshCfg
                     (T.pack (prefixCd wsRootPath)) extras cmdText
-             else runRemoteShellTextEnv runner sshCfg
+             else runRemoteShellTextEnv mSink runner sshCfg
                     (T.pack (prefixCd wsRootPath)) extras cmdText
          Just rp ->
            case mkSafePathRemote (wsRootFromCfg sshCfg) (T.unpack (getRemotePath rp)) of
@@ -1587,9 +1592,9 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
              Right sp ->
                let cdPart = T.pack ("cd " <> shellQuote (getSafePath sp) <> " && ")
                in if hasSecretExtras extras
-                    then runRemoteShellStdinEnv runner sshCfg cdPart extras cmdText
-                    else runRemoteShellTextEnv runner sshCfg cdPart extras cmdText
-    , uioShellExecGitEnv = \extras _mKnownHosts cmd mCwd ->
+                    then runRemoteShellStdinEnv mSink runner sshCfg cdPart extras cmdText
+                    else runRemoteShellTextEnv mSink runner sshCfg cdPart extras cmdText
+    , uioShellExecGitEnv = \mSink extras _mKnownHosts cmd mCwd ->
         -- Remote deploy-key path (simple approach): ssh -A forwards the
         -- SEAL agent to the remote machine. The remote git clone uses the
         -- default ssh + the forwarded agent + the remote machine's default
@@ -1609,29 +1614,29 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
           Nothing ->
             let prefixCd = "cd " <> shellQuote wsRootPath <> " && "
                 fullCmd = T.pack prefixCd <> remoteEnvPrefix <> T.pack (T.unpack (textShellCommand cmd))
-            in runRemoteShellForwardingEnvText runner sshCfg localEnv fullCmd
+            in runRemoteShellForwardingEnvText mSink runner sshCfg localEnv fullCmd
           Just rp ->
             case mkSafePathRemote (wsRootFromCfg sshCfg) (T.unpack (getRemotePath rp)) of
               Left pe  -> pure (Left (UePath pe))
               Right sp ->
                 let cdCmd = "cd " <> shellQuote (getSafePath sp) <> " && "
                     fullCmd = T.pack cdCmd <> remoteEnvPrefix <> T.pack (T.unpack (textShellCommand cmd))
-                in runRemoteShellForwardingEnvText runner sshCfg localEnv fullCmd
-     , uioBinExecEnv = \extras cs bin bargs mCwd ->
+                in runRemoteShellForwardingEnvText mSink runner sshCfg localEnv fullCmd
+     , uioBinExecEnv = \mSink extras cs bin bargs mCwd ->
          let argv' = T.unpack (textBinName bin) : map (T.unpack . textBinArg) bargs
          in case resolveBinCwd (wsRootFromCfg sshCfg) mCwd of
             Left pe  -> pure (Left (UePath pe))
             Right cwdPath ->
               if wantsRemoteCapture cs
-                then runRemoteCapture runner sshCfg cs cwdPath argv' extras
+                then runRemoteCapture mSink runner sshCfg cs cwdPath argv' extras
                        (credentialPayload extras)
                 else let cdPart = T.pack ("cd " <> shellQuote cwdPath <> " && ")
                          cmd = T.pack (T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
                      in remotePlain cs
                           (if hasSecretExtras extras
-                             then runRemoteShellStdinEnv runner sshCfg cdPart extras cmd
-                             else runRemoteShellTextEnv runner sshCfg cdPart extras cmd)
-    , uioBinExecGitEnv = \extras _mKnownHosts cs bin bargs mCwd ->
+                             then runRemoteShellStdinEnv mSink runner sshCfg cdPart extras cmd
+                             else runRemoteShellTextEnv mSink runner sshCfg cdPart extras cmd)
+    , uioBinExecGitEnv = \mSink extras _mKnownHosts cs bin bargs mCwd ->
         -- Remote deploy-key path: mirrors uioShellExecGitEnv. Strip
         -- SSH_AUTH_SOCK/SSH_AGENT_PID from the REMOTE env prefix (the
         -- forwarded agent replaces them). Keep them in the LOCAL ssh -A
@@ -1651,10 +1656,10 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
              let cdPart = T.pack ("cd " <> shellQuote cwdPath <> " && ")
                  cmd = T.pack (T.unpack (T.intercalate " " (map (T.pack . shellQuote) argv')))
              in if wantsRemoteCapture cs
-                  then runRemoteCapture runner sshCfg cs cwdPath argv' remoteExtras
+                  then runRemoteCapture mSink runner sshCfg cs cwdPath argv' remoteExtras
                          (credentialPayload extras)
                   else remotePlain cs
-                  (runRemoteShellForwardingEnvText runner sshCfg localEnv
+                  (runRemoteShellForwardingEnvText mSink runner sshCfg localEnv
                      (cdPart <> remoteEnvPrefix <> cmd))
     , uioWriteUpload = writeUploadRemote sshCfg runner
     , uioReadUpload = readUploadRemote sshCfg runner
@@ -1669,15 +1674,15 @@ mkRemoteUntrustedIOStub = UntrustedIO
   { uioReadFile    = \_ _      -> pure (Left (UeExec ExecNotImplemented))
   , uioWriteFile   = \_ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
   , uioPatchFile   = \_ _      -> pure (Left (UeExec ExecNotImplemented))
-  , uioShellExec   = \_ _      -> pure (Left (UeExec ExecNotImplemented))
-  , uioBinExec     = \_ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
-  , uioProcessList =             pure (Left (UeExec ExecNotImplemented))
-  , uioProcessKill = \_         -> pure (Left (UeExec ExecNotImplemented))
-  , uioSearchFiles = \_ _ _     -> pure (Left (UeExec ExecNotImplemented))
-  , uioShellExecEnv = \_ _ _    -> pure (Left (UeExec ExecNotImplemented))
-  , uioShellExecGitEnv = \_ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
-  , uioBinExecEnv   = \_ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
-  , uioBinExecGitEnv = \_ _ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
+  , uioShellExec   = \_ _ _    -> pure (Left (UeExec ExecNotImplemented))
+  , uioBinExec     = \_ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
+  , uioProcessList = \_         -> pure (Left (UeExec ExecNotImplemented))
+  , uioProcessKill = \_ _       -> pure (Left (UeExec ExecNotImplemented))
+  , uioSearchFiles = \_ _ _ _   -> pure (Left (UeExec ExecNotImplemented))
+  , uioShellExecEnv = \_ _ _ _  -> pure (Left (UeExec ExecNotImplemented))
+  , uioShellExecGitEnv = \_ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
+  , uioBinExecEnv   = \_ _ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
+  , uioBinExecGitEnv = \_ _ _ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
   , uioWriteUpload = \_ _       -> pure (Left (UeExec ExecNotImplemented))
   , uioReadUpload  = \_ _       -> pure (Left (UeExec ExecNotImplemented))
   }
@@ -1694,15 +1699,15 @@ mkRemoteUntrustedIOStubWithReason reason =
   { uioReadFile    = \_ _      -> pure (Left err)
   , uioWriteFile   = \_ _ _ _ -> pure (Left err)
   , uioPatchFile   = \_ _      -> pure (Left err)
-  , uioShellExec   = \_ _      -> pure (Left err)
-  , uioBinExec     = \_ _ _ _ -> pure (Left err)
-  , uioProcessList =             pure (Left err)
-  , uioProcessKill = \_         -> pure (Left err)
-  , uioSearchFiles = \_ _ _     -> pure (Left err)
-  , uioShellExecEnv = \_ _ _    -> pure (Left err)
-  , uioShellExecGitEnv = \_ _ _ _ -> pure (Left err)
-  , uioBinExecEnv   = \_ _ _ _ _ -> pure (Left err)
-  , uioBinExecGitEnv = \_ _ _ _ _ _ -> pure (Left err)
+  , uioShellExec   = \_ _ _    -> pure (Left err)
+  , uioBinExec     = \_ _ _ _ _ -> pure (Left err)
+  , uioProcessList = \_         -> pure (Left err)
+  , uioProcessKill = \_ _       -> pure (Left err)
+  , uioSearchFiles = \_ _ _ _   -> pure (Left err)
+  , uioShellExecEnv = \_ _ _ _  -> pure (Left err)
+  , uioShellExecGitEnv = \_ _ _ _ _ -> pure (Left err)
+  , uioBinExecEnv   = \_ _ _ _ _ _ -> pure (Left err)
+  , uioBinExecGitEnv = \_ _ _ _ _ _ _ -> pure (Left err)
   , uioWriteUpload = \_ _       -> pure (Left err)
   , uioReadUpload  = \_ _       -> pure (Left err)
   }
@@ -1782,29 +1787,29 @@ shellCmd t = case mkShellCommand t of
 -- @SSH_AUTH_SOCK@ (not the ambient one) — the forwarded agent then has
 -- the deploy key loaded.
 runRemoteShellForwardingEnvText
-  :: RemoteRunner -> SshConfig -> [(String, String)] -> Text
+  :: Maybe OutputSink -> RemoteRunner -> SshConfig -> [(String, String)] -> Text
   -> IO (Either UntrustedErr Text)
-runRemoteShellForwardingEnvText runner cfg localEnv cmdText =
+runRemoteShellForwardingEnvText mSink runner cfg localEnv cmdText =
   case shellCmd cmdText of
     Left e    -> pure (Left e)
     Right cmd -> do
       let argv = sshExecArgvForwarding cfg (textShellCommand cmd)
       logExecDebug "[remote ssh -A]" argv Nothing localEnv
-      res <- runRemoteEnv runner localEnv argv
+      res <- runRemoteEnv runner mSink localEnv argv
       pure (either (Left . UeExec) Right res)
 
 -- | Run a remote shell command built from a 'Text' command string. The
 -- 'shellCmd' parse failure is lifted to 'UeExec'; the 'runRemoteShell'
 -- 'ExecError' is lifted to 'UeExec'. Uniform across the remote arm.
 runRemoteShellText
-  :: RemoteRunner -> SshConfig -> Text -> IO (Either UntrustedErr Text)
-runRemoteShellText runner cfg cmdText =
+  :: Maybe OutputSink -> RemoteRunner -> SshConfig -> Text -> IO (Either UntrustedErr Text)
+runRemoteShellText mSink runner cfg cmdText =
   case shellCmd cmdText of
     Left e    -> pure (Left e)
     Right cmd -> do
       let argv = sshExecArgv cfg (textShellCommand cmd)
       logExecDebug "[remote ssh]" argv Nothing []
-      res <- runRemoteShell runner cfg cmd
+      res <- runRemoteShell mSink runner cfg cmd
       pure (either (Left . UeExec) Right res)
 
 -- | Like 'runRemoteShellText' but with env overrides applied to the
@@ -1823,9 +1828,9 @@ runRemoteShellText runner cfg cmdText =
 -- rendering (design §3.7): the logged message must not contain any value
 -- from a key in 'secretEnvKeys'.
 runRemoteShellTextEnv
-  :: RemoteRunner -> SshConfig -> Text -> [(String, String)] -> Text
+  :: Maybe OutputSink -> RemoteRunner -> SshConfig -> Text -> [(String, String)] -> Text
   -> IO (Either UntrustedErr Text)
-runRemoteShellTextEnv runner cfg cdPart extras cmd =
+runRemoteShellTextEnv mSink runner cfg cdPart extras cmd =
   let envPrefix = T.pack (renderEnvPrefix extras)
       fullCmdText = cdPart <> envPrefix <> cmd
       logCmdText = cdPart <> cmd
@@ -1837,7 +1842,7 @@ runRemoteShellTextEnv runner cfg cdPart extras cmd =
            Right l  -> pure l
          let argv = sshExecArgv cfg (textShellCommand logCmd)
          logExecDebug "[remote ssh]" argv Nothing extras
-         res <- runRemoteShell runner cfg full
+         res <- runRemoteShell mSink runner cfg full
          pure (either (Left . UeExec) Right res)
 
 -- | Run a remote command with secret-bearing env vars piped over SSH
@@ -1869,9 +1874,9 @@ runRemoteShellTextEnv runner cfg cdPart extras cmd =
 -- with redacted values (so the log shows which keys were set, not their
 -- values). The stdin payload itself is NEVER logged.
 runRemoteShellStdinEnv
-  :: RemoteRunner -> SshConfig -> Text -> [(String, String)] -> Text
+  :: Maybe OutputSink -> RemoteRunner -> SshConfig -> Text -> [(String, String)] -> Text
   -> IO (Either UntrustedErr Text)
-runRemoteShellStdinEnv runner cfg cdPart extras cmd =
+runRemoteShellStdinEnv mSink runner cfg cdPart extras cmd =
   let keys = map fst extras
       readCmds = T.intercalate "; " (map (\k -> T.pack ("read -r " <> k)) keys)
       exportList = T.unwords (map T.pack keys)
@@ -1888,7 +1893,7 @@ runRemoteShellStdinEnv runner cfg cdPart extras cmd =
        Right full -> do
          let argv = sshExecArgv cfg (textShellCommand full)
          logExecDebug "[remote ssh -stdin]" argv Nothing extras
-         res <- runRemoteStdin runner argv stdinPayload
+         res <- runRemoteStdin runner mSink argv stdinPayload
          pure (either (Left . UeExec) Right res)
 
 -- | Build a 'LineWindow' from raw text (the remote arm returns raw

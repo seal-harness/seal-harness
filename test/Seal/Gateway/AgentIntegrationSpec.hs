@@ -1348,12 +1348,18 @@ textOf = arText
 isErrorOf :: AgentResult -> Bool
 isErrorOf = arError
 
+-- | Drop the tool-output reference line from a result before parsing its body.
+stripOutputRef :: Text -> Text
+stripOutputRef t = case T.lines t of
+  (l : rest) | "[output " `T.isPrefixOf` l -> T.unlines rest
+  _ -> t
+
 -- | The recorded \"count\" field of an AGENT_DEF_LIST / AGENT_INSTANCES
 -- result. The list format is one entry per line, or
 -- \"(no agent definitions)\" / \"(no agents running)\" for the empty case.
 countOf :: AgentResult -> Int
 countOf r =
-  let txt = arText r
+  let txt = stripOutputRef (arText r)
   in if "(no agent" `T.isInfixOf` txt
        then 0
        else length (filter (not . T.null) (T.lines (T.strip txt)))
@@ -1364,7 +1370,7 @@ countOf r =
 -- first colon.
 idsOf :: AgentResult -> [Text]
 idsOf r =
-  let txt = arText r
+  let txt = stripOutputRef (arText r)
   in if "(no agent" `T.isInfixOf` txt
        then []
        else mapMaybe (T.stripPrefix "" . T.takeWhile (/= ':'))

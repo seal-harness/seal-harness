@@ -9,17 +9,22 @@
 -- lists, so a session's figure covers the whole session and never depends
 -- on how much of the transcript a browser has loaded.
 --
--- 'isError' alone is not the failure rule: a command that exits non-zero
--- arrives with @is_error = false@ and an @[exit code: N]@ line
--- ('Seal.Tools.Exec.Types.formatExitResult'). The transcript's step rows
--- treat that as a failure too, and the two must agree.
+-- 'isError' IS the whole rule. A command that exits non-zero arrives with
+-- @is_error = false@ and an @[exit code: N]@ line
+-- ('Seal.Tools.Exec.Types.formatExitResult') — and that is correct: the call
+-- ran, and what the command exited with is information for the model. A
+-- non-zero exit is not by itself a failure (@grep@ with no matches is the
+-- canonical case), so the tally does not read the code. Only 126/127 — the
+-- shell saying the tool never ran — arrive as @is_error = true@, from the
+-- opcode ('Seal.ISA.Opcode.execOpResult').
+--
+-- The transcript's step rows use the same single rule; the two must agree.
 module Seal.Transcript.ToolTally
   ( ToolTally (..)
   , tallyOf
   , withTally
   , tallyFromMeta
   , sumTallies
-  , exitCodeAt
   , countKey
   ) where
 
@@ -31,11 +36,9 @@ import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
-import Data.Text qualified as T
-import Text.Read (readMaybe)
 
 import Seal.Core.Types (OpName (..), ToolCallId (..))
-import Seal.Providers.Class (ContentBlock (..), ToolResultPart (..))
+import Seal.Providers.Class (ContentBlock (..))
 
 -- | One batch's counts: how many calls came back fine, how many failed.
 data ToolTally = ToolTally
@@ -72,33 +75,15 @@ tallyOf :: Set ToolCallId -> [ContentBlock] -> [ContentBlock] -> ToolTally
 tallyOf interrupted uses results =
   foldl' count (ToolTally 0 0) (uses >>= pairOf)
   where
-    resultsById = Map.fromList [ (i, r) | CbToolResult i parts isErr <- results, let r = (parts, isErr) ]
+    resultsById = Map.fromList [ (i, isErr) | CbToolResult i _ isErr <- results ]
     pairOf (CbToolUse i name _)
       | name `Set.member` personOps = []
       | i `Set.member` interrupted = []
-      | otherwise = maybe [] (\(parts, isErr) -> [(parts, isErr)]) (Map.lookup i resultsById)
+      | otherwise = maybe [] pure (Map.lookup i resultsById)
     pairOf _ = []
-    count t (parts, isErr)
-      | isErr || maybe False (/= 0) (exitCodeAt (resultText parts)) = t { ttFailed = ttFailed t + 1 }
+    count t isErr
+      | isErr = t { ttFailed = ttFailed t + 1 }
       | otherwise = t { ttOk = ttOk t + 1 }
-
--- | A result's text, its parts joined as the transcript joins them.
-resultText :: [ToolResultPart] -> Text
-resultText parts = T.intercalate "\n" [ t | TrpText t <- parts ]
-
--- | The exit code a formatted exec result ends with, when it ends with one.
--- The same rule the transcript's step rows apply: the last non-empty line,
--- which is the @[exit code: N]@ annotation
--- ('Seal.Tools.Exec.Types.formatExitResult').
-exitCodeAt :: Text -> Maybe Int
-exitCodeAt text =
-  case reverse (filter (not . T.null) (map T.strip (T.lines text))) of
-    (lastLine : _) -> readCode lastLine
-    [] -> Nothing
-  where
-    readCode line = case T.stripPrefix "[exit code:" line >>= T.stripSuffix "]" of
-      Nothing -> Nothing
-      Just digits -> readMaybe (T.unpack (T.strip digits))
 
 -- | Adds the tally to an entry's meta, under 'countKey'. A batch that
 -- counted nothing leaves the map exactly as it was, so a request entry with
