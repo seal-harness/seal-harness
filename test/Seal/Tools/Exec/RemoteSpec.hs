@@ -285,7 +285,7 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
 
     it "logs the launch error when the child cannot be started" $ do
       (res, lines_) <- withCaptureGlobalLogger'
-        (runRemote mkRealRemoteRunner ["/nonexistent/seal-test-ssh-binary"])
+        (runRemote mkRealRemoteRunner Nothing ["/nonexistent/seal-test-ssh-binary"])
       res `shouldBe` Left ExecRemoteUnreachable
       let allText = T.unlines lines_
       allText `shouldSatisfy` ("ExecRemoteUnreachable" `T.isInfixOf`)
