@@ -3310,6 +3310,78 @@ spec = describe "Seal.Agent.Loop" $ do
           noticePresent `shouldBe` True
         [] -> expectationFailure "provider was not called"
 
+    it "logs the context truncation at WARN in seal.log with the session id" $
+      withSystemTempDirectory "seal-trunc-log" $ \logDir -> do
+        approvals <- newApprovalCache
+        reqRef <- newIORef ([] :: [CompletionRequest])
+        let script = [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+            scriptRef = unsafePerformIO (newIORef script)
+            bigMsg = textMsg User (T.replicate 5000 "x")
+            priorMsgs = replicate 1000 bigMsg
+        (h, _) <- fakeIndexedTranscript
+        liftIO $ do
+          now <- getCurrentTime
+          let entry = EntryRecord
+                { erId = ""
+                , erTimestamp = now
+                , erKind = EKRequest
+                , erConvLen = length priorMsgs
+                , erEnvelope = Nothing
+                , erUsage = Nothing
+                , erStop = Nothing
+                , erDurationMs = Nothing
+                , erHarness = Nothing
+                , erCorrelation = Nothing
+                , erMeta = Map.empty
+                }
+          itwRecordAndAck h (IndexedTranscriptWrite priorMsgs entry)
+        stopFanoutDoneRef <- newIORef False
+        let logPath = logDir </> "seal.log"
+            env = AgentEnv
+              { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+              , aeProviderLabel = "ollama"
+              , aeModel = ModelId "glm-5.2:cloud"
+              , aeSystem = Nothing
+              , aeRegistry = mkRegistry []
+              , aeTranscript = h
+              , aeBackend = localBackend
+              , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+              , aeCaps = def
+              , aeSession = either (error "sid") id (mkSessionId "20261219-225206-751")
+              , aeMaxTurns = 8
+              , aeChannel = "test"
+              , aeMessageSource = Nothing
+              , aeAutonomy = Full
+              , aeApprovals = approvals
+              , aeDebugRequestsPath = Nothing
+              , aeDebugResponsePath = Nothing
+              , aeOnEntry = pure ()
+              , aeMaxModelRetries = 3
+              , aeRetryBaseDelayMs = 1000
+              , aeOnUserMessage = Nothing
+              , aeOnStop = Nothing
+              , aeStopFanoutDone = stopFanoutDoneRef
+              , aeOnToolCall = \_ _ -> pure ()
+              , aeOnTextDelta = Nothing
+              , aeOnDemandSchemas = False
+              , aeLogPath = Just logPath
+              , aeAbortFlag = testAbortFlag
+              , aeRepeatTrack = testRepeatTrack
+              , aeToolTimeout = defaultToolTimeoutConfig
+              , aeOutputLogDir = Nothing
+              , aeOutputTransform = defaultTransform
+              , aeStreamTimeout = defaultStreamTimeoutConfig
+              }
+        runTestApp (runTurn env "hello")
+        doesFileExist logPath `shouldReturn` True
+        content <- readFile logPath
+        content `shouldContain` "[WARN]"
+        content `shouldContain` "context truncated"
+        content `shouldContain` "20261219-225206-751"
+        content `shouldContain` "glm-5.2:cloud"
+        -- the kept count is smaller than the 1001 messages sent in
+        content `shouldContain` "kept "
+
     it "does not truncate for an unknown model (context window = 0)" $ do
       approvals <- newApprovalCache
       reqRef <- newIORef ([] :: [CompletionRequest])

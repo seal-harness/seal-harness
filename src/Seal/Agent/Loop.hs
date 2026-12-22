@@ -71,7 +71,8 @@ import Seal.Providers.ContextWindow (modelContextWindow)
 import Seal.Security.Policy (AutonomyLevel (..))
 import Seal.Session.Log
   ( logTurnStart, logTurnEnd, logProviderError, logMaxTurns
-  , logTruncation, logTruncationGiveUp, maxLengthContinueRetries
+  , logTruncation, logTruncationGiveUp, logContextTruncation, TruncationEvent (..)
+  , maxLengthContinueRetries
   , logModelResponse, logStreamResult, logToolDispatch
   , logDegenerateResponse
   , logRetryAttempt, logRetryExhausted )
@@ -405,14 +406,24 @@ runTurnWithCompletions env drainCompletions userText attachments = do
           contextWindow = modelContextWindow modelText
           imageCost = imageCostModelFor (aeProviderLabel env) modelText
           totalEstimate = estimateTokenCount imageCost (aeSystem env) msgs tools
+          budget = contextWindow - defaultMaxTokens
+                     - estimateTokenCount imageCost (aeSystem env) [] tools
           needsTruncation = contextWindow > 0
             && totalEstimate > contextWindow - defaultMaxTokens
           sendMsgs = if needsTruncation
                        then truncateMessages defaultTruncationConfig { tcImageCost = imageCost }
-                              (contextWindow - defaultMaxTokens
-                                 - estimateTokenCount imageCost (aeSystem env) [] tools)
-                              msgs
+                              budget msgs
                        else msgs
+      liftIO $ when needsTruncation $
+        logContextTruncation (aeLogPath env) TruncationEvent
+          { _truncationEvent_session = aeSession env
+          , _truncationEvent_model = modelText
+          , _truncationEvent_window = contextWindow
+          , _truncationEvent_estimated = totalEstimate
+          , _truncationEvent_budget = budget
+          , _truncationEvent_messages = length msgs
+          , _truncationEvent_kept = length sendMsgs
+          }
       -- Render each user message's origin into the text the model reads. The
       -- whole (possibly truncated) list is annotated, so earlier senders in a
       -- group chat stay attributable too. This is the only place the tag is

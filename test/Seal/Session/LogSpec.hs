@@ -1,11 +1,19 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Seal.Session.LogSpec (spec) where
 
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Text (Text)
+import Data.Text qualified as T
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
+import Katip (Severity (..), Scribe (..), jsonFormat, permitItem, Verbosity (V2))
+
+import Seal.Core.Types (mkSessionId)
+import Seal.Logging.Global (setGlobalLogger, unsetGlobalLogger)
+import Seal.Logging.Logger (closeSealLogger, newSealLoggerWithScribe)
 import Seal.Session.Log
 
 spec :: Spec
@@ -66,3 +74,64 @@ spec = describe "Seal.Session.Log" $ do
       content <- readFile path
       content `shouldContain` "[WARN]"
       content `shouldContain` "too many tool turns"
+
+  describe "context truncation" $ do
+    let sid = either (error "sid") id (mkSessionId "20261219-225206-751")
+        event = TruncationEvent
+          { _truncationEvent_session = sid
+          , _truncationEvent_model = "deepseek-v4.1-flash:1214"
+          , _truncationEvent_window = 1000000
+          , _truncationEvent_estimated = 1200000
+          , _truncationEvent_budget = 903680
+          , _truncationEvent_messages = 2681
+          , _truncationEvent_kept = 20
+          }
+
+    it "writes a WARN line naming the session, model and figures" $
+      withSystemTempDirectory "seal-log" $ \tmp -> do
+        let path = tmp </> "seal.log"
+        logContextTruncation (Just path) event
+        content <- readFile path
+        content `shouldContain` "[WARN]"
+        content `shouldContain` "20261219-225206-751"
+        content `shouldContain` "deepseek-v4.1-flash:1214"
+        content `shouldContain` "1000000"
+        content `shouldContain` "1200000"
+        content `shouldContain` "903680"
+        content `shouldContain` "2681"
+        content `shouldContain` "20"
+
+    it "also warns on the process-global logger, with the session id" $
+      withSystemTempDirectory "seal-log" $ \tmp -> do
+        let path = tmp </> "seal.log"
+        (_, lines_) <- withCaptureGlobalLogger' (logContextTruncation (Just path) event)
+        let allText = T.unlines lines_
+        allText `shouldSatisfy` T.isInfixOf "20261219-225206-751"
+        allText `shouldSatisfy` T.isInfixOf "truncat"
+
+    it "writes nothing when the session log is disabled" $
+      withSystemTempDirectory "seal-log" $ \tmp -> do
+        let path = tmp </> "seal.log"
+        (_, lines_) <- withCaptureGlobalLogger' (logContextTruncation Nothing event)
+        -- The global warning still fires; no session log file is created.
+        doesFileExist path `shouldReturn` False
+        T.unlines lines_ `shouldSatisfy` T.isInfixOf "20261219-225206-751"
+
+-- | A capture-logger wrapper, mirroring the one in RemoteSpec.
+withCaptureGlobalLogger' :: IO a -> IO (a, [Text])
+withCaptureGlobalLogger' action = do
+  ref <- newIORef []
+  let scribe = Scribe
+        { liPush = \item -> do
+            let rendered = jsonFormat False V2 item
+            modifyIORef' ref (T.pack (show rendered) :)
+        , scribePermitItem = permitItem DebugS
+        , scribeFinalizer = pure ()
+        }
+  logger <- newSealLoggerWithScribe scribe DebugS
+  setGlobalLogger logger
+  result <- action
+  closeSealLogger logger
+  lines_ <- readIORef ref
+  unsetGlobalLogger
+  pure (result, reverse lines_)
