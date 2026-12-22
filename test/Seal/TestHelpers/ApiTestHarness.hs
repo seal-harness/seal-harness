@@ -91,7 +91,8 @@ import Seal.Command.Spec (mkRegistry)
 import Seal.Command.Tab (noTabCloseNotifier)
 import Seal.Config.File (updateRuntimeConfig, DelegationFileConfig (..), rcDelegation, rcMaxTurns)
 import Seal.Config.Paths
-  ( SealPaths (..), machinesFilePath, securityFilePath, sshAgentsDir )
+  ( SealPaths (..), machinesFilePath, securityFilePath, sessionContextTruncationPromptedPath
+  , sshAgentsDir )
 import Seal.Config.Security
   ( SecurityConfig (..), UntrustedExecFileConfig (..), defaultSecurityConfig
   , WriteMode (PreserveCredentials), saveSecurityConfig )
@@ -117,7 +118,7 @@ import Seal.Security.Adoption (ConsentChannel (..))
 import Seal.Security.Policy qualified as Policy (AutonomyLevel (Full))
 import Seal.Session.Lock (newSessionLocks, newReplyRegistry, sessionTurnInFlight)
 import Seal.Session.Meta (SessionMeta (..))
-import Seal.Session.Store (SessionRuntime (..))
+import Seal.Session.Store (SessionRuntime (..), claimContextTruncationPrompt)
 import Seal.SourceControl.Repo
   ( RepoCredential (..), SourceRepo (..), VcsKind (..), mkRepoId )
 import Seal.SourceControl.AgentRegistry (mkAgentRegistryHandle)
@@ -974,7 +975,16 @@ callApiNewTab env provider model = do
     then error ("callApiNewTab: expected 200, got " <> show st <> ": " <> show body)
     else case A.decode body :: Maybe A.Value of
       Just (A.Object o) -> case KeyMap.lookup (Key.fromText "session_id") o of
-        Just (A.String s) -> pure s
+        Just (A.String s) -> do
+          -- Existing tests on a known-window model (llama3.2) would block on
+          -- the new truncation prompt; treat the session as already asked.
+          case mkSessionId s of
+            Left e -> error ("callApiNewTab: bad session id: " <> T.unpack e)
+            Right sid -> do
+              _ <- claimContextTruncationPrompt (atePaths env) sid
+              exists <- doesFileExist (sessionContextTruncationPromptedPath (atePaths env) sid)
+              unless exists (error "callApiNewTab: truncation marker missing")
+          pure s
         _ -> error "callApiNewTab: no session_id in response"
       _ -> error "callApiNewTab: invalid JSON response"
 

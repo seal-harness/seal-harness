@@ -12,12 +12,12 @@
 {-# LANGUAGE TupleSections #-}
 module Seal.Gateway.SendSpec (spec, turnFailureSpec) where
 
-import Control.Exception (catch, SomeException, throwIO)
+import Control.Exception (AsyncException (UserInterrupt), catch, SomeException, throwIO)
 import Seal.Session.ExecCache (newSessionExecCache)
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.Async (concurrently)
-import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
-import Control.Monad (void, when)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar, tryPutMVar)
+import Control.Monad (forM_, void, when)
 import Data.Text.IO qualified as TIO
 import Data.Aeson qualified as A
 import Data.Aeson ((.=))
@@ -58,13 +58,21 @@ import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Channel.Cli (newBackends)
 import Seal.Core.Backends (Backends (bRunRecords))
 import Seal.Command.Provider (ProviderRuntime (..))
-import Seal.Config.Paths (SealPaths (..), sessionDir, sessionMarkPath, sessionWorkdir, sshAgentsDir)
+import Seal.Config.Paths
+  (SealPaths (..), sessionDir, sessionMarkPath, sessionWorkdir,
+   sessionContextTruncationPromptedPath, sshAgentsDir)
 import Seal.Core.ChannelKind (ChannelKind (..), channelKindFromText)
 import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types
   ( ModelId (..), OpName (..), PlainSendRequest (..), SendPlainOutcome (..)
   , ToolCallId (..), mkSessionId, SessionId, sessionIdText )
-import Seal.Core.TurnEngine (TurnAdapter (..), TurnDeps (..), TurnFailureNotice (..), TurnOutcome (..), buildStartWiring, runSessionTurn)
+import Seal.Core.TurnEngine
+  (TurnAdapter (..), TurnDeps (..), TurnFailureNotice (..), TurnOutcome (..),
+   buildStartWiring, opcodeCaps, promptOnceClaim, qualifiesForTruncationPrompt,
+   runSessionTurn)
+import Seal.Agent.ContextTruncation
+  (TruncationChoice (..), parseTruncationChoice, truncationPromptOptions,
+   truncationPromptQuestion)
 import Seal.Security.Scrub (scrubbedText)
 import Seal.TestHelpers.FakeVault (makeFakeVault)
 import Seal.Gateway.Attachments (newAttachmentStore)
@@ -120,7 +128,8 @@ import Seal.Session.Meta
 #endif
   )
 import Seal.Session.Mark (SessionMark (..), readSessionMark)
-import Seal.Session.Store (SessionRuntime (..), saveSessionMeta, updateSessionMark)
+import Seal.Session.Store
+  (SessionRuntime (..), claimContextTruncationPrompt, saveSessionMeta, updateSessionMark)
 import Seal.Tabs (newTabsHandle, insertTabH, snapshotTabs)
 import Seal.Tabs.Types (TabRef (BoundSession), tlTabs, tRef, tabCount)
 import Seal.Command.Tab (tabCommandSpec, noTabCloseNotifier)
@@ -290,6 +299,20 @@ contextNoticeOf _ = Nothing
 -- | Whether this event is a context-warning notice.
 isContextNotice :: BrokerEvent -> Bool
 isContextNotice = isJust . contextNoticeOf
+
+isTruncationChoiceNotice :: BrokerEvent -> Bool
+isTruncationChoiceNotice (BeEntryRecorded _ (A.Object o)) =
+  case KeyMap.lookup (fromText "id") o of
+    Just (A.String i) -> "context-truncation-choice-" `T.isPrefixOf` i
+    _                 -> False
+isTruncationChoiceNotice _ = False
+
+isAskResolvedCancelled :: BrokerEvent -> Bool
+isAskResolvedCancelled (BeAskResolved _ (A.Object o)) =
+  case KeyMap.lookup (fromText "resolution") o of
+    Just (A.String "cancelled") -> True
+    _                           -> False
+isAskResolvedCancelled _ = False
 
 -- | Whether this event is the bracket's reply-delivered signal.
 isDelivered :: BrokerEvent -> Bool
@@ -511,6 +534,18 @@ seedSessionChannel paths channel sid = do
   createDirectoryIfMissing True sdir
   let meta = SessionMeta sid "ollama" "llama3.2" channel Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
   saveSessionMeta paths meta
+  markTruncationPrompted paths sid
+
+-- | Mark a test session as already having been asked the truncation prompt,
+-- so unrelated turns on a known-window model do not block for the 2-minute
+-- prompt timeout. Idempotent: an existing marker is fine.
+markTruncationPrompted :: SealPaths -> SessionId -> IO ()
+markTruncationPrompted paths sid = do
+  _ <- claimContextTruncationPrompt paths sid
+  exists <- doesFileExist (sessionContextTruncationPromptedPath paths sid)
+  if exists
+    then pure ()
+    else error ("markTruncationPrompted: marker missing for " <> show sid)
 
 -- | Seed a session.json on disk for the given sid (channel @web@).
 seedSession :: SealPaths -> SessionId -> IO ()
@@ -2129,6 +2164,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           let zoe = case mkAgentDefId' "zoe" of Right a -> a; Left _ -> error "bad zoe id"
               meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
           saveSessionMeta paths meta
+          markTruncationPrompted paths sid
 #if !defined(REMOTE_ONLY_UNTRUSTED)
         -- Compiled out under the hardened flag: its only caller is gated.
         seedRepoAgentsMd :: SealPaths -> SessionId -> T.Text -> IO ()
@@ -2270,6 +2306,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing False Nothing Nothing Nothing Nothing sampleTime sampleTime False False
         createDirectoryIfMissing True sdir
         saveSessionMeta paths meta
+        markTruncationPrompted paths sid
         outcome <- handleSend sendDeps sid Nothing "tell me about yourself"
         outcome `shouldBe` SendAssistant
         sysSeen <- waitFor 5000000 (readIORef capRef) isJust
@@ -2305,6 +2342,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
         createDirectoryIfMissing True sdir
         saveSessionMeta paths meta
+        markTruncationPrompted paths sid
         outcome <- handleSend sendDeps sid Nothing "tell me about yourself"
         outcome `shouldBe` SendAssistant
         sysSeen <- waitFor 5000000 (readIORef capRef) isJust
@@ -3186,6 +3224,175 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         res `leftContaining` "a turn is running"
         entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
         entries `shouldBe` []
+
+  describe "context truncation prompt wiring" $ do
+    it "promptOnceClaim claims, answers, times out and handles sync vs async failures" $ do
+      askCount <- newIORef (0 :: Int)
+      promptOnceClaim 1000000 (pure False) (modifyIORef' askCount (+ 1) >> pure "x")
+        `shouldReturn` Nothing
+      readIORef askCount `shouldReturn` 0
+      promptOnceClaim 1000000 (pure True) (pure "Compaction")
+        `shouldReturn` Just "Compaction"
+      promptOnceClaim 1000 (pure True) (threadDelay 200000 >> pure "late")
+        `shouldReturn` Nothing
+      askCount2 <- newIORef (0 :: Int)
+      promptOnceClaim 1000000 (throwIO (userError "claim boom")) (modifyIORef' askCount2 (+ 1) >> pure "x")
+        `shouldReturn` Nothing
+      readIORef askCount2 `shouldReturn` 0
+      promptOnceClaim 1000000 (pure True) (throwIO (userError "ask boom") :: IO Text)
+        `shouldReturn` Nothing
+      promptOnceClaim 1000000 (throwIO UserInterrupt) (pure "x")
+        `shouldThrow` (\case UserInterrupt -> True; _ -> False)
+
+    it "opcodeCaps neutralises the two new caps while keeping ccPrompt" $ do
+      calls <- newIORef (0 :: Int)
+      let caps = def
+            { ccPrompt = \_ -> pure "answer"
+            , ccPromptOnce = \_ -> pure (Just "Compaction")
+            , ccNotice = \_ -> modifyIORef' calls (+ 1)
+            }
+          neutral = opcodeCaps caps
+      ccPromptOnce neutral (AskPrompt "q" [] AkAskHuman) `shouldReturn` Nothing
+      ccNotice neutral "line"
+      readIORef calls `shouldReturn` 0
+      ccPrompt neutral (AskPrompt "q" [] AkAskHuman) `shouldReturn` "answer"
+
+    it "qualifiesForTruncationPrompt excludes children, bg and cron" $ do
+      let base = SessionMeta (mkSid "q-sess") "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+      qualifiesForTruncationPrompt base `shouldBe` True
+      qualifiesForTruncationPrompt base { smParent = Just (mkSid "parent") } `shouldBe` False
+      qualifiesForTruncationPrompt base { smChannel = "bg" } `shouldBe` False
+      qualifiesForTruncationPrompt base { smChannel = "cron" } `shouldBe` False
+      qualifiesForTruncationPrompt base { smChannel = "cli" } `shouldBe` True
+      qualifiesForTruncationPrompt base { smChannel = "agent" } `shouldBe` True
+
+    it "a web prompt abandoned by an async exception broadcasts ask_resolved even after reap" $ do
+      store <- newAskReplyStore 0
+      broker <- newStreamBroker 10
+      let sid = mkSid "trunc-cleanup"
+      eventsRef <- newIORef ([] :: [BrokerEvent])
+      _ <- subscribe broker sid (\e -> modifyIORef' eventsRef (++ [e])) (pure ())
+      caps <- webAskCaps (Just broker) store sid
+      r <- timeout 50000 (ccPrompt caps (AskPrompt "q" [QuestionOption "a" ""] AkAskHuman))
+      r `shouldBe` Nothing
+      pendingForSession store sid `shouldReturn` []
+      resolved <- waitFor 2000000 (readIORef eventsRef) (any isAskResolvedCancelled)
+      resolved `shouldBe` True
+      events <- readIORef eventsRef
+      length [ () | BeAskResolved _ _ <- events ] `shouldBe` 1
+
+    it "AskCard free-text '2' stays raw and parses to Truncate" $
+      withSystemTempDirectory "trunc-other" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache"
+              }
+        providerRef <- newIORef ([] :: [CompletionResponse])
+        baseDeps <- mkSendDeps paths providerRef
+        let sid = mkSid "trunc-other"
+            store = sdAskReply baseDeps
+        registered <- newEmptyMVar
+        answered <- newEmptyMVar
+        _ <- forkIO $ do
+          r <- askHumanWithOptions store sid truncationPromptQuestion truncationPromptOptions (\_ -> putMVar registered ())
+          putMVar answered r
+        takeMVar registered
+        ps <- pendingForSession store sid
+        case ps of
+          [info] -> do
+            r <- handleAnswerTextDelivery baseDeps sid (askIdText (pqiId info)) "2"
+            r `shouldBe` Right True
+            mAns <- timeout 2000000 (takeMVar answered)
+            mAns `shouldBe` Just (Right "2")
+            parseTruncationChoice "2" `shouldBe` TruncationTruncate
+          _ -> expectationFailure "expected one pending ask"
+
+    it "asks once on a fresh session, emits the choice notice, and never re-asks after restart" $
+      withSystemTempDirectory "trunc-prompt" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache"
+              }
+            sid = mkSid "20261222-160000-001"
+        providerRef <- newIORef
+          [ CompletionResponse [CbText "first reply"] StopEnd (Usage 0 0)
+          , CompletionResponse [CbText "second reply"] StopEnd (Usage 0 0)
+          ]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker sid (\e -> modifyIORef' eventsRef (++ [e])) (pure ())
+        done1 <- newEmptyMVar
+        let deps = baseDeps
+              { sdBroker = Just broker
+              , sdTabsHandle = tabsH
+              , sdTurnComplete = \_ _ -> void (tryPutMVar done1 ())
+              }
+        seedSession paths sid
+        removeFile (sessionContextTruncationPromptedPath paths sid)
+        _ <- handleSend deps sid Nothing "hello"
+        asked <- waitFor 2000000 (pendingForSession (sdAskReply deps) sid) (not . null)
+        asked `shouldBe` True
+        ps <- pendingForSession (sdAskReply deps) sid
+        case ps of
+          [q] -> do
+            pqiQuestion q `shouldBe` truncationPromptQuestion
+            pqiOptions q `shouldBe` truncationPromptOptions
+            r <- handleAnswerTextDelivery deps sid (askIdText (pqiId q)) "Compaction"
+            r `shouldBe` Right True
+          _ -> expectationFailure "expected exactly one truncation prompt"
+        finished1 <- timeout 2000000 (takeMVar done1)
+        finished1 `shouldBe` Just ()
+        doesFileExist (sessionContextTruncationPromptedPath paths sid) `shouldReturn` True
+        noticeSeen <- waitFor 2000000 (readIORef eventsRef) (any isTruncationChoiceNotice)
+        noticeSeen `shouldBe` True
+        entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+        let entryText = T.pack (show entries)
+        entryText `shouldSatisfy` (not . T.isInfixOf "Compaction is not available yet")
+        -- Second turn and a fresh-deps "restart" both truncate but never ask.
+        done2 <- newEmptyMVar
+        let deps2 = deps { sdTurnComplete = \_ _ -> void (tryPutMVar done2 ()) }
+        _ <- handleSend deps2 sid Nothing "again"
+        finished2 <- timeout 2000000 (takeMVar done2)
+        finished2 `shouldBe` Just ()
+        pendingForSession (sdAskReply deps2) sid `shouldReturn` []
+        baseDeps3 <- mkSendDeps paths providerRef
+        tabsH3 <- newTabsHandle
+        done3 <- newEmptyMVar
+        let deps3 = baseDeps3 { sdTurnComplete = \_ _ -> void (tryPutMVar done3 ()), sdTabsHandle = tabsH3 }
+        _ <- handleSend deps3 sid Nothing "after restart"
+        finished3 <- timeout 2000000 (takeMVar done3)
+        finished3 `shouldBe` Just ()
+        pendingForSession (sdAskReply deps3) sid `shouldReturn` []
+
+    it "a bg or cron session truncates without prompting" $
+      forM_ ["bg", "cron"] $ \channel ->
+        withSystemTempDirectory "trunc-bg" $ \tmp -> do
+          let paths = SealPaths
+                { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+                , spKeys = tmp </> "keys", spCache = tmp </> "cache"
+                }
+              sid = mkSid ("20261222-160100-" <> T.unpack channel)
+          reqRef <- newIORef ([] :: [CompletionRequest])
+          firstRef <- newIORef True
+          let resolve _ = pure (Right (SomeProvider (RecordingProvider reqRef firstRef Nothing), ModelId "llama3.2"))
+          baseDeps <- mkSendDepsWith paths resolve
+          tabsH <- newTabsHandle
+          seedSessionChannel paths channel sid
+          removeFile (sessionContextTruncationPromptedPath paths sid)
+          done <- newEmptyMVar
+          let depsDone = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ _ -> void (tryPutMVar done ()) }
+          _ <- handleSend depsDone sid Nothing "hello"
+          finished <- timeout 2000000 (takeMVar done)
+          finished `shouldBe` Just ()
+          pendingForSession (sdAskReply depsDone) sid `shouldReturn` []
+          reqs <- readIORef reqRef
+          case reqs of
+            (r : _) -> any (any (\case CbText t -> "truncated" `T.isInfixOf` t; _ -> False) . msgContent)
+                           (crMessages r)
+                         `shouldBe` True
+            [] -> expectationFailure "provider was never called for a bg/cron session"
 
 -- | Discriminate a ParserResult Success for informative failure messages.
 isSuccess :: ParserResult a -> Bool

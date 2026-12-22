@@ -27,6 +27,7 @@ import Data.Aeson.Key qualified as Key
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Lazy.Char8 qualified as BLC
+import Data.Foldable (for_)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -41,7 +42,9 @@ import Seal.Attachment (AttachmentRef)
 import Seal.Agent.StreamTimeout
 import Seal.Agent.Injection (Injection (..), injectionMarker)
 import Seal.Agent.ContextTruncation
-  ( TruncationConfig (..), estimateTokenCount, imageCostModelFor, truncateMessages, defaultTruncationConfig )
+  ( TruncationConfig (..), estimateTokenCount, imageCostModelFor, truncateMessages, defaultTruncationConfig
+  , truncationPromptQuestion, truncationPromptOptions, parseTruncationChoice, truncationChoiceNotice )
+import Seal.Logging.Exceptions (catchSyncIO)
 
 import Seal.Core.ChannelKind (channelKindToText)
 import Seal.Core.MessageSource
@@ -414,7 +417,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
                        then truncateMessages defaultTruncationConfig { tcImageCost = imageCost }
                               budget msgs
                        else msgs
-      liftIO $ when needsTruncation $
+      liftIO $ when needsTruncation $ do
         logContextTruncation (aeLogPath env) TruncationEvent
           { _truncationEvent_session = aeSession env
           , _truncationEvent_model = modelText
@@ -424,6 +427,13 @@ runTurnWithCompletions env drainCompletions userText attachments = do
           , _truncationEvent_messages = length msgs
           , _truncationEvent_kept = length sendMsgs
           }
+        aborted <- isAborted (aeAbortFlag env)
+        unless aborted $ do
+          let prompt = AskPrompt truncationPromptQuestion truncationPromptOptions AkAskHuman
+          mAnswer <- catchSyncIO (ccPromptOnce (aeCaps env) prompt) Nothing
+          for_ mAnswer $ \ans ->
+            for_ (truncationChoiceNotice (parseTruncationChoice ans)) $ \line ->
+              catchSyncIO (ccNotice (aeCaps env) line) ()
       -- Render each user message's origin into the text the model reads. The
       -- whole (possibly truncated) list is annotated, so earlier senders in a
       -- group chat stay attributable too. This is the only place the tag is

@@ -15,7 +15,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as V
 import Network.HTTP.Client (defaultManagerSettings, newManager)
 import Network.HTTP.Types (methodGet)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -24,9 +24,9 @@ import Seal.Channel.Cli (Backends (..), newBackends)
 import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Command.Spec (mkRegistry)
 import Seal.Command.Skill (skillCommandSpec)
-import Seal.Config.Paths (SealPaths (..), sessionDir)
+import Seal.Config.Paths (SealPaths (..), sessionContextTruncationPromptedPath, sessionDir)
 import Seal.Config.Security (defaultSecurityConfig)
-import Seal.Core.Types (ModelId (..), mkSessionId)
+import Seal.Core.Types (ModelId (..), SessionId, mkSessionId)
 import Seal.Gateway.API
 import Seal.Gateway.Setup (stubSetupDeps)
 import Seal.Gateway.Attachments (newAttachmentStore)
@@ -45,7 +45,7 @@ import Seal.Session.ExecCache (newSessionExecCache)
 import Seal.Security.Vault (VaultHandle (..))
 import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime)
 import Seal.Session.Meta (SessionMeta (..))
-import Seal.Session.Store (SessionRuntime (..), saveSessionMeta)
+import Seal.Session.Store (SessionRuntime (..), claimContextTruncationPrompt, saveSessionMeta)
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.Session.Lock (newSessionLocks, newReplyRegistry, replySubscribe)
 import Seal.Tools.Exec.FileExplorer (mkFailClosedFileExplorer)
@@ -58,6 +58,14 @@ import Seal.Web.UiState (newUiStateHandle)
 import Seal.Logging.Logger (testSealLogger)
 import Seal.Memory.Embedding (nullEmbeddingBackend)
 import Seal.Gateway.ApiFixtures
+
+-- | Mark a fixture session as already asked the truncation prompt (keeps
+-- unrelated llama3.2 turns from blocking on the 2-minute prompt timeout).
+markTruncationPrompted :: SealPaths -> SessionId -> IO ()
+markTruncationPrompted paths sid = do
+  _ <- claimContextTruncationPrompt paths sid
+  exists <- doesFileExist (sessionContextTruncationPromptedPath paths sid)
+  if exists then pure () else error ("markTruncationPrompted: marker missing for " <> show sid)
 
 spec :: Spec
 spec = do
@@ -317,6 +325,11 @@ spec = do
       case mSid of
         Nothing -> expectationFailure "tabs/new did not return a session_id"
         Just sidTxt -> do
+          -- Existing test: mark the session as already asked so llama3.2's
+          -- per-turn truncation does not block on the new prompt.
+          case mkSessionId sidTxt of
+            Left _ -> expectationFailure "tabs/new returned an invalid session id"
+            Right sid' -> markTruncationPrompted paths sid'
           -- 2. Send a message.
           sendReq <- testPost ["api", "sessions", sidTxt, "send"]
             (A.encode (A.object
@@ -488,6 +501,7 @@ spec = do
           app = apiApp deps
       -- Persist the session so handleSend's loadSessionMeta finds it.
       saveSessionMeta paths meta0
+      markTruncationPrompted paths (smId meta0)
       -- Send a plain message (a web-originated turn on a channel-subscribed tab).
       sendReq <- testPost ["api", "sessions", "e2e-fanout", "send"]
         (A.encode (A.object [ "message" .= ("hello" :: T.Text) ]))
@@ -546,6 +560,7 @@ spec = do
           requestMeta = fakeMeta { smId = requestSid }
       -- Persist the request session's meta so handleSend's loadSessionMeta finds it.
       saveSessionMeta paths requestMeta
+      markTruncationPrompted paths requestSid
       -- The process-global active ref points at the OTHER session.
       activeRef <- newIORef activeMeta
       vaultRef <- newIORef (Nothing :: Maybe VaultHandle)
@@ -690,6 +705,8 @@ spec = do
       -- model/createdAt when reconstructing).
       saveSessionMeta paths activeMeta
       saveSessionMeta paths requestMeta
+      markTruncationPrompted paths activeSid
+      markTruncationPrompted paths requestSid
       -- The process-global active ref points at the OTHER session.
       activeRef <- newIORef activeMeta
       vaultRef <- newIORef (Nothing :: Maybe VaultHandle)

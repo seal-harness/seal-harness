@@ -24,6 +24,8 @@ module Seal.Config.Paths
   , sessionMetaPath
   , sessionArchivedMarkerPath
   , sessionMarkPath
+  , contextTruncationPromptedMarkerIn
+  , sessionContextTruncationPromptedPath
   , machinesFilePath
   , execKnownHostsPath
   , machineKeysDir
@@ -302,6 +304,19 @@ sessionArchivedMarkerPath paths sid = sessionDir paths sid </> "archived"
 -- way — a UI hint, so the transcript and @session.json@ stay untouched.
 sessionMarkPath :: SealPaths -> SessionId -> FilePath
 sessionMarkPath paths sid = sessionDir paths sid </> "mark"
+
+-- | The once-per-session truncation-prompt marker in a given session
+-- directory: @\<sessionDir\>\/context-truncation-prompted@. Presence means
+-- the person has already been asked (or the ask was claimed before showing).
+-- The claim uses the located session directory; tests/fixtures use
+-- 'sessionContextTruncationPromptedPath'.
+contextTruncationPromptedMarkerIn :: FilePath -> FilePath
+contextTruncationPromptedMarkerIn dir = dir </> "context-truncation-prompted"
+
+-- | Top-level convenience for the truncation-prompt marker path.
+sessionContextTruncationPromptedPath :: SealPaths -> SessionId -> FilePath
+sessionContextTruncationPromptedPath paths sid =
+  contextTruncationPromptedMarkerIn (sessionDir paths sid)
 
 -- | The session's transcript: @\<sessionDir\>\/transcript.jsonl@.
 sessionTranscriptPath :: SealPaths -> SessionId -> FilePath

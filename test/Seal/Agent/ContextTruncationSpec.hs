@@ -11,6 +11,8 @@ import Test.QuickCheck
 import Seal.Agent.ContextTruncation
 import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), ImageSize (..), mkUploadName)
 import Seal.Core.Types (OpName (..), ToolCallId (..))
+import Seal.Handles.AskReply
+  (QuestionOption (..), sentinelCancelled, sentinelTimedOut, validateOptions)
 import Seal.Providers.Class
 
 -- | Generate a message with a text content block of the given size.
@@ -217,7 +219,48 @@ spec = do
             minResultLen = tcMinKeep defaultTruncationConfig + 1
         in resultTokens <= budget || length result <= minResultLen
 
+    describe "truncation prompt" $ do
+      it "asks the exact question" $
+        truncationPromptQuestion `shouldBe`
+          "This conversation is too large for the model's context window, so older \
+          \messages had to be dropped for this request. What would you like to do?"
+
+      it "offers Truncate, Compaction and Handoff with their explanations" $ do
+        truncationPromptOptions `shouldBe`
+          [ QuestionOption "Truncate"
+              "Continue with older messages dropped (this may lose context)"
+          , QuestionOption "Compaction"
+              "Summarise older messages (not available yet)"
+          , QuestionOption "Handoff"
+              "Do a manual handoff: ask Seal to write a handoff, then start a new session"
+          ]
+        validateOptions truncationPromptOptions `shouldSatisfy` isRight
+
+      it "reads the Compaction and Handoff labels case-insensitively" $ do
+        parseTruncationChoice "Compaction" `shouldBe` TruncationCompaction
+        parseTruncationChoice "  handoff " `shouldBe` TruncationHandoff
+
+      it "treats Truncate, numbers, free text and sentinels as Truncate" $
+        map parseTruncationChoice
+          [ "Truncate", "", "2", "something else"
+          , sentinelTimedOut, sentinelCancelled
+          , "(cancelled — no answer given)", "(timed out — no answer given)" ]
+          `shouldBe` replicate 8 TruncationTruncate
+
+      it "emits only the Compaction and Handoff notices" $ do
+        truncationChoiceNotice TruncationTruncate `shouldBe` Nothing
+        truncationChoiceNotice TruncationCompaction `shouldBe`
+          Just "Compaction is not available yet; continuing with the shortened context."
+        truncationChoiceNotice TruncationHandoff `shouldBe`
+          Just ("Handoff is manual: ask Seal to write a handoff document (and push it), "
+                <> "then start a new session and give it the handoff. "
+                <> "Continuing with the shortened context.")
+
   where
+    isRight :: Either a b -> Bool
+    isRight (Right _) = True
+    isRight (Left _) = False
+
     -- Helpers
     msgContentText :: Message -> Text
     msgContentText (Message _ blocks) =

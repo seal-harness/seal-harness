@@ -22,6 +22,11 @@ module Seal.Agent.ContextTruncation
   , contextWarning
   , renderContextWarning
   , compactCount
+  , TruncationChoice (..)
+  , truncationPromptQuestion
+  , truncationPromptOptions
+  , parseTruncationChoice
+  , truncationChoiceNotice
   ) where
 
 import Data.Aeson qualified as A
@@ -32,6 +37,7 @@ import Data.Text qualified as T
 import Seal.Attachment (AttachmentRef (..), ImageSize (..))
 import Seal.Providers.Class
 import Seal.Agent.Injection (Injection (..), injectionMarker)
+import Seal.Handles.AskReply (QuestionOption (..))
 
 -- | Configuration for the truncation strategy.
 data TruncationConfig = TruncationConfig
@@ -180,6 +186,57 @@ renderContextWarning (ContextWarning percent used window) =
     <> compactCount used <> " of " <> compactCount window
     <> "). Older messages may start being dropped. Start a new session when you \
        \can."
+
+-- | What the person chose when asked about context truncation.
+data TruncationChoice
+  = TruncationTruncate
+  | TruncationCompaction
+  | TruncationHandoff
+  deriving stock (Eq, Show)
+
+truncationTruncateLabel, truncationCompactionLabel, truncationHandoffLabel :: Text
+truncationTruncateLabel = "Truncate"
+truncationCompactionLabel = "Compaction"
+truncationHandoffLabel = "Handoff"
+
+-- | The one-sentence question asked once per session when truncation happens.
+truncationPromptQuestion :: Text
+truncationPromptQuestion =
+  "This conversation is too large for the model's context window, so older \
+  \messages had to be dropped for this request. What would you like to do?"
+
+-- | The three options offered for the truncation prompt.
+truncationPromptOptions :: [QuestionOption]
+truncationPromptOptions =
+  [ QuestionOption truncationTruncateLabel
+      "Continue with older messages dropped (this may lose context)"
+  , QuestionOption truncationCompactionLabel
+      "Summarise older messages (not available yet)"
+  , QuestionOption truncationHandoffLabel
+      "Do a manual handoff: ask Seal to write a handoff, then start a new session"
+  ]
+
+-- | Map an answer back to a choice. Only the Compaction and Handoff labels
+-- select those options (case-insensitive, trimmed); anything else — Truncate,
+-- numbers, free text, cancellation sentinels — continues with truncation.
+parseTruncationChoice :: Text -> TruncationChoice
+parseTruncationChoice raw
+  | lower == T.toLower truncationCompactionLabel = TruncationCompaction
+  | lower == T.toLower truncationHandoffLabel = TruncationHandoff
+  | otherwise = TruncationTruncate
+  where
+    lower = T.toLower (T.strip raw)
+
+-- | The one-line notice for a choice that is not plain truncation.
+truncationChoiceNotice :: TruncationChoice -> Maybe Text
+truncationChoiceNotice = \case
+  TruncationTruncate -> Nothing
+  TruncationCompaction ->
+    Just "Compaction is not available yet; continuing with the shortened context."
+  TruncationHandoff ->
+    Just ("Handoff is manual: ask Seal to write a handoff document (and push it), "
+          <> "then start a new session and give it the handoff. "
+          <> "Continuing with the shortened context.")
 
 -- | A token count in the form the status bar shows it: no unit below 1000, then
 -- one decimal below 1000 of a unit, then no decimal, promoting @k@ → @M@ → @B@.

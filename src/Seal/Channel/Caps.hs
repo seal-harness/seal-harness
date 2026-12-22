@@ -56,6 +56,16 @@ data ChannelCaps = ChannelCaps
   -- returns the keys the loop records on that response's transcript entry
   -- (the web stream's response id and turn id), so the preview and the
   -- saved reply can be matched.
+  , ccPromptOnce :: AskPrompt -> IO (Maybe Text)
+  -- ^ Prompt the person at most once per session. 'Nothing' when the
+  -- prompt is unwired (children, tests with 'def'), the once-per-session
+  -- claim was denied, the prompt timed out, or no human answered. A
+  -- channel may return a cancel/timeout sentinel as @Just@ text; the
+  -- caller parses that as "continue with the default".
+  , ccNotice :: Text -> IO ()
+  -- ^ Show a line to the person that is not a model reply and is not
+  -- stored in the transcript. Deliberately separate from 'ccShowHuman',
+  -- whose web path stays a no-op for the SHOW_HUMAN tool result.
   }
 
 -- | The default 'ChannelCaps': all IO actions are no-ops and streaming is
@@ -71,4 +81,6 @@ instance Default ChannelCaps where
     , ccStreaming    = True
     , ccShowHuman    = \_ -> pure ()
     , ccResponseStart = pure mempty
+    , ccPromptOnce   = \_ -> pure Nothing
+    , ccNotice       = \_ -> pure ()
     }

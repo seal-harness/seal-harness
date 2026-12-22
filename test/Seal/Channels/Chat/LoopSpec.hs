@@ -1717,6 +1717,50 @@ spec = do
     it "returns empty for non-object" $ do
       extractEntryText (A.String "not an object") `shouldBe` ""
 
+  describe "context-truncation choice notice (entry with no direction)" $ do
+    it "renders our notice entry as a plain chat line" $ do
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      let key = ConversationKey "signal" "conv1"
+          cfg = defaultChatChannelConfig mgr defaultGatewayConfig
+          sid = mkSid "sess-notice"
+      ss <- newStreamingState
+      conns <- newTVarIO (Map.singleton key (sid, stubWs, ss))
+      pendingAsks <- newPendingAsks
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      bg <- newBgSessions
+      let entry = A.object
+            [ "id" .= ("context-truncation-choice-sess-notice" :: Text)
+            , "role" .= ("assistant" :: Text)
+            , "content" .= ("Compaction is not available yet; continuing with the shortened context." :: Text)
+            ]
+      handleServerEvent cfg chan key conns pendingAsks bg tabTracker watchState thinkingTabs sid (SeEntry sid entry)
+      getSends chan `shouldReturn`
+        ["Compaction is not available yet; continuing with the shortened context."]
+
+    it "extractNoticeText accepts our notice and ignores other shapes" $ do
+      let ours = A.object
+            [ "id" .= ("context-truncation-choice-s1" :: Text)
+            , "role" .= ("assistant" :: Text)
+            , "content" .= ("line" :: Text)
+            ]
+          otherId = A.object
+            [ "id" .= ("context-warning-s1" :: Text)
+            , "role" .= ("assistant" :: Text)
+            , "content" .= ("warning" :: Text)
+            ]
+          response = A.object
+            [ "direction" .= ("response" :: Text)
+            , "role" .= ("assistant" :: Text)
+            , "id" .= ("context-truncation-choice-s1" :: Text)
+            , "content" .= ("line" :: Text)
+            ]
+      extractNoticeText ours `shouldBe` Just "line"
+      extractNoticeText otherId `shouldBe` Nothing
+      extractNoticeText response `shouldBe` Nothing
+
   describe "extractActivityKind" $ do
     it "extracts the kind field" $ do
       let val = A.object ["kind" .= ("harness-status" :: Text), "status" .= ("idle" :: Text)]
@@ -1927,6 +1971,29 @@ spec = do
       handleAsk cfg nk key asks (mkSid "s1") val
       sends <- getSends chan
       sends `shouldBe` ["Which branch?\n\nReply with your answer."]
+
+    it "sends option descriptions and the hint in the keyboard message body" $ do
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      let cfg = defaultChatChannelConfig mgr defaultGatewayConfig
+          key = ConversationKey "telegram" "conv-tg"
+          val = A.object
+            [ "id" .= ("bbbbbbbb-0000-0000-0000-000000000000" :: Text)
+            , "question" .= ("Pick" :: Text)
+            , "options" .=
+                [ A.object ["label" .= ("Truncate" :: Text), "description" .= ("may lose context" :: Text)]
+                , A.object ["label" .= ("Compaction" :: Text), "description" .= ("not available yet" :: Text)]
+                ]
+            ]
+      asks <- newPendingAsks
+      handleAsk cfg chan key asks (mkSid "s1") val
+      opts <- getWithOptions chan
+      case opts of
+        [(body, labels)] -> do
+          labels `shouldBe` ["Truncate", "Compaction"]
+          body `shouldBe`
+            "Pick\n\n1) Truncate \8212 may lose context\n2) Compaction \8212 not available yet\n\nReply with a number or type your own answer."
+        _ -> expectationFailure ("expected one keyboard send, got " <> show (length opts))
 
     it "sends an options ask as a numbered list with the numeric hint" $ do
       nk <- mockNoKeyboard

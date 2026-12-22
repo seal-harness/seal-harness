@@ -1,5 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { mkdir, writeFile } from 'node:fs/promises'
 import type { Server } from 'node:http'
+import { join } from 'node:path'
 import { startFakeOllama } from './fake-ollama'
 import { freePort, ownGateway, type OwnGateway } from './lifecycleGateway'
 
@@ -95,6 +97,11 @@ test('a turn past the threshold says so once, and only once', async () => {
   const id = (await (await page.request.post('/api/sessions/new', {
     data: { provider: 'ollama', model: 'llama3-e2e' },
   })).json()).session_id as string
+  // This spec tests the turn-end context warning, not the first-truncation
+  // prompt: mark the session as already asked so the turn is not paused.
+  const markerDir = join(gw.home, 'state', 'sessions', id)
+  await mkdir(markerDir, { recursive: true })
+  await writeFile(join(markerDir, 'context-truncation-prompted'), '')
   await page.goto(`/sessions/${id}`)
 
   // The session's own model decides the window; if it did not take, the

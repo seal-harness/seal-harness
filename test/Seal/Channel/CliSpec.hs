@@ -15,7 +15,8 @@ import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Channel.Caps (ChannelCaps (..))
 import Data.Default (def)
-import Seal.Channel.Cli (interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
+import Seal.Channel.Cli (cliPromptReply, interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
+import Seal.Agent.ContextTruncation (truncationPromptOptions)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
 import Seal.Tools.Exec.Abort (AbortFlag, newAbortFlag)
@@ -194,6 +195,17 @@ spec = do
       aeMaxTurns env `shouldBe` 90
       -- The untrusted-execution environment is threaded into the env.
       aeUIOEnv env `seq` pure ()  -- type-level check: the field exists
+
+  describe "cliPromptReply" $ do
+    let opts = truncationPromptOptions
+    it "resolves 1/2/3 to Truncate/Compaction/Handoff" $ do
+      cliPromptReply opts (Just "1") `shouldBe` "Truncate"
+      cliPromptReply opts (Just "2") `shouldBe` "Compaction"
+      cliPromptReply opts (Just "3") `shouldBe` "Handoff"
+    it "leaves labels, free text and blank/EOF input alone" $ do
+      cliPromptReply opts (Just "Handoff") `shouldBe` "Handoff"
+      cliPromptReply opts (Just "something else") `shouldBe` "something else"
+      cliPromptReply opts Nothing `shouldBe` ""
 
   describe "seal tui smoke (interactive — manual)" $
     it "seal tui launches and shows the > prompt" $

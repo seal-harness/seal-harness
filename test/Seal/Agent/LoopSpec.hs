@@ -3,8 +3,8 @@
 module Seal.Agent.LoopSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (try)
-import Control.Monad (when)
+import Control.Exception (throwIO, try)
+import Control.Monad (forM_, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Time (getCurrentTime)
 import Data.Aeson (Value (..), object, (.=))
@@ -27,10 +27,14 @@ import qualified Data.Vector as V
 
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Data.Default (def)
+import Seal.Agent.ContextTruncation
+  (TruncationChoice (..), truncationPromptQuestion, truncationPromptOptions,
+   parseTruncationChoice)
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types
-import Seal.Handles.AskReply (newApprovalCache, noPromptReply, sentinelTimedOut)
+import Seal.Handles.AskReply
+  (AskKind (..), newApprovalCache, noPromptReply, sentinelCancelled, sentinelTimedOut)
 import Seal.Handles.Transcript
   ( fakeIndexedTranscript, withIndexedTranscript, IndexedTranscriptWrite (..)
   , itwRecordAndAck, IndexedTranscriptHandle )
@@ -55,7 +59,7 @@ import Seal.Tools.OutputLog (OutputLogDir (..))
 import Seal.Agent.Env
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
-import Seal.Tools.Exec.Abort (AbortFlag, newAbortFlag, setAbort)
+import Seal.Tools.Exec.Abort (AbortFlag, acceptedAfterStops, newAbortFlag, setAbort)
 import Seal.ISA.RepeatDetect
   (RepeatTrack, newRepeatTrack, repeatWarnNote, repeatBlockedMessage)
 import Seal.Tools.Exec.UntrustedIO
@@ -3451,6 +3455,87 @@ spec = describe "Seal.Agent.Loop" $ do
         [] -> expectationFailure "provider was not called"
 
   -- ── No-progress repeat detection (session reads, WU4) ─────────────
+  describe "context truncation prompt" $ do
+    it "asks once with the three options, emits the Compaction line, and still truncates" $ do
+      askedRef <- newIORef ([] :: [AskPrompt])
+      notesRef <- newIORef ([] :: [Text])
+      let caps = def
+            { ccPromptOnce = \p -> modifyIORef' askedRef (++ [p]) >> pure (Just "Compaction")
+            , ccNotice = \t -> modifyIORef' notesRef (++ [t])
+            }
+      (reqs, conv, entries) <- runTruncationPromptCase caps newAbortFlag
+      asked <- readIORef askedRef
+      case asked of
+        [AskPrompt q opts AkAskHuman] -> do
+          q `shouldBe` truncationPromptQuestion
+          opts `shouldBe` truncationPromptOptions
+        _ -> expectationFailure ("expected exactly one prompt, got " <> show (length asked))
+      notes <- readIORef notesRef
+      notes `shouldBe` ["Compaction is not available yet; continuing with the shortened context."]
+      case reqs of
+        (firstReq : _) -> do
+          length (crMessages firstReq) `shouldSatisfy` (< 1001)
+          let hasNotice = any
+                (any (\case CbText t -> "truncated" `T.isInfixOf` t; _ -> False) . msgContent)
+                (crMessages firstReq)
+          hasNotice `shouldBe` True
+        [] -> expectationFailure "provider was not called"
+      let transcriptText = T.pack (show (conv, entries))
+      transcriptText `shouldSatisfy` (not . T.isInfixOf "What would you like to do?")
+      transcriptText `shouldSatisfy` (not . T.isInfixOf "Compaction is not available yet")
+
+    it "emits the Handoff line when Handoff is chosen" $ do
+      notesRef <- newIORef ([] :: [Text])
+      let caps = def
+            { ccPromptOnce = \_ -> pure (Just "Handoff")
+            , ccNotice = \t -> modifyIORef' notesRef (++ [t])
+            }
+      (reqs, _, _) <- runTruncationPromptCase caps newAbortFlag
+      reqs `shouldSatisfy` (not . null)
+      readIORef notesRef `shouldReturn`
+        ["Handoff is manual: ask Seal to write a handoff document (and push it), \
+         \then start a new session and give it the handoff. Continuing with the shortened context."]
+
+    it "emits no notice for Truncate, free text, cancel or timeout" $
+      forM_ ["Truncate", "something else", sentinelTimedOut, sentinelCancelled,
+             "(cancelled — no answer given)", "(timed out — no answer given)"] $ \ans -> do
+        notesRef <- newIORef ([] :: [Text])
+        let caps = def
+              { ccPromptOnce = \_ -> pure (Just ans)
+              , ccNotice = \t -> modifyIORef' notesRef (++ [t])
+              }
+        _ <- runTruncationPromptCase caps newAbortFlag
+        readIORef notesRef `shouldReturn` []
+        parseTruncationChoice ans `shouldBe` TruncationTruncate
+
+    it "emits no notice when the prompt returns Nothing" $ do
+      notesRef <- newIORef ([] :: [Text])
+      let caps = def { ccPromptOnce = \_ -> pure Nothing, ccNotice = \t -> modifyIORef' notesRef (++ [t]) }
+      (reqs, _, _) <- runTruncationPromptCase caps newAbortFlag
+      reqs `shouldSatisfy` (not . null)
+      readIORef notesRef `shouldReturn` []
+
+    it "a synchronous throw in the prompt or the notice does not fail the turn" $ do
+      let throwPrompt = def { ccPromptOnce = \_ -> throwIO (userError "prompt boom") }
+          throwNotice = def { ccPromptOnce = \_ -> pure (Just "Handoff"), ccNotice = \_ -> throwIO (userError "notice boom") }
+      (reqs1, _, _) <- runTruncationPromptCase throwPrompt newAbortFlag
+      reqs1 `shouldSatisfy` (not . null)
+      (reqs2, _, _) <- runTruncationPromptCase throwNotice newAbortFlag
+      reqs2 `shouldSatisfy` (not . null)
+
+    it "does not prompt when the turn was already aborted" $ do
+      askedRef <- newIORef (0 :: Int)
+      let caps = def
+            { ccPromptOnce = \_ -> modifyIORef' askedRef (+ 1) >> pure (Just "Compaction")
+            }
+          mkAborted = do
+            flag <- newAbortFlag
+            setAbort flag
+            pure (acceptedAfterStops 0 flag)
+      (reqs, _, _) <- runTruncationPromptCase caps mkAborted
+      readIORef askedRef `shouldReturn` 0
+      reqs `shouldSatisfy` null
+
   describe "the tool-call tally" $ do
     it "records ok and failed on the results entry: one tool works, one fails" $ do
       approvals <- newApprovalCache
@@ -4394,6 +4479,76 @@ spec = describe "Seal.Agent.Loop" $ do
             t `shouldSatisfy` ("[output \x2192 000001.log, 60000 bytes]" `T.isPrefixOf`)
             t `shouldSatisfy` ("output truncated" `T.isInfixOf`)
           [] -> expectationFailure "expected a tool result carrying the reference line"
+
+-- | Run a turn on a session whose prior history forces context truncation,
+-- with the given channel caps. Returns the requests the provider saw plus the
+-- resulting conversation and entries.
+runTruncationPromptCase
+  :: ChannelCaps -> IO AbortFlag
+  -> IO ([CompletionRequest], [Message], [EntryRecord])
+runTruncationPromptCase caps mkAbort = do
+  approvals <- newApprovalCache
+  reqRef <- newIORef ([] :: [CompletionRequest])
+  scriptRef <- newIORef [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+  abortFlag <- mkAbort
+  (h, readBack) <- fakeIndexedTranscript
+  now <- getCurrentTime
+  let bigMsg = textMsg User (T.replicate 5000 "x")
+      priorMsgs = replicate 1000 bigMsg
+      entry = EntryRecord
+        { erId = ""
+        , erTimestamp = now
+        , erKind = EKRequest
+        , erConvLen = length priorMsgs
+        , erEnvelope = Nothing
+        , erUsage = Nothing
+        , erStop = Nothing
+        , erDurationMs = Nothing
+        , erHarness = Nothing
+        , erCorrelation = Nothing
+        , erMeta = Map.empty
+        }
+  itwRecordAndAck h (IndexedTranscriptWrite priorMsgs entry)
+  stopRef <- newIORef False
+  let env = AgentEnv
+        { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
+        , aeProviderLabel = "ollama"
+        , aeModel = ModelId "glm-5.2:cloud"
+        , aeSystem = Nothing
+        , aeRegistry = mkRegistry []
+        , aeTranscript = h
+        , aeBackend = localBackend
+        , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+        , aeCaps = caps
+        , aeSession = either (error "sid") id (mkSessionId "s1")
+        , aeMaxTurns = 8
+        , aeChannel = "test"
+        , aeMessageSource = Nothing
+        , aeAutonomy = Full
+        , aeApprovals = approvals
+        , aeDebugRequestsPath = Nothing
+        , aeDebugResponsePath = Nothing
+        , aeOnEntry = pure ()
+        , aeMaxModelRetries = 3
+        , aeRetryBaseDelayMs = 1000
+        , aeOnUserMessage = Nothing
+        , aeOnStop = Nothing
+        , aeStopFanoutDone = stopRef
+        , aeOnToolCall = \_ _ -> pure ()
+        , aeOnTextDelta = Nothing
+        , aeOnDemandSchemas = False
+        , aeLogPath = Nothing
+        , aeAbortFlag = abortFlag
+        , aeRepeatTrack = testRepeatTrack
+        , aeToolTimeout = defaultToolTimeoutConfig
+        , aeOutputLogDir = Nothing
+        , aeOutputTransform = defaultTransform
+        , aeStreamTimeout = defaultStreamTimeoutConfig
+        }
+  runTestApp (runTurn env "hello")
+  reqs <- readIORef reqRef
+  (conv, entries) <- readBack
+  pure (reqs, conv, entries)
 
 -- | A Telegram 'MessageSource' for the requestMeta tests.
 requestMetaSampleSource :: Maybe Text -> MessageSource

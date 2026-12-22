@@ -27,6 +27,7 @@ module Seal.Channels.Chat.Loop
   , bgOwnsSession
     -- * Pure helpers (for testing)
   , extractEntryText
+  , extractNoticeText
   , extractTurnText
   , extractActivityKind
   , extractDirection
@@ -1600,38 +1601,41 @@ handleEntry
   :: ChatChannel c
   => ChatChannelConfig -> c -> StreamingState -> Value -> IO ()
 handleEntry cfg chan ss val = do
-  -- Only process response entries (skip request entries which would
-  -- incorrectly finalize the streaming bubble with the user's text).
+  -- A broker notice (no direction, our id prefix) is a plain line for the
+  -- person and must not touch the streaming state. Response entries keep
+  -- their existing finalization path; request entries are skipped.
   let direction = extractDirection val
-  when (direction == "response") $ do
-    let text = extractEntryText val
-    unless (T.null text) $ do
-      -- The recorded entry is the definitive delivery: mark the turn
-      -- finalized so late entry-updates are ignored. For non-streaming
-      -- channels, the recorded entry's text is the authoritative full
-      -- response — send it even if we already sent the accumulated text
-      -- via idle (the recorded entry is the canonical source). Skip if
-      -- we already delivered via finalizeBubble (mMsgId was set and
-      -- finalized).
-      alreadyDelivered <- readIORef (ssFinalized ss)
-      unless alreadyDelivered $
-        case ccProgressStyle chan of
-          -- Single bubble: the recorded entry is the authoritative text. It
-          -- arrives before the tool dispatch, so committing it here means the
-          -- bubble always shows exact text rather than a throttled prefix.
-          -- No finalization latch: later segment frames must still be able to
-          -- extend the bubble.
-          -- The answer is accumulated, not written into the progress
-          -- bubble: the bubble is a separate message that gets edited (no
-          -- notification), while the answer must arrive as a NEW message so
-          -- the human is notified. Response entries are appended because a
-          -- turn can record several (a StopMaxTokens continuation).
-          PsSingleBubble -> do
-            accum <- readIORef (ssAccumulated ss)
-            prev <- readIORef (ssLastEntry ss)
-            writeIORef (ssLastEntry ss) text
-            writeIORef (ssAccumulated ss) (mergeAnswer accum prev text)
-          PsSeparateMessages -> finalizeBubble cfg chan ss text True
+  case extractNoticeText val of
+    Just notice -> ccSend chan notice
+    Nothing -> when (direction == "response") $ do
+      let text = extractEntryText val
+      unless (T.null text) $ do
+        -- The recorded entry is the definitive delivery: mark the turn
+        -- finalized so late entry-updates are ignored. For non-streaming
+        -- channels, the recorded entry's text is the authoritative full
+        -- response — send it even if we already sent the accumulated text
+        -- via idle (the recorded entry is the canonical source). Skip if
+        -- we already delivered via finalizeBubble (mMsgId was set and
+        -- finalized).
+        alreadyDelivered <- readIORef (ssFinalized ss)
+        unless alreadyDelivered $
+          case ccProgressStyle chan of
+            -- Single bubble: the recorded entry is the authoritative text. It
+            -- arrives before the tool dispatch, so committing it here means the
+            -- bubble always shows exact text rather than a throttled prefix.
+            -- No finalization latch: later segment frames must still be able to
+            -- extend the bubble.
+            -- The answer is accumulated, not written into the progress
+            -- bubble: the bubble is a separate message that gets edited (no
+            -- notification), while the answer must arrive as a NEW message so
+            -- the human is notified. Response entries are appended because a
+            -- turn can record several (a StopMaxTokens continuation).
+            PsSingleBubble -> do
+              accum <- readIORef (ssAccumulated ss)
+              prev <- readIORef (ssLastEntry ss)
+              writeIORef (ssLastEntry ss) text
+              writeIORef (ssAccumulated ss) (mergeAnswer accum prev text)
+            PsSeparateMessages -> finalizeBubble cfg chan ss text True
 
 -- | Handle an @activity@ event: if harness-status is idle, finalize any
 -- in-progress streaming bubble.
@@ -1765,7 +1769,7 @@ handleAsk _cfg chan _key pendingAsks sid val = do
     then ccSend chan (formatAsk question [] <> gateHint)
     else do
       let prefix = T.take 8 askId
-      mMsgId <- ccSendWithOptions chan question opts prefix
+      mMsgId <- ccSendWithOptions chan (formatAsk question opts) opts prefix
       case mMsgId of
         Just _  -> pure ()
         Nothing -> ccSend chan (formatAsk question opts)
@@ -2581,6 +2585,22 @@ extractActivityKind val =
   case val of
     A.Object o -> fromMaybe "" (asText =<< KeyMap.lookup (Key.fromText "kind") o)
     _ -> ""
+
+-- | Extract the text of a broker notice addressed to the truncation prompt.
+-- The entry carries top-level @id@/@role@/@content@ and no @direction@;
+-- deliberately narrow to the @context-truncation-choice-@ id prefix so other
+-- internal notices are not widened onto chat surfaces.
+extractNoticeText :: Value -> Maybe Text
+extractNoticeText val =
+  case val of
+    A.Object o
+      | extractDirection val == ""
+      , Just (A.String "assistant") <- KeyMap.lookup (Key.fromText "role") o
+      , Just (A.String nid) <- KeyMap.lookup (Key.fromText "id") o
+      , "context-truncation-choice-" `T.isPrefixOf` nid
+      , Just (A.String content) <- KeyMap.lookup (Key.fromText "content") o
+      , not (T.null content) -> Just content
+    _ -> Nothing
 
 -- | Extract the @direction@ field from an entry event payload.
 -- Returns @""@ when absent. Used to filter request entries (direction

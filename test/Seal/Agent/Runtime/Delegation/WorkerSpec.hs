@@ -35,7 +35,7 @@ import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
 import Seal.Agent.Runtime.Delegation.Worker
 import Seal.Core.TurnEngine (broadcastSessionEntries)
 import Seal.Gateway.StreamBroker (newStreamBroker, readEntryCursor)
-import Seal.Channel.Caps (AskPrompt (..), ChannelCaps)
+import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Config.Machines (localMachineName, mkMachineName)
 import Seal.Config.File
   ( defaultMaxTurns, defaultMaxModelRetries, defaultModelRetryBaseDelayMs )
@@ -692,6 +692,30 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         -- The seam must receive the CHILD's full lineage: the child's own
         -- id prepended to the parent's baked chain (self first).
         captured `shouldBe` Just [childSid, sampleSession, grandparentSid]
+
+    it "child caps keep ccPromptOnce and ccNotice at their defaults (no prompt)" $ do
+      withSystemTempDirectory "seal-worker-caps" $ \tmp -> do
+        lineageRef <- newIORef Nothing
+        anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
+        deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
+        capsRef <- newIORef (Nothing :: Maybe ChannelCaps)
+        let deps = deps0
+              { dwdChildRegistry = \_ _ _ _ _ caps -> do
+                  writeIORef capsRef (Just caps)
+                  pure (mkRegistry [])
+              }
+            worker = mkDelegateWorker deps
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            childSid = mkSystemSessionId "child-caps"
+        hooks <- mkHooks
+        _ <- worker sampleAgentDef childSid task hooks
+          `catch` \(_e :: SomeException) -> pure (ChildWorkerOutcome Nothing CerError 0 0 (Just childSid))
+        mCaps <- readIORef capsRef
+        case mCaps of
+          Nothing -> expectationFailure "child caps were never handed to the registry seam"
+          Just caps -> do
+            ccPromptOnce caps (AskPrompt "q" [] AkAskHuman) `shouldReturn` Nothing
+            ccNotice caps "line"
 
   describe "handoffMachine (where a handoff session runs)" $ do
     let named t = either (error "bad machine name") id (mkMachineName t)
