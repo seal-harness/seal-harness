@@ -22,7 +22,7 @@ const step = (label: string, over: Record<string, unknown> = {}) => ({
 
 const steps = (labels: string[], over: Partial<StepsRow> = {}): StepsRow => ({
   kind: 'steps', key: `st${next()}`, sessionId: 's1', entry: 'e1', at: '2026-11-30T14:02:00Z',
-  streaming: false, steps: labels.map((l) => step(l) as never), failed: 0, ran: labels.join(' · '), ms: 1000, ...over,
+  streaming: false, steps: labels.map((l) => step(l) as never), failed: 0, ran: labels.join(' · '), ms: 1000, machine: null, ...over,
 })
 
 const one = (rows: TranscriptRow[]): Turn => groupTurns(rows)[0]!

@@ -35,7 +35,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (getCurrentTime)
 
-import Seal.Core.Types (OpName (..), TrustLevel (..))
+import Seal.Core.Types (OpName (..), ToolCallId (..), TrustLevel (..))
 import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..))
 import Seal.ISA.Opcode
 import Seal.ISA.Registry
@@ -71,10 +71,11 @@ resolvedErrClass = "machine"
 dispatch
   :: Registry -> IndexedTranscriptHandle -> BackendExec -> UIOEnv
   -> ToolTimeoutConfig -> AbortFlag
+  -> Maybe ToolCallId
   -> OpName -> Value
   -> App (Either DispatchError OpResult)
-dispatch reg h backend uioEnv tt abort name input =
-  fmap fst (dispatchOn reg h backend uioEnv tt abort name input)
+dispatch reg h backend uioEnv tt abort mCallId name input =
+  fmap fst (dispatchOn reg h backend uioEnv tt abort mCallId name input)
 
 -- | 'dispatch', also reporting WHICH machine the call ran on.
 --
@@ -92,9 +93,10 @@ dispatch reg h backend uioEnv tt abort name input =
 dispatchOn
   :: Registry -> IndexedTranscriptHandle -> BackendExec -> UIOEnv
   -> ToolTimeoutConfig -> AbortFlag
+  -> Maybe ToolCallId
   -> OpName -> Value
   -> App (Either DispatchError OpResult, Maybe MachineName)
-dispatchOn reg h backend uioEnv toolTimeout abortFlag name input =
+dispatchOn reg h backend uioEnv toolTimeout abortFlag mCallId name input =
   case lookupOp reg name of
     Nothing -> pure (Left (OpNotFound name), Nothing)
     Just op ->
@@ -114,7 +116,7 @@ dispatchOn reg h backend uioEnv toolTimeout abortFlag name input =
               case resolveMachineForCall uioEnv input of
                 Left merr -> do
                   let requested = machineField input
-                  entry' <- liftIO (mkInvocationEntry name input (requested, Just resolvedErrClass))
+                  entry' <- liftIO (mkInvocationEntry name input mCallId (requested, Just resolvedErrClass))
                   liftIO (itwRecordAndAck h (IndexedTranscriptWrite [] entry'))
                   pure (Left (ExecFailed (renderMachineError name merr)), Nothing)
                 Right resolved -> do
@@ -125,14 +127,14 @@ dispatchOn reg h backend uioEnv toolTimeout abortFlag name input =
                   resolvedCaps <- liftIO (rtResolve (uieMachines uioEnv) resolved)
                   case resolvedCaps of
                     Left merr -> do
-                      entry' <- liftIO (mkInvocationEntry name input (Just (machineNameText resolved), Just resolvedErrClass))
+                      entry' <- liftIO (mkInvocationEntry name input mCallId (Just (machineNameText resolved), Just resolvedErrClass))
                       liftIO (itwRecordAndAck h (IndexedTranscriptWrite [] entry'))
                       pure (Left (ExecFailed (renderMachineError name merr))
                              , Just resolved)
                     Right (handle', deps') -> do
                       let callEnv = uioEnv { uieUntrustedIO = handle'
                                            , uieCloneDeps   = deps' }
-                      entry' <- liftIO (mkInvocationEntry name input (Just (machineNameText resolved), Nothing))
+                      entry' <- liftIO (mkInvocationEntry name input mCallId (Just (machineNameText resolved), Nothing))
                       liftIO (itwRecordAndAck h (IndexedTranscriptWrite [] entry'))   -- ACK-before-execute
                       let ioAction :: IO (Either ToolError OpResult)
                           ioAction = do
@@ -147,11 +149,11 @@ dispatchOn reg h backend uioEnv toolTimeout abortFlag name input =
             TrustedOpcode {} ->
               case opTrust op of
                 Trusted -> do
-                  entry <- liftIO (mkInvocationEntry name input (Nothing, Nothing))
+                  entry <- liftIO (mkInvocationEntry name input mCallId (Nothing, Nothing))
                   liftIO (itwRecordAsync h (IndexedTranscriptWrite [] entry))
                   addNoMachine <$> runTrustedOpcode h backend toolTimeout abortFlag op name input perCallMicros
                 Audited -> do
-                  entry <- liftIO (mkInvocationEntry name input (Nothing, Nothing))
+                  entry <- liftIO (mkInvocationEntry name input mCallId (Nothing, Nothing))
                   -- No Audited log remains; treat as Trusted (record to the
                   -- session transcript, then run). The evolutionary-store
                   -- opcodes that used to be Audited are now Trusted file writes.
@@ -209,12 +211,16 @@ dispatchOn reg h backend uioEnv toolTimeout abortFlag name input =
 --
 -- The record carries the machine NAME and nothing else about it — no host, user
 -- or path.
-mkInvocationEntry :: OpName -> Value -> (Maybe Text, Maybe Text) -> IO EntryRecord
-mkInvocationEntry name input (mMachine, mErrClass) = do
+mkInvocationEntry
+  :: OpName -> Value -> Maybe ToolCallId -> (Maybe Text, Maybe Text) -> IO EntryRecord
+mkInvocationEntry name input mCallId (mMachine, mErrClass) = do
   now <- getCurrentTime
   let machineField' = case mMachine of
         Nothing -> []
         Just nm -> [("machine", String nm)]
+      callIdField' = case mCallId of
+        Nothing -> []
+        Just (ToolCallId cid) -> [("callId", String cid)]
       errField = case mErrClass of
         Nothing -> []
         Just cls -> [("error", String cls)]
@@ -231,7 +237,8 @@ mkInvocationEntry name input (mMachine, mErrClass) = do
     , erCorrelation = Nothing
     , erMeta = Map.fromList $
         [ ("op", object ["name" .= name])
-        , ("input", input) ] <> machineField' <> errField
+        , ("input", input) ]
+        <> callIdField' <> machineField' <> errField
     }
 
 -- | Record a second 'EKHarness' entry carrying the opcode's 'orRecorded'

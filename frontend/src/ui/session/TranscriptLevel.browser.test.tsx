@@ -203,7 +203,7 @@ describe('a live turn at the first position', () => {
     })
     const steps = (key: string): StepsRow => ({
       kind: 'steps', key, sessionId: 's1', entry: key, at: '2026-11-30T14:03:00Z', streaming: false,
-      failed: 0, ran: 'make', ms: 1000,
+      failed: 0, ran: 'make', ms: 1000, machine: null,
       steps: [{ key: `${key}-s`, name: 'BIN_EXEC', label: 'make', input: '', full: '{"a":1}', anchor: `tc-${key}`, entry: key, result: 'ok', parts: [{ text: 'ok', more: null }], done: true, failed: false }],
     })
     const out: TranscriptRow[] = []

@@ -1,5 +1,6 @@
 import { memo, useId, useState } from 'react'
 import { durationText, stepsText, type Step, type StepsRow as Row } from '../../core/transcript/steps'
+import type { MachineFate } from '../../core/wire/entry'
 import { Check, ChevronDown, ChevronRight, Cross, IdleDot } from '../kit/icons'
 import { RowTools } from './RowTools'
 import { StepResult } from './StepResult'
@@ -14,6 +15,47 @@ const TALLY = { gap: 4 } as const
 const TEXT = { minWidth: 0 }
 const ROW = { flexWrap: 'wrap' } as const
 const INPUT = { margin: 0, padding: '8px 12px', lineHeight: '20px', background: 'var(--sunken)', overflow: 'auto', maxHeight: 360, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', flexBasis: '100%', minWidth: 0 } as const
+
+/**
+ * The machine name, made safe for the header. On a resolution failure the
+ * name came from the model's tool input, so strip control characters and
+ * bidirectional overrides, collapse whitespace, and cap the length.
+ * Empty after that reads as no machine at all.
+ */
+const MACHINE_NAME_MAX = 64
+/** Control characters, and the bidi overrides that can reorder what is read. */
+function isUnsafeChar(code: number): boolean {
+  return code < 0x20 || (code >= 0x7f && code <= 0x9f)
+    || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)
+}
+
+function machineName(name: string): string {
+  let out = ''
+  // Dropped, not substituted: a bidi override inside a name must vanish, not
+  // leave a space behind that turns "alpha" into "al pha".
+  for (const ch of name) {
+    if (!isUnsafeChar(ch.codePointAt(0) ?? 0)) out += ch
+  }
+  const flat = out.replace(/\s+/g, ' ').trim()
+  // Counted in code points so a cap cannot split a surrogate pair.
+  const chars = Array.from(flat)
+  return chars.length > MACHINE_NAME_MAX ? chars.slice(0, MACHINE_NAME_MAX).join('') : flat
+}
+
+/**
+ * The machine a block ran on, stated once in the header. A call that could
+ * not be dispatched there reads "not on <name>" — the header must not say
+ * it ran somewhere it never did.
+ */
+function MachineMark({ machine }: { machine: MachineFate }) {
+  const name = machineName(machine.name)
+  if (name.length === 0) return null
+  return (
+    <span className={machine.ran ? 'mono clip' : 'mono clip bad'} title={name}>
+      {machine.ran ? name : `not on ${name}`}
+    </span>
+  )
+}
 
 function StepMark({ step }: { step: Step }) {
   if (step.failed) return <span className="bad" role="img" aria-label="Failed" style={MARK}><Cross /></span>
@@ -78,6 +120,8 @@ export const StepsRow = memo(function StepsRow({ row, tabIndex = -1, target = nu
         <button type="button" className="step-summary step" style={SUMMARY} aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => { toggleOpen(!open); if (onToggleOpen === undefined) { setShown(none()); setInputs(none()) } }}>
           {open ? <ChevronDown /> : <ChevronRight />}
           <span className="strong nowrap">{count}</span>
+          {/* The machine is stated once here, not on every row inside. */}
+          {row.machine !== null ? <MachineMark machine={row.machine} /> : null}
           {/* What ran grows into the spare width; the tallies and the duration end the
               row, pushed to the far right so the right edge reads the same on every row. */}
           <span className="muted clip grow">{row.ran}</span>

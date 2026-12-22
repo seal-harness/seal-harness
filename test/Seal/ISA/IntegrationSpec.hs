@@ -168,7 +168,7 @@ dispatchOneWith :: Registry.Registry -> UntrustedIO -> OpName -> Value
 dispatchOneWith reg uio name input = do
   (h, _) <- liftIO fakeIndexedTranscript
   abortFlag <- liftIO newAbortFlag
-  dispatch reg h localBackend (mkTestUIOEnv uio stubCloneDeps) defaultToolTimeoutConfig abortFlag name input
+  dispatch reg h localBackend (mkTestUIOEnv uio stubCloneDeps) defaultToolTimeoutConfig abortFlag Nothing name input
 
 right :: Show e => Either e a -> a
 right (Right x) = x
