@@ -272,6 +272,27 @@ runStoppedStream chunks = do
   (_, conv, entries, sent, fanned, done) <- runStreamTurn (\flag -> SomeProvider (PartialStreamProvider flag chunks))
   pure (conv, entries, sent, fanned, done)
 
+-- | A provider that, on its first attempt, streams the given events and
+-- then fails with a transient error; every later attempt streams the
+-- second list and finishes normally. Used to pin that a retried model call
+-- leaves the dead attempt's text and tool calls behind.
+data DyingThenLiveStreamProvider = DyingThenLiveStreamProvider
+  (IORef Int) [StreamEvent] [StreamEvent]
+
+instance Provider DyingThenLiveStreamProvider where
+  listModels _ = pure (Right [])
+  complete _ _ = pure (Left "not used")
+  streamComplete (DyingThenLiveStreamProvider ref dead live) _ k = do
+    n <- readIORef ref
+    writeIORef ref (n + 1)
+    if n == 0
+      then do
+        mapM_ k dead
+        pure (Left "HTTP 503: upstream unavailable")
+      else do
+        mapM_ k live
+        pure (Right (StreamOutcome StopEnd (Usage 1 2)))
+
 -- | A provider that streams the given text chunks, then reports that the
 -- reply broke off (the connection dropped midway).
 newtype BrokenStreamProvider = BrokenStreamProvider [Text]
@@ -289,7 +310,21 @@ instance Provider BrokenStreamProvider where
 runStreamTurn
   :: (AbortFlag -> SomeProvider)
   -> IO (Either ProviderFailed (), [Message], [EntryRecord], [Text], [Text], Bool)
-runStreamTurn mkProvider = do
+runStreamTurn = runStreamTurnWith id
+
+-- | 'runStreamTurn' with the channel caps adjusted (e.g. to observe
+-- 'ccResponseRestart').
+runStreamTurnWith
+  :: (ChannelCaps -> ChannelCaps)
+  -> (AbortFlag -> SomeProvider)
+  -> IO (Either ProviderFailed (), [Message], [EntryRecord], [Text], [Text], Bool)
+runStreamTurnWith = runStreamTurnReg []
+
+-- | 'runStreamTurnWith' against a registry holding the given opcodes.
+runStreamTurnReg
+  :: [Opcode] -> (ChannelCaps -> ChannelCaps) -> (AbortFlag -> SomeProvider)
+  -> IO (Either ProviderFailed (), [Message], [EntryRecord], [Text], [Text], Bool)
+runStreamTurnReg ops tweakCaps mkProvider = do
   approvals <- newApprovalCache
   sent <- newIORef ([] :: [Text])
   fanned <- newIORef ([] :: [Text])
@@ -302,11 +337,11 @@ runStreamTurn mkProvider = do
         , aeStreamTimeout = defaultStreamTimeoutConfig
         , aeModel = ModelId "m"
         , aeSystem = Nothing
-        , aeRegistry = mkRegistry []
+        , aeRegistry = mkRegistry ops
         , aeTranscript = h
         , aeBackend = localBackend
         , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
-        , aeCaps = def { ccSend = \t -> modifyIORef' sent (++ [t]), ccStreaming = True }
+        , aeCaps = tweakCaps (def { ccSend = \t -> modifyIORef' sent (++ [t]), ccStreaming = True })
         , aeSession = either (error "sid") id (mkSessionId "s1")
         , aeMaxTurns = 8
         , aeChannel = "test"
@@ -3148,6 +3183,69 @@ spec = describe "Seal.Agent.Loop" $ do
       either (\(ProviderFailed c _) -> Just c) (const Nothing) ended `shouldBe` Just CauseReplyBrokeOff
       map msgRole conv `shouldBe` [User]
       [ () | e <- entries, erKind e == EKResponse ] `shouldBe` []
+
+  -- Behaviour #1 of harness loop hardening: a retried model call leaves
+  -- nothing behind. The retry must not append to the dead attempt's
+  -- accumulator — the transcript holds one assistant message with only the
+  -- attempt that finished, and no tool call from a dead attempt is
+  -- dispatched. The channel is told the reply restarts so its live preview
+  -- drops the dead text.
+  describe "a retried model call leaves nothing behind" $ do
+    let deadText = [StreamTextChunk "DEAD-ATTEMPT ", StreamTextChunk "text"]
+        liveText = [ StreamTextChunk "live ", StreamTextChunk "answer"
+                   , StreamDone StopEnd (Usage 1 2) ]
+
+    it "the transcript holds only what the successful attempt produced" $ do
+      ref <- newIORef (0 :: Int)
+      (ended, conv, entries, _, fanned, _) <-
+        runStreamTurn (const (SomeProvider (DyingThenLiveStreamProvider ref deadText liveText)))
+      either (\(ProviderFailed c _) -> Just c) (const Nothing) ended `shouldBe` Nothing
+      -- One assistant message, carrying the retry's text only.
+      [ t | Message Assistant bs <- conv, CbText t <- bs ] `shouldBe` ["live answer"]
+      [ t | Message Assistant bs <- conv, CbText t <- bs ]
+        `shouldSatisfy` not . any ("DEAD" `T.isInfixOf`)
+      -- One response entry for the call, and it holds no dead text.
+      length [ () | e <- entries, erKind e == EKResponse ] `shouldBe` 1
+      -- The reply the channel is handed is the retry's text, once.
+      fanned `shouldBe` ["ollama/m> live answer"]
+
+    it "a tool call that arrived before the stream died is neither dispatched nor kept" $ do
+      ran <- newIORef (0 :: Int)
+      let touchOp = TrustedOpcode (OpName "TOUCH") Trusted "counts dispatches"
+                      (object []) (object [])
+                      (const (Right ())) False
+                      (\_ _ -> do
+                         liftIO (modifyIORef' ran (+ 1))
+                         pure (OpResult [TrpText "ran"] False Null))
+          deadCall = [ StreamToolStart (ToolCallId "t1") (OpName "TOUCH")
+                     , StreamToolEnd (ToolCallId "t1") (OpName "TOUCH") (object [])
+                     , StreamTextChunk "dead" ]
+          liveAnswer = [ StreamTextChunk "all done"
+                       , StreamDone StopEnd (Usage 1 2) ]
+      ref <- newIORef (0 :: Int)
+      (ended, conv, _, _, _, _) <-
+        runStreamTurnReg [touchOp] id
+          (const (SomeProvider (DyingThenLiveStreamProvider ref deadCall liveAnswer)))
+      either (\(ProviderFailed c _) -> Just c) (const Nothing) ended `shouldBe` Nothing
+      readIORef ran `shouldReturn` 0
+      [ () | Message Assistant bs <- conv, CbToolUse{} <- bs ] `shouldBe` []
+      [ t | Message Assistant bs <- conv, CbText t <- bs ] `shouldBe` ["all done"]
+
+    it "tells the channel the reply restarts, once per retry" $ do
+      restarts <- newIORef (0 :: Int)
+      ref <- newIORef (0 :: Int)
+      _ <- runStreamTurnWith
+             (\c -> c { ccResponseRestart = modifyIORef' restarts (+ 1) })
+             (const (SomeProvider (DyingThenLiveStreamProvider ref deadText liveText)))
+      readIORef restarts `shouldReturn` 1
+
+    it "does not restart the reply when the first attempt succeeds" $ do
+      restarts <- newIORef (0 :: Int)
+      ref <- newIORef (1 :: Int)
+      _ <- runStreamTurnWith
+             (\c -> c { ccResponseRestart = modifyIORef' restarts (+ 1) })
+             (const (SomeProvider (DyingThenLiveStreamProvider ref deadText liveText)))
+      readIORef restarts `shouldReturn` 0
 
   it "stops the turn when a tool call is aborted" $ do
     approvals <- newApprovalCache
