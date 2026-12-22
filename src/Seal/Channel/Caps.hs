@@ -56,6 +56,13 @@ data ChannelCaps = ChannelCaps
   -- returns the keys the loop records on that response's transcript entry
   -- (the web stream's response id and turn id), so the preview and the
   -- saved reply can be matched.
+  , ccResponseRestart :: IO ()
+  -- ^ Called by the agent loop when a failed model call is retried and the
+  -- new attempt starts. A channel that previews the reply being written
+  -- (the web stream) drops the text the failed attempt streamed, so the
+  -- person sees one answer rather than the dead attempt's text followed by
+  -- the retry's. The response stays the same response (the transcript
+  -- records one entry for the call, under the id 'ccResponseStart' gave).
   }
 
 -- | The default 'ChannelCaps': all IO actions are no-ops and streaming is
@@ -71,4 +78,5 @@ instance Default ChannelCaps where
     , ccStreaming    = True
     , ccShowHuman    = \_ -> pure ()
     , ccResponseStart = pure mempty
+    , ccResponseRestart = pure ()
     }

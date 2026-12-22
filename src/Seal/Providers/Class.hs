@@ -34,7 +34,7 @@ module Seal.Providers.Class
 
 import Control.Monad (void, unless)
 import Control.Retry
-  ( RetryPolicyM, exponentialBackoff, limitRetries, retrying )
+  ( RetryPolicyM, exponentialBackoff, limitRetries, retrying, rsIterNumber )
 import Data.Aeson
 import Data.Aeson.Key (fromString)
 import Data.Aeson.KeyMap qualified as KeyMap
@@ -413,11 +413,21 @@ streamRetryPolicy =
 -- 'providerCompleteWithRetry' in the non-streaming path. The transient-error
 -- predicate is the same ('isTransientError' lives in the loop; here we
 -- accept a predicate so the streaming provider can reuse it).
+--
+-- Every attempt gets its own event callback, built by @mkOnEvent@ from the
+-- attempt number (0 for the first try). A stream that dies part-way must
+-- leave nothing behind: the next attempt cannot append to the same
+-- accumulator, or the reply would hold the dead attempt's text and tool
+-- calls as well as the retry's. The callback builder is where the caller
+-- starts a fresh accumulator (and, for a visible channel, drops the dead
+-- attempt's preview).
 providerStreamWithRetry
   :: SomeProvider -> (Text -> Bool) -> CompletionRequest
-  -> (StreamEvent -> IO Bool) -> IO (Either Text StreamOutcome)
-providerStreamWithRetry (SomeProvider p) isTransient cr k =
-  retrying streamRetryPolicy shouldRetry $ \_ -> streamComplete p cr k
+  -> (Int -> IO (StreamEvent -> IO Bool)) -> IO (Either Text StreamOutcome)
+providerStreamWithRetry (SomeProvider p) isTransient cr mkOnEvent =
+  retrying streamRetryPolicy shouldRetry $ \rs -> do
+    k <- mkOnEvent (rsIterNumber rs)
+    streamComplete p cr k
   where
     shouldRetry _ (Left err) = pure (isTransient err)
     shouldRetry _ (Right _)  = pure False
