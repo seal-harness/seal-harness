@@ -1229,6 +1229,74 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
       -- interval, and coalesces.)
       length events `shouldBe` 2
 
+    it "a restarted reply drops the dead attempt's text from the frame and the turn text" $ do
+      -- Behaviour #1 of harness loop hardening: a retried model call leaves
+      -- nothing behind. The person watching the web stream must see one
+      -- answer — not the dead attempt's text followed by the retry's.
+      broker <- newStreamBroker 10
+      ref <- newIORef ([] :: [BrokerEvent])
+      void $ subscribe broker (mkSid "stream-sid") (\e -> modifyIORef' ref (e :)) (pure ())
+      store <- newAskReplyStore 0
+      caps <- webAskCaps (Just broker) store (mkSid "stream-sid")
+      _ <- ccResponseStart caps
+      ccSend caps (T.replicate 100 "DEAD")
+      _ <- ccResponseRestart caps
+      ccSend caps (T.replicate 100 "LIVE")
+      events <- reverse <$> readIORef ref
+      let valueOf = \case
+            BeEntryUpdate _ v -> v
+            _ -> A.Null
+          turnTextOf = \case
+            BeEntryUpdate _ (A.Object o) -> KeyMap.lookup (fromText "turnText") o
+            _ -> Nothing
+      -- The first frame is the dead text; the restart clears it; the last
+      -- frame carries the retry's text and a turn text with no dead text.
+      case map valueOf events of
+        [deadFrame, clearFrame, liveFrame] -> do
+          extractContentText deadFrame `shouldBe` Just (T.replicate 100 "DEAD")
+          extractContentText clearFrame `shouldBe` Just ""
+          extractContentText liveFrame `shouldBe` Just (T.replicate 100 "LIVE")
+          turnTextOf (events !! 2) `shouldBe`
+            Just (A.String (T.replicate 100 "LIVE"))
+        _ -> expectationFailure ("expected dead / clear / live frames, got " <> show (length events))
+
+    it "a restart before any frame was shown broadcasts nothing" $ do
+      -- A dead attempt that streamed nothing has nothing to undo: the
+      -- restart must not emit a clearing frame.
+      broker <- newStreamBroker 10
+      ref <- newIORef ([] :: [BrokerEvent])
+      void $ subscribe broker (mkSid "stream-sid") (\e -> modifyIORef' ref (e :)) (pure ())
+      store <- newAskReplyStore 0
+      caps <- webAskCaps (Just broker) store (mkSid "stream-sid")
+      _ <- ccResponseStart caps
+      ccResponseRestart caps
+      events <- readIORef ref
+      events `shouldBe` []
+
+    it "a restarted reply keeps the turn's earlier replies in the turn text" $ do
+      broker <- newStreamBroker 10
+      ref <- newIORef ([] :: [BrokerEvent])
+      void $ subscribe broker (mkSid "stream-sid") (\e -> modifyIORef' ref (e :)) (pure ())
+      store <- newAskReplyStore 0
+      caps <- webAskCaps (Just broker) store (mkSid "stream-sid")
+      -- First reply of the turn: completes normally.
+      _ <- ccResponseStart caps
+      ccSend caps (T.replicate 100 "FIRST")
+      -- Second reply of the turn: dies and restarts.
+      _ <- ccResponseStart caps
+      ccSend caps (T.replicate 100 "DEAD")
+      _ <- ccResponseRestart caps
+      ccSend caps (T.replicate 100 "LIVE")
+      events <- reverse <$> readIORef ref
+      let turnTextOf = \case
+            BeEntryUpdate _ (A.Object o) -> KeyMap.lookup (fromText "turnText") o
+            _ -> Nothing
+      case last events of
+        BeEntryUpdate _ _ ->
+          turnTextOf (last events) `shouldBe`
+            Just (A.String (T.replicate 100 "FIRST" <> T.replicate 100 "LIVE"))
+        _ -> expectationFailure "expected an entry-update"
+
     it "a new response's frames carry only that response's text" $ do
       broker <- newStreamBroker 10
       ref <- newIORef ([] :: [BrokerEvent])

@@ -467,6 +467,19 @@ runTurnWithCompletions env drainCompletions userText attachments = do
             modifyIORef' progressRef (noteStreamEvent evNow ev)
             modifyIORef' collectedRef (++ [ev])
             pure True
+          -- A retried stream attempt starts from nothing. The attempt that
+          -- died may have streamed text and even a whole tool call; neither
+          -- is kept — a fresh accumulator means the transcript records only
+          -- what the attempt that finished produced, and no tool call from a
+          -- dead attempt is ever dispatched. The channel is told to restart
+          -- its live preview so the person sees one answer, not the dead
+          -- attempt's text followed by the retry's.
+          onAttempt :: Int -> IO (StreamEvent -> IO Bool)
+          onAttempt attempt = do
+            when (attempt > 0) $ do
+              writeIORef collectedRef []
+              ccResponseRestart (aeCaps env)
+            pure onEvent
       -- Race the provider stream against BOTH the abort-poll and the
       -- [stream_timeout] watchdog. The watchdog enforces two windows: the
       -- idle window (no chunk for N seconds — a genuinely stalled
@@ -494,7 +507,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
       mResult <- if stoppedAlready then pure (Left ()) else
         liftIO (race abortPoll
                   (race (runStreamWatchdog (aeStreamTimeout env) progressRef)
-                        (providerStreamWithRetry (aeProvider env) isTransient req onEvent)))
+                        (providerStreamWithRetry (aeProvider env) isTransient req onAttempt)))
       estream <- liftIO $ case mResult of
         Left ()           -> pure (Left "(stopped)")
         Right (Right r)   -> pure r
