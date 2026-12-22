@@ -284,6 +284,15 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal button.list-group { display: flex; align-items: center; gap: 6px; width: 100%; padding: 12px 16px 4px; border: 0;
   background: none; font: inherit; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--faint); text-align: left; cursor: pointer; }
 .seal button.list-group:hover { color: var(--text); }
+
+/* The Settings menu's group headings (Connections, Security, Sessions, ...) name the
+   items under them, so they are read first: the house heading size (16 px, weight 600)
+   above the 14 px items. `seal.css` draws `.subnav-group` at 12 px, smaller than the
+   items it heads; that file holds the design tokens and is not edited, so the size is
+   corrected here. The colour is the items' own `--muted`, so hierarchy comes from size
+   and weight rather than from shouting. */
+.seal .subnav-group { padding-top: 16px; font-size: 16px; line-height: 24px; font-weight: 600; color: var(--muted); }
+
 .seal .tool-ticks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 16px; max-height: 320px;
   overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
 
