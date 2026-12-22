@@ -48,7 +48,16 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgsFrontend = import nixpkgs-frontend { inherit system; };
-        nodeFrontend = pkgsFrontend.nodejs_26;
+        # `nixpkgs-frontend` is pinned to a nixpkgs that has dropped
+        # x86_64-darwin outright, so *any* attribute read on it throws
+        # ("Nixpkgs 26.11 has dropped support for x86_64-darwin"). The main
+        # nixpkgs pin still supports the platform, so the dev shell's Node
+        # comes from there on x86_64-darwin. The frontend *build*
+        # (`frontendDist`, and with it `nix build`) stays unavailable there.
+        nodeFrontend =
+          if system == "x86_64-darwin"
+            then (import nixpkgs { inherit system; }).nodejs_22
+            else pkgsFrontend.nodejs_26;
         # Must match the `playwright` version in frontend/package.json.
         playwrightBrowsers = pkgsFrontend.playwright-driver.browsers.override {
           withFirefox = false;
@@ -158,8 +167,13 @@
                   # so use Mesa from the same nixpkgs.
                   export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgsFrontend.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
                 '';
-                shell.buildInputs = with final; final.lib.optionals
-                  (!(final.stdenv.hostPlatform.isx86_64 && final.stdenv.hostPlatform.isDarwin)) ([
+                # The runtime tools below all exist on x86_64-darwin in the
+                # main nixpkgs pin — only `nixpkgs-frontend` dropped the
+                # platform — so they are NOT gated on the architecture. A
+                # shell without `git` cannot resolve the
+                # `source-repository-package` stanzas in cabal.project, which
+                # is every build from a fresh checkout.
+                shell.buildInputs = with final; [
                   # Frontend toolchain: `node`/`npm`/`npx` for the Vite build,
                   # Vitest and Playwright, from the frontend nixpkgs.
                   nodeFrontend
@@ -209,9 +223,15 @@
                   # haskell.nix rejects with "Dependency is not of a valid
                   # type". Qualifying the attribute breaks that cycle.
                   agent-browser
-                  final.seal-codegraph
                   final.engram
-                ]);
+                ]
+                # `codegraph`'s meta.platforms omits x86_64-darwin (see
+                # nix/codegraph.nix), so referencing it there is an evaluation
+                # error. It is a developer convenience, not a build input, so
+                # the shell simply leaves it out on that platform.
+                ++ final.lib.optional
+                  (!(final.stdenv.hostPlatform.isx86_64 && final.stdenv.hostPlatform.isDarwin))
+                  final.seal-codegraph;
               };
           })
         ];
