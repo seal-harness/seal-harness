@@ -66,6 +66,13 @@ data ChannelCaps = ChannelCaps
   -- ^ Show a line to the person that is not a model reply and is not
   -- stored in the transcript. Deliberately separate from 'ccShowHuman',
   -- whose web path stays a no-op for the SHOW_HUMAN tool result.
+  , ccResponseRestart :: IO ()
+  -- ^ Called by the agent loop when a failed model call is retried and the
+  -- new attempt starts. A channel that previews the reply being written
+  -- (the web stream) drops the text the failed attempt streamed, so the
+  -- person sees one answer rather than the dead attempt's text followed by
+  -- the retry's. The response stays the same response (the transcript
+  -- records one entry for the call, under the id 'ccResponseStart' gave).
   }
 
 -- | The default 'ChannelCaps': all IO actions are no-ops and streaming is
@@ -83,4 +90,5 @@ instance Default ChannelCaps where
     , ccResponseStart = pure mempty
     , ccPromptOnce   = \_ -> pure Nothing
     , ccNotice       = \_ -> pure ()
+    , ccResponseRestart = pure ()
     }

@@ -8,8 +8,6 @@ const MARK = { display: 'flex' }
 const WRAP = { minWidth: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap', padding: '6px 0' } as const
 /** One line of it: the rest is a hover and a screen reader away. */
 const ONE_LINE = { minWidth: 0, padding: '6px 0' } as const
-/** The answer, at the right edge: the width its own words need, never the whole column. */
-const MINE = { maxWidth: '100%' } as const
 
 function Mark({ ok }: { ok: boolean }) {
   return ok
@@ -53,7 +51,7 @@ export const DecisionRow = memo(function DecisionRow({ row, tabIndex = -1, targe
    */
   const preview = detail < 3
   return (
-    <article className={cls} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Question: ${row.outcome}`}>
+    <article className={`${cls} is-asked`} data-scroll-key={row.key} tabIndex={tabIndex} aria-label={`Question: ${row.outcome}`}>
       <div className="msg-meta">
         <span className="strong" style={{ color: 'var(--text)' }}>Question</span>
         <Time at={row.at} prefix="" />
@@ -61,7 +59,7 @@ export const DecisionRow = memo(function DecisionRow({ row, tabIndex = -1, targe
         <RowTools anchor={row.key} entry={row.entry} title={`Question: ${row.outcome}`} what="question" forkAt={row.forkAt} />
       </div>
       {row.question !== null ? <div className="msg-body" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{row.question}</div> : null}
-      <div className="msg is-mine" style={MINE} role="group" aria-label="Your answer">
+      <div className="msg is-mine" role="group" aria-label="Your answer">
         <div className="step">
           <Mark ok={row.ok} />
           <span className="strong nowrap">{row.outcome}</span>

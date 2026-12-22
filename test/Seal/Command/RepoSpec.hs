@@ -109,6 +109,7 @@ capsFrom fc = def
   , ccPromptSecret = \_ -> pure ""
   , ccStreaming    = False
   , ccResponseStart = pure mempty
+  , ccResponseRestart = pure ()
   }
 
 -- | Parse argv against the /repo command and run the resulting action.

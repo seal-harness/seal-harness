@@ -1275,6 +1275,7 @@ webTurnCaps
 webTurnCaps mBroker store sid mTurnId = do
   accRef <- newIORef ("" :: Text)
   respRef <- newIORef LiveResponse { _liveResponse_id = Nothing, _liveResponse_rev = 0, _liveResponse_text = "" }
+  shownRef <- newIORef ("" :: Text)
   lastEditRef <- newIORef (Nothing :: Maybe UTCTime)
   lastLenRef <- newIORef (0 :: Int)
   let caps = def
@@ -1317,13 +1318,46 @@ webTurnCaps mBroker store sid mTurnId = do
                     , _liveReply_rev = _liveResponse_rev live, _liveReply_text = _liveResponse_text live }
                 broadcast broker (BeEntryUpdate sid (streamingEntryJson
                   (_liveResponse_text live) acc (_liveResponse_id live) mTurnId (_liveResponse_rev live)))
+                writeIORef shownRef (_liveResponse_text live)
                 writeIORef lastEditRef (Just now)
                 writeIORef lastLenRef (T.length acc)
         , ccResponseStart = do
             rid <- ("r_" <>) . harnessIdToText <$> newHarnessId
             writeIORef respRef LiveResponse { _liveResponse_id = Just rid, _liveResponse_rev = 0, _liveResponse_text = "" }
+            writeIORef shownRef ""
             for_ mBroker (`clearLiveReply` sid)
             pure (Map.fromList (("responseId", A.String rid) : [ ("turnId", A.String t) | Just t <- [mTurnId] ]))
+        , ccResponseRestart = do
+            -- A retried model call starts its text afresh. Drop what the
+            -- failed attempt streamed from this response's preview and from
+            -- the tail of the turn's text (earlier replies of the turn stay),
+            -- open the edit gate so the retry's first delta shows at once,
+            -- and tell subscribers the preview is empty again — the person
+            -- watching sees one answer, not the dead attempt's text followed
+            -- by the retry's. The response keeps its id: the transcript
+            -- records one entry for the call, under the id 'ccResponseStart'
+            -- returned.
+            r <- readIORef respRef
+            let dead = _liveResponse_text r
+            shown <- readIORef shownRef
+            writeIORef shownRef ""
+            acc <- atomicModifyIORef' accRef (\a ->
+              let a' = if dead `T.isSuffixOf` a then T.dropEnd (T.length dead) a else a
+              in (a', a'))
+            writeIORef respRef r { _liveResponse_text = "" }
+            writeIORef lastEditRef Nothing
+            writeIORef lastLenRef (T.length acc)
+            -- A frame showed the dead attempt's text: tell subscribers it is
+            -- gone. When nothing was shown there is nothing to undo.
+            unless (T.null shown) $ for_ mBroker $ \broker -> do
+              live <- atomicModifyIORef' respRef (\x ->
+                let x' = x { _liveResponse_rev = _liveResponse_rev x + 1 } in (x', x'))
+              for_ ((,) <$> _liveResponse_id live <*> mTurnId) $ \(rid, tid) ->
+                setLiveReply broker sid LiveReply
+                  { _liveReply_responseId = rid, _liveReply_turnId = Just tid
+                  , _liveReply_rev = _liveResponse_rev live, _liveReply_text = "" }
+              broadcast broker (BeEntryUpdate sid (streamingEntryJson
+                "" acc (_liveResponse_id live) mTurnId (_liveResponse_rev live)))
         , ccPrompt = \(AskPrompt q opts kind) -> do
             askIdRef <- newIORef (Nothing :: Maybe AskId)
             let notify qid = do
