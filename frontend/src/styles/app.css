@@ -226,9 +226,15 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .msg-copy { padding: 0 4px; height: 16px; font-size: 10px; line-height: 16px;
   color: var(--faint); opacity: .65; }
 .seal .msg:hover .msg-copy, .seal .msg-copy:focus-visible { opacity: 1; }
+/* A question asked in the transcript, and the answer the person gave to it. The answer was
+   written by them, so it stands at the far right of the reading column — the same edge their
+   own messages stand at. It is drawn inside the question's row, so the row reaches that edge;
+   the question's own lines keep the 720 px reading column at the left. */
+.seal .msg.is-asked { max-width: none; }
+.seal .msg.is-asked > :not(.is-mine) { max-width: 720px; }
 /* One part of a row that stands on the reader's own side without being a message:
    the answer given to a question asked in the transcript. */
-.seal .msg.is-mine { align-self: flex-end; }
+.seal .msg.is-mine { align-self: flex-end; max-width: min(100%, 720px); }
 .seal .card-row.is-target { background: var(--acc-soft); }
 .seal .row-tools { display: inline-flex; align-items: center; gap: 2px; }
 .seal .row-tools .btn { color: var(--faint); }
