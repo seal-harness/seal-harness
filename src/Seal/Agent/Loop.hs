@@ -815,7 +815,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
               Left err ->
                 pure (CbToolResult tcid [TrpText ("could not create output log: " <> err)] True, False)
               Right Nothing -> do
-                res <- dispatch (aeRegistry env) (aeTranscript env) (aeBackend env) (aeUIOEnv env) (aeToolTimeout env) (aeAbortFlag env) name input
+                res <- dispatch (aeRegistry env) (aeTranscript env) (aeBackend env) (aeUIOEnv env) (aeToolTimeout env) (aeAbortFlag env) (Just tcid) name input
                 pure $ case res of
                   Left e -> (CbToolResult tcid [TrpText (T.pack (show e))] True, wasAborted name e)
                   Right r -> (CbToolResult tcid (prependRepeatNote mRepeat (orParts r)) (orIsError r), False)
@@ -825,7 +825,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
                       unless (BS.null chunk) (writeIORef wroteRef True)
                       clWrite cl chunk
                     callEnv = (aeUIOEnv env) { uieOutputSink = Just sink }
-                res <- dispatch (aeRegistry env) (aeTranscript env) (aeBackend env) callEnv (aeToolTimeout env) (aeAbortFlag env) name input
+                res <- dispatch (aeRegistry env) (aeTranscript env) (aeBackend env) callEnv (aeToolTimeout env) (aeAbortFlag env) (Just tcid) name input
                 wrote <- liftIO (readIORef wroteRef)
                 let cap = ttcMaxOutputBytes (aeToolTimeout env)
                     transform cfg = applyTransform cfg cap (clPath cl)

@@ -265,14 +265,22 @@ harnessPayload msgs e =
       -- would have looked like a failure. (Caught by ApiSpec's
       -- per-entry-timestamps test, which asserts a MEMORY_READ harness entry
       -- is filtered out.)
-      withFailure = case Map.lookup "failure" (erMeta e) of
-        Nothing -> base
-        Just v  -> case base of
-          Object o -> Object (KeyMap.insert (Key.fromText "failure") v o)
+      withFailure = attachMeta "failure" base
+      -- Issue #477: the machine and the tool-call id, each attached ONLY when
+      -- erMeta carries one. aeson's @.@ to a @Maybe@ emits @null@, and the
+      -- gateway filter keys on key PRESENCE -- so an unconditional
+      -- @"machine" .= Nothing@ would make every harness entry look like it
+      -- named a machine (and a failure entry already shows the pattern).
+      attachMeta key v = case Map.lookup key (erMeta e) of
+        Nothing -> v
+        Just x  -> case v of
+          Object o -> Object (KeyMap.insert (Key.fromText key) x o)
           other    -> other
+      attachBoth = attachMeta "machine" . attachMeta "callId"
+      withMachineAndCallId = attachBoth withFailure
   in case Map.lookup "approval" (erMeta e) of
-       Nothing -> withFailure
-       Just approvalVal -> object
+       Nothing -> withMachineAndCallId
+       Just approvalVal -> attachBoth $ object
          [ "messages" .= msgs
          , "harness"  .= erHarness e
          , "op"       .= (Map.lookup "op" (erMeta e) :: Maybe Value)

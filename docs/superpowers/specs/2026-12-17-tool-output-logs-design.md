@@ -365,7 +365,7 @@ data StageInput = FromFile FilePath Integer | FromText Text
 | processor | when input is the file | when input is text |
 |---|---|---|
 | `PTruncate` | `size ≤ cap` → the head as text; else head + marker | `capText cap t` (marker when cut) |
-| `PAgr` | run `agr <file>` (no cap gate; `agr` passes small files through itself) | run `agr -` with `t` on stdin (no cap gate) |
+| `PAgr` | `size ≤ cap` → unchanged; else run `agr <file>` | `byteLength t ≤ cap` → unchanged; else run `agr -` with `t` on stdin |
 | `PCommand argv` | stream the file to the command's stdin, read its stdout | pipe `t` to its stdin, read its stdout |
 
 After the chain, the final text is **cut at `cap` with the existing marker**

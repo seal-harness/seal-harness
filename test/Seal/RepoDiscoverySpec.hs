@@ -987,7 +987,7 @@ runDispatch reg opName input = do
     deps <- liftIO stubCloneDeps
     (h, _) <- liftIO fakeIndexedTranscript
     abortFlag <- liftIO newAbortFlag
-    dispatch reg h localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub deps) defaultToolTimeoutConfig abortFlag opName input
+    dispatch reg h localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub deps) defaultToolTimeoutConfig abortFlag Nothing opName input
 
 cleanup :: FilePath -> IO ()
 cleanup path =

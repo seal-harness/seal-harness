@@ -35,6 +35,7 @@ import qualified Seal.Gateway.ApiTranscriptOwnMetaSpec
 import qualified Seal.Gateway.MediaTypeSpec
 import qualified Seal.Gateway.AttachmentsSpec
 import qualified Seal.Gateway.AttachmentSettingsSpec
+import qualified Seal.Gateway.ContextSettingsSpec
 import qualified Seal.AttachmentSpec
 import qualified Seal.Gateway.BroadcastSpec
 import qualified Seal.Gateway.EntryCursorSpec
@@ -151,6 +152,7 @@ import qualified Seal.Vault.BackendSpec
 import qualified Seal.Vault.ProvisionSpec
 import qualified Seal.Setup.StateSpec
 import qualified Seal.Gateway.SetupApiSpec
+import qualified Seal.Gateway.BuildSpec
 import qualified Seal.Vault.IdentityPathScopingFailSpec
 import qualified Seal.Vault.CommandsSpec
 import qualified Seal.IngestSpec
@@ -277,6 +279,7 @@ import qualified Seal.Agent.ImagesSpec
 import qualified Seal.Agent.StreamTimeoutSpec
 
 import qualified Seal.Agent.ContextTruncationSpec
+import qualified Seal.Agent.ContextWarningSpec
 import qualified Seal.ISA.DispatchSpec
 import qualified Seal.RepoDiscoverySpec
 import qualified Seal.ISA.IntegrationSpec
@@ -366,6 +369,7 @@ specs = do
   Seal.Gateway.MediaTypeSpec.spec
   Seal.Gateway.AttachmentsSpec.spec
   Seal.Gateway.AttachmentSettingsSpec.spec
+  Seal.Gateway.ContextSettingsSpec.spec
   Seal.AttachmentSpec.spec
   Seal.Gateway.ApiIntegrationSpec.spec
   Seal.Gateway.AgentIntegrationSpec.spec
@@ -485,6 +489,7 @@ specs = do
   Seal.Vault.ProvisionSpec.spec
   Seal.Setup.StateSpec.spec
   Seal.Gateway.SetupApiSpec.spec
+  Seal.Gateway.BuildSpec.spec
   Seal.Vault.IdentityPathScopingFailSpec.spec
   Seal.Vault.CommandsSpec.spec
   Seal.IngestSpec.spec
@@ -611,6 +616,7 @@ specs = do
   Seal.Agent.StreamTimeoutSpec.spec
 
   Seal.Agent.ContextTruncationSpec.spec
+  Seal.Agent.ContextWarningSpec.spec
   Seal.ISA.DispatchSpec.spec
   Seal.ISA.IntegrationSpec.spec
   Seal.ISA.Ops.HumanSpec.spec

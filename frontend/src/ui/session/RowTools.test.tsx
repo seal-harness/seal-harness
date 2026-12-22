@@ -5,7 +5,7 @@ import { RawJsonDialog } from './RawJsonDialog'
 import { StepsRow } from './StepsRow'
 
 const steps: Steps = {
-  kind: 'steps', key: 'steps-1-t1', sessionId: 's1', entry: '2', at: '', streaming: false, failed: 0, ms: null,
+  kind: 'steps', key: 'steps-1-t1', sessionId: 's1', entry: '2', at: '', streaming: false, failed: 0, ms: null, machine: null,
   ran: 'FILE_WRITE',
   steps: [{ key: '1-t1', name: 'WRITE_FILE', label: 'FILE_WRITE', input: 'a.txt', full: '{\n  "path": "a.txt",\n  "content": "line one\\nline two"\n}', anchor: 'tc-t1', entry: '1', result: 'ok', parts: [{ text: 'ok', more: null }], done: true, failed: false }],
 }

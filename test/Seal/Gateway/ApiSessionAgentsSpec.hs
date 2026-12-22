@@ -11,7 +11,9 @@ import Data.Text qualified as T
 import Data.Time (UTCTime(..), fromGregorian)
 import Data.Vector qualified as V
 import Network.HTTP.Types (methodGet)
+#if !defined(REMOTE_ONLY_UNTRUSTED)
 import Network.Wai (Application)
+#endif
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -134,7 +136,7 @@ spec = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
                 }
           pure (apiApp deps, sidTxt)
@@ -290,7 +292,7 @@ spec = do
         , adAgentRegistry    = fakeAgentRegH
             , adVault = fakeLockedVaultRuntime, adCanonicalOrigin = Nothing, adSetup = stubSetupDeps, adPaths = fakePaths
             , adWsHealth = pure (StreamHealth "up" 8081)
-            , adSecurityConfig = defaultSecurityConfig
+            , adSecurityConfig = pure (Right defaultSecurityConfig)
             , adMkSessionExec = Just (const (pure stubExec))
             , adAbortReg = testAbortReg
             , adCronStore = stubCronStore

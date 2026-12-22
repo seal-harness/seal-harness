@@ -72,8 +72,9 @@ test('a first run adds a repository, survives a rejected token, and names one it
   expect(names).toContain('github-pat')
 
   // ── The completion page, then into the app ─────────────────────────────
-  // The last repository could not be read, so leaving knowingly is offered
-  // instead of a plain Continue.
+  // The repository step is the last optional one, so the completion page is
+  // next. The last repository could not be read, so leaving knowingly is
+  // offered instead of a plain Continue.
   await page.getByRole('button', { name: /Continue anyway/ }).click()
   const check = page.getByRole('list', { name: 'Setup check' })
   await expect(check).toContainText('Set up.')

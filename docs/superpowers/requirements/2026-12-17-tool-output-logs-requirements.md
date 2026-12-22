@@ -56,7 +56,7 @@ Two processors are built in:
 | processor | bytes → bytes |
 |---|---|
 | `truncate` | Over the inline cap: the output's first cap bytes, plus the truncation marker today's cap writes. At or under the cap: unchanged. |
-| `agr` | Always run `agr` on the log file (it has its own small-file gating and passes small files through verbatim); when it returns a summary, append hints for digging further. |
+| `agr` | Over the inline cap: run `agr` on the log file, and when it returns a summary append hints for digging further. At or under the cap: unchanged. |
 
 **An operator can also supply their own processor**: a **command** — an
 executable with its arguments, written as a plain argv list — run with the log
@@ -228,9 +228,9 @@ inline as it is now.
 5. With the transform `["truncate"]` (the default), an output under the cap
    comes back inline in full, and one over the cap comes back as today's capped
    result with its truncation marker.
-6. With the transform `["agr"]`, `agr` is run on every output regardless of the
-   inline cap — `agr` does its own size gating, passing small files through
-   verbatim; when it returns a summary, hints to dig further follow.
+6. With the transform `["agr"]`, an output at or under the inline cap comes
+   back unchanged; one over the cap comes back as an `agr` summary of the file
+   with hints to dig further.
 7. The transform is a list in a config setting: an entry is either a built-in
    name (`truncate`, `agr`) or an argv list naming a command; the entries are
    applied in order, each receiving the previous one's output.

@@ -101,7 +101,7 @@ specWith sharedStateDir = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
                  }
           pure (apiApp deps)
@@ -190,7 +190,7 @@ specWith sharedStateDir = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
             }
           app = apiApp deps
@@ -269,7 +269,7 @@ specWith sharedStateDir = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
             }
           app = apiApp deps
@@ -398,7 +398,7 @@ specWith sharedStateDir = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
           }
         app' = apiApp deps
@@ -503,7 +503,7 @@ specWith sharedStateDir = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
           }
         app = apiApp deps
@@ -606,7 +606,7 @@ specWith sharedStateDir = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
           }
         app = apiApp deps
@@ -675,7 +675,7 @@ specWith sharedStateDir = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
           }
         app = apiApp deps
@@ -725,7 +725,7 @@ specWith sharedStateDir = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
           }
         app = apiApp deps

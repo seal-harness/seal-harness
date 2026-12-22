@@ -175,6 +175,52 @@ export function withLocalDefault(ms: readonly Machine[], defaultName: string | n
 }
 
 /**
+ * The creation half of the Machines page: create/test/pending-key/classify with
+ * NO UI selection state. The setup wizard composes this (it has no machine
+ * selection of its own) and `createMachinesPage` composes it with the selection
+ * Settings keeps.
+ *
+ * `reload` is the caller's machine-list reload, called after a create or a
+ * test (a test can record an OS). It is `() => Promise<void>` so the wizard can
+ * pass its own list's reload.
+ */
+export function createMachineWriter(ports: Ports, reload: () => Promise<void>) {
+  const refused = (message: string) => ({ ok: false as const, error: { kind: 'refused' as const, message } })
+  const after = async <T>(r: Result<T>) => {
+    if (r.ok || r.error.kind === 'unknown') await reload()
+    return r
+  }
+  return {
+    /**
+     * Create a machine. `taken` is the names already in use, so a duplicate is
+     * refused BEFORE anything is sent.
+     */
+    async create(f: MachineForm, taken: readonly string[]): Promise<Result<MachineDetail>> {
+      const problem = newMachineProblem(f, taken)
+      if (problem) return refused(problem)
+      return after(await createMachine(ports, newMachineBody(f)))
+    },
+    /** Mint a pending key. Nothing about the stored machine changes yet. */
+    createPendingKey: async (name: string): Promise<Result<PendingKey>> =>
+      createPendingMachineKey(ports, name),
+    /** Throw away a pending key the operator abandoned or replaced. */
+    discardPendingKey: async (name: string, token: string): Promise<Result<null>> =>
+      discardPendingMachineKey(ports, name, token),
+    /** The algorithm of a typed key path, for the ed25519 warning. */
+    classifyKey: (key: string): Promise<Result<string | null>> => classifyMachineKey(ports, key),
+    /** Reach the machine and learn what it is running (see MachinesPage.test). */
+    async test(name: string, passphrase?: KeyPassphraseSource, body?: TestMachineBody): Promise<Result<ConnectionTest>> {
+      const r = await apiTestMachine(ports, name, passphrase, body)
+      // A test can change the recorded OS, so re-read the list either way.
+      await reload()
+      return r
+    },
+  }
+}
+
+export type MachineWriter = ReturnType<typeof createMachineWriter>
+
+/**
  * The Machines page: the list, the chosen machine, and the changes to them.
  * After a change, or a change with no answer, the list is loaded again.
  */
@@ -194,6 +240,7 @@ export function createMachinesPage(ports: Ports) {
     return r
   }
   const refused = (message: string) => ({ ok: false as const, error: { kind: 'refused' as const, message } })
+  const writer = createMachineWriter(ports, () => list.reload())
   return {
     list,
     selection,
@@ -210,9 +257,7 @@ export function createMachinesPage(ports: Ports) {
     /** The machine as stored, for its form. */
     detail: (name: string) => getMachine(ports, name),
     async create(f: MachineForm): Promise<Result<MachineDetail>> {
-      const problem = newMachineProblem(f, names())
-      if (problem) return refused(problem)
-      const r = await after(await createMachine(ports, newMachineBody(f)))
+      const r = await writer.create(f, names())
       if (r.ok) selection.choose({ kind: 'item', id: r.value.name })
       return r
     },
@@ -229,26 +274,10 @@ export function createMachinesPage(ports: Ports) {
       return r
     },
     makeDefault: async (name: string): Promise<Result<null>> => after(await setDefaultMachine(ports, name)),
-    /** Mint a pending key. Nothing about the stored machine changes yet. */
-    createPendingKey: async (name: string): Promise<Result<PendingKey>> =>
-      createPendingMachineKey(ports, name),
-    /** Throw away a pending key the operator abandoned or replaced. */
-    discardPendingKey: async (name: string, token: string): Promise<Result<null>> =>
-      discardPendingMachineKey(ports, name, token),
-    /** The algorithm of a typed key path, for the ed25519 warning. */
-    classifyKey: (key: string): Promise<Result<string | null>> => classifyMachineKey(ports, key),
-    /**
-     * Reach the machine and learn what it is running. The result is reported to
-     * the caller rather than stored: a test is evidence for a decision the
-     * person is making right now, not a durable fact about the page. The
-     * discovered OS *is* stored, by the gateway, on the machine.
-     */
-    async test(name: string, passphrase?: KeyPassphraseSource, body?: TestMachineBody): Promise<Result<ConnectionTest>> {
-      const r = await apiTestMachine(ports, name, passphrase, body)
-      // A test can change the recorded OS, so re-read the list either way.
-      await list.reload()
-      return r
-    },
+    createPendingKey: writer.createPendingKey,
+    discardPendingKey: writer.discardPendingKey,
+    classifyKey: writer.classifyKey,
+    test: writer.test,
   }
 }
 

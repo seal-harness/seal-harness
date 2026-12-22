@@ -144,7 +144,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
       let h = probeHandle ref
           blockingOp = mkBlockingProbeOpcode ref
           reg = mkRegistry [blockingOp]
-      r <- runTestApp (dispatch reg h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) shortTimeoutConfig testAbortFlag (OpName "BLOCKING") (object []))
+      r <- runTestApp (dispatch reg h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) shortTimeoutConfig testAbortFlag Nothing (OpName "BLOCKING") (object []))
       case r of
         Left (ExecFailed msg) -> expectationFailure ("blocking opcode was killed by timeout: " <> T.unpack msg)
         Left other -> expectationFailure ("unexpected dispatch error: " <> show other)
@@ -167,7 +167,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
           reg = mkRegistry [askOp]
       resultVar <- newEmptyMVar
       _ <- forkIO $ do
-        r <- runTestApp (dispatch reg h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) shortTimeoutConfig testAbortFlag (OpName "ASK_HUMAN") (object ["question" .= ("what?" :: Text)]))
+        r <- runTestApp (dispatch reg h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) shortTimeoutConfig testAbortFlag Nothing (OpName "ASK_HUMAN") (object ["question" .= ("what?" :: Text)]))
         putMVar resultVar r
       threadDelay 100000  -- 100ms — let the dispatch register the ask
       ps <- pendingForSession store sid
@@ -188,27 +188,27 @@ spec = describe "Seal.ISA.Dispatch" $ do
     ref <- newIORef []
     let (h, op) = probe ref Untrusted
         reg = mkRegistry [op]
-    _ <- runTestApp (dispatch reg h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) defaultToolTimeoutConfig testAbortFlag (OpName "P") (object []))
+    _ <- runTestApp (dispatch reg h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "P") (object []))
     readIORef ref `shouldReturn` ["ack", "run"]
 
   it "Trusted: async then run (no ACK gate)" $ do
     ref <- newIORef []
     let (h, op) = probe ref Trusted
         reg = mkRegistry [op]
-    _ <- runTestApp (dispatch reg h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) defaultToolTimeoutConfig testAbortFlag (OpName "P") (object []))
+    _ <- runTestApp (dispatch reg h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "P") (object []))
     readIORef ref `shouldReturn` ["async", "run"]
 
   it "missing opcode -> OpNotFound" $ do
     ref <- newIORef []
     let (h, _) = probe ref Trusted
-    res <- runTestApp (dispatch (mkRegistry []) h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) defaultToolTimeoutConfig testAbortFlag (OpName "Z") (object []))
+    res <- runTestApp (dispatch (mkRegistry []) h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "Z") (object []))
     res `shouldBe` Left (OpNotFound (OpName "Z"))
 
   it "failed authorization -> Denied, never runs" $ do
     ref <- newIORef []
     let (h, base) = probe ref Trusted
         op = withAuthorize base (const (Left "nope"))
-    res <- runTestApp (dispatch (mkRegistry [op]) h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) defaultToolTimeoutConfig testAbortFlag (OpName "P") (object []))
+    res <- runTestApp (dispatch (mkRegistry [op]) h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "P") (object []))
     res `shouldBe` Left (Denied "nope")
     readIORef ref `shouldReturn` []
 

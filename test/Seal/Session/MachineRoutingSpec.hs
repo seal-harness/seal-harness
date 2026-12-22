@@ -81,12 +81,12 @@ spec = describe "WU-5 the session's routing reaches the dispatcher" $ do
 -- false@, so both machines must come from the file.
 withTwoMachines :: (SealPaths -> SecurityConfig -> IO ()) -> IO ()
 withTwoMachines = withMachinesToml twoMachinesToml
-  (defaultSecurityConfig { scUntrustedExec = Just (UntrustedExecFileConfig False) })
+  (defaultSecurityConfig { scUntrustedExec = Just (UntrustedExecFileConfig False False) })
 
 -- | The same machines with @allow_localhost = true@.
 withTwoMachinesLocal :: (SealPaths -> SecurityConfig -> IO ()) -> IO ()
 withTwoMachinesLocal = withMachinesToml twoMachinesToml
-  (defaultSecurityConfig { scUntrustedExec = Just (UntrustedExecFileConfig True) })
+  (defaultSecurityConfig { scUntrustedExec = Just (UntrustedExecFileConfig True False) })
 
 withMachinesToml :: Text -> SecurityConfig
                  -> (SealPaths -> SecurityConfig -> IO ()) -> IO ()

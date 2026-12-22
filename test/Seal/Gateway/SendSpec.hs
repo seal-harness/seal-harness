@@ -18,6 +18,7 @@ import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Monad (void, when)
+import Data.Text.IO qualified as TIO
 import Data.Aeson qualified as A
 import Data.Aeson ((.=))
 import Data.Aeson.Key (fromText)
@@ -28,6 +29,7 @@ import Data.Default (def)
 import Data.Foldable (for_)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
+import Data.List (elemIndex)
 import Data.Maybe (isJust, mapMaybe)
 import Data.Text.Encoding qualified as TE
 import Data.Text (Text)
@@ -98,7 +100,8 @@ import Seal.Security.Vault (VaultHandle)
 import Seal.TestHelpers.FakeRegistry (fakeRepoRegistryHandle)
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.SourceControl.AgentRegistry (mkAgentRegistryHandle)
-import Seal.Session.Lock (newReplyRegistry, newSessionLocks, sessionTurnInFlight, withSessionLock)
+import Seal.Handles.Channel (ChannelHandle (..), Deferral (..))
+import Seal.Session.Lock (newReplyRegistry, newSessionLocks, replySubscribe, sessionTurnInFlight, withSessionLock)
 import Seal.Tools.Exec.Abort (newSessionAbortRegistry, lookupOrCreateAbortFlag, isAborted, setSessionAbort)
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry)
 import Seal.Transcript.Conv (readConversation)
@@ -212,6 +215,15 @@ seedConversation paths sid n size =
           }
     itwRecordAndAck h (IndexedTranscriptWrite msgs entry)
 
+-- | A provider that reports a real token measurement, so the context-warning
+-- path has something to measure. @RecordingProvider@ reports @Usage 0 0@,
+-- which 'sefTokensUsed' treats as "never measured".
+newtype MeasuredProvider = MeasuredProvider Int
+
+instance Provider MeasuredProvider where
+  complete _ _ = pure (Right (CompletionResponse [CbText "ok"] StopEnd (Usage 7000 0)))
+  listModels _ = pure (Right [ModelId "llama3.2"])
+
 -- | A fake provider that always throws a synchronous exception. Used to
 -- test that the bracket-based idle broadcast fires even when the turn dies.
 data ThrowingProvider = ThrowingProvider
@@ -253,6 +265,101 @@ harnessStatus (BeActivity _ v) = do
   A.String status <- KeyMap.lookup (fromText "status") o
   pure status
 harnessStatus _ = Nothing
+
+-- | The kind of an activity event: @"harness-status"@, @"reply-delivered"@,
+-- @"tool-call"@, ...
+activityKind :: BrokerEvent -> Maybe T.Text
+activityKind (BeActivity _ v) = do
+  o <- asObject v
+  A.String k <- KeyMap.lookup (fromText "kind") o
+  pure k
+activityKind _ = Nothing
+
+-- | The content of a context-warning notice entry, when the event is one. A
+-- notice has no @direction@ key — that is what makes the frontend render it as
+-- a line Seal said rather than a transcript entry.
+contextNoticeOf :: BrokerEvent -> Maybe T.Text
+contextNoticeOf (BeEntryRecorded _ (A.Object o))
+  | Nothing <- KeyMap.lookup (fromText "direction") o
+  , Just (A.String i) <- KeyMap.lookup (fromText "id") o
+  , "context-warning-" `T.isPrefixOf` i
+  , Just (A.String c) <- KeyMap.lookup (fromText "content") o
+  = Just c
+contextNoticeOf _ = Nothing
+
+-- | Whether this event is a context-warning notice.
+isContextNotice :: BrokerEvent -> Bool
+isContextNotice = isJust . contextNoticeOf
+
+-- | Whether this event is the bracket's reply-delivered signal.
+isDelivered :: BrokerEvent -> Bool
+isDelivered e = activityKind e == Just "reply-delivered"
+
+-- | The bracket's order, stated once: the idle signal comes before the
+-- reply-delivered signal.
+idleBeforeReply :: [T.Text] -> Bool
+idleBeforeReply xs =
+  case (position "status:idle" xs, position "reply-delivered" xs) of
+    (Just a, Just b) -> a < b
+    _                -> False
+  where
+    position = elemIndex
+
+-- | Whether a transcript entry mentions the context warning anywhere in its
+-- payload. Used to prove the notice never reaches the model's own context.
+mentionsContextWarning :: EntryRecord -> Bool
+mentionsContextWarning e =
+  any ("% of the model's context window" `T.isInfixOf`) texts
+  where
+    texts = [ T.pack (show v) | v <- maybe [] pure (erUsage e) ]
+            <> [ T.pack (show v) | v <- Map.elems (erMeta e) ]
+
+-- | A harness for the context-warning tests: a broker whose events and a
+-- channel whose sends are both recorded, with an optional config file and
+-- model id.
+--
+-- The model MUST have a known window (the @llama3@ prefix gives 8192) or the
+-- warning is never considered, and the config file MUST set a low threshold
+-- and the usage override MUST exceed it, or the turn legitimately does not
+-- warn. Both are easy to get wrong silently.
+ctxWarnHarness
+  :: FilePath -> Maybe T.Text -> T.Text
+  -> IO ( IORef [BrokerEvent], IORef [T.Text], SendDeps, SealPaths, SessionId )
+ctxWarnHarness tmp mConfig model = do
+  let paths = SealPaths
+        { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+        , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+      sid = mkSid "20260701-150000-201"
+  createDirectoryIfMissing True (spConfig paths)
+  for_ mConfig $ \body ->
+    TIO.writeFile (spConfig paths </> "config.toml") body
+  let resolve _ = pure (Right
+        ( SomeProvider (MeasuredProvider 7000)
+        , ModelId model ))
+  baseDeps <- mkSendDepsWith paths resolve
+  tabsH <- newTabsHandle
+  broker <- newStreamBroker 10
+  eventsRef <- newIORef ([] :: [BrokerEvent])
+  _ <- subscribe broker sid (\e -> modifyIORef' eventsRef (e :)) (pure ())
+  sentRef <- newIORef ([] :: [T.Text])
+  let handle = ChannelHandle
+        { chLabel = "telegram"
+        , chSend = \t -> modifyIORef' sentRef (t :)
+        , chSendError = \_ -> pure ()
+        , chSendChunk = \_ -> pure ()
+        , chSendWithId = \_ -> pure Nothing
+        , chEditMessage = Nothing
+        , chDeleteMessage = Nothing
+        , chPrompt = \_ -> pure (Left Deferred)
+        , chPromptSecret = \_ -> pure (Left Deferred)
+        , chStreaming = False
+        , chReadSecret = pure Nothing
+        , chReceive = pure (Nothing, "")
+        , chLastChatId = pure Nothing
+        }
+  _ <- replySubscribe (sdReplies baseDeps) handle sid
+  let sendDeps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+  pure (eventsRef, sentRef, sendDeps, paths, sid)
 
 -- | A @turn@ activity as (turn id, state, outcome).
 turnFrame :: BrokerEvent -> Maybe (T.Text, T.Text, Maybe T.Text)
@@ -985,6 +1092,179 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           field _ _ = Nothing
       field "turnId" (sendOutcomeJsonForTurn "t_9" SendAssistant) `shouldBe` Just (A.String "t_9")
       field "turnId" (sendOutcomeJsonForTurn "t_9" (SendAnswer "yes")) `shouldBe` Nothing
+
+  -- Characterises the order inside the turn-end bracket, which existed before
+  -- the context warning was inserted. Its value is that it FAILS if that
+  -- insertion reorders the idle signal, the reply fan-out or the end-of-turn
+  -- hook. Written and green BEFORE the insertion.
+  describe "turn-end bracket ordering" $ do
+    it "signals idle, then reply-delivered, and fans the reply to a channel" $
+      withSystemTempDirectory "seal-bracket-order" $ \tmp -> do
+        let paths = SealPaths
+              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
+              , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
+            sid = mkSid "20260701-140000-201"
+        recorded <- newIORef ([] :: [CompletionRequest])
+        firstRef <- newIORef True
+        let resolve _ =
+              pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "llama3.2"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        broker <- newStreamBroker 10
+        eventsRef <- newIORef ([] :: [BrokerEvent])
+        _ <- subscribe broker sid (\e -> modifyIORef' eventsRef (e :)) (pure ())
+        -- sdBroker is Nothing by default in this harness, so it MUST be set:
+        -- otherwise no activity is ever delivered and the assertions below
+        -- would pass vacuously.
+        sentRef <- newIORef ([] :: [T.Text])
+        let handle = ChannelHandle
+              { chLabel = "telegram"
+              , chSend = \t -> modifyIORef' sentRef (t :)
+              , chSendError = \_ -> pure ()
+              , chSendChunk = \_ -> pure ()
+              , chSendWithId = \_ -> pure Nothing
+              , chEditMessage = Nothing
+              , chDeleteMessage = Nothing
+              , chPrompt = \_ -> pure (Left Deferred)
+              , chPromptSecret = \_ -> pure (Left Deferred)
+              , chStreaming = False
+              , chReadSecret = pure Nothing
+              , chReceive = pure (Nothing, "")
+              , chLastChatId = pure Nothing
+              }
+        _ <- replySubscribe (sdReplies baseDeps) handle sid
+        let sendDeps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+        seedSession paths sid
+        handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
+        -- reply-delivered is the bracket's last step, so its arrival means the
+        -- block ran to completion.
+        finished <- waitFor 5000000 (readIORef eventsRef) (any isDelivered)
+        finished `shouldBe` True
+        events <- reverse <$> readIORef eventsRef
+        -- The two bracketed signals, in emission order.
+        let labels = concatMap labelOf events
+            labelOf e = case harnessStatus e of
+              Just st -> ["status:" <> st]
+              Nothing -> maybe [] pure (activityKind e)
+        labels `shouldSatisfy` idleBeforeReply
+        -- And the reply reached the subscribed channel exactly once. Two
+        -- sends is correct: the reply, plus the cross-channel mirror of the
+        -- user's own message ("[web] hello"), which is existing behaviour.
+        sends <- readIORef sentRef
+        let replies = [ t | t <- sends, not ("[web]" `T.isPrefixOf` t) ]
+        length replies `shouldBe` 1
+  describe "the warning is once per session" $ do
+    it "says nothing on a second turn at the same size" $
+      withSystemTempDirectory "seal-ctx-once" $ \tmp -> do
+        (eventsRef, sentRef, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "llama3.2"
+        seedSession paths sid
+        handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
+        first <- waitFor 5000000 (readIORef eventsRef) (any isContextNotice)
+        first `shouldBe` True
+        -- The second turn must not warn again, however large the context is.
+        eventsBefore <- readIORef eventsRef
+        handleSend sendDeps sid Nothing "again" `shouldReturn` SendAssistant
+        -- Wait for the second turn to finish: its reply is a second send.
+        done <- waitFor 5000000 (readIORef sentRef)
+                  (\ts -> any ("% of the model's context window" `T.isInfixOf`) ts
+                           && length [t | t <- ts, not ("[web]" `T.isPrefixOf` t)] >= 2)
+        done `shouldBe` True
+        eventsAfter <- readIORef eventsRef
+        length (mapMaybe contextNoticeOf eventsAfter)
+          `shouldBe` length (mapMaybe contextNoticeOf eventsBefore)
+        -- And exactly one warning reached the channel, across both turns.
+        sends <- readIORef sentRef
+        length [ t | t <- sends, "% of the model's context window" `T.isInfixOf` t ] `shouldBe` 1
+
+  describe "a warning alongside an open question" $ do
+    -- Requirement 9: a warning must not disturb an open question. The ask and
+    -- the warning are separate sends down separate paths, and neither reads
+    -- the other's state — this pins that they coexist.
+    --
+    -- (A warning and an ASK_HUMAN cannot share ONE turn here: an open
+    -- question makes the next plain message an ANSWER, not a turn. The
+    -- requirement is that a warning never displaces a question, which is what
+    -- this asserts.)
+    it "leaves an open question answerable after a warning fires" $
+      withSystemTempDirectory "seal-ctx-ask" $ \tmp -> do
+        (eventsRef, _sentRef, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "llama3.2"
+        seedSession paths sid
+        handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
+        warned <- waitFor 5000000 (readIORef eventsRef) (any isContextNotice)
+        warned `shouldBe` True
+        -- Now a question opens on the session, as ASK_HUMAN leaves it.
+        registered <- newEmptyMVar
+        _ <- forkIO $ void (askHumanWithOptions (sdAskReply sendDeps) sid "which branch?"
+               [QuestionOption "main" "the default branch"] (\_ -> putMVar registered ()))
+        takeMVar registered
+        still <- pendingForSession (sdAskReply sendDeps) sid
+        length still `shouldBe` 1
+        -- And the warning's notice is still exactly one: opening the question
+        -- did not re-warn.
+        events <- readIORef eventsRef
+        length (mapMaybe contextNoticeOf events) `shouldBe` 1
+
+  describe "the context warning at turn end" $ do
+    it "warns on the web notice and to a subscribed channel, once" $
+      withSystemTempDirectory "seal-ctx-warn" $ \tmp -> do
+        (eventsRef, sentRef, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "llama3.2"
+        seedSession paths sid
+        handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
+        warned <- waitFor 5000000 (readIORef eventsRef) (any isContextNotice)
+        warned `shouldBe` True
+        events <- reverse <$> readIORef eventsRef
+        let notices = [ c | e <- events, Just c <- [contextNoticeOf e] ]
+        length notices `shouldBe` 1
+        case notices of
+          [c] -> c `shouldSatisfy` T.isInfixOf "Start a new session when you can"
+          _   -> pure ()
+        sends <- readIORef sentRef
+        length [ t | t <- sends, "% of the model's context window" `T.isInfixOf` t ]
+          `shouldBe` 1
+
+    it "does not persist the notice to the transcript" $
+      withSystemTempDirectory "seal-ctx-persist" $ \tmp -> do
+        (eventsRef, _, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "llama3.2"
+        seedSession paths sid
+        handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
+        warned <- waitFor 5000000 (readIORef eventsRef) (any isContextNotice)
+        warned `shouldBe` True
+        entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+        [ e | e <- entries, mentionsContextWarning e ] `shouldBe` []
+
+    it "does not warn below the threshold, on either surface" $
+      withSystemTempDirectory "seal-ctx-nowarn" $ \tmp -> do
+        (eventsRef, sentRef, sendDeps, paths, sid) <-
+          ctxWarnHarness tmp (Just "[context]\nwarn_at_percent = 100\n") "llama3.2"
+        seedSession paths sid
+        handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
+        finished <- waitFor 5000000 (readIORef eventsRef) (any isDelivered)
+        finished `shouldBe` True
+        events <- readIORef eventsRef
+        mapMaybe contextNoticeOf events `shouldBe` []
+        sends <- readIORef sentRef
+        length [ t | t <- sends, "% of the model's context window" `T.isInfixOf` t ]
+          `shouldBe` 0
+
+    it "does not warn for a model with no known window" $
+      withSystemTempDirectory "seal-ctx-unknown" $ \tmp -> do
+        (eventsRef, sentRef, sendDeps, paths, sid) <-
+          ctxWarnHarness tmp (Just "[context]\nwarn_at_percent = 1\n") "unlisted-model"
+        -- The SESSION's model decides the window, and 'seedSession' writes
+        -- "llama3.2" (window 8192). Write an unlisted model so the guard is
+        -- the thing under test rather than the fixture.
+        createDirectoryIfMissing True (sessionDir paths sid)
+        saveSessionMeta paths (SessionMeta sid "ollama" "unlisted-model" "web"
+          Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing
+          sampleTime sampleTime False False)
+        handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
+        finished <- waitFor 5000000 (readIORef eventsRef) (any isDelivered)
+        finished `shouldBe` True
+        events <- readIORef eventsRef
+        mapMaybe contextNoticeOf events `shouldBe` []
+        sends <- readIORef sentRef
+        length [ t | t <- sends, "% of the model's context window" `T.isInfixOf` t ]
+          `shouldBe` 0
 
   describe "handleSend idle broadcast on turn death" $ do
     it "broadcasts idle (not just thinking) when the provider throws a synchronous exception" $

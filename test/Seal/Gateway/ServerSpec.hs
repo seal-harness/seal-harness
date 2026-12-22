@@ -123,7 +123,7 @@ mkDeps = do
     , adPaths = fakePaths
     
     , adWsHealth = pure (StreamHealth "up" 8081)
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
     , adAbortReg = testAbortReg
     , adCronStore = stubCronStore

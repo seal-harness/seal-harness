@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE PatternSynonyms #-}
 -- | Load and save @config\/config.toml@ — the agent/operator-tunable runtime
 -- configuration ('RuntimeConfig'). Absent file decodes as
@@ -24,6 +25,11 @@ module Seal.Config.File
   , ToolTimeoutFileConfig (..)
   , AttachmentsFileConfig (..)
   , emptyAttachmentsFileConfig
+  , ContextFileConfig (..)
+  , defaultWarnAtPercent
+  , warnAtPercentBounds
+  , resolveContextThreshold
+  , contextSectionMalformed
   , LimitBounds (..)
   , unsentMbBounds
   , fileMbBounds
@@ -62,10 +68,11 @@ module Seal.Config.File
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Data.List.NonEmpty qualified as NonEmpty
+import Data.Maybe (fromMaybe)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
@@ -197,6 +204,10 @@ data RuntimeConfig = RuntimeConfig
     -- ^ Optional @[attachments]@ section: limits on files people attach
     -- to messages. Absent means the built-in limits apply. Changed only by
     -- a person (the settings route or the file), never by an opcode.
+  , rcContext :: Maybe ContextFileConfig
+    -- ^ Optional @[context]@ section: when to warn that a session's context
+    -- is nearly full. Absent means the built-in threshold applies. Changed
+    -- only by a person (the settings route or the file), never by an opcode.
   } deriving stock (Eq, Show)
 
 -- | The @[attachments]@ section. Every key is optional; an absent or
@@ -216,6 +227,29 @@ emptyAttachmentsFileConfig = AttachmentsFileConfig
   , afcMaxFileMb = Nothing
   , afcMaxFilesPerMessage = Nothing
   }
+
+-- | The @[context]@ section: when to warn that a session's context is nearly
+-- full. Every key is optional; an absent or out-of-range value means the
+-- built-in default ('resolveContextThreshold'). Changed only by a person (the
+-- settings route or the file), never by an opcode.
+data ContextFileConfig = ContextFileConfig
+  { cfcWarnAtPercent :: Maybe Int
+    -- ^ The percentage of the model's context window at or above which the
+    -- person is warned, once per session.
+  , cfcMalformed :: Bool
+    -- ^ The file held a @warn_at_percent@ that is not a whole number.
+    -- 'Toml.dioptional' demotes such a value to \"absent\", so
+    -- 'contextSectionMalformed' detects it and this records it, letting the
+    -- resolver warn without refusing the whole file.
+  } deriving stock (Eq, Show)
+
+-- | The built-in threshold: 80 percent of the context window.
+defaultWarnAtPercent :: Int
+defaultWarnAtPercent = 80
+
+-- | @warn_at_percent@: 1 to 100 percent.
+warnAtPercentBounds :: LimitBounds
+warnAtPercentBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 100 }
 
 -- | The allowed range of one setting, both ends included.
 data LimitBounds = LimitBounds
@@ -260,6 +294,70 @@ resolveAttachmentLimits cfg =
     (fileMb, fileWarn) = pick "max_file_mb" fileMbBounds (maxAttachmentBytes `div` (1024 * 1024)) (afcMaxFileMb sec)
     (files, filesWarn) = pick "max_files_per_message" filesPerMessageBounds maxAttachmentsPerMessage (afcMaxFilesPerMessage sec)
     (unsentMb, unsentWarn) = pick "max_unsent_mb_per_session" unsentMbBounds (maxUnsentBytesPerSession `div` (1024 * 1024)) (afcMaxUnsentMbPerSession sec)
+
+-- | The context-window warning threshold in effect, and a warning for a
+-- configured value that is out of range (that value falls back to the
+-- default). The same contract as 'resolveAttachmentLimits'.
+resolveContextThreshold :: RuntimeConfig -> (Int, [Text])
+resolveContextThreshold cfg =
+  case cfcWarnAtPercent sec of
+    _ | cfcMalformed sec ->
+          ( defaultWarnAtPercent
+          , [ "[context] warn_at_percent is not a whole number; using the default "
+              <> T.pack (show defaultWarnAtPercent) ] )
+    Nothing -> (defaultWarnAtPercent, [])
+    Just n
+      | n >= _limitBounds_min warnAtPercentBounds
+      , n <= _limitBounds_max warnAtPercentBounds -> (n, [])
+      | otherwise ->
+          ( defaultWarnAtPercent
+          , [ "[context] warn_at_percent = " <> T.pack (show n) <> " is outside "
+              <> T.pack (show (_limitBounds_min warnAtPercentBounds)) <> ".."
+              <> T.pack (show (_limitBounds_max warnAtPercentBounds))
+              <> "; using the default " <> T.pack (show defaultWarnAtPercent) ] )
+  where
+    sec = fromMaybe (ContextFileConfig Nothing False) (rcContext cfg)
+
+-- | 'True' when @[context]@ is present in the document but does not decode —
+-- a @warn_at_percent@ that is not a whole number.
+--
+-- 'Toml.dioptional' demotes exactly this case to \"absent\" (see
+-- 'Seal.Config.Migrate'), so presence has to be asked at the AST level, the
+-- same way that module does. An absent table, or one without the key, is NOT
+-- malformed: both are legitimate ways to say \"use the default\".
+contextSectionMalformed :: Toml.TOML -> Bool
+contextSectionMalformed toml
+  | not present = False   -- absent, or no warn_at_percent: use the default
+  | otherwise   = not (all isWhole values) || subTable
+  where
+    isWhole (Toml.AnyValue v) = case v of
+      Toml.Integer _ -> True
+      _              -> False
+    -- Every spelling tomland accepts for this key must be a whole number:
+    --
+    --   [context] warn_at_percent = 60   -> a pair inside the "context" table
+    --   context.warn_at_percent = 60     -> a two-piece key in 'tomlPairs'
+    --   [context.warn_at_percent] ...    -> the key became a sub-table
+    --
+    -- 'Seal.Config.Security' has the same multi-spelling problem for its own
+    -- sections, and asks it at the AST level for the same reason:
+    -- 'Toml.dioptional' would demote all of these to "absent".
+    pieces key = map Toml.unPiece (NonEmpty.toList (Toml.unKey key))
+    dotted   = [ pv | (key, pv) <- HashMap.toList (Toml.tomlPairs toml)
+                    , pieces key == ["context", "warn_at_percent"] ]
+    inTable  = [ pv | (piece, node) <- HashMap.toList (Toml.tomlTables toml)
+                    , Toml.unPiece piece == "context"
+                    , Toml.Leaf _ value <- [node]
+                    , (key, pv) <- HashMap.toList (Toml.tomlPairs value)
+                    , pieces key == ["warn_at_percent"] ]
+    -- @[context.warn_at_percent]@ makes the key a table where a number belongs.
+    -- In 'tomlTables' the map key is a 'Toml.Piece' and the node carries the
+    -- whole 'Toml.Key' as its prefix.
+    subTable = not (null [ () | (piece, Toml.Leaf prefix _) <- HashMap.toList (Toml.tomlTables toml)
+                              , Toml.unPiece piece == "context"
+                              , pieces prefix == ["context", "warn_at_percent"] ])
+    values  = dotted <> inTable
+    present = not (null values) || subTable
 
 -- | One @[providers.<label>]@ section: per-provider overrides.
 data ProviderConfig = ProviderConfig
@@ -428,6 +526,7 @@ defaultRuntimeConfig = RuntimeConfig
   , rcEmbedding        = Nothing
   , rcChannels         = Map.empty
   , rcAttachments      = Nothing
+  , rcContext          = Nothing
   }
 
 -- | The @[workdir]@ section: per-session workdir lifecycle. Every field
@@ -574,6 +673,15 @@ runtimeConfigCodec = RuntimeConfig
   <*> Toml.dioptional (Toml.table embeddingConfigCodec "embedding")       .= rcEmbedding
   <*> Toml.tableMap keyChannelIdBiMap (Toml.table channelConfigCodec) "channels" .= rcChannels
   <*> Toml.dioptional (Toml.table attachmentsConfigCodec "attachments") .= rcAttachments
+  <*> Toml.dioptional (Toml.table contextConfigCodec "context") .= rcContext
+
+-- | Bidirectional tomland codec for the @[context]@ section.
+contextConfigCodec :: Toml.TomlCodec ContextFileConfig
+contextConfigCodec = ContextFileConfig
+  <$> Toml.dioptional (Toml.int "warn_at_percent") .= cfcWarnAtPercent
+  -- Not a key in the file: it records a value the codec could not read, and
+  -- 'noteMalformedContext' sets it. Always False from the file itself.
+  <*> pure False
 
 -- | Bidirectional tomland codec for the @[attachments]@ section.
 attachmentsConfigCodec :: Toml.TomlCodec AttachmentsFileConfig
@@ -778,9 +886,23 @@ loadRuntimeConfig path = do
       contents <- TIO.readFile path
       pure $ case Toml.parse (preprocessToolOutputToml contents) of
         Left err   -> Left (Toml.unTomlParseError err)
-        Right toml -> case Toml.runTomlCodec runtimeConfigCodec (normalizeChannelsTable (normalizeProvidersTable toml)) of
-          Success cfg  -> Right (migrateLegacyChannels cfg)
-          Failure errs -> Left (Toml.prettyTomlDecodeErrors errs)
+        Right toml
+          | otherwise ->
+              case Toml.runTomlCodec runtimeConfigCodec (normalizeChannelsTable (normalizeProvidersTable toml)) of
+                Success cfg  -> Right (migrateLegacyChannels (noteMalformedContext toml cfg))
+                Failure errs -> Left (Toml.prettyTomlDecodeErrors errs)
+
+-- | Record in the resolved config that @[context]@ held a value that is not a
+-- whole number, so the resolver can warn about it.
+--
+-- Deliberately NOT a refusal: 'Toml.dioptional' demotes a mistyped value to
+-- \"absent\", which would make it look like no threshold was set at all — but
+-- rejecting the file would discard every other setting too. The
+-- @[attachments]@ precedent is to keep loading and warn, and this matches it.
+noteMalformedContext :: Toml.TOML -> RuntimeConfig -> RuntimeConfig
+noteMalformedContext toml cfg
+  | contextSectionMalformed toml = cfg { rcContext = Just (ContextFileConfig Nothing True) }
+  | otherwise = cfg
 
 -- | Save @cfg@ to @path@ atomically: write @path.tmp@, rename over @path@.
 -- The file is not chmod-restricted (config.toml is not secret material;

@@ -288,7 +288,7 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
             ]
       (tHandle, _) <- fakeIndexedTranscript
       -- Define the agent via dispatch (writes the file + auto-commits).
-      _ <- runTestApp (dispatch reg tHandle localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag (OpName "AGENT_DEF_WRITE")
+      _ <- runTestApp (dispatch reg tHandle localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "AGENT_DEF_WRITE")
                          (object
                            [ "id" .= ("worker" :: Text)
                            , "name" .= ("worker" :: Text)
@@ -298,7 +298,7 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
       -- The def file landed on disk.
       doesFileExist (cfgRoot </> "agents" </> "worker.md") `shouldReturn` True
       -- Start it via dispatch (async — returns SpawnInfo immediately).
-      rStart <- runTestApp (dispatch reg tHandle localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag (OpName "AGENT_START")
+      rStart <- runTestApp (dispatch reg tHandle localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "AGENT_START")
                             (object ["id" .= ("worker" :: Text), "goal" .= ("do work" :: Text)]))
       rStart `shouldSatisfy` isRight
       -- Async: the worker runs in a forked thread. Wait for it.

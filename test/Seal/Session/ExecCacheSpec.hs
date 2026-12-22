@@ -107,7 +107,7 @@ spec = describe "Seal.Session.ExecCache" $ do
           -- No machines.toml AND local execution off: nothing to run on, so
           -- the build fail-closes rather than silently running locally.
           brokenCfg = defaultSecurityConfig
-            { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+            { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
       e1 <- cachedSessionExec cache paths brokenCfg sidA deps (recordingRunner calls) Nothing Nothing
       execRoot e1 `shouldBe` "/nonexistent-workdir-fail-closed"
       -- The failed build was NOT cached; once a machine exists the same session
@@ -231,7 +231,7 @@ wsRoot = WorkspaceRoot "/srv/agent-workspace"
 -- take the machine from @machines.toml@.
 remoteSecCfg :: SecurityConfig
 remoteSecCfg = defaultSecurityConfig
-  { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+  { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
 
 -- | Write a @machines.toml@ naming one machine, with the given workspace.
 --

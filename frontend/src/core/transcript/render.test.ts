@@ -21,7 +21,7 @@ const step = (over: Record<string, unknown> = {}) => ({
 
 const steps = (count = 2, over: Partial<StepsRow> = {}): StepsRow => ({
   kind: 'steps', key: `st${next()}`, sessionId: 's1', entry: 'e1', at: '2026-11-30T14:02:01Z',
-  streaming: false, steps: Array.from({ length: count }, () => step() as never), failed: 0, ran: 'make', ms: 1000, ...over,
+  streaming: false, steps: Array.from({ length: count }, () => step() as never), failed: 0, ran: 'make', ms: 1000, machine: null, ...over,
 })
 
 const decision = (over: Partial<DecisionRow> = {}): DecisionRow => ({
@@ -158,6 +158,19 @@ describe('the rows the level never folds', () => {
         // Identical text: never folded means always emitted, never hidden.
         expect(found!.row).toBe(r)
       }
+    }
+  })
+
+  it("shows a notice Seal said, which carries no time and no entry, at every position", () => {
+    // Exactly what `notices.ts` builds for a `notice` frame (the context warning,
+    // the host-key adoption): kind 'message', from 'seal', at '' and no note flag.
+    const notice = msg('seal', { key: 'notice-ctx', from: 'seal', at: '', entry: null, text: "This session is at 24% of the model's context window." })
+    expect(notice.note).toBeUndefined()
+    const rows = [msg('you', { key: 'you1' }), notice, msg('agent', { key: 'a1' })]
+    for (const level of [1, 2, 3]) {
+      const found = at(rows, level).find((r) => r.row.key === 'notice-ctx')
+      expect(found, `a notice must show at position ${level}`).toBeDefined()
+      expect(found!.row).toBe(notice)
     }
   })
 

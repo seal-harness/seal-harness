@@ -77,6 +77,28 @@ spec = describe "Seal.Command.Serve wiring (source assertions, call-site scoped)
     it "kicks the warm non-blocking (via oprRefresh, never a blocking probe)" $
       src `shouldSatisfy` T.isInfixOf "oprRefresh probes"
 
+  -- Requirement 8. An out-of-range [context] threshold falls back to the
+  -- default, and the operator is told ONCE at boot, before any turn runs. No
+  -- test can run runServeMainInner, so the line is guarded here the same way
+  -- the two above are: scoped to its own call site.
+  describe "requirement 8: the [context] range warning is emitted at boot" $ do
+
+    it "logs each warning from resolveContextThreshold, and only that line does" $
+      -- The needle includes the application, so it finds the call site and not
+      -- the import line, which names the function too.
+      case firstLineContaining "resolveContextThreshold cfg" src of
+        Nothing -> expectationFailure "no resolveContextThreshold call found in Serve.hs"
+        Just line -> do
+          line `shouldSatisfy` T.isInfixOf "forM_"
+          line `shouldSatisfy` T.isInfixOf "WarningS"
+          line `shouldSatisfy` T.isInfixOf "logIO"
+          line `shouldSatisfy` T.isInfixOf "snd"
+
+    it "emits the warning before any turn can run: before runGateway" $
+      case (lineOf "resolveContextThreshold cfg" src, lineOf "runGateway " src) of
+        (Just warnAt, Just gwAt) -> warnAt `shouldSatisfy` (< gwAt)
+        _ -> expectationFailure "resolveContextThreshold or runGateway not found"
+
 -- ---------------------------------------------------------------------------
 -- helpers
 -- ---------------------------------------------------------------------------

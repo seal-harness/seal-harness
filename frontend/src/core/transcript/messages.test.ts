@@ -261,3 +261,133 @@ it('a message from today shows the time; one from an earlier day shows the date 
   expect(messageTime(new Date(2026, 10, 30, 21, 18).toISOString(), now)).toBe('2026-11-30 21:18')
   expect(messageTime('', now)).toBe('')
 })
+
+// ---------------------------------------------------------------------------
+// Issue #477: each tool call carries the machine it ran on, and a run of
+// calls is split into one block per machine so the name is stated once.
+// ---------------------------------------------------------------------------
+
+/** A response that asked for these tool calls. */
+const callsOut = (id: string, ...ids: string[]): WireEntry => ({
+  ...base,
+  id,
+  timestamp: '2026-11-30T14:02:00Z',
+  direction: 'response',
+  model: 'llama3.2',
+  payload: { content: ids.map((t) => ({ type: 'tool_use', id: t, name: 'SHELL', input: { command: 'true' } })) },
+})
+
+/** The request that answers them, carrying the machine each ran on. */
+const answers = (id: string, machines: Record<string, { name: string; ran: boolean }>, ...ids: string[]): WireEntry => ({
+  ...base,
+  id,
+  timestamp: '2026-11-30T14:03:00Z',
+  direction: 'request',
+  convLen: 3,
+  machines,
+  payload: { messages: [{ role: 'user', content: ids.map((t) => ({ type: 'tool_result', tool_use_id: t, content: 'ok' })) }] },
+})
+
+const blocks = (rows: ReturnType<typeof messageRows>) => rows.filter((r) => r.kind === 'steps')
+
+it('gives each tool block the machine its calls ran on', () => {
+  const rows = messageRows('s1', [
+    callsOut('1', 't1', 't2'),
+    answers('2', { t1: { name: 'local', ran: true }, t2: { name: 'local', ran: true } }, 't1', 't2'),
+  ])
+  expect(blocks(rows).map((b) => b.machine)).toEqual([{ name: 'local', ran: true }])
+})
+
+it('splits a run of calls when the machine changes, in order (A A B A -> three blocks)', () => {
+  const rows = messageRows('s1', [
+    callsOut('1', 't1', 't2'),
+    answers('2', { t1: { name: 'alpha', ran: true }, t2: { name: 'alpha', ran: true } }, 't1', 't2'),
+    callsOut('3', 't3'),
+    answers('4', { t3: { name: 'beta', ran: true } }, 't3'),
+    callsOut('5', 't4'),
+    answers('6', { t4: { name: 'alpha', ran: true } }, 't4'),
+  ])
+  expect(blocks(rows).map((b) => [b.machine?.name, b.steps.length])).toEqual([
+    ['alpha', 2],
+    ['beta', 1],
+    ['alpha', 1],
+  ])
+})
+
+it('gives a machine-less run no machine (null) and does not merge it with a machine run', () => {
+  const bare = (id: string, ...ids: string[]): WireEntry => ({
+    ...base, id, timestamp: '2026-11-30T14:03:00Z', direction: 'request', convLen: 3,
+    payload: { messages: [{ role: 'user', content: ids.map((t) => ({ type: 'tool_result', tool_use_id: t, content: 'ok' })) }] },
+  })
+  const rows = messageRows('s1', [
+    callsOut('1', 't1'),
+    bare('2', 't1'),
+    callsOut('3', 't2'),
+    answers('4', { t2: { name: 'local', ran: true } }, 't2'),
+  ])
+  expect(blocks(rows).map((b) => b.machine)).toEqual([null, { name: 'local', ran: true }])
+})
+
+it('a call that could not run keeps the name it asked for, marked as not run there', () => {
+  const rows = messageRows('s1', [
+    callsOut('1', 't1'),
+    answers('2', { t1: { name: 'forbidden', ran: false } }, 't1'),
+  ])
+  expect(blocks(rows).map((b) => b.machine)).toEqual([{ name: 'forbidden', ran: false }])
+})
+
+it('a failed alpha does not merge with one that really ran on alpha', () => {
+  const rows = messageRows('s1', [
+    callsOut('1', 't1'),
+    answers('2', { t1: { name: 'alpha', ran: false } }, 't1'),
+    callsOut('3', 't2'),
+    answers('4', { t2: { name: 'alpha', ran: true } }, 't2'),
+  ])
+  expect(blocks(rows).map((b) => [b.machine?.name, b.machine?.ran])).toEqual([
+    ['alpha', false],
+    ['alpha', true],
+  ])
+})
+
+it('the same call id in two turns takes its own turn machine', () => {
+  const rows = messageRows('s1', [
+    callsOut('1', 't1'),
+    answers('2', { t1: { name: 'alpha', ran: true } }, 't1'),
+    callsOut('3', 't1'),
+    answers('4', { t1: { name: 'beta', ran: true } }, 't1'),
+  ])
+  expect(blocks(rows).map((b) => b.machine?.name)).toEqual(['alpha', 'beta'])
+})
+
+it('a single call on a machine still gets its own block with that machine', () => {
+  const rows = messageRows('s1', [
+    callsOut('1', 't1'),
+    answers('2', { t1: { name: 'local', ran: true } }, 't1'),
+  ])
+  expect(blocks(rows).map((b) => b.machine?.name)).toEqual(['local'])
+})
+
+it('a transcript with no machine recorded renders as before (machine null)', () => {
+  const rows = messageRows('s1', [
+    callsOut('1', 't1', 't2'),
+    { ...base, id: '2', timestamp: '2026-11-30T14:03:00Z', direction: 'request', convLen: 3,
+      payload: { messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }, { type: 'tool_result', tool_use_id: 't2', content: 'ok' }] }] } },
+  ])
+  expect(blocks(rows).map((b) => [b.machine, b.steps.length])).toEqual([[null, 2]])
+})
+
+it('a machine that lands on the SAME request entry still shows (no stale cached row)', () => {
+  // A live update adds the machines map to the entry the reader is already
+  // looking at — the same object, so the per-entry pieces cache is a hit and
+  // the steps are the SAME Step objects. Only the machine differs. Reusing
+  // the cached row here would show the stale machine-less one.
+  const response = callsOut('1', 't1')
+  const request: WireEntry = {
+    ...base, id: '2', timestamp: '2026-11-30T14:03:00Z', direction: 'request', convLen: 3,
+    payload: { messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] }] },
+  }
+  expect(blocks(messageRows('s1', [response, request])).map((b) => b.machine)).toEqual([null])
+  request.machines = { t1: { name: 'local', ran: true } }
+  expect(blocks(messageRows('s1', [response, request])).map((b) => b.machine))
+    .toEqual([{ name: 'local', ran: true }])
+})

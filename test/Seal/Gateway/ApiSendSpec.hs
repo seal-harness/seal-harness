@@ -171,7 +171,7 @@ spec = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
             }
           app = apiApp deps
@@ -295,7 +295,7 @@ spec = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
             }
           app = apiApp deps
@@ -481,7 +481,7 @@ spec = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-            , adSecurityConfig = defaultSecurityConfig
+            , adSecurityConfig = pure (Right defaultSecurityConfig)
             , adMkSessionExec = Nothing
             , adAgentRegistry    = fakeAgentRegH
             }
@@ -624,7 +624,7 @@ spec = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
             }
           app = apiApp deps
@@ -768,7 +768,7 @@ spec = do
 , adIconCache = Nothing
 , adHealth = Nothing
 , adPartCache = Nothing
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
             }
           app = apiApp deps
