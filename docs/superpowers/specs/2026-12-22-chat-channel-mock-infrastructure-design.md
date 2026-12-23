@@ -24,13 +24,21 @@
 - **Round 7** (same model) — Designer **APPROVE**, Security **APPROVE**
   (re-verified rev 7 introduced no regression); CTO timed out; Architect has
   timed out in every round since round 2 (where it APPROVED rev 2).
+- **Round 8** (same model, five fresh reviewers on rev 7) — Product
+  **APPROVE**; Designer, Security, CTO **CHANGES REQUIRED**; Architect timed
+  out again (sixth consecutive round). Fifteen raw findings, twelve
+  distinct (Designer 5, Security 4, CTO 6; three of the CTO's overlap
+  Security's), all verified against source and fixed in this rev; Product
+  returned no findings.
 
-**Status**: rev 7 — **gate escalated to the operator**: at 7 rounds the gate
-has not formally passed (all five reviewers have not APPROVED rev 7).
-Designer and Security APPROVED rev 7 with no new findings; no round-7 finding
-contradicts a frozen requirement. Per the gate's proportionality rule, rounds
-5-7 produced only citation, count-line and dependency-list fixes — no open
-design question remains.
+**Status**: rev 8 — **gate escalated to the operator**: at 8 rounds the gate
+has not formally passed (all five reviewers have not APPROVED rev 8).
+Product APPROVED rev 7; no round-8 finding contradicts a frozen requirement,
+and every round-8 fix is a haddock sentence, a count line or a line anchor.
+Per the gate's proportionality rule, rounds 5-8 produced only citation,
+count-line and dependency-list fixes — no open design question remains.
+The operator's decision is whether to accept rev 8 as-is and move to the
+TDD plan.
 
 **Scope**: `seal-harness.cabal`, `src-chat-channels` (two constructors + their
 callers), `Seal.Command.Serve` (three call sites + one export), the `Makefile`
@@ -99,7 +107,7 @@ Counts: 7 IN SCOPE (all fixed in rev 4), 0 PRE-EXISTING, 0 CONSTRAINT CORRECTION
 | 8 | `Scope` line omits the `Makefile` and the recipe doc that §5 lists | Product note 1 | IN SCOPE | header fixed |
 | 9 | `openFreePort` is cited from the unexposed `.WithApplication` module; it is exported from `Network.Wai.Handler.Warp` — say so, since the same paragraph establishes the module is hidden | Product note 2 | IN SCOPE | §3.3: the export is named |
 | 10 | "`checkConfirmation` returns `Right ()` only for `Full`" — also for `mOp = Nothing` (`Loop.hs:867-869`) | Product note 3 | IN SCOPE | §3.3: qualified |
-| 11 | `cloneDepsForApiDeps` hardcodes `Clone.cdSshAgent = mkRealSshAgentHandle` (`API.hs:3237`), so `SETUP_REPO` on the test gateway spawns a real `ssh-agent` | Security F4 | PRE-EXISTING | one line in §6; not a Done-when violation |
+| 11 | `cloneDepsForApiDeps` hardcodes `Clone.cdSshAgent = mkRealSshAgentHandle` (`API.hs:3239`), so `SETUP_REPO` on the test gateway spawns a real `ssh-agent` | Security F4 | PRE-EXISTING | one line in §6; not a Done-when violation |
 | 12 | A `tgFlush` acked no-op would close the failed-turn durability residual | Designer 4 | NEW REQUIREMENT | **declined** — not requested; the scoping in §3.4 is honest |
 
 Counts: 10 IN SCOPE (all fixed in rev 5), 1 PRE-EXISTING, 0 CONSTRAINT
@@ -141,6 +149,29 @@ Counts: 9 IN SCOPE (all fixed in rev 6), 1 PRE-EXISTING, 0 CONSTRAINT CORRECTION
 
 Counts: 5 IN SCOPE (all fixed in rev 7), 0 PRE-EXISTING, 0 CONSTRAINT CORRECTION,
 0 NEW REQUIREMENT — 6 rows. Carried PRE-EXISTING items: §6 rows 8-12.
+
+---
+
+## Round-8 triage
+
+| # | Finding | Reviewer | Bucket | Action in rev 8 |
+|---|---|---|---|---|
+| 1 | `adSecurityConfig` is `IO (Either Text SecurityConfig)` (`API.hs:288`), not an `IORef` — the row cannot typecheck as written | CTO 1 | IN SCOPE | §3.3 table: `pure (Right secCfg)`, the value the in-tree harness writes (`ApiTestHarness.hs:700`) |
+| 2 | "Shared instances" says "exactly ten" then lists 11, and `adBackends` does not exist — `sdBackends` (`Send.hs:181`) is SendDeps-only | CTO 2 | IN SCOPE | §3.3: the backends dropped from the overlap list; the real overlap is the ten named |
+| 3 | `newBackends`' third argument (`EmbeddingBackend`) is never named, and `ProviderRuntime` has five fields (`Provider.hs:84-89`) of which the design names three | CTO 3, Security 2 | IN SCOPE | §3.3: `nullEmbeddingBackend` (`Embedding.hs:46`) named and fail-closed; `prOllamaReadiness = \_ -> pure RdPending` and `prCallCounter = newIORef 0` named |
+| 4 | §0.3's module enumeration omits five modules §3.3/§3.5 name (`Seal.Core.TurnEngine`, `Seal.Memory.Embedding`, `Seal.Vault.Commands`, `Seal.Security.Adoption`, `Seal.ISA.RepeatDetect`) and lists `Seal.Session.Store` twice under a "~35" header | CTO 4 | IN SCOPE | §0.3: list completed and de-duplicated; all five verified in the main library's exposed-modules (cabal `:138`, `:378`, `:339`, `:180`, `:375`) |
+| 5 | `API.hs:3237` is `cdVault`; `cdSshAgent = mkRealSshAgentHandle` is `:3239` | CTO 5, Security 4 | IN SCOPE | corrected in §6 row 10 and the round-4 triage row |
+| 6 | `Stream.hs:125-141` stops one line short of `sgAccessControl` (`:142`); the wildcard arm is `:272`, the no-Origin arm `:271`, and `:273` is the allowlist arm | CTO 6, Security 3 | IN SCOPE | §3.3: range `:125-143`; arms `:272` and `:271` |
+| 7 | §6 row 12 understates `handleMachineTest`: it makes real outbound egress (`probeHostKeys` → `ssh-keyscan`, `HostKeyAdoption.hs:134`) to a request-supplied host — not only a local `~/.seal/ssh-mux` write | Security 1 | IN SCOPE | §6 row 12 rewritten: the network egress named, mitigations (per-boot bearer token, loopback bind) beside it |
+| 8 | `tgoMaxTurns` has no documented meaning — its only stated effect is "writes `config.toml` when `Just`" | Designer 1 | IN SCOPE | §3.2: field doc names `rcMaxTurns` / `defaultMaxTurns` (200) and the clamp (`Config/File.hs:178-182`, `:593-601`) |
+| 9 | §3.4's normal-case bullet states the FIFO-flush guarantee with the per-session caveat only in the failed-turn bullet | Designer 2 | IN SCOPE | §3.4: the per-session scoping moved into the normal-case bullet |
+| 10 | §3.4 steers a failed-turn assertion at `recordApprovalEvidence`/`recordDenialEvidence` without saying `itwRecordAndAck` can throw (`TranscriptError`, `Handles/Transcript.hs:625-651`) | Designer 3 | IN SCOPE | §3.4: the throw and `tgTranscript`'s `[]`-for-missing-session behaviour stated |
+| 11 | `tgTranscript`'s field doc does not say it must be read after `tgAwaitTurn` | Designer 4 | IN SCOPE | §3.2: the field doc carries the ordering |
+| 12 | `TestExecLocal`'s name does not say it executes real untrusted opcodes in the test process | Designer 6 | IN SCOPE | §3.2: field doc says so at the type |
+| 13 | (verified, no defect) the §3.2 snippet, the 35/37 field tables, the Telegram/Signal enumerations, the deny-arm table, the access-control posture, the durability chain | Product 1-12, Designer 5 | — | confirmed; nothing to change |
+
+Counts: 12 IN SCOPE (all fixed in rev 8), 0 PRE-EXISTING, 0 CONSTRAINT
+CORRECTION, 0 NEW REQUIREMENT — 13 rows. Carried PRE-EXISTING items: §6 rows 8-12.
 
 ---
 
@@ -241,20 +272,24 @@ measurements say it does not need to be public:
 fix is one line (`visibility: public` on `seal-gateway-types`) and is called
 out here as the pre-authorised fallback. Rev 3 does not spend it.
 
-**Measured for the facade's own imports** (round-2 observation): all ~35
-main-library modules the facade imports are already in the main library's
-exposed-modules — `Seal.Gateway.{API,Send,Stream,Server,AccessControl,Setup,
-StreamBroker,Transcript,Config,Attachments}`, `Seal.Command.{Serve,Provider,Tab}`,
-`Seal.Config.{BootPlan,Security,Paths}`, `Seal.Session.{Store,Meta,Lock,ExecCache}`,
-`Seal.Tools.Exec.{FileExplorer,Abort,Remote,Types}`, `Seal.Handles.{Tab,Harness,AskReply}`,
-`Seal.Harness.{Tmux,Registry}`, `Seal.Providers.{Class,Registry,OllamaReadiness}`,
-`Seal.Core.Backends`, `Seal.Security.Policy`, `Seal.Git.Repo`,
-`Seal.SourceControl.{Registry,AgentRegistry}`, `Seal.Config.Machines`,
-`Seal.Tabs`, `Seal.Web.UiState`, `Seal.Logging.Logger`, `Seal.ISA.Registry`,
-`Seal.Session.Store`, `Seal.Ingest`, `Seal.Channels.Config`. Every one is in the
-main library's exposed-modules (`:145`, `:234`, `:241`, `:262`, `:277`, `:280`
-for the six round-6 named them; the rest were checked in round 2). No
-`exposed-modules` row is needed for any of them.
+**Measured for the facade's own imports** (round-2 observation, list
+completed in round 8): every main-library module the facade imports is already
+in the main library's exposed-modules — `Seal.Gateway.{API,Send,Stream,Server,
+AccessControl,Setup,StreamBroker,Transcript,Config,Attachments}`,
+`Seal.Command.{Serve,Provider,Tab}`, `Seal.Config.{BootPlan,Security,Paths,
+Machines}`, `Seal.Session.{Store,Meta,Lock,ExecCache}`,
+`Seal.Tools.Exec.{FileExplorer,Abort,Remote,Types}`,
+`Seal.Handles.{Tab,Harness,AskReply}`, `Seal.Harness.{Tmux,Registry}`,
+`Seal.Providers.{Class,Registry,OllamaReadiness}`, `Seal.Core.{Backends,
+TurnEngine}`, `Seal.Memory.Embedding`, `Seal.Security.{Policy,Adoption}`,
+`Seal.Vault.Commands`, `Seal.Git.Repo`,
+`Seal.SourceControl.{Registry,AgentRegistry}`, `Seal.Tabs`, `Seal.Web.UiState`,
+`Seal.Logging.Logger`, `Seal.ISA.{Registry,RepeatDetect}`, `Seal.Ingest`,
+`Seal.Channels.Config` — 49 modules, no duplicates. Every one is in the main
+library's exposed-modules (the round-8 five: cabal `:138`, `:378`, `:339`,
+`:180`, `:375`; the six round-6 named: `:145`, `:234`, `:241`, `:262`, `:277`,
+`:280`; the rest were checked in round 2). No `exposed-modules` row is needed
+for any of them.
 
 ---
 
@@ -437,6 +472,10 @@ data TestGateway = TestGateway
   , tgPaths        :: !SealPaths      -- ^ the temp tree; nothing under ~/.seal/
   , tgDeps         :: !ApiDeps        -- ^ escape hatch for direct assertions
   , tgSessions     :: !(IO [SessionMeta])
+  -- | read AFTER 'tgAwaitTurn' returns: the turn's acked writes are on disk by
+  --   then (§3.4). Reading early returns [], indistinguishable from a turn
+  --   that produced no entries (readTranscriptEntries returns [] for a
+  --   missing/invalid session, Transcript.hs:175-180).
   , tgTranscript   :: !(SessionId -> IO [Value])
   , tgAwaitTurn    :: !(IO (Maybe (SessionId, Either Text ())))
   }
@@ -445,13 +484,21 @@ withTestGateway :: TestGatewayOptions -> (TestGateway -> IO a) -> IO a
 
 data TestGatewayOptions = TestGatewayOptions
   { tgoScript         :: ![CompletionResponse]   -- ^ default []
-  , tgoUntrustedExec  :: !TestUntrustedExec      -- ^ default TestExecLocal (see §3.3)
-  , tgoMaxTurns       :: !(Maybe Int)            -- ^ default Nothing
+  , tgoUntrustedExec  :: !TestUntrustedExec      -- ^ default TestExecLocal, which
+                                --   EXECUTES real untrusted opcodes in the test
+                                --   process; TestExecDeny runs none (see §3.3)
+  , tgoMaxTurns       :: !(Maybe Int)            -- ^ default Nothing. When Just n,
+                                --   writes max_turns = n into config.toml
+                                --   (rcMaxTurns, Config/File.hs:178-182): the cap
+                                --   on tool-use iterations per turn, NOT a cap on
+                                --   turns. Nothing -> defaultMaxTurns = 200
+                                --   (Config/File.hs:593-601)
   , tgoTurnTimeoutUs  :: !Int   -- ^ default 10_000_000; bounds BOTH the
                                 --   tgAwaitTurn wait and the bind wait (§3.3)
   }
 
-data TestUntrustedExec = TestExecLocal | TestExecDeny   -- see §3.3
+data TestUntrustedExec = TestExecLocal | TestExecDeny   -- see §3.3: the Local
+                                                        -- arm executes real opcodes
 defaultTestGatewayOptions :: TestGatewayOptions
 ```
 
@@ -504,7 +551,10 @@ Every constructor the facade calls takes the facade's own `SealPaths` — so
 nothing resolves a real `~/.seal` (`resolveSealHome`, `Paths.hs:86-95`):
 `newBackends :: SealPaths -> ConfigRepo -> EmbeddingBackend -> IO Backends`
 (`Backends.hs:85`) builds skills, agent defs, memory and the cron store from
-`spConfig`/`spHome` (`:87-98`); `bCronStore` is that backends' store;
+`spConfig`/`spHome` (`:87-98`). Its third argument is
+`nullEmbeddingBackend` (`Embedding.hs:46`) — the no-op backend, the same value
+the in-tree harness passes (`ApiTestHarness.hs:528`) — so no engram subprocess
+and no network is reachable from a test gateway's memory search; `bCronStore` is that backends' store;
 `mkAgentRegistryHandle (sshAgentsDir paths)` (`Paths.hs:267-268`);
 `newUiStateHandle :: SealPaths -> IO UiStateHandle` (`Web/UiState.hs:135`)
 takes the same paths (as the table row `adUiState` shows); `newTabsHandle`,
@@ -575,7 +625,7 @@ one named, no ellipsis):
 | `adVault` | fake **unlocked** `VaultRuntime` (§3.5) |
 | `adPaths` | the temp paths |
 | `adWsHealth` | `pure (StreamHealth "up" port)` |
-| `adSecurityConfig` | `IORef` holding the written config |
+| `adSecurityConfig` | `pure (Right secCfg)` — the field is `IO (Either Text SecurityConfig)` (`API.hs:288`), the same value the in-tree harness writes (`ApiTestHarness.hs:700`) |
 | `adMkSessionExec` | `Just (\sid -> cachedSessionExec … (mkFakeRemoteRunner (Left ExecRemoteRequired)) …)` — see below (never `Nothing`) |
 | `adCanonicalOrigin` | `Just ("http://127.0.0.1:" <> tshow port)` |
 | `adSetup` | `stubSetupDeps` |
@@ -592,7 +642,11 @@ one named, no ellipsis):
 
 **`SendDeps` — 37 fields** (counted from `src/Seal/Gateway/Send.hs:172`):
 `sdPaths`, `sdVault` (same fake), `sdRepoReg`, `sdAgentReg`, `sdProvider`
-(`ProviderRuntime` over the fake vault + a fresh `Manager` + a call counter),
+(a five-field `ProviderRuntime`, `Provider.hs:84-89`: `prConfigPath =
+configRoot </> "config.toml"`, `prVault` = the same fake vault, `prManager` = a
+fresh `newManager defaultManagerSettings`, `prCallCounter = newIORef 0`,
+`prOllamaReadiness = \_ -> pure RdPending` — the literal shape the in-tree
+harness builds at `ApiTestHarness.hs:581`),
 `sdSession` (the **same** `SessionRuntime` as `adSessionRuntime`), `sdBackends`,
 `sdConfigRepo`, `sdPreprocess = emptyChain`, `sdRegistry = mkRegistry []`,
 `sdResolve` = the scripted resolver (§3.5), `sdAutonomy` (see below),
@@ -616,9 +670,10 @@ registries (`adRepoRegistry` / `sdRepoReg`, `adAgentRegistry` / `sdAgentReg`),
 the session runtime (`adSessionRuntime` / `sdSession`), the config repo
 (`adConfigRepo` / `sdConfigRepo`), the harness registry, the tab handle
 (`adTabsHandle` / `sdTabsHandle`), the abort registry (`adAbortReg` /
-`sdAbortReg`), the broker, and the backends. The remaining `SendDeps`-only
-fields (`sdAskReply`, `sdApprovals`, `sdReplies`, `sdLocks`, `sdRepeatReg`,
-`sdExecCache`, …) have **no `ApiDeps` counterpart**; the only route by which a
+`sdAbortReg`) and the broker — ten pairs. `sdBackends :: Backends`
+(`Send.hs:181`) is **SendDeps-only** (there is no `adBackends`), and the
+remaining `SendDeps`-only fields (`sdAskReply`, `sdApprovals`, `sdReplies`,
+`sdLocks`, `sdRepeatReg`, `sdExecCache`, …) have **no `ApiDeps` counterpart**; the only route by which a
 gateway request reaches them is the injected `adSend = Just sendDeps`, so a
 gateway-delivered ASK_HUMAN answer lands in the same `sdAskReply` the turn is
 blocked on by construction.
@@ -762,9 +817,11 @@ guard = StreamGuard { sgAllowedOrigins = []      -- accept any origin
                     , sgAccessControl = Just access }
 ```
 
-`StreamGuard` has exactly these six fields (`Stream.hs:125-141`);
-`sgAllowedOrigins = []` accepts any origin (`:273`) and a loop client sends no
-Origin at all (`:272`).
+`StreamGuard` has exactly these six fields (`Stream.hs:125-143`, the record
+closing at `:143`);
+`sgAllowedOrigins = []` takes the wildcard arm (`:272`) and a loop client sends
+no Origin at all (`:271`). (`:273` is the allowlist-membership arm, not the
+wildcard one.)
 
 ### 3.4 Observation: waiting on an observed condition
 
@@ -802,7 +859,11 @@ Origin at all (`:272`).
   - A **normally completing** turn writes a final acked response entry, which
     flushes every earlier async entry in the same queue (one FIFO queue, one
     daemon), so every entry a test would look for is on disk by the time
-    `tgAwaitTurn` returns.
+    `tgAwaitTurn` returns — **for the session that completed**. The queue and
+    its daemon are per **session** (`Handles/Transcript.hs:544-545`), so a
+    facade test with several sessions must not read that flush as covering
+    another session's entries: a flush in one session does not flush another.
+    (`tgAwaitTurn` hands back the `SessionId` it saw — assert on it.)
   - A turn that **fails or is aborted** may end with an async
     opcode-invocation entry still queued and no later acked write to flush it
     (`Dispatch.hs:153`/`:160` are written before the opcode runs). A test that,
@@ -812,8 +873,14 @@ Origin at all (`:272`).
     a successful untrusted result at `:314`; and the denial/approval evidence
     `recordApprovalEvidence`/`recordDenialEvidence` at `Agent/Loop.hs:967-993`,
     whose acked writes are `:987`/`:1013`) or retry `tgTranscript` briefly.
-    Note the queue is per **session**: a facade test with several sessions has
-    one daemon per session, so a flush in one session does not flush another.
+    Two caveats on that advice. `itwRecordAndAck` is not infallible: it
+    **throws** `TranscriptError` when the write daemon is dead or the ack times
+    out (`Handles/Transcript.hs:625-651`), and a failed turn is exactly when a
+    daemon can be dead or stuck — so a test asserting on a failed turn should
+    tolerate the read failing rather than assume it returns a short list. And
+    `tgTranscript` returns `[]` for a missing or invalid session
+    (`Gateway/Transcript.hs:175-180`), indistinguishable from a turn that
+    wrote nothing: pass the `SessionId` that `tgAwaitTurn` handed back.
     This is the one place the wait→read contract is weaker than "always", and
     it is called out rather than left to be found.
 - **The assertion keys (round-2 finding #6).** `readTranscriptEntries` returns
@@ -938,7 +1005,7 @@ frontend, `Seal.Command.Channel.hs`.
    mutates `PATH`; once `mkRealSignalChatTransportWith` exists the spec can be
    repointed and the shim deleted.
 10. **To file (round-4/5, PRE-EXISTING):** three sites hardcode the real
-    `ssh-agent` handle: `cloneDepsForApiDeps` (`API.hs:3237`, the
+    `ssh-agent` handle: `cloneDepsForApiDeps` (`API.hs:3239`, the
     `SETUP_REPO`/gateway path), `mkCloneDepsTurn` (`TurnEngine.hs:1214`, the
     turn path, reachable from untrusted git opcodes) and production's
     `Serve.hs:1053`. Not a stand-in platform, and it persists only into the
@@ -948,15 +1015,27 @@ frontend, `Seal.Command.Channel.hs`.
     `tgFlush`/acked-no-op would close the failed-turn durability residual in
     §3.4 outright. Not requested by the frozen requirements; recorded so the
     operator can see the option.
-12. **Inherited residuals that write `~/.seal/ssh-mux` (§3.3).** Two routes the
-    facade serves compose an ssh argv, which forces the `sshMuxBaseDir` CAF
-    (`Remote.hs:198-208`) even with the fake runner armed:
+12. **Inherited residuals: real ssh egress and `~/.seal/ssh-mux` (§3.3).**
+    Two routes the facade serves compose an ssh argv, which forces the
+    `sshMuxBaseDir` CAF (`Remote.hs:198-208`) even with the fake runner armed:
     - `handleMachineTest` (`POST /api/machines/:name/test`) hardcodes
       `mkRealRemoteRunner` (`API.hs:2977-2978`) and builds its config from the
-      request, so no `ApiDeps` seam can fence it;
+      request (`:2963`), so no `ApiDeps` seam can fence it. It does more than
+      write a local directory: `ensureTestHostKey` probes the request-supplied
+      host over a real `ssh-keyscan` (`HostKeyAdoption.hs:134`, `:196`) and
+      `probeMachineConnection` (`API.hs:2982`) then spawns a real `ssh` through
+      the runner — i.e. **unfenced network egress to an arbitrary host**, not
+      only a `~/.seal/ssh-mux` write. The mitigations are real and bound it:
+      the route needs the per-boot bearer token (`AccessControl.hs:354`) and
+      the gateway binds `127.0.0.1` only (`openFreePort` →
+      `bindRandomPortTCP "127.0.0.1"`), so only the test process itself can
+      reach it;
     - a test that adds a machine entry makes `machines.toml` non-empty, and any
-      subsequent ssh opcode composes an argv.
-    Both are pre-existing (`~/.seal/ssh-mux` is created by the CAF, not by this
-    design); recorded here so the "nothing new under `~/.seal/`" claim in the
-    requirements is read against the real surface. Fixing it means moving the
-    mux dir under `SealPaths` — a separate change.
+      subsequent ssh opcode composes an argv (and, through the same host-key
+      path, can egress).
+    Both are pre-existing (`~/.seal/ssh-mux` is created by the CAF, and the
+    `handleMachineTest` hardcode predates this design); recorded here so the
+    "nothing new under `~/.seal/`" and "reaches localhost only" claims in the
+    requirements are read against the real surface. Fixing it means routing
+    the host-key probe and the mux dir through `SealPaths` — a separate
+    change.
