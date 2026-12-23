@@ -558,7 +558,13 @@ and a custom llama.cpp instance with no address likewise `Nothing`).
    (`:64`), so no change there — a correction from the feasibility reviewer.
 1. `NAMES['llama-cpp'] = 'llama.cpp'`; `offerable` includes
    `'llama-cpp-instance'` beside `'ollama-instance'`; `RESERVED` picks up
-   `llama-cpp`.
+   `llama-cpp`. **And the Add-form's Provider `<option>` reads
+   "llama.cpp (another machine)"** (Done-when 1, plan-gate round 10):
+   `NewProviderEditor.tsx:66` is a ternary that currently falls through to
+   `providerLabel({ name: k })`, which for `k = 'llama-cpp-instance'` renders
+   the raw form value — the thing `NewProviderEditor.test.tsx:45` pins as never
+   shown. It gains a `LLAMA_CPP_INSTANCE → 'llama.cpp (another machine)'` arm
+   (design §7 names that exact string) and a test mirroring 45.
 2. `newProviderBody({type:'llama-cpp-instance', …})` → `{name, type:'llama-cpp',
    base_url, default_model}` and **no** `api_key` when the key box is empty;
    `newProviderProblem` accepts it with no key.
@@ -569,8 +575,8 @@ and a custom llama.cpp instance with no address likewise `Nothing`).
    the backend-fault row, not about a keyed provider whose vault is shut. A keyed
    llama.cpp with a locked vault already reads `"keyless"` from WU3 DoD 6's table
    and is already set up; there is nothing to surface as "needs its vault" because
-   a llama.cpp server works keyless by Decision 5 (scope round 5 — rebutted);
- **For a keyless-by-kind row only**, `providerPill` shows the readiness badge
+   a llama.cpp server works keyless by Decision 5 (scope round 5 — rebutted).
+   **For a keyless-by-kind row only**, `providerPill` shows the readiness badge
    before the `vault-locked` branch (design §7, test 50 — `type: 'llama-cpp'`).
    The reorder is **scoped**: every other provider keeps today's "Vault locked"
    first (`providers.ts:46`), or Constraint 6 would change what a vault-locked
@@ -584,9 +590,13 @@ and a custom llama.cpp instance with no address likewise `Nothing`).
 6. `hasAddress` is `True` for `llama-cpp`; clearing it sends `base_url: ''`;
    `changeProblem` refuses an empty address for a llama.cpp instance.
 7. `NewProviderEditor`: `custom`/`keyless`/`onChange`/`COPY` wired (design G3) —
-   Name/Address fields present, key field present for llama.cpp, `:9931`
-   placeholder. **And the Default model field is present and required** for
-   `llama-cpp-instance` (Done-when 1 enumerates four fields, not three):
+   `:45 custom` and `:19 COPY` gain the llama.cpp-instance entry; **`keyless`
+   (`:46`) and the `onChange` key-clear (`:64`) stay OLLAMA-only** (design
+   :830/:833 — a llama.cpp server may have a key, so its key field stays);
+   the option label at `:66` is DoD 1's; Name/Address fields present, key
+   field present for llama.cpp, `:9931` placeholder. **And the Default model
+   field is present and required** for `llama-cpp-instance` (Done-when 1
+   enumerates four fields, not three):
    `newProviderProblem`'s `!name || !address || !model` rule
    (`core/settings/providers.ts:129`) covers the new type, and a test asserts
    the form refuses an empty model and sends `default_model` when filled.
@@ -640,9 +650,12 @@ and a custom llama.cpp instance with no address likewise `Nothing`).
 picker lists the server's ids and choosing one sets the default model),
 **61** (`providerChoiceLabel` for a llama.cpp row with `ready` / `loading` /
 `ready-unknown`; and `usableProviders` includes it), **65** (the setup failure
-report names llama.cpp for a `llama-cpp` failure — `report.ts`) and **66**
+report names llama.cpp for a `llama-cpp` failure — `report.ts`), **66**
 (the wizard's llama.cpp address field renders `http://localhost:9931` as its
-value and saves it as `base_url` — the frozen baseline's "pre-filled").
+value and saves it as `base_url` — the frozen baseline's "pre-filled") and
+**74** (the Add-form's Provider `<option>` for `llama-cpp-instance` reads
+"llama.cpp (another machine)", never the raw form value —
+`NewProviderEditor.test.tsx`, mirroring its test 23a).
 
 **Notes**: the wizard keys on `card.id` (`ProviderCard` has no `type`); the
 Settings page keys on `p.type`. Both stated so they cannot drift.
