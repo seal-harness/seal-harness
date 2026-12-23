@@ -22,13 +22,15 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Seal.Config.Machines
-  ( MachineName, MachineRegistry (..), mkMachineName, resolveRegistryForSecurity )
+  ( MachineName, MachineRegistry (..), localMachineName, mkMachineName
+  , resolveRegistryForSecurity )
 import Seal.Config.Paths (SealPaths (..), machinesFilePath)
 import Seal.Config.Security
   ( SecurityConfig (..), UntrustedExecFileConfig (..), defaultSecurityConfig )
 import Seal.Core.Types (mkSystemSessionId)
+import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Session.Workdir
-  ( mkSessionExecFor, seUIOEnv )
+  ( mkSessionExecFor, seUIOEnv, seWorkspaceRoot )
 import Seal.SourceControl.Clone (stubCloneDeps)
 import Seal.Tools.Exec.Machine (rtSelectable, rtSession)
 import Seal.Tools.Exec.Remote (mkFakeRemoteRunner)
@@ -72,6 +74,20 @@ spec = describe "WU-5 the session's routing reaches the dispatcher" $ do
       rtSession routing `shouldBe` machine "alpha"
       -- Under allow_localhost = true, `local` joins the selectable set.
       show (rtSelectable routing) `shouldContain` "local"
+
+  it "a session recorded on local runs on local, not on the configured default" $
+    withTwoMachinesLocal $ \paths secCfg -> do
+      -- The fixture's machines.toml has default = "alpha", a remote machine.
+      -- A session that recorded `local` must still run locally: the machine it
+      -- recorded wins over the default.
+      exec <- mkSessionExecFor paths secCfg (mkSystemSessionId "s-route-4")
+                 stubCloneDeps (mkFakeRemoteRunner (Right "")) Nothing
+                 (Just localMachineName)
+      rtSession (uieMachines (seUIOEnv exec)) `shouldBe` localMachineName
+      -- Its workspace is the harness-local per-session workdir: not the
+      -- fail-closed sentinel, and not a path on the remote default.
+      let WorkspaceRoot root = seWorkspaceRoot exec
+      root `shouldBe` (spCache paths </> "workdirs" </> "s-route-4")
 
 -- ---------------------------------------------------------------------------
 -- Fixtures

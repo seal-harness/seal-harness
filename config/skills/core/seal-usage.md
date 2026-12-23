@@ -2,7 +2,7 @@
 id: seal-usage
 description: How to work inside a Seal Harness session — your cwd is a fresh isolated workspace; prefer it as your default; clone into `.`; operating outside the workdir is fine when the task calls for it but shouldn't be your default mode. Load this at the start of any session before touching files.
 created_at: 2026-07-24T00:00:00Z
-updated_at: 2026-12-06T00:00:00Z
+updated_at: 2026-12-23T00:00:00Z
 session: manual
 ---
 
@@ -20,6 +20,9 @@ path (resolved against the workdir) or an absolute one.
 
 ## Working rules
 
+- **Never `find` `/`, `/nix`, `/nix/store`, or any `/nix/store` ancestor.**
+  Those trees often hold hundreds of thousands of entries and exceed tool call
+  timeouts and fail.  Prefer `SEARCH_FILES` or `rg` on a specific directory.
 - **Batch independent calls.** When no call needs another's output, make
   them in the same turn.
 - **Call the tool.** Don't describe the action instead of taking it, and
