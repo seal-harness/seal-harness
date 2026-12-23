@@ -15,8 +15,7 @@ import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Channel.Caps (ChannelCaps (..))
 import Data.Default (def)
-import Seal.Channel.Cli (cliPromptReply, cliTurnError, interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
-import Seal.Agent.ContextTruncation (truncationPromptOptions)
+import Seal.Channel.Cli (cliTurnError, interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
 import Seal.Tools.Exec.Abort (AbortFlag, newAbortFlag)
@@ -195,17 +194,6 @@ spec = do
       aeMaxTurns env `shouldBe` 90
       -- The untrusted-execution environment is threaded into the env.
       aeUIOEnv env `seq` pure ()  -- type-level check: the field exists
-
-  describe "cliPromptReply" $ do
-    let opts = truncationPromptOptions
-    it "resolves 1/2 to Approve/Decline" $ do
-      cliPromptReply opts (Just "1") `shouldBe` "Approve"
-      cliPromptReply opts (Just "2") `shouldBe` "Decline"
-      cliPromptReply opts (Just "3") `shouldBe` "3"
-    it "leaves labels, free text and blank/EOF input alone" $ do
-      cliPromptReply opts (Just "Approve") `shouldBe` "Approve"
-      cliPromptReply opts (Just "something else") `shouldBe` "something else"
-      cliPromptReply opts Nothing `shouldBe` ""
 
   describe "cliTurnError" $ do
     it "does not double-prefix a TurnFailure report" $ do

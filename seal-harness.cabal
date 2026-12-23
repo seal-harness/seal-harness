@@ -343,7 +343,7 @@ library
         Seal.Agent.Injection
         Seal.Agent.StreamTimeout
 
-        Seal.Agent.ContextTruncation
+        Seal.Agent.ContextUsage
         Seal.Agent.ContextCompaction
         Seal.Agent.Images
         Seal.Agent.PromptParts
@@ -865,7 +865,7 @@ test-suite tests
         Seal.Transcript.ConvIndexReadSpec
         Seal.Agent.StreamTimeoutSpec
 
-        Seal.Agent.ContextTruncationSpec
+        Seal.Agent.ContextUsageSpec
         Seal.Agent.ContextCompactionSpec
         Seal.Agent.ContextWarningSpec
         Seal.Agent.ImagesSpec

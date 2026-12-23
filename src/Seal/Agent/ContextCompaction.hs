@@ -59,6 +59,12 @@ module Seal.Agent.ContextCompaction
     -- * Finalizing
   , CompactionResult (..)
   , finalizeCompaction
+    -- * Durable checkpoint entry
+  , Checkpoint (..)
+  , checkpointMessage
+  , checkpointMeta
+  , newestCheckpoint
+  , compactionSystemPrompt
     -- * Helpers
   , elideToolText
   ) where
@@ -74,15 +80,17 @@ import Data.Text qualified as T
 import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Encoding qualified as TLE
 
-import Seal.Agent.ContextTruncation
+import Seal.Agent.ContextUsage
   ( ImageCostModel (..), estimateTokenCount )
 import Seal.Agent.Injection
-  ( Author (..), MessageContext (..), classifyMessage )
+  ( Author (..), MessageContext (..), checkpointCloseLine,
+    checkpointOpenLine, classifyMessage )
 import Seal.Attachment (attachmentNote)
 import Seal.Core.Types (OpName (..), ToolCallId (..))
+import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), MessageOrigin (..), Role (..)
-  , ToolResultPart (..), noImageData )
+  , ToolResultPart (..), noImageData, textMsg )
 
 -- ---------------------------------------------------------------------------
 -- Configuration
@@ -880,6 +888,78 @@ finalizeCompaction cfg plan freshSummary =
     original = _compactionPlan_originalTokens plan
     savings = original - projected
     minimumSavings = max 0 (_compactionConfig_minimumSavingsTokens cfg)
+
+-- ---------------------------------------------------------------------------
+-- Durable checkpoint entry
+-- ---------------------------------------------------------------------------
+
+-- | A checkpoint as persisted in an @EKCompaction@ entry's @erMeta@: the
+-- rendered summary, how many messages this checkpoint folded, and the
+-- conversation index where the verbatim tail begins.
+data Checkpoint = Checkpoint
+  { cpSummary :: !Text
+  , cpFolded :: !Int
+  , cpKeptFrom :: !Int
+  } deriving stock (Eq, Show)
+
+-- | The three-line user-role checkpoint message the model sees in place of the
+-- folded history. It is bracketed by the injection markers so the harness can
+-- recognise it as its own on later reads.
+checkpointMessage :: Text -> Int -> Message
+checkpointMessage summary folded =
+  textMsg User (T.intercalate "\n"
+    [ checkpointOpenLine <> tshow folded <> " messages summarized]"
+    , summary
+    , checkpointCloseLine
+    ])
+
+-- | The @erMeta@ payload written on the @EKCompaction@ entry.
+checkpointMeta :: Checkpoint -> Map Text Value
+checkpointMeta cp = Map.fromList
+  [ ("checkpoint.summary", A.toJSON (cpSummary cp))
+  , ("checkpoint.folded", A.toJSON (cpFolded cp))
+  , ("checkpoint.keptFrom", A.toJSON (cpKeptFrom cp))
+  ]
+
+-- | The newest valid checkpoint in the entry stream. A malformed entry, an
+-- entry with an out-of-range @keptFrom@, or an older build's empty @erMeta@ is
+-- ignored: the session behaves as if it had no checkpoint.
+newestCheckpoint :: [EntryRecord] -> Int -> Maybe Checkpoint
+newestCheckpoint entries priorLen =
+  case [ cp
+       | e <- reverse entries
+       , erKind e == EKCompaction
+       , Just cp <- [checkpointFromMeta (erMeta e)]
+       , cpKeptFrom cp >= 0
+       , cpKeptFrom cp <= priorLen
+       ] of
+    (cp : _) -> Just cp
+    [] -> Nothing
+
+checkpointFromMeta :: Map Text Value -> Maybe Checkpoint
+checkpointFromMeta meta = do
+  summary <- case Map.lookup "checkpoint.summary" meta of
+    Just (A.String t) | not (T.null (T.strip t)) -> Just t
+    _ -> Nothing
+  folded <- lookupInt "checkpoint.folded"
+  keptFrom <- lookupInt "checkpoint.keptFrom"
+  if folded < 0 || keptFrom < 0
+    then Nothing
+    else Just (Checkpoint summary folded keptFrom)
+  where
+    lookupInt key = case Map.lookup key meta of
+      Just v -> case A.fromJSON v of
+        A.Success n -> Just (n :: Int)
+        A.Error _ -> Nothing
+      Nothing -> Nothing
+
+-- | The fixed system prompt for the auxiliary summarizer call. The detailed
+-- chunk instructions and schema ride in the user prompt.
+compactionSystemPrompt :: Text
+compactionSystemPrompt =
+  "You write durable, compact checkpoints of a conversation so another model \
+  \can continue the work. Follow the supplied schema exactly. Do not call \
+  \tools and do not add prose outside the <state_snapshot> block."
 
 -- ---------------------------------------------------------------------------
 -- Small shared helpers

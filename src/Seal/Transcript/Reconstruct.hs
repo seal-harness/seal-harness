@@ -35,6 +35,7 @@ module Seal.Transcript.Reconstruct
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson (Value (..), object, (.=))
+import Data.Aeson qualified as A
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -144,7 +145,7 @@ reconstruct conv = go 0 Nothing
           in entry : go end mEnv es
         EKCompaction ->
           let end = erConvLen e
-              entry = toEntry end e Request Nothing Null
+              entry = toEntry end e Request Nothing (compactionPayload e)
           in entry : go end mEnv es
 
 -- | The effective envelope at a request entry. The first request has no
@@ -218,6 +219,29 @@ responsePayload mEnv msgs e = object
   , "stop"     .= erStop e
   , "durationMs" .= erDurationMs e
   ]
+
+-- | A compaction entry's payload: the rendered checkpoint summary, how many
+-- messages this checkpoint folded, and the conversation index where the
+-- verbatim tail starts. An entry with no valid @checkpoint.*@ metadata (an
+-- older build's entry) stays @Null@.
+compactionPayload :: EntryRecord -> Value
+compactionPayload e =
+  case (summary, folded, keptFrom) of
+    (Just s, Just f, Just k) ->
+      object ["compaction" .= object
+        [ "summary" .= s, "folded" .= f, "keptFrom" .= k ]]
+    _ -> Null
+  where
+    summary = case Map.lookup "checkpoint.summary" (erMeta e) of
+      Just (String t) | not (T.null (T.strip t)) -> Just t
+      _ -> Nothing
+    folded = readInt "checkpoint.folded"
+    keptFrom = readInt "checkpoint.keptFrom"
+    readInt key = case Map.lookup key (erMeta e) of
+      Just v -> case A.fromJSON v of
+        A.Success n -> Just (n :: Int)
+        A.Error _ -> Nothing
+      Nothing -> Nothing
 
 -- | A harness turn's payload: the conversation lines added since the prior
 -- turn (the harness's input/output as messages), plus the harness name and
@@ -370,7 +394,7 @@ reconstructStreaming convPath idxPath entries = do
           pure (entry : rest)
         EKCompaction -> do
           let end = erConvLen e
-              entry = toEntry end e Request Nothing Null
+              entry = toEntry end e Request Nothing (compactionPayload e)
           rest <- go hs lc end mEnv es
           pure (entry : rest)
 
@@ -473,7 +497,7 @@ reconstructStreamingPage convPath idxPath entries startEntry limit = do
           pure (entry : rest)
         EKCompaction -> do
           let end = erConvLen e
-              entry = toEntry end e Request Nothing Null
+              entry = toEntry end e Request Nothing (compactionPayload e)
           rest <- go hs lc end mEnv es
           pure (entry : rest)
 

@@ -133,7 +133,7 @@ export type PreambleRow = {
    * away. Set where the row is built, from the branch it came from — never echoed
    * from transcript data.
    */
-  what?: 'system' | 'tools' | 'skill'
+  what?: 'system' | 'tools' | 'skill' | 'compaction'
 }
 
 /**
@@ -214,6 +214,17 @@ function toolsSummary(names: readonly string[]): string {
 
 function preambleRow(m: Message, e: WireEntry): PreambleRow | null {
   const base = { kind: 'preamble' as const, key: m.id, entry: e.id, at: e.timestamp, streaming: false as const }
+  if (m.compaction) {
+    const first = m.compaction.summary.split('\n').find((l) => l.trim()) ?? ''
+    return {
+      ...base,
+      title: `Conversation checkpoint \u2014 ${m.compaction.folded} messages summarized`,
+      summary: oneLine(first),
+      body: m.compaction.summary,
+      mono: false,
+      what: 'compaction',
+    }
+  }
   for (const b of m.blocks) {
     if (b.collapsedText !== undefined) {
       const first = b.collapsedText.split('\n').find((l) => l.trim()) ?? ''
@@ -240,7 +251,7 @@ function skillRow(m: Message, e: WireEntry, call: { input: unknown; result?: str
 const forkOf = (e: WireEntry): { forkAt?: number } => (e.convLen !== null ? { forkAt: e.convLen } : {})
 
 function toRow(m: Message, e: WireEntry, sessionId: string, origin: MessageOrigin | undefined): MessageRow | PreambleRow | null {
-  if (m.id === `${e.id}-sys` || m.id === `${e.id}-tools`) return preambleRow(m, e)
+  if (m.compaction || m.id === `${e.id}-sys` || m.id === `${e.id}-tools`) return preambleRow(m, e)
   const text = textOf(m, e)
   const at = e.timestamp
   if (m.id === `${e.id}-user`) {

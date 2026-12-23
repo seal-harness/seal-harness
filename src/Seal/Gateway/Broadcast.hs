@@ -453,8 +453,7 @@ broadcastMachinesChanged mBroker =
 -- direct delegate (no broadcast, no overhead).
 --
 -- All other 'ChannelCaps' fields ('ccSend', 'ccShowHuman',
--- 'ccPromptSecret', 'ccStreaming', 'ccTruncationApproval',
--- 'ccRecordTruncationOutcome') are passed
+-- 'ccPromptSecret', 'ccStreaming') are passed
 -- through unchanged.
 wrapCapsForAskStatus :: Maybe StreamBroker -> SessionId -> ChannelCaps -> ChannelCaps
 wrapCapsForAskStatus mBroker sid caps =

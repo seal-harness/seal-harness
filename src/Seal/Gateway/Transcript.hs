@@ -998,6 +998,7 @@ rewritePayload preserveSchemas val dir =
                <> passthrough (k "toolChoice")
                <> passthrough (k "maxTokens")
                <> passthrough (k "approval")
+               <> passthrough (k "compaction")
                -- GATE 4 of 4: pass the failure payload through. Without
                -- this the entry survives the filter and arrives with an
                -- empty payload -- the row renders, but blank.

@@ -73,17 +73,16 @@ spec = describe "Seal.Transcript.TurnFailure" $ do
       let outer = toException (TranscriptError "writer died" (Just inner))
       tfCause (classify (Just inner) outer "r") `shouldBe` CauseUnicode
 
-  describe "unattended truncation refusal cause" $ do
-    let f = TurnFailure (headlineFor CauseTruncationUnattended) CauseTruncationUnattended "abc12345"
+  describe "context too large cause" $ do
+    let f = TurnFailure (headlineFor CauseContextTooLarge) CauseContextTooLarge "abc12345"
     it "round-trips through causeWire/parseCause" $ do
-      causeWire CauseTruncationUnattended `shouldBe` "truncation-unattended"
-      parseCause "truncation-unattended" `shouldBe` CauseTruncationUnattended
-      parseCause (causeWire (tfCause f)) `shouldBe` CauseTruncationUnattended
-    it "names the fixed refusal sentence and cause" $ do
-      tfHeadline f `shouldBe`
-        "Request not sent: the context window is full and no person is available to approve dropping older messages."
-      renderCause CauseTruncationUnattended `shouldBe` "context truncation requires approval"
-      renderForUser f `shouldSatisfy` T.isInfixOf "Request not sent"
+      causeWire CauseContextTooLarge `shouldBe` "context-too-large"
+      parseCause "context-too-large" `shouldBe` CauseContextTooLarge
+      parseCause (causeWire (tfCause f)) `shouldBe` CauseContextTooLarge
+    it "names the fixed headline and cause" $ do
+      tfHeadline f `shouldBe` "the conversation is too large for the model"
+      renderCause CauseContextTooLarge `shouldBe` "context window exceeded"
+      renderForUser f `shouldSatisfy` T.isInfixOf "too large"
 
   describe "constraint 1 — no secret reaches any rendered surface" $ do
     let leaky = ioEx "provider said: api_key=sk-live-abc123 at /Users/zoe/.seal/keys/x"

@@ -232,7 +232,7 @@ spec = describe "Seal.Agent.ContextCompaction" $ do
   describe "verbatim user messages" $ do
     it "keeps human messages, drops harness injections and tool-only messages" $ do
       let cfg = defaultCompactionConfig { _compactionConfig_maxVerbatimUserChars = 2000 }
-          injection = Message User [CbText (injectionMarker InTruncationNotice)]
+          injection = Message User [CbText (injectionMarker InIdleWake)]
           toolOnly = mkToolResult "tc1" "output" False
           human = mkUser "please fix the bug"
       selectVerbatimUserMessages cfg [injection, toolOnly, human]

@@ -35,9 +35,6 @@ module Seal.Core.TurnEngine
   , loadSessionMeta
   , broadcastSessionEntries
   , announceContextWarning
-  , truncationPromptTimeoutUs
-  , wiredQualifyingCaps
-  , qualifiesForTruncationApproval
   ) where
 
 import Control.Exception (SomeException, bracket, catch, throwIO)
@@ -57,7 +54,6 @@ import Data.Time (UTCTime, getCurrentTime)
 import Network.HTTP.Client (Manager)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Random (randomRIO)
-import System.Timeout (timeout)
 
 import Seal.Agent.Def.Backend qualified as Def
 import Seal.Agent.Def.Types (adSystem, AgentDef (..))
@@ -72,7 +68,7 @@ import Seal.Agent.Runtime.Delegation
 import Seal.Agent.Runtime.Delegation.Worker
   (mkDelegateWorker, DelegationWorkerDeps (..), resolveChildProvider)
 import Seal.Agent.Runtime.Registry (hasRunningChildren)
-import Seal.Channel.Caps (ChannelCaps (..), TruncationDecision (..), opcodeCaps)
+import Seal.Channel.Caps (ChannelCaps)
 import Seal.Command.Provider (ProviderRuntime (..), resolveDefProvider)
 import Seal.Config.File
   ( RuntimeConfig, defaultRetrievalMaxScanBytes, defaultMaxTurns, loadRuntimeConfig
@@ -105,9 +101,8 @@ import Seal.Gateway.Broadcast
 
 import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, markContextWarned, takeNewEntries)
 import Seal.Gateway.Transcript (readTranscriptEntries, sessionEntryFactsFast, SessionEntryFacts (..), showIso)
-import Seal.Agent.ContextTruncation
-  ( ContextOccupancy (..), contextWarning, renderContextWarning
-  , isTruncationApproved, truncationOutcomeNotice )
+import Seal.Agent.ContextUsage
+  ( ContextOccupancy (..), contextWarning, renderContextWarning )
 import Seal.Providers.ContextWindow (modelContextWindow)
 import Seal.Handles.AskReply (ApprovalCache)
 import Seal.Handles.Tab (TabKind (KindAi))
@@ -118,7 +113,7 @@ import Seal.Handles.Transcript
   , itwLastFailure
   , itwRecordAndAck, itwReadConversation, IndexedTranscriptWrite (..)
   , TranscriptError (..), completionHarnessTag, pendingCompletionCount
-  , readAndClearCompletions, recordSessionNoticeEntry )
+  , readAndClearCompletions )
 import Seal.Session.Log (appendSessionLog)
 import Seal.Harness.Id (newHarnessId, harnessIdToText)
 import Seal.Harness.Registry (HarnessRegistry)
@@ -150,7 +145,7 @@ import Seal.ISA.Ops.Skills
 import Seal.ISA.Ops.Cron (cronManageOp)
 import Seal.ISA.Opcode (Opcode, OpResult (..), localBackend, opName, orIsError)
 import qualified Seal.ISA.Registry as ISA
-import Seal.Logging.Exceptions (catchSyncIO, withExceptionLoggingRef)
+import Seal.Logging.Exceptions (withExceptionLoggingRef)
 import Seal.Transcript.TurnFailure
   ( FailureCause (..), TurnFailure (..), classify, failureDetail, renderForChat
   , renderForLog, renderForUser )
@@ -871,42 +866,6 @@ metaCacheEnvFor td paths eSecCfg = do
         }
       _ -> Nothing
 
--- | How long the truncation approval prompt waits for an answer before
--- treating no response as a decline. Shared with the host-key confirmation
--- timeout.
-truncationPromptTimeoutUs :: Int
-truncationPromptTimeoutUs = 120 * 1000000
-
--- | Wire the per-request truncation approval gate onto an interactive
--- session's caps: prompt with the given timeout (timeout maps to
--- 'TruncationDeclined'), and record each outcome durably before returning.
--- The timeout parameter is explicit so tests can use a short one.
-wiredQualifyingCaps
-  :: Int
-  -> IndexedTranscriptHandle
-  -> ChannelCaps
-  -> (Text -> IO ())
-  -> ChannelCaps
-wiredQualifyingCaps timeoutUs tHandle ask showLine =
-  ask
-    { ccTruncationApproval = \prompt -> do
-        r <- catchSyncIO (timeout timeoutUs (ccPrompt ask prompt)) Nothing
-        pure $ case r of
-          Just reply | isTruncationApproved reply -> TruncationApproved
-          _                                      -> TruncationDeclined
-    , ccRecordTruncationOutcome = \decision -> do
-        recordSessionNoticeEntry tHandle decision
-        catchSyncIO (showLine (truncationOutcomeNotice decision)) ()
-    }
-
--- | Which sessions may ask a person about truncation: top-level sessions
--- with a person on an interactive channel (never nested children, /bg or cron).
-qualifiesForTruncationApproval :: SessionMeta -> Bool
-qualifiesForTruncationApproval meta =
-  case smParent meta of
-    Just _  -> False
-    Nothing -> smChannel meta `notElem` ["bg", "cron"]
-
 runTurnBody
   :: TurnDeps -> TurnAdapter -> SessionMeta -> Maybe MessageSource -> Text -> [AttachmentRef]
   -> SessionId -> SealPaths
@@ -975,20 +934,10 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       -- keeps the web frontend's status indicator correct while the turn
       -- is waiting for human input (not stuck on "thinking").
       askAwareCaps = wrapCapsForAskStatus (tdBroker td) sid (taCaps adapter)
-      loopCaps =
-        if qualifiesForTruncationApproval meta'
-          then wiredQualifyingCaps truncationPromptTimeoutUs tHandle askAwareCaps
-                 (ccShowHuman askAwareCaps)
-          else askAwareCaps
-            { ccTruncationApproval = \_ -> pure TruncationUnattended
-            , ccRecordTruncationOutcome = \decision -> do
-                recordSessionNoticeEntry tHandle decision
-                catchSyncIO (ccShowHuman askAwareCaps (truncationOutcomeNotice decision)) ()
-            }
-      opcodeCapsForReg = opcodeCaps askAwareCaps
+      loopCaps = askAwareCaps
       isaReg = buildSessionRegistry (tdVault td) paths cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                  (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
-                 (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) opcodeCapsForReg onDemand
+                 (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand
   itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
   let onEntry = broadcastNewEntries (tdBroker td) paths sid (modelText model) (smCreatedAt meta')
       env = (mkSessionAgentEnv TurnEnv
@@ -1569,7 +1518,7 @@ callDispatcher td caps sid channelLabel callOpName val = do
           }
         isaReg = buildSessionRegistry (tdVault td) (tdPaths td) cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                    (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
-                   (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) (opcodeCaps caps) onDemand
+                   (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) caps onDemand
     itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
     callAbortFlag <- lookupOrCreateAbortFlag (tdAbortReg td) sid
     (res, mRanOn) <- runApp appEnv (dispatchOn isaReg tHandle localBackend uioEnv (either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg) callAbortFlag Nothing callOpName val)
@@ -1928,8 +1877,7 @@ buildChildRegistryAdapter
   :: [SessionId] -> TurnDeps -> Backends -> Either a RuntimeConfig -> Int -> Env -> Text
   -> AgentDef -> Int -> Maybe Text -> SessionId -> ChannelCaps -> IO ISA.Registry
 buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapterAppEnv adapterChannel
-                          def childDepth mRole childSid childCapsRaw = do
-  let childCaps = opcodeCaps childCapsRaw
+                          def childDepth mRole childSid childCaps = do
   childCloneDeps <- mkCloneDepsTurn td
   eSecCfg <- loadSecurityConfig (securityFilePath (tdPaths td))
   childExec <- either (\_ _ _ _ _ -> pure (failClosedSessionExec childCloneDeps))

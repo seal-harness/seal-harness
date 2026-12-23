@@ -32,11 +32,10 @@ import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
   , ChildWorkerOutcome (..)
   , RepoSpec (..)
   )
-import Seal.Agent.ContextTruncation (truncationUnattendedNotice)
 import Seal.Agent.Runtime.Delegation.Worker
 import Seal.Core.TurnEngine (broadcastSessionEntries)
 import Seal.Gateway.StreamBroker (newStreamBroker, readEntryCursor)
-import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..), TruncationDecision (..))
+import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Config.Machines (localMachineName, mkMachineName)
 import Seal.Config.File
   ( defaultMaxTurns, defaultMaxModelRetries, defaultModelRetryBaseDelayMs )
@@ -436,29 +435,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         -- ^ deliverFinal is called with the channel-prefixed text
         --   (Loop.hs: "deliverFinal alreadySentText (prefix <> ...)");
         --   the fan-out hook (aeOnStop) captures it verbatim.
-    it "an unattended truncation fails with the fixed refusal summary and durable notice" $
-      withSystemTempDirectory "seal-worker-trunc-unattended" $ \tmp -> do
-        anchorRef <- newIORef Nothing
-        lineageRef <- newIORef Nothing
-        deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
-        ref <- newIORef []
-        let deps = deps0
-              { dwdResolveProvider = \_def ->
-                  pure (Right (SomeProvider (ScriptProvider ref), ModelId "llama3.2"
-                             , ChildProviderInfo "ollama" Nothing Nothing))
-              }
-            childSid = mkSystemSessionId "child-trunc"
-            parentSid = dwdParentSid deps
-        hooks <- mkHooks
-        outcome <- mkDelegateWorker deps sampleAgentDef childSid
-                     (ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing) hooks
-        cwoExitReason outcome `shouldBe` CerError
-        cwoSummary outcome `shouldBe` Just truncationUnattendedNotice
-        entries <- readEntries
-          (agentSessionDir (dwdPaths deps) parentSid childSid </> "entries.jsonl")
-        let notices = [ v | e <- entries, Just v <- [Map.lookup "sessionNotice" (erMeta e)] ]
-        notices `shouldSatisfy` (not . null)
-
     it "a synchronously crashing runTurn yields CerError with NO summary (the reason is structural, not textual)" $ do
       withSystemTempDirectory "seal-worker-crash" $ \tmp -> do
         deps <- mkCrashingWorkerDepsIO tmp
@@ -716,30 +692,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         -- The seam must receive the CHILD's full lineage: the child's own
         -- id prepended to the parent's baked chain (self first).
         captured `shouldBe` Just [childSid, sampleSession, grandparentSid]
-
-    it "child registry caps neutralise truncation approval and recording" $ do
-      withSystemTempDirectory "seal-worker-caps" $ \tmp -> do
-        lineageRef <- newIORef Nothing
-        anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
-        deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
-        capsRef <- newIORef (Nothing :: Maybe ChannelCaps)
-        let deps = deps0
-              { dwdChildRegistry = \_ _ _ _ _ caps -> do
-                  writeIORef capsRef (Just caps)
-                  pure (mkRegistry [])
-              }
-            worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
-            childSid = mkSystemSessionId "child-caps"
-        hooks <- mkHooks
-        _ <- worker sampleAgentDef childSid task hooks
-          `catch` \(_e :: SomeException) -> pure (ChildWorkerOutcome Nothing CerError 0 0 (Just childSid))
-        mCaps <- readIORef capsRef
-        case mCaps of
-          Nothing -> expectationFailure "child caps were never handed to the registry seam"
-          Just caps -> do
-            ccTruncationApproval caps (AskPrompt "q" [] AkAskHuman) `shouldReturn` TruncationUnattended
-            ccRecordTruncationOutcome caps TruncationApproved `shouldReturn` ()
 
   describe "handoffMachine (where a handoff session runs)" $ do
     let named t = either (error "bad machine name") id (mkMachineName t)

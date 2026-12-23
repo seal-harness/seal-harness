@@ -6,7 +6,7 @@ import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
 
-import Seal.Agent.ContextTruncation
+import Seal.Agent.ContextUsage
 
 occ :: Int -> Int -> Maybe ContextOccupancy
 occ used window = Just (ContextOccupancy used window)

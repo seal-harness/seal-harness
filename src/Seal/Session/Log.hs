@@ -20,7 +20,6 @@
 --    This log records only lifecycle boundaries + failure diagnostics.
 module Seal.Session.Log
   ( appendSessionLog
-  , TruncationEvent (..)
   , logTurnStart
   , logTurnEnd
   , logTurnError
@@ -28,7 +27,6 @@ module Seal.Session.Log
   , logMaxTurns
   , logTruncation
   , logTruncationGiveUp
-  , logContextTruncation
   , logModelResponse
   , logStreamResult
   , logToolDispatch
@@ -44,9 +42,7 @@ import Data.Text qualified as T
 import Data.Time (UTCTime, getCurrentTime, formatTime, defaultTimeLocale)
 import System.IO (withFile, IOMode (AppendMode), hPutStr)
 import Seal.Providers.Class (StopReason (..), ContentBlock (..))
-import Katip (Severity (..), ls)
-import Seal.Logging.Global (globalLogIO)
-import Seal.Core.Types (OpName (..), SessionId, sessionIdText)
+import Seal.Core.Types (OpName (..))
 
 -- | Maximum number of auto-continuation retries when the provider returns
 -- 'StopMaxTokens' with no tool calls (text was truncated mid-generation).
@@ -183,38 +179,3 @@ stopReasonText StopEnd        = "StopEnd"
 stopReasonText StopToolUse    = "StopToolUse"
 stopReasonText StopMaxTokens  = "StopMaxTokens"
 stopReasonText (StopOther t)  = "StopOther:" <> t
-
--- | A context-window truncation: the request was cut down to fit the model's
--- window. Carries the figures an operator needs to see why it happened and
--- how much was dropped.
-data TruncationEvent = TruncationEvent
-  { _truncationEvent_session :: !SessionId
-  , _truncationEvent_model :: !Text
-  , _truncationEvent_window :: !Int
-    -- ^ the model's context window, in tokens
-  , _truncationEvent_estimated :: !Int
-    -- ^ the estimate for the whole conversation before truncation
-  , _truncationEvent_budget :: !Int
-    -- ^ the budget the request was cut to (window - output cap - system - tools)
-  , _truncationEvent_messages :: !Int
-    -- ^ messages in the conversation before truncation
-  , _truncationEvent_kept :: !Int
-    -- ^ messages sent after truncation
-  } deriving stock (Eq, Show)
-
--- | Log a context-window truncation at warning level: to the session log and
--- the process-global logger, so it is visible both beside the session and in
--- the gateway's own log.
-logContextTruncation :: Maybe FilePath -> TruncationEvent -> IO ()
-logContextTruncation mPath ev = do
-  appendSessionLog mPath "WARN" line
-  globalLogIO WarningS (ls line)
-  where
-    line = "context truncated: session=" <> sessionIdText (_truncationEvent_session ev)
-      <> " model=" <> _truncationEvent_model ev
-      <> " estimated=" <> tshow (_truncationEvent_estimated ev) <> " tokens"
-      <> " over budget=" <> tshow (_truncationEvent_budget ev)
-      <> " (window=" <> tshow (_truncationEvent_window ev) <> ")"
-      <> " kept " <> tshow (_truncationEvent_kept ev)
-      <> " of " <> tshow (_truncationEvent_messages ev) <> " messages"
-    tshow = T.pack . show

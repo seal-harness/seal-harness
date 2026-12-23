@@ -99,7 +99,7 @@ import Seal.ISA.Opcode (OpResult (..), localBackend, opRun)
 import Seal.Core.TurnEngine
   (TurnDeps (..), TurnAdapter (..), TurnFailureNotice,
    TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend,
-   shouldAutoTab, truncationPromptTimeoutUs)
+   shouldAutoTab)
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.ISA.Ops.Session (SessionSendDeps (..))
 import Seal.Core.ChannelKind (ChannelKind (Agent), channelKindFromText)
@@ -409,7 +409,7 @@ mkHostKeyAdoptionWeb st broker store sid =
 -- cancels it (a rejection), and no answer within two minutes times out.
 hostKeyConfirmWeb :: Maybe StreamBroker -> AskReplyStore -> SessionId -> Text -> IO HKA.ConfirmOutcome
 hostKeyConfirmWeb broker store sid prompt = do
-  r <- timeout truncationPromptTimeoutUs
+  r <- timeout (120 * 1000000)
          (askHumanWithOptions store sid prompt opts (announceAsk broker store sid prompt opts AkAskHuman)
             `finally` reportSessionAsks broker store sid)
   pure $ case r of

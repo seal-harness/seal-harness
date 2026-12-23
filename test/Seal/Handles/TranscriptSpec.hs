@@ -4,7 +4,6 @@ module Seal.Handles.TranscriptSpec (spec) where
 
 import Control.Exception (try, evaluate, throwIO, fromException, SomeException)
 import Data.Aeson (object, (.=))
-import Data.Aeson qualified as A
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.Either (isLeft)
@@ -23,7 +22,6 @@ import Test.Hspec
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), pattern Message, Role (..), ToolResultPart (..)
   , ToolChoice (..), ToolDefinition (..) )
-import Seal.Channel.Caps (TruncationDecision (..))
 import Seal.Core.Types (OpName (..), ToolCallId (..), ModelId (..))
 import Seal.Transcript.Entries
   ( EntryKind (..), EntryRecord (..), EnvelopeDelta (..), emptyEnvelopeDelta )
@@ -158,28 +156,6 @@ spec = describe "Seal.Handles.Transcript" $ do
         convContents <- BS8.readFile (dir </> "conversation.jsonl")
         -- turn1 writes 1 line ("a"); turn2 diffs and writes only "b".
         length (BS8.lines convContents) `shouldBe` 2
-
-    it "records a session notice as a zero-delta harness entry without moving the cursor" $
-      withSystemTempDirectory "seal-notice" $ \dir -> do
-        let m1 = Message User [CbText "one"]
-            m2 = Message User [CbText "two"]
-        withIndexedTranscript dir $ \h -> do
-          now <- getCurrentTime
-          let first = (mkEntryRecordAt now EKRequest 1 Nothing) { erId = "r1" }
-          itwRecordAndAck h (IndexedTranscriptWrite [m1] first)
-          recordSessionNoticeEntry h TruncationDeclined
-          let second = (mkEntryRecordAt now EKRequest 2 Nothing) { erId = "r2" }
-          itwRecordAndAck h (IndexedTranscriptWrite [m1, m2] second)
-          conv <- itwReadConversation h
-          conv `shouldBe` [m1, m2]
-          entries <- itwReadEntries h
-          case [ e | e <- entries, erKind e == EKHarness ] of
-            [n] -> do
-              erHarness n `shouldBe` Just "session-notice"
-              erConvLen n `shouldBe` 0
-              Map.lookup "sessionNotice" (erMeta n) `shouldBe`
-                Just (A.String "Request not sent: dropping older messages was not approved. Start a new session or hand off to continue.")
-            _ -> expectationFailure "expected exactly one session-notice entry"
 
     it "redacts CbToolResult parts from secret-producing opcodes so secret values never reach disk" $
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do

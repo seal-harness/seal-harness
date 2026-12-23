@@ -182,6 +182,9 @@ export interface Message {
    *  the local optimistic-pending UI. */
   streaming?: boolean
   meta?: string            // e.g. model name, token usage
+  /** A conversation checkpoint: the summary text and how many messages it
+   *  folded. Carried so the transcript renders it as a preamble row. */
+  compaction?: { folded: number; summary: string }
   /** Full transcript-entry payload for the "View raw JSON" modal. A
    *  provider function so the pretty-printed string is only computed when
    *  the user actually clicks the "View raw JSON" button — not on every
@@ -396,7 +399,7 @@ function renderCauseLabel(cause: string): string {
     case 'too-many-files': return 'resource exhausted (Too many open files)'
     case 'transcript-dead': return 'session transcript unavailable'
     case 'provider-unresolved': return 'model provider could not be resolved'
-    case 'truncation-unattended': return 'context truncation requires approval'
+    case 'context-too-large': return 'context window exceeded'
     default: return cause.startsWith('other:') ? cause.slice('other:'.length) : cause
   }
 }
@@ -457,6 +460,22 @@ function processEntry(e: TranscriptEntry, ctx: ProcessContext): Message[] {
           timestamp: ts,
           kind: 'note',
           blocks: [{ id: 'session-notice-' + e.id, text: sessionNotice }],
+          rawJson,
+        })
+        return messages
+      }
+      // A conversation checkpoint: the summary the model received in place of
+      // the folded history. Fail closed when the payload is malformed.
+      const compaction = parsed.compaction as { summary?: unknown; folded?: unknown } | undefined
+      if (compaction && typeof compaction.summary === 'string' && typeof compaction.folded === 'number') {
+        messages.push({
+          id: e.id + '-compaction',
+          entryId: e.id,
+          agentName: 'Conversation checkpoint',
+          agentStatus: 'idle',
+          timestamp: ts,
+          blocks: [{ id: 'compaction-' + e.id, text: compaction.summary }],
+          compaction: { folded: compaction.folded, summary: compaction.summary },
           rawJson,
         })
         return messages

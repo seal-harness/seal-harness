@@ -1,36 +1,18 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Pure context window management: token estimation and message truncation.
---
--- The agent loop ('Seal.Agent.Loop') calls these functions before building a
--- 'CompletionRequest' to ensure the conversation fits within the model's
--- context window. All functions are pure — no IO, no 'AgentEnv' dependency —
--- so they can be tested independently.
-module Seal.Agent.ContextTruncation
+-- | Pure context-window accounting: token estimation, image cost, and the
+-- context-usage warning. No IO and no 'AgentEnv' dependency, so the functions
+-- can be tested independently.
+module Seal.Agent.ContextUsage
   ( estimateTokenCount
   , ImageCostModel (..)
   , imageCostModelFor
   , imageTokenEstimate
   , legacyImageTokens
-  , truncateMessages
-  , aggressiveTruncate
-  , TruncationConfig (..)
-  , defaultTruncationConfig
-  , aggressiveKeepCount
-  , truncationNotice
   , ContextOccupancy (..)
   , ContextWarning (..)
   , contextWarning
   , renderContextWarning
   , compactCount
-  , truncationPromptQuestion
-  , truncationPromptOptions
-  , truncationApprovedLabel
-  , truncationDeclinedLabel
-  , isTruncationApproved
-  , truncationApprovedNotice
-  , truncationDeclinedNotice
-  , truncationUnattendedNotice
-  , truncationOutcomeNotice
   ) where
 
 import Data.Aeson qualified as A
@@ -40,30 +22,6 @@ import Data.Text qualified as T
 
 import Seal.Attachment (AttachmentRef (..), ImageSize (..))
 import Seal.Providers.Class
-import Seal.Agent.Injection (Injection (..), injectionMarker)
-import Seal.Channel.Caps (TruncationDecision (..))
-import Seal.Handles.AskReply (QuestionOption (..))
-
--- | Configuration for the truncation strategy.
-data TruncationConfig = TruncationConfig
-  { tcKeepRecent :: Int
-    -- ^ The number of most-recent messages to always preserve (the "active
-    -- context window"). Default: 20.
-  , tcMinKeep :: Int
-    -- ^ The minimum number of messages to keep, even if they exceed the
-    -- budget. Prevents pathological cases where even the last few messages
-    -- are too large. Default: 2.
-  , tcImageCost :: ImageCostModel
-    -- ^ How the model in use counts an image. Default: 'ImageCostUnknown'.
-  }
-
--- | Default truncation config: keep 20 recent messages, minimum 2.
-defaultTruncationConfig :: TruncationConfig
-defaultTruncationConfig = TruncationConfig
-  { tcKeepRecent = 20
-  , tcMinKeep = 2
-  , tcImageCost = ImageCostUnknown
-  }
 
 -- | How a provider's model counts an attached image in its context.
 data ImageCostModel
@@ -119,18 +77,6 @@ imageTokenEstimate costModel (Just (ImageSize w0 h0)) = case costModel of
           (ow, oh) = scaled (768 / uncurry min fitted) fitted
           tiles = (ceiling (ow / 512) :: Int) * ceiling (oh / 512)
       in 85 + 170 * tiles
-
--- | The number of messages to keep in aggressive truncation mode (used
--- for prompt-too-long error recovery).
-aggressiveKeepCount :: Int
-aggressiveKeepCount = 5
-
--- | The synthetic message inserted when older context is truncated, so the
--- model knows history is missing. Uses 'User' role because the provider-
--- agnostic 'Message' type has no @System@ role (system prompt is a separate
--- 'crSystem' field).
-truncationNotice :: Text
-truncationNotice = injectionMarker InTruncationNotice
 
 tshow :: Show a => a -> Text
 tshow = T.pack . show
@@ -192,53 +138,6 @@ renderContextWarning (ContextWarning percent used window) =
     <> "). Older messages may start being dropped. Start a new session when you \
        \can."
 
--- | The question asked before every request that would drop older messages.
-truncationPromptQuestion :: Text
-truncationPromptQuestion =
-  "This request is too large for the model's context window. Seal needs to \
-  \drop older messages to send it. Allow this request to be shortened? \
-  \Reply Approve to allow it; any other answer declines."
-
--- | The two options offered by the per-request truncation approval prompt.
-truncationPromptOptions :: [QuestionOption]
-truncationPromptOptions =
-  [ QuestionOption truncationApprovedLabel
-      "Continue with older messages dropped (this may lose context). \
-      \Applies to this request only; you will be asked again next time."
-  , QuestionOption truncationDeclinedLabel
-      "Do not send this shortened request"
-  ]
-
-truncationApprovedLabel, truncationDeclinedLabel :: Text
-truncationApprovedLabel = "Approve"
-truncationDeclinedLabel = "Decline"
-
--- | Only the offered Approve label (case-insensitive, trimmed) approves.
-isTruncationApproved :: Text -> Bool
-isTruncationApproved raw =
-  T.toLower (T.strip raw) == T.toLower truncationApprovedLabel
-
-truncationApprovedNotice :: Text
-truncationApprovedNotice =
-  "Older messages were dropped for the request just sent."
-
-truncationDeclinedNotice :: Text
-truncationDeclinedNotice =
-  "Request not sent: dropping older messages was not approved. Start a new \
-  \session or hand off to continue."
-
-truncationUnattendedNotice :: Text
-truncationUnattendedNotice =
-  "Request not sent: the context window is full and no person is available \
-  \to approve dropping older messages."
-
--- | The fixed durable line for a truncation decision.
-truncationOutcomeNotice :: TruncationDecision -> Text
-truncationOutcomeNotice = \case
-  TruncationApproved   -> truncationApprovedNotice
-  TruncationDeclined   -> truncationDeclinedNotice
-  TruncationUnattended -> truncationUnattendedNotice
-
 -- | A token count in the form the status bar shows it: no unit below 1000, then
 -- one decimal below 1000 of a unit, then no decimal, promoting @k@ → @M@ → @B@.
 -- Mirrors @compactCount@ in @frontend/src/core/sessions/model.ts@.
@@ -295,101 +194,3 @@ estimateTokenCount imageCost mSystem msgs tools =
       PartImage _ _ -> imageTokenEstimate imageCost (_attachmentRef_pixels ref)
       PartText t -> textTokens t
     partTokens' (TrpText t) = textTokens t
-
--- | Truncate the message list to fit within the given token budget (for
--- the message portion only — system and tools are accounted for separately
--- by the caller). When messages fit, they are returned unchanged. When they
--- don't, the oldest messages are dropped from the middle, a synthetic
--- truncation notice is inserted, and the most recent messages are preserved.
--- The last tool-use + tool-result pair is never split (if the tool-result
--- is kept, the preceding tool-use is also kept).
-truncateMessages :: TruncationConfig -> Int -> [Message] -> [Message]
-truncateMessages cfg budget msgs
-  | currentTokens <= budget = msgs
-  | otherwise = truncated
-  where
-    currentTokens = estimateTokenCount (tcImageCost cfg) Nothing msgs []
-    -- Take the last tcKeepRecent messages, but ensure we don't split a
-    -- tool-use/tool-result pair. If the first kept message is a tool-result
-    -- (User with CbToolResult), include the preceding message too.
-    keepN = tcKeepRecent cfg
-    rawKept = takeEnd keepN msgs
-    kept = alignToolPair (dropEnd keepN msgs) rawKept
-    -- Check if the kept messages fit; if not, progressively drop from front
-    keptTokens = estimateTokenCount (tcImageCost cfg) Nothing kept []
-    finalKept = if keptTokens <= budget
-                  then kept
-                  else shrinkToFit (tcImageCost cfg) budget (tcMinKeep cfg) kept
-    -- Insert the truncation notice before the kept messages
-    truncated = truncationNoticeMsg : finalKept
-
--- | Aggressively truncate: keep only the last 'aggressiveKeepCount' messages.
--- Used for prompt-too-long error recovery, where we need to shrink the
--- context as much as possible in one shot. No truncation notice is inserted
--- (the caller handles messaging).
-aggressiveTruncate :: [Message] -> [Message]
-aggressiveTruncate msgs
-  | length msgs <= aggressiveKeepCount = msgs
-  | otherwise = alignToolPair dropped (takeEnd aggressiveKeepCount msgs)
-  where
-    dropped = dropEnd aggressiveKeepCount msgs
-
--- | If the first message in @kept@ is a tool-result (User role with
--- CbToolResult blocks), include the preceding message from @dropped@ (the
--- Assistant message with the matching tool-use). This prevents splitting a
--- tool-use/tool-result pair across the truncation boundary.
-alignToolPair :: [Message] -> [Message] -> [Message]
-alignToolPair dropped kept =
-  case kept of
-    (m : _) | isToolResult m ->
-      case takeEnd 1 dropped of
-        (prev : _) | isToolUse prev -> prev : kept
-        _ -> kept
-    _ -> kept
-
--- | Shrink the message list from the front until it fits within the budget,
--- but never below minKeep messages.
-shrinkToFit :: ImageCostModel -> Int -> Int -> [Message] -> [Message]
-shrinkToFit imageCost budget minKeep = go
-  where
-    go ms
-      | length ms <= minKeep = ms
-      | estimateTokenCount imageCost Nothing ms [] <= budget = ms
-      | otherwise = go (dropOne ms)
-
--- | Drop one message from the front. If the dropped message was a tool-use
--- whose matching tool-result is the next message, drop both to avoid
--- leaving an orphaned tool-result.
-dropOne :: [Message] -> [Message]
-dropOne [] = []
-dropOne (m : rest)
-  | isToolUse m = case rest of
-      (m2 : _) | isToolResult m2 -> drop 1 rest
-      _ -> rest
-  | otherwise = rest
-
--- | The truncation notice as a 'Message' (User role).
-truncationNoticeMsg :: Message
-truncationNoticeMsg = textMsg User truncationNotice
-
--- | Check if a message is a tool-result (User role with CbToolResult blocks).
-isToolResult :: Message -> Bool
-isToolResult (Message User blocks) = any isResultBlock blocks
-  where isResultBlock CbToolResult{} = True
-        isResultBlock _ = False
-isToolResult _ = False
-
--- | Check if a message is a tool-use (Assistant role with CbToolUse blocks).
-isToolUse :: Message -> Bool
-isToolUse (Message Assistant blocks) = any isUseBlock blocks
-  where isUseBlock CbToolUse{} = True
-        isUseBlock _ = False
-isToolUse _ = False
-
--- | Take the last @n@ elements of a list.
-takeEnd :: Int -> [a] -> [a]
-takeEnd n xs = drop (max 0 (length xs - n)) xs
-
--- | Drop the last @n@ elements of a list.
-dropEnd :: Int -> [a] -> [a]
-dropEnd n xs = take (max 0 (length xs - n)) xs

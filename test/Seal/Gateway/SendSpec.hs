@@ -12,12 +12,12 @@
 {-# LANGUAGE TupleSections #-}
 module Seal.Gateway.SendSpec (spec, turnFailureSpec) where
 
-import Control.Exception (AsyncException (UserInterrupt), catch, SomeException, throwIO)
+import Control.Exception (catch, SomeException, throwIO)
 import Seal.Session.ExecCache (newSessionExecCache)
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.Async (concurrently)
-import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar, tryPutMVar)
-import Control.Monad (forM_, void, when)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
+import Control.Monad (void, when)
 import Data.Text.IO qualified as TIO
 import Data.Aeson qualified as A
 import Data.Aeson ((.=))
@@ -54,7 +54,7 @@ import Seal.Agent.Def.Types
   , agentDefIdText
 #endif
   )
-import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..), TruncationDecision (..), opcodeCaps)
+import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Channel.Cli (newBackends)
 import Seal.Core.Backends (Backends (bRunRecords))
 import Seal.Command.Provider (ProviderRuntime (..))
@@ -68,11 +68,7 @@ import Seal.Core.Types
   , ToolCallId (..), mkSessionId, SessionId, sessionIdText )
 import Seal.Core.TurnEngine
   (TurnAdapter (..), TurnDeps (..), TurnFailureNotice (..), TurnOutcome (..),
-   buildStartWiring, qualifiesForTruncationApproval, runSessionTurn,
-   wiredQualifyingCaps)
-import Seal.Agent.ContextTruncation
-  (isTruncationApproved, truncationApprovedNotice, truncationDeclinedNotice,
-   truncationPromptOptions, truncationPromptQuestion, truncationUnattendedNotice)
+   buildStartWiring, runSessionTurn)
 import Seal.Security.Scrub (scrubbedText)
 import Seal.TestHelpers.FakeVault (makeFakeVault)
 import Seal.Gateway.Attachments (newAttachmentStore)
@@ -299,13 +295,6 @@ contextNoticeOf _ = Nothing
 -- | Whether this event is a context-warning notice.
 isContextNotice :: BrokerEvent -> Bool
 isContextNotice = isJust . contextNoticeOf
-
-isAskResolvedCancelled :: BrokerEvent -> Bool
-isAskResolvedCancelled (BeAskResolved _ (A.Object o)) =
-  case KeyMap.lookup (fromText "resolution") o of
-    Just (A.String "cancelled") -> True
-    _                           -> False
-isAskResolvedCancelled _ = False
 
 -- | Whether this event is the bracket's reply-delivered signal.
 isDelivered :: BrokerEvent -> Bool
@@ -3274,183 +3263,6 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         res `leftContaining` "a turn is running"
         entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
         entries `shouldBe` []
-
-  describe "context truncation approval wiring" $ do
-    it "wiredQualifyingCaps maps an Approve reply to Approved and records the outcome" $
-      withSystemTempDirectory "trunc-wire-approve" $ \tmp -> do
-        withIndexedTranscript tmp $ \h -> do
-          outcomes <- newIORef ([] :: [Text])
-          let ask = def { ccPrompt = \_ -> pure "Approve" }
-              caps = wiredQualifyingCaps 1000000 h ask (\line -> modifyIORef' outcomes (++ [line]))
-          ccTruncationApproval caps (AskPrompt "q" [] AkAskHuman) `shouldReturn` TruncationApproved
-          ccRecordTruncationOutcome caps TruncationApproved
-          readIORef outcomes `shouldReturn` [truncationApprovedNotice]
-          entries <- itwReadEntries h
-          [ e | e <- entries, erKind e == EKHarness ] `shouldSatisfy` ((== 1) . length)
-
-    it "wiredQualifyingCaps treats Decline, free text, timeout and throwing prompts as Declined" $ do
-      withSystemTempDirectory "trunc-wire-decline" $ \tmp ->
-        withIndexedTranscript tmp $ \h -> do
-          outcomes <- newIORef ([] :: [TruncationDecision])
-          let runWith reply timeoutUs = do
-                let ask = def { ccPrompt = reply }
-                    caps = wiredQualifyingCaps timeoutUs h ask (\_ -> pure ())
-                ccTruncationApproval caps (AskPrompt "q" [] AkAskHuman)
-          runWith (\_ -> pure "Decline") 1000000 `shouldReturn` TruncationDeclined
-          runWith (\_ -> pure "yes") 1000000 `shouldReturn` TruncationDeclined
-          runWith (\_ -> pure "1") 1000000 `shouldReturn` TruncationDeclined
-          runWith (\_ -> threadDelay 200000 >> pure "Approve") 1000 `shouldReturn` TruncationDeclined
-          runWith (\_ -> throwIO (userError "boom")) 1000000 `shouldReturn` TruncationDeclined
-          -- Async exceptions propagate.
-          runWith (\_ -> throwIO UserInterrupt) 1000000
-            `shouldThrow` (\case UserInterrupt -> True; _ -> False)
-          _ <- readIORef outcomes
-          pure ()
-
-    it "opcodeCaps neutralises truncation capabilities while keeping ccPrompt" $ do
-      calls <- newIORef (0 :: Int)
-      let caps = def
-            { ccPrompt = \_ -> pure "answer"
-            , ccTruncationApproval = \_ -> pure TruncationApproved
-            , ccRecordTruncationOutcome = \_ -> modifyIORef' calls (+ 1)
-            }
-          neutral = opcodeCaps caps
-      ccTruncationApproval neutral (AskPrompt "q" [] AkAskHuman) `shouldReturn` TruncationUnattended
-      ccRecordTruncationOutcome neutral TruncationApproved
-      readIORef calls `shouldReturn` 0
-      ccPrompt neutral (AskPrompt "q" [] AkAskHuman) `shouldReturn` "answer"
-
-    it "qualifiesForTruncationApproval excludes children, bg and cron" $ do
-      let base = SessionMeta (mkSid "q-sess") "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
-      qualifiesForTruncationApproval base `shouldBe` True
-      qualifiesForTruncationApproval base { smParent = Just (mkSid "parent") } `shouldBe` False
-      qualifiesForTruncationApproval base { smChannel = "bg" } `shouldBe` False
-      qualifiesForTruncationApproval base { smChannel = "cron" } `shouldBe` False
-      qualifiesForTruncationApproval base { smChannel = "cli" } `shouldBe` True
-      qualifiesForTruncationApproval base { smChannel = "agent" } `shouldBe` True
-
-    it "a web prompt abandoned by an async exception broadcasts ask_resolved even after reap" $ do
-      store <- newAskReplyStore 0
-      broker <- newStreamBroker 10
-      let sid = mkSid "trunc-cleanup"
-      eventsRef <- newIORef ([] :: [BrokerEvent])
-      _ <- subscribe broker sid (\e -> modifyIORef' eventsRef (++ [e])) (pure ())
-      caps <- webAskCaps (Just broker) store sid
-      r <- timeout 50000 (ccPrompt caps (AskPrompt "q" [QuestionOption "a" ""] AkAskHuman))
-      r `shouldBe` Nothing
-      pendingForSession store sid `shouldReturn` []
-      resolved <- waitFor 2000000 (readIORef eventsRef) (any isAskResolvedCancelled)
-      resolved `shouldBe` True
-      events <- readIORef eventsRef
-      length [ () | BeAskResolved _ _ <- events ] `shouldBe` 1
-
-    it "AskCard free-text '2' stays raw and is not approval" $
-      withSystemTempDirectory "trunc-other" $ \tmp -> do
-        let paths = SealPaths
-              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
-              , spKeys = tmp </> "keys", spCache = tmp </> "cache"
-              }
-        providerRef <- newIORef ([] :: [CompletionResponse])
-        baseDeps <- mkSendDeps paths providerRef
-        let sid = mkSid "trunc-other"
-            store = sdAskReply baseDeps
-        registered <- newEmptyMVar
-        answered <- newEmptyMVar
-        _ <- forkIO $ do
-          r <- askHumanWithOptions store sid truncationPromptQuestion truncationPromptOptions (\_ -> putMVar registered ())
-          putMVar answered r
-        takeMVar registered
-        ps <- pendingForSession store sid
-        case ps of
-          [info] -> do
-            r <- handleAnswerTextDelivery baseDeps sid (askIdText (pqiId info)) "2"
-            r `shouldBe` Right True
-            mAns <- timeout 2000000 (takeMVar answered)
-            mAns `shouldBe` Just (Right "2")
-            isTruncationApproved "2" `shouldBe` False
-          _ -> expectationFailure "expected one pending ask"
-
-    it "asks on every truncating request, approves, declines, and records durable notices" $
-      withSystemTempDirectory "trunc-prompt" $ \tmp -> do
-        let paths = SealPaths
-              { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
-              , spKeys = tmp </> "keys", spCache = tmp </> "cache"
-              }
-            sid = mkSid "20261222-160000-001"
-        reqRef <- newIORef ([] :: [CompletionRequest])
-        firstRef <- newIORef True
-        let resolve _ = pure (Right (SomeProvider (RecordingProvider reqRef firstRef Nothing), ModelId "llama3.2"))
-        baseDeps <- mkSendDepsWith paths resolve
-        tabsH <- newTabsHandle
-        broker <- newStreamBroker 10
-        eventsRef <- newIORef ([] :: [BrokerEvent])
-        _ <- subscribe broker sid (\e -> modifyIORef' eventsRef (++ [e])) (pure ())
-        seedSessionModel paths "llama3.2" "web" sid
-        -- First turn: approve.
-        done1 <- newEmptyMVar
-        let deps = baseDeps
-              { sdBroker = Just broker
-              , sdTabsHandle = tabsH
-              , sdTurnComplete = \_ _ -> void (tryPutMVar done1 ())
-              }
-        _ <- handleSend deps sid Nothing "hello"
-        asked <- waitFor 2000000 (pendingForSession (sdAskReply deps) sid) (not . null)
-        asked `shouldBe` True
-        ps <- pendingForSession (sdAskReply deps) sid
-        case ps of
-          [q] -> do
-            pqiQuestion q `shouldBe` truncationPromptQuestion
-            pqiOptions q `shouldBe` truncationPromptOptions
-            r <- handleAnswerTextDelivery deps sid (askIdText (pqiId q)) "Approve"
-            r `shouldBe` Right True
-          _ -> expectationFailure "expected exactly one truncation prompt"
-        finished1 <- timeout 2000000 (takeMVar done1)
-        finished1 `shouldBe` Just ()
-        entries1 <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
-        let notices1 = [ v | e <- entries1, Just (A.String v) <- [Map.lookup "sessionNotice" (erMeta e)] ]
-        notices1 `shouldSatisfy` (truncationApprovedNotice `elem`)
-        -- Second turn: decline.
-        done2 <- newEmptyMVar
-        let deps2 = deps { sdTurnComplete = \_ _ -> void (tryPutMVar done2 ()) }
-        _ <- handleSend deps2 sid Nothing "again"
-        asked2 <- waitFor 2000000 (pendingForSession (sdAskReply deps2) sid) (not . null)
-        asked2 `shouldBe` True
-        ps2 <- pendingForSession (sdAskReply deps2) sid
-        case ps2 of
-          [q] -> handleAnswerTextDelivery deps2 sid (askIdText (pqiId q)) "Decline" `shouldReturn` Right True
-          _ -> expectationFailure "expected a second truncation prompt"
-        finished2 <- timeout 2000000 (takeMVar done2)
-        finished2 `shouldBe` Just ()
-        entries2 <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
-        let notices2 = [ v | e <- entries2, Just (A.String v) <- [Map.lookup "sessionNotice" (erMeta e)] ]
-        notices2 `shouldSatisfy` (truncationDeclinedNotice `elem`)
-        -- Only the approved turn called the provider.
-        length <$> readIORef reqRef `shouldReturn` 1
-
-    it "a bg or cron session records the unattended notice and fails without calling the provider" $
-      forM_ ["bg", "cron"] $ \channel ->
-        withSystemTempDirectory "trunc-bg" $ \tmp -> do
-          let paths = SealPaths
-                { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
-                , spKeys = tmp </> "keys", spCache = tmp </> "cache"
-                }
-              sid = mkSid ("20261222-160100-" <> T.unpack channel)
-          reqRef <- newIORef ([] :: [CompletionRequest])
-          firstRef <- newIORef True
-          let resolve _ = pure (Right (SomeProvider (RecordingProvider reqRef firstRef Nothing), ModelId "llama3.2"))
-          baseDeps <- mkSendDepsWith paths resolve
-          tabsH <- newTabsHandle
-          seedSessionModel paths "llama3.2" channel sid
-          done <- newEmptyMVar
-          let depsDone = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ _ -> void (tryPutMVar done ()) }
-          _ <- handleSend depsDone sid Nothing "hello"
-          finished <- timeout 2000000 (takeMVar done)
-          finished `shouldBe` Just ()
-          pendingForSession (sdAskReply depsDone) sid `shouldReturn` []
-          readIORef reqRef `shouldReturn` []
-          entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
-          let notices = [ v | e <- entries, Just (A.String v) <- [Map.lookup "sessionNotice" (erMeta e)] ]
-          notices `shouldSatisfy` (truncationUnattendedNotice `elem`)
 
 -- | Discriminate a ParserResult Success for informative failure messages.
 isSuccess :: ParserResult a -> Bool
