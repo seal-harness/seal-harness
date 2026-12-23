@@ -4,14 +4,19 @@ module Seal.Agent.ContextTruncationSpec (spec) where
 import Data.Aeson (object)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.IO qualified as TIO
+import System.FilePath ((</>))
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
 
 import Seal.Agent.ContextTruncation
+import Seal.Agent.Loop (defaultMaxTokens)
 import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), ImageSize (..), mkUploadName)
 import Seal.Core.Types (OpName (..), ToolCallId (..))
 import Seal.Providers.Class
+import Seal.Providers.ContextWindow (modelContextWindow)
+import Seal.TestHelpers.SourceTree qualified as SourceTree
 
 -- | Generate a message with a text content block of the given size.
 mkTextMsg :: Role -> Text -> Message
@@ -217,6 +222,132 @@ spec = do
             minResultLen = tcMinKeep defaultTruncationConfig + 1
         in resultTokens <= budget || length result <= minResultLen
 
+    describe "planRequest" $ do
+      -- The old inline computation from Seal.Agent.Loop, kept here as the
+      -- oracle for the equivalence test (design §9 test 1).
+      let tools = [] :: [ToolDefinition]
+          imageCost = ImageCostUnknown
+          oldInline :: Text -> Int -> Maybe Text -> [Message] -> ([Message], Int, Bool, Maybe Int)
+          oldInline modelText maxTok mSystem msgs =
+            let window = modelContextWindow modelText
+                est = estimateTokenCount imageCost mSystem msgs tools
+                needs = window > 0 && est > window - maxTok
+                sysTools = estimateTokenCount imageCost mSystem [] tools
+                send = if needs
+                         then truncateMessages defaultTruncationConfig { tcImageCost = imageCost }
+                                (window - maxTok - sysTools) msgs
+                         else msgs
+                budget = if window <= 0 then Nothing else Just (window - maxTok - sysTools)
+            in (send, est, needs, budget)
+          noticeMsg = textMsg User truncationNotice
+
+      describe "equivalence with the loop's old inline computation (test 1)" $ do
+        it "agrees over a matrix of (window, cap, system, messages)" $ do
+          let models = ["claude-opus-4-8", "gpt-4o-mini", "llama3", "unknown-model"] :: [Text]
+              caps = [0, 1000, 65536] :: [Int]
+              systems = [ Nothing, Just (T.replicate 400 "s") ]
+              msgSets =
+                [ []
+                , [mkTextMsg User "hi"]
+                , [mkTextMsg User "hello", mkTextMsg Assistant "hi there"]
+                , replicate 8 (mkTextMsg User (T.replicate 1600 "m"))
+                , replicate 40 (mkTextMsg User (T.replicate 8000 "m"))
+                , replicate 120 (mkTextMsg User (T.replicate 8000 "m"))
+                ]
+              cases = [ (m, c, s, ms)
+                      | m <- models, c <- caps, s <- systems, ms <- msgSets ]
+          -- Non-vacuity: the matrix must be non-empty and must include both
+          -- a truncating and a non-truncating case.
+          length cases `shouldSatisfy` (> 100)
+          let flags = [ needs | (m, c, s, ms) <- cases, let (_, _, needs, _) = oldInline m c s ms ]
+          or flags `shouldBe` True
+          and flags `shouldBe` False
+          mapM_ (\(m, c, s, ms) -> do
+              let p = planRequest imageCost m s ms tools c
+                  (send, est, needs, budget) = oldInline m c s ms
+              (rpModel p, rpWindow p, rpImageCost p, rpEstimate p, rpMaxTokens p)
+                `shouldBe` (m, modelContextWindow m, imageCost, est, c)
+              (rpTruncate p, rpBudget p, rpSend p)
+                `shouldBe` (needs, budget, send)
+              rpKept p `shouldBe` length (rpSend p)
+              rpTotal p `shouldBe` length ms
+            ) cases
+
+      describe "unknown model, window = 0 (test 2)" $ do
+        it "does not truncate, reports no budget, and sends the list unchanged" $ do
+          let msgs = replicate 50 (mkTextMsg User (T.replicate 5000 "x"))
+              p = planRequest imageCost "unknown-model" Nothing msgs tools defaultMaxTokens
+              (send, _, needs, _) = oldInline "unknown-model" defaultMaxTokens Nothing msgs
+          rpWindow p `shouldBe` 0
+          rpTruncate p `shouldBe` False
+          rpBudget p `shouldBe` Nothing
+          rpSend p `shouldBe` msgs
+          rpSend p `shouldBe` send
+          rpKept p `shouldBe` length msgs
+          rpKept p `shouldBe` length send
+          rpTotal p `shouldBe` length msgs
+          rpDropped p `shouldBe` 0
+          needs `shouldBe` False
+
+      describe "truncating (test 3)" $ do
+        it "an 8-message list forced to tcMinKeep keeps 3 and drops 6" $ do
+          -- llama3's window (8192) is below defaultMaxTokens (65536), so the
+          -- budget is negative and shrinkToFit stops at tcMinKeep.
+          let msgs = replicate 8 (mkTextMsg User (T.replicate 400 "m"))
+              p = planRequest imageCost "llama3" Nothing msgs tools defaultMaxTokens
+          rpTruncate p `shouldBe` True
+          rpTotal p `shouldBe` 8
+          rpKept p `shouldBe` 3
+          rpKept p `shouldSatisfy` (>= 3)
+          rpDropped p `shouldBe` 6
+          rpDropped p `shouldBe` rpTotal p - rpKept p + 1
+          case rpSend p of
+            (m0 : _) -> m0 `shouldBe` noticeMsg
+            [] -> expectationFailure "planRequest returned an empty send list"
+          length (rpSend p) `shouldBe` rpKept p
+
+        it "drops 0 when the conversation was not shrunk (rpTotal below tcMinKeep)" $ do
+          let msgs = [mkTextMsg User "a", mkTextMsg User "b"]
+              p = planRequest imageCost "llama3" Nothing msgs tools defaultMaxTokens
+          rpTruncate p `shouldBe` True
+          rpTotal p `shouldBe` 2
+          rpKept p `shouldBe` 3
+          rpDropped p `shouldBe` 0
+          -- The notice is present, so the arithmetic form also yields 0;
+          -- the by-length comparison would have misfired on the dropped
+          -- count for a larger list (the 8-message case above).
+          rpDropped p `shouldBe` rpTotal p - rpKept p + 1
+
+        it "keeps the arithmetic consistent for any small list" $
+          property $ \(Positive (n0 :: Int)) (Positive (size0 :: Int)) ->
+            let n = 1 + (n0 `mod` 30)
+                size = 1 + size0 `mod` 4000
+                msgs = replicate (2 + n) (mkTextMsg User (T.replicate size "z"))
+                p = planRequest imageCost "llama3" Nothing msgs tools defaultMaxTokens
+                noticePresent = case rpSend p of
+                  (m0 : _) -> m0 == noticeMsg
+                  [] -> False
+            in rpTotal p == length msgs
+                 && rpKept p == length (rpSend p)
+                 && rpDropped p >= 0
+                 && rpKept p >= 3
+                 && (not noticePresent || rpDropped p == rpTotal p - rpKept p + 1)
+                 && (noticePresent || rpDropped p == 0)
+
+      describe "exports and wiring (test 27)" $ do
+        it "planRequest is exported, Loop.hs calls it, and defaultMaxTokens is unchanged" $ do
+          root <- SourceTree.sourceRootFor "Seal.Agent.ContextTruncation"
+          ct <- TIO.readFile (root </> "src/Seal/Agent/ContextTruncation.hs")
+          lp <- TIO.readFile (root </> "src/Seal/Agent/Loop.hs")
+          -- Non-vacuity: both sources must have actually been read.
+          T.length ct `shouldSatisfy` (> 1000)
+          T.length lp `shouldSatisfy` (> 1000)
+          ct `shouldSatisfy` T.isInfixOf "planRequest"
+          lp `shouldSatisfy` T.isInfixOf "planRequest"
+          lp `shouldSatisfy` T.isInfixOf "rpSend"
+          lp `shouldNotSatisfy` T.isInfixOf "truncateMessages"
+          lp `shouldSatisfy` T.isInfixOf "defaultMaxTokens = 65536"
+          defaultMaxTokens `shouldBe` 65536
   where
     -- Helpers
     msgContentText :: Message -> Text

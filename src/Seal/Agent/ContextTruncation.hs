@@ -7,6 +7,8 @@
 -- so they can be tested independently.
 module Seal.Agent.ContextTruncation
   ( estimateTokenCount
+  , RequestPlan (..)
+  , planRequest
   , ImageCostModel (..)
   , imageCostModelFor
   , imageTokenEstimate
@@ -31,6 +33,7 @@ import Data.Text qualified as T
 
 import Seal.Attachment (AttachmentRef (..), ImageSize (..))
 import Seal.Providers.Class
+import Seal.Providers.ContextWindow (modelContextWindow)
 import Seal.Agent.Injection (Injection (..), injectionMarker)
 
 -- | Configuration for the truncation strategy.
@@ -237,6 +240,72 @@ estimateTokenCount imageCost mSystem msgs tools =
       PartImage _ _ -> imageTokenEstimate imageCost (_attachmentRef_pixels ref)
       PartText t -> textTokens t
     partTokens' (TrpText t) = textTokens t
+
+-- | Everything the loop decides about one request's context window, and
+-- everything the analysis needs to report on it. Pure: no IO, no AgentEnv.
+--
+-- 'rpMaxTokens' is the output cap the caller is about to ask for; the loop
+-- passes 'Seal.Agent.Loop.defaultMaxTokens', the analysis passes the recorded
+-- @envMaxTokens@. It is an argument rather than a constant so that this
+-- module never needs to import 'Seal.Agent.Loop' (which imports this module —
+-- that would be a cycle).
+data RequestPlan = RequestPlan
+  { rpModel      :: !Text
+  , rpWindow     :: !Int            -- ^ the model's context window (0 = unknown)
+  , rpImageCost  :: !ImageCostModel
+  , rpEstimate   :: !Int            -- ^ estimateTokenCount over system+tools+messages
+  , rpMaxTokens  :: !Int            -- ^ the output cap asked for
+  , rpBudget     :: !(Maybe Int)    -- ^ window - cap - system - tools; Nothing when window = 0
+  , rpTruncate   :: !Bool           -- ^ needsTruncation
+  , rpKept       :: !Int            -- ^ length of rpSend (pre-closeOpenToolCalls, notice included)
+  , rpTotal      :: !Int            -- ^ length of the messages passed in
+  , rpDropped    :: !Int            -- ^ messages dropped (0 unless the notice was inserted)
+  , rpSend       :: ![Message]      -- ^ what the loop sends (truncated when rpTruncate)
+  } deriving stock (Eq, Show)
+
+-- | The context-window decision for one completion request: whether the
+-- messages must be truncated to fit, what to send, and the figures that
+-- decision rested on. The loop and the analysis both call this — the
+-- analysis never re-implements the estimate or the truncation, so the
+-- numbers cannot drift as the loop's arithmetic changes.
+planRequest
+  :: ImageCostModel -> Text -> Maybe Text -> [Message] -> [ToolDefinition]
+  -> Int -> RequestPlan
+planRequest imageCost modelText mSystem msgs tools maxTokens = RequestPlan
+  { rpModel     = modelText
+  , rpWindow    = contextWindow
+  , rpImageCost = imageCost
+  , rpEstimate  = totalEstimate
+  , rpMaxTokens = maxTokens
+  , rpBudget    = budget
+  , rpTruncate  = needsTruncation
+  , rpKept      = length sendMsgs
+  , rpTotal     = length msgs
+  -- Detect the notice BY VALUE: a length comparison misfires when the list
+  -- shrinks below its own length (notice : tcMinKeep = 3 for an 8-message
+  -- list reads as "not longer", so dropped would print 0).
+  , rpDropped   = case sendMsgs of
+                    (m : _) | m == truncationNoticeMsg -> length msgs - (length sendMsgs - 1)
+                    _ -> 0
+  , rpSend      = sendMsgs
+  }
+  where
+    contextWindow  = modelContextWindow modelText
+    totalEstimate  = estimateTokenCount imageCost mSystem msgs tools
+    -- Nothing when the window is unknown: truncation cannot fire, and a
+    -- computed "budget" would be a large negative number.
+    budget
+      | contextWindow <= 0 = Nothing
+      | otherwise = Just (contextWindow - maxTokens
+                             - estimateTokenCount imageCost mSystem [] tools)
+    needsTruncation = contextWindow > 0
+      && totalEstimate > contextWindow - maxTokens
+    sendMsgs = if needsTruncation
+                 then truncateMessages defaultTruncationConfig { tcImageCost = imageCost }
+                        (contextWindow - maxTokens
+                           - estimateTokenCount imageCost mSystem [] tools)
+                        msgs
+                 else msgs
 
 -- | Truncate the message list to fit within the given token budget (for
 -- the message portion only — system and tools are accounted for separately

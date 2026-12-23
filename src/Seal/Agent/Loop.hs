@@ -41,7 +41,7 @@ import Seal.Attachment (AttachmentRef)
 import Seal.Agent.StreamTimeout
 import Seal.Agent.Injection (Injection (..), injectionMarker)
 import Seal.Agent.ContextTruncation
-  ( TruncationConfig (..), estimateTokenCount, imageCostModelFor, truncateMessages, defaultTruncationConfig )
+  ( RequestPlan (rpSend), imageCostModelFor, planRequest )
 
 import Seal.Core.ChannelKind (channelKindToText)
 import Seal.Core.MessageSource
@@ -67,7 +67,6 @@ import Seal.ISA.Registry (registryToolDefs', lookupOp)
 import Seal.ISA.RepeatDetect
   (RepeatVerdict (..), recordCall, repeatScope, repeatWarnNote, repeatBlockedMessage)
 import Seal.Providers.Class
-import Seal.Providers.ContextWindow (modelContextWindow)
 import Seal.Security.Policy (AutonomyLevel (..))
 import Seal.Session.Log
   ( logTurnStart, logTurnEnd, logProviderError, logMaxTurns
@@ -402,17 +401,9 @@ runTurnWithCompletions env drainCompletions userText attachments = do
       -- (design D7). Unknown models (context window = 0) skip truncation.
       let tools = registryToolDefs' (aeOnDemandSchemas env) (aeRegistry env)
           ModelId modelText = aeModel env
-          contextWindow = modelContextWindow modelText
           imageCost = imageCostModelFor (aeProviderLabel env) modelText
-          totalEstimate = estimateTokenCount imageCost (aeSystem env) msgs tools
-          needsTruncation = contextWindow > 0
-            && totalEstimate > contextWindow - defaultMaxTokens
-          sendMsgs = if needsTruncation
-                       then truncateMessages defaultTruncationConfig { tcImageCost = imageCost }
-                              (contextWindow - defaultMaxTokens
-                                 - estimateTokenCount imageCost (aeSystem env) [] tools)
-                              msgs
-                       else msgs
+          plan = planRequest imageCost modelText (aeSystem env) msgs tools defaultMaxTokens
+          sendMsgs = rpSend plan
       -- Render each user message's origin into the text the model reads. The
       -- whole (possibly truncated) list is annotated, so earlier senders in a
       -- group chat stay attributable too. This is the only place the tag is
