@@ -279,6 +279,7 @@ import qualified Seal.Agent.ImagesSpec
 import qualified Seal.Agent.StreamTimeoutSpec
 
 import qualified Seal.Agent.ContextTruncationSpec
+import qualified Seal.Agent.ContextCompactionSpec
 import qualified Seal.Agent.ContextWarningSpec
 import qualified Seal.ISA.DispatchSpec
 import qualified Seal.RepoDiscoverySpec
@@ -616,6 +617,7 @@ specs = do
   Seal.Agent.StreamTimeoutSpec.spec
 
   Seal.Agent.ContextTruncationSpec.spec
+  Seal.Agent.ContextCompactionSpec.spec
   Seal.Agent.ContextWarningSpec.spec
   Seal.ISA.DispatchSpec.spec
   Seal.ISA.IntegrationSpec.spec

@@ -344,6 +344,7 @@ library
         Seal.Agent.StreamTimeout
 
         Seal.Agent.ContextTruncation
+        Seal.Agent.ContextCompaction
         Seal.Agent.Images
         Seal.Agent.PromptParts
         Seal.Agent.Def.Types
@@ -865,6 +866,7 @@ test-suite tests
         Seal.Agent.StreamTimeoutSpec
 
         Seal.Agent.ContextTruncationSpec
+        Seal.Agent.ContextCompactionSpec
         Seal.Agent.ContextWarningSpec
         Seal.Agent.ImagesSpec
         Seal.ISA.DispatchSpec
