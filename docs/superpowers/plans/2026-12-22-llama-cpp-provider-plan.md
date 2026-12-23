@@ -31,7 +31,7 @@ frontend tests + frontend lint. That is Done-when 13.
 | `vaultKeyName` injectivity is a property test (`RegistrySpec.hs:185`) | read the spec |
 | `validateProviderName` reserves every built-in label via `providerLabel knownProviders` (`Registry.hs:136-138`) | read the function |
 | `instanceKind` accepts `"ollama"` and `"openai-compatible"` only (`Registry.hs:169-170`); `instanceKindError` names two values (`:175-178`) | read the functions |
-| `Seal.Providers.Ollama` is 617 lines; `mkOllama`, `ollamaNeedsKey`, `defaultOllamaBaseUrl` are exported (`:9-30`); `withHeaders` is **not** exported — it is a local helper at `:613-617`, so WU1 writes its own `withOptionalKey` beside `openAiHeaders` in `OpenRouter.hs` (it does not edit `Ollama.hs`) | read `Ollama.hs:9-30, 613-617` |
+| `Seal.Providers.Ollama` is 617 lines; `mkOllama`, `ollamaNeedsKey`, `defaultOllamaBaseUrl` are exported (`:9-30`); `withHeaders` is **not** exported — it is a local helper at `:613-617`; neither `openAiHeaders` nor `withOptionalKey` exists yet (`bearerHeaders`, `OpenRouter.hs:333-339`, is the existing header builder), so WU1 writes both in `OpenRouter.hs` (it does not edit `Ollama.hs`) | read `Ollama.hs:9-30, 613-617`; `grep -rn openAiHeaders src/` |
 | `OpenRouter` (`mkOpenAICompatible`, `sendChatCompletion`, `streamChatCompletion`, `listModels`, `checkKey`, `supportsImages`, `modelListAsksProvider`, `bearerHeaders`, `decodeModelIds`, `modelAcceptsImages`) is the OpenAI-compatible client | read `OpenRouter.hs:536-580, 653-666` |
 | `needsKeyText` is at `OpenRouter.hs:582`; the `orApiKey` branches are `listModels` `:542`, `modelListAsksProvider` `:549`, `checkKey` `:551`, `supportsImages` `:560`, `complete` `:567`, `streamComplete` `:575` | read `OpenRouter.hs:536-580` |
 | `streamChatCompletion` sends `stream: true` + `stream_options.include_usage` and reads SSE via `OpenAIStream` | read `OpenRouter.hs:430-512`, `OpenAIStream.hs:133-228` |
@@ -175,36 +175,38 @@ frontend, then docs/e2e.
 **Tests (RED first)**: design §11 items 1–8 and 47.
 
 **Notes**: `orAllowKeyless` decides only whether a *missing* key is an error; a
-present key is always sent (`withOptionalKey` — a new helper written in
-`OpenRouter.hs` beside `openAiHeaders`, since `Ollama.withHeaders` is **not**
-exported (`Ollama.hs:9-30`; it is a local at `:613-617`) and `Ollama.hs` is not
-in this unit's Files list). No new JSON codec — reuse
-`OpenRouter.encodeRequest`, `sendChatCompletion`, `streamChatCompletion`,
-`decodeModelIds`, `modelAcceptsImages`.
+present key is always sent. WU1 writes **two new helpers** in `OpenRouter.hs` —
+`openAiHeaders` (DoD 8; it does not exist today — the existing header builder
+is `bearerHeaders`, `OpenRouter.hs:333-339`) and `withOptionalKey` beside it —
+because `Ollama.withHeaders` is **not** exported (`Ollama.hs:9-30`; it is a
+local at `:613-617`) and `Ollama.hs` is not in this unit's Files list. No new
+JSON codec — reuse `OpenRouter.encodeRequest`, `sendChatCompletion`,
+`streamChatCompletion`, `decodeModelIds`, `modelAcceptsImages`.
 
 ### WU2 — The kind and its totality sweep
 
 **Files**: `src/Seal/Providers/Registry.hs`, `src/Seal/Gateway/API.hs`,
 `src/Seal/Setup/State.hs`, `src/Seal/Command/Provider.hs`,
-`src/Seal/Command/Model.hs`, `src/Seal/Gateway/Setup.hs`,
+`src/Seal/Gateway/Setup.hs`,
 `test/Seal/Providers/RegistrySpec.hs`, `test/Seal/Setup/StateSpec.hs`,
 `test/Seal/Gateway/SetupApiSpec.hs`, `test/Seal/Gateway/ApiProvidersSpec.hs`,
-`test/Seal/Config/FileSpec.hs`.
+`test/Seal/Command/ProviderSpec.hs`, `test/Seal/Config/FileSpec.hs`.
 
-**Why the two gateway specs are here (plan-gate round 5):** adding `LlamaCppProvider`
-to `knownProviders` breaks **three** strict-equality vectors that assert an
-exact six-id list, and the compiler cannot see any of them (they are literal
-lists):
+**Why these specs are WU2's (plan-gate rounds 5 and 6):** adding `LlamaCppProvider`
+to `knownProviders` breaks literal-list assertions the compiler cannot see.
+Every one of them must be updated **in WU2's commit** or WU2 cannot be green
+inside its own file scope:
 
-- `test/Seal/Setup/StateSpec.hs:151-165` — five vectors: `pcId`, `pcConfigured`,
-  `pcLabel`, `pcRequiresBaseUrl`, `pcRequiresName` (already a WU2 file);
-- `test/Seal/Gateway/SetupApiSpec.hs:205-207` — `map (cardText "id") cards`
-  compared to the six ids;
-- `test/Seal/Gateway/ApiProvidersSpec.hs:125-132` — `byName` compared to a
-  six-entry `Map.fromList`.
+| spec | what breaks |
+|---|---|
+| `test/Seal/Setup/StateSpec.hs:151-165` | five exact vectors — `pcId`, `pcConfigured`, `pcLabel`, `pcRequiresBaseUrl`, `pcRequiresName` — all six-element |
+| `test/Seal/Gateway/SetupApiSpec.hs:205-207` | `map (cardText "id") cards \`shouldBe\`` the six ids |
+| `test/Seal/Gateway/ApiProvidersSpec.hs:125-132` | `byName \`shouldBe\`` a six-entry `Map.fromList` |
+| `test/Seal/Providers/RegistrySpec.hs:592-598` | TWO `configuredProviders … \`shouldBe\` [OllamaProvider]` vectors (no vault / empty vault) |
+| `test/Seal/Providers/RegistrySpec.hs:641-646` | a third `configuredProviders … \`shouldBe\` [OllamaProvider]` (locked vault) |
+| `test/Seal/Command/ProviderSpec.hs:220-232` | "list prints a hint when no providers are configured": with `LlamaCppProvider` configured unconditionally, `configuredProviders` is **never** `[]`, so the `"no providers configured"` hint (`Provider.hs:245-246`) becomes **unreachable**. The test must assert the llama.cpp row is listed instead (keeping its cloud-Ollama-exclusion assertion), and the dead hint branch is noted, not deleted (scope: nothing else uses it) |
 
-All three grow a seventh entry **in WU2's commit**, or WU2's `make check`
-cannot be green inside its own file scope. They are therefore WU2 files; WU3
+`RegistrySpec.hs` is already a WU2 file; the other four join the list. WU3
 keeps them for its own added assertions.
 
 **Depends on:** WU1 (`defaultLlamaCppBaseUrl`, `mkLlamaCppClient`).
@@ -258,10 +260,12 @@ keeps them for its own added assertions.
    another top-level table (requirements "Out of scope"); the test writes each
    section first or alone, matching how the Ollama-instances tests do it, and
    the hazard is recorded here rather than silently depended on.
-10. **The three strict six-id provider vectors grow a seventh entry** (the
-    compiler cannot see this — the vectors are literal lists): `StateSpec.hs:151-165`
-    (all five vectors), `SetupApiSpec.hs:205-207`, `ApiProvidersSpec.hs:125-132`.
-    Done in this commit, not WU3's, so WU2 is green on its own.
+10. **Every literal-list assertion in the table above is updated in this commit**
+    (six rows; the compiler sees none of them). Specifically: the three
+    exact-vector specs grow a seventh entry, the three `configuredProviders`
+    vectors grow `LlamaCppProvider` beside `OllamaProvider`, and
+    `ProviderSpec.hs:220-232` asserts the llama.cpp row instead of the now
+    unreachable `no providers configured` hint.
 11. `make check` clean.
 
 **Tests**: design §11 items 15–21, 48, 54; plus **62** (both config sections load;
@@ -281,10 +285,12 @@ is not needed as a separate predicate — `needsVaultHandle` (WU3) is the one.
 **Depends on:** WU2 (the kind predicates in `Registry.hs`).
 **Files**: `src/Seal/Gateway/API.hs`, `src/Seal/Gateway/Setup.hs`,
 `src/Seal/Command/Provider.hs` (addCmd, listCmd, authLabel,
-providerReadinessSegment, withVaultHandle), `test/Seal/Gateway/ApiProvidersSpec.hs`,
-`test/Seal/Gateway/SetupApiSpec.hs`, `test/Seal/Command/ProviderSpec.hs`,
-`test/Seal/Command/ModelSpec.hs`, `test/Seal/Cron/OperationsSpec.hs`,
-`test/Seal/Session/StoreSpec.hs`.
+providerReadinessSegment, withVaultHandle), `src/Seal/Command/Model.hs`
+(`/model use` / `/model list` — pinned by a test, expected to need no code
+change; it is here so a real change is not a scope violation),
+`test/Seal/Gateway/ApiProvidersSpec.hs`, `test/Seal/Gateway/SetupApiSpec.hs`,
+`test/Seal/Command/ProviderSpec.hs`, `test/Seal/Command/ModelSpec.hs`,
+`test/Seal/Cron/OperationsSpec.hs`, `test/Seal/Session/StoreSpec.hs`.
 
 **DoD**:
 1. `POST /api/providers {name:"arrakis-llama", type:"llama-cpp", base_url, default_model}`
@@ -346,11 +352,14 @@ providerReadinessSegment, withVaultHandle), `test/Seal/Gateway/ApiProvidersSpec.
     `/provider default llama-cpp` and asserts the confirmation names the
     resolved model; `/model use` (`Command/Model.hs:262`) likewise gets a test
     against a stub llama.cpp provider listing its models (the design says "needs
-    no change" — this pins it, and gives `Command/Model.hs` in WU2's Files list
-    its purpose). `test/Seal/Command/ModelSpec.hs` is in the Files list for this.
-15. `GET /api/providers/all` for the built-in `llama-cpp` reports
-    `type: "llama-cpp"` and `authStatus: "keyless"` (Done-when 4 names this
-    endpoint verbatim; the plan named only the POST response before).
+    no change" — this pins it). `src/Seal/Command/Model.hs` and
+    `test/Seal/Command/ModelSpec.hs` are in this unit's Files list for it.
+15. `GET /api/providers/all` reports **two** rows (Done-when 4 names this
+    endpoint verbatim): the built-in `llama-cpp` with `type: "llama-cpp"` and
+    `authStatus: "keyless"`; and a created llama.cpp *instance* with
+    `type: "llama-cpp"` and **its address as typed** (the second clause of
+    Done-when 4, untested until round 6; `handleProvidersAll` is kind-driven so
+    no new code is expected — the test pins it).
 16. **The 400 "unknown provider" hint names llama.cpp** (`Setup.hs:711`, the
     `known providers: …` sentence) — the design §5 row and the requirements'
     Notes both name it; a test asserts the 400 body contains `llama-cpp` for an
@@ -468,8 +477,10 @@ False`. `handleProviderTest`'s head becomes
 6. `hasAddress` is `True` for `llama-cpp`; clearing it sends `base_url: ''`;
    `changeProblem` refuses an empty address for a llama.cpp instance.
 7. `NewProviderEditor`: `custom`/`keyless`/`onChange`/`COPY` wired (design G3) —
-   Name/Address fields present, key field present for llama.cpp, `:9931`
-   placeholder. **And the Default model field is present and required** for
+   Name/Address fields present, key field present for llama.cpp. The wizard
+   address field shows `http://localhost:9931` as a **placeholder**, not a
+   prefilled value (requirements :127's "pre-filled" lands as the placeholder
+   `ProviderStep.tsx` already uses; deliberate, per design :742/:870). **And the Default model field is present and required** for
    `llama-cpp-instance` (Done-when 1 enumerates four fields, not three):
    `newProviderProblem`'s `!name || !address || !model` rule
    (`core/settings/providers.ts:129`) covers the new type, and a test asserts
