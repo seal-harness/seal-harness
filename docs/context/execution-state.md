@@ -1,36 +1,44 @@
-# Execution State — Setup wizard machine step
+# Execution State — Context compaction
 
-<!-- updated: 2026-12-17 (WU-0 .. WU-6 committed; WU-7 in progress) -->
+<!-- updated: 2026-12-22 (approved for execution; no work unit started) -->
 
 ## Task
-- Requirements (frozen): `docs/superpowers/requirements/2026-12-17-setup-wizard-machines-step-requirements.md`
-- Design (gate PASSED 5/5): `docs/superpowers/specs/2026-12-17-setup-wizard-machines-step-design.md` (rev 5)
-- Plan (gate PASSED 3/3): `docs/superpowers/plans/2026-12-17-setup-wizard-machines-step-plan.md` (rev 4)
-- Branch: `feat/setup-machines-step`
-- Method: Orchestrated execution (operator choice)
+
+- Requirements (frozen): `docs/superpowers/requirements/2026-12-21-harness-loop-hardening-requirements.md` — behaviour 6, DoD 16–20
+- Amendment (frozen): `docs/superpowers/requirements/2026-12-22-context-compaction-requirements-amendments.md` — A1, DoD 23–27
+- Design (gate PASSED 5/5): `docs/superpowers/specs/2026-12-22-context-compaction-design.md` (rev 5)
+- Plan (operator-approved 2026-12-22): `docs/superpowers/plans/2026-12-22-context-compaction-plan.md` (rev 4)
+- Handoff: `docs/handoffs/handoff-2026-12-22-context-compaction.md`
+- Branch: `feat/harness-loop-hardening`
+- Method: orchestrated execution (4-phase loop per work unit)
+- Issue: #481
 
 ## Work Unit Status
+
 | WU | Status | Commit | Notes |
 |----|--------|--------|-------|
-| WU-0 | COMPLETE | 4e688d3 | UntrustedExecFileConfig 2-field + local_execution_recorded codec |
-| WU-1 | COMPLETE | f38adb9 | reachedMachines, 4th step `machines`, 6 JSON facts, Setup.Build.hardenBuild |
-| WU-2a | COMPLETE | 1f7864f | updateAllowLocalhostSection; migration carries a recorded choice through |
-| WU-2b | COMPLETE | df8b917 | adSecurityConfig IO ref fail-closed; sdRecordLocalExecution; 39 literals |
-| WU-2c | COMPLETE | 6e8a671 | POST /api/setup/local-execution; personOnlyPaths; 6 route tables; 3 codes; promotion |
-| WU-3 | COMPLETE | be340b9 | delete-race restore; promotion tests |
-| WU-4 | COMPLETE | 3f8b3cf | frontend flow + API client (tolerant decode, machines page, setLocalAllowed) |
-| WU-5 | COMPLETE | 01455b3 | the machine page, the local-execution card, 5-step rail/eyebrows/bar, DoneStep Machines row |
-| WU-6 | COMPLETE | c1b91a1 | e2e 43 + walkers; Onb5Machines scene; visual refs are linux-only |
-| WU-7 | COMPLETE | 30d3b56 + 64defa5 + docs | docs, issues (#470, #471, #472), hardened green, PR #474 (draft) |
+| WU-0  | PENDING | — | contextBudget: window default 128 000 + bare-id; cap; budget; threshold max 1; tail. Also the three `0`-sentinel readers |
+| WU-0b | PENDING | — | `CauseNamed Text` + too-large label; wire, renderers, health, frontend label |
+| WU-1  | PENDING | — | `parseReferenceLine` (OutputLog) |
+| WU-2  | PENDING | — | `selectTail` (ContextTruncation) |
+| WU-3  | PENDING | — | `ContextPrune` (pruneToolResults, prunedResultText, Prunable) |
+| WU-4  | PENDING | — | Injection marker + ContextCompaction (prompt, checkpointMessage, renderFold, newestCheckpoint) |
+| WU-5  | PENDING | — | the ladder in Loop.hs (3 commits: checkpoint view; budget + prune + truncate; summarize + fail) |
+| WU-6  | PENDING | — | reconstruct compaction payload in all three arms |
+| WU-7  | PENDING | — | gateway passthrough "compaction" |
+| WU-8  | PENDING | — | frontend compaction row (messages.ts toRow) |
+| WU-9  | PENDING | — | make check, make e2e, human run, self-reflect, PR |
 
-## Verified at HEAD (before WU-7)
-- Haskell: 6759 examples, 0 failures; hlint No hints; `make build` green.
-- Frontend: 1517 tests, tsc clean, coverage thresholds pass; oxlint 3 pre-existing
-  errors on main (src/ui/session/AgentsPanel.tsx), none new.
-- e2e: 43-setup-machines (new), 01-setup, 42-setup-repository + 4 walkers (11 tests) pass.
-- Visual: references are Linux-only; this machine is darwin → comparison skipped,
-  re-approval is a Linux/CI step.
+## Verified at HEAD (before execution)
 
-## PRE-EXISTING issues filed
-- #470 repoRow failed read is `bad` on the completion page (deliberately unchanged).
-- #471 machine delete and the setup local-execution write take different locks.
+Docs only — no code has been written. `make check` has not been run for this
+work. The branch tip before these docs commits is `871b65b`.
+
+## Notes carried from the design/plan gates
+
+- WU-0 must update `test/Seal/Agent/LoopSpec.hs:3411` and
+  `test/Seal/Gateway/SendSpec.hs:1249` (the two existing tests that assert a
+  `0` window).
+- WU-4 must add the new constructor to `allInjections` (`InjectionSpec.hs:98`)
+  and keep `injectionMarker` a complete canonical message.
+- WU-5's rung-3 budget keeps the `overhead` (system + tools) term.
