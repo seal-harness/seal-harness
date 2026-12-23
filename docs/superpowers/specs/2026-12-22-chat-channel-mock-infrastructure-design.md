@@ -44,12 +44,24 @@
   exact; CTO called it "the first revision where I could not break a
   mechanism".
 
-**Status**: rev 9 — **not formally passed**: at 9 rounds all five reviewers
-have not APPROVED the same revision. Designer and CTO APPROVED rev 8. No
-finding in any round contradicted a frozen requirement or changed a
-mechanism; the gate's proportionality rule is spent — rounds 5-9 produced no
-open design question. The operator decides whether to accept rev 9 and move
-to the TDD plan.
+- **Round 10** (same model, five fresh reviewers on rev 9) — Designer,
+  Security and CTO **CHANGES REQUIRED**; Architect and Product timed out.
+  Four findings, two of them defects in rev 9's own text: §3.7's
+  `CompletionResponse` anchor was `:284` (`Usage`) not `:295`; the "never
+  `tgManager`" sentence round-9 row 5 promised for §3.7 never landed; §4.3's
+  added WS assertion was not executable as worded (a plain inbound message
+  opens no WS connection); and §6 row 8's range stopped one line short of
+  the `show ex` at `:650`. All four fixed here. Security found no new
+  trust-boundary problem; CTO's judgement: "nothing else in the document
+  needs another round".
+
+**Status**: rev 10 — **not formally passed**: at 10 rounds all five reviewers
+have not APPROVED the same revision. Rounds 9 and 10 have each found only
+defects in prose (anchors, a missing sentence, a range) — no round has
+contradicted a frozen requirement or changed a mechanism since round 4, and
+round 10's reviewers confirmed the mechanism-level changes of rev 9 correct
+against source. The operator decides whether to accept rev 10 and move to the
+TDD plan.
 
 **Scope**: `seal-harness.cabal`, `src-chat-channels` (two constructors + their
 callers), `Seal.Command.Serve` (three call sites + one export), the `Makefile`
@@ -211,6 +223,30 @@ non-blocking findings folded in below.
 Counts: 12 IN SCOPE (all fixed in rev 9), 2 PRE-EXISTING (both widen an
 existing §6 row), 1 CONSTRAINT CORRECTION (out-of-tree source), 0 NEW
 REQUIREMENT — 15 rows. Carried PRE-EXISTING items: §6 rows 8-12.
+
+---
+
+## Round-10 triage
+
+The five reviewers ran on rev 9: Designer, Security and CTO returned CHANGES
+REQUIRED; Architect and Product timed out (round 10 of 10 for both). Four
+distinct findings, all verified against source and fixed in this rev.
+
+| # | Finding | Reviewer | Bucket | Action in rev 10 |
+|---|---|---|---|---|
+| 1 | §3.7's new `CompletionResponse` anchor is `Seal.Providers.Class:284` — that line is `data Usage`; `data CompletionResponse` is `:295` | Designer C, Security 1, CTO F1 | IN SCOPE | `:295` |
+| 2 | §3.7 does not carry the "never `tgManager`" discipline its round-9 row 5 claims; a third-channel author reading only the recipe is never told the platform transport must take its own bare manager | Designer A, CTO F2 | IN SCOPE | §3.7: the sentence added — one line of the recipe's content spec |
+| 3 | §4.3's added assertion ("the forked channel's WS connection comes up") is not executable as worded: `cccStartWs` has only two call sites, the background and watch paths (`Loop.hs:784`, `:929`), so a plain inbound message opens no WS connection and the assertion would time out on a correct build | Designer B | IN SCOPE | §4.3: the handshake driven directly — `startWsClient False Nothing (Just token) "127.0.0.1" port (\_ -> pure ())` returns `Right` — with the reason it cannot be driven through the channel |
+| 4 | §6 row 8's widened range `Channel.hs:647-649` stops at the `case eReq` line; the `show ex` interpolation it names is at `:650` (again `:654`) | Security 2, CTO | IN SCOPE | `:647-650`, both sites named |
+| 5 | (nit, same sentence) §3.2's `WsClient.hs:55-58` cites the haddock that states the 5 s/`Left` behaviour; the code is `:102-104` | Designer (nit) | IN SCOPE | `:102-104` |
+
+Counts: 4 distinct IN SCOPE findings (5 rows; the anchor finding came from
+three reviewers), 0 PRE-EXISTING, 0 CONSTRAINT CORRECTION, 0 NEW REQUIREMENT.
+No rev-9 mechanism verified wrong: Designer, Security and CTO each confirmed
+the queue/drain rewrite, the `origin` binding, the WS token override, the
+class constraint, the origin count and the two widened §6 rows against
+source; Security found no new trust-boundary problem; CTO's judgement was
+"nothing else in the document needs another round".
 
 ---
 
@@ -559,7 +595,7 @@ let chanCfg = (defaultChatChannelConfig (tgManager gw) gwCfg)
 -- third argument is the bearer token and it is Nothing, while this gateway
 -- rejects a tokenless handshake (Stream.hs:163-170 -> AccessControl.hs:351-355).
 -- Drop it and 'startWsClient' returns 'Left' after its 5 s timeout
--- (WsClient.hs:55-58) with nothing naming the token.
+-- (WsClient.hs:102-104) with nothing naming the token.
 -- runChatChannel blocks until the channel's ccReceive returns EOF, so fork it.
 tid <- forkIO $ withSignalChatChannel allow limit 100000 signalTransport $ \chan ->
                   runChatChannel chanCfg chan watchState
@@ -1004,11 +1040,13 @@ external package's `build-depends` triple — `seal-harness`,
 `seal-harness:test-harness` and `seal-harness:seal-chat-channels`, with the
 main library needed because `AllowAll`/`AllowOnly`
 (`Seal.Core.AllowList:12-16`) and `CompletionResponse`
-(`Seal.Providers.Class:284`) are only nameable from it; what a channel's
+(`Seal.Providers.Class:295`) are only nameable from it; what a channel's
 transport constructor must take (its platform address as a parameter), which
 class it implements (`ChatChannel`), what the external suite must provide (a
-stand-in bound on localhost that honours the platform's long-poll, and how it
-observes outbound calls), the four seams that must not be hardcoded (base URL,
+stand-in bound on localhost that honours the platform's long-poll, how it
+observes outbound calls, and **that the platform transport takes a bare
+manager of its own — never `tgManager`, which stamps the gateway's service
+token on every request**), the four seams that must not be hardcoded (base URL,
 program path, credential source, message-id format), and how a test asserts on
 the transcript (`channel` / `userId` on the request entry). It names Signal and
 Telegram as the two worked examples, and records the pre-existing hardcoded
@@ -1029,9 +1067,14 @@ No in-tree test is added or edited. The change is proved by:
    `AllowAll`/`AllowOnly` are nameable only from its re-export
    (`Seal.Core.AllowList:12-16`) — that calls `withTestGateway`, forks a Signal
    channel against it, and asserts `GET /api/health` answers 200 with the
-   service token **and** that the forked channel's WS connection comes up (the
-   handshake is the token-gated surface Done-when 4 promises, and a `/health`
-   probe alone would pass with a broken one). Run by hand.
+   service token **and** that a token-bearing WS handshake succeeds —
+   `startWsClient False Nothing (Just (tgServiceToken gw)) "127.0.0.1"
+   (tgPort gw) (\_ -> pure ())` returns `Right` (exported, `WsClient.hs:8-11`).
+   That handshake is the token-gated surface Done-when 4 promises, and a
+   `/health` probe alone would pass with a broken one. Drive it directly rather
+   than through the forked channel: a plain inbound message opens no WS
+   connection — `cccStartWs` has only two call sites, the background and watch
+   paths (`Loop.hs:784`, `:929`). Run by hand.
 4. Grep proof: no unparameterised `api.telegram.org` and no bare
    `proc "signal-cli"` remains in `src-chat-channels` or the channel path of
    `Serve.hs`.
@@ -1079,9 +1122,9 @@ frontend, `Seal.Command.Channel.hs`.
 8. **To file (round-2, PRE-EXISTING; widened in round 9):** two sites leak
    `show ex` beside a token-bearing URL: `Telegram.hs:770` admits the
    `getUpdates` path does (errors at `:471`/`:476`), and
-   `Seal/Command/Channel.hs:647-649` builds
+   `Seal/Command/Channel.hs:647-650` builds
    `"https://api.telegram.org/bot" <> token <> "/getMe"` and wraps `show ex`
-   into its failure message. This change threads the origin through the first
+   into its failure message (`:650`, again at `:654`). This change threads the origin through the first
    pair and does not widen either leak, but a security-first product should
    fix both — one issue covers both sites.
 9. **To file (round-2, PRE-EXISTING):** `SignalAdapterSpec.hs:495-522` still
