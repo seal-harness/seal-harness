@@ -31,14 +31,25 @@
   Security's), all verified against source and fixed in this rev; Product
   returned no findings.
 
-**Status**: rev 8 — **gate escalated to the operator**: at 8 rounds the gate
-has not formally passed (all five reviewers have not APPROVED rev 8).
-Product APPROVED rev 7; no round-8 finding contradicts a frozen requirement,
-and every round-8 fix is a haddock sentence, a count line or a line anchor.
-Per the gate's proportionality rule, rounds 5-8 produced only citation,
-count-line and dependency-list fixes — no open design question remains.
-The operator's decision is whether to accept rev 8 as-is and move to the
-TDD plan.
+- **Round 9** (same model, five fresh reviewers on rev 8) — Product, Architect
+  and Security **CHANGES REQUIRED**; Designer and CTO **APPROVE** (4 minor
+  findings each). Fifteen raw findings, fourteen distinct (CTO 2 overlaps
+  Architect 1), all verified against source and fixed in this rev: a wrong
+  per-session claim about the transcript write queue, a missing second flush
+  path, a dangling `origin` binding, an unstated "never `gatewayManager`"
+  discipline, the required WS token override, a missing class constraint, two
+  anchors, a count line, a recipe dependency triple; two of them widen an
+  existing §6 row. Architect broke its six-round timeout and confirmed the facade
+  assembly, the deny arm, the bind-first ordering and the visibility plan
+  exact; CTO called it "the first revision where I could not break a
+  mechanism".
+
+**Status**: rev 9 — **not formally passed**: at 9 rounds all five reviewers
+have not APPROVED the same revision. Designer and CTO APPROVED rev 8. No
+finding in any round contradicted a frozen requirement or changed a
+mechanism; the gate's proportionality rule is spent — rounds 5-9 produced no
+open design question. The operator decides whether to accept rev 9 and move
+to the TDD plan.
 
 **Scope**: `seal-harness.cabal`, `src-chat-channels` (two constructors + their
 callers), `Seal.Command.Serve` (three call sites + one export), the `Makefile`
@@ -173,6 +184,34 @@ Counts: 5 IN SCOPE (all fixed in rev 7), 0 PRE-EXISTING, 0 CONSTRAINT CORRECTION
 Counts: 12 IN SCOPE (all fixed in rev 8), 0 PRE-EXISTING, 0 CONSTRAINT
 CORRECTION, 0 NEW REQUIREMENT — 13 rows. Carried PRE-EXISTING items: §6 rows 8-12.
 
+## Round-9 triage
+
+The five reviewers ran on rev 8: Product, Architect and Security returned
+CHANGES REQUIRED; Designer and CTO returned APPROVE, each with four minor
+non-blocking findings folded in below.
+
+| # | Finding | Reviewer | Bucket | Action in rev 9 |
+|---|---|---|---|---|
+| 1 | The escalation paragraph mischaracterizes rev 8's own change set: "every round-8 fix is a haddock sentence, a count line or a line anchor" is falsified by its own table — row 7 rewrote §6 row 12 to disclose a new egress residual, row 1 was a type fix, row 3 named two facade values | Product F1 | IN SCOPE | the header now states what the last five rounds actually changed, and names the egress disclosure |
+| 2 | §3.4's "the queue and its daemon are per **session**" cites `Handles/Transcript.hs:544-545`, which is the fd-owning bracket's cleanup arm and body lambda — not the queue, and not a session fact | Architect 1, CTO 2 | IN SCOPE | §3.4 rewritten: the queue is per `withIndexedTranscript` invocation (`:338`, daemon forked `:601`), which is per turn bracket (`TurnEngine.hs:1488`), one live per session under the session lock (`Session/Lock.hs:8`) |
+| 3 | §3.4 omits a second flush path: the bracket-exit shutdown drain (`Handles/Transcript.hs:478-492`) writes and fsyncs every remaining `ITWrite` before acking `ITShutdown`, and runs before `sdTurnComplete`; queued async writes are lost only when the daemon died (`:567-575`) | Architect 1 | IN SCOPE | §3.4: the drain named; the loss narrowed to the dead-daemon case |
+| 4 | §3.3's `BootPlan` literal binds `bpOrigin = Just origin` and no `origin` binding exists anywhere in the document — the class of round-2 #13 and round-4 #7 | Security F1 | IN SCOPE | §3.3: `origin = "http://127.0.0.1:" <> tshow port` written in the literal |
+| 5 | The design never says the platform transport must not be given `tgManager` — the one manager the facade hands out is the token-stamping `gatewayManager`, so the obvious wiring sends the gateway's bearer token to the stand-in on every Bot API call. Production states the discipline explicitly (`Serve.hs:390`, `:644`) | Security F2 | IN SCOPE | §3.2 (at `tgManager`) and §3.7: the transport takes a **separate** manager, never `tgManager` |
+| 6 | §3.2's snippet overrides `cccStartWs` with the token but no prose says the override is *required*: the default is `startWsClient (gcWsSecure gw) (gcTlsCert gw) Nothing` — no token (`Loop.hs:441`) — and this gateway rejects a tokenless handshake (`Stream.hs:163-170`) | Designer 1 | IN SCOPE | §3.2: the default's tokenless third argument, and the failure an author sees if they drop the override |
+| 7 | §3.2's `runChatChannel :: ChatChannelConfig -> c -> WatchState -> IO ()` omits the class constraint | Designer 3 | IN SCOPE | `runChatChannel :: ChatChannel c => …` (`Loop.hs:458-459`) |
+| 8 | §4.3's throwaway proof asserts `GET /api/health` 200 only, which does not exercise the token-gated WS handshake that Done-when 4 promises | Designer 2 | IN SCOPE | §4.3: also assert the forked channel's WS connection comes up |
+| 9 | §3.7's recipe-contents list omits the external package's `build-depends` triple; it appears only in §4.3 | Designer 4 | IN SCOPE | §3.7: the triple, and why the main library is needed |
+| 10 | §3.4 cites `InFlight.hs:103` unqualified, against the sentence's own path-qualified convention | CTO F1 | IN SCOPE | `Transcript/InFlight.hs:103` |
+| 11 | §3.3's "overlap on exactly ten values … no `ApiDeps` counterpart" omits an eleventh field-type overlap: `sdHttpManager` (`Send.hs:204`) and `adHttpManager` (`API.hs:329`), both `Maybe Manager` | CTO F3 | IN SCOPE | §3.3: the pair named, with why it needs no sharing (both `Nothing`) |
+| 12 | §1.1's "Nine call sites read it" — row 1 (`:209`) passes `telegramApiOrigin` to `tgFetchAttachment`; eight read `telegramApiBase` | CTO F4 | IN SCOPE | §1.1: "nine sites take the origin; eight read the constant" |
+| 13 | `Seal/Command/Channel.hs:647-649` builds a token-bearing `getMe` URL and wraps `show ex` into its failure message — a second instance of the §6 row 8 leak class | Security F3 | PRE-EXISTING | §6 row 8 widened to cover both sites |
+| 14 | `mkSessionUntrustedIO` (`Session/Workdir.hs:611-616`) hardcodes `mkRealRemoteRunner` with no seam — a fourth site of the class §3.3/§6 enumerate; verified to have no callers | Security F4 | PRE-EXISTING | §6 row 10 widened |
+| 15 | the warp-internal claims (`openFreePort`'s loopback bind, `WithApplication.hs:35-48`, `Run.hs:192-201`) could not be re-verified — the nix store ships no warp sources — and the loopback-bind half of §6 row 12's bound carries no file:line | Security, CTO, Architect (disclosure) | CONSTRAINT CORRECTION | the out-of-tree dependency is named beside the claim |
+
+Counts: 12 IN SCOPE (all fixed in rev 9), 2 PRE-EXISTING (both widen an
+existing §6 row), 1 CONSTRAINT CORRECTION (out-of-tree source), 0 NEW
+REQUIREMENT — 15 rows. Carried PRE-EXISTING items: §6 rows 8-12.
+
 ---
 
 ## 0. The shape in one page
@@ -299,7 +338,7 @@ for any of them.
 
 `telegramApiBase = telegramApiOrigin <> "/bot"` where
 `telegramApiOrigin = "https://api.telegram.org"` (`Telegram.hs:185-189`). Nine
-call sites read it:
+call sites take the origin; eight of them read the constant:
 
 | Function | Line | Call |
 |---|---:|---|
@@ -515,6 +554,12 @@ gwCfg   <- pure (mkGatewayConfig "127.0.0.1" (tgPort gw) False Nothing)
 watchState <- newWatchState                       -- Loop.hs:195 (IO WatchState)
 let chanCfg = (defaultChatChannelConfig (tgManager gw) gwCfg)
       { cccStartWs = startWsClient False Nothing (Just (tgServiceToken gw)) }
+-- the override is REQUIRED, not optional: the default is
+-- 'startWsClient (gcWsSecure gw) (gcTlsCert gw) Nothing' (Loop.hs:441), whose
+-- third argument is the bearer token and it is Nothing, while this gateway
+-- rejects a tokenless handshake (Stream.hs:163-170 -> AccessControl.hs:351-355).
+-- Drop it and 'startWsClient' returns 'Left' after its 5 s timeout
+-- (WsClient.hs:55-58) with nothing naming the token.
 -- runChatChannel blocks until the channel's ccReceive returns EOF, so fork it.
 tid <- forkIO $ withSignalChatChannel allow limit 100000 signalTransport $ \chan ->
                   runChatChannel chanCfg chan watchState
@@ -527,8 +572,17 @@ killThread tid   -- or hold it in a bracket
 ChatChannelConfig` (`Loop.hs:430`), `startWsClient :: Bool -> Maybe Text ->
 Maybe Text -> Text -> Int -> WsEventCallback -> IO (Either Text WsClient)`
 (`WsClient.hs:68`), `withSignalChatChannel` (`Signal.hs:703`),
-`runChatChannel :: ChatChannelConfig -> c -> WatchState -> IO ()`
+`runChatChannel :: ChatChannel c => ChatChannelConfig -> c -> WatchState -> IO ()`
 (`Loop.hs:458-459`), `newWatchState :: IO WatchState` (`Loop.hs:195`).
+
+**`tgManager` is for the gateway only.** It stamps the per-boot service
+token on every request (`Serve.hs:1145`, `:1151`, `:1157`), which is exactly
+what the *gateway client* needs — the snippet above passes it to
+`defaultChatChannelConfig`, and that is right. The **platform** transport
+takes a **separate** bare `newManager defaultManagerSettings` — never
+`tgManager` — or every Bot API call to the stand-in carries the gateway's
+bearer token. Production states the same discipline at `Serve.hs:390` and
+`:644`.
 
 ### 3.3 What the facade builds
 
@@ -585,7 +639,13 @@ withSystemTempDirectory "seal-test" $ \tmp ->
 **is** exported from `Network.Wai.Handler.Warp` (verified in warp 3.4.13.1's
 export list), even though the module that defines it
 (`Network.Wai.Handler.Warp.WithApplication`, `:102-103`) is not exposed —
-round-1 finding #7. `runSettingsSocket`, `setHost`, `setPort`,
+round-1 finding #7. Every warp anchor in this document (`WithApplication.hs`,
+`Run.hs`, the export list, and the `bindRandomPortTCP "127.0.0.1"` loopback
+bind §6 row 12's mitigation leans on) is an **out-of-tree dependency's**
+source: it cannot be verified from this repository, and a review round that
+lacks the warp sources must record it as unverified rather than confirmed
+(round-9 disclosure). The mechanism is still `cabal build`-checked and the
+bind is observed by the `ready` handshake. `runSettingsSocket`, `setHost`, `setPort`,
 `setBeforeMainLoop`, `defaultSettings` are exported from the same module.
 `ready` is a plain `MVar ()` filled by `setBeforeMainLoop`; `takeMVar ready`
 gives the same "await the bind, never a sleep" guarantee
@@ -671,12 +731,15 @@ the session runtime (`adSessionRuntime` / `sdSession`), the config repo
 (`adConfigRepo` / `sdConfigRepo`), the harness registry, the tab handle
 (`adTabsHandle` / `sdTabsHandle`), the abort registry (`adAbortReg` /
 `sdAbortReg`) and the broker — ten pairs. `sdBackends :: Backends`
-(`Send.hs:181`) is **SendDeps-only** (there is no `adBackends`), and the
-remaining `SendDeps`-only fields (`sdAskReply`, `sdApprovals`, `sdReplies`,
-`sdLocks`, `sdRepeatReg`, `sdExecCache`, …) have **no `ApiDeps` counterpart**; the only route by which a
-gateway request reaches them is the injected `adSend = Just sendDeps`, so a
-gateway-delivered ASK_HUMAN answer lands in the same `sdAskReply` the turn is
-blocked on by construction.
+(`Send.hs:181`) is **SendDeps-only** (there is no `adBackends`). One further
+field *type* is shared but needs no instance sharing: `sdHttpManager`
+(`Send.hs:204`) and `adHttpManager` (`API.hs:329`) are both
+`Maybe Manager`, and this design sets both to `Nothing`. The remaining
+`SendDeps`-only fields (`sdAskReply`, `sdApprovals`, `sdReplies`, `sdLocks`,
+`sdRepeatReg`, `sdExecCache`, …) have **no `ApiDeps` counterpart**; the only
+route by which a gateway request reaches them is the injected
+`adSend = Just sendDeps`, so a gateway-delivered ASK_HUMAN answer lands in the
+same `sdAskReply` the turn is blocked on by construction.
 
 **Untrusted execution — pinned, and honest about what each value does
 (round-2 finding #3, round-3 findings #1-#3).**
@@ -765,6 +828,7 @@ as a **record literal** — not via `bootPlan`, because `mintFor` returns
 write into the temp tree:
 
 ```haskell
+let origin = "http://127.0.0.1:" <> tshow port   -- the same value as adCanonicalOrigin
 BootPlan { bpMode = AccessUnconfigured, bpOrigin = Just origin
          , bpRpId = Just "127.0.0.1", bpCreds = Map.empty
          , bpMintGrant = Nothing }
@@ -847,7 +911,7 @@ wildcard one.)
   (conversation), `:381` (index) and `:401` (entries). The acked sites include `Agent/Loop.hs:296/390/537/603/631/712/734/987/1013`,
   `ISA/Dispatch.hs:120/131/138/314/360/388` (note `:314` — a *successful*
   untrusted call's result entry, which is exactly the tool evidence a
-  failed-turn test may assert on), `InFlight.hs:103` and
+  failed-turn test may assert on), `Transcript/InFlight.hs:103` and
   `TurnEngine.hs:1166/1204/1644`. The **async** sites are the user-message
   entry when the surface does not ask for the ack (`Agent/Loop.hs:300`), and
   the Trusted/Audited opcode-invocation entries (`ISA/Dispatch.hs:153`, `:160`).
@@ -859,16 +923,24 @@ wildcard one.)
   - A **normally completing** turn writes a final acked response entry, which
     flushes every earlier async entry in the same queue (one FIFO queue, one
     daemon), so every entry a test would look for is on disk by the time
-    `tgAwaitTurn` returns — **for the session that completed**. The queue and
-    its daemon are per **session** (`Handles/Transcript.hs:544-545`), so a
-    facade test with several sessions must not read that flush as covering
-    another session's entries: a flush in one session does not flush another.
-    (`tgAwaitTurn` hands back the `SessionId` it saw — assert on it.)
-  - A turn that **fails or is aborted** may end with an async
-    opcode-invocation entry still queued and no later acked write to flush it
-    (`Dispatch.hs:153`/`:160` are written before the opcode runs). A test that,
-    after a failed turn, asserts on *tool-invocation evidence* should therefore
-    not assume it is durable at `tgAwaitTurn`; it should assert on the entries
+    `tgAwaitTurn` returns — **for the session that completed**. The queue is
+    created per `withIndexedTranscript` invocation (`Handles/Transcript.hs:338`,
+    the daemon forked at `:601`), and that invocation is per **turn bracket**
+    (`TurnEngine.hs:1488`), with the session lock (`Session/Lock.hs:8`) making
+    at most one live per session at a time. So a facade test with several
+    sessions must not read one turn's flush as covering another session's
+    entries: a flush in one session cannot reach another session's files or
+    queue. (`tgAwaitTurn` hands back the `SessionId` it saw — assert on it.)
+  - A turn that **fails or is aborted** writes no final acked response, so the
+    last flush is the **bracket-exit shutdown drain**: `shutdown` enqueues
+    `ITShutdown` and the daemon's `drain` writes and fsyncs every remaining
+    queued write before acking (`Handles/Transcript.hs:475-500`, the cleanup
+    arm `:544`), and this runs before `sdTurnComplete` (`Send.hs:954-957`).
+    Queued async writes are therefore lost only when the daemon itself died —
+    `safeDaemon`'s handler drains the queue *without* writing
+    (`Handles/Transcript.hs:567-575`) — which is exactly the dead-daemon case
+    the paragraph below hedges. Even so, a test that asserts on
+    *tool-invocation evidence* after a failed turn should prefer the entries
     that are acked (the request entry; `recordToolError` at `Dispatch.hs:388`;
     a successful untrusted result at `:314`; and the denial/approval evidence
     `recordApprovalEvidence`/`recordDenialEvidence` at `Agent/Loop.hs:967-993`,
@@ -927,7 +999,12 @@ timeout lapses. That is what the real Bot API does.
 
 ### 3.7 The recipe (Done-when 7)
 
-`docs/superpowers/plans/2026-12-22-adding-a-chat-channel.md`: what a channel's
+`docs/superpowers/plans/2026-12-22-adding-a-chat-channel.md` carries: the
+external package's `build-depends` triple — `seal-harness`,
+`seal-harness:test-harness` and `seal-harness:seal-chat-channels`, with the
+main library needed because `AllowAll`/`AllowOnly`
+(`Seal.Core.AllowList:12-16`) and `CompletionResponse`
+(`Seal.Providers.Class:284`) are only nameable from it; what a channel's
 transport constructor must take (its platform address as a parameter), which
 class it implements (`ChatChannel`), what the external suite must provide (a
 stand-in bound on localhost that honours the platform's long-poll, and how it
@@ -952,7 +1029,9 @@ No in-tree test is added or edited. The change is proved by:
    `AllowAll`/`AllowOnly` are nameable only from its re-export
    (`Seal.Core.AllowList:12-16`) — that calls `withTestGateway`, forks a Signal
    channel against it, and asserts `GET /api/health` answers 200 with the
-   service token. Run by hand.
+   service token **and** that the forked channel's WS connection comes up (the
+   handshake is the token-gated surface Done-when 4 promises, and a `/health`
+   probe alone would pass with a broken one). Run by hand.
 4. Grep proof: no unparameterised `api.telegram.org` and no bare
    `proc "signal-cli"` remains in `src-chat-channels` or the channel path of
    `Serve.hs`.
@@ -997,20 +1076,28 @@ frontend, `Seal.Command.Channel.hs`.
 7. **The pre-existing `api.telegram.org` in `Seal.Command.Channel.hs:647`**
    (setup wizard `getMe`) is not on the channel path; named in the recipe so
    the grep proof is not read as a claim about the whole tree.
-8. **To file (round-2, PRE-EXISTING):** `Telegram.hs:770` admits the
-   `getUpdates` path leaks `show ex` on a token-bearing URL (errors at
-   `:471`/`:476`). This change threads the origin through those helpers and
-   does not widen the leak, but a security-first product should fix it.
+8. **To file (round-2, PRE-EXISTING; widened in round 9):** two sites leak
+   `show ex` beside a token-bearing URL: `Telegram.hs:770` admits the
+   `getUpdates` path does (errors at `:471`/`:476`), and
+   `Seal/Command/Channel.hs:647-649` builds
+   `"https://api.telegram.org/bot" <> token <> "/getMe"` and wraps `show ex`
+   into its failure message. This change threads the origin through the first
+   pair and does not widen either leak, but a security-first product should
+   fix both — one issue covers both sites.
 9. **To file (round-2, PRE-EXISTING):** `SignalAdapterSpec.hs:495-522` still
    mutates `PATH`; once `mkRealSignalChatTransportWith` exists the spec can be
    repointed and the shim deleted.
-10. **To file (round-4/5, PRE-EXISTING):** three sites hardcode the real
-    `ssh-agent` handle: `cloneDepsForApiDeps` (`API.hs:3239`, the
-    `SETUP_REPO`/gateway path), `mkCloneDepsTurn` (`TurnEngine.hs:1214`, the
-    turn path, reachable from untrusted git opcodes) and production's
+10. **To file (round-4/5, PRE-EXISTING; widened in round 9):** three sites
+    hardcode the real `ssh-agent` handle: `cloneDepsForApiDeps` (`API.hs:3239`,
+    the `SETUP_REPO`/gateway path), `mkCloneDepsTurn` (`TurnEngine.hs:1214`,
+    the turn path, reachable from untrusted git opcodes) and production's
     `Serve.hs:1053`. Not a stand-in platform, and it persists only into the
     temp registry, so not a Done-when violation — but a real subprocess the
-    facade inherits silently.
+    facade inherits silently. A fourth site of the same class is
+    `mkSessionUntrustedIO` (`Session/Workdir.hs:611-616`), which hardcodes
+    `mkRealRemoteRunner` with no `Maybe` seam; verified to have no callers in
+    `src/` or `src-chat-channels/`, so the "no `ApiDeps`-driven route arms the
+    real runner" guarantee is not voided — dead but exported.
 11. **To file (round-2, PRE-EXISTING, declined as a new requirement):** a
     `tgFlush`/acked-no-op would close the failed-turn durability residual in
     §3.4 outright. Not requested by the frozen requirements; recorded so the
@@ -1028,8 +1115,8 @@ frontend, `Seal.Command.Channel.hs`.
       only a `~/.seal/ssh-mux` write. The mitigations are real and bound it:
       the route needs the per-boot bearer token (`AccessControl.hs:354`) and
       the gateway binds `127.0.0.1` only (`openFreePort` →
-      `bindRandomPortTCP "127.0.0.1"`), so only the test process itself can
-      reach it;
+      `bindRandomPortTCP "127.0.0.1"` — warp-internal, out-of-tree, see §3.3),
+      so only the test process itself can reach it;
     - a test that adds a machine entry makes `machines.toml` non-empty, and any
       subsequent ssh opcode composes an argv (and, through the same host-key
       path, can egress).
