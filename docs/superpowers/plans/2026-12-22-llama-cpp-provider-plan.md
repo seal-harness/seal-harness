@@ -26,7 +26,7 @@ frontend tests + frontend lint. That is Done-when 13.
 | `KnownProvider` has 6 constructors (`Registry.hs:76-94`): Anthropic, Ollama, OllamaCloud, OpenRouter, OpenAI, OpenAICompatible | read `Registry.hs:76-94` |
 | The totality functions over `KnownProvider` are: `providerLabel`, `vaultKeyName`, `defaultModelFor`, `providerBaseUrlFor` (inner `builtInBaseUrl`), `resolveProvider`, `configuredProviders`, `providerAuthStatus` (`API.hs:5696`), `staticModelsFor` (`API.hs:6380`), `providerDisplayName` (`Setup/State.hs:441`), `instanceKind`, `instanceKindError` | `grep -rn "OllamaCloudProvider\|OpenAICompatibleProvider" src/` |
 | `providerRequiresBaseUrl` / `providerRequiresName` are `_` arms, not per-constructor | `Registry.hs:441-449` |
-| `knownProviders` order is a test assertion (`RegistrySpec.hs:150-153`) | read the spec |
+| `knownProviders` order is a test assertion (`RegistrySpec.hs:149-153`) | read the spec |
 | `providerLabel` injectivity is a property test (`RegistrySpec.hs:177-190`) | read the spec |
 | `vaultKeyName` injectivity is a property test (`RegistrySpec.hs:185`) | read the spec |
 | `validateProviderName` reserves every built-in label via `providerLabel knownProviders` (`Registry.hs:136-138`) | read the function |
@@ -522,10 +522,14 @@ False`. `handleProviderTest`'s head becomes
    wizard carries one readiness value today — Ollama's — so it must become
    per-name** (feasibility rounds 2 and 3): `providerCards` and `classifyProvider`
    are **pure** (`State.hs:360,419`), so they cannot call an IO action. The shape
-   is: `siOllamaReadiness :: Text -> IO OllamaReadiness` (`State.hs:156,208`),
-   `handleSetupState` passes `\n -> seOllamaReadiness env n` (`Setup.hs:211,247`),
-   and **`deriveSetupState` (already `IO`, `State.hs:213-214`) pre-resolves a
-   `Map Text OllamaReadiness`** for every probed name and hands that map to
+   is: today `siOllamaReadiness :: OllamaReadiness` is a **value**
+   (`State.hs:156`, stub `:208`), filled from `seOllamaReadiness env "ollama"`
+   at the single call site `Setup.hs:211` (`seOllamaReadiness :: Text -> IO
+   OllamaReadiness` already exists, `Setup.hs:159`) and bound into the inputs at
+   `:247`. The change: **`Setup.hs:211`'s one `"ollama"` call becomes a
+   per-probed-name loop**, `siOllamaReadiness` changes type to the resolved
+   `Map Text OllamaReadiness` (not a `Text -> IO` field), and
+   **`deriveSetupState` (already `IO`, `State.hs:213-214`) hands that map to
    `providerCards` / `classifyProvider`, which look up by name — `Just r` for a
    `probedKind` name, `Nothing` otherwise, so the llama.cpp card shows **its
    own** badge and never Ollama's. `StateSpec:211,228,236,574` and the shared
@@ -600,11 +604,24 @@ and a custom llama.cpp instance with no address likewise `Nothing`).
    `newProviderProblem`'s `!name || !address || !model` rule
    (`core/settings/providers.ts:129`) covers the new type, and a test asserts
    the form refuses an empty model and sends `default_model` when filled.
-8. **`needsKey` becomes the shared keyless list (Done-when 10: "connects with no
-   API key").** `core/setup/flow.ts:161` is `!card.configured && card.id !==
-   'ollama'`; it becomes `KEYLESS = ['ollama', 'llama-cpp']`, the same list
-   `ConnectResult.tsx:89` reads (design §6, test 32). A llama.cpp card asks for
-   no key and the wizard's primary is enabled with the key field empty.
+8. **`needsKey` becomes a shared keyless predicate (Done-when 10: "connects with
+   no API key").** `core/setup/flow.ts:161` is
+   `!card.configured && card.id !== 'ollama'` and `ConnectResult.tsx:89` is
+   `const keyless = card.id === 'ollama'` — two inline literals, and **no shared
+   constant exists today** (`grep -rn KEYLESS frontend/src` → nothing).
+   Add **one new exported constant** in `core/setup/flow.ts` (e.g.
+   `KEYLESS = ['ollama', 'llama-cpp']` + an `isKeyless(card)` helper) and
+   import it into `ConnectResult.tsx` (design §6, test 32). A llama.cpp card
+   asks for no key and the wizard's primary is enabled with the key field empty.
+8b. **`providerBlocked` gains `loading`, and NOT `ready-unknown` or `unknown`**
+   (plan-gate round 11 — this was unspecified). `flow.ts:156-158` is a closed
+   list (`not-installed` | `not-running` | `no-models`); design §6 says `loading`
+   joins it ("a loading server cannot answer yet") and that `unknown` never
+   blocks ("Unknown or not-yet-checked never block"). `ready-unknown` is a
+   *ready* server whose model count the keyless probe could not read (401 on
+   `/v1/models`), so it must not block either — the server works and the model
+   can be picked in Settings. Test: `providerBlocked` true for `loading`, false
+   for `ready-unknown` and `unknown` (extends design test 32).
 9. `ProviderEditor`: the `builtIn` predicate at all seven sites (`:52,:55,:61,
    :94,:124,:134,:136`), the `ollamaInstance` predicate at its four sites
    (`:53,:106,:109,:148`, including the `:106` address placeholder), per-kind
@@ -655,7 +672,9 @@ report names llama.cpp for a `llama-cpp` failure — `report.ts`), **66**
 value and saves it as `base_url` — the frozen baseline's "pre-filled") and
 **74** (the Add-form's Provider `<option>` for `llama-cpp-instance` reads
 "llama.cpp (another machine)", never the raw form value —
-`NewProviderEditor.test.tsx`, mirroring its test 23a).
+`NewProviderEditor.test.tsx`, mirroring its test 23a) and **75**
+(`providerBlocked`: true for `loading`, false for `ready-unknown` and
+`unknown` — `flow.ts:156`; extends design test 32).
 
 **Notes**: the wizard keys on `card.id` (`ProviderCard` has no `type`); the
 Settings page keys on `p.type`. Both stated so they cannot drift.
@@ -725,7 +744,13 @@ baseline; one was cut.
 3. **Over-generalisation — IN SCOPE, required by a Decision.** `RdLoading` is
    Decision 3 ("the badge has its own Loading model state"); `RdReadyUnknown`
    is the consequence of the probe being keyless by construction with a server
-   that answers 401 on `/v1/models` (design §4.1); the per-name wizard readiness
+   that answers 401 on `/v1/models` (design §4.1) **and the recorded amendment
+   names it explicitly** (`2026-12-22-llama-cpp-provider-requirements-amendments.md`,
+   "What did not change": *"No new readiness state is added by this amendment:
+   `RdLoading` (Decision 3) and `RdReadyUnknown` (the probe is keyless, a server
+   started with `--api-key` answers 401 on `/v1/models`) stand as the design
+   states."*) — so a reviewer asking to collapse it into `RdUnknown` is
+   re-opening a frozen baseline item; the per-name wizard readiness
    is Constraint 3 ("each provider's health is its own") reaching `GET
    /api/setup`; the four registry predicates are the smallest total form of the
    gates the compiler forces. The "simpler path" the reviewer suggests — reuse
