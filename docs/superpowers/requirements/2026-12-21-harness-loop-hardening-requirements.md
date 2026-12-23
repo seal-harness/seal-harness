@@ -172,6 +172,10 @@ between attempts, is one setting — not two policies that disagree.
 
 ### 6. Old history is summarized, not silently dropped
 
+**A1 amendment (2026-12-22):** old tool results outside the recent tail are
+pruned to their reference line *before* a summary is written — see
+`2026-12-22-context-compaction-requirements-amendments.md`.
+
 When the conversation reaches 80% of the room a request has for input (the
 model's window minus the output cap Seal asks for), Seal replaces the older
 part of it with a summary the model writes, and keeps the most recent part
