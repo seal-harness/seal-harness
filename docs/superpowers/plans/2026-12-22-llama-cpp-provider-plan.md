@@ -144,8 +144,18 @@ frontend, then docs/e2e.
 ### WU1 — The keyless-capable client (`Seal.Providers.LlamaCpp`)
 
 **Files**: `src/Seal/Providers/LlamaCpp.hs` (new), `src/Seal/Providers/OpenRouter.hs`,
+`test/Seal/Providers/OpenRouterSpec.hs` (test 47's natural home — `orAllowKeyless`
+is a field of the record that spec constructs),
 `seal-harness.cabal` (exposed-modules + other-modules for the spec),
 `test/Main.hs` (wire the spec), `test/Seal/Providers/LlamaCppSpec.hs` (new).
+
+**Why `OpenRouterSpec.hs` is here (plan-gate round 9):** `orAllowKeyless` is a
+new field on `data OpenRouter`, and test 47 (`mkOpenRouter`/`mkOpenAICompatible`
+still yield `orAllowKeyless == False`) belongs beside the other record tests.
+No existing `OpenRouterSpec` assertion flips: `orAllowKeyless` defaults `False`,
+so the no-key `listModels`/`complete`/`supportsImages` behaviour those tests
+pin is unchanged (`OpenRouter.hs:541-565`). The spec is listed so the new test
+has an owner, not because anything there breaks.
 
 **DoD**:
 1. `defaultLlamaCppBaseUrl == "http://localhost:9931"`.
@@ -199,9 +209,13 @@ JSON codec — reuse `OpenRouter.encodeRequest`, `sendChatCompletion`,
 `test/Seal/Command/ProviderSpec.hs`, `test/Seal/Config/FileSpec.hs`.
 
 **Why these specs are WU2's (plan-gate rounds 5 and 6):** adding `LlamaCppProvider`
-to `knownProviders` breaks literal-list assertions the compiler cannot see.
-Every one of them must be updated **in WU2's commit** or WU2 cannot be green
-inside its own file scope:
+to `knownProviders` breaks **literal-list** assertions the compiler cannot see.
+Every row below must be updated **in WU2's commit** or WU2 cannot be green
+inside its own file scope. (**Not** listed: the `knownProviders`-driven
+property assertions — `RegistrySpec.hs:190` (labels round-trip), `:665` (every
+built-in label is reserved) and `:733` (`instanceKind` fixes every built-in's
+kind) — they are quantified over the list, so they stay true when a seventh
+constructor joins (plan-gate round 9).)
 
 | spec | what breaks |
 |---|---|
@@ -266,12 +280,14 @@ keeps them for its own added assertions.
    another top-level table (requirements "Out of scope"); the test writes each
    section first or alone, matching how the Ollama-instances tests do it, and
    the hazard is recorded here rather than silently depended on.
-10. **Every literal-list assertion in the table above is updated in this commit**
-    (six rows; the compiler sees none of them). Specifically: the three
-    exact-vector specs grow a seventh entry, the three `configuredProviders`
+10. **Every row of the table above is updated in this commit** (six rows; the
+    compiler sees none of them — they are literal lists). Specifically: the
+    three exact-vector specs grow a seventh entry, the three `configuredProviders`
     vectors grow `LlamaCppProvider` beside `OllamaProvider`, and
     `ProviderSpec.hs:220-232` asserts the llama.cpp row instead of the now
-    unreachable `no providers configured` hint.
+    unreachable `no providers configured` hint. The `knownProviders`-driven
+    property assertions (`RegistrySpec.hs:190,665,733`) need no edit and stay
+    green.
 11. `make check` clean.
 
 **Tests**: design §11 items 15–21, 48, 54; plus **62** (both config sections load;
@@ -301,8 +317,24 @@ change; it is here so a real change is not a scope violation),
 **DoD**:
 1. `POST /api/providers {name:"arrakis-llama", type:"llama-cpp", base_url, default_model}`
    → 201, row `type: "llama-cpp"`, `authStatus: "keyless"`, config section has
-   `provider_type = "llama-cpp"`.
+   `provider_type = "llama-cpp"`. **Two code gates block this today (plan-gate
+   round 9), and neither DoD named them:**
+   - `resolveCreateTarget` (`API.hs:5813-5834`) rejects any custom `type` that
+     is not `"openai-compatible"` or `"ollama"` (`:5820` → 400 "unknown
+     provider"). It gains a `"llama-cpp"` arm returning
+     `Right (name, "llama-cpp", vaultKeyNameForName name, ModelId "")` — the
+     empty default, Decision 4 (no `defaultModelFor` seeding for this kind).
+   - `seedCfg`'s `cfg7` (`API.hs:5787-5789`) writes
+     `pcProviderType = Just "ollama"` for `isOllamaInstance`. That literal must
+     become `Just typeId`, or the instance's section carries the wrong kind.
+   Both are in `src/Seal/Gateway/API.hs` (already in this unit's Files list).
 2. `POST /api/providers {name:"llama-cpp", base_url}` succeeds with **no vault**.
+   **And so does a custom instance with no key** (Done-when 2, plan-gate round
+   9): `POST /api/providers {name:"arrakis-llama", type:"llama-cpp",
+   base_url:"http://arrakis.local:9931", default_model:"qwen3-8b"}` with no
+   vault handle → 201. `storeProviderKey` (`API.hs:5852`) is already a no-op
+   for an empty key and 500s only when a key IS sent with no vault — the test
+   pins both (key sent + no vault → 500; key empty + no vault → 201).
 3. `DELETE /api/providers/llama-cpp` with no vault handle → 204 and the section
    is reset; with an open vault holding `LLAMA_CPP_API_KEY` → the key is gone
    (design Z4: the gate decides only the 500, `removeVaultKeys` still runs);
@@ -358,8 +390,16 @@ change; it is here so a real change is not a scope violation),
     segment is printed.
 11. **`/provider list` runs with the vault shut** — `listCmd` (`Provider.hs:239`)
     runs inside `withVaultHandle`, which prints "vault not configured" and skips
-    the body; the gate moves to `needsVaultHandle` as `/provider test` does.
-    Otherwise the baseline's own keyless-install scenario lists nothing.
+    the body. **`needsVaultHandle` cannot gate it** (that predicate takes one
+    provider NAME; `listCmd` lists every kind and has no name — plan-gate round
+    9). The shape: read the handle as `Maybe` (`readIORef (vrHandleRef (prVault
+    pr))`), pass `mh` to `configuredProviders mh cfg` (with `Nothing` only the
+    keyless kinds survive) and thread `Maybe VaultHandle` through `reportOne`
+    /`authLabel` (`vhGet` only when `Just`; a keyless row then prints `auth:
+    none (local)` with no vault). Otherwise the baseline's own keyless-install
+    scenario lists nothing.
+    **Out of scope but noted:** `removeCmd` (`Provider.hs:342`) has the same
+    `withVaultHandle` shape; Done-when 11 does not name it, so it stays as is.
 12. **A llama.cpp provider can be made the default and appears wherever a
     provider is chosen (Done-when 6).** Each assertion has an owning file:
     - `PUT /api/providers/default {provider: "llama-cpp"}` is accepted — the
@@ -377,8 +417,11 @@ change; it is here so a real change is not a scope violation),
       model configured, the selection is `("llama-cpp", "")`** — the empty
       model is not silently replaced by another provider's (design §2,
       Decision 4); the same test asserts it.
-13. `POST /api/providers/llama-cpp {base_url: ""}` returns it to the default
+13. `PUT /api/providers/llama-cpp {base_url: ""}` returns it to the default
     (Done-when 8's second clause; the design §5 table states it, no DoD had it).
+    The path is `handleProviderUpdate` (`API.hs:5908`), which clears the
+    address when `isJust (parseProvider name)` — true for the built-in
+    `llama-cpp`; the wording is PUT because that is the route (round 9).
 14. **`/provider default llama-cpp` and `/model use llama-cpp <name>` work
     (Done-when 11's last two clauses).** `defaultCmd` (`Provider.hs:222`) already
     validates with `parseProvider` — no code change, but a test runs
@@ -407,9 +450,13 @@ the prompt sequence captured), **58** (`/provider list` for llama.cpp prints
 `auth: none (local)` and its health segment), **59** (`/provider list` with no
 vault handle prints the llama.cpp line, not the vault message), **67**
 (`/provider add llama-cpp` with no vault handle: address prompted, blank key
-stores nothing, config written, no vault message) and **68** (`/provider add
+stores nothing, config written, no vault message), **68** (`/provider add
 ollama` / `anthropic` with no handle still print "vault not configured" —
-Constraint 6's pin for the `addCmd` gate move).
+Constraint 6's pin for the `addCmd` gate move), **70** (`resolveCreateTarget`
+accepts `type: "llama-cpp"` with the empty default; `seedCfg` writes
+`provider_type = "llama-cpp"`, not "ollama") and **71** (a custom llama.cpp
+instance created with **no vault handle** and no key → 201; the same POST with
+a non-empty key and no handle → 500).
 
 **Notes**: `needsVaultHandle` / `needsVaultHandleKind` are created in WU2
 (`Registry.hs`) and only **used** here — WU3 does not edit `Registry.hs`
@@ -446,13 +493,29 @@ False`. `handleProviderTest`'s head becomes
    `OllamaProvider` → `/api/tags` (unchanged), `LlamaCppProvider` → `/health`
    then `/v1/models`; `refreshOne`/`probeOnce`/`refreshAll` callers updated
    (design A3; the three spec callers `:74,88,501` in the Files list).
-5. `instanceUrl` / `readinessSectionNames` widen via `defaultUrlFor`/`probedKind`
-   (design A4); `GET /api/providers` emits a llama.cpp instance's readiness
+5. `instanceUrl` (`OllamaReadinessProbe.hs:189-194`) keeps **today's exact
+   shape** and widens only the kind test: the **built-in** of a probed kind
+   gets its `defaultUrlFor` (built-in `ollama` → `defaultOllamaBaseUrl`,
+   built-in `llama-cpp` → `defaultLlamaCppBaseUrl`); a **custom instance**
+   gets its configured `base_url`, else `Nothing` (→ `RdPending`,
+   `readWithRefresh` `:207-208` — `OllamaReadinessProbeSpec` test 13c asserts
+   exactly this for a custom Ollama instance with no address, and Constraint 6
+   forbids changing it). **Do not** apply the design's formula
+   `maybe Nothing defaultUrlFor (resolvedKind cfg name)` to a custom instance:
+   it would send an address-less Ollama instance to `defaultOllamaBaseUrl`,
+   flipping 13c (plan-gate round 9, Constraint-6 correction).
+   A llama.cpp instance created through `POST /api/providers` always has a
+   `base_url` (`resolveCreateTarget` requires it), so test 52a's "never
+   pending" holds by construction; assert it on the created instance.
+   `readinessSectionNames` widens via `probedKind` (design A4); `GET
+   /api/providers` emits a llama.cpp instance's readiness
    **never `pending`**, and the built-in row's readiness is fetched **per
    provider name** (design A7: `:1026`, `:5542`, `:1024`, `:5587`, `:5660`);
    `:5674` is **not** a `probedKind` gate (design Z1).
-6. `readinessKeys` (`Setup.hs:352`) guards `RdReady n | n > 0`; a
-   `RdReadyUnknown` card emits no `readiness_models` key (design A2).
+6. `readinessKeys` (`Setup.hs:347-353`) guards `RdReady n | n > 0`; a
+   `RdReadyUnknown` card emits no `readiness_models` key (design A2). **And
+   the `Nothing` arm (`:348` → `[]`) stays — a card with no readiness at all
+   emits neither key** (untested until round 9).
 7. A llama.cpp probe never sends an `authorization` header (no `VaultHandle` in
    the probe's interface).
 8. `withReadinessNote` / `notReady` fire for a probed kind (State.hs). **The
@@ -469,7 +532,11 @@ False`. `handleProviderTest`'s head becomes
    stub update with it.
 9. `make check` clean.
 
-**Tests**: design §11 items 9–14, 52a, 52b, 28.
+**Tests**: design §11 items 9–14, 52a, 52b, 28; plus **72** (`readinessKeys`
+for a card with no readiness emits neither key — the `Nothing` arm) and **73**
+(`instanceUrl`: the built-in `llama-cpp` gets `defaultLlamaCppBaseUrl`; a
+custom Ollama instance with no address is STILL `Nothing` — the 13c guard —
+and a custom llama.cpp instance with no address likewise `Nothing`).
 
 **Notes**: the readiness probe is keyless by construction; the classifier reads
 `/health` before `/v1/models` so Loading is distinguishable from No models.
@@ -503,8 +570,11 @@ False`. `handleProviderTest`'s head becomes
    llama.cpp with a locked vault already reads `"keyless"` from WU3 DoD 6's table
    and is already set up; there is nothing to surface as "needs its vault" because
    a llama.cpp server works keyless by Decision 5 (scope round 5 — rebutted);
- `providerPill` shows the readiness badge
-   before the `vault-locked` branch.
+ **For a keyless-by-kind row only**, `providerPill` shows the readiness badge
+   before the `vault-locked` branch (design §7, test 50 — `type: 'llama-cpp'`).
+   The reorder is **scoped**: every other provider keeps today's "Vault locked"
+   first (`providers.ts:46`), or Constraint 6 would change what a vault-locked
+   Ollama/Anthropic/OpenRouter row shows.
 4. `providerMeta` switches on `p.type`: llama.cpp rows get their own sentences,
    never Ollama's; an empty `defaultModel` reads "No model chosen yet".
 5. `loading` / `ready-unknown` / `unknown` render in all four readiness
