@@ -188,7 +188,24 @@ in this unit's Files list). No new JSON codec — reuse
 `src/Seal/Setup/State.hs`, `src/Seal/Command/Provider.hs`,
 `src/Seal/Command/Model.hs`, `src/Seal/Gateway/Setup.hs`,
 `test/Seal/Providers/RegistrySpec.hs`, `test/Seal/Setup/StateSpec.hs`,
+`test/Seal/Gateway/SetupApiSpec.hs`, `test/Seal/Gateway/ApiProvidersSpec.hs`,
 `test/Seal/Config/FileSpec.hs`.
+
+**Why the two gateway specs are here (plan-gate round 5):** adding `LlamaCppProvider`
+to `knownProviders` breaks **three** strict-equality vectors that assert an
+exact six-id list, and the compiler cannot see any of them (they are literal
+lists):
+
+- `test/Seal/Setup/StateSpec.hs:151-165` — five vectors: `pcId`, `pcConfigured`,
+  `pcLabel`, `pcRequiresBaseUrl`, `pcRequiresName` (already a WU2 file);
+- `test/Seal/Gateway/SetupApiSpec.hs:205-207` — `map (cardText "id") cards`
+  compared to the six ids;
+- `test/Seal/Gateway/ApiProvidersSpec.hs:125-132` — `byName` compared to a
+  six-entry `Map.fromList`.
+
+All three grow a seventh entry **in WU2's commit**, or WU2's `make check`
+cannot be green inside its own file scope. They are therefore WU2 files; WU3
+keeps them for its own added assertions.
 
 **Depends on:** WU1 (`defaultLlamaCppBaseUrl`, `mkLlamaCppClient`).
 **Creates** the kind predicates WU3/WU4 use (DoD 8).
@@ -241,7 +258,11 @@ in this unit's Files list). No new JSON codec — reuse
    another top-level table (requirements "Out of scope"); the test writes each
    section first or alone, matching how the Ollama-instances tests do it, and
    the hazard is recorded here rather than silently depended on.
-10. `make check` clean.
+10. **The three strict six-id provider vectors grow a seventh entry** (the
+    compiler cannot see this — the vectors are literal lists): `StateSpec.hs:151-165`
+    (all five vectors), `SetupApiSpec.hs:205-207`, `ApiProvidersSpec.hs:125-132`.
+    Done in this commit, not WU3's, so WU2 is green on its own.
+11. `make check` clean.
 
 **Tests**: design §11 items 15–21, 48, 54; plus **62** (both config sections load;
 an existing config loads unchanged — `Seal.Config.FileSpec`), **63**
@@ -429,7 +450,14 @@ False`. `handleProviderTest`'s head becomes
    base_url, default_model}` and **no** `api_key` when the key box is empty;
    `newProviderProblem` accepts it with no key.
 3. `isCustom` includes a llama.cpp instance; `isSetUp` is `True` for it (and for
-   the built-in) whatever `auth` says; `providerPill` shows the readiness badge
+   the built-in) whatever `auth` says — **read the design's §4.4 table first: a
+   locked vault gives `authStatus: "keyless"`, not `"none"`** (`Right Nothing` →
+   `"keyless"`; only a vault *backend fault* is `"none"`), so this DoD is about
+   the backend-fault row, not about a keyed provider whose vault is shut. A keyed
+   llama.cpp with a locked vault already reads `"keyless"` from WU3 DoD 6's table
+   and is already set up; there is nothing to surface as "needs its vault" because
+   a llama.cpp server works keyless by Decision 5 (scope round 5 — rebutted);
+ `providerPill` shows the readiness badge
    before the `vault-locked` branch.
 4. `providerMeta` switches on `p.type`: llama.cpp rows get their own sentences,
    never Ollama's; an empty `defaultModel` reads "No model chosen yet".
