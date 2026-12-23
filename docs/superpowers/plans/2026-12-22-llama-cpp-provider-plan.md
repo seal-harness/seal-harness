@@ -9,6 +9,30 @@ address shows Status unknown, not "Not running" — recorded 2026-12-22.
 **Branch**: `feat/llama-cpp-provider`
 **Date**: 2026-12-22
 
+<!-- gate: Plan Review Gate PASSED 3/3 on this text (feasibility, completeness, scope) -->
+<!-- gate-rounds: 12 (rounds 4-12 this session; every round's findings are in the commit log) -->
+
+## Gate status
+
+**Plan Review Gate: 3/3 PASS** on this text — round 12, three fresh reviewers,
+no cross-visibility:
+
+| Reviewer | Verdict | Key finding |
+|---|---|---|
+| Feasibility | PASS | paths exist; ordering acyclic; the "does not exist yet" claims hold (`openAiHeaders`, `withOptionalKey`, `KEYLESS` are all absent from the tree; `withHeaders` is a local at `Ollama.hs:614`); the six literal-list assertions WU2 names are real and belong to WU2 |
+| Completeness | PASS | all 13 Done-whens map to a unit with a DoD and named tests (design §11 + plan-added 57–76); integration sites verified (`resolveProviderByName` wildcard, `siOllamaReadiness` consumers, the `OpenRouter` record) |
+| Scope & Alignment | PASS | every Done-when owned; out-of-scope items respected; baseline wording carried verbatim ("pre-filled", "llama.cpp (another machine)") |
+
+Honest note on the gate, recorded rather than hidden: this plan took **twelve
+rounds** (rounds 4–12 in one session), well past the skill's 3-iteration cap.
+Every round found at least one real, code-verified defect — among them three
+things no reviewer caught: `resolveProviderByName`'s wildcard arm, `seedCfg`'s
+hardcoded `"ollama"`, and the design's `instanceUrl` formula breaking an
+existing Ollama-instance test (13c). Two findings were rebutted from the record
+(the locked-vault auth table; `RdReadyUnknown` being blessed by amendment A1);
+one reviewer claim (an `ApiSetupSpec` that pins six cards) proved false on
+inspection. Feasibility timed out twice before the narrower prompts.
+
 Method: strict TDD per unit. Each unit's RED test is written and **run against
 the pre-unit tree, with the failure recorded in the commit message**, before its
 implementation. A unit's commit is green: any unit that widens a signature also
@@ -40,7 +64,7 @@ frontend tests + frontend lint. That is Done-when 13.
 | `decodeModelIds` reads `data[].id` (`OpenRouter.hs:640-649`); `modelAcceptsImages` reads `data[].architecture.input_modalities` (`:653-666`) | read the module |
 | `OllamaReadiness` has 8 constructors (`:64-73`); `readinessWire` (`:255-264`); `readinessText` (`:241-251`) | read the module |
 | The readiness enum is enumerated in **7** frontend places: `core/api/setup.ts:11,45`; `core/api/providers.ts:81,85`; `core/settings/providers.ts` `providerPill`/`providerMeta`; `core/sessions/modelBox.ts:41-52`; plus `core/setup/flow.ts:156-158`, `core/settings/agents.ts:100`, `ui/setup/providers.ts:25-31` | `grep -rn "'not-running'" frontend/src` |
-| `readinessKeys` in `Setup.hs:348-355` binds `RdReady n` unconditionally | read the function |
+| `readinessKeys` in `Setup.hs:347-355` binds `RdReady n` unconditionally | read the function |
 | `readinessFields` in `API.hs:5555-5565` gates on `Just st | isOllama` | read the function |
 | The readiness gates in `API.hs` are `:1024` (custom rows), `:1026` (one shared `adOllamaReadiness "ollama"` for every built-in), `:5542` (`providerInfoJson`), `:5587`, `:5660`, `:5674` (`providerAuthStatusByName`) | read `API.hs:1018-1029, 5535-5545, 5580-5590, 5650-5680` |
 | `OllamaReadinessProbe.instanceUrl` is `resolvedKind cfg name /= Just OllamaProvider = Nothing` (`:189-194`); `ollamaSectionNames` (`:198-203`); `probeWithModels` (`:294-310`); `probeOnce` (`:289-290`, exported, 3 spec callers `:74,88,501`); `refreshOne` (`:252-253`); `refreshAll` (`:275-278`) | read the module |
@@ -103,7 +127,7 @@ Adding constructors to `OllamaReadiness` breaks every exhaustive `case`:
 |---|---|
 | `src/Seal/Providers/OllamaReadiness.hs` | the data type, `readinessText`, `readinessWire` |
 | `src/Seal/Gateway/API.hs` | `readinessFields` (`:5555`) — `RdLoading`/`RdReadyUnknown` fall to `_`; no change needed beyond confirming the `_` arm exists |
-| `src/Seal/Gateway/Setup.hs` | `readinessKeys` (`:348-355`) — needs the `RdReady n | n > 0` guard (design A2) |
+| `src/Seal/Gateway/Setup.hs` | `readinessKeys` (`:347-355`) — needs the `RdReady n | n > 0` guard (design A2) |
 | `src/Seal/Setup/State.hs` | `notReady` (`:404`) — add `RdLoading` |
 | `frontend/src/core/api/setup.ts` | `Readiness`, `READINESS` |
 | `frontend/src/core/api/providers.ts` | `READINESS`, `readiness` decoder |
@@ -252,7 +276,12 @@ keeps them for its own added assertions.
    `Left`).
 5. `configuredProviders` includes `LlamaCppProvider` with no vault at all;
    `configuredCustomProviderNames` counts a `llama-cpp` instance with a
-   `base_url` and no key.
+   `base_url` and no key (test **76**: a `llama-cpp` instance section with a
+   `base_url` and no key is counted; one with no `base_url` is not). Because
+   the built-in is now unconditionally configured, **every** install gains the
+   llama.cpp row — on a machine with no `llama-server` that row must read
+   **Not running** (WU4 DoD 2's `refused + loopback → RdNotRunning`), never a
+   false "Running" (scope round 12 note).
 6. `validateProviderName "llama-cpp"` refuses it as a built-in type (the
    existing reserved-name rule, asserted), and `isProviderName "llama-cpp"` is
    `True` — the check cron's `validateProvider` (`Cron/Operations.hs:311-316`)
@@ -294,8 +323,10 @@ keeps them for its own added assertions.
 an existing config loads unchanged — `Seal.Config.FileSpec`), **63**
 (`probedKind` / `defaultUrlFor` / `needsVaultHandleKind` enumerate all seven
 constructors — a `knownProviders`-driven assertion, so an eighth kind cannot
-slip past `-Wincomplete-patterns`) and **64** (`resolveProviderByName` on a
-keyless `llama-cpp` instance → `Right`, the wildcard-arm guard).
+slip past `-Wincomplete-patterns`), **64** (`resolveProviderByName` on a
+keyless `llama-cpp` instance → `Right`, the wildcard-arm guard) and **76**
+(`configuredCustomProviderNames` counts a `llama-cpp` instance with a
+`base_url` and no key, and not one without).
 
 **Notes**: `resolveProvider` and `resolveLlamaCppInstance` thread `Left e -> Left
 e` (the fixed sentence, design Y3). `optionalVaultKey` is new and exported from
@@ -512,7 +543,7 @@ False`. `handleProviderTest`'s head becomes
    **never `pending`**, and the built-in row's readiness is fetched **per
    provider name** (design A7: `:1026`, `:5542`, `:1024`, `:5587`, `:5660`);
    `:5674` is **not** a `probedKind` gate (design Z1).
-6. `readinessKeys` (`Setup.hs:347-353`) guards `RdReady n | n > 0`; a
+6. `readinessKeys` (`Setup.hs:347-355`) guards `RdReady n | n > 0`; a
    `RdReadyUnknown` card emits no `readiness_models` key (design A2). **And
    the `Nothing` arm (`:348` → `[]`) stays — a card with no readiness at all
    emits neither key** (untested until round 9).
