@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
--- | Tests for 'Seal.Profile.Types' and 'Seal.Profile.Analyse'.
+-- | Tests for 'Seal.Analyze.Types' and 'Seal.Analyze.Analyse'.
 --
 -- The classification table is asserted one branch at a time, and the two bugs
 -- that measurement found in earlier drafts are pinned as their own tests:
@@ -10,7 +10,7 @@
 --   * the approval-wait rule — a human at an approval prompt was reported as
 --     the opcode running. There are **0** approval entries in the real corpus,
 --     so this is covered synthetically and nowhere else.
-module Seal.Profile.AnalyseSpec (spec) where
+module Seal.Analyze.AnalyseSpec (spec) where
 
 import Data.Char (GeneralCategory (..), generalCategory)
 import Data.Aeson ((.=))
@@ -23,10 +23,10 @@ import Data.Time
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 
-import Seal.Profile.Analyse
+import Seal.Analyze.Analyse
   ( Source (..), acceptedMachine, analyseSource, classify, decodeEntries
   , deriveProgram, normaliseRepo, roundedMs )
-import Seal.Profile.Types
+import Seal.Analyze.Types
   ( Category (..), ProfileRow (..), boundFor, categoryText, labelBound, mkLabel
   , renderDuration, sanitizeField )
 import Seal.Providers.Class (StopReason (..))
@@ -100,7 +100,7 @@ src es = Source
   }
 
 spec :: Spec
-spec = describe "Seal.Profile" $ do
+spec = describe "Seal.Analyze" $ do
 
   describe "Types.sanitizeField (design §8)" $ do
 

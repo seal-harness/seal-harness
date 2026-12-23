@@ -1,10 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | @seal profile@ — read transcript files the operator names and report where
+-- | @seal analyze@ — read transcript files the operator names and report where
 -- the time went.
 --
 -- Deliberately generic: no default paths, no @~/.seal@ discovery, no
 -- session-id resolution. Given the same file contents in a different directory
--- it produces the same output, which is what lets it profile a transcript
+-- it produces the same output, which is what lets it analyze a transcript
 -- copied off another machine and what keeps the analysis testable without a
 -- filesystem layout.
 --
@@ -14,12 +14,12 @@
 -- under @src/Seal/ISA/@, @src/Seal/Gateway/@ or @src/Seal/Agent/@ ever imports
 -- it.
 --
--- @runProfile@ *returns* an 'ExitCode' rather than exiting, mirroring
+-- @runAnalyze@ *returns* an 'ExitCode' rather than exiting, mirroring
 -- 'Seal.Command.AccessControl.runAccessControl', so every code is assertable
 -- in-process.
-module Seal.Command.Profile
-  ( runProfile
-  , runProfileWith
+module Seal.Command.Analyze
+  ( runAnalyze
+  , runAnalyzeWith
   , Outputs (..)
   , defaultOutputs
   , buildReportInput
@@ -41,15 +41,15 @@ import System.IO (stderr)
 
 import Seal.Config.Paths (SealPaths)
 import Seal.Core.Types (sessionIdText)
-import Seal.Profile.Analyse
+import Seal.Analyze.Analyse
   ( Source (..), analyseSource, decodeEntries )
-import Seal.Profile.Render
+import Seal.Analyze.Render
   ( Quality (..), ReportInput (..), SourceSummary (..), emptyQuality
   , renderCsvBuilder, renderReport )
-import Seal.Profile.Types (Category (..), ProfileRow (..), sanitizeField)
+import Seal.Analyze.Types (Category (..), ProfileRow (..), sanitizeField)
 import Seal.Transcript.Entries (EntryRecord (..))
-import Seal.Types.Command (ProfileOptions (..))
-import Seal.Profile.Write
+import Seal.Types.Command (AnalyzeOptions (..))
+import Seal.Analyze.Write
   ( checkNotInput, renderWriteError, writeCsvFile, writeCsvStdout )
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Util.StrictIO (readFileTextStrict)
@@ -73,33 +73,33 @@ defaultOutputs = Outputs
   }
 
 -- | Run the command, returning its exit code.
-runProfile :: ProfileOptions -> IO ExitCode
-runProfile = runProfileWith defaultOutputs Nothing
+runAnalyze :: AnalyzeOptions -> IO ExitCode
+runAnalyze = runAnalyzeWith defaultOutputs Nothing
 
 -- | The testable form: injectable outputs and an optional 'SealPaths' for
 -- reading @session.json@. 'Nothing' means "no @--session@ support was
 -- supplied" — the analysis still runs, reporting provider/model/channel as
 -- unknown and detecting no sub-agents.
-runProfileWith :: Outputs -> Maybe SealPaths -> ProfileOptions -> IO ExitCode
-runProfileWith outs _mPaths opts = do
-  if null (poEntries opts)
-    then usage "seal profile: at least one --entries FILE is required"
-    else if poTop opts < 0
-      then usage "seal profile: --top must be >= 0"
+runAnalyzeWith :: Outputs -> Maybe SealPaths -> AnalyzeOptions -> IO ExitCode
+runAnalyzeWith outs _mPaths opts = do
+  if null (aoEntries opts)
+    then usage "seal analyze: at least one --entries FILE is required"
+    else if aoTop opts < 0
+      then usage "seal analyze: --top must be >= 0"
       else go
   where
     usage msg = outErr outs (msg <> "\n") >> pure (ExitFailure 2)
 
     go = do
-      entriesExist <- mapM doesFileExist (poEntries opts)
-      case [ p | (p, ok) <- zip (poEntries opts) entriesExist, not ok ] of
-        (bad : _) -> usage ("seal profile: cannot read " <> T.pack bad
+      entriesExist <- mapM doesFileExist (aoEntries opts)
+      case [ p | (p, ok) <- zip (aoEntries opts) entriesExist, not ok ] of
+        (bad : _) -> usage ("seal analyze: cannot read " <> T.pack bad
                               <> ": no such file")
         [] -> do
           -- Self-overwrite guard before anything is written.
-          case poCsv opts of
+          case aoCsv opts of
             Just csvPath | csvPath /= "-" -> do
-              guard <- checkNotInput csvPath (poEntries opts <> poSession opts)
+              guard <- checkNotInput csvPath (aoEntries opts <> aoSession opts)
               case guard of
                 Left err -> do
                   outErr outs (renderWriteError err <> "\n")
@@ -108,19 +108,19 @@ runProfileWith outs _mPaths opts = do
             _ -> proceed
 
     proceed = do
-      sources <- mapM loadSource (poEntries opts)
+      sources <- mapM loadSource (aoEntries opts)
       case sources of
         [] -> do
-          outText outs "seal profile: no events to analyse\n"
+          outText outs "seal analyze: no events to analyse\n"
           pure ExitSuccess
         _ | all (null . srcEntries) sources -> do
-              outErr outs "seal profile: no parseable events in the given files\n"
+              outErr outs "seal analyze: no parseable events in the given files\n"
               pure ExitSuccess
         _ -> do
           let rows  = concatMap analyseSource sources
-              input = buildReportInput (poTop opts) sources rows
+              input = buildReportInput (aoTop opts) sources rows
               csvB   = renderCsvBuilder input
-          case poCsv opts of
+          case aoCsv opts of
             Just "-" -> do
               -- Stdout carries the CSV and nothing else (Done-when 3); the
               -- data-quality block goes to stderr so constraint 6 still holds.
@@ -166,7 +166,7 @@ runProfileWith outs _mPaths opts = do
     -- as that --entries file.
     loadSessionFor entriesPath = do
       let dir = takeDirectory entriesPath
-      case [ p | p <- poSession opts, takeDirectory p == dir ] of
+      case [ p | p <- aoSession opts, takeDirectory p == dir ] of
         (p : _) -> readSessionJson p
         [] -> pure Nothing
 

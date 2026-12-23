@@ -6,7 +6,7 @@
 -- things: the category literals, the blank-vs-unknown convention, and the
 -- reported-span denominator. Keeping them together makes divergence a
 -- compile-time concern rather than a testing-time one.
-module Seal.Profile.Render
+module Seal.Analyze.Render
   ( ReportInput (..)
   , SourceSummary (..)
   , Quality (..)
@@ -32,7 +32,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime, defaultTimeLocale, diffUTCTime, formatTime)
 import Numeric (showFFloat)
 
-import Seal.Profile.Types
+import Seal.Analyze.Types
   ( Category (..), ProfileRow (..), categoryText, csvNeutralise, renderDuration )
 
 -- | Per-source figures for the header.
@@ -153,7 +153,7 @@ renderReport ri = T.unlines . concat $
 
 headerSection :: ReportInput -> [Text]
 headerSection ri =
-  [ "seal profile"
+  [ "seal analyze"
   , T.replicate 64 "-"
   ]
   <> map sourceLine (riSources ri)

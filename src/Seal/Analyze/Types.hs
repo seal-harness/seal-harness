@@ -7,7 +7,7 @@
 -- constructed through 'sanitizeField', so there is no way to build a row that
 -- carries an unfiltered value — which is what makes the design's "one
 -- construction point" claim literally true rather than aspirational.
-module Seal.Profile.Types
+module Seal.Analyze.Types
   ( Category (..)
   , categoryText
   , ProfileRow (..)

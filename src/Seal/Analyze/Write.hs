@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The only module in the profile command that writes anything.
+-- | The only module in the analyze command that writes anything.
 --
 -- It exists as a separate module for one reason: an import-grep test cannot
 -- both forbid @renameFile@ in the command's module *and* require it for atomic
@@ -14,7 +14,7 @@
 --   * the **atomic CSV write** — @openTempFile@ in the destination's own
 --     directory then @renameFile@, so a failure mid-write leaves any previous
 --     file intact instead of truncated.
-module Seal.Profile.Write
+module Seal.Analyze.Write
   ( WriteError (..)
   , renderWriteError
   , checkNotInput
@@ -44,10 +44,10 @@ data WriteError
 renderWriteError :: WriteError -> Text
 renderWriteError = \case
   WriteOverInput p ->
-    "seal profile: refusing to overwrite an input transcript: --csv "
+    "seal analyze: refusing to overwrite an input transcript: --csv "
       <> T.pack p <> " is also an --entries/--session file"
   WriteFailed p why ->
-    "seal profile: cannot write " <> T.pack p <> ": " <> why
+    "seal analyze: cannot write " <> T.pack p <> ": " <> why
 
 -- | Refuse a @--csv@ path that names one of the inputs.
 --

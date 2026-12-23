@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Command.Profile' — the CLI contract (design §9 tests
+-- | Tests for 'Seal.Command.Analyze' — the CLI contract (design §9 tests
 -- 21–26d, the B6 output modes).
-module Seal.Command.ProfileSpec (spec) where
+module Seal.Command.AnalyzeSpec (spec) where
 
 import Data.ByteString.Builder (toLazyByteString)
 import Data.ByteString.Lazy qualified as BL
@@ -14,15 +14,16 @@ import System.Directory (doesFileExist)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
+import Options.Applicative (ParserResult (..), defaultPrefs, execParserPure, info, progDesc)
 import Test.Hspec
 
-import Seal.Command.Profile
-  ( Outputs (..), buildReportInput, runProfileWith )
-import Seal.Profile.Analyse (Source (..))
-import Seal.Profile.Render (ReportInput (..), SourceSummary (..))
-import Seal.Profile.Types (Category (..), ProfileRow (..))
+import Seal.Command.Analyze
+  ( Outputs (..), buildReportInput, runAnalyzeWith )
+import Seal.Analyze.Analyse (Source (..))
+import Seal.Analyze.Render (ReportInput (..), SourceSummary (..))
+import Seal.Analyze.Types (Category (..), ProfileRow (..))
 import Data.Time (UTCTime (..))
-import Seal.Types.Command (ProfileOptions (..))
+import Seal.Types.Command (AnalyzeOptions (..), Command (..), pCommand)
 
 -- | Capture the text and stderr channels so exit codes and messages are
 -- assertable in-process. No stdout-capture helper exists in the repo; hspec
@@ -45,9 +46,9 @@ capture = do
 baseTime :: UTCTime
 baseTime = UTCTime (read "2026-12-06") 0
 
-opts :: [FilePath] -> ProfileOptions
-opts ps = ProfileOptions
-  { poEntries = ps, poSession = [], poCsv = Nothing, poTop = 15 }
+opts :: [FilePath] -> AnalyzeOptions
+opts ps = AnalyzeOptions
+  { aoEntries = ps, aoSession = [], aoCsv = Nothing, aoTop = 15 }
 
 -- | A minimal valid entries.jsonl body: one turn, one model interval.
 fixture :: Text
@@ -67,7 +68,26 @@ writeFixture dir = do
   pure p
 
 spec :: Spec
-spec = describe "Seal.Command.Profile" $ do
+spec = describe "Seal.Command.Analyze" $ do
+
+  describe "the subcommand is 'analyze' (tests 18-23)" $ do
+    let cmdInfo = info pCommand (progDesc "seal subcommand")
+
+    it "parses 'analyze' with no flags as CommandAnalyze with no session dir (test 18)" $
+      case execParserPure defaultPrefs cmdInfo ["analyze"] of
+        Success (CommandAnalyze o) -> aoEntries o `shouldBe` []
+        other -> expectationFailure ("expected CommandAnalyze, got: " <> show other)
+
+    it "parses 'analyze --entries FILE' (test 19)" $
+      case execParserPure defaultPrefs cmdInfo ["analyze", "--entries", "/tmp/e.jsonl"] of
+        Success (CommandAnalyze o) -> aoEntries o `shouldBe` ["/tmp/e.jsonl"]
+        other -> expectationFailure ("expected CommandAnalyze, got: " <> show other)
+
+    it "'seal profile' fails to parse — no alias (test 23)" $
+      case execParserPure defaultPrefs cmdInfo ["profile"] of
+        Success cmd -> expectationFailure ("'profile' must not parse, got: " <> show cmd)
+        _ -> pure ()
+
 
   describe "buildReportInput — header counts" $ do
 
@@ -93,7 +113,7 @@ spec = describe "Seal.Command.Profile" $ do
   it "exits 2 when no --entries is given (test 21b)" $
     withSystemTempDirectory "profile" $ \_ -> do
       (outs, readBoth) <- capture
-      code <- runProfileWith outs Nothing (opts [])
+      code <- runAnalyzeWith outs Nothing (opts [])
       (_, err) <- readBoth
       code `shouldBe` ExitFailure 2
       err `shouldSatisfy` T.isInfixOf "at least one --entries"
@@ -101,7 +121,7 @@ spec = describe "Seal.Command.Profile" $ do
   it "exits 2 naming the path when --entries does not exist (test 21)" $
     withSystemTempDirectory "profile" $ \dir -> do
       (outs, readBoth) <- capture
-      code <- runProfileWith outs Nothing (opts [dir </> "nope.jsonl"])
+      code <- runAnalyzeWith outs Nothing (opts [dir </> "nope.jsonl"])
       (_, err) <- readBoth
       code `shouldBe` ExitFailure 2
       err `shouldSatisfy` T.isInfixOf "nope.jsonl"
@@ -110,7 +130,7 @@ spec = describe "Seal.Command.Profile" $ do
     withSystemTempDirectory "profile" $ \dir -> do
       p <- writeFixture dir
       (outs, readBoth) <- capture
-      code <- runProfileWith outs Nothing (opts [p]) { poTop = -1 }
+      code <- runAnalyzeWith outs Nothing (opts [p]) { aoTop = -1 }
       (_, err) <- readBoth
       code `shouldBe` ExitFailure 2
       err `shouldSatisfy` T.isInfixOf "--top"
@@ -120,7 +140,7 @@ spec = describe "Seal.Command.Profile" $ do
       let p = dir </> "empty.jsonl"
       writeFile p "not json\n"
       (outs, readBoth) <- capture
-      code <- runProfileWith outs Nothing (opts [p])
+      code <- runAnalyzeWith outs Nothing (opts [p])
       (_, err) <- readBoth
       code `shouldBe` ExitSuccess
       err `shouldSatisfy` T.isInfixOf "no parseable events"
@@ -129,7 +149,7 @@ spec = describe "Seal.Command.Profile" $ do
     withSystemTempDirectory "profile" $ \dir -> do
       p <- writeFixture dir
       (outs, readBoth) <- capture
-      code <- runProfileWith outs Nothing (opts [p])
+      code <- runAnalyzeWith outs Nothing (opts [p])
       (out, _) <- readBoth
       code `shouldBe` ExitSuccess
       out `shouldSatisfy` T.isInfixOf "where the time went"
@@ -139,7 +159,7 @@ spec = describe "Seal.Command.Profile" $ do
     withSystemTempDirectory "profile" $ \dir -> do
       p <- writeFixture dir
       (outs, _) <- capture
-      _ <- runProfileWith outs Nothing (opts [p])
+      _ <- runAnalyzeWith outs Nothing (opts [p])
       csvExists <- doesFileExist (dir </> "out.csv")
       csvExists `shouldBe` False
 
@@ -148,8 +168,8 @@ spec = describe "Seal.Command.Profile" $ do
       p <- writeFixture dir
       let csvPath = dir </> "out.csv"
       (outs, readBoth) <- capture
-      code <- runProfileWith outs Nothing
-                (opts [p]) { poCsv = Just csvPath }
+      code <- runAnalyzeWith outs Nothing
+                (opts [p]) { aoCsv = Just csvPath }
       (out, _) <- readBoth
       code `shouldBe` ExitSuccess
       out `shouldSatisfy` T.isInfixOf "where the time went"
@@ -162,8 +182,8 @@ spec = describe "Seal.Command.Profile" $ do
     withSystemTempDirectory "profile" $ \dir -> do
       p <- writeFixture dir
       (outs, readBoth) <- capture
-      code <- runProfileWith outs Nothing
-                (opts [p]) { poCsv = Just "-" }
+      code <- runAnalyzeWith outs Nothing
+                (opts [p]) { aoCsv = Just "-" }
       (out, _) <- readBoth
       code `shouldBe` ExitSuccess
       out `shouldSatisfy` T.isPrefixOf "source,session_id"
@@ -174,7 +194,7 @@ spec = describe "Seal.Command.Profile" $ do
       p <- writeFixture dir
       bodyBefore <- readFile p
       (outs, readBoth) <- capture
-      code <- runProfileWith outs Nothing (opts [p]) { poCsv = Just p }
+      code <- runAnalyzeWith outs Nothing (opts [p]) { aoCsv = Just p }
       (_, err) <- readBoth
       code `shouldBe` ExitFailure 2
       err `shouldSatisfy` T.isInfixOf "refusing to overwrite"
@@ -187,8 +207,8 @@ spec = describe "Seal.Command.Profile" $ do
       let other = dir </> "elsewhere"
       _ <- pure other
       (outs, _) <- capture
-      code <- runProfileWith outs Nothing
-                (opts [p]) { poSession = [dir </> "sub" </> "session.json"] }
+      code <- runAnalyzeWith outs Nothing
+                (opts [p]) { aoSession = [dir </> "sub" </> "session.json"] }
       -- no matching session file is not an error by itself: the analysis runs
       -- with provider/model unknown. The guard is about a --session naming a
       -- nonexistent path, which is a usage error.
@@ -200,8 +220,8 @@ spec = describe "Seal.Command.Profile" $ do
       let p2 = dir </> "second.jsonl"
       writeFile p2 (T.unpack fixture)
       (outs, readBoth) <- capture
-      code <- runProfileWith outs Nothing
-                (opts [p1, p2]) { poCsv = Just "-" }
+      code <- runAnalyzeWith outs Nothing
+                (opts [p1, p2]) { aoCsv = Just "-" }
       (out, _) <- readBoth
       code `shouldBe` ExitSuccess
       T.count "entries.jsonl" out `shouldSatisfy` (>= 1)

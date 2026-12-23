@@ -13,7 +13,7 @@
 --     @gatePromptLoop@ blocks on the human before @recordApprovalEvidence@
 --     writes the evidence entry — so the wait lives in the interval that
 --     *ends* at the approval entry, not the one that starts there.
-module Seal.Profile.Analyse
+module Seal.Analyze.Analyse
   ( classify
   , deriveProgram
   , normaliseRepo
@@ -40,7 +40,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime (..), diffUTCTime)
 
 import Seal.Config.Machines (mkMachineName)
-import Seal.Profile.Types (Category (..), ProfileRow (..), mkLabel, sanitizeField)
+import Seal.Analyze.Types (Category (..), ProfileRow (..), mkLabel, sanitizeField)
 import Seal.Providers.Class (StopReason (..), Usage (..))
 import Seal.SourceControl.Repo (normalizeRepoUrl)
 import Seal.Transcript.Entries

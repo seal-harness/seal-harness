@@ -1,14 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Profile.Render' — the eight text sections and the CSV
+-- | Tests for 'Seal.Analyze.Render' — the eight text sections and the CSV
 -- (design §5.1, §5.2, §9 tests 14-20c).
-module Seal.Profile.RenderSpec (spec) where
+module Seal.Analyze.RenderSpec (spec) where
 
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), addUTCTime)
 import Test.Hspec
 
-import Seal.Profile.Types (Category (..), ProfileRow (..))
-import Seal.Profile.Render
+import Seal.Analyze.Types (Category (..), ProfileRow (..))
+import Seal.Analyze.Render
   ( Quality (..), ReportInput (..), SourceSummary (..), emptyQuality
   , renderCsvText, renderReport )
 
@@ -67,7 +67,7 @@ input rs = ReportInput
   }
 
 spec :: Spec
-spec = describe "Seal.Profile.Render" $ do
+spec = describe "Seal.Analyze.Render" $ do
 
   describe "CSV (design §5.2, test 14)" $ do
 
