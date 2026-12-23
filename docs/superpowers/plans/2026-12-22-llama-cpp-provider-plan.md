@@ -206,7 +206,10 @@ No new JSON codec — reuse `OpenRouter.encodeRequest`, `sendChatCompletion`,
    `configuredCustomProviderNames` counts a `llama-cpp` instance with a
    `base_url` and no key.
 6. `validateProviderName "llama-cpp"` refuses it as a built-in type (the
-   existing reserved-name rule, asserted).
+   existing reserved-name rule, asserted), and `isProviderName "llama-cpp"` is
+   `True` — the check cron's `validateProvider` (`Cron/Operations.hs:311-316`)
+   and the agent form read (Done-when 6; asserted in
+   `RegistrySpec.hs`, which is WU2's file).
 7. `seedProviderDefaults LlamaCppProvider` writes **no** `default_model` key
    (empty default never seeded — CTO C1); so does `POST /api/providers`
    `{name:"llama-cpp", base_url:"…"}`.
@@ -249,7 +252,8 @@ is not needed as a separate predicate — `needsVaultHandle` (WU3) is the one.
 `src/Seal/Command/Provider.hs` (addCmd, listCmd, authLabel,
 providerReadinessSegment, withVaultHandle), `test/Seal/Gateway/ApiProvidersSpec.hs`,
 `test/Seal/Gateway/SetupApiSpec.hs`, `test/Seal/Command/ProviderSpec.hs`,
-`test/Seal/Command/ModelSpec.hs`.
+`test/Seal/Command/ModelSpec.hs`, `test/Seal/Cron/OperationsSpec.hs`,
+`test/Seal/Session/StoreSpec.hs`.
 
 **DoD**:
 1. `POST /api/providers {name:"arrakis-llama", type:"llama-cpp", base_url, default_model}`
@@ -287,15 +291,19 @@ providerReadinessSegment, withVaultHandle), `test/Seal/Gateway/ApiProvidersSpec.
     the body; the gate moves to `needsVaultHandle` as `/provider test` does.
     Otherwise the baseline's own keyless-install scenario lists nothing.
 12. **A llama.cpp provider can be made the default and appears wherever a
-    provider is chosen (Done-when 6).** `PUT /api/providers/default
-    {provider: "llama-cpp"}` (and for an instance) is accepted — the route
-    validates with `parseProvider`/`customProviderNames` (`API.hs:6350-6360`),
-    so the new kind joins automatically; a test asserts it. `POST
-    /api/sessions/new` with no provider then starts on the llama.cpp default
-    (`defaultSessionSelection`). `isProviderName` (`Registry.hs:123-127`) is what
-    cron's `validateProvider` (`Cron/Operations.hs:305-312`) and the agent form
-    call — a test asserts `isProviderName "llama-cpp"` and that a cron job with
-    `provider = "llama-cpp"` is accepted (Done-when 6).
+    provider is chosen (Done-when 6).** Each assertion has an owning file:
+    - `PUT /api/providers/default {provider: "llama-cpp"}` is accepted — the
+      route validates with `parseProvider`/`customProviderNames`
+      (`API.hs:6350-6360`), so the new kind joins automatically — asserted in
+      `test/Seal/Gateway/ApiProvidersSpec.hs`;
+    - `isProviderName "llama-cpp"` is `True` (what the agent form and cron
+      read) — asserted in `test/Seal/Providers/RegistrySpec.hs` (WU2's file);
+    - a cron job with `provider = "llama-cpp"` passes `validateProvider`
+      (`Cron/Operations.hs:311-316`) — asserted in
+      `test/Seal/Cron/OperationsSpec.hs`;
+    - `POST /api/sessions/new` with no provider starts on the llama.cpp
+      default (`defaultSessionSelection`, `Session/Store.hs:337`) — asserted in
+      `test/Seal/Session/StoreSpec.hs`.
 13. `POST /api/providers/llama-cpp {base_url: ""}` returns it to the default
     (Done-when 8's second clause; the design §5 table states it, no DoD had it).
 14. **`/provider default llama-cpp` and `/model use llama-cpp <name>` work
@@ -365,13 +373,16 @@ False`. `handleProviderTest`'s head becomes
    the probe's interface).
 8. `withReadinessNote` / `notReady` fire for a probed kind (State.hs). **The
    wizard carries one readiness value today — Ollama's — so it must become
-   per-name** (feasibility round 2): `siOllamaReadiness :: Text -> IO
-   OllamaReadiness` (`State.hs:156,208`), `handleSetupState` passes
-   `\n -> seOllamaReadiness env n` (`Setup.hs:211,247`), and `providerCards` /
-   `classifyProvider` (`State.hs:217,227,419-436`) call it per probed name —
-   `Just r` for a `probedKind` name, `Nothing` otherwise, so the llama.cpp card
-   shows **its own** badge and never Ollama's. `StateSpec:211,228,236,574` and
-   the shared stub update with it.
+   per-name** (feasibility rounds 2 and 3): `providerCards` and `classifyProvider`
+   are **pure** (`State.hs:360,419`), so they cannot call an IO action. The shape
+   is: `siOllamaReadiness :: Text -> IO OllamaReadiness` (`State.hs:156,208`),
+   `handleSetupState` passes `\n -> seOllamaReadiness env n` (`Setup.hs:211,247`),
+   and **`deriveSetupState` (already `IO`, `State.hs:213-214`) pre-resolves a
+   `Map Text OllamaReadiness`** for every probed name and hands that map to
+   `providerCards` / `classifyProvider`, which look up by name — `Just r` for a
+   `probedKind` name, `Nothing` otherwise, so the llama.cpp card shows **its
+   own** badge and never Ollama's. `StateSpec:211,228,236,574` and the shared
+   stub update with it.
 9. `make check` clean.
 
 **Tests**: design §11 items 9–14, 52a, 52b, 28.
