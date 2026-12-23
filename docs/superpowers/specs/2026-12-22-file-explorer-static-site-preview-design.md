@@ -2,11 +2,18 @@
 
 **Branch**: `web/static-site-preview`
 **Requirements**: `docs/superpowers/requirements/2026-12-22-file-explorer-static-site-preview-requirements.md` (FROZEN — all five defaults accepted 2026-12-22)
-**Status**: APPROVED — design review gate, round 4 (Security + CTO approved
+**Status**: REOPENED — a fresh gate run (2026-12-23, five reviewers) returned
+CHANGES REQUIRED from all five. Triage:
+`2026-12-22-file-explorer-static-site-preview-gate-round1.md` — 27 IN SCOPE,
+1 CONSTRAINT CORRECTION, 3 NEW REQUIREMENT (declined).
+
+> Previous status, for the record: APPROVED — design review gate, round 4 (Security + CTO approved
 round 3; Product + Architect + Designer approved round 4). Four non-blocking
 notes were folded in after approval (enabled flag gates the store; `src` not
 reassigned on a same-URL report; `opacity: .6`/`transparent`; control hidden
 while the first listing loads).
+> Three of the four post-approval notes listed there are among the round-1
+> findings.
 
 ## Requirements → design map
 
