@@ -165,14 +165,20 @@ frontend, then docs/e2e.
    → `StreamTextChunk`, `delta.tool_calls` → `StreamToolStart/Delta/End` with the
    server's real id; `usage` chunk → `StreamDone`.
 7. A 400 `{"error":{"code":400,"message":"model 'x' not found"}}` surfaces as a
-   `Left` carrying the server's message.
+   `Left` carrying the server's message. **And an empty model is sent as the
+   empty string, never replaced** by another provider's model — the server
+   answers `400 {"message":"model name is missing from the request"}`, which
+   surfaces verbatim (design §2 Decision 4: the two 400s are different and both
+   are shown as the server wrote them; test **69**).
 8. `openAiHeaders Nothing` has no `authorization`; `openAiHeaders (Just k)` has
    exactly `content-type` + `authorization` (no `HTTP-Referer`/`X-Title`).
 9. `orAllowKeyless` defaults `False`: `mkOpenRouter` / `mkOpenAICompatible` keep
    today's fail-closed behaviour (design test 47 — Constraint 6's backstop).
 10. `make check` clean.
 
-**Tests (RED first)**: design §11 items 1–8 and 47.
+**Tests (RED first)**: design §11 items 1–8 and 47; plus **69** (an empty model
+is sent as `""` and the server's "model name is missing" 400 surfaces verbatim
+— design §2 Decision 4).
 
 **Notes**: `orAllowKeyless` decides only whether a *missing* key is an error; a
 present key is always sent. WU1 writes **two new helpers** in `OpenRouter.hs` —
@@ -321,6 +327,30 @@ change; it is here so a real change is not a scope violation),
    (`Provider.hs:176`) becomes a keyless-kind branch (`addKeylessProvider`),
    shared with `addOllama`. Today every non-Ollama kind falls through to the
    bare secret prompt (`:179`) and never asks for an address.
+   **Three parts (plan-gate round 8 — nothing here was stated before):**
+   - `addCmd` (`Provider.hs:175`) runs inside `withVaultHandle`, which prints
+     "vault not configured — run /vault setup" and **never calls the body**
+     (`:144-147`) when the handle is `Nothing`. The gate moves to
+     `needsVaultHandle` — exactly as `/provider test` (DoD 8) and `/provider
+     list` (DoD 11) do — so a keyless install can add llama.cpp at all
+     (Constraint 1: "saving with the vault closed succeeds").
+   - therefore **`addOllama`/`addKeylessProvider` takes `Maybe VaultHandle`**
+     (`Provider.hs:192`): the key is `vhPut`-ed only when a handle exists
+     *and* a key was typed; the address/config write always happens.
+   - **Constraint 6 pin:** `/provider add ollama` with the vault shut must
+     still print the vault message (Ollama is not exempt — `needsVaultHandle
+     OllamaProvider` is `True`). Test 68 asserts it.
+   - **A plan decision the design leaves open** (recorded here, not invented
+     silently): with no vault handle and a **non-blank** key typed, there is
+     nowhere to put it — the plan says print the existing vault sentence
+     ("vault not configured — run /vault setup"), store nothing, and do **not**
+     write the config section, so the operator is not left with a saved
+     provider whose key was dropped.
+   Tests: **67** — `/provider add llama-cpp` with **no vault handle**: the
+   address is prompted, a blank key stores nothing, config is written
+   (`base_url`, no `default_model`), no vault message. **68** — `/provider add
+   ollama` with no handle still prints "vault not configured", and `/provider
+   add anthropic` likewise.
 10. **`/provider list` reports llama.cpp as `auth: none (local)` when no key is
     stored, with its health** — `authLabel` (`Provider.hs:257-268`) and
     `providerReadinessSegment` (`:279-281`) both keyed on `providerLabel kp ==
@@ -343,7 +373,10 @@ change; it is here so a real change is not a scope violation),
       `test/Seal/Cron/OperationsSpec.hs`;
     - `POST /api/sessions/new` with no provider starts on the llama.cpp
       default (`defaultSessionSelection`, `Session/Store.hs:337`) — asserted in
-      `test/Seal/Session/StoreSpec.hs`.
+      `test/Seal/Session/StoreSpec.hs`. **With llama.cpp the default and no
+      model configured, the selection is `("llama-cpp", "")`** — the empty
+      model is not silently replaced by another provider's (design §2,
+      Decision 4); the same test asserts it.
 13. `POST /api/providers/llama-cpp {base_url: ""}` returns it to the default
     (Done-when 8's second clause; the design §5 table states it, no DoD had it).
 14. **`/provider default llama-cpp` and `/model use llama-cpp <name>` work
@@ -372,7 +405,11 @@ requires the behaviour, only its test list omitted it):
 **57** (`/provider add llama-cpp` asks for the address then an optional key —
 the prompt sequence captured), **58** (`/provider list` for llama.cpp prints
 `auth: none (local)` and its health segment), **59** (`/provider list` with no
-vault handle prints the llama.cpp line, not the vault message).
+vault handle prints the llama.cpp line, not the vault message), **67**
+(`/provider add llama-cpp` with no vault handle: address prompted, blank key
+stores nothing, config written, no vault message) and **68** (`/provider add
+ollama` / `anthropic` with no handle still print "vault not configured" —
+Constraint 6's pin for the `addCmd` gate move).
 
 **Notes**: `needsVaultHandle` / `needsVaultHandleKind` are created in WU2
 (`Registry.hs`) and only **used** here — WU3 does not edit `Registry.hs`
