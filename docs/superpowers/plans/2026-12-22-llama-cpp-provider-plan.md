@@ -29,9 +29,9 @@ frontend tests + frontend lint. That is Done-when 13.
 | `knownProviders` order is a test assertion (`RegistrySpec.hs:150-153`) | read the spec |
 | `providerLabel` injectivity is a property test (`RegistrySpec.hs:177-190`) | read the spec |
 | `vaultKeyName` injectivity is a property test (`RegistrySpec.hs:185`) | read the spec |
-| `validateProviderName` reserves every built-in label via `providerLabel knownProviders` (`Registry.hs:143-145`) | read the function |
+| `validateProviderName` reserves every built-in label via `providerLabel knownProviders` (`Registry.hs:136-138`) | read the function |
 | `instanceKind` accepts `"ollama"` and `"openai-compatible"` only (`Registry.hs:169-170`); `instanceKindError` names two values (`:175-178`) | read the functions |
-| `Seal.Providers.Ollama` is 617 lines; `mkOllama`, `ollamaNeedsKey`, `defaultOllamaBaseUrl`, `withHeaders` are exported | read `Ollama.hs:9-30, 614-617` |
+| `Seal.Providers.Ollama` is 617 lines; `mkOllama`, `ollamaNeedsKey`, `defaultOllamaBaseUrl` are exported (`:9-30`); `withHeaders` is **not** exported — it is a local helper at `:613-617`, so WU1 writes its own `withOptionalKey` beside `openAiHeaders` in `OpenRouter.hs` (it does not edit `Ollama.hs`) | read `Ollama.hs:9-30, 613-617` |
 | `OpenRouter` (`mkOpenAICompatible`, `sendChatCompletion`, `streamChatCompletion`, `listModels`, `checkKey`, `supportsImages`, `modelListAsksProvider`, `bearerHeaders`, `decodeModelIds`, `modelAcceptsImages`) is the OpenAI-compatible client | read `OpenRouter.hs:536-580, 653-666` |
 | `needsKeyText` is at `OpenRouter.hs:582`; the `orApiKey` branches are `listModels` `:542`, `modelListAsksProvider` `:549`, `checkKey` `:551`, `supportsImages` `:560`, `complete` `:567`, `streamComplete` `:575` | read `OpenRouter.hs:536-580` |
 | `streamChatCompletion` sends `stream: true` + `stream_options.include_usage` and reads SSE via `OpenAIStream` | read `OpenRouter.hs:430-512`, `OpenAIStream.hs:133-228` |
@@ -43,9 +43,9 @@ frontend tests + frontend lint. That is Done-when 13.
 | `readinessKeys` in `Setup.hs:348-355` binds `RdReady n` unconditionally | read the function |
 | `readinessFields` in `API.hs:5555-5565` gates on `Just st | isOllama` | read the function |
 | The readiness gates in `API.hs` are `:1024` (custom rows), `:1026` (one shared `adOllamaReadiness "ollama"` for every built-in), `:5542` (`providerInfoJson`), `:5587`, `:5660`, `:5674` (`providerAuthStatusByName`) | read `API.hs:1018-1029, 5535-5545, 5580-5590, 5650-5680` |
-| `OllamaReadinessProbe.instanceUrl` is `resolvedKind cfg name /= Just OllamaProvider = Nothing` (`:189-196`); `ollamaSectionNames` (`:199-203`); `probeWithModels` (`:294-310`); `probeOnce` (`:289-290`, exported, 3 spec callers `:74,88,501`); `refreshOne` (`:258`); `refreshAll` (`:275-278`) | read the module |
+| `OllamaReadinessProbe.instanceUrl` is `resolvedKind cfg name /= Just OllamaProvider = Nothing` (`:189-194`); `ollamaSectionNames` (`:198-203`); `probeWithModels` (`:294-310`); `probeOnce` (`:289-290`, exported, 3 spec callers `:74,88,501`); `refreshOne` (`:252-253`); `refreshAll` (`:275-278`) | read the module |
 | `probeTargetFor` (`OllamaReadiness.hs:316-345`) applies scheme/userinfo/SSRF floor + `redirectCount = 0` + 2 s timeout | read the function |
-| `providerAuthStatusByName` (`API.hs:5668-5692`) sends a custom name to `instanceAuthStatus` whose `Left VaultLocked -> "vault-locked"` arm fires before its cloud test; a non-Ollama instance gets `probeVault` | read the function |
+| `providerAuthStatusByName` (`API.hs:5667-5691`) sends a custom name to `instanceAuthStatus` whose `Left VaultLocked -> "vault-locked"` arm fires before its cloud test; a non-Ollama instance gets `probeVault` | read the function |
 | `providerAuthStatus` (`API.hs:5696-5724`) is a bare `case kp of` with no `do` block | read the function |
 | `handleProviderTest` answers 500 when the vault handle is `Nothing` (`Setup.hs:714-718`); `testModel` falls back to the global `rcDefaultModel` (`:822-824`) | read the function |
 | `handleProviderDelete` answers 500 when the vault handle is `Nothing` (`API.hs:5942-5944`) before `resetsSection` (`:5953`) | read the function |
@@ -53,13 +53,13 @@ frontend tests + frontend lint. That is Done-when 13.
 | `seedProviderDefaults` (`Command/Provider.hs:165-170`) writes `pcDefaultModel = Just (modelText (defaultModelFor kp))` whenever the section has none | read the function |
 | `resolveCreateTarget` returns `defaultModelFor kp` for a built-in (`API.hs:5818`); `seedCfg`'s `cfg3` (`API.hs:5772-5775`) writes it unless `isOllamaInstance` | read the functions |
 | `providerAuthStatus LlamaCppProvider` is a new arm; `providerAuthStatus` is at `:5696` | — |
-| `ProviderEditor.tsx` reads `builtInOllama` at 7 sites: `:53,:55,:61,:94,:124,:134,:136`; `ollamaInstance` at `:53,:109,:148` | `grep -n builtInOllama frontend/src/ui/settings/ProviderEditor.tsx` |
+| `ProviderEditor.tsx` reads `builtInOllama` at 7 sites: `:52,:55,:61,:94,:124,:134,:136`; `ollamaInstance` at `:53,:106,:109,:148` (the `:106` placeholder is a fourth site) | `grep -n builtInOllama frontend/src/ui/settings/ProviderEditor.tsx` |
 | `NewProviderEditor.tsx` has `custom` at `:45`, `keyless` at `:46`, the `onChange` key-clear at `:62-64`, `COPY` at `:13-24`, option label at `:66` | read the file |
 | `ConnectResult.tsx:89` is `const keyless = card.id === 'ollama'` | read the file |
 | `providerBlocked` (`flow.ts:156-158`) is a closed list; `unknown` never blocks | read the function |
 | `ProviderStep.tsx`: footer hint `:109`, `DownNotice` title `:202`, body `:196-200`, Ollama-only button `:206`, `OPTIONAL_ADDRESS` `:12`, `RESERVED` `:13` | read the file |
 | `ui/setup/providers.ts`: `NAMES`/`ABOUT` `:3-22`, `readinessPill` `:25-31` with `default: return null` | read the file |
-| `core/setup/report.ts:48` `PROVIDERS` list | read the file |
+| `core/setup/report.ts:48` `PROVIDERS` list (read at `:67` and `:74`, so a missing `'llama-cpp'` renders `custom` in the failure report) | read the file |
 | `seal-harness.cabal` `exposed-modules` at `:144-146`; `other-modules` at `:843-847`; `test/Main.hs` wires specs | read the cabal + `test/Main.hs` |
 | `frontend/e2e/fake-ollama.ts` is the fake-server model | read `frontend/e2e/` |
 | No `llama-server` is in PATH on this machine; a live router-mode server is on `127.0.0.1:9931` | `which llama-server`; `curl /health` |
@@ -89,7 +89,7 @@ compiler enumerates the work. Exhaustive sites that break (all in WU1/WU2):
 
 | File | What breaks |
 |---|---|
-| `src/Seal/Providers/Registry.hs` | `KnownProvider`, `providerLabel`, `vaultKeyName`, `defaultModelFor`, `providerBaseUrlFor` (`builtInBaseUrl`), `resolveProvider`, `configuredProviders`, `configuredCustomProviderNames`, `instanceKind`, `instanceKindError` |
+| `src/Seal/Providers/Registry.hs` | `KnownProvider`, `providerLabel`, `vaultKeyName`, `defaultModelFor`, `providerBaseUrlFor` (`builtInBaseUrl`), `resolveProvider`, `configuredProviders`, `configuredCustomProviderNames`, `instanceKind`, `instanceKindError`. **And `resolveProviderByName`: the compiler does NOT catch this one** — its instance dispatch (`:346-351`) has `Right _ -> resolveOpenAICompatible`, a `_` arm that swallows `LlamaCppProvider`; a keyless llama.cpp *instance* would fail closed on a missing key. WU2 DoD 4 adds `Right LlamaCppProvider -> resolveLlamaCppInstance` there (its three callers are `Command/Serve.hs:950`, `Command/Provider.hs:385,398`; no caller changes) |
 | `src/Seal/Gateway/API.hs` | `providerAuthStatus` (`:5696`), `staticModelsFor` (`:6380`), `resolveCreateTarget` (`:5818`), `handleProviderDelete` (`resetsSection`), `isOllamaInstance` (`:5764-5790`) |
 | `src/Seal/Setup/State.hs` | `providerDisplayName` (`:441`), `withReadinessNote` (`:384`), `notReady` (`:404`), the "add an LLM provider" sentence (`:376`), `providerCards` (`:431`) |
 | `test/Seal/Providers/RegistrySpec.hs` | `knownProviders` order (`:150-153`), label/key/default/base-url assertions, `instanceKind` assertions |
@@ -175,9 +175,12 @@ frontend, then docs/e2e.
 **Tests (RED first)**: design §11 items 1–8 and 47.
 
 **Notes**: `orAllowKeyless` decides only whether a *missing* key is an error; a
-present key is always sent (`withOptionalKey`, mirroring `Ollama.withHeaders`).
-No new JSON codec — reuse `OpenRouter.encodeRequest`, `sendChatCompletion`,
-`streamChatCompletion`, `decodeModelIds`, `modelAcceptsImages`.
+present key is always sent (`withOptionalKey` — a new helper written in
+`OpenRouter.hs` beside `openAiHeaders`, since `Ollama.withHeaders` is **not**
+exported (`Ollama.hs:9-30`; it is a local at `:613-617`) and `Ollama.hs` is not
+in this unit's Files list). No new JSON codec — reuse
+`OpenRouter.encodeRequest`, `sendChatCompletion`, `streamChatCompletion`,
+`decodeModelIds`, `modelAcceptsImages`.
 
 ### WU2 — The kind and its totality sweep
 
@@ -201,7 +204,13 @@ No new JSON codec — reuse `OpenRouter.encodeRequest`, `sendChatCompletion`,
    locked vault → `Right`; backend fault → `Left` the fixed sentence (never the
    raw backend text). A `LLAMA_CPP_API_KEY` in the vault is used.
 4. `resolveLlamaCppInstance`: no `base_url` → `Left` naming the section; else
-   `Right` (keyless or keyed).
+   `Right` (keyless or keyed). **And `resolveProviderByName` (`Registry.hs:346-351`)
+   dispatches `Right LlamaCppProvider -> resolveLlamaCppInstance`** — its current
+   `Right _ -> resolveOpenAICompatible` arm is a wildcard, so the compiler will
+   NOT flag it; without this row a keyless llama.cpp *instance* fails closed on a
+   missing key. Test 64 asserts `resolveProviderByName` on a `llama-cpp` instance
+   with a `base_url` and no vault resolves `Right` (and for `ollama-cloud` still
+   `Left`).
 5. `configuredProviders` includes `LlamaCppProvider` with no vault at all;
    `configuredCustomProviderNames` counts a `llama-cpp` instance with a
    `base_url` and no key.
@@ -235,10 +244,11 @@ No new JSON codec — reuse `OpenRouter.encodeRequest`, `sendChatCompletion`,
 10. `make check` clean.
 
 **Tests**: design §11 items 15–21, 48, 54; plus **62** (both config sections load;
-an existing config loads unchanged — `Seal.Config.FileSpec`) and **63**
+an existing config loads unchanged — `Seal.Config.FileSpec`), **63**
 (`probedKind` / `defaultUrlFor` / `needsVaultHandleKind` enumerate all seven
 constructors — a `knownProviders`-driven assertion, so an eighth kind cannot
-slip past `-Wincomplete-patterns`).
+slip past `-Wincomplete-patterns`) and **64** (`resolveProviderByName` on a
+keyless `llama-cpp` instance → `Right`, the wildcard-arm guard).
 
 **Notes**: `resolveProvider` and `resolveLlamaCppInstance` thread `Left e -> Left
 e` (the fixed sentence, design Y3). `optionalVaultKey` is new and exported from
@@ -263,7 +273,10 @@ providerReadinessSegment, withVaultHandle), `test/Seal/Gateway/ApiProvidersSpec.
 3. `DELETE /api/providers/llama-cpp` with no vault handle → 204 and the section
    is reset; with an open vault holding `LLAMA_CPP_API_KEY` → the key is gone
    (design Z4: the gate decides only the 500, `removeVaultKeys` still runs);
-   `DELETE /api/providers/anthropic` with no vault → still 500.
+   `DELETE /api/providers/anthropic` with no vault → still 500. **And removing a
+   llama.cpp *instance* deletes its section** (Done-when 9's first clause): with
+   no vault handle, `DELETE /api/providers/arrakis-llama` answers 204 and the
+   `[providers.arrakis-llama]` section is gone.
 4. `POST /api/providers/llama-cpp/test` with no vault handle → 200,
    `verified: true`, `modelNames` = the stub's ids; `ollama-cloud` and `ollama`
    still answer 500 with no handle (Constraint 6).
@@ -317,7 +330,11 @@ providerReadinessSegment, withVaultHandle), `test/Seal/Gateway/ApiProvidersSpec.
 15. `GET /api/providers/all` for the built-in `llama-cpp` reports
     `type: "llama-cpp"` and `authStatus: "keyless"` (Done-when 4 names this
     endpoint verbatim; the plan named only the POST response before).
-16. `make check` clean.
+16. **The 400 "unknown provider" hint names llama.cpp** (`Setup.hs:711`, the
+    `known providers: …` sentence) — the design §5 row and the requirements'
+    Notes both name it; a test asserts the 400 body contains `llama-cpp` for an
+    unknown name (and that it is still a 400).
+17. `make check` clean.
 
 **Tests**: design §11 items 22–27, 38–40, 49–51, 53, 55, 56; plus three this
 plan adds (the design's §11 predates the terminal DoDs above — the design's §8
@@ -427,7 +444,7 @@ False`. `handleProviderTest`'s head becomes
    placeholder. **And the Default model field is present and required** for
    `llama-cpp-instance` (Done-when 1 enumerates four fields, not three):
    `newProviderProblem`'s `!name || !address || !model` rule
-   (`core/settings/providers.ts:128`) covers the new type, and a test asserts
+   (`core/settings/providers.ts:129`) covers the new type, and a test asserts
    the form refuses an empty model and sends `default_model` when filled.
 8. **`needsKey` becomes the shared keyless list (Done-when 10: "connects with no
    API key").** `core/setup/flow.ts:161` is `!card.configured && card.id !==
@@ -454,12 +471,18 @@ False`. `handleProviderTest`'s head becomes
     `providerChoiceLabel` (`core/settings/agents.ts:108-112`) renders
     "llama.cpp · running · N models" for `ready` and its `READINESS` note
     otherwise (never an Ollama word).
-14. `make check` clean (includes frontend tests + lint).
+14. **`core/setup/report.ts:48` `PROVIDERS` gains `'llama-cpp'`** — the list is
+    read at `:67` (the failure-report request line) and `:74` (the provider
+    sentence), so without it a llama.cpp setup failure renders `custom`. A test
+    asserts the sentence for a `llama-cpp` failure names llama.cpp, not
+    `custom`.
+15. `make check` clean (includes frontend tests + lint).
 
 **Tests**: design §11 items 29–46, 43, 44, 45, 46; plus **60** (wizard model
-picker lists the server's ids and choosing one sets the default model) and
+picker lists the server's ids and choosing one sets the default model),
 **61** (`providerChoiceLabel` for a llama.cpp row with `ready` / `loading` /
-`ready-unknown`; and `usableProviders` includes it).
+`ready-unknown`; and `usableProviders` includes it) and **65** (the setup
+failure report names llama.cpp for a `llama-cpp` failure — `report.ts`).
 
 **Notes**: the wizard keys on `card.id` (`ProviderCard` has no `type`); the
 Settings page keys on `p.type`. Both stated so they cannot drift.
@@ -467,9 +490,10 @@ Settings page keys on `p.type`. Both stated so they cannot drift.
 ### WU6 — Docs, e2e fake, and the human run
 
 **Files**: `README.md`, `frontend/e2e/fake-llamacpp.ts` (new),
-`frontend/e2e/04-settings.spec.ts` (or the existing settings spec),
-`docs/superpowers/requirements/2026-12-22-llama-cpp-provider-requirements-amendments.md`
-(the amendments file A1 is recorded in).
+`frontend/e2e/04-settings.spec.ts` (or the existing settings spec).
+
+**Not** `docs/superpowers/requirements/2026-12-22-llama-cpp-provider-requirements-amendments.md`
+— A1 is already recorded there; this unit does not edit a frozen baseline file.
 
 **DoD**:
 1. README's provider sentence names llama.cpp (and its keyless default).
