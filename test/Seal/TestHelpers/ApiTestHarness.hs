@@ -91,7 +91,7 @@ import Seal.Command.Spec (mkRegistry)
 import Seal.Command.Tab (noTabCloseNotifier)
 import Seal.Config.File (updateRuntimeConfig, DelegationFileConfig (..), rcDelegation, rcMaxTurns)
 import Seal.Config.Paths
-  ( SealPaths (..), machinesFilePath, securityFilePath, sessionContextTruncationPromptedPath
+  ( SealPaths (..), machinesFilePath, securityFilePath
   , sshAgentsDir )
 import Seal.Config.Security
   ( SecurityConfig (..), UntrustedExecFileConfig (..), defaultSecurityConfig
@@ -118,7 +118,7 @@ import Seal.Security.Adoption (ConsentChannel (..))
 import Seal.Security.Policy qualified as Policy (AutonomyLevel (Full))
 import Seal.Session.Lock (newSessionLocks, newReplyRegistry, sessionTurnInFlight)
 import Seal.Session.Meta (SessionMeta (..))
-import Seal.Session.Store (SessionRuntime (..), claimContextTruncationPrompt)
+import Seal.Session.Store (SessionRuntime (..))
 import Seal.SourceControl.Repo
   ( RepoCredential (..), SourceRepo (..), VcsKind (..), mkRepoId )
 import Seal.SourceControl.AgentRegistry (mkAgentRegistryHandle)
@@ -588,7 +588,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
   -- which carries the #371 identity triple; this session-meta stub stays as
   -- the plain pair its own callers expect.)
   let resolveStub :: SessionMeta -> IO (Either Text (SomeProvider, ModelId))
-      resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2"))
+      resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "test-model"))
 
   -- Repo registry.
   let repos = maybeToList (drRepo <$> mRepo)
@@ -670,9 +670,9 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
             if atoChildOnlyProvider opts
               then Just (\_ -> do
                 nRef <- newIORef 0
-                pure (Right (SomeProvider (ForeverToolProvider nRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))
+                pure (Right (SomeProvider (ForeverToolProvider nRef), ModelId "test-model", ChildProviderInfo "test" Nothing Nothing)))
               else if atoChildProvider opts
-                then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))
+                then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "test-model", ChildProviderInfo "test" Nothing Nothing)))
                 else Nothing
         }
       deps = ApiDeps
@@ -975,16 +975,7 @@ callApiNewTab env provider model = do
     then error ("callApiNewTab: expected 200, got " <> show st <> ": " <> show body)
     else case A.decode body :: Maybe A.Value of
       Just (A.Object o) -> case KeyMap.lookup (Key.fromText "session_id") o of
-        Just (A.String s) -> do
-          -- Existing tests on a known-window model (llama3.2) would block on
-          -- the new truncation prompt; treat the session as already asked.
-          case mkSessionId s of
-            Left e -> error ("callApiNewTab: bad session id: " <> T.unpack e)
-            Right sid -> do
-              _ <- claimContextTruncationPrompt (atePaths env) sid
-              exists <- doesFileExist (sessionContextTruncationPromptedPath (atePaths env) sid)
-              unless exists (error "callApiNewTab: truncation marker missing")
-          pure s
+        Just (A.String s) -> pure s
         _ -> error "callApiNewTab: no session_id in response"
       _ -> error "callApiNewTab: invalid JSON response"
 

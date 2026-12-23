@@ -23,7 +23,6 @@ module Seal.Gateway.Broadcast
   , broadcastSubagentSettled
   , broadcastReplyDelivered
   , contextWarningNotice
-  , contextTruncationChoiceNotice
   , broadcastTurnFailure
   , ensureTabAndAnnounce
   , broadcastAgentDefsChanged
@@ -283,18 +282,6 @@ contextWarningNotice :: Maybe StreamBroker -> SessionId -> Text -> IO ()
 contextWarningNotice mBroker sid =
   sessionNotice mBroker sid ("context-warning-" <> sessionIdText sid)
 
--- | Tell every page (and the chat-channel WS clients) the one-line notice
--- for the choice made in the truncation prompt. Same broker-only shape as
--- 'contextWarningNotice' (no @direction@, never in @entries.jsonl@); once
--- per session makes the fixed id safe for the frontend's dedupe-by-id.
-contextTruncationChoiceNotice :: Maybe StreamBroker -> SessionId -> Text -> IO ()
-contextTruncationChoiceNotice mBroker sid =
-  sessionNotice mBroker sid
-    (contextTruncationChoiceIdPrefix <> sessionIdText sid)
-
-contextTruncationChoiceIdPrefix :: Text
-contextTruncationChoiceIdPrefix = "context-truncation-choice-"
-
 sessionNotice :: Maybe StreamBroker -> SessionId -> Text -> Text -> IO ()
 sessionNotice mBroker sid noticeId sentence =
   for_ mBroker $ \broker ->
@@ -466,7 +453,8 @@ broadcastMachinesChanged mBroker =
 -- direct delegate (no broadcast, no overhead).
 --
 -- All other 'ChannelCaps' fields ('ccSend', 'ccShowHuman',
--- 'ccPromptSecret', 'ccStreaming', 'ccPromptOnce', 'ccNotice') are passed
+-- 'ccPromptSecret', 'ccStreaming', 'ccTruncationApproval',
+-- 'ccRecordTruncationOutcome') are passed
 -- through unchanged.
 wrapCapsForAskStatus :: Maybe StreamBroker -> SessionId -> ChannelCaps -> ChannelCaps
 wrapCapsForAskStatus mBroker sid caps =

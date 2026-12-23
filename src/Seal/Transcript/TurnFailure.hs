@@ -55,6 +55,7 @@ import Data.List (isInfixOf)
 import Data.Text (Text)
 import Data.Text qualified as T
 
+import Seal.Agent.ContextTruncation (truncationUnattendedNotice)
 import Seal.Providers.Class
   ( ContentBlock (..), Message, pattern Message, Role (..) )
 import Seal.Transcript.Error (TranscriptError (..))
@@ -75,6 +76,7 @@ data FailureCause
   | CauseProviderError       -- ^ any other provider error
   | CauseUnusableResponse    -- ^ no text or tool calls, after the retries
   | CauseImagesNotSupported  -- ^ the message has an image the model cannot take
+  | CauseTruncationUnattended -- ^ context is full and no person can approve truncation
   | CauseInterrupted -- ^ Seal stopped (crashed or was killed) during the turn
   | CauseOther Text         -- ^ exception TYPE name only — never a message
   deriving stock (Eq, Show)
@@ -203,6 +205,7 @@ headlineFor = \case
   CauseProviderError      -> "the provider returned an error"
   CauseUnusableResponse   -> "the model returned an unusable response"
   CauseImagesNotSupported -> "the model does not accept images"
+  CauseTruncationUnattended -> truncationUnattendedNotice
   CauseInterrupted -> "the turn was cut off when Seal stopped"
   CauseOther _            -> "an internal error stopped the turn"
 
@@ -223,6 +226,7 @@ renderCause = \case
   CauseProviderError      -> "provider error"
   CauseUnusableResponse   -> "unusable model response"
   CauseImagesNotSupported -> "images not supported"
+  CauseTruncationUnattended -> "context truncation requires approval"
   CauseInterrupted -> "Seal stopped during the turn"
   CauseOther tn           -> tn
 
@@ -277,6 +281,7 @@ causeWire = \case
   CauseProviderError      -> "provider-error"
   CauseUnusableResponse   -> "unusable-response"
   CauseImagesNotSupported -> "images-not-supported"
+  CauseTruncationUnattended -> "truncation-unattended"
   CauseInterrupted -> "interrupted"
   CauseOther tn           -> "other:" <> tn
 
@@ -298,6 +303,7 @@ parseCause t = case t of
   "provider-error"      -> CauseProviderError
   "unusable-response"   -> CauseUnusableResponse
   "images-not-supported" -> CauseImagesNotSupported
+  "truncation-unattended" -> CauseTruncationUnattended
   "interrupted" -> CauseInterrupted
   other                 -> maybe (CauseOther other) CauseOther (T.stripPrefix "other:" other)
 

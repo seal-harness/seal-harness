@@ -3,8 +3,8 @@
 module Seal.Agent.LoopSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (throwIO, try)
-import Control.Monad (forM_, when)
+import Control.Exception (SomeException, throwIO, try)
+import Control.Monad (when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Time (getCurrentTime)
 import Data.Aeson (Value (..), object, (.=))
@@ -25,16 +25,16 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import qualified Data.Vector as V
 
-import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..), TruncationDecision (..))
 import Data.Default (def)
 import Seal.Agent.ContextTruncation
-  (TruncationChoice (..), truncationPromptQuestion, truncationPromptOptions,
-   parseTruncationChoice)
+  (truncationPromptQuestion, truncationPromptOptions,
+   truncationApprovedNotice)
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types
 import Seal.Handles.AskReply
-  (AskKind (..), newApprovalCache, noPromptReply, sentinelCancelled, sentinelTimedOut)
+  (AskKind (..), newApprovalCache, noPromptReply, sentinelTimedOut)
 import Seal.Handles.Transcript
   ( fakeIndexedTranscript, withIndexedTranscript, IndexedTranscriptWrite (..)
   , itwRecordAndAck, IndexedTranscriptHandle )
@@ -3340,6 +3340,9 @@ spec = describe "Seal.Agent.Loop" $ do
           -- (exceeds glm-5's 1M context window)
           priorMsgs = replicate 1000 bigMsg
           caps = def
+            { ccTruncationApproval = \_ -> pure TruncationApproved
+            , ccRecordTruncationOutcome = \_ -> pure ()
+            }
       (h, _) <- fakeIndexedTranscript
       -- Write prior messages to the transcript so runTurn reads them
       liftIO $ do
@@ -3449,6 +3452,9 @@ spec = describe "Seal.Agent.Loop" $ do
               , aeBackend = localBackend
               , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
               , aeCaps = def
+                  { ccTruncationApproval = \_ -> pure TruncationApproved
+                  , ccRecordTruncationOutcome = \_ -> pure ()
+                  }
               , aeSession = either (error "sid") id (mkSessionId "20261219-225206-751")
               , aeMaxTurns = 8
               , aeChannel = "test"
@@ -3553,23 +3559,24 @@ spec = describe "Seal.Agent.Loop" $ do
         [] -> expectationFailure "provider was not called"
 
   -- ── No-progress repeat detection (session reads, WU4) ─────────────
-  describe "context truncation prompt" $ do
-    it "asks once with the three options, emits the Compaction line, and still truncates" $ do
+  describe "context truncation approval" $ do
+    it "asks before truncating, records approval, and sends the truncated request" $ do
       askedRef <- newIORef ([] :: [AskPrompt])
-      notesRef <- newIORef ([] :: [Text])
+      outcomesRef <- newIORef ([] :: [TruncationDecision])
       let caps = def
-            { ccPromptOnce = \p -> modifyIORef' askedRef (++ [p]) >> pure (Just "Compaction")
-            , ccNotice = \t -> modifyIORef' notesRef (++ [t])
+            { ccTruncationApproval = \p -> modifyIORef' askedRef (++ [p]) >> pure TruncationApproved
+            , ccRecordTruncationOutcome = \d -> modifyIORef' outcomesRef (++ [d])
             }
-      (reqs, conv, entries) <- runTruncationPromptCase caps newAbortFlag
+      (reqs, conv, entries, stopDone, entryCalls) <- runTruncationPromptCase caps newAbortFlag
       asked <- readIORef askedRef
       case asked of
         [AskPrompt q opts AkAskHuman] -> do
           q `shouldBe` truncationPromptQuestion
           opts `shouldBe` truncationPromptOptions
         _ -> expectationFailure ("expected exactly one prompt, got " <> show (length asked))
-      notes <- readIORef notesRef
-      notes `shouldBe` ["Compaction is not available yet; continuing with the shortened context."]
+      readIORef outcomesRef `shouldReturn` [TruncationApproved]
+      stopDone `shouldBe` True
+      entryCalls `shouldSatisfy` (> 0)
       case reqs of
         (firstReq : _) -> do
           length (crMessages firstReq) `shouldSatisfy` (< 1001)
@@ -3578,61 +3585,100 @@ spec = describe "Seal.Agent.Loop" $ do
                 (crMessages firstReq)
           hasNotice `shouldBe` True
         [] -> expectationFailure "provider was not called"
-      let transcriptText = T.pack (show (conv, entries))
-      transcriptText `shouldSatisfy` (not . T.isInfixOf "What would you like to do?")
-      transcriptText `shouldSatisfy` (not . T.isInfixOf "Compaction is not available yet")
+      -- The on-disk conversation keeps every message: 1000 seeded + hello + done.
+      length conv `shouldBe` 1002
+      let transcriptText = T.pack (show entries)
+      transcriptText `shouldSatisfy` (not . T.isInfixOf truncationPromptQuestion)
+      transcriptText `shouldSatisfy` (not . T.isInfixOf truncationApprovedNotice)
 
-    it "emits the Handoff line when Handoff is chosen" $ do
-      notesRef <- newIORef ([] :: [Text])
+    it "asks again on every truncating request (no once-per-session shortcut)" $ do
+      askedRef <- newIORef ([] :: [AskPrompt])
+      outcomesRef <- newIORef ([] :: [TruncationDecision])
       let caps = def
-            { ccPromptOnce = \_ -> pure (Just "Handoff")
-            , ccNotice = \t -> modifyIORef' notesRef (++ [t])
+            { ccTruncationApproval = \p -> modifyIORef' askedRef (++ [p]) >> pure TruncationApproved
+            , ccRecordTruncationOutcome = \d -> modifyIORef' outcomesRef (++ [d])
             }
-      (reqs, _, _) <- runTruncationPromptCase caps newAbortFlag
-      reqs `shouldSatisfy` (not . null)
-      readIORef notesRef `shouldReturn`
-        ["Handoff is manual: ask Seal to write a handoff document (and push it), \
-         \then start a new session and give it the handoff. Continuing with the shortened context."]
+          script = [ CompletionResponse [CbText "partial"] StopMaxTokens (Usage 0 0)
+                   , CompletionResponse [CbText "done"] StopEnd (Usage 0 0) ]
+      (reqs, _, _, _, _) <- runTruncationScriptCase caps script newAbortFlag
+      length <$> readIORef askedRef `shouldReturn` 2
+      readIORef outcomesRef `shouldReturn` [TruncationApproved, TruncationApproved]
+      length reqs `shouldBe` 2
 
-    it "emits no notice for Truncate, free text, cancel or timeout" $
-      forM_ ["Truncate", "something else", sentinelTimedOut, sentinelCancelled,
-             "(cancelled — no answer given)", "(timed out — no answer given)"] $ \ans -> do
-        notesRef <- newIORef ([] :: [Text])
-        let caps = def
-              { ccPromptOnce = \_ -> pure (Just ans)
-              , ccNotice = \t -> modifyIORef' notesRef (++ [t])
-              }
-        _ <- runTruncationPromptCase caps newAbortFlag
-        readIORef notesRef `shouldReturn` []
-        parseTruncationChoice ans `shouldBe` TruncationTruncate
-
-    it "emits no notice when the prompt returns Nothing" $ do
-      notesRef <- newIORef ([] :: [Text])
-      let caps = def { ccPromptOnce = \_ -> pure Nothing, ccNotice = \t -> modifyIORef' notesRef (++ [t]) }
-      (reqs, _, _) <- runTruncationPromptCase caps newAbortFlag
-      reqs `shouldSatisfy` (not . null)
-      readIORef notesRef `shouldReturn` []
-
-    it "a synchronous throw in the prompt or the notice does not fail the turn" $ do
-      let throwPrompt = def { ccPromptOnce = \_ -> throwIO (userError "prompt boom") }
-          throwNotice = def { ccPromptOnce = \_ -> pure (Just "Handoff"), ccNotice = \_ -> throwIO (userError "notice boom") }
-      (reqs1, _, _) <- runTruncationPromptCase throwPrompt newAbortFlag
-      reqs1 `shouldSatisfy` (not . null)
-      (reqs2, _, _) <- runTruncationPromptCase throwNotice newAbortFlag
-      reqs2 `shouldSatisfy` (not . null)
-
-    it "does not prompt when the turn was already aborted" $ do
-      askedRef <- newIORef (0 :: Int)
+    it "declines without sending a request and records the declined outcome" $ do
+      outcomesRef <- newIORef ([] :: [TruncationDecision])
       let caps = def
-            { ccPromptOnce = \_ -> modifyIORef' askedRef (+ 1) >> pure (Just "Compaction")
+            { ccTruncationApproval = \_ -> pure TruncationDeclined
+            , ccRecordTruncationOutcome = \d -> modifyIORef' outcomesRef (++ [d])
+            }
+      (reqs, conv, entries, stopDone, entryCalls) <- runTruncationPromptCase caps newAbortFlag
+      readIORef outcomesRef `shouldReturn` [TruncationDeclined]
+      reqs `shouldSatisfy` null
+      stopDone `shouldBe` True
+      entryCalls `shouldSatisfy` (> 0)
+      -- No model reply was added; the user message is still on disk.
+      length conv `shouldBe` 1001
+      T.pack (show entries) `shouldSatisfy` (not . T.isInfixOf truncationApprovedNotice)
+
+    it "treats a throwing prompt as declined (never truncates without approval)" $ do
+      outcomesRef <- newIORef ([] :: [TruncationDecision])
+      let caps = def
+            { ccTruncationApproval = \_ -> throwIO (userError "prompt boom")
+            , ccRecordTruncationOutcome = \d -> modifyIORef' outcomesRef (++ [d])
+            }
+      (reqs, _, _, _, _) <- runTruncationPromptCase caps newAbortFlag
+      reqs `shouldSatisfy` null
+      readIORef outcomesRef `shouldReturn` [TruncationDeclined]
+
+    it "throws the unattended failure when no person is available, with no request" $ do
+      outcomesRef <- newIORef ([] :: [TruncationDecision])
+      let caps = def
+            { ccTruncationApproval = \_ -> pure TruncationUnattended
+            , ccRecordTruncationOutcome = \d -> modifyIORef' outcomesRef (++ [d])
+            }
+      r <- try @ProviderFailed (runTruncationPromptCase caps newAbortFlag)
+      case r of
+        Left (ProviderFailed c _) -> c `shouldBe` CauseTruncationUnattended
+        Right (reqs, _, _, _, _) -> expectationFailure ("expected refusal, got requests: " <> show (length reqs))
+      readIORef outcomesRef `shouldReturn` [TruncationUnattended]
+
+    it "does not prompt, record, or send when the turn was already aborted" $ do
+      askedRef <- newIORef (0 :: Int)
+      outcomesRef <- newIORef ([] :: [TruncationDecision])
+      let caps = def
+            { ccTruncationApproval = \_ -> modifyIORef' askedRef (+ 1) >> pure TruncationApproved
+            , ccRecordTruncationOutcome = \d -> modifyIORef' outcomesRef (++ [d])
             }
           mkAborted = do
             flag <- newAbortFlag
             setAbort flag
             pure (acceptedAfterStops 0 flag)
-      (reqs, _, _) <- runTruncationPromptCase caps mkAborted
+      (reqs, _, _, _, _) <- runTruncationPromptCase caps mkAborted
       readIORef askedRef `shouldReturn` 0
+      readIORef outcomesRef `shouldReturn` []
       reqs `shouldSatisfy` null
+
+    it "records nothing and sends nothing when aborted after approval" $ do
+      outcomesRef <- newIORef ([] :: [TruncationDecision])
+      flag <- newAbortFlag
+      let caps = def
+            { ccTruncationApproval = \_ -> setAbort flag >> pure TruncationApproved
+            , ccRecordTruncationOutcome = \d -> modifyIORef' outcomesRef (++ [d])
+            }
+      (reqs, _, _, _, _) <- runTruncationPromptCase caps (pure (acceptedAfterStops 0 flag))
+      reqs `shouldSatisfy` null
+      readIORef outcomesRef `shouldReturn` []
+
+    it "fails the turn when the durable record cannot be written" $ do
+      let caps = def
+            { ccTruncationApproval = \_ -> pure TruncationApproved
+            , ccRecordTruncationOutcome = \_ -> throwIO (userError "record boom")
+            }
+      r <- try @SomeException (runTruncationPromptCase caps newAbortFlag)
+      case r of
+        Left _ -> pure ()
+        Right (reqs, _, _, _, _) ->
+          expectationFailure ("truncation proceeded without a record: " <> show (length reqs))
 
   describe "the tool-call tally" $ do
     it "records ok and failed on the results entry: one tool works, one fails" $ do
@@ -4579,17 +4625,24 @@ spec = describe "Seal.Agent.Loop" $ do
           [] -> expectationFailure "expected a tool result carrying the reference line"
 
 -- | Run a turn on a session whose prior history forces context truncation,
--- with the given channel caps. Returns the requests the provider saw plus the
--- resulting conversation and entries.
+-- with the given channel caps. Returns requests, conversation, entries,
+-- the stop-fanout guard, and how many aeOnEntry calls fired.
 runTruncationPromptCase
   :: ChannelCaps -> IO AbortFlag
-  -> IO ([CompletionRequest], [Message], [EntryRecord])
-runTruncationPromptCase caps mkAbort = do
+  -> IO ([CompletionRequest], [Message], [EntryRecord], Bool, Int)
+runTruncationPromptCase caps =
+  runTruncationScriptCase caps [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+
+runTruncationScriptCase
+  :: ChannelCaps -> [CompletionResponse] -> IO AbortFlag
+  -> IO ([CompletionRequest], [Message], [EntryRecord], Bool, Int)
+runTruncationScriptCase caps script mkAbort = do
   approvals <- newApprovalCache
   reqRef <- newIORef ([] :: [CompletionRequest])
-  scriptRef <- newIORef [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+  scriptRef <- newIORef script
   abortFlag <- mkAbort
   (h, readBack) <- fakeIndexedTranscript
+  entryCallsRef <- newIORef (0 :: Int)
   now <- getCurrentTime
   let bigMsg = textMsg User (T.replicate 5000 "x")
       priorMsgs = replicate 1000 bigMsg
@@ -4626,7 +4679,7 @@ runTruncationPromptCase caps mkAbort = do
         , aeApprovals = approvals
         , aeDebugRequestsPath = Nothing
         , aeDebugResponsePath = Nothing
-        , aeOnEntry = pure ()
+        , aeOnEntry = modifyIORef' entryCallsRef (+ 1)
         , aeMaxModelRetries = 3
         , aeRetryBaseDelayMs = 1000
         , aeOnUserMessage = Nothing
@@ -4646,7 +4699,9 @@ runTruncationPromptCase caps mkAbort = do
   runTestApp (runTurn env "hello")
   reqs <- readIORef reqRef
   (conv, entries) <- readBack
-  pure (reqs, conv, entries)
+  stopDone <- readIORef stopRef
+  entryCalls <- readIORef entryCallsRef
+  pure (reqs, conv, entries, stopDone, entryCalls)
 
 -- | A Telegram 'MessageSource' for the requestMeta tests.
 requestMetaSampleSource :: Maybe Text -> MessageSource

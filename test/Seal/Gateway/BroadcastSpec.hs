@@ -26,7 +26,7 @@ import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Handles.AskReply (AskKind (..))
 import Seal.Core.Types (mkSessionId, OpName (..), SessionId, sessionIdText)
 import Seal.Config.Paths (SealPaths (..))
-import Seal.Gateway.Broadcast (announceAgentDefWrites, announceAudited, announceCronWrites, announceSkillWrites, broadcastSubagentChanged, broadcastSubagentSettled, broadcastToolCall, contextTruncationChoiceNotice, ensureTabAndAnnounce, wrapCapsForAskStatus)
+import Seal.Gateway.Broadcast (announceAgentDefWrites, announceAudited, announceCronWrites, announceSkillWrites, broadcastSubagentChanged, broadcastSubagentSettled, broadcastToolCall, ensureTabAndAnnounce, wrapCapsForAskStatus)
 import Seal.Gateway.Types.Stream (ChangedArea (..))
 import Seal.Handles.Tab (TabKind (..))
 import Seal.Tabs (newTabsHandle, snapshotTabs)
@@ -507,25 +507,3 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       events <- readIORef ref
       [ keysOf payload | BeActivity _ payload <- events ] `shouldSatisfy` all (== ["kind"])
 
-  describe "contextTruncationChoiceNotice" $ do
-    it "broadcasts a no-direction assistant notice with the session id in the id" $ do
-      broker <- newStreamBroker 10
-      let sid = mkSid "sid-notice-1"
-      (_, ref) <- collectEvents broker sid
-      contextTruncationChoiceNotice (Just broker) sid "Compaction is not available yet; continuing with the shortened context."
-      threadDelay 100000
-      events <- readIORef ref
-      case [ e | e@(BeEntryRecorded _ _) <- events ] of
-        [BeEntryRecorded gotSid payload] -> do
-          gotSid `shouldBe` sid
-          case payload of
-            A.Object o -> do
-              KM.lookup "id" o `shouldBe` Just (A.String "context-truncation-choice-sid-notice-1")
-              KM.lookup "role" o `shouldBe` Just (A.String "assistant")
-              KM.lookup "content" o `shouldBe` Just (A.String "Compaction is not available yet; continuing with the shortened context.")
-              KM.lookup "direction" o `shouldBe` Nothing
-            _ -> expectationFailure "expected a JSON object notice"
-        _ -> expectationFailure ("expected exactly one notice event, got " <> show (length events))
-
-    it "is a no-op with no broker" $
-      contextTruncationChoiceNotice Nothing (mkSid "sid-notice-2") "line"

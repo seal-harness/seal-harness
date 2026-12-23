@@ -32,10 +32,11 @@ import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
   , ChildWorkerOutcome (..)
   , RepoSpec (..)
   )
+import Seal.Agent.ContextTruncation (truncationUnattendedNotice)
 import Seal.Agent.Runtime.Delegation.Worker
 import Seal.Core.TurnEngine (broadcastSessionEntries)
 import Seal.Gateway.StreamBroker (newStreamBroker, readEntryCursor)
-import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..), TruncationDecision (..))
 import Seal.Config.Machines (localMachineName, mkMachineName)
 import Seal.Config.File
   ( defaultMaxTurns, defaultMaxModelRetries, defaultModelRetryBaseDelayMs )
@@ -431,10 +432,33 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         hooks <- mkHooks
         outcome <- worker sampleAgentDef childSid task hooks
         cwoExitReason outcome `shouldBe` CerCompleted
-        cwoSummary outcome `shouldBe` Just "ollama/llama3> done"
+        cwoSummary outcome `shouldBe` Just "ollama/test-model> done"
         -- ^ deliverFinal is called with the channel-prefixed text
         --   (Loop.hs: "deliverFinal alreadySentText (prefix <> ...)");
         --   the fan-out hook (aeOnStop) captures it verbatim.
+    it "an unattended truncation fails with the fixed refusal summary and durable notice" $
+      withSystemTempDirectory "seal-worker-trunc-unattended" $ \tmp -> do
+        anchorRef <- newIORef Nothing
+        lineageRef <- newIORef Nothing
+        deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
+        ref <- newIORef []
+        let deps = deps0
+              { dwdResolveProvider = \_def ->
+                  pure (Right (SomeProvider (ScriptProvider ref), ModelId "llama3.2"
+                             , ChildProviderInfo "ollama" Nothing Nothing))
+              }
+            childSid = mkSystemSessionId "child-trunc"
+            parentSid = dwdParentSid deps
+        hooks <- mkHooks
+        outcome <- mkDelegateWorker deps sampleAgentDef childSid
+                     (ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing) hooks
+        cwoExitReason outcome `shouldBe` CerError
+        cwoSummary outcome `shouldBe` Just truncationUnattendedNotice
+        entries <- readEntries
+          (agentSessionDir (dwdPaths deps) parentSid childSid </> "entries.jsonl")
+        let notices = [ v | e <- entries, Just v <- [Map.lookup "sessionNotice" (erMeta e)] ]
+        notices `shouldSatisfy` (not . null)
+
     it "a synchronously crashing runTurn yields CerError with NO summary (the reason is structural, not textual)" $ do
       withSystemTempDirectory "seal-worker-crash" $ \tmp -> do
         deps <- mkCrashingWorkerDepsIO tmp
@@ -693,7 +717,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         -- id prepended to the parent's baked chain (self first).
         captured `shouldBe` Just [childSid, sampleSession, grandparentSid]
 
-    it "child caps keep ccPromptOnce and ccNotice at their defaults (no prompt)" $ do
+    it "child registry caps neutralise truncation approval and recording" $ do
       withSystemTempDirectory "seal-worker-caps" $ \tmp -> do
         lineageRef <- newIORef Nothing
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
@@ -714,8 +738,8 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         case mCaps of
           Nothing -> expectationFailure "child caps were never handed to the registry seam"
           Just caps -> do
-            ccPromptOnce caps (AskPrompt "q" [] AkAskHuman) `shouldReturn` Nothing
-            ccNotice caps "line"
+            ccTruncationApproval caps (AskPrompt "q" [] AkAskHuman) `shouldReturn` TruncationUnattended
+            ccRecordTruncationOutcome caps TruncationApproved `shouldReturn` ()
 
   describe "handoffMachine (where a handoff session runs)" $ do
     let named t = either (error "bad machine name") id (mkMachineName t)
@@ -967,7 +991,7 @@ sampleAgentDef = AgentDef
   { adId = AgentDefId "a1"
   , adName = "test-agent"
   , adProvider = "ollama"
-  , adModel = ModelId "llama3"
+  , adModel = ModelId "test-model"
   , adSystem = Nothing
   , adTools = AllowAll
   , adGroup = Nothing
@@ -1036,7 +1060,7 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
     , dwdParentDepth = 0
     , dwdResolveProvider = \_def -> do
         ref <- newIORef []
-        pure (Right (SomeProvider (ScriptProvider ref), ModelId "llama3", ChildProviderInfo "test" Nothing Nothing))
+        pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model", ChildProviderInfo "test" Nothing Nothing))
     , dwdResolveProviderOverride = Nothing
     , dwdUnionDefBackend = error "dwdUnionDefBackend: unused (no nested AGENT_START in this test)"
     , dwdChildRegistry = \lineage _def _depth _role _sid (_caps :: ChannelCaps) -> do
@@ -1072,7 +1096,7 @@ mkDepsWithProvider tmp prov = do
   deps <- sampleWorkerDeps tmp
   pure deps
     { dwdResolveProvider = \_def ->
-        pure (Right (prov, ModelId "llama3", ChildProviderInfo "test" Nothing Nothing))
+        pure (Right (prov, ModelId "test-model", ChildProviderInfo "test" Nothing Nothing))
     }
 
 -- | A minimal 'SealPaths' fixture rooted at @tmp@.

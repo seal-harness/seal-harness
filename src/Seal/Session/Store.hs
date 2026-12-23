@@ -17,7 +17,6 @@ module Seal.Session.Store
   , listChildSessions
   , updateSessionArchived
   , updateSessionMark
-  , claimContextTruncationPrompt
   , reactivateForMessage
   , defaultSessionSelection
   , resolveDefaultAgent
@@ -33,10 +32,8 @@ module Seal.Session.Store
   , SessionRuntime (..)
   ) where
 
-import Control.Exception (IOException, bracket, try)
 import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Aeson (ToJSON, encode)
-import Data.Either (fromRight)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef)
 import Data.List (sortOn)
@@ -54,15 +51,12 @@ import System.FilePath ((</>), takeBaseName, takeDirectory)
 import System.IO
   ( hClose, openBinaryTempFile )
 import System.Posix.Files (setFileMode)
-import System.Posix.IO
-  ( OpenFileFlags (creat, exclusive, nofollow), OpenMode (WriteOnly)
-  , closeFd, defaultFileFlags, openFd )
 
 import Seal.Agent.Def.Backend (AgentDefBackend (..), workdirAgentDefBackend)
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText, mkAgentDefId)
 import Seal.Config.File (RuntimeConfig (..))
 import Seal.Config.Paths
-  ( SealPaths, SessionLocation (..), contextTruncationPromptedMarkerIn
+  ( SealPaths, SessionLocation (..)
   , locateSession, sessionArchivedMarkerPath, sessionDir, sessionMetaPath
   , sessionsRoot )
 import Seal.Session.Mark (SessionMark (..), readSessionMark, writeSessionMark)
@@ -322,34 +316,6 @@ updateSessionMark paths sid mark = do
     else do
       writeSessionMark paths sid mark
       pure True
-
--- | Claim the once-per-session truncation prompt by creating its marker
--- exclusively. 'True' only for the caller that created it; 'False' when the
--- marker already exists, the session cannot be located (or has no
--- @session.json@), or a synchronous filesystem error occurs. Async exceptions
--- are not caught.
-claimContextTruncationPrompt :: SealPaths -> SessionId -> IO Bool
-claimContextTruncationPrompt paths sid = do
-  mLoc <- locateSession paths sid
-  case mLoc of
-    Located dir -> do
-      let metaPath = dir </> "session.json"
-          marker = contextTruncationPromptedMarkerIn dir
-      hasMeta <- doesFileExist metaPath
-      if not hasMeta
-        then pure False
-        else do
-          r <- try @IOException $
-            bracket
-              (openFd marker WriteOnly defaultFileFlags
-                 { exclusive = True
-                 , creat = Just 0o600
-                 , nofollow = True
-                 })
-              closeFd
-              (\_ -> pure True)
-          pure (fromRight False r)
-    _ -> pure False
 
 -- | Bring a session back to @active@ because a person sent it a message.
 -- Returns whether anything changed ('True' only when a non-active mark was

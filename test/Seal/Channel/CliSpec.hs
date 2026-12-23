@@ -15,7 +15,7 @@ import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Channel.Caps (ChannelCaps (..))
 import Data.Default (def)
-import Seal.Channel.Cli (cliPromptReply, interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
+import Seal.Channel.Cli (cliPromptReply, cliTurnError, interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
 import Seal.Agent.ContextTruncation (truncationPromptOptions)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
@@ -198,14 +198,21 @@ spec = do
 
   describe "cliPromptReply" $ do
     let opts = truncationPromptOptions
-    it "resolves 1/2/3 to Truncate/Compaction/Handoff" $ do
-      cliPromptReply opts (Just "1") `shouldBe` "Truncate"
-      cliPromptReply opts (Just "2") `shouldBe` "Compaction"
-      cliPromptReply opts (Just "3") `shouldBe` "Handoff"
+    it "resolves 1/2 to Approve/Decline" $ do
+      cliPromptReply opts (Just "1") `shouldBe` "Approve"
+      cliPromptReply opts (Just "2") `shouldBe` "Decline"
+      cliPromptReply opts (Just "3") `shouldBe` "3"
     it "leaves labels, free text and blank/EOF input alone" $ do
-      cliPromptReply opts (Just "Handoff") `shouldBe` "Handoff"
+      cliPromptReply opts (Just "Approve") `shouldBe` "Approve"
       cliPromptReply opts (Just "something else") `shouldBe` "something else"
       cliPromptReply opts Nothing `shouldBe` ""
+
+  describe "cliTurnError" $ do
+    it "does not double-prefix a TurnFailure report" $ do
+      cliTurnError "Turn failed — boom\n\nCause: x\nReference: r"
+        `shouldBe` "Turn failed — boom\n\nCause: x\nReference: r"
+    it "prefixes an ordinary error" $
+      cliTurnError "boom" `shouldBe` "turn failed: boom"
 
   describe "seal tui smoke (interactive — manual)" $
     it "seal tui launches and shows the > prompt" $

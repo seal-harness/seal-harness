@@ -7,10 +7,10 @@ import Data.Either (fromRight)
 import Data.ByteString qualified as BS
 import Data.List (isPrefixOf, sort)
 import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory)
+import System.Directory (createDirectoryIfMissing, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
-import System.Posix.Files (fileMode, getFileStatus, setFileMode)
+import System.Posix.Files (fileMode, getFileStatus)
 import Test.Hspec
 
 import qualified Data.Text as T
@@ -22,7 +22,7 @@ import Seal.Config.File
   (ProviderConfig (..), defaultRuntimeConfig, upsertProvider, RuntimeConfig (..))
 import Seal.Config.Paths
   ( SealPaths (..), agentSessionDir, sessionConversationPath,
-  sessionContextTruncationPromptedPath, sessionDir, sessionEntriesPath,
+  sessionDir, sessionEntriesPath,
   sessionMarkPath, sessionMetaPath, sessionTranscriptPath )
 import Seal.Core.Types (isValidSessionId, sessionIdText)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
@@ -30,8 +30,7 @@ import Seal.Core.TurnEngine (loadSessionMeta)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Mark (SessionMark (..), readSessionMark)
 import Seal.Session.Store
-  ( claimContextTruncationPrompt
-  , defaultSessionSelection, formatSessionId, initSession, listSessions
+  ( defaultSessionSelection, formatSessionId, initSession, listSessions
   , newSession, saveSessionMeta, saveChildSessionMeta
   , reactivateForMessage, updateSessionMark
   , updateSessionAgent, updateSessionSealFrontMatter, updateSessionSystemOverride
@@ -322,44 +321,6 @@ spec = describe "Seal.Session.Store" $ do
         writeFile (sessionMetaPath sp broken) "{ not json"
         updateSessionMark sp broken MarkOnHold `shouldReturn` True
         readSessionMark sp broken `shouldReturn` MarkOnHold
-
-  describe "claimContextTruncationPrompt" $ do
-    it "claims once and creates a 0600 marker that survives a fresh paths value" $
-      withSystemTempDirectory "seal-claim" $ \root -> do
-        let sp = mkPaths root
-        m <- newSession sp "anthropic" "claude-opus-4-8" "cli" Nothing Nothing
-        claimContextTruncationPrompt sp (smId m) `shouldReturn` True
-        let marker = sessionContextTruncationPromptedPath sp (smId m)
-        doesFileExist marker `shouldReturn` True
-        markerMode <- fileMode <$> getFileStatus marker
-        (markerMode `mod` 0o1000) `shouldBe` 0o600
-        -- A fresh SealPaths over the same root is a restart: still claimed.
-        claimContextTruncationPrompt (mkPaths root) (smId m) `shouldReturn` False
-
-    it "returns False when the marker already exists" $
-      withSystemTempDirectory "seal-claim" $ \root -> do
-        let sp = mkPaths root
-        m <- newSession sp "anthropic" "claude-opus-4-8" "cli" Nothing Nothing
-        writeFile (sessionContextTruncationPromptedPath sp (smId m)) ""
-        claimContextTruncationPrompt sp (smId m) `shouldReturn` False
-
-    it "returns False without creating a phantom session for an unknown id" $
-      withSystemTempDirectory "seal-claim" $ \root -> do
-        let sp = mkPaths root
-            sid = fromRight (error "bad sid") (Seal.Core.Types.mkSessionId "20990101-000000-001")
-        claimContextTruncationPrompt sp sid `shouldReturn` False
-        doesDirectoryExist (sessionDir sp sid) `shouldReturn` False
-
-    it "returns False when the session directory is unwritable, without throwing" $
-      withSystemTempDirectory "seal-claim" $ \root -> do
-        let sp = mkPaths root
-        m <- newSession sp "anthropic" "claude-opus-4-8" "cli" Nothing Nothing
-        let dir = sessionDir sp (smId m)
-        setFileMode dir 0o500
-        r <- claimContextTruncationPrompt sp (smId m)
-        setFileMode dir 0o700
-        r `shouldBe` False
-        doesFileExist (sessionContextTruncationPromptedPath sp (smId m)) `shouldReturn` False
 
   describe "reactivateForMessage" $ do
     it "is False and writes nothing when the session is already active" $

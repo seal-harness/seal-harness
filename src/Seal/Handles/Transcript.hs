@@ -40,6 +40,7 @@ module Seal.Handles.Transcript
   , readAndClearCompletions
   , readEntries
   , redactMessages
+  , recordSessionNoticeEntry
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -51,11 +52,14 @@ import Control.Concurrent.STM
 import Control.Exception (bracket, catch, IOException, SomeException, throwIO)
 import Control.Monad (void, foldM, unless, when)
 import Data.Aeson (decode)
+import Data.Aeson qualified as A
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Unsafe qualified as BSU
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Time (getCurrentTime)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -72,8 +76,11 @@ import System.Posix.Unistd (fileSynchronise)
 import System.IO (SeekMode(..))
 
 import Katip (Severity (..), ls)
+import Seal.Agent.ContextTruncation (truncationOutcomeNotice)
+import Seal.Channel.Caps (TruncationDecision)
 import Seal.Config.Paths (SealPaths, sessionDir)
 import Seal.Core.Types (OpName, ToolCallId, ModelId (..), SessionId)
+import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Providers.Class
   ( ContentBlock (..), Message (msgContent), pattern Message, Role (..)
@@ -803,6 +810,32 @@ minimalDelta mPrior next = case mPrior of
           , edMaxTokens = if envMaxTokens next == envMaxTokens prior then Nothing else Just (envMaxTokens next)
           }
     in if d == emptyEnvelopeDelta then Nothing else Just d
+
+-- | Record a durable, session-visible context-truncation outcome line.
+--
+-- Written as an @EKHarness@ entry with @erConvLen = 0@: a harness entry's
+-- @erConvLen@ is a delta, so this contributes no conversation messages and
+-- the replay cursor does not move. Uses an empty conversation list (the writer
+-- ignores it for a zero-delta harness write), fsync'd before returning.
+recordSessionNoticeEntry :: IndexedTranscriptHandle -> TruncationDecision -> IO ()
+recordSessionNoticeEntry tHandle decision = do
+  now <- getCurrentTime
+  hid <- newHarnessId
+  let entry = EntryRecord
+        { erId = harnessIdToText hid
+        , erTimestamp = now
+        , erKind = EKHarness
+        , erConvLen = 0
+        , erEnvelope = Nothing
+        , erUsage = Nothing
+        , erStop = Nothing
+        , erDurationMs = Nothing
+        , erHarness = Just "session-notice"
+        , erCorrelation = Nothing
+        , erMeta = Map.fromList
+            [("sessionNotice", A.String (truncationOutcomeNotice decision))]
+        }
+  itwRecordAndAck tHandle (IndexedTranscriptWrite [] entry)
 
 -- | The sidecar file for agent completion messages. Each line is a
 -- JSON-encoded 'Message' (user role, text content). The turn engine reads

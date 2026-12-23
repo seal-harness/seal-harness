@@ -277,10 +277,11 @@ harnessPayload msgs e =
           Object o -> Object (KeyMap.insert (Key.fromText key) x o)
           other    -> other
       attachBoth = attachMeta "machine" . attachMeta "callId"
-      withMachineAndCallId = attachBoth withFailure
+      withSessionNotice = attachMeta "sessionNotice"
+      withMachineAndCallId = withSessionNotice (attachBoth withFailure)
   in case Map.lookup "approval" (erMeta e) of
        Nothing -> withMachineAndCallId
-       Just approvalVal -> attachBoth $ object
+       Just approvalVal -> withSessionNotice $ attachBoth $ object
          [ "messages" .= msgs
          , "harness"  .= erHarness e
          , "op"       .= (Map.lookup "op" (erMeta e) :: Maybe Value)

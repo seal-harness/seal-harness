@@ -2,6 +2,8 @@
 module Seal.Channel.Caps
   ( ChannelCaps(..)
   , AskPrompt(..)
+  , TruncationDecision(..)
+  , opcodeCaps
   ) where
 
 import Data.Aeson (Value)
@@ -26,6 +28,13 @@ data AskPrompt = AskPrompt
   , apOptions  :: ![QuestionOption]
   , apKind     :: !AskKind
   }
+
+-- | What happened when the loop asked for approval to drop older messages.
+data TruncationDecision
+  = TruncationApproved
+  | TruncationDeclined
+  | TruncationUnattended
+  deriving stock (Eq, Show)
 
 -- | A channel's interaction capabilities as a record of IO functions
 -- (house style: no type class; callers receive the handle and call fields
@@ -56,16 +65,13 @@ data ChannelCaps = ChannelCaps
   -- returns the keys the loop records on that response's transcript entry
   -- (the web stream's response id and turn id), so the preview and the
   -- saved reply can be matched.
-  , ccPromptOnce :: AskPrompt -> IO (Maybe Text)
-  -- ^ Prompt the person at most once per session. 'Nothing' when the
-  -- prompt is unwired (children, tests with 'def'), the once-per-session
-  -- claim was denied, the prompt timed out, or no human answered. A
-  -- channel may return a cancel/timeout sentinel as @Just@ text; the
-  -- caller parses that as "continue with the default".
-  , ccNotice :: Text -> IO ()
-  -- ^ Show a line to the person that is not a model reply and is not
-  -- stored in the transcript. Deliberately separate from 'ccShowHuman',
-  -- whose web path stays a no-op for the SHOW_HUMAN tool result.
+  , ccTruncationApproval :: AskPrompt -> IO TruncationDecision
+  -- ^ Ask the person whether this request may drop older messages. Defaults
+  -- to 'TruncationUnattended' (fail closed: never truncate without a person).
+  , ccRecordTruncationOutcome :: TruncationDecision -> IO ()
+  -- ^ Persist the fixed outcome line as a durable, session-visible notice.
+  -- Default raises: an unwired recorder must not let a truncation happen
+  -- without a visible record.
   , ccResponseRestart :: IO ()
   -- ^ Called by the agent loop when a failed model call is retried and the
   -- new attempt starts. A channel that previews the reply being written
@@ -88,7 +94,17 @@ instance Default ChannelCaps where
     , ccStreaming    = True
     , ccShowHuman    = \_ -> pure ()
     , ccResponseStart = pure mempty
-    , ccPromptOnce   = \_ -> pure Nothing
-    , ccNotice       = \_ -> pure ()
+    , ccTruncationApproval = \_ -> pure TruncationUnattended
+    , ccRecordTruncationOutcome = \_ ->
+        ioError (userError "ccRecordTruncationOutcome is not wired")
     , ccResponseRestart = pure ()
     }
+
+-- | Neutralise the truncation capabilities on a caps value handed to an
+-- opcode registry (or any non-loop caller): no opcode can prompt for
+-- truncation or write a truncation notice.
+opcodeCaps :: ChannelCaps -> ChannelCaps
+opcodeCaps caps = caps
+  { ccTruncationApproval = \_ -> pure TruncationUnattended
+  , ccRecordTruncationOutcome = \_ -> pure ()
+  }

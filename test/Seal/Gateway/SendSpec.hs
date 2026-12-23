@@ -54,13 +54,13 @@ import Seal.Agent.Def.Types
   , agentDefIdText
 #endif
   )
-import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..), TruncationDecision (..), opcodeCaps)
 import Seal.Channel.Cli (newBackends)
 import Seal.Core.Backends (Backends (bRunRecords))
 import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Config.Paths
   (SealPaths (..), sessionDir, sessionMarkPath, sessionWorkdir,
-   sessionContextTruncationPromptedPath, sshAgentsDir)
+   sshAgentsDir)
 import Seal.Core.ChannelKind (ChannelKind (..), channelKindFromText)
 import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types
@@ -68,11 +68,11 @@ import Seal.Core.Types
   , ToolCallId (..), mkSessionId, SessionId, sessionIdText )
 import Seal.Core.TurnEngine
   (TurnAdapter (..), TurnDeps (..), TurnFailureNotice (..), TurnOutcome (..),
-   buildStartWiring, opcodeCaps, promptOnceClaim, qualifiesForTruncationPrompt,
-   runSessionTurn)
+   buildStartWiring, qualifiesForTruncationApproval, runSessionTurn,
+   wiredQualifyingCaps)
 import Seal.Agent.ContextTruncation
-  (TruncationChoice (..), parseTruncationChoice, truncationPromptOptions,
-   truncationPromptQuestion)
+  (isTruncationApproved, truncationApprovedNotice, truncationDeclinedNotice,
+   truncationPromptOptions, truncationPromptQuestion, truncationUnattendedNotice)
 import Seal.Security.Scrub (scrubbedText)
 import Seal.TestHelpers.FakeVault (makeFakeVault)
 import Seal.Gateway.Attachments (newAttachmentStore)
@@ -129,7 +129,7 @@ import Seal.Session.Meta
   )
 import Seal.Session.Mark (SessionMark (..), readSessionMark)
 import Seal.Session.Store
-  (SessionRuntime (..), claimContextTruncationPrompt, saveSessionMeta, updateSessionMark)
+  (SessionRuntime (..), saveSessionMeta, updateSessionMark)
 import Seal.Tabs (newTabsHandle, insertTabH, snapshotTabs)
 import Seal.Tabs.Types (TabRef (BoundSession), tlTabs, tRef, tabCount)
 import Seal.Command.Tab (tabCommandSpec, noTabCloseNotifier)
@@ -147,7 +147,7 @@ stubMint :: IO SessionMeta
 stubMint = pure SessionMeta
   { smId = mkSid "20260719-120000-001"
   , smProvider = "ollama"
-  , smModel = "llama3.2"
+  , smModel = "test-model"
   , smChannel = "web"
   , smParent = Nothing
   , smAgent = Nothing
@@ -175,7 +175,7 @@ instance Provider ScriptProvider where
     case responses of
       (r : rest) -> writeIORef ref rest >> pure (Right r)
       []         -> pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
-  listModels _ = pure (Right [ModelId "llama3.2"])
+  listModels _ = pure (Right [ModelId "test-model"])
 
 -- | A fake provider that records every 'CompletionRequest' it receives,
 -- so a test can assert what conversation the model was actually given.
@@ -194,7 +194,7 @@ instance Provider RecordingProvider where
     isFirst <- atomicModifyIORef' (rpFirst rp) (False,)
     when isFirst $ for_ (rpGate rp) takeMVar
     pure (Right (CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)))
-  listModels _ = pure (Right [ModelId "llama3.2"])
+  listModels _ = pure (Right [ModelId "test-model"])
 
 -- | The text blocks of a completion request's messages.
 requestTexts :: CompletionRequest -> [T.Text]
@@ -230,21 +230,21 @@ seedConversation paths sid n size =
 newtype MeasuredProvider = MeasuredProvider Int
 
 instance Provider MeasuredProvider where
-  complete _ _ = pure (Right (CompletionResponse [CbText "ok"] StopEnd (Usage 7000 0)))
-  listModels _ = pure (Right [ModelId "llama3.2"])
+  complete (MeasuredProvider n) _ = pure (Right (CompletionResponse [CbText "ok"] StopEnd (Usage n 0)))
+  listModels _ = pure (Right [ModelId "test-model"])
 
 -- | A fake provider that always throws a synchronous exception. Used to
 -- test that the bracket-based idle broadcast fires even when the turn dies.
 data ThrowingProvider = ThrowingProvider
 instance Provider ThrowingProvider where
   complete _ _ = throwIO (userError "simulated provider crash")
-  listModels _ = pure (Right [ModelId "llama3.2"])
+  listModels _ = pure (Right [ModelId "test-model"])
 
 -- | A fake provider whose every call fails with the given error text.
 newtype FailingProvider = FailingProvider Text
 instance Provider FailingProvider where
   complete (FailingProvider err) _ = pure (Left err)
-  listModels _ = pure (Right [ModelId "llama3.2"])
+  listModels _ = pure (Right [ModelId "test-model"])
 
 -- | A fake provider that blocks forever on `complete`. Used to test that
 -- the bracket-based idle broadcast fires when the turn thread is killed
@@ -252,7 +252,7 @@ instance Provider FailingProvider where
 newtype BlockingProvider = BlockingProvider (MVar ())
 instance Provider BlockingProvider where
   complete (BlockingProvider mv) _ = takeMVar mv >> pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
-  listModels _ = pure (Right [ModelId "llama3.2"])
+  listModels _ = pure (Right [ModelId "test-model"])
 
 -- | A fake provider that captures the CompletionRequest's crSystem field
 -- (the system prompt that actually drove the turn) into an IORef, then
@@ -263,7 +263,7 @@ instance Provider CapturingProvider where
   complete (CapturingProvider ref) req = do
     writeIORef ref (crSystem req)
     pure (Right (CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)))
-  listModels _ = pure (Right [ModelId "llama3.2"])
+  listModels _ = pure (Right [ModelId "test-model"])
 
 -- | Extract the "status" field from a BeActivity's Value, if it's a
 -- harness-status activity. Used to assert thinking/idle broadcasts.
@@ -299,13 +299,6 @@ contextNoticeOf _ = Nothing
 -- | Whether this event is a context-warning notice.
 isContextNotice :: BrokerEvent -> Bool
 isContextNotice = isJust . contextNoticeOf
-
-isTruncationChoiceNotice :: BrokerEvent -> Bool
-isTruncationChoiceNotice (BeEntryRecorded _ (A.Object o)) =
-  case KeyMap.lookup (fromText "id") o of
-    Just (A.String i) -> "context-truncation-choice-" `T.isPrefixOf` i
-    _                 -> False
-isTruncationChoiceNotice _ = False
 
 isAskResolvedCancelled :: BrokerEvent -> Bool
 isAskResolvedCancelled (BeAskResolved _ (A.Object o)) =
@@ -357,7 +350,7 @@ ctxWarnHarness tmp mConfig model = do
   for_ mConfig $ \body ->
     TIO.writeFile (spConfig paths </> "config.toml") body
   let resolve _ = pure (Right
-        ( SomeProvider (MeasuredProvider 7000)
+        ( SomeProvider (MeasuredProvider 900000)
         , ModelId model ))
   baseDeps <- mkSendDepsWith paths resolve
   tabsH <- newTabsHandle
@@ -444,7 +437,7 @@ asObject _ = Nothing
 mkSendDeps :: SealPaths -> IORef [CompletionResponse] -> IO SendDeps
 mkSendDeps paths providerRef = mkSendDepsWith paths resolveStub
   where
-    resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2"))
+    resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "test-model"))
 
 -- | Build SendDeps with a custom provider resolve function. Used by tests
 -- that need a specific provider (e.g. a throwing provider to test the
@@ -470,7 +463,7 @@ mkSendDepsWith paths resolveStub = do
   testLocks <- newSessionLocks
   testAbortReg <- newSessionAbortRegistry
   testRepeatReg <- newSessionRepeatRegistry
-  let activeMeta = SessionMeta (mkSid "active") "ollama" "llama3.2" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+  let activeMeta = SessionMeta (mkSid "active") "ollama" "test-model" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
   activeRef <- newIORef activeMeta
   let sr = SessionRuntime { srPaths = paths, srConfigPath = configRoot </> "config.toml", srActive = activeRef }
   -- A real ProviderRuntime whose config path is nonexistent (loadRuntimeConfig
@@ -529,23 +522,16 @@ mkSendDepsWith paths resolveStub = do
 -- channel. Used by the auto-tab tests to build a @channel="bg"@ (headless)
 -- session as well as the usual @web@ one.
 seedSessionChannel :: SealPaths -> Text -> SessionId -> IO ()
-seedSessionChannel paths channel sid = do
+seedSessionChannel paths = seedSessionModel paths "test-model"
+
+-- | Seed a session.json with an explicit model (used by context-warning and
+-- truncation tests that need a known window).
+seedSessionModel :: SealPaths -> Text -> Text -> SessionId -> IO ()
+seedSessionModel paths model channel sid = do
   let sdir = sessionDir paths sid
   createDirectoryIfMissing True sdir
-  let meta = SessionMeta sid "ollama" "llama3.2" channel Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+  let meta = SessionMeta sid "ollama" model channel Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
   saveSessionMeta paths meta
-  markTruncationPrompted paths sid
-
--- | Mark a test session as already having been asked the truncation prompt,
--- so unrelated turns on a known-window model do not block for the 2-minute
--- prompt timeout. Idempotent: an existing marker is fine.
-markTruncationPrompted :: SealPaths -> SessionId -> IO ()
-markTruncationPrompted paths sid = do
-  _ <- claimContextTruncationPrompt paths sid
-  exists <- doesFileExist (sessionContextTruncationPromptedPath paths sid)
-  if exists
-    then pure ()
-    else error ("markTruncationPrompted: marker missing for " <> show sid)
 
 -- | Seed a session.json on disk for the given sid (channel @web@).
 seedSession :: SealPaths -> SessionId -> IO ()
@@ -600,7 +586,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         baseDeps <- mkSendDeps paths providerRef
         tabsH <- newTabsHandle
         let sid = mkSid "20261108-130001-skip"
-            meta = SessionMeta sid "ollama" "llama3.2" "web"
+            meta = SessionMeta sid "ollama" "test-model" "web"
                      Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                      Nothing
                      sampleTime sampleTime False False
@@ -663,7 +649,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
             sid = mkSid "20261108-120000-meta"
-            meta = SessionMeta sid "ollama" "llama3.2" "web"
+            meta = SessionMeta sid "ollama" "test-model" "web"
                      Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                      Nothing
                      sampleTime sampleTime False False
@@ -760,7 +746,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         broker <- newStreamBroker 10
         let sid = mkSid "20261108-120000-lists"
             sendDeps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
-            meta = SessionMeta sid "ollama" "llama3.2" "web"
+            meta = SessionMeta sid "ollama" "test-model" "web"
                      Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
                      Nothing
                      sampleTime sampleTime False False
@@ -1142,7 +1128,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         recorded <- newIORef ([] :: [CompletionRequest])
         firstRef <- newIORef True
         let resolve _ =
-              pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "llama3.2"))
+              pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         broker <- newStreamBroker 10
@@ -1191,8 +1177,8 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
   describe "the warning is once per session" $ do
     it "says nothing on a second turn at the same size" $
       withSystemTempDirectory "seal-ctx-once" $ \tmp -> do
-        (eventsRef, sentRef, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "llama3.2"
-        seedSession paths sid
+        (eventsRef, sentRef, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "glm-5.2:cloud"
+        seedSessionModel paths "glm-5.2:cloud" "web" sid
         handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
         first <- waitFor 5000000 (readIORef eventsRef) (any isContextNotice)
         first `shouldBe` True
@@ -1222,8 +1208,8 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
     -- this asserts.)
     it "leaves an open question answerable after a warning fires" $
       withSystemTempDirectory "seal-ctx-ask" $ \tmp -> do
-        (eventsRef, _sentRef, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "llama3.2"
-        seedSession paths sid
+        (eventsRef, _sentRef, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "glm-5.2:cloud"
+        seedSessionModel paths "glm-5.2:cloud" "web" sid
         handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
         warned <- waitFor 5000000 (readIORef eventsRef) (any isContextNotice)
         warned `shouldBe` True
@@ -1242,8 +1228,8 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
   describe "the context warning at turn end" $ do
     it "warns on the web notice and to a subscribed channel, once" $
       withSystemTempDirectory "seal-ctx-warn" $ \tmp -> do
-        (eventsRef, sentRef, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "llama3.2"
-        seedSession paths sid
+        (eventsRef, sentRef, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "glm-5.2:cloud"
+        seedSessionModel paths "glm-5.2:cloud" "web" sid
         handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
         warned <- waitFor 5000000 (readIORef eventsRef) (any isContextNotice)
         warned `shouldBe` True
@@ -1259,8 +1245,8 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
 
     it "does not persist the notice to the transcript" $
       withSystemTempDirectory "seal-ctx-persist" $ \tmp -> do
-        (eventsRef, _, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "llama3.2"
-        seedSession paths sid
+        (eventsRef, _, sendDeps, paths, sid) <- ctxWarnHarness tmp Nothing "glm-5.2:cloud"
+        seedSessionModel paths "glm-5.2:cloud" "web" sid
         handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
         warned <- waitFor 5000000 (readIORef eventsRef) (any isContextNotice)
         warned `shouldBe` True
@@ -1270,8 +1256,8 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
     it "does not warn below the threshold, on either surface" $
       withSystemTempDirectory "seal-ctx-nowarn" $ \tmp -> do
         (eventsRef, sentRef, sendDeps, paths, sid) <-
-          ctxWarnHarness tmp (Just "[context]\nwarn_at_percent = 100\n") "llama3.2"
-        seedSession paths sid
+          ctxWarnHarness tmp (Just "[context]\nwarn_at_percent = 100\n") "glm-5.2:cloud"
+        seedSessionModel paths "glm-5.2:cloud" "web" sid
         handleSend sendDeps sid Nothing "hello" `shouldReturn` SendAssistant
         finished <- waitFor 5000000 (readIORef eventsRef) (any isDelivered)
         finished `shouldBe` True
@@ -1285,9 +1271,8 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
       withSystemTempDirectory "seal-ctx-unknown" $ \tmp -> do
         (eventsRef, sentRef, sendDeps, paths, sid) <-
           ctxWarnHarness tmp (Just "[context]\nwarn_at_percent = 1\n") "unlisted-model"
-        -- The SESSION's model decides the window, and 'seedSession' writes
-        -- "llama3.2" (window 8192). Write an unlisted model so the guard is
-        -- the thing under test rather than the fixture.
+        -- The SESSION's model decides the window. Write an unlisted model so
+        -- the guard is the thing under test rather than the fixture.
         createDirectoryIfMissing True (sessionDir paths sid)
         saveSessionMeta paths (SessionMeta sid "ollama" "unlisted-model" "web"
           Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing
@@ -1307,7 +1292,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         let paths = SealPaths
               { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
               , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
-        let throwingResolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2"))
+        let throwingResolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths throwingResolve
         tabsH <- newTabsHandle
         broker <- newStreamBroker 10
@@ -1347,7 +1332,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         -- A provider whose complete blocks forever (so we can kill the
         -- thread from outside, simulating a process shutdown).
         blockMVar <- newEmptyMVar
-        let blockingResolve _ = pure (Right (SomeProvider (BlockingProvider blockMVar), ModelId "llama3.2"))
+        let blockingResolve _ = pure (Right (SomeProvider (BlockingProvider blockMVar), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths blockingResolve
         tabsH <- newTabsHandle
         broker <- newStreamBroker 10
@@ -1377,7 +1362,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         let paths = SealPaths
               { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
               , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
-        let throwingResolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2"))
+        let throwingResolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths throwingResolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -1404,7 +1389,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         -- A provider that blocks until we fill the MVar. This lets us
         -- verify handleSend returns BEFORE the turn completes.
         blockMVar <- newEmptyMVar
-        let blockingResolve _ = pure (Right (SomeProvider (BlockingProvider blockMVar), ModelId "llama3.2"))
+        let blockingResolve _ = pure (Right (SomeProvider (BlockingProvider blockMVar), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths blockingResolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -1426,7 +1411,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
               { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
               , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
         blockMVar <- newEmptyMVar
-        let blockingResolve _ = pure (Right (SomeProvider (BlockingProvider blockMVar), ModelId "llama3.2"))
+        let blockingResolve _ = pure (Right (SomeProvider (BlockingProvider blockMVar), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths blockingResolve
         tabsH <- newTabsHandle
         done <- newIORef False
@@ -1743,7 +1728,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         firstRef <- newIORef True
         let recResolve _ = pure (Right
               (SomeProvider (RecordingProvider recRef firstRef Nothing)
-              , ModelId "llama3.2"))
+              , ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths recResolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -1799,7 +1784,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         firstRef <- newIORef True
         let recResolve _ = pure (Right
               (SomeProvider (RecordingProvider recRef firstRef Nothing)
-              , ModelId "llama3.2"))
+              , ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths recResolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -1824,7 +1809,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         recRef <- newIORef []
         let recResolve _ = pure (Right
               (SomeProvider (RecordingProvider recRef firstRef Nothing)
-              , ModelId "llama3.2"))
+              , ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths recResolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -1908,7 +1893,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         firstRef <- newIORef True
         let recResolve _ = pure (Right
               (SomeProvider (RecordingProvider recRef firstRef Nothing)
-              , ModelId "llama3.2"))
+              , ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths recResolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -1942,7 +1927,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         firstRef <- newIORef True
         let recResolve _ = pure (Right
               (SomeProvider (RecordingProvider recRef firstRef Nothing)
-              , ModelId "llama3.2"))
+              , ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths recResolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -2213,7 +2198,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           capRef <- newIORef (Nothing :: Maybe T.Text)
           let resolveStub _ = pure (Right
                 ( SomeProvider (CapturingProvider capRef)
-                , ModelId "llama3.2" ))
+                , ModelId "test-model" ))
           deps <- mkSendDepsWith paths resolveStub
           tabsH <- newTabsHandle
           pure (deps { sdTabsHandle = tabsH }, capRef)
@@ -2230,9 +2215,8 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           let sdir = sessionDir paths sid
           createDirectoryIfMissing True sdir
           let zoe = case mkAgentDefId' "zoe" of Right a -> a; Left _ -> error "bad zoe id"
-              meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+              meta = SessionMeta sid "ollama" "test-model" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
           saveSessionMeta paths meta
-          markTruncationPrompted paths sid
 #if !defined(REMOTE_ONLY_UNTRUSTED)
         -- Compiled out under the hardened flag: its only caller is gated.
         seedRepoAgentsMd :: SealPaths -> SessionId -> T.Text -> IO ()
@@ -2363,7 +2347,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         capRef <- newIORef (Nothing :: Maybe T.Text)
         let resolveStub _ = pure (Right
               ( SomeProvider (CapturingProvider capRef)
-              , ModelId "llama3.2" ))
+              , ModelId "test-model" ))
         baseDeps <- mkSendDepsWith paths resolveStub
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -2371,10 +2355,9 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             sdir = sessionDir paths sid
             zoe = case mkAgentDefId' "zoe" of Right a -> a; Left _ -> error "bad zoe id"
             -- The front matter is OFF for this session.
-            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing False Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+            meta = SessionMeta sid "ollama" "test-model" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing False Nothing Nothing Nothing Nothing sampleTime sampleTime False False
         createDirectoryIfMissing True sdir
         saveSessionMeta paths meta
-        markTruncationPrompted paths sid
         outcome <- handleSend sendDeps sid Nothing "tell me about yourself"
         outcome `shouldBe` SendAssistant
         sysSeen <- waitFor 5000000 (readIORef capRef) isJust
@@ -2399,7 +2382,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         capRef <- newIORef (Nothing :: Maybe T.Text)
         let resolveStub _ = pure (Right
               ( SomeProvider (CapturingProvider capRef)
-              , ModelId "llama3.2" ))
+              , ModelId "test-model" ))
         baseDeps <- mkSendDepsWith paths resolveStub
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -2407,10 +2390,9 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             sdir = sessionDir paths sid
             zoe = case mkAgentDefId' "zoe" of Right a -> a; Left _ -> error "bad zoe id"
             -- The front matter is ON (the default).
-            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+            meta = SessionMeta sid "ollama" "test-model" "web" Nothing (Just zoe) Nothing (Just "zoe") Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
         createDirectoryIfMissing True sdir
         saveSessionMeta paths meta
-        markTruncationPrompted paths sid
         outcome <- handleSend sendDeps sid Nothing "tell me about yourself"
         outcome `shouldBe` SendAssistant
         sysSeen <- waitFor 5000000 (readIORef capRef) isJust
@@ -2437,7 +2419,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         reqRef <- newIORef []
         firstRef <- newIORef False
         let prov = RecordingProvider { rpRequests = reqRef, rpFirst = firstRef, rpGate = Nothing }
-        baseDeps <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider prov, ModelId "llama3.2")))
+        baseDeps <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider prov, ModelId "test-model")))
         tabsH <- newTabsHandle
         done <- newEmptyMVar
         let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
@@ -2642,7 +2624,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             verdict = "[subagent vtag--architect-agent-abc123 completed] verdict NEEDS_REVISION"
         recorded <- newIORef ([] :: [CompletionRequest])
         firstRef <- newIORef True
-        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "llama3.2"))
+        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -2680,7 +2662,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             verdictB = "[subagent vtag--architect-agent-bbb222 completed] verdict B"
         recorded <- newIORef ([] :: [CompletionRequest])
         firstRef <- newIORef True
-        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "llama3.2"))
+        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -2718,7 +2700,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         recorded <- newIORef ([] :: [CompletionRequest])
         firstRef <- newIORef True
         gate <- newEmptyMVar
-        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef (Just gate)), ModelId "llama3.2"))
+        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef (Just gate)), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -2809,7 +2791,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         gate1 <- newEmptyMVar
         gate2 <- newEmptyMVar
         gatesRef <- newIORef [gate1, gate2]
-        let resolve _ = pure (Right (SomeProvider (ChainProvider recorded gatesRef), ModelId "llama3.2"))
+        let resolve _ = pure (Right (SomeProvider (ChainProvider recorded gatesRef), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -2856,7 +2838,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             sid = mkSid "20261023-090000-w3b"
         recorded <- newIORef ([] :: [CompletionRequest])
         firstRef <- newIORef True
-        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "llama3.2"))
+        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -2889,7 +2871,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
               -- the sidecar. Only the chain's bound can stop the loop.
               n <- atomicModifyIORef' resolveCalls (\c -> (c + 1, c))
               if n == 0
-                then pure (Right (SomeProvider (RecordingProvider recorded firstRef (Just gate)), ModelId "llama3.2"))
+                then pure (Right (SomeProvider (RecordingProvider recorded firstRef (Just gate)), ModelId "test-model"))
                 else pure (Left "provider resolution failure (test)")
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
@@ -2933,7 +2915,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         gate1 <- newEmptyMVar
         gate2 <- newEmptyMVar
         gatesRef <- newIORef [gate1, gate2]
-        let resolve _ = pure (Right (SomeProvider (ChainProvider recorded gatesRef), ModelId "llama3.2"))
+        let resolve _ = pure (Right (SomeProvider (ChainProvider recorded gatesRef), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -2988,7 +2970,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         recorded <- newIORef ([] :: [CompletionRequest])
         gate <- newEmptyMVar
         gatesRef <- newIORef [gate]
-        let resolve _ = pure (Right (SomeProvider (ChainProvider recorded gatesRef), ModelId "llama3.2"))
+        let resolve _ = pure (Right (SomeProvider (ChainProvider recorded gatesRef), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -3033,11 +3015,11 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
                   -- Phase 2: every resolution yields a fresh one-shot gated
                   -- provider (one putMVar unblocks exactly one call).
                   fr <- newIORef True
-                  pure (Right (SomeProvider (RecordingProvider recorded fr (Just gate2)), ModelId "llama3.2"))
+                  pure (Right (SomeProvider (RecordingProvider recorded fr (Just gate2)), ModelId "test-model"))
                 else do
                   n <- atomicModifyIORef' resolveCalls (\c -> (c + 1, c))
                   if n == 0
-                    then pure (Right (SomeProvider (RecordingProvider recorded firstRef (Just gate1)), ModelId "llama3.2"))
+                    then pure (Right (SomeProvider (RecordingProvider recorded firstRef (Just gate1)), ModelId "test-model"))
                     else throwIO (userError "simulated provider-resolution crash (test)")
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
@@ -3099,7 +3081,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         gate1 <- newEmptyMVar
         gate2 <- newEmptyMVar
         gatesRef <- newIORef [gate1, gate2]
-        let resolve _ = pure (Right (SomeProvider (ChainProvider recorded gatesRef), ModelId "llama3.2"))
+        let resolve _ = pure (Right (SomeProvider (ChainProvider recorded gatesRef), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         let sendDeps = baseDeps { sdTabsHandle = tabsH }
@@ -3150,7 +3132,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             sid = mkSid "20261023-091000-w3f"
         recorded <- newIORef ([] :: [CompletionRequest])
         firstRef <- newIORef True
-        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "llama3.2"))
+        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         let deps = baseDeps { sdTabsHandle = tabsH }
@@ -3165,7 +3147,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
               { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
               , spKeys = tmp </> "keys", spCache = tmp </> "cache" }
             sid = mkSid "20261023-091000-w3g"
-        let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2"))
+        let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         let deps = baseDeps { sdTabsHandle = tabsH }
@@ -3198,7 +3180,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         recorded <- newIORef ([] :: [CompletionRequest])
         firstRef <- newIORef True
         gate <- newEmptyMVar
-        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef (Just gate)), ModelId "llama3.2"))
+        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef (Just gate)), ModelId "test-model"))
         baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         let deps = baseDeps { sdTabsHandle = tabsH }
@@ -3207,7 +3189,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         let td = (mkWebTurnDeps deps)
               { tdOnTurnEnd = Just (\_ ->
                   sessionTurnInFlight (sdLocks deps) sid >>= writeIORef hookRef . Just) }
-            meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+            meta = SessionMeta sid "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
         done <- newEmptyMVar
         _ <- forkIO (void (runSessionTurn td (testTurnAdapter td) meta Nothing "hello") >> putMVar done ())
         seen <- waitFor 5000000 (readIORef recorded) (not . null)
@@ -3293,46 +3275,59 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
         entries `shouldBe` []
 
-  describe "context truncation prompt wiring" $ do
-    it "promptOnceClaim claims, answers, times out and handles sync vs async failures" $ do
-      askCount <- newIORef (0 :: Int)
-      promptOnceClaim 1000000 (pure False) (modifyIORef' askCount (+ 1) >> pure "x")
-        `shouldReturn` Nothing
-      readIORef askCount `shouldReturn` 0
-      promptOnceClaim 1000000 (pure True) (pure "Compaction")
-        `shouldReturn` Just "Compaction"
-      promptOnceClaim 1000 (pure True) (threadDelay 200000 >> pure "late")
-        `shouldReturn` Nothing
-      askCount2 <- newIORef (0 :: Int)
-      promptOnceClaim 1000000 (throwIO (userError "claim boom")) (modifyIORef' askCount2 (+ 1) >> pure "x")
-        `shouldReturn` Nothing
-      readIORef askCount2 `shouldReturn` 0
-      promptOnceClaim 1000000 (pure True) (throwIO (userError "ask boom") :: IO Text)
-        `shouldReturn` Nothing
-      promptOnceClaim 1000000 (throwIO UserInterrupt) (pure "x")
-        `shouldThrow` (\case UserInterrupt -> True; _ -> False)
+  describe "context truncation approval wiring" $ do
+    it "wiredQualifyingCaps maps an Approve reply to Approved and records the outcome" $
+      withSystemTempDirectory "trunc-wire-approve" $ \tmp -> do
+        withIndexedTranscript tmp $ \h -> do
+          outcomes <- newIORef ([] :: [Text])
+          let ask = def { ccPrompt = \_ -> pure "Approve" }
+              caps = wiredQualifyingCaps 1000000 h ask (\line -> modifyIORef' outcomes (++ [line]))
+          ccTruncationApproval caps (AskPrompt "q" [] AkAskHuman) `shouldReturn` TruncationApproved
+          ccRecordTruncationOutcome caps TruncationApproved
+          readIORef outcomes `shouldReturn` [truncationApprovedNotice]
+          entries <- itwReadEntries h
+          [ e | e <- entries, erKind e == EKHarness ] `shouldSatisfy` ((== 1) . length)
 
-    it "opcodeCaps neutralises the two new caps while keeping ccPrompt" $ do
+    it "wiredQualifyingCaps treats Decline, free text, timeout and throwing prompts as Declined" $ do
+      withSystemTempDirectory "trunc-wire-decline" $ \tmp ->
+        withIndexedTranscript tmp $ \h -> do
+          outcomes <- newIORef ([] :: [TruncationDecision])
+          let runWith reply timeoutUs = do
+                let ask = def { ccPrompt = reply }
+                    caps = wiredQualifyingCaps timeoutUs h ask (\_ -> pure ())
+                ccTruncationApproval caps (AskPrompt "q" [] AkAskHuman)
+          runWith (\_ -> pure "Decline") 1000000 `shouldReturn` TruncationDeclined
+          runWith (\_ -> pure "yes") 1000000 `shouldReturn` TruncationDeclined
+          runWith (\_ -> pure "1") 1000000 `shouldReturn` TruncationDeclined
+          runWith (\_ -> threadDelay 200000 >> pure "Approve") 1000 `shouldReturn` TruncationDeclined
+          runWith (\_ -> throwIO (userError "boom")) 1000000 `shouldReturn` TruncationDeclined
+          -- Async exceptions propagate.
+          runWith (\_ -> throwIO UserInterrupt) 1000000
+            `shouldThrow` (\case UserInterrupt -> True; _ -> False)
+          _ <- readIORef outcomes
+          pure ()
+
+    it "opcodeCaps neutralises truncation capabilities while keeping ccPrompt" $ do
       calls <- newIORef (0 :: Int)
       let caps = def
             { ccPrompt = \_ -> pure "answer"
-            , ccPromptOnce = \_ -> pure (Just "Compaction")
-            , ccNotice = \_ -> modifyIORef' calls (+ 1)
+            , ccTruncationApproval = \_ -> pure TruncationApproved
+            , ccRecordTruncationOutcome = \_ -> modifyIORef' calls (+ 1)
             }
           neutral = opcodeCaps caps
-      ccPromptOnce neutral (AskPrompt "q" [] AkAskHuman) `shouldReturn` Nothing
-      ccNotice neutral "line"
+      ccTruncationApproval neutral (AskPrompt "q" [] AkAskHuman) `shouldReturn` TruncationUnattended
+      ccRecordTruncationOutcome neutral TruncationApproved
       readIORef calls `shouldReturn` 0
       ccPrompt neutral (AskPrompt "q" [] AkAskHuman) `shouldReturn` "answer"
 
-    it "qualifiesForTruncationPrompt excludes children, bg and cron" $ do
-      let base = SessionMeta (mkSid "q-sess") "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
-      qualifiesForTruncationPrompt base `shouldBe` True
-      qualifiesForTruncationPrompt base { smParent = Just (mkSid "parent") } `shouldBe` False
-      qualifiesForTruncationPrompt base { smChannel = "bg" } `shouldBe` False
-      qualifiesForTruncationPrompt base { smChannel = "cron" } `shouldBe` False
-      qualifiesForTruncationPrompt base { smChannel = "cli" } `shouldBe` True
-      qualifiesForTruncationPrompt base { smChannel = "agent" } `shouldBe` True
+    it "qualifiesForTruncationApproval excludes children, bg and cron" $ do
+      let base = SessionMeta (mkSid "q-sess") "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+      qualifiesForTruncationApproval base `shouldBe` True
+      qualifiesForTruncationApproval base { smParent = Just (mkSid "parent") } `shouldBe` False
+      qualifiesForTruncationApproval base { smChannel = "bg" } `shouldBe` False
+      qualifiesForTruncationApproval base { smChannel = "cron" } `shouldBe` False
+      qualifiesForTruncationApproval base { smChannel = "cli" } `shouldBe` True
+      qualifiesForTruncationApproval base { smChannel = "agent" } `shouldBe` True
 
     it "a web prompt abandoned by an async exception broadcasts ask_resolved even after reap" $ do
       store <- newAskReplyStore 0
@@ -3349,7 +3344,7 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
       events <- readIORef eventsRef
       length [ () | BeAskResolved _ _ <- events ] `shouldBe` 1
 
-    it "AskCard free-text '2' stays raw and parses to Truncate" $
+    it "AskCard free-text '2' stays raw and is not approval" $
       withSystemTempDirectory "trunc-other" $ \tmp -> do
         let paths = SealPaths
               { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
@@ -3372,33 +3367,32 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
             r `shouldBe` Right True
             mAns <- timeout 2000000 (takeMVar answered)
             mAns `shouldBe` Just (Right "2")
-            parseTruncationChoice "2" `shouldBe` TruncationTruncate
+            isTruncationApproved "2" `shouldBe` False
           _ -> expectationFailure "expected one pending ask"
 
-    it "asks once on a fresh session, emits the choice notice, and never re-asks after restart" $
+    it "asks on every truncating request, approves, declines, and records durable notices" $
       withSystemTempDirectory "trunc-prompt" $ \tmp -> do
         let paths = SealPaths
               { spHome = tmp, spState = tmp </> "state", spConfig = tmp </> "config"
               , spKeys = tmp </> "keys", spCache = tmp </> "cache"
               }
             sid = mkSid "20261222-160000-001"
-        providerRef <- newIORef
-          [ CompletionResponse [CbText "first reply"] StopEnd (Usage 0 0)
-          , CompletionResponse [CbText "second reply"] StopEnd (Usage 0 0)
-          ]
-        baseDeps <- mkSendDeps paths providerRef
+        reqRef <- newIORef ([] :: [CompletionRequest])
+        firstRef <- newIORef True
+        let resolve _ = pure (Right (SomeProvider (RecordingProvider reqRef firstRef Nothing), ModelId "llama3.2"))
+        baseDeps <- mkSendDepsWith paths resolve
         tabsH <- newTabsHandle
         broker <- newStreamBroker 10
         eventsRef <- newIORef ([] :: [BrokerEvent])
         _ <- subscribe broker sid (\e -> modifyIORef' eventsRef (++ [e])) (pure ())
+        seedSessionModel paths "llama3.2" "web" sid
+        -- First turn: approve.
         done1 <- newEmptyMVar
         let deps = baseDeps
               { sdBroker = Just broker
               , sdTabsHandle = tabsH
               , sdTurnComplete = \_ _ -> void (tryPutMVar done1 ())
               }
-        seedSession paths sid
-        removeFile (sessionContextTruncationPromptedPath paths sid)
         _ <- handleSend deps sid Nothing "hello"
         asked <- waitFor 2000000 (pendingForSession (sdAskReply deps) sid) (not . null)
         asked `shouldBe` True
@@ -3407,34 +3401,33 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           [q] -> do
             pqiQuestion q `shouldBe` truncationPromptQuestion
             pqiOptions q `shouldBe` truncationPromptOptions
-            r <- handleAnswerTextDelivery deps sid (askIdText (pqiId q)) "Compaction"
+            r <- handleAnswerTextDelivery deps sid (askIdText (pqiId q)) "Approve"
             r `shouldBe` Right True
           _ -> expectationFailure "expected exactly one truncation prompt"
         finished1 <- timeout 2000000 (takeMVar done1)
         finished1 `shouldBe` Just ()
-        doesFileExist (sessionContextTruncationPromptedPath paths sid) `shouldReturn` True
-        noticeSeen <- waitFor 2000000 (readIORef eventsRef) (any isTruncationChoiceNotice)
-        noticeSeen `shouldBe` True
-        entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
-        let entryText = T.pack (show entries)
-        entryText `shouldSatisfy` (not . T.isInfixOf "Compaction is not available yet")
-        -- Second turn and a fresh-deps "restart" both truncate but never ask.
+        entries1 <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+        let notices1 = [ v | e <- entries1, Just (A.String v) <- [Map.lookup "sessionNotice" (erMeta e)] ]
+        notices1 `shouldSatisfy` (truncationApprovedNotice `elem`)
+        -- Second turn: decline.
         done2 <- newEmptyMVar
         let deps2 = deps { sdTurnComplete = \_ _ -> void (tryPutMVar done2 ()) }
         _ <- handleSend deps2 sid Nothing "again"
+        asked2 <- waitFor 2000000 (pendingForSession (sdAskReply deps2) sid) (not . null)
+        asked2 `shouldBe` True
+        ps2 <- pendingForSession (sdAskReply deps2) sid
+        case ps2 of
+          [q] -> handleAnswerTextDelivery deps2 sid (askIdText (pqiId q)) "Decline" `shouldReturn` Right True
+          _ -> expectationFailure "expected a second truncation prompt"
         finished2 <- timeout 2000000 (takeMVar done2)
         finished2 `shouldBe` Just ()
-        pendingForSession (sdAskReply deps2) sid `shouldReturn` []
-        baseDeps3 <- mkSendDeps paths providerRef
-        tabsH3 <- newTabsHandle
-        done3 <- newEmptyMVar
-        let deps3 = baseDeps3 { sdTurnComplete = \_ _ -> void (tryPutMVar done3 ()), sdTabsHandle = tabsH3 }
-        _ <- handleSend deps3 sid Nothing "after restart"
-        finished3 <- timeout 2000000 (takeMVar done3)
-        finished3 `shouldBe` Just ()
-        pendingForSession (sdAskReply deps3) sid `shouldReturn` []
+        entries2 <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+        let notices2 = [ v | e <- entries2, Just (A.String v) <- [Map.lookup "sessionNotice" (erMeta e)] ]
+        notices2 `shouldSatisfy` (truncationDeclinedNotice `elem`)
+        -- Only the approved turn called the provider.
+        length <$> readIORef reqRef `shouldReturn` 1
 
-    it "a bg or cron session truncates without prompting" $
+    it "a bg or cron session records the unattended notice and fails without calling the provider" $
       forM_ ["bg", "cron"] $ \channel ->
         withSystemTempDirectory "trunc-bg" $ \tmp -> do
           let paths = SealPaths
@@ -3447,20 +3440,17 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
           let resolve _ = pure (Right (SomeProvider (RecordingProvider reqRef firstRef Nothing), ModelId "llama3.2"))
           baseDeps <- mkSendDepsWith paths resolve
           tabsH <- newTabsHandle
-          seedSessionChannel paths channel sid
-          removeFile (sessionContextTruncationPromptedPath paths sid)
+          seedSessionModel paths "llama3.2" channel sid
           done <- newEmptyMVar
           let depsDone = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ _ -> void (tryPutMVar done ()) }
           _ <- handleSend depsDone sid Nothing "hello"
           finished <- timeout 2000000 (takeMVar done)
           finished `shouldBe` Just ()
           pendingForSession (sdAskReply depsDone) sid `shouldReturn` []
-          reqs <- readIORef reqRef
-          case reqs of
-            (r : _) -> any (any (\case CbText t -> "truncated" `T.isInfixOf` t; _ -> False) . msgContent)
-                           (crMessages r)
-                         `shouldBe` True
-            [] -> expectationFailure "provider was never called for a bg/cron session"
+          readIORef reqRef `shouldReturn` []
+          entries <- withIndexedTranscript (sessionDir paths sid) itwReadEntries
+          let notices = [ v | e <- entries, Just (A.String v) <- [Map.lookup "sessionNotice" (erMeta e)] ]
+          notices `shouldSatisfy` (truncationUnattendedNotice `elem`)
 
 -- | Discriminate a ParserResult Success for informative failure messages.
 isSuccess :: ParserResult a -> Bool
@@ -3504,7 +3494,7 @@ instance Provider ChainProvider where
       (g : gs') -> (gs', Just g))
     for_ mGate takeMVar
     pure (Right (CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)))
-  listModels _ = pure (Right [ModelId "llama3.2"])
+  listModels _ = pure (Right [ModelId "test-model"])
 
 -- | How long an assertion may wait for the expected value, and the polling
 -- interval (both microseconds).
@@ -3615,7 +3605,7 @@ tfMeta :: SessionId -> SessionMeta
 tfMeta sid = SessionMeta
   { smId = sid
   , smProvider = "ollama"
-  , smModel = "llama3.2"
+  , smModel = "test-model"
   , smChannel = "web"
   , smParent = Nothing
   , smAgent = Nothing
@@ -3637,7 +3627,7 @@ tfRunFailingTurn tmp sid = do
   let paths = tfPaths tmp
   seedSession paths sid
   let resolve _ =
-        pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2"))
+        pure (Right (SomeProvider ThrowingProvider, ModelId "test-model"))
   baseDeps <- mkSendDepsWith paths resolve
   tabsH <- newTabsHandle
   let deps = baseDeps { sdTabsHandle = tabsH }
@@ -3664,7 +3654,7 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       let paths = tfPaths tmp
           sid = mkSid "sess-fail-live"
       seedSession paths sid
-      let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2"))
+      let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "test-model"))
       baseDeps <- mkSendDepsWith paths resolve
       tabsH <- newTabsHandle
       broker <- newStreamBroker 10
@@ -3685,7 +3675,7 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       let paths = tfPaths tmp
           sid = mkSid "sess-fail-listener"
       seedSession paths sid
-      let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2"))
+      let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "test-model"))
       baseDeps <- mkSendDepsWith paths resolve
       tabsH <- newTabsHandle
       notices <- newIORef []
@@ -3710,7 +3700,7 @@ turnFailureSpec = describe "turn-failure visibility" $ do
         [ CompletionResponse [CbToolUse (ToolCallId "t1") (OpName "NO_SUCH_TOOL") (A.object [])] StopToolUse (Usage 0 0)
         , CompletionResponse [CbText "done"] StopEnd (Usage 0 0) ]
       answered <- newIORef (0 :: Int)
-      baseDeps <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider (ScriptProvider script), ModelId "llama3.2")))
+      baseDeps <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider (ScriptProvider script), ModelId "test-model")))
       tabsH <- newTabsHandle
       let deps = baseDeps { sdTabsHandle = tabsH
                           , sdOnProviderAnswered = Just (modifyIORef' answered (+ 1)) }
@@ -3720,7 +3710,7 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       let sid2 = mkSid "sess-answered-fails"
       seedSession paths sid2
       failing <- newIORef (0 :: Int)
-      baseDeps2 <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2")))
+      baseDeps2 <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider ThrowingProvider, ModelId "test-model")))
       let deps2 = baseDeps2 { sdTabsHandle = tabsH
                             , sdOnProviderAnswered = Just (modifyIORef' failing (+ 1)) }
           td2 = mkWebTurnDeps deps2
@@ -3757,7 +3747,7 @@ turnFailureSpec = describe "turn-failure visibility" $ do
           sid = mkSid "sess-fail-provider"
       seedSession paths sid
       baseDeps <- mkSendDepsWith paths
-        (\_ -> pure (Right (SomeProvider (FailingProvider "HTTP 401: invalid key PROVIDER-TEXT"), ModelId "llama3.2")))
+        (\_ -> pure (Right (SomeProvider (FailingProvider "HTTP 401: invalid key PROVIDER-TEXT"), ModelId "test-model")))
       tabsH <- newTabsHandle
       done <- newEmptyMVar
       let deps = baseDeps { sdTabsHandle = tabsH, sdTurnComplete = \_ r -> putMVar done r }
@@ -3778,7 +3768,7 @@ turnFailureSpec = describe "turn-failure visibility" $ do
           answer = "HTTP 400: unknown field stream_options (key VAULTSECRET99, Bearer abcdefgh1234)"
       seedSession paths sid
       baseDeps <- mkSendDepsWith paths
-        (\_ -> pure (Right (SomeProvider (FailingProvider answer), ModelId "llama3.2")))
+        (\_ -> pure (Right (SomeProvider (FailingProvider answer), ModelId "test-model")))
       vault <- makeFakeVault [("OPENAI_API_KEY", "VAULTSECRET99")]
       writeIORef (vrHandleRef (sdVault baseDeps)) (Just vault)
       tabsH <- newTabsHandle
@@ -3799,7 +3789,7 @@ turnFailureSpec = describe "turn-failure visibility" $ do
           sid = mkSid "sess-fail-detail-locked"
       seedSession paths sid
       baseDeps <- mkSendDepsWith paths
-        (\_ -> pure (Right (SomeProvider (FailingProvider "HTTP 400: bad sk-abcdefgh12345678"), ModelId "llama3.2")))
+        (\_ -> pure (Right (SomeProvider (FailingProvider "HTTP 400: bad sk-abcdefgh12345678"), ModelId "test-model")))
       tabsH <- newTabsHandle
       notices <- newIORef []
       let deps = baseDeps { sdTabsHandle = tabsH
@@ -3818,7 +3808,7 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       let paths = tfPaths tmp
           sid = mkSid "sess-fail-report"
       seedSession paths sid
-      let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2"))
+      let resolve _ = pure (Right (SomeProvider ThrowingProvider, ModelId "test-model"))
       baseDeps <- mkSendDepsWith paths resolve
       tabsH <- newTabsHandle
       let deps = baseDeps { sdTabsHandle = tabsH }
@@ -3844,7 +3834,7 @@ turnFailureSpec = describe "turn-failure visibility" $ do
       seedSession paths sid
       broker <- newStreamBroker 10
       tabsH <- newTabsHandle
-      failing <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider ThrowingProvider, ModelId "llama3.2")))
+      failing <- mkSendDepsWith paths (\_ -> pure (Right (SomeProvider ThrowingProvider, ModelId "test-model")))
       unresolved <- mkSendDepsWith paths (\_ -> pure (Left "no such model"))
       providerRef <- newIORef (replicate 2 (CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)))
       ok <- mkSendDeps paths providerRef
@@ -3939,7 +3929,7 @@ runWithRecordedHook deps sid = do
   let td = (mkWebTurnDeps deps)
         { tdOnTurnEnd = Just (\_ ->
             sessionTurnInFlight (sdLocks deps) sid >>= writeIORef hookRef . Just) }
-      meta = SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+      meta = SessionMeta sid "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
   outcome <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
   pure (outcome, hookRef)
 

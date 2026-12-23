@@ -10,6 +10,7 @@ module Seal.Channel.Cli
   , resolveSessionProvider
   , mkSessionAgentEnv
   , cliPromptReply
+  , cliTurnError
   , TurnEnv (..)
   , Backends (..)
   , newBackends
@@ -111,6 +112,13 @@ import Seal.Harness.Tmux (TmuxRunner)
 -- returned as typed. Pure, exported for tests.
 cliPromptReply :: [QuestionOption] -> Maybe String -> Text
 cliPromptReply opts mLine = resolveOptionIndex (maybe "" T.pack mLine) opts
+
+-- | Format a turn outcome error for the CLI without double-prefixing a
+-- 'TurnFailure' report that already starts with @Turn failed@.
+cliTurnError :: Text -> Text
+cliTurnError msg
+  | "Turn failed" `T.isPrefixOf` msg = msg
+  | otherwise = "turn failed: " <> msg
 
 interpretDisposition :: ChannelCaps -> (Text -> IO ()) -> Disposition -> IO ()
 interpretDisposition caps plainHandler d = do
@@ -427,7 +435,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
         -- Requirement 5: the failure reads the same here as in the web
         -- transcript (headline + cause + reference), and says so -- the
         -- live path previously sent the message bare, with no prefix.
-        for_ (toError outcome) (\msg -> ccSend caps ("turn failed: " <> msg))
+        for_ (toError outcome) (ccSend caps . cliTurnError)
   runInputT hlSettings (loop caps plainHandler tabsH registryWithBg)
   where
     loop :: ChannelCaps -> (Text -> IO ()) -> TabsHandle -> Registry -> InputT IO ()

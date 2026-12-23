@@ -22,11 +22,15 @@ module Seal.Agent.ContextTruncation
   , contextWarning
   , renderContextWarning
   , compactCount
-  , TruncationChoice (..)
   , truncationPromptQuestion
   , truncationPromptOptions
-  , parseTruncationChoice
-  , truncationChoiceNotice
+  , truncationApprovedLabel
+  , truncationDeclinedLabel
+  , isTruncationApproved
+  , truncationApprovedNotice
+  , truncationDeclinedNotice
+  , truncationUnattendedNotice
+  , truncationOutcomeNotice
   ) where
 
 import Data.Aeson qualified as A
@@ -37,6 +41,7 @@ import Data.Text qualified as T
 import Seal.Attachment (AttachmentRef (..), ImageSize (..))
 import Seal.Providers.Class
 import Seal.Agent.Injection (Injection (..), injectionMarker)
+import Seal.Channel.Caps (TruncationDecision (..))
 import Seal.Handles.AskReply (QuestionOption (..))
 
 -- | Configuration for the truncation strategy.
@@ -187,56 +192,52 @@ renderContextWarning (ContextWarning percent used window) =
     <> "). Older messages may start being dropped. Start a new session when you \
        \can."
 
--- | What the person chose when asked about context truncation.
-data TruncationChoice
-  = TruncationTruncate
-  | TruncationCompaction
-  | TruncationHandoff
-  deriving stock (Eq, Show)
-
-truncationTruncateLabel, truncationCompactionLabel, truncationHandoffLabel :: Text
-truncationTruncateLabel = "Truncate"
-truncationCompactionLabel = "Compaction"
-truncationHandoffLabel = "Handoff"
-
--- | The one-sentence question asked once per session when truncation happens.
+-- | The question asked before every request that would drop older messages.
 truncationPromptQuestion :: Text
 truncationPromptQuestion =
-  "This conversation is too large for the model's context window, so older \
-  \messages had to be dropped for this request. What would you like to do?"
+  "This request is too large for the model's context window. Seal needs to \
+  \drop older messages to send it. Allow this request to be shortened? \
+  \Reply Approve to allow it; any other answer declines."
 
--- | The three options offered for the truncation prompt.
+-- | The two options offered by the per-request truncation approval prompt.
 truncationPromptOptions :: [QuestionOption]
 truncationPromptOptions =
-  [ QuestionOption truncationTruncateLabel
-      "Continue with older messages dropped (this may lose context)"
-  , QuestionOption truncationCompactionLabel
-      "Summarise older messages (not available yet)"
-  , QuestionOption truncationHandoffLabel
-      "Do a manual handoff: ask Seal to write a handoff, then start a new session"
+  [ QuestionOption truncationApprovedLabel
+      "Continue with older messages dropped (this may lose context). \
+      \Applies to this request only; you will be asked again next time."
+  , QuestionOption truncationDeclinedLabel
+      "Do not send this shortened request"
   ]
 
--- | Map an answer back to a choice. Only the Compaction and Handoff labels
--- select those options (case-insensitive, trimmed); anything else — Truncate,
--- numbers, free text, cancellation sentinels — continues with truncation.
-parseTruncationChoice :: Text -> TruncationChoice
-parseTruncationChoice raw
-  | lower == T.toLower truncationCompactionLabel = TruncationCompaction
-  | lower == T.toLower truncationHandoffLabel = TruncationHandoff
-  | otherwise = TruncationTruncate
-  where
-    lower = T.toLower (T.strip raw)
+truncationApprovedLabel, truncationDeclinedLabel :: Text
+truncationApprovedLabel = "Approve"
+truncationDeclinedLabel = "Decline"
 
--- | The one-line notice for a choice that is not plain truncation.
-truncationChoiceNotice :: TruncationChoice -> Maybe Text
-truncationChoiceNotice = \case
-  TruncationTruncate -> Nothing
-  TruncationCompaction ->
-    Just "Compaction is not available yet; continuing with the shortened context."
-  TruncationHandoff ->
-    Just ("Handoff is manual: ask Seal to write a handoff document (and push it), "
-          <> "then start a new session and give it the handoff. "
-          <> "Continuing with the shortened context.")
+-- | Only the offered Approve label (case-insensitive, trimmed) approves.
+isTruncationApproved :: Text -> Bool
+isTruncationApproved raw =
+  T.toLower (T.strip raw) == T.toLower truncationApprovedLabel
+
+truncationApprovedNotice :: Text
+truncationApprovedNotice =
+  "Older messages were dropped for the request just sent."
+
+truncationDeclinedNotice :: Text
+truncationDeclinedNotice =
+  "Request not sent: dropping older messages was not approved. Start a new \
+  \session or hand off to continue."
+
+truncationUnattendedNotice :: Text
+truncationUnattendedNotice =
+  "Request not sent: the context window is full and no person is available \
+  \to approve dropping older messages."
+
+-- | The fixed durable line for a truncation decision.
+truncationOutcomeNotice :: TruncationDecision -> Text
+truncationOutcomeNotice = \case
+  TruncationApproved   -> truncationApprovedNotice
+  TruncationDeclined   -> truncationDeclinedNotice
+  TruncationUnattended -> truncationUnattendedNotice
 
 -- | A token count in the form the status bar shows it: no unit below 1000, then
 -- one decimal below 1000 of a unit, then no decimal, promoting @k@ → @M@ → @B@.

@@ -34,6 +34,7 @@ import Seal.Agent.Runtime.AgentRecord
   ( Activity (..), AgentRecord (..), AgentState (..), readAgentRecord
   , writeAgentRecord )
 import Control.Exception (SomeException, catch, mask, onException)
+import Control.Monad (when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Map.Strict qualified as Map
@@ -61,7 +62,7 @@ import Seal.Agent.Runtime.Delegation
   , RepoSpec (..)
   , catchChildSync
   )
-import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..), TruncationDecision (..), opcodeCaps)
 import Data.Default (def)
 import System.FilePath ((</>))
 
@@ -71,7 +72,7 @@ import Seal.Config.Paths
   ( SealPaths, SessionLocation (..), locateSession, sessionDir, sessionLogPath )
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
 import Seal.Handles.AskReply (ApprovalCache, AskKind (..), noPromptReply)
-import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), withIndexedTranscript)
+import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), recordSessionNoticeEntry, withIndexedTranscript)
 import Seal.ISA.Dispatch (dispatch, recordSetupRepoResult)
 import Seal.ISA.Opcode (localBackend)
 import Seal.ISA.Ops.Repo (setupRepoOp)
@@ -87,7 +88,7 @@ import Seal.Security.Policy (AllowList (..), AutonomyLevel)
 import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.Session.Log (appendSessionLog)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
-import Seal.Transcript.TurnFailure (classify, renderForLog, renderForModel, tfHeadline, tfRef)
+import Seal.Transcript.TurnFailure (FailureCause (..), classify, renderForLog, renderForModel, tfCause, tfHeadline, tfRef)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store (saveChildSessionMeta, saveSessionMeta)
 import Seal.SourceControl.Clone (CloneDeps)
@@ -457,6 +458,8 @@ mkDelegateWorker deps agentDef childSid task hooks = do
                     { ccSend = \t -> atomicModifyIORef' summaryRef (const (Just t, ()))
                     , ccStreaming    = False  -- children: capture final summary, no per-delta sends
                     , ccPrompt       = childCcPrompt
+                    , ccTruncationApproval = \_ -> pure TruncationUnattended
+                    , ccRecordTruncationOutcome = recordSessionNoticeEntry childTHandle
                     }
               -- The child's full lineage, self first: the child's own id
               -- prepended to the parent's baked chain. Passed into the
@@ -467,7 +470,7 @@ mkDelegateWorker deps agentDef childSid task hooks = do
                                    else childSid : dwdParentLineage deps
               childReg <- dwdChildRegistry deps childLineage agentDef depth
                                             (effectiveRole (adRole agentDef) (ctRole task))
-                                            childSid capturingCaps
+                                            childSid (opcodeCaps capturingCaps)
               let anchor = if ctIsolateWorkdir task then Nothing else dwdParentWorkdir deps
               childUioEnv <- dwdMkUIOEnv deps anchor childSid
               childSystem <- dwdChildSystemPrompt deps agentDef task
@@ -551,6 +554,9 @@ mkDelegateWorker deps agentDef childSid task hooks = do
                     }
               catchChildSync (runApp (dwdAppEnv deps) (runTurn env (ctGoal task))) $ \e -> do
                 writeIORef terminalReasonRef (Just CerError)
+                let failure = classify Nothing e ""
+                when (tfCause failure == CauseTruncationUnattended) $
+                  writeIORef summaryRef (Just (tfHeadline failure))
                 reportChildFailure childTHandle childDir childSid e
               summary <- readIORef summaryRef
               fanoutDone <- readIORef stopFanoutDoneRef

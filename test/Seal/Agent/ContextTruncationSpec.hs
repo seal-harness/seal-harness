@@ -10,6 +10,7 @@ import Test.QuickCheck
 
 import Seal.Agent.ContextTruncation
 import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), ImageSize (..), mkUploadName)
+import Seal.Channel.Caps (TruncationDecision (..))
 import Seal.Core.Types (OpName (..), ToolCallId (..))
 import Seal.Handles.AskReply
   (QuestionOption (..), sentinelCancelled, sentinelTimedOut, validateOptions)
@@ -219,43 +220,48 @@ spec = do
             minResultLen = tcMinKeep defaultTruncationConfig + 1
         in resultTokens <= budget || length result <= minResultLen
 
-    describe "truncation prompt" $ do
+    describe "truncation approval prompt" $ do
       it "asks the exact question" $
         truncationPromptQuestion `shouldBe`
-          "This conversation is too large for the model's context window, so older \
-          \messages had to be dropped for this request. What would you like to do?"
+          "This request is too large for the model's context window. Seal needs to \
+          \drop older messages to send it. Allow this request to be shortened? \
+          \Reply Approve to allow it; any other answer declines."
 
-      it "offers Truncate, Compaction and Handoff with their explanations" $ do
+      it "offers Approve and Decline with their explanations" $ do
         truncationPromptOptions `shouldBe`
-          [ QuestionOption "Truncate"
-              "Continue with older messages dropped (this may lose context)"
-          , QuestionOption "Compaction"
-              "Summarise older messages (not available yet)"
-          , QuestionOption "Handoff"
-              "Do a manual handoff: ask Seal to write a handoff, then start a new session"
+          [ QuestionOption "Approve"
+              "Continue with older messages dropped (this may lose context). \
+              \Applies to this request only; you will be asked again next time."
+          , QuestionOption "Decline" "Do not send this shortened request"
           ]
         validateOptions truncationPromptOptions `shouldSatisfy` isRight
 
-      it "reads the Compaction and Handoff labels case-insensitively" $ do
-        parseTruncationChoice "Compaction" `shouldBe` TruncationCompaction
-        parseTruncationChoice "  handoff " `shouldBe` TruncationHandoff
+      it "approves only the Approve label (case-insensitive, trimmed)" $ do
+        isTruncationApproved "Approve" `shouldBe` True
+        isTruncationApproved "approve" `shouldBe` True
+        isTruncationApproved "  Approve  " `shouldBe` True
+        isTruncationApproved "Decline" `shouldBe` False
+        isTruncationApproved "1" `shouldBe` False
+        isTruncationApproved "approve it" `shouldBe` False
 
-      it "treats Truncate, numbers, free text and sentinels as Truncate" $
-        map parseTruncationChoice
-          [ "Truncate", "", "2", "something else"
-          , sentinelTimedOut, sentinelCancelled
+      it "treats empty, free text and sentinels as not approved" $
+        map isTruncationApproved
+          [ "", "something else", sentinelTimedOut, sentinelCancelled
           , "(cancelled — no answer given)", "(timed out — no answer given)" ]
-          `shouldBe` replicate 8 TruncationTruncate
+          `shouldBe` replicate 6 False
 
-      it "emits only the Compaction and Handoff notices" $ do
-        truncationChoiceNotice TruncationTruncate `shouldBe` Nothing
-        truncationChoiceNotice TruncationCompaction `shouldBe`
-          Just "Compaction is not available yet; continuing with the shortened context."
-        truncationChoiceNotice TruncationHandoff `shouldBe`
-          Just ("Handoff is manual: ask Seal to write a handoff document (and push it), "
-                <> "then start a new session and give it the handoff. "
-                <> "Continuing with the shortened context.")
-
+      it "has the fixed outcome notices" $ do
+        truncationApprovedNotice `shouldBe`
+          "Older messages were dropped for the request just sent."
+        truncationDeclinedNotice `shouldBe`
+          "Request not sent: dropping older messages was not approved. Start a new \
+          \session or hand off to continue."
+        truncationUnattendedNotice `shouldBe`
+          "Request not sent: the context window is full and no person is available \
+          \to approve dropping older messages."
+        truncationOutcomeNotice TruncationApproved `shouldBe` truncationApprovedNotice
+        truncationOutcomeNotice TruncationDeclined `shouldBe` truncationDeclinedNotice
+        truncationOutcomeNotice TruncationUnattended `shouldBe` truncationUnattendedNotice
   where
     isRight :: Either a b -> Bool
     isRight (Right _) = True
