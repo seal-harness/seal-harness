@@ -477,10 +477,8 @@ False`. `handleProviderTest`'s head becomes
 6. `hasAddress` is `True` for `llama-cpp`; clearing it sends `base_url: ''`;
    `changeProblem` refuses an empty address for a llama.cpp instance.
 7. `NewProviderEditor`: `custom`/`keyless`/`onChange`/`COPY` wired (design G3) —
-   Name/Address fields present, key field present for llama.cpp. The wizard
-   address field shows `http://localhost:9931` as a **placeholder**, not a
-   prefilled value (requirements :127's "pre-filled" lands as the placeholder
-   `ProviderStep.tsx` already uses; deliberate, per design :742/:870). **And the Default model field is present and required** for
+   Name/Address fields present, key field present for llama.cpp, `:9931`
+   placeholder. **And the Default model field is present and required** for
    `llama-cpp-instance` (Done-when 1 enumerates four fields, not three):
    `newProviderProblem`'s `!name || !address || !model` rule
    (`core/settings/providers.ts:129`) covers the new type, and a test asserts
@@ -490,13 +488,27 @@ False`. `handleProviderTest`'s head becomes
    'ollama'`; it becomes `KEYLESS = ['ollama', 'llama-cpp']`, the same list
    `ConnectResult.tsx:89` reads (design §6, test 32). A llama.cpp card asks for
    no key and the wizard's primary is enabled with the key field empty.
-9. `ProviderEditor`: the `builtIn` predicate at all seven sites (`:53,:55,:61,
-   :94,:124,:134,:136`), per-kind reset dialog copy, `llamaCppInstance` in the
-   "and its settings" clause (design F1/Z6).
+9. `ProviderEditor`: the `builtIn` predicate at all seven sites (`:52,:55,:61,
+   :94,:124,:134,:136`), the `ollamaInstance` predicate at its four sites
+   (`:53,:106,:109,:148`, including the `:106` address placeholder), per-kind
+   reset dialog copy, `llamaCppInstance` in the "and its settings" clause
+   (design F1/Z6).
 10. `ProviderStep`: per-state llama.cpp footer hint, `DownNotice` title and body
    for `loading`/`not-running`/`no-models`, `OPTIONAL_ADDRESS['llama-cpp']`,
    `RESERVED`; no rendered text contains "Ollama" for a llama.cpp card in any of
-   those three states; `unknown` is not blocked.
+   those three states; `unknown` is not blocked. **And the llama.cpp address
+   field is PRE-FILLED to `http://localhost:9931`** — the frozen baseline's
+   wording (requirements Behaviour, "The first-run wizard": "with its address
+   field, **pre-filled** to `http://localhost:9931`"), not merely a placeholder.
+   `address` state seeds with `OPTIONAL_ADDRESS['llama-cpp']` when
+   `card.id === 'llama-cpp'` (`ProviderStep.tsx:54` `useState('')` → an
+   initialiser keyed on the card id; the page remounts per provider, `:19-22`),
+   so `onConnect` sends that address unless the operator types another. Test:
+   the wizard's llama.cpp card renders an input whose `value` is
+   `http://localhost:9931`, and saving sends it as `base_url`. (The placeholder
+   stays too — it is the same string.) **Note the design does not say this**:
+   its §6 row only adds `OPTIONAL_ADDRESS['llama-cpp']`: the pre-fill is the
+   *frozen baseline's* wording, so the baseline wins (plan-gate round 7).
 11. `ConnectResult`: the shared `KEYLESS` list (design P3).
 12. **The wizard's model picker lists the server's models** (Done-when 10's
     third clause): after a successful test, `onChooseModel` offers the names the
@@ -520,8 +532,10 @@ False`. `handleProviderTest`'s head becomes
 **Tests**: design §11 items 29–46, 43, 44, 45, 46; plus **60** (wizard model
 picker lists the server's ids and choosing one sets the default model),
 **61** (`providerChoiceLabel` for a llama.cpp row with `ready` / `loading` /
-`ready-unknown`; and `usableProviders` includes it) and **65** (the setup
-failure report names llama.cpp for a `llama-cpp` failure — `report.ts`).
+`ready-unknown`; and `usableProviders` includes it), **65** (the setup failure
+report names llama.cpp for a `llama-cpp` failure — `report.ts`) and **66**
+(the wizard's llama.cpp address field renders `http://localhost:9931` as its
+value and saves it as `base_url` — the frozen baseline's "pre-filled").
 
 **Notes**: the wizard keys on `card.id` (`ProviderCard` has no `type`); the
 Settings page keys on `p.type`. Both stated so they cannot drift.
