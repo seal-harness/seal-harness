@@ -43,7 +43,7 @@ sits against its text that is called out in §5.
 | 1 render `index.html`, css/js/modules/images/fonts | §1.1, §2.2 (`siteMediaTypeFor`), §2.4, §3.3, WU-5. **Caveat (§5.1):** a site whose assets are `/`-rooted will not load them — relative paths work. **Bound (§5.9):** HTML is buffered up to the 32 MiB gateway-memory ceiling. |
 | 2 relative link; `about` and `about/` → `about/index.html`; anchors | §2.4 (the trailing-`""` test runs before `siteRelPath`; 301 + `index.html`), §3.1/§3.2 (`hash` in the nav) |
 | 3 Back / Done | §3.1 (`stack`, `back`, cap 50; `srcUrl` vs `nav`), §3.2, §3.3 (Done restores the file) |
-| 4 `../`, blocked, symlink, missing → Seal's message | §2.2 (`siteRelPath` rejects `..`, `/`-in-segment, blocked names), §2.4 (`feReadConfined`, `FeNotConfined`, escaped message page), §4. *Blocked-name refusal is not claimed as a boundary — §5.8.* |
+| 4 `../`, blocked, symlink, missing → Seal's message | §2.2 (`siteRelPath` rejects `..`, `/`-in-segment, blocked names), §2.4 (`feReadConfined`, `FeNotConfined`, escaped message page), §4. *Blocked-name refusal is not claimed as a boundary — §5.8.*; a link that **climbs past the root** never reaches the handler — the bridge reports `outOfSite` and the pane shows the same message (§2.6, §3.2) |
 | 5 no cookies/storage, cannot act as the operator | §1.2 (CSP/iframe literals), §4 |
 | 6 no `index.html` → message | §2.1 step 2 (`errJsonCode`), §3.1 code-based detection, §3.2 `no-index` |
 | 7 explorer disabled → control absent | §3.3 (`problem.kind === 'off'`, hidden while the first listing loads), WU-4 `FilesPage.test.tsx`, WU-5 `gateway.ts` option |
@@ -58,10 +58,13 @@ with one blocker:
 
 | # | Finding | Reviewer | Where fixed |
 | --- | --- | --- | --- |
-| 1 | A link that climbs past the site root (`../x.html` from the root page → `/api/files/site/x.html`, outside `PREFIX`, so the handler never sees it) opened a new tab on the gateway's catch-all — a raw error body, not Done-when 4's in-pane message | Product | §2.6: the bridge reports `outOfSite` to the parent instead of `window.open`; §3.1 state + validation; §3.2 the message panel in the pane; WU-4/WU-5 pins |
+| 1 | A link that climbs past the site root (`../x.html` from the root page → `/api/files/site/x.html`, outside `PREFIX`, so the handler never sees it) opened a new tab on the gateway's catch-all — a raw error body, not Done-when 4's in-pane message | Product | §2.6: the bridge reports `outOfSite` (the href **as written**) to the parent instead of `window.open`; §3.1 `siteNavReport` guard + `outOfSite` state + its own setter; §3.2 the message panel as an overlay; WU-4/WU-5 pins |
+| 2 | …and then the parent's own listener dropped that report: `siteNav` validates only `segs`/`search`/`hash`, and "anything else is dropped" | Product (confirm) | §3.1: `siteNavReport`, switching `nav` / `outOfSite` / drop; §3.2 listener uses it |
+| 3 | …and the message named the gateway route (`/api/files/site/x.html`) rather than the path the person clicked | Product (confirm) | §2.6/§3.2: `<path>` is `requested` — the `<a>`'s href as written, matching the requirement's own example |
+| 4 | Dismiss called `clearOutOfSite()`, a name that exists in no API | Product (confirm) | §3.2: `dismissRefusal()`, the one name §3.1 defines |
 
-**Round 4 counts:** IN SCOPE 1, PRE-EXISTING 0, CONSTRAINT CORRECTION 0,
-NEW REQUIREMENT 0.
+**Round 4 counts:** IN SCOPE 4 (one from the first Product pass, three from the
+confirm pass), PRE-EXISTING 0, CONSTRAINT CORRECTION 0, NEW REQUIREMENT 0.
 
 ## Round 3 triage — fixed in this revision
 
@@ -669,7 +672,10 @@ parent verifies `event.source`.
       // site root ("../x.html" from the root page -> /api/files/site/x.html).
       // The handler can only answer URLs under PREFIX, so the refusal has to
       // come from the parent: report it and let Seal render its message.
-      parent.postMessage({ sealSiteNav: { outOfSite: { path: u.pathname, search: u.search, hash: u.hash } } }, "*");
+      // `requested` is the <a>'s href AS WRITTEN — that is the path to name
+      // in the message; u.pathname is a gateway route and names nothing the
+      // person typed.
+      parent.postMessage({ sealSiteNav: { outOfSite: { requested: a.getAttribute("href") } } }, "*");
       return;
     }
     window.open(u.href, "_blank", "noopener");                                    // another site: new tab
@@ -694,10 +700,14 @@ parent verifies `event.source`.
   resolves to `/api/files/site/x.html` — outside `PREFIX`, so the site
   handler never sees it) is reported to the parent as `outOfSite`, and the
   parent renders Seal's message `This page isn't part of <root>: <path>` in the
-  pane (plain React text, the same literal as the server's message page). It
-  must **not** be allowed to navigate: unprevented it would load the gateway's
-  catch-all in the frame, or a tab shows a raw error body — which Done-when 4
-  names (`../...` shows Seal's message).
+  pane (plain React text, the same literal as the server's message page).
+  `<path>` is `requested` — the `<a>`'s href **as written** (`../x.html`), not
+  the resolved gateway route: the requirement's own example names a
+  site-relative path and the server's message page names the site-relative
+  path (`siteRelPath`), so naming `/api/files/site/x.html` here would show a
+  route the person never typed. It must **not** be allowed to navigate:
+  unprevented it would load the gateway's catch-all in the frame, or a tab
+  shows a raw error body — which Done-when 4 names.
 - A page whose own `<meta http-equiv="Content-Security-Policy">` forbids
   inline script loses the bridge: reporting and external-link handling stop,
   and an outside link navigates the frame to the third-party page in the pane.
@@ -727,7 +737,7 @@ export type SiteState =
     ; nav: Nav            // where the frame is, as reported by the bridge
     ; stack: Nav[]        // Back history, cap 50
     ; loaded: boolean     // the frame has loaded OR a bridge report has arrived
-    ; outOfSite: { path: string; search: string; hash: string } | null }
+    ; outOfSite: OutOfSite | null }   // OutOfSite = { requested: string }
                          // a link that climbed past the site root; Seal's
                          // message shows in the pane, the frame stays where it was
   | { phase: 'no-index'; root: string }
@@ -761,17 +771,23 @@ export type SitePreview = Store<SiteState> & {
   that Back is a fresh load. That is a **chosen cost**, not browser parity: a
   real browser Back often restores from bfcache with script state intact. The
   requirements promise only that Back steps back through the pages visited.
-- **`outOfSite`** is set from the bridge's `sealSiteNav.outOfSite` report and
-  cleared by `dismissRefusal()`, by a later in-site report, or by Done. While it is set
-  the pane shows the message panel (§3.2) **as an overlay** over the frame
-  — the frame stays mounted exactly where it was (the link was prevented, so
-  nothing navigated, and its script state must survive); the panel is
-  `position: absolute` inside `.site-preview`, the same shape as the waiting
-  indicator. `outOfSite.path` is validated like a `Nav` path (a string, no
-  control chars, length ≤ 1024) and is rendered as **text**, never as a URL
-  or markup.
-- **`siteNav(v: unknown): Nav | null`** — the pure guard the parent applies to
-  every `postMessage` payload. `segs`: array of ≤ 64 strings, each ≤ 255
+- **`outOfSite`** is set from the bridge's `sealSiteNav.outOfSite` report (via
+  `siteNavReport`, above) and cleared by `dismissRefusal()`, by a later in-site
+  report, or by Done. While it is set the pane shows the message panel
+  (§3.2) **as an overlay** over the frame — the frame stays mounted exactly
+  where it was (the link was prevented, so nothing navigated, and its script
+  state must survive); the panel is `position: absolute` inside
+  `.site-preview`, the same shape as the waiting indicator. `outOfSite.requested`
+  is validated by the guard and rendered as **text**, never as a URL or markup.
+- **`siteNavReport(v: unknown): { nav: Nav } | { outOfSite: OutOfSite } | null`**
+  — **the** guard the parent applies to every `postMessage` payload
+  (`sealSiteNav`). It returns one of the two shapes or `null`; the listener
+  switches on it. `OutOfSite = { requested: string }` — validated like a path
+  (a string, length ≤ 1024, no control chars; rendered as **text**, never a
+  URL or markup). A payload that is neither shape is dropped, never thrown.
+  Without this arm the `outOfSite` report would be validated as a `Nav`, find
+  no `segs`, and be dropped — the panel would never render.
+- **`siteNav(v: unknown): Nav | null`** — the `Nav` half of the guard: `segs`: array of ≤ 64 strings, each ≤ 255
   bytes, no `/`, no `\`, no control character, not `.` or `..` (**`''` is
   allowed** — it is the root page's single segment and the trailing dir
   marker; §2.2's `siteRelPath` drops it); `search`:
@@ -909,7 +925,7 @@ One pane component with the house primitives (`.editor` / `.page-head` /
   past the site root (Done-when 4). **Back** clears it (the frame is still on
   the page that was clicked, so the stack is unchanged and Back stays
   `aria-disabled` at the root — the panel carries its own **Dismiss**
-  control, which calls `clearOutOfSite()`).
+  control, which calls `dismissRefusal()`).
 - **`no-index`**: **the same header** (root path, Back `aria-disabled` with its
   reason line, Done) above a status panel (`role="status"`, `t-label`, not
   muted) with
@@ -925,8 +941,9 @@ One pane component with the house primitives (`.editor` / `.page-head` /
   **null-safe** read of `data?.sealSiteNav` (a frame that reached a page whose
   own CSP blocks the bridge is still `event.source` and can post anything —
   a property read on `null` would throw in the listener), then
-  `siteNav(...)`; anything else is dropped, never thrown. A report updates
-  `nav`/`stack`/`loaded` and **never** `srcUrl` (§3.1).
+  `siteNavReport(...)` — a `nav` arm updates `nav`/`stack`/`loaded` and
+  **never** `srcUrl` (§3.1); an `outOfSite` arm sets `outOfSite` and touches
+  nothing else; anything else is dropped, never thrown.
 
 ### 3.3 Wiring (`FilesPage.tsx`, `FolderColumn.tsx`)
 
@@ -1121,7 +1138,8 @@ minimal.
    panel and its Back to folders; the `failed` branch copy for `off` /
    `blocked` / `unreachable`; the code-based `site_no_index` detection →
    `no-index`; **the `outOfSite` report renders the refusal message in the
-   pane and does not navigate the frame**, and an out-of-site `path` with a
+   pane (naming the href as written) and does not navigate the frame**, a
+   payload that is neither guard shape is dropped, and an `outOfSite` with a
    control char is refused.
 5. **WU-5 E2E** — `frontend/e2e/44-site-preview.spec.ts`: real gateway, temp
    site (index.html, app.css, module script, sub/ page, `about/` page with a
@@ -1130,8 +1148,8 @@ minimal.
    computed style + module ran + link nav + **a page variable survives an
    in-site link** (round 1 #13/#28) + `about` → `about/` 301 + anchors + Back
    + Done + no-index message + 404 literal + **a `../x.html` link from the
-   root page shows the "isn't part of" message in the pane, no new tab, the
-   frame unchanged** (Done-when 4's first case) + isolation (`document.cookie`
+   root page shows the "isn't part of" message naming `../x.html` in the pane,
+   no new tab, the frame unchanged** (Done-when 4's first case) + isolation (`document.cookie`
    empty, `localStorage` throws, `fetch('/api/lists')` fails) + **slim/narrow**
    preview visible + focus after open/Back/Done. The disabled-explorer case is
    gated by the unit test in `FilesPage.test.tsx`; the e2e additionally builds
