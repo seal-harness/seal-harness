@@ -308,10 +308,10 @@ runTurnWithCompletions env drainCompletions userText attachments = do
     -- channel); the stop branches handle that separately, guarded by
     -- 'alreadySentText' so the arrival channel doesn't get double-delivered
     -- when text was already streamed.
-    notifyStop :: Text -> IO ()
-    notifyStop text =
+    notifyStop :: [Message] -> Text -> IO ()
+    notifyStop msgs text =
       case aeOnStop env of
-        Just fanout -> fanout text
+        Just fanout -> fanout (outboundText msgs text)
         Nothing     -> pure ()
     -- | Deliver the final user-visible text on the normal final-answer
     -- branch. Three delivery regimes (exactly one must fire):
@@ -326,30 +326,51 @@ runTurnWithCompletions env drainCompletions userText attachments = do
     --    the stream — re-sending the full text would double-deliver.
     -- 3. @aeOnStop = Nothing@ + non-streaming caps (tests): nothing was
     --    streamed, so 'ccSend' is the only delivery.
-    deliverFinal :: Bool -> Text -> IO ()
-    deliverFinal streamed text =
+    deliverFinal :: [Message] -> Bool -> Text -> IO ()
+    deliverFinal msgs streamed text =
       case aeOnStop env of
         Just fanout -> do
-          fanout text
+          fanout (outboundText msgs text)
           writeIORef (aeStopFanoutDone env) True
         Nothing
           | streamed  -> pure ()
-          | otherwise -> ccSend (aeCaps env) text
+          | otherwise -> ccSend (aeCaps env) (outboundText msgs text)
     -- | Deliver a stopped reply. With the fan-out wired (web + inbox
     -- channels) the chat channels get the notice once and the engine's
     -- cleanup does not send the saved text again; nothing goes to
     -- 'ccSend', which on the web would preview a stray reply after the
     -- saved one. Without it, the arrival channel gets the marker (after
     -- the streamed text) or the whole notice.
-    deliverStopped :: Bool -> Text -> IO ()
-    deliverStopped streamedPartial notice =
+    deliverStopped :: [Message] -> Bool -> Text -> IO ()
+    deliverStopped msgs streamedPartial notice =
       case aeOnStop env of
         Just fanout -> do
-          fanout notice
+          fanout (outboundText msgs notice)
           writeIORef (aeStopFanoutDone env) True
         Nothing
           | streamedPartial && notice /= stoppedMarker -> ccSend (aeCaps env) ("\n\n" <> stoppedMarker)
-          | otherwise -> ccSend (aeCaps env) notice
+          | otherwise -> ccSend (aeCaps env) (outboundText msgs notice)
+
+    -- | The final text as it may leave the loop: every secret value this
+    -- conversation revealed, replaced by the transcript marker.
+    --
+    -- A turn's final answer leaves the loop on TWO routes. One is the
+    -- transcript writer, which scrubs what it persists
+    -- ('Seal.Handles.Transcript.redactMessages'); the other is the delivery
+    -- hooks ('aeOnStop' / 'ccSend'), which nothing redacted. A sub-agent's
+    -- worker captures that second copy verbatim as the summary it reports
+    -- to its parent ('Seal.Agent.Runtime.Delegation.Worker'): it becomes the
+    -- parent's @agent-completions.jsonl@ line and then a message in the
+    -- parent's @conversation.jsonl@. So a value the model echoed landed on
+    -- disk twice, in the PARENT's session, after the child's own transcript
+    -- had already scrubbed it.
+    --
+    -- The values come from 'collectSecretValues' over the raw conversation in
+    -- memory. They cannot be recovered from disk: the writer already replaced
+    -- them there, which is why the fix belongs here and not at the sidecar.
+    outboundText :: [Message] -> Text -> Text
+    outboundText msgs =
+      scrubTextValues (collectSecretValues secretOpcodes msgs)
     imageLoader = ImageLoader
       { _imageLoader_supported = case aeProvider env of
           SomeProvider p -> supportsImages p (aeModel env)
@@ -389,8 +410,8 @@ runTurnWithCompletions env drainCompletions userText attachments = do
             }
       itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
       aeOnEntry env
-      ccSend (aeCaps env) stopMsg
-      notifyStop stopMsg
+      ccSend (aeCaps env) (outboundText msgs stopMsg)
+      notifyStop msgs stopMsg
     goWithRetry imageCache n lenContinue msgs retriesRemaining = do
       liftIO (logTurnStart (aeLogPath env) n)
       tStart <- liftIO getCurrentTime
@@ -546,7 +567,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
             throwIO (ProviderFailed cause (Just err))
           -- Keep the text that had arrived; "(stopped)" only when none had.
           savePartial "stopped" (if noText then stoppedMarker else partial)
-          deliverStopped (streamSends || isJust (aeOnTextDelta env)) (stoppedNotice partial)
+          deliverStopped msgs (streamSends || isJust (aeOnTextDelta env)) (stoppedNotice partial)
         Right outcome -> do
           events <- liftIO (readIORef collectedRef)
           let resp = aggregateStreamEvents events outcome
@@ -655,8 +676,8 @@ runTurnWithCompletions env drainCompletions userText attachments = do
                   -- channel (it's new information — the user needs to know
                   -- the turn was truncated), even if the partial text was
                   -- already streamed.
-                  ccSend (aeCaps env') (prefix <> combined)
-                  notifyStop (prefix <> combined)
+                  ccSend (aeCaps env') (outboundText msgs (prefix <> combined))
+                  notifyStop msgs (prefix <> combined)
                 else do
                   -- Normal final answer: delivered via 'deliverFinal' —
                   -- the 'aeOnStop' fan-out (which reaches EVERY subscribed
@@ -669,7 +690,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
                   -- operator can see this in seal.log.
                   when (null texts) $
                     logDegenerateResponse (aeLogPath env') (rsStop resp) (rsContent resp)
-                  deliverFinal alreadySentText (prefix <> T.intercalate "\n" texts)
+                  deliverFinal msgs alreadySentText (prefix <> T.intercalate "\n" texts)
         else do
           results <- mapM dispatchOne toolUses
           -- Abort guard: if a tool call was aborted mid-flight (the user
@@ -705,7 +726,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
                     }
               itwRecordAndAck (aeTranscript env') (IndexedTranscriptWrite conv entry)
               aeOnEntry env'
-              deliverStopped False stopMsg
+              deliverStopped msgs False stopMsg
             else do
               let assistantMsg = Message Assistant (rsContent resp)
                   resultMsg = Message User results

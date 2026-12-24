@@ -28,10 +28,13 @@ import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText)
 import Seal.Agent.Runtime.AgentRecord (AgentRecord (..), AgentState (..), readAgentRecord)
 import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
   , ChildProviderInfo (..)
+  , ChildResult (..)
   , ChildRunHooks (..)
+  , ChildStatus (..)
   , ChildTask (..)
   , ChildWorkerOutcome (..)
   , RepoSpec (..)
+  , SubagentId (..)
   )
 import Seal.Agent.Runtime.Delegation.Worker
 import Seal.Core.TurnEngine (broadcastSessionEntries)
@@ -46,8 +49,11 @@ import Seal.Core.Types
   ( ModelId (..), OpName (..), SessionId, ToolCallId (..), mkSystemSessionId
   , sessionIdText )
 import Seal.Handles.AskReply (AskKind (..), newApprovalCache, noPromptReply)
-import Seal.Handles.Transcript (readEntries, withIndexedTranscript)
+import Seal.Handles.Transcript
+  ( IndexedTranscriptWrite (..), appendCompletionToSidecar, itwRecordAndAck
+  , readAndClearCompletions, readEntries, withIndexedTranscript )
 import Seal.ISA.Opcode (Opcode (..), OpResult (..))
+import Seal.ISA.Ops.Agent (completionMessage)
 import Seal.ISA.Registry (lookupOp, mkRegistry)
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry, lookupOrCreateRepeatTrack)
 import Seal.Logging.Logger (testSealLogger)
@@ -1041,6 +1047,78 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
       case cwoSummary outcome of
         Nothing -> pure ()
         Just s  -> T.unpack s `shouldNotContain` T.unpack canary
+
+    it "keeps the value out of the caller's sidecar AND the injected parent message" $ do
+      -- The second-order half. The summary the worker reports becomes the
+      -- parent's copy of the child's answer: 'completionMessage' embeds it,
+      -- 'appendCompletionToSidecar' writes it to the caller's
+      -- agent-completions.jsonl, and the turn engine reads that file back and
+      -- injects it into the caller's conversation. Neither the sidecar nor the
+      -- parent's conversation has the child's raw values to harvest from --
+      -- the child's own disk copy was already scrubbed -- so the value can
+      -- only be stopped before it leaves the loop.
+      let canary = "CANARYparentchain1234567"
+          secretOp = UntrustedOpcode
+            { uoName = OpName "SECRET_MANAGE"
+            , uoDesc = "test stand-in for SECRET_MANAGE get"
+            , uoInSchema = object []
+            , uoOutSchema = object []
+            , uoAuthorize = const (Right ())
+            , uoRun = \_ -> pure (OpResult [TrpText canary] False (object []))
+            }
+          getInput = object [ "action" .= ("get" :: Text)
+                            , "name"   .= ("GH_TOKEN" :: Text) ]
+      outcome <- withChildTurnEchoing secretOp getInput ("the token is " <> canary)
+      withSystemTempDirectory "seal-parent-chain" $ \tmp -> do
+        let paths = samplePaths tmp
+            result = ChildResult
+              { crTaskIndex = 0
+              , crStatus = CsCompleted
+              , crSummary = cwoSummary outcome
+              , crExitReason = CerCompleted
+              , crDurationSeconds = 0.1
+              , crSubagentId = SubagentId "sa-a1-00000001"
+              , crTokensInput = 0
+              , crTokensOutput = 0
+              , crToolTrace = []
+              , crError = Nothing
+              , crFilesRead = []
+              , crFilesWritten = []
+              , crChildSession = Just (mkSystemSessionId "child")
+              , crProvider = Nothing
+              }
+        -- The caller's session dir exists in production (its transcript
+        -- lives there); create it so the sidecar write lands.
+        createDirectoryIfMissing True (sessionDir paths sampleSession)
+        -- 1. The sidecar the parent is told through.
+        appendCompletionToSidecar paths sampleSession (completionMessage result)
+        sidecar <- BS8.unpack <$> BS8.readFile
+          (sessionDir paths sampleSession </> "agent-completions.jsonl")
+        sidecar `shouldNotContain` T.unpack canary
+
+        -- 2. The read-back, and the message the turn engine injects into the
+        --    parent's conversation.jsonl.
+        completions <- readAndClearCompletions paths sampleSession
+        length completions `shouldBe` 1
+        now <- getCurrentTime
+        withIndexedTranscript (sessionDir paths sampleSession) $ \h ->
+          itwRecordAndAck h (IndexedTranscriptWrite completions
+            EntryRecord
+              { erId = ""
+              , erTimestamp = now
+              , erKind = EKHarness
+              , erConvLen = length completions
+              , erEnvelope = Nothing
+              , erUsage = Nothing
+              , erStop = Nothing
+              , erDurationMs = Nothing
+              , erHarness = Nothing
+              , erCorrelation = Nothing
+              , erMeta = Map.empty
+              })
+        parentConv <- BS8.unpack <$> BS8.readFile
+          (sessionDir paths sampleSession </> "conversation.jsonl")
+        parentConv `shouldNotContain` T.unpack canary
 
   describe "mkDelegateWorker handoff repo checkout ordering" $ do
     it "the SETUP_REPO invocation precedes the first request entry" $
