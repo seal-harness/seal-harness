@@ -38,12 +38,13 @@ import Data.ByteString.Builder (Builder)
 import Data.Text.IO qualified as TIO
 import Data.Time (diffUTCTime)
 import Control.Exception (IOException, try)
-import System.Directory (doesFileExist)
+import Control.Monad (filterM)
+import System.Directory (doesDirectoryExist, doesFileExist)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeBaseName, takeDirectory, (</>))
+import System.FilePath (takeBaseName, (</>))
 import System.IO (stderr)
 
-import Seal.Config.Paths (SealPaths)
+import Seal.Config.Paths (SealPaths (..), getSealPaths)
 import Seal.Core.Types (sessionIdText)
 import Seal.Analyze.Analyse
   ( Source (..), analyseSourceWith, decodeEntries, sanitizeRepo )
@@ -57,7 +58,8 @@ import Seal.Providers.Class (Message)
 import Seal.Transcript.Entries (EntryRecord (..))
 import Seal.Types.Command (AnalyzeOptions (..))
 import Seal.Analyze.Write
-  ( checkNotInput, renderWriteError, writeCsvFile, writeCsvStdout )
+  ( WriteError (..), checkNotInput, isInsideDir, renderWriteError, writeCsvFile
+  , writeCsvStdout )
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Util.StrictIO (readFileStrict, readFileTextStrict)
 
@@ -112,47 +114,65 @@ defaultOutputs = Outputs
 runAnalyze :: AnalyzeOptions -> IO ExitCode
 runAnalyze = runAnalyzeWith defaultOutputs Nothing
 
--- | The testable form: injectable outputs and an optional 'SealPaths' for
--- reading @session.json@. 'Nothing' means "no @--session@ support was
--- supplied" — the analysis still runs, reporting provider/model/channel as
--- unknown and detecting no sub-agents.
+-- | The testable form: injectable outputs and an optional 'SealPaths'.
+--
+-- @--session-dir DIR@ is the only way a session is named (requirements
+-- amendment): the directory is the source and the three known files inside it
+-- are resolved from it — @entries.jsonl@ (required), @conversation.jsonl@ and
+-- @session.json@ (optional).
 runAnalyzeWith :: Outputs -> Maybe SealPaths -> AnalyzeOptions -> IO ExitCode
-runAnalyzeWith outs _mPaths opts = do
-  if null (aoEntries opts)
-    then usage "seal analyze: at least one --entries FILE is required"
-    else if aoTop opts < 0
-      then usage "seal analyze: --top must be >= 0"
-      else go
+runAnalyzeWith outs mPaths opts
+  | null (aoSessionDir opts) =
+      usage "seal analyze: at least one --session-dir DIR is required"
+  | aoTop opts < 0 = usage "seal analyze: --top must be >= 0"
+  | otherwise = resolveDirs (aoSessionDir opts)
   where
     usage msg = outErr outs (msg <> "\n") >> pure (ExitFailure 2)
 
-    go = do
-      entriesExist <- mapM doesFileExist (aoEntries opts)
-      case [ p | (p, ok) <- zip (aoEntries opts) entriesExist, not ok ] of
-        (bad : _) -> usage ("seal analyze: cannot read " <> T.pack bad
-                              <> ": no such file")
+    resolveDirs dirs = do
+      bad <- filterM (fmap not . doesDirectoryExist) dirs
+      case bad of
+        (p : _) -> usage ("seal analyze: cannot read " <> T.pack p
+                            <> ": no such directory")
         [] -> do
-          -- Self-overwrite guard before anything is written.
-          case aoCsv opts of
-            Just csvPath | csvPath /= "-" -> do
-              guard <- checkNotInput csvPath (aoEntries opts <> aoSession opts)
+          missing <- filterM (fmap not . doesFileExist . (</> "entries.jsonl")) dirs
+          case missing of
+            (d : _) -> usage ("seal analyze: " <> T.pack d
+                                <> " is not a session directory (no entries.jsonl)")
+            [] -> checkCsvThenGo dirs
+
+    -- The three input files per directory: checkNotInput must see the resolved
+    -- files, not the directory (design §6.2).
+    inputFiles dirs =
+      [ dir </> f | dir <- dirs, f <- ["entries.jsonl", "conversation.jsonl", "session.json"] ]
+
+    checkCsvThenGo dirs =
+      case aoCsv opts of
+        Just csvPath | csvPath /= "-" -> do
+          -- 1. a csv inside the seal home is refused (finding 93) — resolved
+          --    via realpath on the parent BEFORE any temp file is created
+          home <- maybe getSealPaths pure mPaths
+          insideHome <- isInsideDir (spHome home) csvPath
+          if insideHome
+            then do
+              outErr outs (renderWriteError (WriteInsideHome csvPath (spHome home)) <> "\n")
+              pure (ExitFailure 2)
+            else do
+              guard <- checkNotInput csvPath (inputFiles dirs)
               case guard of
                 Left err -> do
                   outErr outs (renderWriteError err <> "\n")
                   pure (ExitFailure 2)
-                Right () -> proceed
-            _ -> proceed
+                Right () -> go dirs
+        _ -> go dirs
 
-    proceed = do
-      sources <- mapM loadSource (aoEntries opts)
-      case sources of
-        [] -> do
-          outText outs "seal analyze: no events to analyse\n"
+    go dirs = do
+      sources <- mapM loadSource dirs
+      if all (null . srcEntries) sources
+        then do
+          outErr outs "seal analyze: no parseable events in the given files\n"
           pure ExitSuccess
-        _ | all (null . srcEntries) sources -> do
-              outErr outs "seal analyze: no parseable events in the given files\n"
-              pure ExitSuccess
-        _ -> do
+        else do
           loaded <- mapM attachConversation sources
           let ctxs = [ (srcPath s, (ctxOf s) { ctxAbsentConv = srcAbsentConv s })
                      | s <- loaded ]
@@ -185,13 +205,14 @@ runAnalyzeWith outs _mPaths opts = do
       let srcCount = length (riSources input)
       in "sources read: " <> T.pack (show srcCount) <> "\n"
 
-    loadSource path = do
-      body <- readFileTextStrict path
+    -- One source per session directory: the directory IS the source id.
+    loadSource dir = do
+      body <- readFileTextStrict (dir </> "entries.jsonl")
       let (es, bad) = decodeEntries body
-      sess <- loadSessionFor path
+      sess <- readSessionJson (dir </> "session.json")
       pure Source
-        { srcPath = T.pack path
-        , srcSessionId = maybe (Just (T.pack (takeBaseName (takeDirectory path))))
+        { srcPath = T.pack dir
+        , srcSessionId = maybe (Just (T.pack (takeBaseName dir)))
                                (Just . sessionIdText . smId) sess
         , srcParent = do m <- sess
                          sessionIdText <$> smParent m
@@ -206,32 +227,24 @@ runAnalyzeWith outs _mPaths opts = do
         , srcConvBadLines = Nothing
         }
 
-    -- The IO-layer conversation reader (design §3, WU-5): a session's
-    -- conversation.jsonl, decoded with the transcript's own reader (which
-    -- skips malformed lines). An absent or unreadable file leaves the message
-    -- list empty rather than failing the run.
-    attachConversation s = do
-      (msgs, bad) <- readConversationFile
-        (takeDirectory (T.unpack (srcPath s)) </> "conversation.jsonl")
-      pure s { srcMessages = fromRight [] msgs
-             , srcAbsentConv = case msgs of Left "absent" -> True; _ -> False
-             , srcConvBadLines = if rightMsgs msgs then Just bad else Nothing }
-    rightMsgs (Right _) = True
-    rightMsgs _ = False
-
-    -- A --session file supplies a source when it lives in the same directory
-    -- as that --entries file.
-    loadSessionFor entriesPath = do
-      let dir = takeDirectory entriesPath
-      case [ p | p <- aoSession opts, takeDirectory p == dir ] of
-        (p : _) -> readSessionJson p
-        [] -> pure Nothing
-
     readSessionJson p = do
       exists <- doesFileExist p
       if not exists then pure Nothing else do
         body <- readFileTextStrict p
         pure (decode (BL.fromStrict (TE.encodeUtf8 body)))
+
+    -- The IO-layer conversation reader (design §3, WU-5): a session
+    -- directory's conversation.jsonl, decoded with the transcript's own
+    -- reader (which skips malformed lines). An absent or unreadable file
+    -- leaves the message list empty rather than failing the run.
+    attachConversation s = do
+      (msgs, bad) <- readConversationFile
+        (T.unpack (srcPath s) </> "conversation.jsonl")
+      pure s { srcMessages = fromRight [] msgs
+             , srcAbsentConv = case msgs of Left "absent" -> True; _ -> False
+             , srcConvBadLines = if rightMsgs msgs then Just bad else Nothing }
+    rightMsgs (Right _) = True
+    rightMsgs _ = False
 
 -- | Assemble the render input from the analysed sources.
 buildReportInput :: Int -> [Source] -> [ProfileRow] -> ReportInput
