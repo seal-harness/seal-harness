@@ -118,7 +118,17 @@ spec = describe "Seal.Command.Analyze" $ do
             , prModel = Nothing
             , prStart = baseTime, prEnd = baseTime, prDurationMs = 0
             , prOk = True, prTokensIn = Nothing, prTokensOut = Nothing
-            , prStop = Nothing }
+            , prStop = Nothing
+            , prMessageIndex = Nothing
+            , prMessageRole = Nothing
+            , prMessageBlocks = Nothing
+            , prMessageBytes = Nothing
+            , prMessageTokens = Nothing
+            , prCtxEstimate = Nothing
+            , prCtxWindow = Nothing
+            , prCtxBudget = Nothing
+            , prCtxTruncated = Nothing
+            , prCtxKept = Nothing }
           rows = map mkRow [1, 1, 1, 1, 1, 1, 1, 2, 3]  -- 9 rows, 3 distinct turns
           srcS = Source "e.jsonl" Nothing Nothing Nothing Nothing Nothing Nothing [] 0
       map ssTurns (riSources (buildReportInput 15 [srcS] rows)) `shouldBe` [3]   -- the buggy version would give 7

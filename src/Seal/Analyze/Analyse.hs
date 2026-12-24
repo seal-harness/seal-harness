@@ -43,7 +43,8 @@ import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime (..), diffUTCTime)
 
 import Seal.Config.Machines (mkMachineName)
-import Seal.Analyze.Types (Category (..), ProfileRow (..), sanitizeField)
+import Seal.Analyze.Types
+  ( Category (..), ProfileRow (..), sanitizeFieldNamed )
 import Seal.Providers.Class (StopReason (..), Usage (..))
 import Seal.Transcript.Entries
   ( EntryKind (..), EntryRecord (..) )
@@ -294,7 +295,7 @@ normalizeRepoKeepingAt raw =
 -- @session.json@ @repo_url@ cannot carry userinfo or a @?token@ into the
 -- report or the CSV.
 sanitizeRepo :: Text -> Text
-sanitizeRepo = sanitizeField 256 . normaliseRepo
+sanitizeRepo = sanitizeFieldNamed "prRepo" . normaliseRepo
 
 -- | A model string worth showing: a plausible model id, else 'Nothing'
 -- (design §8, finding 54). The same shape test the rest of the harness uses
@@ -369,16 +370,16 @@ analyseSource src = reverse (snd (foldl' step (initState, []) pairs))
           program = opcode >>= \o -> deriveProgram o input
           usage   = erUsage e
           row = ProfileRow
-            { prSource     = sanitizeField 512 (srcPath src)
-            , prSessionId  = txt 64 (srcSessionId src)
-            , prParent     = txt 64 (srcParent src)
+            { prSource     = sanitizeFieldNamed "prSource" (srcPath src)
+            , prSessionId  = txt "prSessionId" (srcSessionId src)
+            , prParent     = txt "prParent" (srcParent src)
             , prTurn       = turnHere
             , prSeq        = stSeq st
             , prCategory   = cat
-            , prOpcode     = txt 64 opcode
-            , prProgram    = txt 64 program
+            , prOpcode     = txt "prOpcode" opcode
+            , prProgram    = txt "prProgram" program
             , prRepo       = stRepo st
-            , prMachine    = txt 64 (entryMachine e)
+            , prMachine    = txt "prMachine" (entryMachine e)
             , prModel      = if cat == CatModel then acceptedModel =<< srcModel src else Nothing
             , prStart      = erTimestamp e
             , prEnd        = erTimestamp n
@@ -386,11 +387,25 @@ analyseSource src = reverse (snd (foldl' step (initState, []) pairs))
             , prOk         = okOf cat e
             , prTokensIn   = uInput <$> usage
             , prTokensOut  = uOutput <$> usage
-            , prStop       = txt 32 (erStop e >>= entryStopText)
+            , prStop       = txt "prStop" (erStop e >>= entryStopText)
+            -- The per-message and per-context figures (design §4) are filled
+            -- from the context analysis (Seal.Analyze.Context) by
+            -- 'analyseSourceWith'; a plain 'analyseSource' leaves them blank.
+            , prMessageIndex   = Nothing
+            , prMessageRole    = Nothing
+            , prMessageBlocks  = Nothing
+            , prMessageBytes   = Nothing
+            , prMessageTokens  = Nothing
+            , prCtxEstimate    = Nothing
+            , prCtxWindow      = Nothing
+            , prCtxBudget      = Nothing
+            , prCtxTruncated   = Nothing
+            , prCtxKept        = Nothing
             }
       in (st', row)
 
-    txt b = fmap (sanitizeField b)
+    txt :: Text -> Maybe Text -> Maybe Text
+    txt name = fmap (sanitizeFieldNamed name)
 
     entryMachine e = case Map.lookup "machine" (erMeta e) of
       Just (String m) -> acceptedMachine m

@@ -38,6 +38,16 @@ row cat startSec durMs = ProfileRow
   , prTokensIn = Nothing
   , prTokensOut = Nothing
   , prStop = Nothing
+  , prMessageIndex = Nothing
+  , prMessageRole = Nothing
+  , prMessageBlocks = Nothing
+  , prMessageBytes = Nothing
+  , prMessageTokens = Nothing
+  , prCtxEstimate = Nothing
+  , prCtxWindow = Nothing
+  , prCtxBudget = Nothing
+  , prCtxTruncated = Nothing
+  , prCtxKept = Nothing
   }
 
 src1 :: SourceSummary

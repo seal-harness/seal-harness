@@ -20,7 +20,7 @@
 module Seal.CapabilityScopingAnalyzeSpec (spec, prime) where
 
 import Control.Exception (IOException, catch, evaluate)
-import Data.Char (toLower)
+import Data.Char (isDigit, toLower)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import System.Directory
   ( doesDirectoryExist, doesFileExist, getCurrentDirectory, listDirectory )
@@ -127,6 +127,24 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
       w <- readSrc "src/Seal/Analyze/Write.hs"
       w `shouldNotSatisfy` isInfixOf "createDirectory"
       w `shouldNotSatisfy` isInfixOf "System.Process"
+
+  describe "every sanitizeField call site takes its bound from boundFor (test 33)" $ do
+
+    it "no src/ call site passes a numeric literal bound" $ do
+      paths <- filter ("src/" `isPrefixOf`) <$> allHaskellFiles
+      length paths `shouldSatisfy` (> 200)
+      bodies <- mapM readSrc paths
+      -- A literal bound is `sanitizeField 512`, `sanitizeField 64` etc. The
+      -- named form is `sanitizeFieldNamed "prSource"`. The definition itself
+      -- (`sanitizeField bound =`) takes a parameter, not a literal.
+      let offences = [ (p, l) | (p, b) <- zip paths bodies
+                              , l <- nonCommentLines b
+                              , hasLiteralBound l ]
+      offences `shouldBe` []
+      -- Non-vacuity: the named form must be seen, or a broken filter passes.
+      let named = [ l | b <- bodies, l <- nonCommentLines b
+                      , "sanitizeFieldNamed" `isInfixOf` l ]
+      named `shouldNotSatisfy` null
 
   describe "the CSV neutralisation lives in the writer, not the row model" $ do
 
@@ -259,6 +277,16 @@ sanitizeBody src = case dropWhile (not . isInfixOf "sanitizeField ::") (lines sr
     indented l = case l of
       (c : _) -> c `elem` (" \t" :: String)
       []      -> False
+
+-- | Does this line call @sanitizeField@ with a numeric literal?
+hasLiteralBound :: String -> Bool
+hasLiteralBound l = any (\i ->
+    let rest = drop i l
+    in "sanitizeField " `isInfixOf` take 14 rest
+         && case dropWhile (== ' ') (drop 14 rest) of
+              (c : _) -> isDigit c
+              []      -> False)
+  [ j | (j, _) <- zip [0 ..] l, "sanitizeField " `isInfixOf` take 14 (drop j l) ]
 
 -- | Every @.hs@ file under @src/@ and @exe/@, as package-root-relative paths.
 allHaskellFiles :: IO [FilePath]

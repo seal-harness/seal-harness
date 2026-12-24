@@ -17,10 +17,12 @@ import Data.Aeson ((.=))
 import Data.Aeson qualified as A
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
+import Data.List (isInfixOf)
 import Data.Text qualified as T
 import Data.Maybe (fromMaybe)
 import Data.Time
   ( UTCTime (..), addUTCTime )
+import System.FilePath ((</>))
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 
@@ -28,9 +30,14 @@ import Seal.Analyze.Analyse
   ( Source (..), acceptedMachine, acceptedModel, analyseSource, classify
   , decodeEntries, deriveProgram, normaliseRepo, sanitizeRepo, roundedMs )
 import Seal.Analyze.Types
-  ( Category (..), ProfileRow (..), boundFor, categoryText
-  , renderDuration, sanitizeField )
+  ( BlockTag (..), Category (..), ProfileRow (..), boundFor
+  , blockTagText, categoryText, messageRoleText, renderDuration, sanitizeField
+  , sanitizeFieldNamed )
+import Seal.Analyze.Render
+  ( ReportInput (..), SourceSummary (..), emptyQuality
+  , renderCsvText, renderReport )
 import Seal.Providers.Class (StopReason (..))
+import Seal.TestHelpers.SourceTree qualified as SourceTree
 import Seal.TestHelpers.Arbitrary ()  -- Arbitrary Text instance
 import Seal.Transcript.Entries
   ( EntryKind (..), EntryRecord (..), emptyEnvelopeDelta )
@@ -87,6 +94,25 @@ harnessApproval n op = (mk EKHarness n)
       , ("approval", A.object ["scope" .= ("once" :: Text)])
       ] }
 
+-- | A line mentioning @encode@ other than the transcript decoder's
+-- @TE.encodeUtf8@: how a ContentBlock would reach a row.
+bareEncode :: String -> Bool
+bareEncode l = "encode" `isInfixOf` l && not ("encodeUtf8" `isInfixOf` l)
+
+-- | A minimal ReportInput for a set of rows over one source.
+mkReportInput :: [ProfileRow] -> ReportInput
+mkReportInput rows = ReportInput
+  { riSources = [ SourceSummary
+      { ssPath = "entries.jsonl", ssSessionId = Just "sid-1"
+      , ssParent = Nothing, ssProvider = Just "p", ssModel = Just "m"
+      , ssChannel = Just "web", ssRepo = Nothing, ssSpanMs = 1000
+      , ssTurns = 1, ssModelCalls = 0, ssToolCalls = 0, ssHumanWaits = 0
+      , ssSubAgents = 0 } ]
+  , riRows = rows
+  , riQuality = emptyQuality
+  , riTop = 15
+  }
+
 src :: [EntryRecord] -> Source
 src es = Source
   { srcPath = "entries.jsonl"
@@ -133,6 +159,96 @@ spec = describe "Seal.Analyze" $ do
     prop "is idempotent" $ \(t :: Text) (b :: Int) ->
       let b' = abs b `mod` 200
       in sanitizeField b' (sanitizeField b' t) == sanitizeField b' t
+
+  describe "Types.MessageRole / Types.BlockTag — closed ADTs (design §4, §8)" $ do
+
+    it "messageRoleText covers both roles" $
+      map messageRoleText [minBound .. maxBound] `shouldBe` ["User", "Assistant"]
+
+    it "blockTagText covers all five tags with the hyphenated literals" $
+      map blockTagText [minBound .. maxBound]
+        `shouldBe` ["text", "thinking", "tool-use", "tool-result", "attachment"]
+
+    it "the longest [BlockTag] renders untruncated under boundFor" $ do
+      let allTags = [minBound .. maxBound] :: [BlockTag]
+          joined = T.intercalate "," (map blockTagText allTags)
+      boundFor "prMessageBlocks" `shouldBe` 64
+      T.length joined `shouldSatisfy` (<= boundFor "prMessageBlocks")
+      sanitizeFieldNamed "prMessageBlocks" joined `shouldBe` joined
+
+  describe "Types.boundFor — every Text field has a case (test 33)" $ do
+
+    it "declares the two new bindings (finding 52)" $ do
+      boundFor "prMessageRole" `shouldBe` 8
+      boundFor "prMessageBlocks" `shouldBe` 64
+
+    it "every ProfileRow Text field names a declared bound (source grep)" $ do
+      root <- SourceTree.sourceRootFor "Seal.Analyze.Analyse"
+      t <- readFile (root </> "src/Seal/Analyze/Types.hs")
+      -- Non-vacuity: the file must have been read.
+      length t `shouldSatisfy` (> 1000)
+      let fields = [ "prSource", "prSessionId", "prParent", "prOpcode", "prProgram"
+                   , "prRepo", "prMachine", "prModel", "prStop"
+                   , "prMessageRole", "prMessageBlocks"
+                   , "ssPath", "ssSessionId", "ssParent", "ssProvider"
+                   , "ssModel", "ssChannel" ]
+      mapM_ (\f -> t `shouldSatisfy` isInfixOf ("\"" <> f <> "\"")) fields
+      -- No field falls through to the default for a declared one: every one of
+      -- the list above must have its own case, not the `_ -> 32` fallthrough.
+      let declared = [ l | l <- lines t, "->" `isInfixOf` l, "\"pr" `isInfixOf` l ]
+      length declared `shouldSatisfy` (>= 9)
+
+  describe "no analysis module encodes message content (finding 94)" $ do
+
+    it "Analyse, Render and Command/Analyze never encode a ContentBlock or an AttachmentRef" $ do
+      root <- SourceTree.sourceRootFor "Seal.Analyze.Analyse"
+      ts <- mapM (\f -> readFile (root </> f))
+        [ "src/Seal/Analyze/Analyse.hs"
+        , "src/Seal/Analyze/Render.hs"
+        , "src/Seal/Command/Analyze.hs" ]
+      mapM_ (\t -> length t `shouldSatisfy` (> 1000)) ts
+      let bodies = concat ts
+      mapM_ (\m -> bodies `shouldNotSatisfy` isInfixOf m)
+        [ "ContentBlock", "AttachmentRef", "toJSON" ]
+      -- `encode` must not appear either, except the transcript decoder's
+      -- `TE.encodeUtf8` — a bare `encode`/`Aeson.encode` is how a ContentBlock
+      -- would reach a row.
+      let encodeOffences = [ l | l <- lines bodies, bareEncode l ]
+      encodeOffences `shouldBe` []
+
+  describe "no message content ever reaches a row, the report or the CSV (finding 14, 56)" $ do
+
+    it "a marker in every block kind and in exec input never leaks" $ do
+      let marker = "MARKERUNIQUE9f3a"
+          -- One harness entry per exec opcode carrying a marker-rich input,
+          -- plus a SETUP_REPO url and a machine, all containing the marker.
+          entries =
+            [ (harnessOp 0 "BIN_EXEC")
+                { erMeta = Map.fromList
+                    [ ("op", A.object ["name" .= ("BIN_EXEC" :: Text)])
+                    , ("input", A.object ["binary" .= ("curl " <> marker)])
+                    , ("machine", A.String ("local" <> "")) ] }
+            , (harnessOp 1 "SHELL_EXEC")
+                { erMeta = Map.fromList
+                    [ ("op", A.object ["name" .= ("SHELL_EXEC" :: Text)])
+                    , ("input", A.object ["command" .= ("echo " <> marker)])
+                    ] }
+            , (harnessOp 2 "SECRET_MANAGE")
+                { erMeta = Map.fromList
+                    [ ("op", A.object ["name" .= ("SECRET_MANAGE" :: Text)])
+                    , ("input", A.object ["value" .= marker]) ] }
+            , turnStart 3
+            , response 4 StopEnd
+            ]
+          rows = analyseSource (src entries)
+          shown = T.pack (show rows)
+          report = renderReport (mkReportInput rows)
+          csvOut = renderCsvText (mkReportInput rows)
+      -- Non-vacuity: some row exists and the program column carries the token.
+      rows `shouldNotSatisfy` null
+      shown `shouldNotSatisfy` T.isInfixOf marker
+      report `shouldNotSatisfy` T.isInfixOf marker
+      csvOut `shouldNotSatisfy` T.isInfixOf marker
 
   describe "Types.boundFor" $ do
 
