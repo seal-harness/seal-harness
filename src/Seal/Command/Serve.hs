@@ -50,7 +50,8 @@ import Seal.Channels.Chat.WsClient qualified as ChatWs (startWsClient)
 import Seal.Channels.Chat.Signal as ChatSignal
   (withSignalChatChannel, mkRealSignalChatTransport)
 import Seal.Channels.Chat.Telegram as ChatTelegram
-  (withTelegramChatChannel, mkRealTelegramChatTransport, tgSetCommandsViaApi)
+  (withTelegramChatChannel, mkRealTelegramChatTransport, tgSetCommandsViaApi,
+   telegramApiOrigin)
 import Seal.Channels.Chat.TelegramCommands (registerWithRetry)
 import Seal.Channels.Chat.HttpClient qualified as ChatHttp
 import Seal.Channels.Chat.WatchPersist (saveWatchMap, loadWatchMap)
@@ -1233,7 +1234,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
                           (\chan -> runChatChannel chanCfg chan watchState)))
     ResolvedTelegram token chunkLimit allow -> do
       let tokenText = Seal.Telegram.Config.telegramTokenText token
-      transport <- ChatTelegram.mkRealTelegramChatTransport tokenText mgr
+      transport <- ChatTelegram.mkRealTelegramChatTransport ChatTelegram.telegramApiOrigin tokenText mgr
       -- Register the bot's command menu (/help on Telegram shows it) from
       -- the gateway's slash-command registry. Forked: the chat listeners are
       -- started before 'runGateway' binds the HTTP port, so an immediate
@@ -1242,7 +1243,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
       void (forkIO (do
         eRes <- registerWithRetry 10 1000000
                   (ChatHttp.httpGetCommands gwMgr (ChatTypes.gcApiBase chatGwCfg))
-                  (tgSetCommandsViaApi mgr tokenText)
+                  (tgSetCommandsViaApi mgr ChatTelegram.telegramApiOrigin tokenText)
         case eRes of
           Right () -> pure ()
           Left e   -> logIO logger WarningS
