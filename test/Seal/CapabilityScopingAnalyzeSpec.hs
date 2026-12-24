@@ -146,6 +146,30 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
                       , "sanitizeFieldNamed" `isInfixOf` l ]
       named `shouldNotSatisfy` null
 
+  describe "the truncation replay runs the loop's own code (decision 3)" $ do
+
+    it "Seal.Analyze.Context imports Seal.Agent.ContextTruncation and calls planRequest" $ do
+      ctx <- readSrc "src/Seal/Analyze/Context.hs"
+      ctx `shouldSatisfy` isInfixOf "Seal.Agent.ContextTruncation"
+      ctx `shouldSatisfy` isInfixOf "planRequest"
+      -- It must not mirror the arithmetic: either the estimate or the
+      -- truncation re-implemented would pass every behavioural test while
+      -- breaking the "the estimate and the decision are the loop's" invariant.
+      ctx `shouldNotSatisfy` isInfixOf "modelContextWindow"
+      ctx `shouldNotSatisfy` isInfixOf "truncateMessages"
+
+    it "Context never imports Seal.ISA.RepeatDetect (finding 123)" $ do
+      ctx <- readSrc "src/Seal/Analyze/Context.hs"
+      ctx `shouldNotSatisfy` isInfixOf "Seal.ISA.RepeatDetect"
+
+    it "Analyse, Context and Render never import Seal.ISA.RepeatDetect" $ do
+      mapM_ (\p -> do
+        b <- readSrc p
+        length b `shouldSatisfy` (> 500)
+        b `shouldNotSatisfy` isInfixOf "Seal.ISA.RepeatDetect")
+        [ "src/Seal/Analyze/Analyse.hs", "src/Seal/Analyze/Context.hs"
+        , "src/Seal/Analyze/Render.hs" ]
+
   describe "the CSV neutralisation lives in the writer, not the row model" $ do
 
     it "sanitizeField does not apply csvNeutralise" $ do
@@ -184,6 +208,7 @@ ioFreeModules =
   [ "src/Seal/Analyze/Types.hs"
   , "src/Seal/Analyze/Analyse.hs"
   , "src/Seal/Analyze/Render.hs"
+  , "src/Seal/Analyze/Context.hs"
   , "src/Seal/Agent/ContextTruncation.hs"
   ]
 
@@ -196,6 +221,7 @@ analysisModules =
   [ "src/Seal/Analyze/Types.hs"
   , "src/Seal/Analyze/Analyse.hs"
   , "src/Seal/Analyze/Render.hs"
+  , "src/Seal/Analyze/Context.hs"
   , "src/Seal/Analyze/Write.hs"
   , "src/Seal/Command/Analyze.hs"
   ]

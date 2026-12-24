@@ -125,6 +125,7 @@ import qualified Seal.Command.AgentSpec
 import qualified Seal.Command.BackgroundSpec
 import qualified Seal.Command.MachineSpec
 import qualified Seal.Analyze.AnalyseSpec
+import qualified Seal.Analyze.ContextSpec
 import qualified Seal.Command.AnalyzeSpec
 import qualified Seal.CapabilityScopingAnalyzeSpec
 import qualified Seal.Analyze.RenderSpec
@@ -462,6 +463,7 @@ specs = do
   Seal.Command.BackgroundSpec.spec
   Seal.Command.MachineSpec.spec
   Seal.Analyze.AnalyseSpec.spec
+  Seal.Analyze.ContextSpec.spec
   Seal.Command.AnalyzeSpec.spec
   Seal.CapabilityScopingAnalyzeSpec.spec
   Seal.Analyze.RenderSpec.spec

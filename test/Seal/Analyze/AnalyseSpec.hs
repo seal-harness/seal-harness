@@ -111,6 +111,7 @@ mkReportInput rows = ReportInput
   , riRows = rows
   , riQuality = emptyQuality
   , riTop = 15
+  , riContexts = []
   }
 
 src :: [EntryRecord] -> Source
@@ -124,6 +125,9 @@ src es = Source
   , srcRepo = Nothing
   , srcEntries = es
   , srcBadLines = 0
+  , srcMessages = []
+  , srcAbsentConv = False
+  , srcConvBadLines = Nothing
   }
 
 spec :: Spec

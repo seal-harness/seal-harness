@@ -32,6 +32,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime, defaultTimeLocale, diffUTCTime, formatTime)
 import Numeric (showFFloat)
 
+import Seal.Analyze.Context (ContextResult (..))
 import Seal.Analyze.Types
   ( Category (..), ProfileRow (..), categoryText, csvNeutralise, renderDuration )
 
@@ -63,6 +64,8 @@ data Quality = Quality
   , qHadSession       :: !Bool
   , qProgramParseFail :: !Int
   , qMachineRejected  :: !Int
+  , qConvAbsent       :: !Int   -- ^ session directories with no conversation.jsonl
+  , qNoReplay         :: !Int   -- ^ requests that could not be replayed (absent/unknown envelope)
   } deriving stock (Eq, Show)
 
 emptyQuality :: Quality
@@ -75,6 +78,8 @@ emptyQuality = Quality
   , qHadSession = True
   , qProgramParseFail = 0
   , qMachineRejected = 0
+  , qConvAbsent = 0
+  , qNoReplay = 0
   }
 
 -- | Everything the report needs.
@@ -83,6 +88,9 @@ data ReportInput = ReportInput
   , riRows    :: ![ProfileRow]
   , riQuality :: !Quality
   , riTop     :: !Int
+  -- | The per-source context results (design §5.1): the three new sections
+  -- render from these. Empty when no conversation.jsonl was available.
+  , riContexts :: ![(Text, ContextResult)]
   } deriving stock (Eq, Show)
 
 -- | The denominator: the sum, over **non-sub-agent** sources, of each source's
@@ -295,6 +303,7 @@ qualitySection ri =
 
     allZero = qUnattributed q == 0 && qBadLines q == 0 && qUnpairedRequests q == 0
               && qProgramParseFail q == 0 && qMachineRejected q == 0
+              && qConvAbsent q == 0 && qNoReplay q == 0
               && qSealLogPresent q && qHadSession q
 
     detail = concat
@@ -311,6 +320,10 @@ qualitySection ri =
       , [ "machine values rejected as unvalidated: " <> tshow (qMachineRejected q)
           <> " (not a recognised machine name; recorded raw by a failed"
           <> " resolution path)" | qMachineRejected q /= 0 ]
+      , [ "session directories with no conversation.jsonl: " <> tshow (qConvAbsent q)
+          <> " (context sections omitted for them)" | qConvAbsent q /= 0 ]
+      , [ "requests that could not be replayed (no usable envelope): "
+          <> tshow (qNoReplay q) | qNoReplay q /= 0 ]
       ]
 
 -- ── CSV ─────────────────────────────────────────────────────────────────

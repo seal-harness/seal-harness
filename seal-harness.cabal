@@ -134,6 +134,7 @@ library
         Seal.Core.GroupName
         Seal.Core.MessageSource
         Seal.Core.Paging
+        Seal.Core.RepeatKey
         Seal.Core.Types
         Seal.Core.TurnEngine
         Seal.Core.Backends
@@ -208,6 +209,7 @@ library
         Seal.Command.Background
         Seal.Command.Machine
         Seal.Analyze.Analyse
+        Seal.Analyze.Context
         Seal.Analyze.Render
         Seal.Analyze.Write
         Seal.Analyze.Types
@@ -724,6 +726,7 @@ test-suite tests
         Seal.Command.AnalyzeSpec
         Seal.CapabilityScopingAnalyzeSpec
         Seal.Analyze.AnalyseSpec
+        Seal.Analyze.ContextSpec
         Seal.Analyze.RenderSpec
         Seal.Command.CallSpec
         Seal.Command.AccessControlSpec

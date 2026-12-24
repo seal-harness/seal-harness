@@ -22,6 +22,7 @@ module Seal.Analyze.Analyse
   , sanitizeRepo
   , decodeEntries
   , analyseSource
+  , analyseSourceWith
   , Source (..)
   , isTurnStart
   , marksHuman
@@ -43,9 +44,12 @@ import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime (..), diffUTCTime)
 
 import Seal.Config.Machines (mkMachineName)
+import Seal.Analyze.Context
+  ( ContextResult (..), MsgRow (..), TruncRow (..), attributeMessages
+  , emptyContextResult )
 import Seal.Analyze.Types
   ( Category (..), ProfileRow (..), sanitizeFieldNamed )
-import Seal.Providers.Class (StopReason (..), Usage (..))
+import Seal.Providers.Class (Message, StopReason (..), Usage (..))
 import Seal.Transcript.Entries
   ( EntryKind (..), EntryRecord (..) )
 import Seal.Transcript.Origin ()
@@ -61,6 +65,9 @@ data Source = Source
   , srcRepo      :: Maybe Text    -- ^ @session.json@'s @repo_url@
   , srcEntries   :: [EntryRecord]
   , srcBadLines  :: Int
+  , srcMessages  :: [Message]   -- ^ the decoded conversation.jsonl (empty when absent)
+  , srcAbsentConv    :: !Bool   -- ^ the source has no conversation.jsonl
+  , srcConvBadLines  :: !(Maybe Int) -- ^ lines that failed to decode (Nothing = unreadable/absent)
   } deriving stock (Eq, Show)
 
 -- | Round a timestamp to whole milliseconds. Row boundaries are these rounded
@@ -335,8 +342,74 @@ acceptedMachine t
 -- first anchor fold into turn 1 (they are the run-up to it), and each later
 -- anchor opens the next turn. That keeps the CSV's @turn@ column 1-based with
 -- no @0@ sentinel for a consumer to trip over.
+--
+-- The context-derived columns (design §4) stay blank here; 'analyseSourceWith'
+-- fills them from the 'ContextResult'.
 analyseSource :: Source -> [ProfileRow]
-analyseSource src = reverse (snd (foldl' step (initState, []) pairs))
+analyseSource = analyseSourceWith emptyContextResult
+
+-- | 'analyseSource' with the context analysis attached: the ten
+-- @prMessage*@/@prCtx*@ columns are filled from the 'ContextResult'
+-- (design §4.1, §4.2).
+--
+-- * The row at position @i@ (interval @(events !! i, events !! i+1)@) carries
+--   the message its @to@-endpoint created, by 'attributeMessages'.
+-- * @prCtxEstimate@ is the running cumulative estimate over the messages
+--   whose index is @<=@ the row's message index (a scan, not a per-row
+--   recomputation).
+-- * The request columns are filled only on a row whose @from@-endpoint is a
+--   real request (@EKRequest@, @convLen > 0@); its 'TruncRow' is matched by
+--   @convLen@.
+analyseSourceWith :: ContextResult -> Source -> [ProfileRow]
+analyseSourceWith ctx src = zipWith3 fill [0 ..] pairs (analyseSourceCore src)
+  where
+    events = sortOn erTimestamp (srcEntries src)
+    pairs = zip events (drop 1 events)
+    msgRows = Map.fromList [ (mrIndex m, m) | m <- ctxMessages ctx ]
+    msgTokens = Map.fromList [ (mrIndex m, mrEstTokens m) | m <- ctxMessages ctx ]
+    -- position of the *to*-endpoint -> the message index that entry created
+    createdBy = Map.fromListWith min
+      [ (pos, idx)
+      | (idx, e) <- attributeMessages events
+      , Just pos <- [indexOfEntry e]
+      ]
+    indexOfEntry e = case [ i | (i, x) <- zip [0 :: Int ..] events, x == e ] of
+      (i : _) -> Just i
+      []      -> Nothing
+
+    fill i (_, toE) row =
+      let msgIdx = Map.lookup (i + 1) createdBy
+          mr = msgIdx >>= (`Map.lookup` msgRows)
+          cumEst = case msgIdx of
+            Nothing -> totalTokens
+            Just k  -> sum [ v | (j, v) <- Map.toList msgTokens, j <= k ]
+          tr = requestTrunc (erKind (fst (pairs !! i)), erConvLen (fst (pairs !! i)))
+      in row
+           { prMessageIndex = msgIdx
+           , prMessageRole = mrRole <$> mr
+           , prMessageBlocks = mrBlocks <$> mr
+           , prMessageBytes = mrBytes <$> mr
+           , prMessageTokens = mrEstTokens <$> mr
+           , prCtxEstimate = Just cumEst
+           , prCtxWindow = trWindow <$> tr
+           , prCtxBudget = tr >>= trBudget
+           , prCtxTruncated = trTruncated <$> tr
+           , prCtxKept = trKept <$> tr
+           }
+      where
+        _ = toE
+
+    totalTokens = sum [ mrEstTokens m | m <- ctxMessages ctx ]
+    requestTrunc (k, convLen)
+      | k == EKRequest && convLen > 0 =
+          case [ t | t <- ctxTruncations ctx, trConvLen t == convLen ] of
+            (t : _) -> Just t
+            []      -> Nothing
+      | otherwise = Nothing
+
+-- | The rows, without the context columns (the original computation).
+analyseSourceCore :: Source -> [ProfileRow]
+analyseSourceCore src = reverse (snd (foldl' step (initState, []) pairs))
   where
     events = sortOn erTimestamp (srcEntries src)
     pairs  = zip events (drop 1 events)

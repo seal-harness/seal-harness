@@ -73,6 +73,7 @@ input rs = ReportInput
   , riRows = rs
   , riQuality = emptyQuality
   , riTop = 15
+  , riContexts = []
   }
 
 spec :: Spec

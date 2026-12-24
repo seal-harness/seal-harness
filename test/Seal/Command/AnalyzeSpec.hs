@@ -4,13 +4,15 @@
 module Seal.Command.AnalyzeSpec (spec) where
 
 import Data.ByteString.Builder (toLazyByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Text.Encoding qualified as TE
 
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
-import System.Directory (doesFileExist)
+import Control.Exception (IOException, try)
+import System.Directory (doesFileExist, getPermissions, setOwnerReadable, setPermissions)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -18,10 +20,11 @@ import Options.Applicative (ParserResult (..), defaultPrefs, execParserPure, inf
 import Test.Hspec
 
 import Seal.Command.Analyze
-  ( Outputs (..), buildReportInput, runAnalyzeWith )
+  ( Outputs (..), buildReportInput, readConversationFile, runAnalyzeWith )
 import Seal.Analyze.Analyse (Source (..))
 import Seal.Analyze.Render (ReportInput (..), SourceSummary (..))
 import Seal.Analyze.Types (Category (..), ProfileRow (..))
+import Seal.Providers.Class (Message)
 import Data.Time (UTCTime (..))
 import Seal.Types.Command (AnalyzeOptions (..), Command (..), pCommand)
 
@@ -93,7 +96,7 @@ spec = describe "Seal.Command.Analyze" $ do
 
     it "a newline in session.json's model cannot forge a report line" $ do
       let srcS = Source "e.jsonl" (Just "sid\nData quality: 0 problems") Nothing
-                   (Just "prov") (Just "model\nforged") Nothing (Just "https://user:pw@h/r") [] 0
+                   (Just "prov") (Just "model\nforged") Nothing (Just "https://user:pw@h/r") [] 0 [] False Nothing
           summs = riSources (buildReportInput 15 [srcS] [])
       case summs of
         [summ] -> do
@@ -101,6 +104,63 @@ spec = describe "Seal.Command.Analyze" $ do
           ssSessionId summ `shouldBe` Just "sid Data quality: 0 problems"
           ssRepo summ `shouldBe` Just "h/r"
         _ -> expectationFailure ("expected one summary, got " <> show (length summs))
+
+  describe "the conversation reader (WU-5, design §3)" $ do
+
+    it "a malformed line is skipped and counted" $
+      withSystemTempDirectory "conv" $ \dir -> do
+        let p = dir </> "conversation.jsonl"
+        writeFile p (T.unpack (T.unlines
+          [ "{\"role\":\"User\",\"content\":[{\"tag\":\"CbText\",\"contents\":\"hi\"}]}"
+          , "not json at all"
+          ]))
+        (msgs, bad) <- readConversationFile p
+        fmap length msgs `shouldBe` Right 1
+        bad `shouldBe` 1
+
+    it "an absent file is Left absent (degrade, not fail)" $
+      withSystemTempDirectory "conv" $ \dir -> do
+        (msgs, bad) <- readConversationFile (dir </> "conversation.jsonl")
+        msgs `shouldBe` Left "absent"
+        bad `shouldBe` 0
+
+    it "an unreadable file degrades (no exception; Left when readable-check fails)" $
+      withSystemTempDirectory "conv" $ \dir -> do
+        let p = dir </> "conversation.jsonl"
+        writeFile p "whatever"
+        permissions <- getPermissions p
+        setPermissions p (setOwnerReadable False permissions)
+        -- the invariant is that the read never throws; as root the file is
+        -- still readable, so only the no-exception half is asserted here
+        outcome <- try (readConversationFile p) :: IO (Either IOException (Either Text [Message], Int))
+        case outcome of
+          Left e -> expectationFailure ("reader threw: " <> show e)
+          Right (msgs, _) -> case msgs of
+            -- an unreadable file is reported as such (as root, the read
+            -- succeeds, which is the Right case — both are fine)
+            Left "unreadable" -> pure ()
+            Left "absent"     -> pure ()
+            Left other        -> expectationFailure ("unexpected Left: " <> show other)
+            Right _           -> pure ()
+        setPermissions p permissions
+
+    it "a non-UTF-8 byte in the file does not throw (reads leniently)" $
+      withSystemTempDirectory "conv" $ \dir -> do
+        let p = dir </> "conversation.jsonl"
+        -- an invalid UTF-8 byte inside a JSON-looking line
+        BS.writeFile p (BS.pack [0x7b, 0xff, 0x7d, 0x0a])
+        (msgs, bad) <- readConversationFile p
+        -- it degrades: the undecodable line is skipped and counted, no exception
+        fmap length msgs `shouldBe` Right 0
+        bad `shouldBe` 1
+
+    it "an empty file yields 0 messages and 0 bad lines" $
+      withSystemTempDirectory "conv" $ \dir -> do
+        let p = dir </> "conversation.jsonl"
+        writeFile p ""
+        (msgs, bad) <- readConversationFile p
+        fmap length msgs `shouldBe` Right 0
+        bad `shouldBe` 0
 
   describe "buildReportInput — header counts" $ do
 
@@ -130,7 +190,7 @@ spec = describe "Seal.Command.Analyze" $ do
             , prCtxTruncated = Nothing
             , prCtxKept = Nothing }
           rows = map mkRow [1, 1, 1, 1, 1, 1, 1, 2, 3]  -- 9 rows, 3 distinct turns
-          srcS = Source "e.jsonl" Nothing Nothing Nothing Nothing Nothing Nothing [] 0
+          srcS = Source "e.jsonl" Nothing Nothing Nothing Nothing Nothing Nothing [] 0 [] False Nothing
       map ssTurns (riSources (buildReportInput 15 [srcS] rows)) `shouldBe` [3]   -- the buggy version would give 7
 
   it "exits 2 when no --entries is given (test 21b)" $

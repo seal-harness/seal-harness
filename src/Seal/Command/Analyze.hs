@@ -23,36 +23,72 @@ module Seal.Command.Analyze
   , Outputs (..)
   , defaultOutputs
   , buildReportInput
+  , readConversationFile
   ) where
 
 import Data.Aeson (decode)
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
-import Data.Maybe (isJust)
+import Data.Either (fromRight)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.ByteString.Builder (Builder)
 import Data.Text.IO qualified as TIO
 import Data.Time (diffUTCTime)
+import Control.Exception (IOException, try)
 import System.Directory (doesFileExist)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeBaseName, takeDirectory)
+import System.FilePath (takeBaseName, takeDirectory, (</>))
 import System.IO (stderr)
 
 import Seal.Config.Paths (SealPaths)
 import Seal.Core.Types (sessionIdText)
 import Seal.Analyze.Analyse
-  ( Source (..), analyseSource, decodeEntries, sanitizeRepo )
+  ( Source (..), analyseSourceWith, decodeEntries, sanitizeRepo )
+import Seal.Analyze.Context (ContextResult (ctxAbsentConv), analyseContext)
 import Seal.Analyze.Render
   ( Quality (..), ReportInput (..), SourceSummary (..), emptyQuality
   , renderCsvBuilder, renderReport )
 import Seal.Analyze.Types (Category (..), ProfileRow (..), sanitizeFieldNamed)
+import Seal.Transcript.Conv (readConversation)
+import Seal.Providers.Class (Message)
 import Seal.Transcript.Entries (EntryRecord (..))
 import Seal.Types.Command (AnalyzeOptions (..))
 import Seal.Analyze.Write
   ( checkNotInput, renderWriteError, writeCsvFile, writeCsvStdout )
 import Seal.Session.Meta (SessionMeta (..))
-import Seal.Util.StrictIO (readFileTextStrict)
+import Seal.Util.StrictIO (readFileStrict, readFileTextStrict)
+
+-- | The IO-layer conversation reader (design §3, WU-5).
+--
+-- Reads @conversation.jsonl@ as raw bytes and decodes each line with
+-- 'Seal.Transcript.Conv.readConversation' (which skips malformed lines),
+-- returning the messages and the count of lines that failed to decode. An
+-- **absent** file is @Left "absent"@; an **unreadable** file (permission
+-- denied, or any I/O error) is @Left "unreadable"@ — the report degrades
+-- rather than failing (requirements: degraded input never fails the report).
+--
+-- The read goes through 'readFileStrict' (raw bytes) and never through a
+-- strict @decodeUtf8@: that would throw a @UnicodeException@ (not an
+-- 'IOException', so an 'IOException' handler would not catch it) on a
+-- conversation with a truncated multi-byte sequence. A bad byte sequence
+-- simply makes its line fail to decode, and is counted.
+readConversationFile :: FilePath -> IO (Either Text [Message], Int)
+readConversationFile path = do
+  exists <- doesFileExist path
+  if not exists
+    then pure (Left "absent", 0)
+    else do
+      eBody <- try (readFileStrict path) :: IO (Either IOException BL.ByteString)
+      case eBody of
+        Left _ -> pure (Left "unreadable", 0)
+        Right body ->
+          let bs = BL.toStrict body
+              ls = filter (not . BS.null) (BS.split 0x0a bs)
+              msgs = readConversation bs
+          in pure (Right msgs, max 0 (length ls - length msgs))
 
 -- | Where the text report and diagnostics go, so a test can capture them.
 data Outputs = Outputs
@@ -117,13 +153,15 @@ runAnalyzeWith outs _mPaths opts = do
               outErr outs "seal analyze: no parseable events in the given files\n"
               pure ExitSuccess
         _ -> do
-          let rows  = concatMap analyseSource sources
-              input = buildReportInput (aoTop opts) sources rows
-              csvB   = renderCsvBuilder input
+          loaded <- mapM attachConversation sources
+          let ctxs = [ (srcPath s, (ctxOf s) { ctxAbsentConv = srcAbsentConv s })
+                     | s <- loaded ]
+              rows = concatMap (\s -> analyseSourceWith (ctxOf s) s) loaded
+              input = (buildReportInput (aoTop opts) loaded rows)
+                        { riContexts = ctxs }
+              csvB = renderCsvBuilder input
           case aoCsv opts of
             Just "-" -> do
-              -- Stdout carries the CSV and nothing else (Done-when 3); the
-              -- data-quality block goes to stderr so constraint 6 still holds.
               outCsv outs csvB
               outErr outs (qualityBlock input)
               pure ExitSuccess
@@ -139,6 +177,9 @@ runAnalyzeWith outs _mPaths opts = do
             Nothing -> do
               outText outs (renderReport input)
               pure ExitSuccess
+
+    providerOf s = fromMaybe "" (srcProvider s)
+    ctxOf s = analyseContext (providerOf s) (srcEntries s) (srcMessages s)
 
     qualityBlock input =
       let srcCount = length (riSources input)
@@ -160,7 +201,23 @@ runAnalyzeWith outs _mPaths opts = do
         , srcRepo = sess >>= smRepoUrl
         , srcEntries = es
         , srcBadLines = bad
+        , srcMessages = []
+        , srcAbsentConv = False
+        , srcConvBadLines = Nothing
         }
+
+    -- The IO-layer conversation reader (design §3, WU-5): a session's
+    -- conversation.jsonl, decoded with the transcript's own reader (which
+    -- skips malformed lines). An absent or unreadable file leaves the message
+    -- list empty rather than failing the run.
+    attachConversation s = do
+      (msgs, bad) <- readConversationFile
+        (takeDirectory (T.unpack (srcPath s)) </> "conversation.jsonl")
+      pure s { srcMessages = fromRight [] msgs
+             , srcAbsentConv = case msgs of Left "absent" -> True; _ -> False
+             , srcConvBadLines = if rightMsgs msgs then Just bad else Nothing }
+    rightMsgs (Right _) = True
+    rightMsgs _ = False
 
     -- A --session file supplies a source when it lives in the same directory
     -- as that --entries file.
@@ -183,6 +240,7 @@ buildReportInput top sources rows = ReportInput
   , riRows = rows
   , riQuality = quality
   , riTop = top
+  , riContexts = []
   }
   where
     summarise s = SourceSummary
@@ -218,6 +276,8 @@ buildReportInput top sources rows = ReportInput
 
     quality = emptyQuality
       { qBadLines = sum (map srcBadLines sources)
+          + sum [ n | s <- sources, Just n <- [srcConvBadLines s] ]
+      , qConvAbsent = length [ () | s <- sources, srcAbsentConv s ]
       , qSubAgentSources = length [ () | s <- sources, isJust (srcParent s) ]
       , qHadSession = any ((/= Nothing) . srcSessionId) sources
       }
