@@ -44,7 +44,7 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
     it "no module outside the analysis subsystem imports Seal.Analyze* / Seal.Command.Analyze" $ do
       -- The forbidden prefixes, matched as bare prefixes (finding 57) — not an
       -- enumerated module list — so a new analysis module is covered the day
-      -- it is created. `Seal.Profile` is kept for the duration of the rename
+      -- it is created.
       -- (finding 129).
       paths <- allHaskellFiles
       let scanned = [ p | p <- paths, not (exemptFromScan p) ]
@@ -235,8 +235,7 @@ commandModule = "src/Seal/Command/Analyze.hs"
 exemptFromScan :: FilePath -> Bool
 exemptFromScan p =
   ("src/Seal/Analyze/" `isPrefixOf` p)
-    || ("src/Seal/Profile/" `isPrefixOf` p)
-    || p `elem` [ commandModule, "src/Seal/Command/Profile.hs" ]
+    || p == commandModule
 
 -- | The forbidden import prefixes for one scanned file.
 --
@@ -247,13 +246,8 @@ exemptFromScan p =
 -- modules and stay silent.
 forbiddenFor :: FilePath -> [String]
 forbiddenFor p
-  | p `elem` cliWiring = ["Seal.Analyze", "Seal.Profile", "Seal.Command.Profile"]
-  | otherwise =
-      [ "Seal.Analyze"
-      , "Seal.Command.Analyze"
-      , "Seal.Profile"
-      , "Seal.Command.Profile"
-      ]
+  | p `elem` cliWiring = ["Seal.Analyze"]
+  | otherwise = ["Seal.Analyze", "Seal.Command.Analyze"]
 
 -- | The one non-analysis module allowed to name the command: the dispatcher.
 cliWiring :: [FilePath]
