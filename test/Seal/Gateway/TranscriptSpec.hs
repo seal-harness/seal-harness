@@ -268,6 +268,25 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
       let te = mkHarnessTe turnFailurePayload
       reconEntryToFrontend 0 te `shouldSatisfy` isJust
 
+  describe "session-notice entry survives all four wire gates" $ do
+    it "surfaces with its sessionNotice payload and raw intact" $ do
+      let notice = String "Request not sent: dropping older messages was not approved."
+          te = mkHarnessTe (object
+            [ "messages" .= ([] :: [Value])
+            , "harness" .= String "session-notice"
+            , "op" .= Null
+            , "sessionNotice" .= notice
+            ])
+      case reconEntryToFrontend 0 te of
+        Nothing -> expectationFailure "session-notice entry was dropped"
+        Just v -> do
+          getPayloadField "sessionNotice" v `shouldBe` Just notice
+          -- raw rewrite also preserves it
+          let rawVal = getTopField "raw" v
+          rawVal `shouldSatisfy` \case
+            Just (String raw) -> "sessionNotice" `T.isInfixOf` raw
+            _ -> False
+
   describe "model-change note" $
     it "surfaces with the new provider and model" $ do
       let change = object ["provider" .= String "ollama", "model" .= String "fake:latest"]

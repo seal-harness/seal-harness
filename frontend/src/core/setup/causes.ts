@@ -18,6 +18,7 @@ const CAUSES: Record<string, string> = {
   'unusable-response': 'The model returned an unusable response',
   'interrupted': 'The turn was cut off when Seal stopped',
   'images-not-supported': 'The model does not accept images',
+  'context-too-large': 'The conversation is too large for the model',
   'other': 'An internal error stopped the turn',
 }
 

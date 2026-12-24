@@ -75,6 +75,7 @@ data FailureCause
   | CauseProviderError       -- ^ any other provider error
   | CauseUnusableResponse    -- ^ no text or tool calls, after the retries
   | CauseImagesNotSupported  -- ^ the message has an image the model cannot take
+  | CauseContextTooLarge     -- ^ the conversation cannot be made to fit the model's window
   | CauseInterrupted -- ^ Seal stopped (crashed or was killed) during the turn
   | CauseOther Text         -- ^ exception TYPE name only — never a message
   deriving stock (Eq, Show)
@@ -203,6 +204,7 @@ headlineFor = \case
   CauseProviderError      -> "the provider returned an error"
   CauseUnusableResponse   -> "the model returned an unusable response"
   CauseImagesNotSupported -> "the model does not accept images"
+  CauseContextTooLarge    -> "the conversation is too large for the model"
   CauseInterrupted -> "the turn was cut off when Seal stopped"
   CauseOther _            -> "an internal error stopped the turn"
 
@@ -223,6 +225,7 @@ renderCause = \case
   CauseProviderError      -> "provider error"
   CauseUnusableResponse   -> "unusable model response"
   CauseImagesNotSupported -> "images not supported"
+  CauseContextTooLarge    -> "context window exceeded"
   CauseInterrupted -> "Seal stopped during the turn"
   CauseOther tn           -> tn
 
@@ -277,6 +280,7 @@ causeWire = \case
   CauseProviderError      -> "provider-error"
   CauseUnusableResponse   -> "unusable-response"
   CauseImagesNotSupported -> "images-not-supported"
+  CauseContextTooLarge    -> "context-too-large"
   CauseInterrupted -> "interrupted"
   CauseOther tn           -> "other:" <> tn
 
@@ -298,6 +302,7 @@ parseCause t = case t of
   "provider-error"      -> CauseProviderError
   "unusable-response"   -> CauseUnusableResponse
   "images-not-supported" -> CauseImagesNotSupported
+  "context-too-large"   -> CauseContextTooLarge
   "interrupted" -> CauseInterrupted
   other                 -> maybe (CauseOther other) CauseOther (T.stripPrefix "other:" other)
 

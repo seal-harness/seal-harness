@@ -96,10 +96,13 @@ import Seal.Gateway.Broadcast
   (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastListsSnapshot,
    broadcastSubagentChanged, broadcastSubagentSettled,
    broadcastReplyDelivered, broadcastTurnEnded, broadcastTurnFailure, broadcastTurnPhase, broadcastTurnStarting,
-   ensureTabAndAnnounce, contextWarningNotice, noteLastTurnOutcome, wrapCapsForAskStatus)
+   ensureTabAndAnnounce, contextWarningNotice,
+   noteLastTurnOutcome, wrapCapsForAskStatus)
+
 import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, markContextWarned, takeNewEntries)
 import Seal.Gateway.Transcript (readTranscriptEntries, sessionEntryFactsFast, SessionEntryFacts (..), showIso)
-import Seal.Agent.ContextTruncation (ContextOccupancy (..), contextWarning, renderContextWarning)
+import Seal.Agent.ContextUsage
+  ( ContextOccupancy (..), contextWarning, renderContextWarning )
 import Seal.Providers.ContextWindow (modelContextWindow)
 import Seal.Handles.AskReply (ApprovalCache)
 import Seal.Handles.Tab (TabKind (KindAi))
@@ -164,8 +167,8 @@ import Seal.Session.Lock
    SessionLocks, tryWithSessionLock, withSessionLock)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store
-  ( autoBindRepoAgentWith, formatSessionId, saveSessionMeta
-  , updateSessionRepo )
+  ( autoBindRepoAgentWith, formatSessionId
+  , saveSessionMeta, updateSessionRepo )
 import Seal.Session.Workdir (SessionExec (..), failClosedSessionExec)
 import Seal.Security.Path (WorkspaceRoot)
 import qualified Seal.Security.Policy as Policy
@@ -931,13 +934,14 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       -- keeps the web frontend's status indicator correct while the turn
       -- is waiting for human input (not stuck on "thinking").
       askAwareCaps = wrapCapsForAskStatus (tdBroker td) sid (taCaps adapter)
+      loopCaps = askAwareCaps
       isaReg = buildSessionRegistry (tdVault td) paths cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                  (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
                  (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand
   itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
   let onEntry = broadcastNewEntries (tdBroker td) paths sid (modelText model) (smCreatedAt meta')
       env = (mkSessionAgentEnv TurnEnv
-              { teCaps          = askAwareCaps
+              { teCaps          = loopCaps
               , teProvider      = prov
               , teProviderLabel = smProvider meta'
               , teModel         = model

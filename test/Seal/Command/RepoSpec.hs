@@ -11,6 +11,7 @@ module Seal.Command.RepoSpec (spec) where
 
 import Control.Monad (void)
 import Data.ByteString (ByteString)
+import Data.Default (def)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -101,7 +102,7 @@ noOpSeam = RepoTestSeam
 
 -- | Build ChannelCaps from a FakeCaps (mirrors SkillSpec's inline caps).
 capsFrom :: FakeCaps -> ChannelCaps
-capsFrom fc = ChannelCaps
+capsFrom fc = def
   { ccSend         = \t -> modifyIORef' (fcSent fc) (t :)
   , ccShowHuman    = \_ -> pure ()
   , ccPrompt       = \_ -> pure ""

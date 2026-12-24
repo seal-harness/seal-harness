@@ -343,7 +343,7 @@ library
         Seal.Agent.Injection
         Seal.Agent.StreamTimeout
 
-        Seal.Agent.ContextTruncation
+        Seal.Agent.ContextUsage
         Seal.Agent.ContextCompaction
         Seal.Agent.Images
         Seal.Agent.PromptParts
@@ -407,6 +407,7 @@ library
     -- (`-Werror`), pointing here. See Seal.Version for the full account.
     -- The local untrusted executor is omitted under -f remote-only-untrusted
     -- (the hardened build: untrusted execution can only run remotely).
+    c-sources: cbits/signal_sender.c
     if !flag(remote-only-untrusted)
         exposed-modules:
             Seal.Tools.Exec.Local
@@ -864,7 +865,7 @@ test-suite tests
         Seal.Transcript.ConvIndexReadSpec
         Seal.Agent.StreamTimeoutSpec
 
-        Seal.Agent.ContextTruncationSpec
+        Seal.Agent.ContextUsageSpec
         Seal.Agent.ContextCompactionSpec
         Seal.Agent.ContextWarningSpec
         Seal.Agent.ImagesSpec

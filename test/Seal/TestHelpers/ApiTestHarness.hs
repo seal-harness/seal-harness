@@ -91,7 +91,8 @@ import Seal.Command.Spec (mkRegistry)
 import Seal.Command.Tab (noTabCloseNotifier)
 import Seal.Config.File (updateRuntimeConfig, DelegationFileConfig (..), rcDelegation, rcMaxTurns)
 import Seal.Config.Paths
-  ( SealPaths (..), machinesFilePath, securityFilePath, sshAgentsDir )
+  ( SealPaths (..), machinesFilePath, securityFilePath
+  , sshAgentsDir )
 import Seal.Config.Security
   ( SecurityConfig (..), UntrustedExecFileConfig (..), defaultSecurityConfig
   , WriteMode (PreserveCredentials), saveSecurityConfig )
@@ -587,7 +588,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
   -- which carries the #371 identity triple; this session-meta stub stays as
   -- the plain pair its own callers expect.)
   let resolveStub :: SessionMeta -> IO (Either Text (SomeProvider, ModelId))
-      resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2"))
+      resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "test-model"))
 
   -- Repo registry.
   let repos = maybeToList (drRepo <$> mRepo)
@@ -669,9 +670,9 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
             if atoChildOnlyProvider opts
               then Just (\_ -> do
                 nRef <- newIORef 0
-                pure (Right (SomeProvider (ForeverToolProvider nRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))
+                pure (Right (SomeProvider (ForeverToolProvider nRef), ModelId "test-model", ChildProviderInfo "test" Nothing Nothing)))
               else if atoChildProvider opts
-                then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))
+                then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "test-model", ChildProviderInfo "test" Nothing Nothing)))
                 else Nothing
         }
       deps = ApiDeps

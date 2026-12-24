@@ -11,7 +11,7 @@
 -- because a CLI turn carries no origin at all.
 --
 -- Before this module those literals lived as ad-hoc constants in four
--- modules ('Seal.Agent.Loop', 'Seal.Agent.ContextTruncation',
+-- modules ('Seal.Agent.Loop', 'Seal.Agent.ContextUsage',
 -- 'Seal.ISA.Ops.Agent', 'Seal.Command.Skill') plus one inline string in
 -- 'Seal.Gateway.Send', with no shared recogniser. Editing a prompt in one
 -- place would therefore silently break anything that classified messages
@@ -31,6 +31,8 @@ module Seal.Agent.Injection
   , classifyInjected
   , isHarnessAuthored
   , idleWakeText
+  , checkpointOpenLine
+  , checkpointCloseLine
     -- * Authorship
   , Author (..)
   , MessageContext (..)
@@ -56,11 +58,9 @@ data Injection
   = InContinuation
     -- ^ @StopMaxTokens@ auto-continuation prompt
     -- ('Seal.Agent.Loop.continuationPrompt').
-  | InTruncationNotice
-    -- ^ Context-truncation notice
-    -- ('Seal.Agent.ContextTruncation.truncationNotice'). Request-only
-    -- today, so unreachable from @conversation.jsonl@; kept as defence in
-    -- depth.
+  | InCompactionCheckpoint
+    -- ^ Conversation-checkpoint summary inserted when older history is
+    -- compacted ('Seal.Agent.ContextCompaction.checkpointMessage').
   | InCompletion
     -- ^ Subagent-completion notice ('Seal.ISA.Ops.Agent.completionMessage').
     -- Only the fixed prefix is matched; the rest of the header varies.
@@ -76,7 +76,7 @@ data Injection
 -- property cannot silently miss a case.
 injectionMarkers :: [Injection]
 injectionMarkers =
-  [ InContinuation, InTruncationNotice, InCompletion
+  [ InContinuation, InCompactionCheckpoint, InCompletion
   , InSkillFollowUp, InIdleWake ]
 
 -- | The literal text the harness writes for each injection. This is the
@@ -87,29 +87,46 @@ injectionMarker InContinuation =
   "[System: Your previous response was truncated by the output length \
   \limit. Continue exactly where you left off. Do not restart or repeat \
   \prior text. Finish the answer directly.]"
-injectionMarker InTruncationNotice =
-  "[System: Older conversation context was truncated to fit the model's \
-  \context window. Some earlier messages are no longer available.]"
+injectionMarker InCompactionCheckpoint =
+  "[harness: conversation checkpoint \8212 0 messages summarized]\n"
+    <> "(summary)\n"
+    <> checkpointCloseLine
 injectionMarker InCompletion = "[subagent "
 injectionMarker InSkillFollowUp =
   "Skill loaded. Follow the instructions in the skill above."
 injectionMarker InIdleWake = "[harness: idle wake]"
 
+-- | The closing line of a conversation checkpoint message. The message is
+-- recognised only when it both starts with the opening marker and ends with
+-- this line, so a human line that merely begins with the opening marker stays
+-- human-authored.
+checkpointCloseLine :: Text
+checkpointCloseLine =
+  "[harness: end conversation checkpoint \8212 continue from it above; \
+  \do not repeat work it records as done.]"
+
+checkpointOpenLine :: Text
+checkpointOpenLine = "[harness: conversation checkpoint \8212 "
+
 -- | Recognise an injected message by its marker.
 --
--- Four markers are matched as prefixes ('InCompletion''s header has a
+-- Most markers are matched as prefixes ('InCompletion''s header has a
 -- variable tail: @\"[subagent \" <> sid <> \" completed] status=…\"@).
 -- 'InIdleWake''s marker is the entire message, so it is matched exactly —
 -- which is why the wake text had to change from a bare @\".\"@: matching
--- @\".\"@ exactly would also hide a human who typed a single dot.
+-- @\".\"@ exactly would also hide a human who typed a single dot. A
+-- checkpoint is recognised by its bracket at both ends.
 classifyInjected :: Text -> Maybe Injection
 classifyInjected t
   | t == injectionMarker InIdleWake = Just InIdleWake
+  | checkpointOpenLine `T.isPrefixOf` t
+  , checkpointCloseLine `T.isSuffixOf` t = Just InCompactionCheckpoint
   | otherwise = case [ i | i <- injectionMarkers, matches i ] of
       (i : _) -> Just i
       []      -> Nothing
   where
     matches InIdleWake = False  -- exact-match only, handled above
+    matches InCompactionCheckpoint = False  -- handled above
     matches i          = injectionMarker i `T.isPrefixOf` t
 
 -- | Is this text one the harness wrote?

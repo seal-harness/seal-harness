@@ -278,7 +278,7 @@ import qualified Seal.Transcript.ConvIndexReadSpec
 import qualified Seal.Agent.ImagesSpec
 import qualified Seal.Agent.StreamTimeoutSpec
 
-import qualified Seal.Agent.ContextTruncationSpec
+import qualified Seal.Agent.ContextUsageSpec
 import qualified Seal.Agent.ContextCompactionSpec
 import qualified Seal.Agent.ContextWarningSpec
 import qualified Seal.ISA.DispatchSpec
@@ -616,7 +616,7 @@ specs = do
   Seal.Agent.ImagesSpec.spec
   Seal.Agent.StreamTimeoutSpec.spec
 
-  Seal.Agent.ContextTruncationSpec.spec
+  Seal.Agent.ContextUsageSpec.spec
   Seal.Agent.ContextCompactionSpec.spec
   Seal.Agent.ContextWarningSpec.spec
   Seal.ISA.DispatchSpec.spec

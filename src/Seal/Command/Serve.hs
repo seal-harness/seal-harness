@@ -33,6 +33,7 @@ import Network.HTTP.Client.TLS
 import Network.TLS (ClientParams (..), Shared (..), defaultParamsClient)
 import System.Directory (doesFileExist)
 import System.IO (hIsTerminalDevice, stderr)
+import System.Posix.Process (getParentProcessID, getProcessGroupID, getProcessID)
 import System.Posix.Unistd (getSystemID, nodeName)
 import System.X509 (getSystemCertificateStore)
 
@@ -73,7 +74,7 @@ import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Command.Model (mkModelTranscriptWriter)
 import Seal.Command.Registry (CoreCommandDeps (..), coreCommandSpecs)
 import Seal.Command.Repo (RepoTestSeam (..))
-import Seal.Command.Shutdown (handleServeInterrupt)
+import Seal.Command.Shutdown (handleServeInterrupt, installSigtermReporter)
 import Seal.Command.Stop (mkStopTranscriptWriter)
 import Seal.Command.Spec (mkRegistry)
 import Seal.Gateway.Attachments (newAttachmentStore)
@@ -195,6 +196,14 @@ runServeMain autonomy mCliStaticDir noEnrollToken logger = do
   -- Filled in once the backends exist; 'Nothing' means an interrupt landed
   -- during startup, before there was a runtime to report on.
   runtimeRef <- newIORef Nothing
+  pid <- getProcessID
+  pgid <- getProcessGroupID
+  ppid <- getParentProcessID
+  logIO logger DebugS
+    (ls ("[serve] pid=" <> T.pack (show (fromIntegral pid :: Int))
+         <> " pgid=" <> T.pack (show (fromIntegral pgid :: Int))
+         <> " ppid=" <> T.pack (show (fromIntegral ppid :: Int))))
+  installSigtermReporter logger runtimeRef
   runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef
     `catch` handleServeInterrupt logger runtimeRef
 

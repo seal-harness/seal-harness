@@ -506,3 +506,4 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       threadDelay 100000
       events <- readIORef ref
       [ keysOf payload | BeActivity _ payload <- events ] `shouldSatisfy` all (== ["kind"])
+

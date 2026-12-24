@@ -64,11 +64,11 @@ spec = describe "Seal.Agent.Injection" $ do
         \limit. Continue exactly where you left off. Do not restart or \
         \repeat prior text. Finish the answer directly.]"
 
-    it "pins the truncation notice" $
-      injectionMarker InTruncationNotice `shouldBe`
-        "[System: Older conversation context was truncated to fit the \
-        \model's context window. Some earlier messages are no longer \
-        \available.]"
+    it "pins the conversation checkpoint opener and closer" $ do
+      checkpointOpenLine `shouldBe` "[harness: conversation checkpoint \8212 "
+      checkpointCloseLine `shouldBe`
+        "[harness: end conversation checkpoint \8212 continue from it above; \
+        \do not repeat work it records as done.]"
 
     it "pins the subagent-completion prefix" $
       injectionMarker InCompletion `shouldBe` "[subagent "
@@ -95,7 +95,7 @@ spec = describe "Seal.Agent.Injection" $ do
 
 allInjections :: [Injection]
 allInjections =
-  [ InContinuation, InTruncationNotice, InCompletion
+  [ InContinuation, InCompactionCheckpoint, InCompletion
   , InSkillFollowUp, InIdleWake ]
 
 -- A newtype wrapper keeps the 'Arbitrary' instance non-orphan and local to
