@@ -29,6 +29,18 @@
   out entirely), which is safe because the value is redacted before the row is
   ever written.
 
+  **The reply the model sends is scrubbed too, not just the file.** The agent
+  loop delivers its final answer to the human on a second route — the
+  `aeOnStop`/`ccSend` hooks — which no redaction touched. A sub-agent's worker
+  captures that copy as the summary it reports to its parent, so a value the
+  model read and then echoed into its own reply landed in the *parent's*
+  `agent-completions.jsonl` and then in the parent's `conversation.jsonl`,
+  after the child's own transcript had already been cleaned. The copy that
+  leaves the loop is now scrubbed with the same values, so what the parent is
+  told is clean as well. (A value the model echoes into its own prose is still
+  only scrubbed where it is *delivered or written* — issue #127 tracks the
+  general case.)
+
 * **Delegated sessions now honour `config.toml`.** An agent session you hand
   off (or one an agent spawns) used to run on baked-in loop limits — 90 turns,
   3 model retries, a 1-second first retry — no matter what the file said, so a
