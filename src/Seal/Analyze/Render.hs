@@ -28,13 +28,15 @@ import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Char (isDigit)
 import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime, defaultTimeLocale, diffUTCTime, formatTime)
 import Numeric (showFFloat)
 
-import Seal.Analyze.Context (ContextResult (..))
+import Seal.Analyze.Context (CalibRow (..), ContextResult (..), KindRow (..), LoopHealth (..), MsgRow (..), TruncRow (..))
 import Seal.Analyze.Types
-  ( Category (..), ProfileRow (..), categoryText, csvNeutralise, renderDuration )
+  ( Category (..), ProfileRow (..), blockTagText, categoryText
+  , csvNeutralise, messageRoleText, renderDuration )
 
 -- | Per-source figures for the header.
 data SourceSummary = SourceSummary
@@ -146,16 +148,16 @@ percentile k xs =
 
 -- | Render the whole text report.
 renderReport :: ReportInput -> Text
-renderReport ri = T.unlines . concat $
-  [ headerSection ri
-  , categorySection ri
-  , opcodeSection ri
-  , programSection ri
-  , slowestSection ri
-  , repoSection ri
-  , subAgentSection ri
-  , qualitySection ri
-  ]
+renderReport ri = T.unlines $
+     concat [ headerSection ri
+            , categorySection ri
+            , opcodeSection ri
+            , programSection ri
+            , slowestSection ri
+            , repoSection ri
+            , subAgentSection ri ]
+  <> concatMap (contextSections ri) (riContexts ri)
+  <> qualitySection ri
 
 -- ── §1 header ───────────────────────────────────────────────────────────
 
@@ -289,6 +291,317 @@ subAgentSection ri
     distinct = distinctOfSorted [ fromMaybe "" (prParent r) | r <- subs ]
     totalFor sid = sum [ prDurationMs r | r <- subs, prParent r == Just sid ]
 
+-- ── §9 Context ──────────────────────────────────────────────────────────
+
+-- | The three new sections for one source (design §5.1 §9-§11): context,
+-- truncation, loop health. Each heading repeats the source id.
+contextSections :: ReportInput -> (Text, ContextResult) -> [Text]
+contextSections ri (sourceId, ctx) =
+     contextSection ri sourceId ctx
+  <> truncationSection ri sourceId ctx
+  <> loopHealthSection ri sourceId (ctxLoopHealth ctx)
+
+-- | §9 Context — the block-kind table, the growth curve, the largest
+-- messages, and the calibration.
+contextSection :: ReportInput -> Text -> ContextResult -> [Text]
+contextSection ri sourceId ctx =
+  kindLines
+  <> shareLine
+  <> growthLines
+  <> largestLines
+  <> calibrationLines
+  where
+    kinds = ctxKinds ctx
+    totalEst = sum (map krEstTokens kinds)
+    messages = ctxMessages ctx
+
+    kindLine kr = pad 20 (krName kr)
+      <> pad 12 (maybe "\8212" (grouped . show) (krBytes kr))
+      <> pad 12 (grouped (show (krEstTokens kr)))
+      <> if totalEst > 0 then pct1 (krEstTokens kr) totalEst else "\8212"
+
+    kindLines =
+      [ "context — how the conversation grew  (" <> sourceId <> ")"
+      , pad 20 "block kind" <> pad 12 "bytes" <> pad 12 "est tokens" <> "share" ]
+      <> map kindLine kinds
+      <> [ pad 20 "total (est tokens)" <> pad 40 "" <> grouped (show totalEst)
+         , "  share = est tokens \247 total;  \8212 = no byte span (system, tool definitions)"
+         ]
+
+    -- The root-cause line: the kind the estimate over-counts (finding 37, 78)
+    -- — named as the largest *non-tool-result* kind when there is one.
+    shareLine =
+      case [ kr | kr <- kinds, krName kr == "thinking", krEstTokens kr > 0 ] of
+        (kr : _) | totalEst > 0 ->
+          [ "  thinking is " <> pct1 (krEstTokens kr) totalEst
+              <> " of the estimate \8212 a kind the estimate counts that the"
+              <> " provider path may drop" ]
+        _ -> []
+
+    -- The growth curve: message index, estimate, first-truncation marker.
+    -- Bounded by --top with "... N more in the CSV" (finding 35, 40).
+    firstTruncMsg = case [ trConvLen t | t <- ctxTruncations ctx, trTruncated t ] of
+      (n : _) -> Just n
+      []      -> Nothing
+    curveRows =
+      [ (mrIndex m, cumEst (mrIndex m), Just (mrIndex m) == firstTruncMsg)
+      | m <- messages ]
+    topN = riTop ri
+    -- Always keep the first row, the last row and the first-truncation row;
+    -- stride-sample the rest to at most --top (findings 35, 40, 97).
+    shownCurve = if topN <= 0 then [] else anchoredSample topN curveRows
+    remainingCurve = length curveRows - length shownCurve
+    growthLines
+      | null curveRows = []
+      | otherwise =
+          [ ""
+          , "  growth   (estimated tokens in the conversation; message = 0-based conversation line)"
+          , pad 10 "message" <> "est tokens" ]
+          <> [ pad 10 (tshow idx) <> grouped (show est)
+                 <> (if first then "   \8592 first truncation" else "")
+             | (idx, est, first) <- shownCurve ]
+          <> [ "  \8230 " <> grouped (show remainingCurve) <> " more in the CSV"
+             | remainingCurve > 0 ]
+
+    -- cumulative estimate at a message index (a scan, not recomputation)
+    cumEst k = sum [ mrEstTokens m | m <- messages, mrIndex m <= k ]
+
+    -- largest messages by estimate, bounded by --top (finding 47)
+    largestShown = if topN <= 0 then [] else take topN (sortOn (Down . mrEstTokens) messages)
+    largestLines
+      | null messages = []
+      | otherwise =
+          [ ""
+          , "  largest messages"
+          , pad 8 "#idx" <> pad 12 "role" <> pad 32 "blocks"
+              <> pad 12 "bytes" <> "est tokens" ]
+          <> [ pad 8 (tshow (mrIndex m))
+                 <> pad 12 (messageRoleText (mrRole m))
+                 <> pad 32 (T.intercalate "," (map blockTagText (mrBlocks m)))
+                 <> pad 12 (grouped (show (mrBytes m)))
+                 <> grouped (show (mrEstTokens m))
+             | m <- largestShown ]
+          <> [ "  \8230 " <> grouped (show (length messages - length largestShown))
+                 <> " more in the CSV"
+             | length messages > length largestShown ]
+
+    -- the calibration table: first + last + first-truncation + sampled starts
+    calib = ctxCalibration ctx
+    calibrationLines
+      | null calib = []
+      | otherwise =
+          [ ""
+          , "  estimate vs recorded"
+          , "    ratio = loop estimate \247 provider count, computed here;"
+              <> " full = the untruncated estimate for this request;"
+              <> " over-est. marks a ratio above 1.25x"
+          , calibrationSummary calib
+          , pad 10 "request" <> pad 8 "trunc" <> pad 12 "estimate"
+              <> pad 12 "full" <> pad 12 "recorded" <> "ratio" ]
+          <> [ pad 10 (tshow (crRequest c)) <> pad 8 (if crTruncated c then "yes" else "no")
+                 <> pad 12 (grouped (show (crEstimate c)))
+                 <> pad 12 (grouped (show (crFull c)))
+                 <> pad 12 (grouped (show (crRecorded c)))
+                 <> ratioText (crRatio c)
+                 <> (if crRatio c > 1.25 then "  \8592 over-est." else "")
+             | c <- calibShown ]
+          <> [ "  \8230 " <> grouped (show (length calib - length calibShown))
+                 <> " more in the CSV"
+             | length calib > length calibShown ]
+
+    calibShown =
+      if topN <= 0 then []
+      else firstLastPlusSampled topN calib
+
+-- | Keep the first and last rows, plus the row where the flag is true, plus
+-- at most @n@ stride-sampled others. Order preserved.
+anchoredSample :: Int -> [(Int, Int, Bool)] -> [(Int, Int, Bool)]
+anchoredSample n rows
+  | n <= 0 = []
+  | length rows <= n = rows
+  | otherwise =
+      let k = length rows
+          must = [ r | (i, r) <- zip [0 :: Int ..] rows
+                     , i == 0 || i == k - 1 || third r ]
+          rest = [ r | (i, r) <- zip [0 :: Int ..] rows
+                     , i /= 0, i /= k - 1, not (third r) ]
+          step = max 1 (length rest `div` max 1 (n - length must))
+          sampled = take (max 0 (n - length must)) (every step rest)
+      in pick rows (must <> sampled)
+  where
+    third (_, _, f) = f
+    every _ [] = []
+    every st (x : xs) = x : every st (drop st xs)
+    -- keep input order
+    pick allRows keep = [ r | r <- allRows, r `elem` keep ]
+
+-- | The §9 calibration summary (design §5.1 §9, finding 134): every number
+-- computed from the @CalibRow@ list (the same rows the calibration table is
+-- drawn from, before its --top sampling).
+calibrationSummary :: [CalibRow] -> Text
+calibrationSummary calib =
+  let recorded = [ c | c <- calib, crRecorded c > 0 ]
+      ratio = crRatio
+      med xs = case sortOn id xs of
+        [] -> 0
+        ys -> ys !! (length ys `div` 2)
+      untrunc = [ ratio c | c <- recorded, not (crTruncated c) ]
+      trunc = [ ratio c | c <- recorded, crTruncated c ]
+      overCount = length [ () | c <- recorded, ratio c > 1.25 ]
+      fmt r = T.pack (showFFloat (Just 2) r "") <> "x"
+      -- the highest-ratio row among the truncated ones (a real maximum, not
+      -- the first truncated row)
+      highestTrunc = case [ c | c <- recorded, crTruncated c ] of
+        [] -> Nothing
+        cs -> Just (foldr1 (\a b -> if crRatio a >= crRatio b then a else b) cs)
+  in "    " <> T.intercalate "; "
+       [ "untruncated requests " <> fmt (minimum' untrunc) <> " \8594 "
+           <> fmt (maximum' untrunc) <> " (median " <> fmt (med untrunc) <> ")"
+       | not (null untrunc) ]
+     <> "  " <> (case highestTrunc of
+           Just c -> "highest truncated " <> fmt (ratio c) <> " at request "
+                       <> tshow (crRequest c) <> "; "
+           Nothing -> "")
+     <> (if null trunc then "" else
+           "after truncation ~" <> fmt (med trunc)
+             <> " (median " <> fmt (med trunc) <> "); ")
+     <> grouped (show overCount) <> " of " <> grouped (show (length recorded))
+       <> " requests with a recorded count (of " <> grouped (show (length calib))
+       <> " total) above 1.25x"
+  where
+    minimum' xs = foldr min (case xs of (x : _) -> x; [] -> 0) xs
+    maximum' xs = foldr max (case xs of (x : _) -> x; [] -> 0) xs
+
+-- | The first and last rows, plus at most @n@ stride-sampled others.
+firstLastPlusSampled :: Int -> [a] -> [a]
+firstLastPlusSampled n xs
+  | n <= 0 = []
+  | length xs <= n = xs
+  | otherwise =
+      let k = length xs
+          step = max 1 (k `div` max 1 (n - 2))
+          picked = take (n - 2) [ x | (i, x) <- zip [0 ..] xs, i `mod` step == 0
+                                    , i /= 0, i /= k - 1 ]
+      in take 1 xs <> picked <> [last xs]
+
+-- | §10 Truncation — count/%, the first occurrence's figures, the bounded
+-- occurrence list, and the four nil states (design §5.1 §10).
+truncationSection :: ReportInput -> Text -> ContextResult -> [Text]
+truncationSection ri sourceId ctx
+  -- precedence: "no request could be replayed" wins over "window not recorded"
+  | ctxAbsentConv ctx = heading <> [ "  unknown — no conversation.jsonl (context sections omitted)" ]
+  | null ts = heading <> [ "  unknown — no request could be replayed" ]
+  | unknownWindow = heading <> [ "  unknown — model window not recorded      (window \8212)" ]
+  | truncatedCount == 0 = heading <> [ "  none — every request fit its budget" ]
+  | otherwise =
+      heading
+      <> [ "  truncated: " <> grouped (show truncatedCount) <> " of "
+             <> grouped (show total) <> " requests (" <> pct1 truncatedCount total <> ")" ]
+      <> firstFigure firstT
+      <> occurrenceList ts
+  where
+    heading = [ "truncation  (" <> sourceId <> ")" ]
+    topN = riTop ri
+    ts = ctxTruncations ctx
+    total = length ts
+    truncatedCount = length [ t | t <- ts, trTruncated t ]
+    unknownWindow = all (\t -> trWindow t <= 0) ts
+    firstT = case [ t | t <- ts, trTruncated t ] of
+      (t : _) -> Just t
+      []      -> Nothing
+    firstFigure Nothing = []
+    firstFigure (Just t) =
+      [ "  first at request #" <> tshow (trRequest t)
+          <> " (message index " <> tshow (trConvLen t) <> ")"
+      , "    window         " <> (if trWindow t <= 0 then "\8212" else grouped (show (trWindow t)))
+      , "    budget         " <> maybe "\8212" (grouped . show) (trBudget t)
+      , "    estimate       " <> grouped (show (trEstimate t))
+      , "    kept           the last " <> tshow (trKept t) <> " of "
+          <> grouped (show (trConvLen t)) <> " ("
+          <> grouped (show (trDropped t)) <> " dropped from the head)"
+      ]
+    occurrenceList ts'
+      | topN <= 0 = []
+      | otherwise =
+          let truncs = [ t | t <- ts', trTruncated t ]
+              shown = take topN truncs
+          in [ ""
+             , "  occurrences   (first " <> tshow (length shown) <> " of "
+                 <> grouped (show (length truncs)) <> "; full series in the CSV)"
+             , pad 10 "request" <> pad 18 "message index" <> "messages dropped" ]
+             <> [ pad 10 (tshow (trRequest t)) <> pad 18 (tshow (trConvLen t))
+                    <> grouped (show (trDropped t))
+                | t <- shown ]
+             <> [ "  \8230 " <> grouped (show (length truncs - length shown))
+                    <> " more in the CSV"
+                | length truncs > length shown ]
+
+-- | §11 Loop health (design §5.1 §11): the derived cap value, the capped-turn
+-- index list bounded by @--top@, the per-opcode repeat table, failed calls.
+loopHealthSection :: ReportInput -> Text -> LoopHealth -> [Text]
+loopHealthSection ri sourceId lh
+  | null (lhMaxTurns lh) && null (lhRepeats lh) && null (lhFailedByOp lh) =
+      [ "loop health  (" <> sourceId <> ")"
+      , "  none — no cap hit, no repeated calls, no failed calls" ]
+  | otherwise =
+      [ "loop health  (" <> sourceId <> ")" ]
+      <> cappedTurns
+      <> repeatLines
+      <> failedLines
+  where
+    topN = riTop ri
+    cappedTurns
+      | null (lhMaxTurns lh) = []
+      | otherwise =
+          let shown = if topN <= 0 then [] else take topN (lhMaxTurns lh)
+              more = length (lhMaxTurns lh) - length shown
+              cap = maybe "" (\c -> " (" <> tshow c <> "-turn cap)") (lhCapValue lh)
+          in [ "  turns hitting the turn cap" <> cap <> ": "
+                 <> grouped (show (length (lhMaxTurns lh)))
+                 <> (if null shown then ""
+                     else "   (at message index "
+                            <> T.intercalate ", " (map tshow shown)
+                            <> (if more > 0 then ", \8230 " <> tshow more <> " more" else "")
+                            <> ")") ]
+    repeatLines
+      | null (lhRepeats lh) = []
+      | otherwise =
+          [ "  repeated calls: " <> grouped (show (lhRepeatExtra lh))
+              <> " beyond the first occurrence"
+          , pad 16 "opcode" <> pad 14 "invocations" <> "redundant" ]
+          <> [ pad 16 op <> pad 14 (tshow inv) <> tshow redundant
+             | (op, inv, redundant) <- lhRepeats lh ]
+          <> [ "  (redundant = invocations \8722 distinct inputs; an aggregate)" ]
+    failedLines
+      | null (lhFailedByOp lh) = []
+      | otherwise =
+          [ "  failed calls: " <> grouped (show (sum (map snd (lhFailedByOp lh))))
+          , pad 16 "opcode" <> "count" ]
+          <> [ pad 16 op <> tshow n | (op, n) <- lhFailedByOp lh ]
+
+ratioText :: Double -> Text
+ratioText r = T.pack (showFFloat (Just 1) r "x")
+
+pct1 :: Int -> Int -> Text
+pct1 part whole =
+  T.pack (showFFloat (Just 1) (100 * fromIntegral part / fromIntegral whole :: Double) "")
+    <> "%"
+
+-- | Thousands separators: @1234567@ → @1,234,567@. A non-digit string is
+-- returned as-is.
+grouped :: String -> Text
+grouped s = case s of
+  ('-' : rest) | not (null rest), all isDigit rest -> "-" <> commas rest
+  _ | not (null s), all isDigit s -> commas s
+  _ -> T.pack s
+  where
+    -- 1234567 → 1,234,567: reverse, group by 3, reverse, join.
+    commas d =
+      let chunks = chunksOf3 (reverse d)
+      in T.intercalate "," (map (T.pack . reverse) (reverse chunks))
+    chunksOf3 [] = []
+    chunksOf3 xs = let (h, t) = splitAt 3 xs in h : chunksOf3 t
+
 -- ── §8 data quality ─────────────────────────────────────────────────────
 
 qualitySection :: ReportInput -> [Text]
@@ -343,7 +656,10 @@ renderCsvBuilder ri = headerRow <> foldMap rowBuilder (riRows ri)
       [ "source", "session_id", "parent_session_id", "turn", "seq"
       , "category", "opcode", "program", "repo", "machine", "model"
       , "start_ts", "end_ts", "duration_ms", "ok", "tokens_in"
-      , "tokens_out", "stop_reason" ]
+      , "tokens_out", "stop_reason"
+      , "message_index", "message_role", "message_blocks", "message_bytes"
+      , "message_tokens", "ctx_estimate", "ctx_window", "ctx_budget"
+      , "ctx_truncated", "ctx_kept" ]
 
     rowBuilder r = csvRow
       [ prSource r
@@ -364,6 +680,16 @@ renderCsvBuilder ri = headerRow <> foldMap rowBuilder (riRows ri)
       , maybe "" tshow (prTokensIn r)
       , maybe "" tshow (prTokensOut r)
       , fromMaybe "" (prStop r)
+      , maybe "" tshow (prMessageIndex r)
+      , maybe "" messageRoleText (prMessageRole r)
+      , maybe "" (T.intercalate "," . map blockTagText) (prMessageBlocks r)
+      , maybe "" tshow (prMessageBytes r)
+      , maybe "" tshow (prMessageTokens r)
+      , maybe "" tshow (prCtxEstimate r)
+      , maybe "" tshow (prCtxWindow r)
+      , maybe "" tshow (prCtxBudget r)
+      , maybe "" (\b -> if b then "true" else "false") (prCtxTruncated r)
+      , maybe "" tshow (prCtxKept r)
       ]
 
 -- | One CSV row: neutralise each cell, quote per RFC 4180, terminate with a

@@ -97,6 +97,7 @@ data LoopHealth = LoopHealth
   , lhRepeats     :: ![(Text, Int, Int)] -- ^ (opcode, invocations, redundant)
   , lhRepeatExtra :: !Int                -- ^ invocations beyond the first, all opcodes
   , lhFailedByOp  :: ![(Text, Int)]      -- ^ (opcode, count)
+  , lhCapValue    :: !(Maybe Int)        -- ^ the derived turn cap (requests in a capped turn)
   } deriving stock (Eq, Show)
 
 emptyLoopHealth :: LoopHealth
@@ -105,6 +106,7 @@ emptyLoopHealth = LoopHealth
   , lhRepeats = []
   , lhRepeatExtra = 0
   , lhFailedByOp = []
+  , lhCapValue = Nothing
   }
 
 -- | Everything the context analysis computes for one source.
@@ -333,8 +335,24 @@ loopHealthOf entries = LoopHealth
   , lhRepeats = repeats
   , lhRepeatExtra = sum [ redundant | (_, _, redundant) <- repeats ]
   , lhFailedByOp = failed
+  , lhCapValue = capValue
   }
   where
+    -- the turn cap: the number of requests in a capped turn (between its
+    -- turn-start and the max_turns response). Nothing when no turn capped.
+    capValue = case [ requestsInCappedTurn i | (i, e) <- zip [0 ..] entries
+                                            , erKind e == EKResponse
+                                            , outcomeIs e == Just "max_turns" ] of
+      (n : _) -> Just n
+      []      -> Nothing
+    requestsInCappedTurn i =
+      let before = reverse (take i entries)
+          fromStart = takeWhile (not . isTurnStart) before
+          turnStart = take 1 (dropWhile (not . isTurnStart) before)
+      in length [ () | e <- turnStart <> reverse fromStart, erKind e == EKRequest ]
+    isTurnStart e = erKind e == EKRequest && erJust (erEnvelope e)
+    erJust (Just _) = True
+    erJust Nothing = False
     maxTurns = [ erConvLen e | e <- entries, erKind e == EKResponse
                              , outcomeIs e == Just "max_turns" ]
     invocations = [ (op, input) | e <- entries, erKind e == EKHarness
