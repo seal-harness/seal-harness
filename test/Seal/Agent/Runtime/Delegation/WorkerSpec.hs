@@ -935,6 +935,39 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
                      pure (ChildWorkerOutcome Nothing CerError 0 0 (Just childSid))
             assertion paths childSid
 
+        -- Same turn, but with a caller-chosen final answer, and the worker's
+        -- outcome handed back. The final answer is what the loop delivers to
+        -- the parent as the child's summary, so it is the value under test.
+        withChildTurnEchoing :: Opcode -> Value -> Text -> IO ChildWorkerOutcome
+        withChildTurnEchoing op input finalText =
+          withSystemTempDirectory "seal-child-secret" $ \tmp -> do
+            let childSid = mkSystemSessionId "child"
+            anchorRef <- newIORef Nothing
+            lineageRef <- newIORef Nothing
+            deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
+            providerRef <- newIORef
+              [ CompletionResponse
+                  [ CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE") input ]
+                  StopToolUse
+                  (Usage 0 0)
+              , CompletionResponse [CbText finalText] StopEnd (Usage 0 0)
+              ]
+            let deps = deps0
+                  { dwdResolveProvider = \_def ->
+                      pure (Right ( SomeProvider (ScriptProvider providerRef)
+                                 , ModelId "llama3"
+                                 , ChildProviderInfo "test" Nothing Nothing ))
+                  , dwdChildRegistry = \_lineage _def _depth _role _sid
+                                        (_caps :: ChannelCaps) ->
+                      pure (mkRegistry [op])
+                  }
+                task = ChildTask "a1" "use the secret"
+                                Nothing Nothing False Nothing Nothing
+            hooks <- mkHooks
+            mkDelegateWorker deps sampleAgentDef childSid task hooks
+              `catch` \(_e :: SomeException) ->
+                pure (ChildWorkerOutcome Nothing CerError 0 0 (Just childSid))
+
         -- The child's conversation.jsonl as text.
         childConv :: SealPaths -> SessionId -> IO String
         childConv paths childSid =
@@ -984,6 +1017,30 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         conv `shouldNotContain` T.unpack canary
         -- The audit trail survives: which action, which key.
         conv `shouldContain` "GH_TOKEN"
+
+    it "does not carry the vault value into the child's SUMMARY when the model echoes it" $ do
+      -- The leak the transcript redaction does not reach. The writer scrubs
+      -- conversation.jsonl, but the child's final answer is captured for the
+      -- parent from the loop's delivery hook, which sees the model's RAW
+      -- text. A child that reads a secret and writes it into its reply puts
+      -- the plaintext in 'cwoSummary' -- and that summary is what the parent
+      -- is told: it goes into the caller's agent-completions.jsonl and then
+      -- into the caller's conversation.jsonl.
+      let canary = "CANARYchildsummary1234567"
+          secretOp = UntrustedOpcode
+            { uoName = OpName "SECRET_MANAGE"
+            , uoDesc = "test stand-in for SECRET_MANAGE get"
+            , uoInSchema = object []
+            , uoOutSchema = object []
+            , uoAuthorize = const (Right ())
+            , uoRun = \_ -> pure (OpResult [TrpText canary] False (object []))
+            }
+          getInput = object [ "action" .= ("get" :: Text)
+                            , "name"   .= ("GH_TOKEN" :: Text) ]
+      outcome <- withChildTurnEchoing secretOp getInput ("the token is " <> canary)
+      case cwoSummary outcome of
+        Nothing -> pure ()
+        Just s  -> T.unpack s `shouldNotContain` T.unpack canary
 
   describe "mkDelegateWorker handoff repo checkout ordering" $ do
     it "the SETUP_REPO invocation precedes the first request entry" $
