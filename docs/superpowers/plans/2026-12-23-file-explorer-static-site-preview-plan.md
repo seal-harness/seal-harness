@@ -28,14 +28,15 @@ frontend with `tsc`).
 | New `ApiErrorCode` needs the golden file too | `test/golden/gateway/error-codes.json`, pinned by `ApiErrorSpec.hs:36-38` |
 | `gatewayFeatures` is a literal list; the 6 specs referencing it do **not** fail on an entry being added | `Stream.hs:659-660`; `rg -l gatewayFeatures test/` = 6 files, but they compare against `gatewayFeatures` itself (`StreamSpec.hs:121`, `ApiIntegrationSpec.hs:377`) or use `shouldContain` (`ApiSessionsNewSpec.hs:246`, `ApiRepoAuthSpec.hs:375`, `ApiPreambleSpec.hs:159,249`, `ToolResultPreviewSpec.hs:84`) — so the entry lands with no red test; the pin is **new** |
 | `ApiDeps` is constructed in 26 test files (107 lines) | `rg -c ApiDeps test/` |
-| `problemOf` maps every 404 to `missing` | `problem.ts:21` (the `off` branch is `:15-16`) |
+| `problemOf` maps every 404 to `missing` | `problem.ts:21` (the `off` branch is `:16-17`, reading a message that starts `file explorer disabled`) |
 | `ApiError` already carries `code?` | `client.ts:18`, `:55` |
 | `useFeature(name)` reads the live feature list | `ui/bind/live.tsx:19-21` |
 | `FilesPage` step computation and file/site precedence | `FilesPage.tsx:60`, `:61-72` |
 | `FileView`'s `h2` has no `tabIndex` today | `FileView.tsx:87` |
 | `seal.css` hover/active key on `:not([disabled])` only | `seal.css:95-96` |
 | `.editor-body` is already `position: relative` | `seal.css:236` |
-| `adFileExplorerEnabled` is checked first on file routes | `API.hs:4560` area (`handleFilesList`) |
+| `adFileExplorerEnabled` is checked first on file routes | `API.hs:4560`, `:4609`, `:4648`, `:4754`, `:4780`, `:4820` (`if not (adFileExplorerEnabled deps) then 403`) |
+| **The explorer's gate today is `file_explorer_enabled` alone** | `Serve.hs:868` (`fromMaybe True (gcFileExplorerEnabled gwCfg)`) → `Serve.hs:962` `adFileExplorerEnabled`. The 2026-11-08 design's `allow_remote_file_explorer` non-loopback opt-in (`docs/superpowers/specs/2026-11-08-file-explorer.md:124-135`) was **never implemented** — `rg allow_remote_file_explorer src test config` is empty, and `mkFailClosedFileExplorer` has no caller outside its own module (only the comment at `Serve.hs:866`). So the preview inherits the flag that exists and adds **no** new gate — see the note below |
 | `mkFileExplorer` is built before `ApiDeps` at boot | `Serve.hs:887-891`, `:895` |
 
 ## File-scope discipline
@@ -80,7 +81,7 @@ Depends on: none. File scope: the new module + its spec + the cabal wiring.
   - **the iframe `sandbox` literal** `"allow-scripts allow-popups"` is pinned
     **on the TS side**, not here: `SitePreview.test.tsx` reads
     `ui/files/SitePreview.tsx` with `readFileSync` and asserts the literal (the
-    precedent is `frontend/src/styles/tokens.test.ts:1,26`). A Haskell constant
+    precedent is `frontend/src/styles/tokens.test.ts:1,29`). A Haskell constant
     cannot be imported by TypeScript, so do not export one.
 - Run `make test`, record the failures, commit the RED test with that message.
 
@@ -156,10 +157,30 @@ Depends on: U1. File scope: see the table — the compiler names the `ApiDeps` f
    regenerated so `ApiErrorSpec.hs:36-38` passes; the mint's 404 uses
    `errJsonCode status404 ErrSiteNoIndex`.
 
+**Note — the explorer's gate is `file_explorer_enabled`, and that is the gate
+the preview inherits. Do not add a loopback check.** The requirements' "or the
+gateway behind a non-loopback address without opt-in"
+(`requirements:91-93`) describes the 2026-11-08 explorer design's
+`allow_remote_file_explorer` opt-in
+(`docs/superpowers/specs/2026-11-08-file-explorer.md:124-135`), which was
+**never implemented** — `rg allow_remote_file_explorer src test config` is
+empty, and `mkFailClosedFileExplorer` has no caller outside its own module (the
+comment at `Serve.hs:866` is the only mention). The preview adds no gate and
+widens nothing: a non-loopback gateway with the flag at its default already
+serves the whole explorer today. Closing that pre-existing gap is a separate
+issue; this plan records it rather than fixing it.
+
 **RED**
-- `ApiFilesSiteSpec`: mint 200 / `site_no_index` 404 (code in body) /
-  `blocked_path` 403 / disabled 403 JSON with the `file explorer disabled` prefix
-  / DELETE 204 idempotent / unknown token 404;
+- `ApiFilesSiteSpec`: mint 200 (and its body carries `siteId`, `root` **and
+  `warning`**) / `site_no_index` 404 (code in body) / `blocked_path` 403 /
+  disabled 403 JSON with the `file explorer disabled` prefix / DELETE 204
+  idempotent / unknown token 404; **the mint's input edges** — a missing, empty
+  or non-string `root` → 400; **every `SiteMintErr` mapped** — `SiteDisabled` →
+  the 403 JSON, `SiteNotADirectory` → 400, `SiteBlocked` → 403 `blocked_path`,
+  `SiteNoIndex` → the 404 code, `SiteReadFailed` → 502 (a fail-closed explorer
+  answers `FeDisabled` on every call, so a gateway with the explorer switched
+  off by a **non-loopback** bind reaches this path too — the flag, not a
+  separate loopback check, is what carries it: see the note below);
 - `AccessControlSpec`: a GET of the site path is `AuthAllow` in `AccessPasskey`;
   a POST or DELETE of it is not; setup mode refuses it;
 - `DispatchRoutesSpec`: the Rest shadowing case (a hypothetical literal arm under
@@ -213,7 +234,9 @@ Depends on: U2. File scope: `FileExplorer.hs`, `API.hs`, `SitePreview.hs`, the 3
 - `ApiFilesSiteSpec`: the 301 for a directory (`about` → `about/`), the
   `about/` literal URL → `about/index.html`, `FeNotFound` → 404 message page,
   unknown token → the message page (not raw `text/plain`), a blocked name → the
-  404 message page, an unknown extension → `application/octet-stream` +
+  404 message page, **a symlink → `FeNotConfined` → the 404 message page**
+  (Done-when 4), **`FePermissionDenied` → 403 message page**, **`FeExec` → 502
+  message page**, an unknown extension → `application/octet-stream` +
   `nosniff`, a non-HTML file **larger than one chunk** streams whole,
   `total > siteHtmlCeiling` → 413, no `Content-Disposition`, **`Cache-Control: no-store`
   present on a served file and on a message page**, the escaped
@@ -266,14 +289,17 @@ Depends on: U1-U3 (the routes answer). File scope: see the table.
 - `ui/files/SitePreview.test.tsx`: the round-2 #26 list — **the iframe
   `sandbox` literal `"allow-scripts allow-popups"` asserted by reading
   `SitePreview.tsx` with `readFileSync`** (the precedent is
-  `styles/tokens.test.ts:1,26`; a plain render assertion cannot see a
+  `styles/tokens.test.ts:1,29`; a plain render assertion cannot see a
   source-level literal, and no Haskell constant can cross into TS); strip +
   `role="status"` in every state; the indicator until the first report with the frame mounted
   and cleared by `load`; Back `aria-disabled` + its reason at the root, enabled
   after a link; the scoped CSS reaching the header Back; focus after
   open/Back/Done in slim; minting's Cancel; `no-index` + Back to folders;
   the `failed` branches; the code-based detection; the `outOfSite` overlay
-  naming the href as written, not navigating the frame, a control char refused.
+  naming the href as written, not navigating the frame, a control char refused;
+  **an absolute external link calls `window.open` with `_blank` and `noopener`**
+  (the requirement's "absolute URLs to other sites open in a new browser tab")
+  — asserted against a stubbed `window.open`.
 - `ui/files/FilesPage.test.tsx`: button hidden when `off`; hidden while the
   first listing loads; preview above file; Done restores the file; **a folder
   change closes the preview**; **unmount closes the preview**.
@@ -316,12 +342,28 @@ the PR body **a line per done-when item 1–8** with what was seen, plus **the
 remote machine's OS** (the remote arm branches GNU vs BSD `stat`). Not
 automatable in CI.
 
+**Verification (the checkable artefact — the PR body is the record)**
+The PR's *How this was verified* section carries this table filled in, one row
+per done-when item, a reviewer reads it:
+
+```
+Remote machine: <host, OS>   Site: <path or URL>   Command: make serve
+1 render index.html + css/js/modules/images/fonts — seen: …
+2 relative link; about and about/ → index.html; anchors — seen: …
+3 Back / Done — seen: …
+4 ../, blocked, symlink, missing → Seal's message — seen: …
+5 no cookies/storage, cannot act as the operator — seen: …
+6 no index.html → message — seen: …
+7 explorer disabled → control absent — seen: …
+8 remote over SSH, nothing listening — seen: …
+```
+
 **DoD**
-- [ ] the PR body carries eight lines, one per done-when item 1–8, each saying
-      what was seen (not "looks fine")
-- [ ] the remote machine's OS is recorded
-- [ ] the static site used is a real one, not a fixture
-- [ ] any item the person could not run is named as not run, not implied
+- [ ] the table above is in the PR body, every row filled, none saying "looks fine"
+- [ ] the remote machine's OS is recorded (the remote arm branches GNU vs BSD `stat`)
+- [ ] the site used is a real static site, not a test fixture
+- [ ] any row the person could not run says "not run", not implied
+- [ ] `make check` is green on the pushed commit (the one that was run)
 
 ## Done-when → plan item
 
