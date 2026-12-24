@@ -89,6 +89,19 @@ spec = describe "Seal.Command.Analyze" $ do
         _ -> pure ()
 
 
+  describe "the header line is sanitised (design §8)" $ do
+
+    it "a newline in session.json's model cannot forge a report line" $ do
+      let srcS = Source "e.jsonl" (Just "sid\nData quality: 0 problems") Nothing
+                   (Just "prov") (Just "model\nforged") Nothing (Just "https://user:pw@h/r") [] 0
+          summs = riSources (buildReportInput 15 [srcS] [])
+      case summs of
+        [summ] -> do
+          ssModel summ `shouldBe` Just "model forged"
+          ssSessionId summ `shouldBe` Just "sid Data quality: 0 problems"
+          ssRepo summ `shouldBe` Just "h/r"
+        _ -> expectationFailure ("expected one summary, got " <> show (length summs))
+
   describe "buildReportInput — header counts" $ do
 
     it "counts DISTINCT turns, not rows in turn 1" $ do
@@ -102,7 +115,7 @@ spec = describe "Seal.Command.Analyze" $ do
             { prSource = "e.jsonl", prSessionId = Nothing, prParent = Nothing
             , prTurn = t, prSeq = 0, prCategory = CatModel, prOpcode = Nothing
             , prProgram = Nothing, prRepo = Nothing, prMachine = Nothing
-            , prModel = Nothing, prLabel = Nothing
+            , prModel = Nothing
             , prStart = baseTime, prEnd = baseTime, prDurationMs = 0
             , prOk = True, prTokensIn = Nothing, prTokensOut = Nothing
             , prStop = Nothing }

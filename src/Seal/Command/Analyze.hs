@@ -42,7 +42,7 @@ import System.IO (stderr)
 import Seal.Config.Paths (SealPaths)
 import Seal.Core.Types (sessionIdText)
 import Seal.Analyze.Analyse
-  ( Source (..), analyseSource, decodeEntries )
+  ( Source (..), analyseSource, decodeEntries, sanitizeRepo )
 import Seal.Analyze.Render
   ( Quality (..), ReportInput (..), SourceSummary (..), emptyQuality
   , renderCsvBuilder, renderReport )
@@ -186,13 +186,17 @@ buildReportInput top sources rows = ReportInput
   }
   where
     summarise s = SourceSummary
+      -- Every header field comes from session.json (untrusted input) or from
+      -- argv, and Render prints these verbatim into the report's header line;
+      -- each one is sanitised and bounded here, at its single construction
+      -- point (design §8: every Text field of the report is bounded).
       { ssPath = sanitizeField 512 (srcPath s)
-      , ssSessionId = srcSessionId s
-      , ssParent = srcParent s
-      , ssProvider = srcProvider s
-      , ssModel = srcModel s
-      , ssChannel = srcChannel s
-      , ssRepo = srcRepo s
+      , ssSessionId = sanitizeField 64 <$> srcSessionId s
+      , ssParent = sanitizeField 64 <$> srcParent s
+      , ssProvider = sanitizeField 64 <$> srcProvider s
+      , ssModel = sanitizeField 128 <$> srcModel s
+      , ssChannel = sanitizeField 64 <$> srcChannel s
+      , ssRepo = sanitizeRepo <$> srcRepo s
       , ssSpanMs = spanOf s
       -- Count DISTINCT turn numbers, not rows in turn 1. The old expression
       -- counted every row of turn 1, which printed 318 turns for a 3-turn

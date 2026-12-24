@@ -18,16 +18,17 @@ import Data.Aeson qualified as A
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Maybe (fromMaybe)
 import Data.Time
   ( UTCTime (..), addUTCTime )
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 
 import Seal.Analyze.Analyse
-  ( Source (..), acceptedMachine, analyseSource, classify, decodeEntries
-  , deriveProgram, normaliseRepo, roundedMs )
+  ( Source (..), acceptedMachine, acceptedModel, analyseSource, classify
+  , decodeEntries, deriveProgram, normaliseRepo, sanitizeRepo, roundedMs )
 import Seal.Analyze.Types
-  ( Category (..), ProfileRow (..), boundFor, categoryText, labelBound, mkLabel
+  ( Category (..), ProfileRow (..), boundFor, categoryText
   , renderDuration, sanitizeField )
 import Seal.Providers.Class (StopReason (..))
 import Seal.TestHelpers.Arbitrary ()  -- Arbitrary Text instance
@@ -133,24 +134,10 @@ spec = describe "Seal.Analyze" $ do
       let b' = abs b `mod` 200
       in sanitizeField b' (sanitizeField b' t) == sanitizeField b' t
 
-  describe "Types.mkLabel (operator amendment)" $ do
-
-    it "appends an ellipsis only when the cut bit, staying within 60" $ do
-      let out = mkLabel (T.replicate 100 "x")
-      T.length out `shouldBe` 60
-      T.takeEnd 1 out `shouldBe` "\8230"
-
-    it "leaves a short command unchanged and unmarked" $
-      mkLabel "make check" `shouldBe` "make check"
-
-    it "uses only the first line" $
-      mkLabel "make check\nrm -rf /" `shouldBe` "make check"
-
   describe "Types.boundFor" $ do
 
     it "declares the bounds the design table specifies" $ do
       boundFor "prSource" `shouldBe` 512
-      boundFor "prLabel" `shouldBe` labelBound
       boundFor "prMachine" `shouldBe` 64
 
     it "gives an undeclared field the smallest bound rather than none" $
@@ -271,6 +258,58 @@ spec = describe "Seal.Analyze" $ do
       deriveProgram "FILE_READ" (A.object ["binary" .= ("git" :: Text)])
         `shouldBe` Nothing
 
+    describe "BIN_EXEC tokenisation (test 30b, finding 84)" $ do
+
+      it "takes the first token of a binary containing a header" $
+        deriveProgram "BIN_EXEC"
+          (A.object ["binary" .= ("curl -H \"Authorization: Bearer T\"" :: Text)])
+          `shouldBe` Just "curl"
+
+      it "a plain binary is unchanged" $
+        deriveProgram "BIN_EXEC" (A.object ["binary" .= ("git" :: Text)])
+          `shouldBe` Just "git"
+
+      it "a binary path with a space truncates to the first token (stated)" $
+        deriveProgram "BIN_EXEC"
+          (A.object ["binary" .= ("/Applications/My App/bin/tool" :: Text)])
+          `shouldBe` Just "/Applications/My"
+
+    describe "the secret-shape vectors (test 30d, finding 120)" $ do
+
+      it "a lone assignment is not a program" $
+        deriveProgram "SHELL_EXEC"
+          (A.object ["command" .= ("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG" :: Text)])
+          `shouldBe` Nothing
+
+      it "a quoted assignment with a space is dropped, leaving the program" $
+        deriveProgram "SHELL_EXEC"
+          (A.object ["command" .= ("TOKEN=\"ghp_aaaa bbbb\" curl" :: Text)])
+          `shouldBe` Just "curl"
+
+      it "a single-quoted assignment is dropped too, leaving the program" $
+        deriveProgram "SHELL_EXEC"
+          (A.object ["command" .= ("TOKEN='ghp_aaaa bbbb' curl" :: Text)])
+          `shouldBe` Just "curl"
+
+      it "a BIN_EXEC binary that is a URL loses its userinfo (test 30c)" $
+        deriveProgram "BIN_EXEC"
+          (A.object ["binary" .= ("https://user:pw@host/repo.git" :: Text)])
+          `shouldBe` Just "host/repo"
+
+      it "a tab-delimited header string still takes only the first token" $
+        deriveProgram "BIN_EXEC"
+          (A.object ["binary" .= ("curl\t-H\tAuthorization: Bearer ghp_SECRET" :: Text)])
+          `shouldBe` Just "curl"
+
+      it "the exec row's prProgram never carries the URL password" $ do
+        let e = (harnessOp 0 "BIN_EXEC")
+                  { erMeta = Map.fromList
+                      [ ("op", A.object ["name" .= ("BIN_EXEC" :: Text)])
+                      , ("input", A.object ["binary" .= ("https://user:pw@host/repo.git" :: Text)]) ] }
+            rows = analyseSource (src [e, turnStart 1])
+        T.pack (show rows) `shouldNotSatisfy` T.isInfixOf "pw"
+        map prProgram rows `shouldBe` [Just "host/repo"]
+
   describe "Analyse.normaliseRepo" $ do
 
     it "normalises the three spellings of one repo to the same value" $ do
@@ -287,6 +326,47 @@ spec = describe "Seal.Analyze" $ do
     it "strips userinfo" $
       normaliseRepo "https://user:token@host/o/r"
         `shouldNotSatisfy` T.isInfixOf "token"
+
+  describe "Analyse.normaliseRepo — userinfo table (test 41, finding 121)" $ do
+
+    it "strips userinfo with a '?' inside it (no query-blind truncation)" $ do
+      let out = normaliseRepo "https://user:pa?ss@host/x"
+      out `shouldBe` "host/x"
+
+    it "strips a bare token userinfo" $
+      normaliseRepo "https://tok@host/x" `shouldBe` "host/x"
+
+    it "leaves an SCP-style git@host:org/x#frag intact (no userinfo to strip)" $
+      normaliseRepo "git@host:org/x#frag" `shouldBe` "host/org/x"
+
+    it "leaves https://host/@org/repo intact" $
+      normaliseRepo "https://host/@org/repo" `shouldBe` "host/@org/repo"
+
+    it "strips userinfo before a query credential on the same URL" $ do
+      let out = normaliseRepo "https://user:pw@host/o/r?token=SECRET"
+      out `shouldBe` "host/o/r"
+
+  describe "Analyse.sanitizeRepo (finding 119)" $ do
+
+    it "normalises and bounds at every write site" $ do
+      let long = "https://user:pw@host/" <> T.replicate 400 "a"
+          out = sanitizeRepo long
+      T.length out `shouldSatisfy` (<= 256)
+      out `shouldNotSatisfy` T.isInfixOf "pw"
+
+  describe "Analyse.acceptedModel (test 31, finding 54)" $ do
+
+    it "keeps a real model id" $ do
+      acceptedModel "claude-opus-4-8" `shouldBe` Just "claude-opus-4-8"
+      acceptedModel "deepseek/deepseek-v4.1-flash-1017"
+        `shouldBe` Just "deepseek/deepseek-v4.1-flash-1017"
+
+    it "rejects a non-model string (whitespace, control, leading dash)" $ do
+      acceptedModel "not a model" `shouldBe` Nothing
+      acceptedModel "a\nb" `shouldBe` Nothing
+      acceptedModel "-rm -rf" `shouldBe` Nothing
+      acceptedModel "" `shouldBe` Nothing
+      acceptedModel (T.replicate 200 "x") `shouldBe` Nothing
 
   describe "Analyse.acceptedMachine" $ do
 
@@ -331,6 +411,35 @@ spec = describe "Seal.Analyze" $ do
                     , ("machine", A.String "local") ] }
           rows = analyseSource (src [e, turnStart 1])
       map prMachine rows `shouldBe` [Just "local"]
+
+    it "no exec row carries a command label (finding 85)" $ do
+      let e = (harnessOp 0 "SHELL_EXEC")
+                { erMeta = Map.fromList
+                    [ ("op", A.object ["name" .= ("SHELL_EXEC" :: Text)])
+                    , ("input", A.object ["command" .= ("curl -H \"Authorization: Bearer SECRET\"" :: Text)]) ] }
+          rows = analyseSource (src [e, turnStart 1, response 2 StopEnd])
+      map prProgram rows `shouldBe` [Just "curl", Nothing]
+      -- The secret must not be in the row's Show either.
+      T.pack (show rows) `shouldNotSatisfy` T.isInfixOf "SECRET"
+
+    it "SETUP_REPO's url is normalised and bounded (finding 86)" $ do
+      let longUrl = "https://user:pw@host/" <> T.replicate 400 "a"
+          e = (harnessOp 0 "SETUP_REPO")
+                { erMeta = Map.fromList
+                    [ ("op", A.object ["name" .= ("SETUP_REPO" :: Text)])
+                    , ("input", A.object ["url" .= longUrl]) ] }
+          rows = analyseSource (src [e, turnStart 1, response 2 StopEnd])
+          repos = map prRepo rows
+      -- the row after the SETUP_REPO interval carries the normalised repo
+      last repos `shouldBe` Just ("host/" <> T.replicate 251 "a")
+      T.length (fromMaybe "" (last repos)) `shouldBe` 256
+      -- no userinfo in any row
+      map (T.isInfixOf "pw" . fromMaybe "") repos `shouldBe` [False, False]
+
+    it "a model that is not a model id is blanked (finding 54)" $ do
+      let s1 = (src [turnStart 0, response 1 StopEnd]) { srcModel = Just "not a model" }
+          rows = analyseSource s1
+      map prModel rows `shouldBe` [Nothing]  -- 1 row: request->response
 
     it "marks an absent model outcome as ok — 44 075 responses have none" $ do
       let r = response 1 StopEnd           -- no meta at all

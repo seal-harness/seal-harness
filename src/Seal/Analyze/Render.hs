@@ -238,7 +238,7 @@ slowestSection ri
   | otherwise =
       [ "slowest events"
       , pad 14 "category" <> pad 22 "opcode" <> pad 14 "program"
-          <> pad 12 "duration" <> "label" ]
+          <> pad 12 "duration" <> "at" ]
       <> map line top
       <> [ "" ]
   where
@@ -248,7 +248,7 @@ slowestSection ri
           <> pad 22 (fromMaybe "-" (prOpcode r))
           <> pad 14 (fromMaybe "-" (prProgram r))
           <> pad 12 (renderDuration (prDurationMs r))
-          <> "\8594 " <> fromMaybe "" (prLabel r)
+          <> "\8594 " <> isoTime (prStart r)
 
 -- ── §6 by repo ──────────────────────────────────────────────────────────
 

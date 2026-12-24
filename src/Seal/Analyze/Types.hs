@@ -13,9 +13,6 @@ module Seal.Analyze.Types
   , ProfileRow (..)
   , sanitizeField
   , boundFor
-  , mkLabel
-  , labelBound
-  , labelEllipsis
   , csvNeutralise
   , renderDuration
   ) where
@@ -60,7 +57,6 @@ data ProfileRow = ProfileRow
   , prRepo       :: !(Maybe Text)
   , prMachine    :: !(Maybe Text)
   , prModel      :: !(Maybe Text)
-  , prLabel      :: !(Maybe Text)
   , prStart      :: !UTCTime
   , prEnd        :: !UTCTime
   , prDurationMs :: !Int
@@ -88,31 +84,7 @@ boundFor name = case name of
   "prMachine"   -> 64
   "prModel"     -> 128
   "prStop"      -> 32
-  "prLabel"     -> labelBound
   _             -> 32
-
--- | The label's text bound: 59 characters, so appending the ellipsis yields
--- exactly the frozen 60-character width. Bounding at 60 would let the sanitiser
--- eat the marker.
-labelBound :: Int
-labelBound = 59
-
--- | U+2026 HORIZONTAL ELLIPSIS, appended only when the cut bites.
-labelEllipsis :: Text
-labelEllipsis = "\8230"
-
--- | Build the slowest-events label for an exec row: the command's first line,
--- sanitised, cut to 'labelBound', with the ellipsis appended **after** the cut
--- (never before — the sanitiser would eat it).
---
--- The program is deliberately *not* included: it has its own column, and
--- repeating it would print it twice on every exec row (operator amendment).
-mkLabel :: Text -> Text
-mkLabel raw =
-  let firstLine = T.takeWhile (/= '\n') raw
-      scrubbed  = sanitizeField labelBound firstLine
-      wasCut    = T.length firstLine > labelBound
-  in if wasCut then scrubbed <> labelEllipsis else scrubbed
 
 -- | The one sanitiser. Every @Text@ that leaves the tool passes through it.
 --

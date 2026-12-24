@@ -31,7 +31,6 @@ row cat startSec durMs = ProfileRow
   , prRepo = Nothing
   , prMachine = Nothing
   , prModel = Nothing
-  , prLabel = Nothing
   , prStart = at startSec
   , prEnd = addUTCTime (fromIntegral durMs / 1000) (at startSec)
   , prDurationMs = durMs

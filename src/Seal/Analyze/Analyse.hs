@@ -18,6 +18,8 @@ module Seal.Analyze.Analyse
   , deriveProgram
   , normaliseRepo
   , acceptedMachine
+  , acceptedModel
+  , sanitizeRepo
   , decodeEntries
   , analyseSource
   , Source (..)
@@ -28,6 +30,7 @@ module Seal.Analyze.Analyse
   ) where
 
 import Data.Aeson (Value (..), decode)
+import Data.Char (isAlphaNum, isAscii, isDigit, isSpace)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Lazy qualified as BL
@@ -40,9 +43,8 @@ import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime (..), diffUTCTime)
 
 import Seal.Config.Machines (mkMachineName)
-import Seal.Analyze.Types (Category (..), ProfileRow (..), mkLabel, sanitizeField)
+import Seal.Analyze.Types (Category (..), ProfileRow (..), sanitizeField)
 import Seal.Providers.Class (StopReason (..), Usage (..))
-import Seal.SourceControl.Repo (normalizeRepoUrl)
 import Seal.Transcript.Entries
   ( EntryKind (..), EntryRecord (..) )
 import Seal.Transcript.Origin ()
@@ -133,7 +135,12 @@ classify a b
 -- input is touched, because @SECRET_MANAGE put@ carries a value there.
 deriveProgram :: Text -> Value -> Maybe Text
 deriveProgram opcode input = case opcode of
-  "BIN_EXEC"   -> field "binary"
+  -- Both exec opcodes are tokenised the same way: the FIRST whitespace token
+  -- only. A @binary@ string of @curl -H "Authorization: Bearer T"@ otherwise
+  -- wrote the token into the CSV (design §8, finding 84). A legitimate path
+  -- with a space (@/Applications/My App/bin/tool@) truncates to
+  -- @/Applications/My@ — a stated limitation.
+  "BIN_EXEC"   -> firstToken (stripPrefixes (fieldText "binary"))
   "SHELL_EXEC" -> firstToken (stripPrefixes (fieldText "command"))
   _            -> Nothing
   where
@@ -142,7 +149,6 @@ deriveProgram opcode input = case opcode of
         Just (String s) -> s
         _               -> ""
       _ -> ""
-    field k = let s = fieldText k in if T.null s then Nothing else Just s
 
     -- Peel leading `(`, `cd <arg> &&`/`;`, and `VAR=value` prefixes, then take
     -- the first whitespace-or-metacharacter-delimited token.
@@ -168,29 +174,144 @@ deriveProgram opcode input = case opcode of
                     _ -> ""
            Nothing -> t
 
-    dropAssign t =
-      let (tok, rest) = T.break (== ' ') t
-      in if "=" `T.isInfixOf` tok && not (T.null rest) && T.head (T.strip rest) /= '-'
-           then T.strip rest
-           else t
+    -- A leading @VAR=value@ assignment is not a program. Quote-aware (an
+    -- assignment's value can hold spaces: @TOKEN="ghp_aaaa bbbb" curl@ drops
+    -- the whole assignment, leaving @curl@). A lone assignment has no command
+    -- left: the empty string, so 'firstToken' yields @Nothing@ rather than
+    -- emitting @AWS_SECRET_ACCESS_KEY=wJalr...@ as a program (finding 120).
+    dropAssign t = case dropWhile isAssignWord (shellWords t) of
+        [] -> ""
+        ws -> T.unwords ws
 
+    -- True for one shell word that is an assignment: @NAME=value@ where NAME
+    -- is a shell identifier, and the word is not an option (leading dash).
+    isAssignWord w =
+      let (name, rest) = T.break (== '=') w
+      in not (T.null rest)
+           && not (T.null name)
+           && not ("-" `T.isPrefixOf` name)
+           && T.all (\c -> isAlphaNum c || c == '_') name
+           && not (isDigit (T.head name))
+
+    -- Split on whitespace, keeping a quoted span as part of its word (the
+    -- quotes dropped). Both quote kinds are understood: this is not a shell,
+    -- it is a tokeniser that must not split an assignment whose value has
+    -- spaces (@TOKEN="ghp_aaaa bbbb"@ / @TOKEN='ghp_aaaa bbbb'@ is ONE word).
+    shellWords :: Text -> [Text]
+    shellWords = go
+      where
+        go t = case T.dropWhile isSpace t of
+          "" -> []
+          t' -> let (w, rest) = takeWord t' in w : go rest
+
+        takeWord = scan ""
+          where
+            scan acc s = case T.uncons s of
+              Nothing -> (acc, "")
+              Just (c, rest) | isSpace c -> (acc, rest)
+              Just (q, rest) | q == '"' || q == '\'' ->
+                let (inside, after) = T.breakOn (T.singleton q) rest
+                in if T.null after
+                     then scan (acc <> inside) ""
+                     else scan (acc <> inside) (T.drop 1 after)
+              Just (c, rest) -> scan (T.snoc acc c) rest
+
+    -- The first whitespace-or-metacharacter-delimited token. Quotes are not
+    -- interpreted here — the token is text, so a quoted value cannot smuggle
+    -- a space-delimited secret into the column. A URL token loses its
+    -- userinfo (@https://user:pw@host/repo@ → @host/repo@), because a binary
+    -- given as a URL with a credential must not write it to the CSV
+    -- (finding 120).
     firstToken t =
-      let tok = T.takeWhile (\c -> c /= ' ' && c /= ';' && c /= '&' && c /= '|'
+      let tok = T.takeWhile (\c -> not (isSpace c) && c /= ';' && c /= '&' && c /= '|'
                                  && c /= '(' && c /= ')') (T.strip t)
-      in if T.null tok then Nothing else Just tok
+          safe = if "://" `T.isInfixOf` tok || "@" `T.isInfixOf` tok
+                   then normaliseRepo tok
+                   else tok
+      in if T.null safe then Nothing else Just safe
 
 -- | Normalise a repo URL for comparison and display.
 --
--- Strips at the first @?@ or @#@ first — @normalizeRepoUrl@ alone leaves
--- @?private_token=…@ intact, and @validateRepoUrl@ accepts that shape, so a
--- credential in a query parameter could otherwise reach the CSV — then
--- delegates to the existing, audited normaliser (which removes userinfo).
--- A thin wrapper, deliberately, because two normalisers is what created the
--- bug in the first place.
+-- Three steps, in this order, because each one was wrong before (findings
+-- 87, 121):
+--
+--   1. **Strip userinfo through the LAST @\@@ before the first @/@ of the
+--      pre-@?@ authority.** A naive first-@\@@ strip is inert when the
+--      authority ends at @?@ — @https://user:pa?ss\@host/x@ truncated at the
+--      @?@ first and printed @https://user:pa@. And the last @\@@ matters: a
+--      credential can itself contain an @\@@. @git\@host:org/x#frag@ and
+--      @https://host/\@org/repo@ have no @\@@ before a @/@ and survive intact.
+--   2. Strip the query and fragment (@?@, @#@) — @normalizeRepoUrl@ alone
+--      leaves @?private_token=…@ intact, and @validateRepoUrl@ accepts that
+--      shape, so a credential in a query parameter could reach the CSV.
+--   3. Apply the same normalisation @normalizeRepoUrl@ does (scheme, SCP
+--      colon, trailing @.git@, trailing slash, lowercase) — but without its
+--      blanket @\@@ strip, which would eat a legitimate @\@@ in the path.
+-- A thin wrapper, deliberately: two normalisers is what created the bug in
+-- the first place.
 normaliseRepo :: Text -> Text
 normaliseRepo raw =
-  let noQuery = T.takeWhile (\c -> c /= '?' && c /= '#') (T.strip raw)
-  in normalizeRepoUrl noQuery
+  let stripped = stripUserinfo (T.strip raw)
+      noQuery = T.takeWhile (\c -> c /= '?' && c /= '#') stripped
+  in normalizeRepoKeepingAt noQuery
+
+-- | Drop @userinfo\@@ from the authority: the part before the first @/@
+-- after the scheme, through the LAST @\@@ still in that authority. A URL with
+-- no @\@@ in its authority (@git\@host:org/x#frag@, @https://host/\@org/repo@)
+-- is returned unchanged (its @\@@, if any, is in the path).
+stripUserinfo :: Text -> Text
+stripUserinfo raw =
+  let (scheme, rest) = splitScheme raw
+      (authority, path) = T.breakOn "/" rest
+      (_, afterAt) = T.breakOnEnd "@" authority
+  in if T.null afterAt then raw else scheme <> afterAt <> path
+
+-- | Split @scheme://@ off a URL, as @(prefix, rest)@.
+splitScheme :: Text -> (Text, Text)
+splitScheme t = case T.breakOn "://" t of
+  (pre, rest) | not (T.null rest) -> (pre <> "://", T.drop 3 rest)
+  _ -> ("", t)
+
+-- | @normalizeRepoUrl@ without its blanket @\@@ strip: after 'stripUserinfo'
+-- there is no userinfo left to remove, and an @\@@ in the path
+-- (@https://host/\@org/repo@) is legitimate and must survive (finding 121).
+normalizeRepoKeepingAt :: Text -> Text
+normalizeRepoKeepingAt raw =
+  let t2 = foldr (\s acc -> fromMaybe acc (T.stripPrefix s acc))
+                 (T.strip raw)
+                 [ "https://", "http://", "git://", "ssh://", "file://" ]
+      t4 = case T.breakOn ":" t2 of
+             (host, rest) | not (T.null rest), not (T.any (== '/') host) ->
+               host <> "/" <> T.drop 1 rest
+             _ -> t2
+      stripTail t = T.dropWhileEnd (== '/')
+        (fromMaybe t (T.stripSuffix ".git" (T.dropWhileEnd (== '/') t)))
+  in T.toLower (stripTail t4)
+
+-- | @sanitizeField 256 . normaliseRepo@ — the one helper every @prRepo@ write
+-- site uses (design §8, finding 119). The @stRepo@ initialiser, the
+-- @SETUP_REPO@ site and @SourceSummary.ssRepo@ all go through here, so a
+-- @session.json@ @repo_url@ cannot carry userinfo or a @?token@ into the
+-- report or the CSV.
+sanitizeRepo :: Text -> Text
+sanitizeRepo = sanitizeField 256 . normaliseRepo
+
+-- | A model string worth showing: a plausible model id, else 'Nothing'
+-- (design §8, finding 54). The same shape test the rest of the harness uses
+-- for a one-word identifier — non-empty, no whitespace or control characters,
+-- no leading dash (it must never look like an option), and bounded.
+--
+-- A @session.json@ is untrusted input, so an arbitrary string in
+-- @smModel@ must not reach the CSV or the report's header.
+acceptedModel :: Text -> Maybe Text
+acceptedModel m
+  | T.null m = Nothing
+  | T.length m > 128 = Nothing
+  | "-" `T.isPrefixOf` m = Nothing
+  | T.all okChar m = Just m
+  | otherwise = Nothing
+  where
+    okChar c = isAscii c && (isAlphaNum c || c `elem` ("-_.:/@+" :: String))
 
 -- | A recognised machine name: anything @mkMachineName@ accepts, **or** the
 -- reserved literal @local@, which @mkMachineName@ deliberately rejects.
@@ -222,7 +343,7 @@ analyseSource src = reverse (snd (foldl' step (initState, []) pairs))
     initState = St
       { stTurn = 1
       , stSeq = 1
-      , stRepo = sanitizeField 256 <$> srcRepo src
+      , stRepo = sanitizeRepo <$> srcRepo src
       , stSeenAnchor = False
       }
 
@@ -238,7 +359,7 @@ analyseSource src = reverse (snd (foldl' step (initState, []) pairs))
             , stSeq = stSeq st + 1
             , stSeenAnchor = stSeenAnchor st || isTurnStart e
             , stRepo = case setupRepoUrl e of
-                Just u  -> Just (normaliseRepo u)
+                Just u  -> Just (sanitizeRepo u)
                 Nothing -> stRepo st
             }
           cat     = classify e n
@@ -258,8 +379,7 @@ analyseSource src = reverse (snd (foldl' step (initState, []) pairs))
             , prProgram    = txt 64 program
             , prRepo       = stRepo st
             , prMachine    = txt 64 (entryMachine e)
-            , prModel      = if cat == CatModel then txt 128 (srcModel src) else Nothing
-            , prLabel      = labelFor cat opcode input
+            , prModel      = if cat == CatModel then acceptedModel =<< srcModel src else Nothing
             , prStart      = erTimestamp e
             , prEnd        = erTimestamp n
             , prDurationMs = durMs
@@ -283,20 +403,6 @@ analyseSource src = reverse (snd (foldl' step (initState, []) pairs))
           _               -> Nothing
         _ -> Nothing
       _ -> Nothing
-
-    -- The label carries the command's first line only; the program has its own
-    -- column (operator amendment). A non-exec row carries no label, because its
-    -- opcode name already has a column and its input may hold a secret.
-    labelFor cat opcode input
-      | cat /= CatTool = Nothing
-      | otherwise = case opcode of
-          Just o | o `elem` (["SHELL_EXEC", "BIN_EXEC"] :: [Text]) ->
-            case input of
-              Object m -> case KeyMap.lookup (Key.fromText "command") m of
-                Just (String c) -> Just (mkLabel c)
-                _               -> Nothing
-              _ -> Nothing
-          _ -> Nothing
 
 entryStopText :: StopReason -> Maybe Text
 entryStopText = \case
