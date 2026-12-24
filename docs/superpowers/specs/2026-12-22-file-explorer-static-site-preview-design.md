@@ -2,10 +2,13 @@
 
 **Branch**: `web/static-site-preview`
 **Requirements**: `docs/superpowers/requirements/2026-12-22-file-explorer-static-site-preview-requirements.md` (FROZEN — all five defaults accepted 2026-12-22)
-**Status**: REVISED for the round-1 findings — a second gate round is pending.
-Triage: `2026-12-22-file-explorer-static-site-preview-gate-round1.md`
-(27 IN SCOPE, 1 CONSTRAINT CORRECTION, 3 NEW REQUIREMENT declined), plus two
-operator directions recorded below.
+**Status**: REVISED for the round-2 findings — a third gate round is pending.
+Round 1 triage: `2026-12-22-file-explorer-static-site-preview-gate-round1.md`
+(27 IN SCOPE, 1 CONSTRAINT CORRECTION, 3 NEW REQUIREMENT declined).
+Round 2 triage: `2026-12-22-file-explorer-static-site-preview-gate-round2.md`
+(round 2 returned CHANGES REQUIRED from all five; most findings were defects in
+the round-1 revision, not in the architecture). Two operator directions are
+recorded below.
 
 > Superseded: the earlier "APPROVED — round 4" header. That approval did not
 > survive a fresh gate run (2026-12-23); three of the four notes folded in
@@ -42,6 +45,43 @@ sits against its text that is called out in §5.
 | 7 explorer disabled → control absent | §3.3 (`problem.kind === 'off'`, hidden while the first listing loads), WU-4 `FilesPage.test.tsx`, WU-5 `gateway.ts` option |
 | 8 remote over SSH, nothing listening | §2.4 remote one-script arm, §5.2, WU-3 `FileExplorerSpec`, WU-6 |
 | 9 `make check` green + a person ran it on a remote machine | §6 WU-6 (1–8 checklist + remote OS) + the PR body |
+
+## Round 2 triage — fixed in this revision
+
+| # | Finding | Reviewer | Where fixed |
+| --- | --- | --- | --- |
+| 1 | The bridge's in-site test compared `u.origin === location.origin` — the literal `"null"` — so it was permanently false and every in-site link opened a new tab | Security, Product | §2.6: `ORIGIN = new URL(location.href).origin`; compare against that |
+| 2 | `rootNav` used twice, never defined; `[]` would make the root report (`segs: ['']`) never match → spurious Back entry, Back reloading for ever | Architect, Product, Security, Designer | §3.1: `rootNav = { segs: [''], ... }`, and `''` allowed in `siteNav` |
+| 3 | Local arm had no directory test → `about` on the local gateway surfaced as `FeIo` → 502 instead of the 301 | Architect, CTO | §2.4 local arm: `isDirectory → Left FeIsDirectory` |
+| 4 | `renderMethodAndPath` is a second partial `RouteSeg` match; adding `Rest` without it breaks the `-Werror` build | Architect, CTO | §2.3: names both renderers |
+| 5 | `shadows`' `Rest` rule underspecified at two edges (minimum length; a `Rest`-ended candidate) and untested for the benefit claimed | Architect, CTO | §2.3: the rule spelled out + a WU-2 case |
+| 6 | 301's `Location` unspecified raw-vs-rebuilt; 301's own headers unstated (ACAO needed on a redirect hop) | Architect | §2.4: `rawPathInfo <> "/"`; the 301 carries the same header list |
+| 7 | `siteMessagePage`'s `Maybe Theme` parameter has no producer | Architect, Security, Product, CTO | §2.4: parameter dropped |
+| 8 | Sentinel spelled `___SEAL_OK___` in the script, `___SEAL_OK__` in WU-3 | Architect, Product, CTO | WU-3: three underscores |
+| 9 | Two anchor drifts (`fileExplorerErrResponse`, `svgHardeningCsp`) | Architect | corrected to `API.hs:4968-4978`, `MediaType.hs:136-146` |
+| 10 | Test-side `FileExplorerHandle` record literals break when the field lands; not in the churn list | Architect | WU-3: one grep folded in |
+| 11 | §5.8 contradicted §2.2/§4/the requirement ("gets that file back") | Security, Product | §5.8 rewritten: the refusal stays, only the boundary claim is dropped |
+| 12 | The 32 MiB HTML bound / no non-HTML ceiling — the headline round-1 fix — had no RED test | CTO | WU-3: a file over one chunk streams whole; over `siteHtmlCeiling` → 413 |
+| 13 | §2.5's no-cookie mechanism wrong for no-cors subresources; the barriers that carry it unstated | CTO | §2.5 / §4: `include` for stylesheets/images, so the barriers are no-ACAO + tainting |
+| 14 | The iframe `sandbox` literal had no named pin though §7 claims both are pinned | Security | WU-1 + WU-4 |
+| 15 | Disabled-explorer branch answered raw JSON into the pane | Security, CTO | §2.4: message page (403); the MINT route keeps the JSON `problemOf` reads |
+| 16 | `siteRelPath`'s empty-segment rule lived only in a §2.4 aside | Security | §2.2 contract + WU-1 case |
+| 17 | Bridge `decodeURIComponent` throws on a malformed escape → spinner for ever; listener unvalidated payload can throw | Security | §2.6: try/catch, `report()` returns; §3.2 listener guard |
+| 18 | The local arm's "atomic" claim overstated (`nofollow` protects the leaf only) | Security | §2.4 + §5.2: the same residual as the remote arm, stated |
+| 19 | Remote arm omitted the `dd bs=` constant rule, `BS.hGet`, and header framing | Security | §2.4: the three traps named, from the `remoteReadRange` precedent (`FileExplorer.hs:671-687`) |
+| 20 | `loaded` had no fallback for a page that never reports (own CSP, message page) | Product, Designer | §3.2: frame always mounted, indicator overlays, cleared by `onLoad` |
+| 21 | Scoped `aria-disabled` CSS missed the pane header's Back button (the class is on the body) | Designer | §3.2: `.site-preview-head` selectors added |
+| 22 | Indicator geometry unspecified → flex sibling causes a flash | Designer | §3.2: `position: absolute` overlay |
+| 23 | Indicator lacked `role="status"`; Back reason line lacked an `id` | Designer | §3.2: both added |
+| 24 | `.list-head` wrap rule restyled the header unconditionally | Designer | §3.2/§3.3: `[data-preview="true"]` |
+| 25 | Done's slim focus fallback targeted the unmounted preview heading | Designer | §3.2: `FileView`'s `h2` gains `tabIndex={-1}`; the effect lives in `FilesPage` |
+| 26 | `SitePreview.test.tsx` named with no cases | CTO | WU-4: cases enumerated |
+| 27 | "which is what a real Back does anyway" misstated browser behaviour | Product | §3.1: a chosen cost, not parity |
+| 28 | Blocked-root check is lexical + case-sensitive; §4 overstated | Security | §4 note (PRE-EXISTING rule) |
+
+**Round 2 counts:** IN SCOPE 27, PRE-EXISTING 1 (#28), CONSTRAINT CORRECTION 0,
+NEW REQUIREMENT 0. No reviewer reopened the baseline or either operator
+direction.
 
 ## Round 1 triage — fixed in this revision
 
@@ -150,7 +190,7 @@ identically locally and over SSH.
    `allow-popups-to-escape-sandbox`**, and the iframe carries the same token
    list. Together they give the document an opaque origin both in the frame
    and on direct navigation (the `svgHardeningCsp` precedent,
-   `MediaType.hs:137-147`). An opaque-origin document has no access to
+   `MediaType.hs:136-146`). An opaque-origin document has no access to
    `seal_session` (`AccessControl.hs:484-551`), no access to the gateway
    origin's storage, and its subrequests are cross-origin with `Origin: null`
    — which the mutation guard rejects for state changes (`OriginGuard.hs:81-82`).
@@ -303,7 +343,7 @@ siteHtmlCeiling :: Int
 
 | Route | Guard | Answer |
 | --- | --- | --- |
-| `POST /api/files/site` body `{"root":"/srv/www"}` | explorer enabled, same-origin (existing), `spsCreate` rules | 200 `{"siteId","root","warning"}`; 404 `site_no_index`; 403 `blocked_path`/disabled; 400 |
+| `POST /api/files/site` body `{"root":"/srv/www"}` | explorer enabled, same-origin (existing), `spsCreate` rules | 200 `{"siteId","root","warning"}`; 404 `site_no_index`; 403 `blocked_path`; 403 JSON `file explorer disabled …` (read by `problemOf` → `off`); 400 |
 | `GET /api/files/site/<siteId>/<rel…>` | explorer enabled; the 128-bit token is the credential (§2.5) | the file, a 301 for a slash-less directory, or an HTML message page (§2.4) |
 | `DELETE /api/files/site/<siteId>` | explorer enabled, same-origin | 204, idempotent |
 
@@ -324,14 +364,28 @@ Route-table bookkeeping (both directions test-enforced —
   | Rest   -- matches ONE OR MORE remaining segments; must be last; only this arm uses it
   ```
 
-  `accepts` gains `accepts Rest _ = True` and `shadows` compares
-  `length pat == length cand` only when neither side ends in `Rest` (a `Rest`
-  prefix arm shadows any later arm of the same method that starts with the same
-  literals). `renderDispatchRoute` renders it `:rest`. With that, the arm is
+  **`shadows`, exactly.** `accepts Rest _ = True` alone is not enough, because
+  `zipWith` truncates: with it, a *shorter* later arm sharing the literal
+  prefix (a 3-segment `GET /api/files/site`, which §2.3 says still 404s and is
+  therefore reachable) would be falsely flagged. The rule, in full:
+
+  ```haskell
+  shadows pat cand = case (lastMay pat, lastMay cand) of
+    (Just Rest, _)          -> take (length pat - 1) pat `isPrefixOf` cand
+                               && length cand >= length pat   -- ≥, not ==: `Rest` is ONE OR MORE
+    (_,         Just Rest)  -> False                          -- a Rest-ended *later* arm is
+                                                              -- never shadowed by an exact one
+    _                       -> length pat == length cand && and (zipWith accepts pat cand)
+  ```
+
+  **Both partial `RouteSeg` matches gain the arm, or the `-Werror` build breaks:**
+  `renderDispatchRoute` (`DispatchRoutes.hs:199-204`) **and** `renderMethodAndPath`
+  (`DispatchRoutes.hs:208-212`) — both render it `:rest`. With that, the arm is
   listed truthfully as
   `rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]` — and a future
   literal 5-segment route under `/api/files/site/` is **caught** as shadowed
-  instead of being silently swallowed.
+  instead of being silently swallowed (WU-2 adds that case: a hypothetical
+  literal arm under the prefix must appear in `shadowingPairs`).
 - The `knownUndeclared` entry stays (the OpenAPI document still cannot
   describe a prefix arm), now with the truthful shape above.
 - Arm order: prefix arm after all literal `["api","files",…]` arms, before the
@@ -341,14 +395,23 @@ Route-table bookkeeping (both directions test-enforced —
 ### 2.4 Serving one file (`handleSiteContent`)
 
 ```
-adFileExplorerEnabled == False ────────► 403 JSON "file explorer disabled …" (as API.hs:4560)
+adFileExplorerEnabled == False ────────► message page (403), "Seal isn't allowed to read this location."
+                                          (the pane is a preview surface: never a raw JSON
+                                          body. The MINT route keeps its 403 JSON with the
+                                          "file explorer disabled" prefix — that is what
+                                          problemOf reads to produce `off`, problem.ts:15-16)
 spsLookup siteId ── Nothing ────────────► message page (404), "This page isn't part of…"  (never a raw body)
 trailing segment "" (a "dir/" URL) ────► drop it, append "index.html" → read  (see below)
 siteRelPath rest ── Left _ ─────────────► message page (404), "This page isn't part of <root>: <path>"
 read (one explorer call) ── FeIsDirectory
-      │                                   ──► 301 Location: <same URL>/  (so the page's relative
+      │                                   ──► 301 Location: <rawPathInfo> <> "/"  (so the page's relative
       │                                       URLs resolve under dir/, and "about" and "about/"
-      │                                       both show about/index.html)
+      │                                       both show about/index.html. Built from RAW
+      │                                       pathInfo: rebuilt from decoded segments, a
+      │                                       directory with a space would redirect to a URL
+      │                                       with a raw space. The 301 carries the same
+      │                                       header list as a file — ACAO:null included, or
+      │                                       a CORS-mode module/fetch follow breaks)
       ├─ FeNotFound / FeIo (missing) ────► message page (404), same wording
       ├─ FePermissionDenied ─────────────► message page (403), "Seal isn't allowed to read this location."
       ├─ FeNotConfined ──────────────────► message page (404), same wording as out-of-site
@@ -389,17 +452,24 @@ returns `FeDisabled`. A new `FileExplorerErr` constructor carries the refusal:
 | FeNotConfined        -- ^ the path resolves outside the site root, or through a link
 ```
 
-`fileExplorerErrResponse` (`API.hs:4972-4979`) gets its arm (500 — the site
+`fileExplorerErrResponse` (`API.hs:4968-4978`) gets its arm (500 — the site
 handler maps it to the 404 message page itself), and the exhaustive match makes
 the compiler name any other site.
 
-- **Local arm** (atomic): `canonicalizePath` the candidate and require it to
-  equal `root </> rel` **and** to lie under `root` (the prefix test the remote
-  arm already has — round 1 #2: `"sub/.env"` and `"/etc/passwd"` both reached
-  the equality check); `getSymbolicLinkStatus` on the resolved path must not
-  be a link; `openFd … (defaultFileFlags){ nofollow = True }`; `getFileSize`
-  is the returned total; read `len` bytes from `offset` with `hGetSome`. One
-  call: no check-then-read window inside the harness process.
+- **Local arm**: `canonicalizePath` the candidate and require it to equal
+  `root </> rel` **and** to lie under `root` (the prefix test the remote arm
+  already has — round 1 #2: `"sub/.env"` and `"/etc/passwd"` both reached the
+  equality check); `getSymbolicLinkStatus` on the resolved path must not be a
+  link; **`isDirectory` on it → `Left FeIsDirectory`** (the 301 flow's
+  producer: on POSIX `open` of a directory + read raises `EISDIR`, which would
+  otherwise surface as `FeIo` → the 502 page — round 2 #1); `openFd …
+  (defaultFileFlags){ nofollow = True }`; `getFileSize` is the returned
+  total; read `len` bytes from `offset` with `hGetSome`.
+  **Atomicity, stated honestly:** `nofollow` protects the leaf component
+  only, so a *middle* component swapped for a symlink between the
+  canonicalise and the open would be followed. That is the same residual the
+  remote arm has (§5.2) and it is stated there for both: the local arm's
+  window is a narrower one (same process, no network) but it is a window.
 - **Remote arm**: **one** shell script, one SSH round trip, over
   `runRemoteStream` (not `runRemoteBytes`, whose 50 KB transport cap is the
   wrong bound here — `Remote.hs:233-240`, `FileExplorer.hs:667`):
@@ -413,13 +483,24 @@ the compiler name any other site.
   c=$(readlink -f -- "$p") || { echo ___SEAL_IO___; exit 0; }
   if [ "$c" != "$p" ] || [ "${c#"$r"/}" = "$c" ]; then echo ___SEAL_NOTCONFINED___; exit 0; fi
   sz=$(stat -c %s -- "$p" 2>/dev/null || stat -f%z -- "$p" 2>/dev/null || echo 0)
-  echo "___SEAL_OK___ $sz"; dd bs=<len> skip=<index> count=1 if="$p" 2>/dev/null
+  echo "___SEAL_OK___ $sz"; dd bs=<chunkCap> skip=<index> count=1 if="$p" 2>/dev/null
   ```
 
   The header line carries the outcome and, on success, the total size; the
   body is the streamed bytes. `FeNotConfined` is signalled explicitly. The
   root is normalised before the prefix test, so a root of `/` cannot fail
   closed (round 1 #6).
+
+  **Three traps this arm inherits from the existing `remoteReadRange`
+  (`FileExplorer.hs:671-687`) and must repeat:** (a) `dd bs=` is ALWAYS the
+  chunk size, never the caller's `len` — `skip=` is in blocks of `bs=`, so a
+  short final request that shrank `bs` would move the offset; the requested
+  `len` is sliced from the block the offset lands in. (b) the stdout pipe is
+  drained with `BS.hGet`, not `hGetSome` — a pipe delivers about one buffer
+  per read, so `hGetSome` silently drops the rest of a 4 MiB chunk (this
+  exact corruption shipped once as partially-decoded images). (c) the
+  `___SEAL_OK___ <sz>` header line is read to its newline first, then exactly
+  `len` bytes of body follow.
 - **Residual (stated §5.2)**: the remote host is untrusted by construction — a
   process there can swap a component between the `readlink` check and `dd`.
   The refusal holds on the local arm; on the remote arm it is best-effort
@@ -434,7 +515,7 @@ the compiler name any other site.
     message page, before reading past the first chunk. Otherwise read the
     remaining chunks, `injectSiteBridge`, send (§5.9).
 - **The message page** is a minimal self-contained document generated by
-  `siteMessagePage :: MessageKind -> Text -> Text -> Maybe Theme -> ByteString`
+  `siteMessagePage :: MessageKind -> Text -> Text -> ByteString`
   (kind, root, path — **both HTML-escaped** with `escapeHtml`, and placed
   **only as element text** — never inside the `<style>` block or a URL-valued
   attribute), served with `siteMessageCsp` (no scripts), `Content-Type:
@@ -463,10 +544,17 @@ the compiler name any other site.
 
 ### 2.5 Access control: the token is the credential
 
-The frame's **first** navigation carries the session cookie, but every
-subresource an opaque-origin document requests — stylesheet, image, **module
-script** (CORS mode), `fetch` — is sent with credentials mode `same-origin`,
-which matches nothing, so **no cookie**. Those requests must still be served:
+The frame's **first** navigation carries the session cookie, but the
+subresources it then requests do not. Precisely: **module scripts** (CORS
+mode) and `fetch` default to credentials mode `same-origin`, which matches
+nothing from an opaque origin, so **no cookie**; **stylesheets, images and
+classic scripts** default to `include`, and `SameSite=Strict` keys on the
+request URL's site — the frame's document URL is the gateway's, so
+`seal_session` *is* attached to those. That is harmless for the reasons in
+§4 (an opaque-origin document can never read the bytes of a subresource:
+images are tainted, and no other route sends ACAO), but it is why the
+serving route cannot rely on "the request has no cookie" for anything. What
+must be served either way:
 
 - `accessControlAuthorize` (`AccessControl.hs:339-352`) gains one arm, in the
   `AccessPasskey` case **only** (`AccessUnconfigured` keeps
@@ -506,27 +594,38 @@ parent verifies `event.source`.
     if (p.indexOf(PREFIX) !== 0) return null;
     // DECODED segments: siteUrl re-encodes each one, so reporting the
     // encoded pathname would double-encode ("a%20b.html" -> "a%2520b.html").
-    return p.slice(PREFIX.length).split("/").map(decodeURIComponent);
+    // decodeURIComponent throws on a malformed escape: report nothing then.
+    try { return p.slice(PREFIX.length).split("/").map(decodeURIComponent); }
+    catch (_) { return null; }
   }
   function report() {
     var s = segs();
+    if (s === null) return;
     parent.postMessage({ sealSiteNav: { segs: s, search: location.search, hash: location.hash } }, "*");
   }
+  // location.origin is the STRING "null" in a sandboxed document, so it can
+  // never equal a parsed URL's origin — the in-site test is by PATH, on the
+  // gateway origin taken from location.href itself.
+  var ORIGIN = new URL(location.href).origin;
   window.addEventListener("load", report);
   window.addEventListener("hashchange", report);
   document.addEventListener("click", function (e) {
     var a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
     if (!a) return;
     var u; try { u = new URL(a.getAttribute("href"), location.href); } catch (_) { return; }
-    if (u.origin === location.origin && u.pathname.indexOf(PREFIX) === 0) return;   // in-site: default
+    if (u.origin === ORIGIN && u.pathname.indexOf(PREFIX) === 0) return;             // in-site: default
     if (u.hash && u.pathname === location.pathname && u.search === location.search) return; // #anchor
     e.preventDefault(); window.open(u.href, "_blank", "noopener");
   }, true);
 })();
 ```
 
-- `location.origin` is `"null"` in a sandboxed document; the prefix test is the
-  in-site test (an absolute URL never has the string origin `"null"`).
+- `location.origin` is the **string** `"null"` in a sandboxed document, so a
+  parsed URL's origin (`new URL(href, location.href).origin` — the gateway's)
+  can never equal it. The in-site test is therefore `u.origin === ORIGIN`
+  (where `ORIGIN = new URL(location.href).origin`) **and** the path prefix;
+  comparing against `location.origin` would be permanently false and send
+  every in-site link to a new tab.
 - `segs`, `search` and `hash` are reported as **separate fields**, and `segs`
   is a list — the parent never joins attacker-controlled text into a URL path,
   and never re-splits on a separator the page could have smuggled in.
@@ -590,10 +689,14 @@ export type SitePreview = Store<SiteState> & {
   (`open`, `back`, `Try again`) increments `navSeq` and sets `srcUrl`: a
   matching string still remounts the frame at the right page. A bridge report
   never touches `navSeq` (that is the whole point of the split) — the cost is
-  that Back is a fresh load, which is what a real Back does anyway.
+  that Back is a fresh load. That is a **chosen cost**, not browser parity: a
+  real browser Back often restores from bfcache with script state intact. The
+  requirements promise only that Back steps back through the pages visited.
 - **`siteNav(v: unknown): Nav | null`** — the pure guard the parent applies to
   every `postMessage` payload. `segs`: array of ≤ 64 strings, each ≤ 255
-  bytes, no `/`, no `\`, no control character, not `.` or `..`; `search`:
+  bytes, no `/`, no `\`, no control character, not `.` or `..` (**`''` is
+  allowed** — it is the root page's single segment and the trailing dir
+  marker; §2.2's `siteRelPath` drops it); `search`:
   `""` or a string starting `?`, ≤ 512, no control chars; `hash`: `""` or a
   string starting `#`, ≤ 256, same rule. Anything else is ignored. Segments
   are **not** restricted to an ASCII allow-list — a hand-made site has
@@ -611,6 +714,12 @@ export type SitePreview = Store<SiteState> & {
   no `fetch`, no browser globals.
 - `open(root)` → `minting` → POST; a sequence number drops a late answer;
   `site_no_index` → `no-index`; other refusal → `failed` with `problemOf`.
+- **`rootNav`** is the constant `{ segs: [''], search: '', hash: '' }` —
+  **one empty segment**, not `[]`. The root page's URL is
+  `/api/files/site/<id>/`, so the bridge reports `segs: ['']`
+  (`"".split('/')` is `['']`); a `rootNav` of `[]` would never equal that
+  report, the first `load` would push a spurious Back entry, and Back would
+  reload the root for ever (round 2 #2).
 - `open(root)` on success sets `srcUrl = siteUrl(siteId, rootNav)`,
   `nav = rootNav`, `stack = []`, `loaded = false`, `navSeq = 1`.
 - `back()` pops the stack; sets `srcUrl` to that entry's URL, `nav` to it,
@@ -629,16 +738,21 @@ One pane component with the house primitives (`.editor` / `.page-head` /
   `FolderColumn.tsx:17-21`), then a right-hand row: **Back** and **Done**
   (`btn btn-sm`). Back while the stack is empty is `aria-disabled="true"` with
   a guarded click (never `disabled` — `SessionMarkMenu.tsx:123`,
-  `SessionMarkMenu.test.tsx:104-105`), `aria-describedby` a **visible** `t-meta`
-  line `At the first page.`.
+  `SessionMarkMenu.test.tsx:104-105`), `aria-describedby` pointing at a
+  **visible** `t-meta` line that carries an `id` (`#site-preview-first-page`)
+  — an `aria-describedby` with no `id`-bearing target is inert — reading
+  `At the first page.`.
 - **Focus**: on open, the pane heading (`tabIndex={-1}`); after **Back** the
   frame; after **Done**, restored in an effect **after** the pane is idle
   (`phase === 'idle'` → the step re-render has happened) to the **Preview
   site** button that started it or to the shown file row — **unless slim has
-  hidden the folder column** (`is-slim` + step `editor`, `app.css:27`), in
-  which case both targets are `display:none` and `.focus()` is a no-op, so the
-  rule is: focus the first *visible* one of (Preview site button, file row,
-  the pane's own heading). Round 1 #20.
+  hidden the folder column** (`is-slim` + step `editor`, `app.css:27`), in which
+  case both targets are `display:none` and `.focus()` is a no-op. The rule
+  is: focus the first *present and visible* one of (Preview site button, file
+  row, and — when slim has hidden the folder column — the heading of the
+  pane now showing: `FileView`'s `h2` gains `tabIndex={-1}` for this, and the
+  effect lives in `FilesPage`, since `<SitePreview>` is unmounted by the time
+  it runs). Round 1 #20, round 2 #3.
 - **Body**: `<div class="editor-body site-preview">` holding the
   `.files-warning` strip — **in every state**, not just `ready` (round 1 #21),
   with `role="status"` as both house instances have it
@@ -656,28 +770,48 @@ One pane component with the house primitives (`.editor` / `.page-head` /
   .seal .site-preview > .files-warning { padding: 8px 16px; margin: 0; }
   .seal .site-preview > .site-frame { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; display: block; }
   .seal.is-slim .steps .site-preview { flex: 1 1 auto; min-height: 60vh; overflow: hidden; }
-  .seal .files .list-head { flex-wrap: wrap; row-gap: 4px; }
+  /* The list head only wraps when this feature's control or reason line is
+     present — the FolderColumn header is otherwise unchanged. */
+  .seal .files .list-head[data-preview="true"] { flex-wrap: wrap; row-gap: 4px; }
   /* A control that is aria-disabled must not light up as pressable: the hover and
-     active rules of seal.css key on :not([disabled]) only. Scoped to this feature's
-     two surfaces — an unscoped .btn rule would restyle every future aria-disabled
-     button in the app (round 1 #23). Opacity .6 matches the app.css:189 idiom;
-     `transparent` because the button's own background is transparent (seal.css:80). */
+     active rules of seal.css key on :not([disabled]) only (seal.css:95-96). Scoped
+     to this feature's surfaces — an unscoped .btn rule would restyle every future
+     aria-disabled button in the app (round 1 #23). NOTE the pane's Back button is
+     in the .page-head, NOT inside .site-preview (the class is on the body div), so
+     it needs its own selector or it stays fully lit (round 2 #1). Opacity .6 matches
+     the app.css:189 idiom; `transparent` because the button's own background is
+     transparent (seal.css:80). */
   .seal .site-preview .btn[aria-disabled="true"],
   .seal .site-preview .btn[aria-disabled="true"]:hover,
   .seal .site-preview .btn[aria-disabled="true"]:active,
+  .seal .site-preview-head .btn[aria-disabled="true"],
+  .seal .site-preview-head .btn[aria-disabled="true"]:hover,
+  .seal .site-preview-head .btn[aria-disabled="true"]:active,
   .seal .files .list-head .btn[aria-disabled="true"],
   .seal .files .list-head .btn[aria-disabled="true"]:hover,
   .seal .files .list-head .btn[aria-disabled="true"]:active {
     opacity: .6; cursor: default; box-shadow: none; background: transparent; border-style: dashed;
   }
+  .seal .site-preview { position: relative; }
+  .seal .site-preview > .site-preview-waiting { position: absolute; inset: 0; display: flex;
+    align-items: center; justify-content: center; }
   ```
 - **`minting`**: the same header with the house working indicator
-  (`result is-working` + `.spin`, `states.tsx:43-48`) reading
+  (`result is-working` + `.spin`, `states.tsx:43-48`, `role="status"`) reading
   `Reading <root>…`; Done becomes **Cancel** (closes; a late answer dropped
   by the sequence number).
 - **`ready`, before the first report** (`loaded === false`): the same
-  indicator stays, so the pane is never a blank frame while a remote machine
-  answers the first file (round 1 #24).
+  indicator (`role="status"`, as the house instances carry — `states.tsx:48`,
+  `HealthPage.tsx:65`) **overlays** the frame — `position: absolute` inside
+  `.site-preview` (`.editor-body` is already `position: relative`,
+  `seal.css:236`), never a flex sibling that would push the frame down and
+  back up. **The iframe is always mounted** while `phase === 'ready'`: if the
+  indicator replaced it, no report could ever arrive and every site would
+  deadlock. `loaded` is also cleared by the iframe's own `onLoad`, not only
+  by a bridge report — a page whose own CSP forbids inline script never
+  reports (§5.3), and neither does a message page (index.html removed after
+  mint, a symlinked or over-bound index.html), so a report-only rule would
+  leave the spinner up for ever (round 2 #3).
 - **`no-index`**: a status panel (`role="status"`, `t-label`, not muted) with
   the requirement's literal on two lines — first sentence `t-label`, second
   `t-meta`: `No index.html in <root>.` / `Choose the folder that holds the
@@ -687,15 +821,20 @@ One pane component with the house primitives (`.editor` / `.page-head` /
   `blocked` / `denied` → no retry, **Back to folders**; `unreachable` /
   `other` → **Try again** (re-`open(root)`) and **Back to folders**.
 - **Message listener**: `window.addEventListener('message', …)`; accepts only
-  `event.source === frameRef.current?.contentWindow` (never data-only), then
-  `siteNav(data.sealSiteNav)`; anything else is dropped. A report updates
+  `event.source === frameRef.current?.contentWindow` (never data-only), then a
+  **null-safe** read of `data?.sealSiteNav` (a frame that reached a page whose
+  own CSP blocks the bridge is still `event.source` and can post anything —
+  a property read on `null` would throw in the listener), then
+  `siteNav(...)`; anything else is dropped, never thrown. A report updates
   `nav`/`stack`/`loaded` and **never** `srcUrl` (§3.1).
 
 ### 3.3 Wiring (`FilesPage.tsx`, `FolderColumn.tsx`)
 
 - `FolderColumn` gains `onPreview?: () => void`, `previewing?: boolean`; when
   `onPreview` is given, a **Preview site** `btn btn-sm` sits left of **Refresh**
-  in `.list-head` (`FolderColumn.tsx:91-97`). While `previewing` (a preview is
+  in `.list-head` (`FolderColumn.tsx:91-97`), and the head div carries
+  `data-preview="true"` whenever that control renders (nothing else changes
+  the existing header's wrapping). While `previewing` (a preview is
   open on **this** folder) the button is `aria-disabled="true"` with a guarded
   click and `aria-describedby` a visible `t-meta` line
   `This folder is already being previewed.` — a second press does not re-mint
@@ -732,9 +871,9 @@ One pane component with the house primitives (`.editor` / `.page-head` /
 | --- | --- |
 | Previewed page reads `seal_session`, or gateway-origin storage | CSP `sandbox` without `allow-same-origin` on every preview response (direct navigation too) and the matching iframe `sandbox`. Opaque origin: no cookies, no storage, no same-origin DOM. |
 | Previewed page opens a gateway-origin window | `allow-popups-to-escape-sandbox` is in neither the CSP nor the iframe list; a popup inherits the sandbox. |
-| Previewed page calls the Seal API as the operator | Requests are cross-origin with `Origin: null`; `sameOriginVerdict` rejects `Origin: null` for every mutation (`OriginGuard.hs:81-82`). Reads: no ACAO on any route except the site content handler; no `Allow-Credentials`; no credentials sent from an opaque origin. |
+| Previewed page calls the Seal API as the operator | Requests are cross-origin with `Origin: null`; `sameOriginVerdict` rejects `Origin: null` for every mutation (`OriginGuard.hs:81-82`). Reads: no ACAO on any route except the site content handler; no `Allow-Credentials`; no credentials sent from an opaque origin. Note that `SameSite=Strict` alone does **not** keep the cookie off no-cors subresources (§2.5) — what stops a read is that an opaque origin cannot read the response (no ACAO) and cannot read image pixels (canvas tainting), neither of which the design adds. |
 | Page links to `../` or to a missing file | `siteRelPath` rejects `..` and any segment holding `/` or `\` (so a percent-encoded slash cannot smuggle a path through); `feReadConfined` refuses links and anything outside the root; every refusal is the escaped message page. |
-| Site rooted in a blocked location / workdirs exemption | `spsCreate` runs its own `blockedSegment` on the canonical root; never `unlessBlocked`/`adDownloadAllowBlocked`/`isUnderWorkdirsRoot`. |
+| Site rooted in a blocked location / workdirs exemption | `spsCreate` runs its own `blockedSegment` on the canonical root; never `unlessBlocked`/`adDownloadAllowBlocked`/`isUnderWorkdirsRoot`. The check is **lexical and case-sensitive** exactly as every other file route's (`Path.hs:53-54`) — on a case-insensitive filesystem a root named `.SSH` passes it; that is the pre-existing rule, not one this feature adds. |
 | Preview URL used by someone else | 128-bit `siteId`, minted only from an authenticated same-origin POST; `no-referrer`; id redacted from the request log for GET and DELETE shapes (`redactLoggedPath`). |
 | Direct navigation to a preview URL | Same CSP sandbox (opaque origin); `Cross-Origin-Opener-Policy: same-origin`; `frame-ancestors 'self'` + `X-Frame-Options: SAMEORIGIN` (only the gateway's own page may frame it). |
 | Reflected script in the message page | `escapeHtml` on root and path, placed only as element text; `siteMessageCsp` (`default-src 'none'`, no scripts); no bridge injected. |
@@ -773,14 +912,14 @@ One pane component with the house primitives (`.editor` / `.page-head` /
    for that would be a NEW REQUIREMENT, declined by default.
 7. **`about` without a trailing slash** answers a 301 to `about/` — one extra
    request per slash-less directory link.
-8. **Blocked names inside the site root are not a defended bound.**
-   `siteRelPath` refuses them, but per the operator direction (2026-12-23) this
-   is not treated as a security boundary — no re-check runs in the handlers and
-   no extra confinement machinery sits behind it. A page that links to a file
-   of its own folder whose name is on the blocked list gets that file back.
-   (The frozen requirement asks for the refusal; the mechanism it needs is two
-   lines in `siteRelPath` and stays. What is *not* claimed is that this is a
-   boundary.)
+8. **Blocked names inside the site root are refused as a product rule, but are
+   not claimed as a security boundary.** `siteRelPath` refuses a blocked-name
+   segment (§2.2) and the refusal is the 404 message page — that is the frozen
+   requirement's "the blocked names are never served", and it stays. What is
+   dropped, per the operator direction (2026-12-23), is the *security claim*:
+   no re-check runs in the handlers and no extra confinement machinery sits
+   behind it (and the check is lexical and case-sensitive, like every other
+   file route — see the §4 note).
 9. **A buffered HTML document is bounded at 32 MiB** (`siteHtmlCeiling`) —
    bridge injection needs the whole document in memory, so a larger HTML page
    gets "This page is too large to preview." Non-HTML files have **no** ceiling
@@ -812,7 +951,11 @@ minimal.
    `redactLoggedPath`, `siteHtmlCeiling`;
    `test/Seal/Gateway/SitePreviewSpec.hs` — QuickCheck: escape/blocked
    rejection; a segment containing `/` or `\` is rejected (round 1 #2); `..`
-   rejected; CSP full-token list, both literals; injection before `</body>`
+   rejected; an interior `""` and a trailing `""` handled as §2.2 says (round 2
+   #8); **the iframe's `sandbox="allow-scripts allow-popups"` literal pinned
+   here too** (it is client-side, so check it as a source-level assertion —
+   §7 claims both literals are pinned and only the server strings were — round
+   2 #6); CSP full-token list, both literals; injection before `</body>`
    case-insensitively; escaping order; redaction of 4- and 5+-segment shapes;
    **`siteMediaTypeFor` case-insensitivity and `Nothing` for an unknown
    extension** (round 1 #27); **`isSiteContentPath`: GET only, ≥ 5 segments,
@@ -835,7 +978,7 @@ minimal.
    `FeNotConfined` and its `fileExplorerErrResponse` arm, the one-script remote
    arm; `test/Seal/Tools/Exec/FileExplorerSpec.hs` gains a
    `mkRemoteFileExplorer` block for `feReadConfined` (recording runner asserts
-   the script's shape, the `___SEAL_OK__ <size>` header, and the refusal
+   the script's shape, the `___SEAL_OK___ <size>` header, and the refusal
    sentinels), plus local-arm cases for a link and for a path that resolves
    outside the root; `handleSiteContent` (the trailing-`""` order, headers,
    streaming, the buffered HTML path, 301, message page),
@@ -843,7 +986,13 @@ minimal.
    (symlink, missing, unknown token → message page, not-confined, directory→
    index, `about/` literal URL, 301, escaped message page, no CD header,
    **unknown extension → `application/octet-stream` + `nosniff`** — round 1
-   #27).
+   #27; **a non-HTML file LARGER than one `adDownloadChunkBytes` chunk
+   streams whole, not 413** — the regression direction 2 removed, round 2
+   #1; **a directory on the LOCAL arm answers the 301** — round 2 #6; **a site
+   rooted at `/` serves a file** — round 1 #6's normalisation, never tested;
+   **a file over `siteHtmlCeiling` → the 413 message page**; and `rg
+   'FileExplorerHandle \{' test/` folded in — a record literal in the suite
+   breaks when the field lands, round 2 #8).
 4. **WU-4 Frontend core + view** — `core/api/files.ts` (`createSite`,
    `dropSite`), `core/files/site.ts` + `frontend/src/core/files/site.test.ts`
    (`siteNav` validation incl. non-ASCII and `?`, stack cap,
@@ -853,7 +1002,14 @@ minimal.
    `FolderColumn.tsx` button, `FilesPage.tsx` wiring (step, precedence,
    focus), `gatewayFeatures` entry, `FilesPage.test.tsx` additions (button
    hidden when `off`, **button hidden while the first listing loads**
-   — round 1 #28, preview above file, Done restores the file).
+   — round 1 #28, preview above file, Done restores the file),
+   **`SitePreview.test.tsx` named cases** (round 2 #7): the warning strip and
+   `role="status"` in every non-idle state; the working indicator shown until
+   the first report, the iframe mounted while it shows, and the indicator
+   cleared by the frame's `load` even with no report; Back `aria-disabled`
+   with its visible reason at the root page and enabled after a link; the
+   scoped `aria-disabled` CSS reaching the pane header's Back button; focus
+   after open, Back, and Done in slim.
 5. **WU-5 E2E** — `frontend/e2e/44-site-preview.spec.ts`: real gateway, temp
    site (index.html, app.css, module script, sub/ page, `about/` page with a
    relative image, **a page whose name has a space**, no-index folder, blocked
