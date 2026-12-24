@@ -2,9 +2,11 @@
 
 **Branch**: `web/static-site-preview`
 **Requirements**: `docs/superpowers/requirements/2026-12-22-file-explorer-static-site-preview-requirements.md` (FROZEN — all five defaults accepted 2026-12-22)
-**Status**: REVISED for the round-4 finding — round 4 APPROVED from 4 of 5
-(Architect, Security, Designer, CTO); the Product Manager's one blocker is
-fixed below and needs a confirm.
+**Status**: **APPROVED** — design review gate, round 4. Architect, Security,
+Designer and CTO approved on the first pass; the Product Manager returned one
+blocker (a `../` link opened a tab on the gateway's catch-all), it was fixed,
+and the Product Manager approved on confirm. Round-4 triage: 4 IN SCOPE, 0
+PRE-EXISTING, 0 CONSTRAINT CORRECTION, 0 NEW REQUIREMENT.
 Round 1 triage: `2026-12-22-file-explorer-static-site-preview-gate-round1.md`
 (27 IN SCOPE, 1 CONSTRAINT CORRECTION, 3 NEW REQUIREMENT declined).
 Round 2 triage: `2026-12-22-file-explorer-static-site-preview-gate-round2.md`
