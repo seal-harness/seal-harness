@@ -4,7 +4,7 @@
 **Requirements**: `docs/superpowers/requirements/2026-12-22-file-explorer-static-site-preview-requirements.md` (FROZEN)
 **Branch**: `web/static-site-preview`
 **Date**: 2026-12-23
-**Plan Review Gate**: pending
+**Plan Review Gate**: 3 iterations run — 2 scope questions escalated to the operator (see "Gate status" at the end)
 
 Method: strict TDD per unit. Each unit's RED test is written and **run against
 the pre-unit tree, with the recorded failure in the commit message**, before its
@@ -17,9 +17,9 @@ frontend with `tsc`).
 | Fact | Evidence |
 |---|---|
 | `FileExplorerHandle` has three constructors, all record literals | `FileExplorer.hs:225` (`mkFailClosed`), `:245` (`mkLocal`), `:526` (`mkRemote`) |
-| `FileExplorerErr` is a closed sum, matched exhaustively | `FileExplorer.hs:64-75`; the one match is `API.hs:4968-4978` (`\case`, no wildcard) |
+| `FileExplorerErr` is a closed sum, matched exhaustively | `FileExplorer.hs:65-75`; the one match is `API.hs:4968-4978` (`\case`, no wildcard) |
 | `runRemoteStream` has no 50 KB cap; `runRemoteBytes` does | `Remote.hs:237-240` |
-| `remoteReadRange` already solves `dd bs=` and `BS.hGet` (two of U3's three traps) | `FileExplorer.hs:671-687` — **no header/framing**: it runs `dd` alone (`:812-820`) and drains with `BS.hGet h blockSize` (`:694-695`). The `___SEAL_OK___ <sz>` header line is **new** in U3 (`grep -rn _SEAL_OK src/ test/` is empty) |
+| `remoteReadRange` already solves `dd bs=` and `BS.hGet` (two of U3's three traps) | `FileExplorer.hs:681-700`, with the explanatory comment at `:665-680` — **no header/framing**: it runs `dd` alone (`:812-820`) and drains with `BS.hGet h blockSize` (`:694-695`). The `___SEAL_OK___ <sz>` header line is **new** in U3 (`grep -rn _SEAL_OK src/ test/` is empty) |
 | Route table is length-exact; `RouteSeg = Lit \| Cap` derives `Eq` | `DispatchRoutes.hs:50-53`, `:237-246` |
 | `SealRoute` file arms + `routeMeta` arms | `Route.hs:165-170`, `:278-283` |
 | `expectedRouteCount = 97` | `test/Seal/Gateway/ApiRouteSpec.hs:17` |
@@ -36,8 +36,8 @@ frontend with `tsc`).
 | `seal.css` hover/active key on `:not([disabled])` only | `seal.css:95-96` |
 | `.editor-body` is already `position: relative` | `seal.css:236` |
 | `adFileExplorerEnabled` is checked first on file routes | `API.hs:4560`, `:4609`, `:4648`, `:4754`, `:4780`, `:4820` (`if not (adFileExplorerEnabled deps) then 403`) |
-| **The explorer's gate today is `file_explorer_enabled` alone** | `Serve.hs:868` (`fromMaybe True (gcFileExplorerEnabled gwCfg)`) → `Serve.hs:962` `adFileExplorerEnabled`. The 2026-11-08 design's `allow_remote_file_explorer` non-loopback opt-in (`docs/superpowers/specs/2026-11-08-file-explorer.md:124-135`) was **never implemented** — `rg allow_remote_file_explorer src test config` is empty, and `mkFailClosedFileExplorer` has no caller outside its own module (only the comment at `Serve.hs:866`). So the preview inherits the flag that exists and adds **no** new gate — see the note below |
-| `mkFileExplorer` is built before `ApiDeps` at boot | `Serve.hs:887-891`, `:895` |
+| **The explorer's gate today is `file_explorer_enabled` alone** | `Serve.hs:868` (`fromMaybe True (gcFileExplorerEnabled gwCfg)`) → `Serve.hs:962` `adFileExplorerEnabled`. The 2026-11-08 design's `allow_remote_file_explorer` non-loopback opt-in (`docs/superpowers/specs/2026-11-08-file-explorer.md:124-135`) was **never implemented** — `rg allow_remote_file_explorer src test config` is empty, and `mkFailClosedFileExplorer` has no **production** caller — only test files use it (17 of them; `Serve.hs:866` is a comment). So the preview inherits the flag that exists and adds **no** new gate — see the note below |
+| The explorer is built before `ApiDeps` at boot | `Serve.hs:887-891` (`fileExplorer <- case mExplorerSsh of` → `mkLocalFileExplorer` / `mkRemoteFileExplorer`), `ApiDeps` at `:895`. There is no `mkFileExplorer` |
 
 ## File-scope discipline
 
@@ -139,6 +139,12 @@ Depends on: U1. File scope: see the table — the compiler names the `ApiDeps` f
 5. Route bookkeeping: `SealRoute` gains `RouteFilesSiteCreate`,
    `RouteFilesSiteDrop` (`Types/Route.hs:165-170`), `routeMeta` arms (`:278-283`),
    `OpenApi.hs:151-156` arms, `allRoutes` (`:381+`); `expectedRouteCount` 97 → 99;
+   **and the three arms go into `dispatchRoutes` (`DispatchRoutes.hs:73-196`)**:
+   `rt "POST" [Lit "api", Lit "files", Lit "site"]`,
+   `rt "DELETE" [Lit "api", Lit "files", Lit "site", Cap]`, and
+   `rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]` — without them
+   `DispatchRoutesSpec.hs:51-54` ("declared but not dispatched") goes red on both
+   `SealRoute` constructors;
    `DispatchRoutes.hs` — add the `Rest` constructor to `RouteSeg`, the pointwise
    `accepts`/`shadows` rule from §2.3, **both** renderers
    (`renderDispatchRoute` `:199-204`, `renderMethodAndPath` `:208-212`). The
@@ -164,8 +170,9 @@ gateway behind a non-loopback address without opt-in"
 `allow_remote_file_explorer` opt-in
 (`docs/superpowers/specs/2026-11-08-file-explorer.md:124-135`), which was
 **never implemented** — `rg allow_remote_file_explorer src test config` is
-empty, and `mkFailClosedFileExplorer` has no caller outside its own module (the
-comment at `Serve.hs:866` is the only mention). The preview adds no gate and
+empty, and `mkFailClosedFileExplorer` has **no production caller** — only
+test files use it (17 of them, e.g. `ApiFilesSpec.hs:106`, `MutationGuardSpec.hs:254`,
+`ApiTestHarness.hs:702`), and `Serve.hs:866` is a comment, not a call. The preview adds no gate and
 widens nothing: a non-loopback gateway with the flag at its default already
 serves the whole explorer today. Closing that pre-existing gap is a separate
 issue; this plan records it rather than fixing it.
@@ -229,7 +236,12 @@ Depends on: U2. File scope: `FileExplorer.hs`, `API.hs`, `SitePreview.hs`, the 3
 **RED**
 - `FileExplorerSpec`: local arm — a symlink → `FeNotConfined`; a path resolving
   outside the root → `FeNotConfined`; a directory → `FeIsDirectory`; a plain
-  read → the bytes **and** the total; remote arm (recording runner) — the script
+  read → the bytes **and** the total; **a 0-byte file → `Right
+  (BS.empty, 0)`, not an error** (the copy-from idiom `localReadRange` at
+  `FileExplorer.hs:458-471` returns `Left (FeIo "read past EOF")` when
+  `offset >= total`, which would make an empty `.css`/`.js`/`index.html` a 502
+  message page — so `feReadConfined` must treat `total == 0` as an empty
+  success in **both** arms); remote arm (recording runner) — the script
   shape, the `___SEAL_OK___ <size>` header, each sentinel, `dd bs=` constant;
 - `ApiFilesSiteSpec`: the 301 for a directory (`about` → `about/`), the
   `about/` literal URL → `about/index.html`, `FeNotFound` → 404 message page,
@@ -300,9 +312,13 @@ Depends on: U1-U3 (the routes answer). File scope: see the table.
   **an absolute external link calls `window.open` with `_blank` and `noopener`**
   (the requirement's "absolute URLs to other sites open in a new browser tab")
   — asserted against a stubbed `window.open`.
-- `ui/files/FilesPage.test.tsx`: button hidden when `off`; hidden while the
-  first listing loads; preview above file; Done restores the file; **a folder
-  change closes the preview**; **unmount closes the preview**.
+- `ui/files/FilesPage.test.tsx`: **wrap every render in `LiveProvider`** — the
+  page will call `useFeature('site-preview')`, and `useFeature` → `useLive()`
+  throws outside the provider (`ui/bind/live.tsx:12-15,19-21`); all 5 renders in
+  that spec today wrap only `PortsProvider` (`:42,51,59,67,76`) and TypeScript
+  will not catch it. Then: button hidden when `off`; hidden while the first
+  listing loads; preview above file; Done restores the file; **a folder change
+  closes the preview**; **unmount closes the preview**.
 
 **DoD**
 - [ ] every RED test failed before the change
@@ -394,5 +410,50 @@ older frontend ignores. So a revert needs no data migration.
 
 ## Gate status
 
-Plan Review Gate: pending (3 adversarial reviewers — Feasibility, Completeness,
-Scope & Alignment).
+Plan Review Gate: **ESCALATION — iteration 3 of 3 exhausted.**
+
+| Iteration | Feasibility | Completeness | Scope & Alignment |
+| --- | --- | --- | --- |
+| 1 | FAIL | FAIL | PASS |
+| 2 | timeout | FAIL | FAIL |
+| 3 | FAIL | FAIL | FAIL |
+
+Each round's findings were fixed and the plan re-reviewed by three **fresh**
+reviewers. The residue below is escalated to the operator, per the gate's
+3-iteration rule.
+
+### Fixed across the three rounds
+
+| # | Finding | Where |
+| --- | --- | --- |
+| 1 | `siteFrameSandbox` was a Haskell constant a TS view cannot import | U4: literal in the view, pinned by `readFileSync` (`tokens.test.ts:1,29` precedent) |
+| 2 | `remoteReadRange` has no header line — only 2 of the 3 traps are precedent | U3: the `___SEAL_OK___ <sz>` framing is **new code**, needs its own test |
+| 3 | "the 6 `gatewayFeatures` specs go red" was false — they compare to self or use `shouldContain` | U2 step 6: the RED pin is a **new** `StreamSpec` case |
+| 4 | File-scope tables double-claimed `Stream.hs` and the 6 specs | table: U2 owns `Stream.hs` + `StreamSpec`; U4 no longer claims them |
+| 5 | U2's RED needed files its scope omitted (`SitePreviewSpec`, `ServerSpec`) | table: added to U2 |
+| 6 | U6 had no DoD and no checkable verification | U6: a filled-in table in the PR body + 5 checkboxes |
+| 7 | `knownUndeclared` is a test-side symbol | U2: `DispatchRoutesSpec.hs:134`, not the source module |
+| 8 | `redactLoggedPath` does not exist yet | U2 step 4: "**Write** it", not "wire it" |
+| 9 | `problemOf`'s 404 branch is `:21`; the `off` branch `:16-17` | facts table |
+| 10 | `mkFileExplorer` is a fabricated symbol | facts table: the real boot code at `Serve.hs:887-891` |
+| 11 | "`mkFailClosedFileExplorer` has no caller outside its module" — 17 test files call it | facts table + the note: "no **production** caller" |
+| 12 | `FileExplorerErr` is `:65-75`; `remoteReadRange` is `:681-700` | facts table |
+| 13 | Mint's input edges untested: missing/empty/non-string `root`, and every `SiteMintErr` mapping | U2 RED |
+| 14 | The symlink / denied / unreadable message pages were mapped but not pinned | U3 RED |
+| 15 | An external link's new tab had no test | U4 RED (`window.open` stub) |
+| 16 | **A 0-byte file** would 502 via the `localReadRange` idiom (`offset >= total → FeIo`) | U3 RED: a 0-byte file is `Right (BS.empty, 0)` on both arms |
+| 17 | `FilesPage.test.tsx`'s renders have no `LiveProvider`, but the page will call `useFeature` | U4 RED: wrap all 5 renders |
+| 18 | The three new arms were never added to `dispatchRoutes` → `DispatchRoutesSpec:51-54` red | U2 step 5: the three `rt` rows named |
+
+### Escalated (iteration 3/3) — the operator decides
+
+| # | Finding | Reviewer | The tension | Recommendation |
+| --- | --- | --- | --- | --- |
+| E1 | `DELETE /api/files/site/<id>` + the 16-slot LRU store + `dropSite` are "chosen extras" (the design's own words, §7) and the requirements put "multiple previews at once" out of scope | Scope | **The design gate approved these at round 4** (CTO: "recorded as chosen extras, not smuggled"). The UI only ever opens one preview, so a cap-1-replace store with no `DELETE` route meets every Done-when and is one route constructor smaller (`expectedRouteCount` 97→98). **Changing it means editing the approved design**, which is why this is an operator call, not a plan fix | `DROP` the `DELETE` route, `spsDrop`, the 16-slot LRU and `dropSite`; cap-1 replace on mint. Smaller, and no requirement is lost. **Default: keep as designed** |
+| E2 | `redactLoggedPath` + its spec + the `Server.hs` wiring are "requirement-less work" and allegedly contradict operator direction 1 | Scope | **I rebut this one.** Direction 1 is about *name blocking* ("no further hardening **around it**"), not logging; and what `redactLoggedPath` protects is the **128-bit capability token** written into `seal.log` (opened `AppendMode` in the CWD, `AppMain.hs:43`). That is a security control the **Security reviewer approved** at design gate round 1. Removing it to satisfy a scope gate would ship the token into a plaintext log file | **Keep.** Do not cut |
+| E3 | The frozen requirements' "or the gateway behind a non-loopback address without opt-in" (`requirements:91-93`) is not implemented, and the plan records that rather than fixing it | Scope | The clause describes the 2026-11-08 explorer design's `allow_remote_file_explorer` opt-in, which was **never implemented** (`rg` over `src test config` is empty). The preview inherits the flag that exists — per the constraint "the explorer's gate is the preview's gate" — and adds no gate and widens nothing. But the frozen baseline says changing a requirement needs an **explicit scope-change request**, not a plan note | **Record the scope change**: either (a) accept the plan's note (the preview inherits `file_explorer_enabled`, as every other `/api/files/*` route does today), or (b) ask for the pre-existing non-loopback gate to be built as part of this work — which would also change the explorer's existing behaviour. **Default: (a)**, and a separate issue for the pre-existing gap |
+
+**The plan is executable and, apart from E1/E3, complete.** E1 and E3 are
+scope questions for a human — the requirements document is frozen and the
+design was approved, so neither is a call a reviewer or the planner should
+make alone.
