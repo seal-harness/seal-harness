@@ -48,7 +48,7 @@ import Seal.Channels.Chat.Types qualified as ChatTypes
   (GatewayConfig (..), mkGatewayConfig)
 import Seal.Channels.Chat.WsClient qualified as ChatWs (startWsClient)
 import Seal.Channels.Chat.Signal as ChatSignal
-  (withSignalChatChannel, mkRealSignalChatTransport)
+  (withSignalChatChannel, mkRealSignalChatTransportWith, signalCliDefault)
 import Seal.Channels.Chat.Telegram as ChatTelegram
   (withTelegramChatChannel, mkRealTelegramChatTransport, tgSetCommandsViaApi,
    telegramApiOrigin)
@@ -1221,7 +1221,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
   case resolved of
     ResolvedSignal account chunkLimit allow -> do
       let accountText = Seal.Signal.Config.signalAccountText account
-      eTransport <- ChatSignal.mkRealSignalChatTransport accountText
+      eTransport <- ChatSignal.mkRealSignalChatTransportWith ChatSignal.signalCliDefault accountText
       case eTransport of
         Left err -> logIO logger WarningS
                       ("channel " <> ls cid <> ": signal chat channel: " <> ls err)
