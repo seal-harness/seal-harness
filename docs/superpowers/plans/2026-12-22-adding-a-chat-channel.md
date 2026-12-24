@@ -32,11 +32,12 @@ The two worked examples:
     :: TelegramOrigin -> Text -> Manager -> IO TelegramChatTransport
   ```
   `TelegramOrigin` is a constructor-private newtype with a scheme-first smart
-  constructor (`mkTelegramOrigin`) that accepts only `http://` or `https://`
-  plus a non-empty `host[:port]` — no path, query, fragment, userinfo,
-  trailing slash or leading dash. Every Bot API call builds its URL from it
-  (`telegramApiBase origin <> token <> "/…"`). Production is
-  `telegramApiOrigin = TelegramOrigin "https://api.telegram.org"`.
+  constructor `mkTelegramOrigin :: Text -> Either Text TelegramOrigin` that
+  accepts only `http://` or `https://` plus a non-empty `host[:port]` — no
+  path, query, fragment, userinfo, trailing slash or leading dash. Every Bot
+  API call builds its URL from it (`telegramApiBase origin <> token <> "/…"`).
+  Production is `telegramApiOrigin :: TelegramOrigin`
+  (`TelegramOrigin "https://api.telegram.org"`), passed without unwrapping.
   `tgSetCommandsViaApi` takes the origin too.
 - **Signal** — the program to spawn.
   ```haskell
@@ -165,7 +166,7 @@ Hackage and does not configure without them. Run inside the dev shell
    platform transport would send the gateway's bearer token to the stand-in on
    every Bot API call. The platform transport takes a **bare**
    `newManager defaultManagerSettings`. (Production states the same
-   discipline at `Serve.hs:390` and `:644`.)
+   discipline at `Serve.hs:392` and `:646`.)
 4. **How it observes outbound calls** — the stand-in records each inbound
    request (method, path, body); the suite reads the record to assert on it.
 5. **Teardown** — `killThread tid` (or a bracket) and `sctClose`/`tctClose`.
@@ -223,7 +224,9 @@ withTestGateway defaultTestGatewayOptions $ \gw -> do
     gwCfg = mkGatewayConfig "127.0.0.1" (tgPort gw) False Nothing
 ```
 
-Telegram is the same shape, with `mkRealTelegramChatTransport
-(mkTelegramOrigin "http://127.0.0.1:<port>") token mgrTelegram` (note:
+Telegram is the same shape: `mkTelegramOrigin "http://127.0.0.1:<port>"`
+returns `Either Text TelegramOrigin` (so unwrap it — the Signal example uses
+`resolveChannelConfig`'s `Either` the same way), then
+`mkRealTelegramChatTransport origin token mgrTelegram` (note:
 **`mgrTelegram`**, a bare manager, not `tgManager`) and
 `withTelegramChatChannel allow limit 1000000 transport`.
