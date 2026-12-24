@@ -2,7 +2,9 @@
 
 **Branch**: `web/static-site-preview`
 **Requirements**: `docs/superpowers/requirements/2026-12-22-file-explorer-static-site-preview-requirements.md` (FROZEN — all five defaults accepted 2026-12-22)
-**Status**: REVISED for the round-3 findings — a fourth gate round is pending.
+**Status**: REVISED for the round-4 finding — round 4 APPROVED from 4 of 5
+(Architect, Security, Designer, CTO); the Product Manager's one blocker is
+fixed below and needs a confirm.
 Round 1 triage: `2026-12-22-file-explorer-static-site-preview-gate-round1.md`
 (27 IN SCOPE, 1 CONSTRAINT CORRECTION, 3 NEW REQUIREMENT declined).
 Round 2 triage: `2026-12-22-file-explorer-static-site-preview-gate-round2.md`
@@ -48,6 +50,19 @@ sits against its text that is called out in §5.
 | 8 remote over SSH, nothing listening | §2.4 remote one-script arm, §5.2, WU-3 `FileExplorerSpec`, WU-6 |
 | 9 `make check` green + a person ran it on a remote machine | §6 WU-6 (1–8 checklist + remote OS) + the PR body |
 
+## Round 4
+
+Architect, Security, Designer and CTO all returned **APPROVE** (0 findings).
+The Product Manager timed out in round 4 too and returned on a third attempt
+with one blocker:
+
+| # | Finding | Reviewer | Where fixed |
+| --- | --- | --- | --- |
+| 1 | A link that climbs past the site root (`../x.html` from the root page → `/api/files/site/x.html`, outside `PREFIX`, so the handler never sees it) opened a new tab on the gateway's catch-all — a raw error body, not Done-when 4's in-pane message | Product | §2.6: the bridge reports `outOfSite` to the parent instead of `window.open`; §3.1 state + validation; §3.2 the message panel in the pane; WU-4/WU-5 pins |
+
+**Round 4 counts:** IN SCOPE 1, PRE-EXISTING 0, CONSTRAINT CORRECTION 0,
+NEW REQUIREMENT 0.
+
 ## Round 3 triage — fixed in this revision
 
 | # | Finding | Reviewer | Where fixed |
@@ -67,7 +82,7 @@ sits against its text that is called out in §5.
 | 13 | The list-head aria-disabled rule and the wrap rule gated on different things; three `.site-preview` selectors matched nothing | Designer | §3.2: one gate, dead selectors dropped |
 
 **Round 3 counts:** IN SCOPE 13, PRE-EXISTING 0, CONSTRAINT CORRECTION 0,
-NEW REQUIREMENT 0. **Product Manager timed out** (1200 s) and must be re-run.
+NEW REQUIREMENT 0. (Product Manager timed out in round 3.)
 
 ## Round 2 triage — fixed in this revision
 
@@ -648,7 +663,16 @@ parent verifies `event.source`.
     var u; try { u = new URL(a.getAttribute("href"), location.href); } catch (_) { return; }
     if (u.origin === ORIGIN && u.pathname.indexOf(PREFIX) === 0) return;             // in-site: default
     if (u.hash && u.pathname === location.pathname && u.search === location.search) return; // #anchor
-    e.preventDefault(); window.open(u.href, "_blank", "noopener");
+    e.preventDefault();
+    if (u.origin === ORIGIN) {
+      // Same gateway, OUTSIDE the site prefix: a link that climbed past the
+      // site root ("../x.html" from the root page -> /api/files/site/x.html).
+      // The handler can only answer URLs under PREFIX, so the refusal has to
+      // come from the parent: report it and let Seal render its message.
+      parent.postMessage({ sealSiteNav: { outOfSite: { path: u.pathname, search: u.search, hash: u.hash } } }, "*");
+      return;
+    }
+    window.open(u.href, "_blank", "noopener");                                    // another site: new tab
   }, true);
 })();
 ```
@@ -664,8 +688,16 @@ parent verifies `event.source`.
   and never re-splits on a separator the page could have smuggled in.
 - `search` is carried (round 1 #4) so a query-bearing link does not reload
   the frame with the query stripped.
-- A link outside the site opens a **sandboxed** new tab (the popup inherits
+- A link to **another site** opens a **sandboxed** new tab (the popup inherits
   the sandbox), never a gateway-origin window.
+- **A link that climbs past the site root** (`../x.html` from the root page
+  resolves to `/api/files/site/x.html` — outside `PREFIX`, so the site
+  handler never sees it) is reported to the parent as `outOfSite`, and the
+  parent renders Seal's message `This page isn't part of <root>: <path>` in the
+  pane (plain React text, the same literal as the server's message page). It
+  must **not** be allowed to navigate: unprevented it would load the gateway's
+  catch-all in the frame, or a tab shows a raw error body — which Done-when 4
+  names (`../...` shows Seal's message).
 - A page whose own `<meta http-equiv="Content-Security-Policy">` forbids
   inline script loses the bridge: reporting and external-link handling stop,
   and an outside link navigates the frame to the third-party page in the pane.
@@ -694,7 +726,10 @@ export type SiteState =
     ; navSeq: number      // iframe key; increments on every parent navigation
     ; nav: Nav            // where the frame is, as reported by the bridge
     ; stack: Nav[]        // Back history, cap 50
-    ; loaded: boolean }   // the frame has loaded OR a bridge report has arrived
+    ; loaded: boolean     // the frame has loaded OR a bridge report has arrived
+    ; outOfSite: { path: string; search: string; hash: string } | null }
+                         // a link that climbed past the site root; Seal's
+                         // message shows in the pane, the frame stays where it was
   | { phase: 'no-index'; root: string }
   | { phase: 'failed'; root: string; problem: Problem }
 
@@ -702,6 +737,7 @@ export type SitePreview = Store<SiteState> & {
   open(root: string): void
   navigated(p: unknown): void    // validated report from the bridge
   back(): void
+  dismissRefusal(): void         // clears outOfSite; the frame is untouched
   close(): void                  // DELETE (best effort); state → idle
 }
 ```
@@ -725,6 +761,15 @@ export type SitePreview = Store<SiteState> & {
   that Back is a fresh load. That is a **chosen cost**, not browser parity: a
   real browser Back often restores from bfcache with script state intact. The
   requirements promise only that Back steps back through the pages visited.
+- **`outOfSite`** is set from the bridge's `sealSiteNav.outOfSite` report and
+  cleared by `dismissRefusal()`, by a later in-site report, or by Done. While it is set
+  the pane shows the message panel (§3.2) **as an overlay** over the frame
+  — the frame stays mounted exactly where it was (the link was prevented, so
+  nothing navigated, and its script state must survive); the panel is
+  `position: absolute` inside `.site-preview`, the same shape as the waiting
+  indicator. `outOfSite.path` is validated like a `Nav` path (a string, no
+  control chars, length ≤ 1024) and is rendered as **text**, never as a URL
+  or markup.
 - **`siteNav(v: unknown): Nav | null`** — the pure guard the parent applies to
   every `postMessage` payload. `segs`: array of ≤ 64 strings, each ≤ 255
   bytes, no `/`, no `\`, no control character, not `.` or `..` (**`''` is
@@ -835,6 +880,8 @@ One pane component with the house primitives (`.editor` / `.page-head` /
   .seal .site-preview { position: relative; }
   .seal .site-preview > .site-preview-waiting { position: absolute; inset: 0; display: flex;
     align-items: center; justify-content: center; }
+  .seal .site-preview > .site-preview-refusal { position: absolute; inset: 0; display: flex;
+    align-items: center; justify-content: center; padding: 24px; }
   ```
 - **`minting`**: the same header with the house working indicator
   (`result is-working` + `.spin`, `states.tsx:43-48`, `role="status"`) reading
@@ -854,6 +901,15 @@ One pane component with the house primitives (`.editor` / `.page-head` /
   leave the spinner up for ever (round 2 #20). So `loaded` means "the frame
   has loaded or reported", not "a report arrived" — the field comment in
   §3.1 says so.
+- **`ready` with `outOfSite`**: an overlay panel (`role="status"`, the same
+  `position: absolute` shape as the waiting indicator, over the still-mounted
+  frame) carrying the requirement's literal
+  `This page isn't part of <root>: <path>` as plain React text — the same
+  wording as the server's message page, in the pane, for a link that climbed
+  past the site root (Done-when 4). **Back** clears it (the frame is still on
+  the page that was clicked, so the stack is unchanged and Back stays
+  `aria-disabled` at the root — the panel carries its own **Dismiss**
+  control, which calls `clearOutOfSite()`).
 - **`no-index`**: **the same header** (root path, Back `aria-disabled` with its
   reason line, Done) above a status panel (`role="status"`, `t-label`, not
   muted) with
@@ -1064,14 +1120,18 @@ minimal.
    after open, Back, and Done in slim; **minting's Cancel**; the `no-index`
    panel and its Back to folders; the `failed` branch copy for `off` /
    `blocked` / `unreachable`; the code-based `site_no_index` detection →
-   `no-index`.
+   `no-index`; **the `outOfSite` report renders the refusal message in the
+   pane and does not navigate the frame**, and an out-of-site `path` with a
+   control char is refused.
 5. **WU-5 E2E** — `frontend/e2e/44-site-preview.spec.ts`: real gateway, temp
    site (index.html, app.css, module script, sub/ page, `about/` page with a
    relative image, **a page whose name has a space**, no-index folder, blocked
    link, symlink, **a file with an unknown extension**); asserts render +
    computed style + module ran + link nav + **a page variable survives an
    in-site link** (round 1 #13/#28) + `about` → `about/` 301 + anchors + Back
-   + Done + no-index message + 404 literal + isolation (`document.cookie`
+   + Done + no-index message + 404 literal + **a `../x.html` link from the
+   root page shows the "isn't part of" message in the pane, no new tab, the
+   frame unchanged** (Done-when 4's first case) + isolation (`document.cookie`
    empty, `localStorage` throws, `fetch('/api/lists')` fails) + **slim/narrow**
    preview visible + focus after open/Back/Done. The disabled-explorer case is
    gated by the unit test in `FilesPage.test.tsx`; the e2e additionally builds
