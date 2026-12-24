@@ -28,8 +28,8 @@ frontend-build: frontend-install ## Build the web UI (the build also writes its 
 test: ## Run the test suite
 	$(NIX) cabal test
 
-lint: ## Run hlint over src/ and test/ (must report: No hints)
-	$(NIX) hlint src/ test/
+lint: ## Run hlint over src/, test/ and src-test-harness/ (must report: No hints)
+	$(NIX) hlint src/ test/ src-test-harness/
 
 check-agents: ## Verify start/agents copies match their canonical agent.md (ignoring frontmatter)
 	@baseline=.agents/agent-drift-baseline; \
