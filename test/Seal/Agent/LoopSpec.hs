@@ -550,6 +550,86 @@ spec = describe "Seal.Agent.Loop" $ do
         -- The audit trail still names the key.
         conv `shouldContain` "GH_TOKEN"
 
+    it "delivers the final answer with every known secret value scrubbed" $
+      withSystemTempDirectory "seal-loop-secret-deliver" $ \dir -> do
+        -- The delivery route is the one the transcript writer does NOT cover.
+        -- 'aeOnStop' / 'ccSend' carry the model's raw text out of the loop,
+        -- and a sub-agent's worker captures that copy as the summary it
+        -- reports to its parent. So a value the model read and then echoed
+        -- must be scrubbed on the way out, not only on the way to disk.
+        let canary = "CANARYdeliveredtext12345"
+            sid = either (error "sid") id (mkSessionId "s1")
+        approvals <- newApprovalCache
+        stopFanoutDoneRef <- newIORef False
+        fanned <- newIORef ([] :: [Text])
+        sent <- newIORef ([] :: [Text])
+        scriptRef <- newIORef
+          [ CompletionResponse
+              [ CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE")
+                  (object [ "action" .= ("get" :: Text)
+                          , "name"   .= ("GH_TOKEN" :: Text) ]) ]
+              StopToolUse
+              (Usage 0 0)
+          , CompletionResponse
+              [ CbText ("Here it is: " <> canary) ]
+              StopEnd
+              (Usage 0 0)
+          ]
+        let vaultOp = UntrustedOpcode
+              { uoName = OpName "SECRET_MANAGE"
+              , uoDesc = "test stand-in"
+              , uoInSchema = object []
+              , uoOutSchema = object []
+              , uoAuthorize = const (Right ())
+              , uoRun = \_ -> pure (OpResult [TrpText canary] False (object [])) }
+        withIndexedTranscript dir $ \h -> do
+          let env = AgentEnv
+                { aeProvider = SomeProvider (ScriptProvider scriptRef)
+                , aeProviderLabel = "ollama"
+                , aeModel = ModelId "m"
+                , aeSystem = Nothing
+                , aeRegistry = mkRegistry [vaultOp]
+                , aeTranscript = h
+                , aeBackend = localBackend
+                , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
+                -- Non-streaming caps, like a child worker's and a chat
+                -- channel's: the per-delta route is live-only and is not the
+                -- one a transcript or a parent summary is built from.
+                , aeCaps = def { ccSend = \t -> modifyIORef' sent (++ [t])
+                               , ccStreaming = False }
+                , aeSession = sid
+                , aeMaxTurns = 8
+                , aeChannel = "test"
+                , aeMessageSource = Nothing
+                , aeAutonomy = Full
+                , aeApprovals = approvals
+                , aeDebugRequestsPath = Nothing
+                , aeDebugResponsePath = Nothing
+                , aeOnEntry = pure ()
+                , aeMaxModelRetries = 1
+                , aeRetryBaseDelayMs = 1
+                , aeOnUserMessage = Nothing
+                , aeOnStop = Just (\t -> modifyIORef' fanned (++ [t]))
+                , aeStopFanoutDone = stopFanoutDoneRef
+                , aeOnToolCall = \_ _ -> pure ()
+                , aeOnTextDelta = Nothing
+                , aeOnDemandSchemas = False
+                , aeLogPath = Nothing
+                , aeAbortFlag = testAbortFlag
+                , aeRepeatTrack = testRepeatTrack
+                , aeToolTimeout = defaultToolTimeoutConfig
+                , aeStreamTimeout = defaultStreamTimeoutConfig
+                }
+          runTestApp (runTurn env "read it")
+        delivered <- (++) <$> readIORef fanned <*> readIORef sent
+        -- The value is gone from the text that left the loop.
+        mapM_ (\t -> T.unpack t `shouldNotContain` T.unpack canary) delivered
+        -- And the answer still arrived, carrying the marker and the key name.
+        delivered `shouldSatisfy` (not . null)
+        T.concat delivered `shouldSatisfy` T.isInfixOf "<redacted:secret>"
+        -- The rest of the reply is untouched.
+        T.concat delivered `shouldSatisfy` T.isInfixOf "Here it is:"
+
   describe "message origin" $ do
     -- The gap this closes: the agent must be able to tell several senders
     -- apart in a group chat. entries.jsonl's erMeta only describes the
