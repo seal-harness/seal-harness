@@ -5,6 +5,7 @@
 -- tabsHandle → broker → gateway). Parallel to @seal tui@ and @seal signal@.
 module Seal.Command.Serve
   ( runServeMain
+  , gatewayManager
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
