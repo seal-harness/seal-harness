@@ -105,12 +105,18 @@ test('an in-page anchor stays on the page and scrolls to the section', async ({ 
 
 test('Done closes the preview and restores the file pane', async ({ page, gateway }) => {
   const dir = await site(gateway.home)
-  const frame = await openPreview(page, dir)
+  // open on a FILE, so "restores the pane" means that file comes back
+  await page.goto(filesUrl(join(dir, 'index.html')))
+  await expect(page.getByRole('region', { name: 'File index.html' })).toBeVisible({ timeout: 15_000 })
+  await page.getByRole('button', { name: 'Preview site' }).click()
+  const frame = frameOf(page)
   await expect(frame.locator('h1')).toHaveText('My Portfolio', { timeout: 15_000 })
+  // the preview took the pane: the file view is gone
+  await expect(page.getByRole('region', { name: 'File index.html' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.locator('iframe.site-frame')).toHaveCount(0)
-  // the folder list is back (no file was chosen, so the pane is the empty state)
-  await expect(page.getByRole('region', { name: 'Folder' })).toBeVisible()
+  // the file view is back — asserted by its own region, not the list's presence
+  await expect(page.getByRole('region', { name: 'File index.html' })).toBeVisible({ timeout: 15_000 })
 })
 
 /** Open the preview fresh and click one link, then read the frame's text. */
