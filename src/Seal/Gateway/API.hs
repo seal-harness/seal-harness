@@ -41,7 +41,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Data.CaseInsensitive qualified as CI
 import Data.Either (fromRight, isRight)
 import Data.IORef (readIORef)
-import Data.List (find, isPrefixOf, unsnoc)
+import Data.List (find, isPrefixOf)
 import Data.Foldable (for_)
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Set qualified as Set
@@ -4798,9 +4798,9 @@ handleSiteFile deps rootSeg rest
         -- its base URL. Nothing is read.
         | null rest -> pure (siteRedirect (TE.encodeUtf8 (siteUrlFor root [] <> "/")))
         | otherwise -> do
-            let (relSegs, isDir) = case unsnoc rest of
-                  Just (initSegs, "") -> (initSegs, True)
-                  _                   -> (rest, False)
+            let (relSegs, isDir) = case unsnocSegs rest of
+                  Just (prefix, "") -> (prefix, True)
+                  _                 -> (rest, False)
                 target = if isDir then relSegs <> ["index.html"] else rest
             case siteRelPath target of
               Left _ -> pure (siteMessagePageResponse rootSeg (joinSegments rest))
@@ -4818,7 +4818,7 @@ serveSiteFile deps root rootSeg rel rawPath = do
     Right canonRoot -> do
       let candidate = canonRoot </> joinPath (map T.unpack rel)
           -- the file's own name: the last segment, and rel is never empty here
-          fileName = case unsnoc rel of
+          fileName = case unsnocSegs rel of
             Just (_, name) -> name
             Nothing -> ""
       eCanon <- feCanonicalize (adFileExplorer deps) candidate
@@ -4891,6 +4891,13 @@ siteMessagePageResponse root path =
 -- | The relative path as one display string (for the message page).
 joinSegments :: [Text] -> Text
 joinSegments = T.intercalate "/"
+
+-- | All but the last element, and the last — total, and without depending on
+-- @Data.List.unsnoc@ (base 4.20, above this package's declared floor).
+unsnocSegs :: [a] -> Maybe ([a], a)
+unsnocSegs xs = case reverse xs of
+  (lastOne : revPrefix) -> Just (reverse revPrefix, lastOne)
+  []                    -> Nothing
 
 -- | Handle GET /api/files/stat — file metadata (size + mtime) for the
 -- chunked download path. Returns JSON @{path, size, mtimeEpoch}@ where

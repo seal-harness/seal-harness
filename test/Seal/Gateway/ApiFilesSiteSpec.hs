@@ -130,8 +130,19 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
       withSite $ \tmp deps -> do
         resp <- getSite deps tmp ["about"]
         responseStatus resp `shouldBe` status301
-        let loc = lookup "Location" (responseHeaders resp)
-        loc `shouldSatisfy` maybe False (T.isSuffixOf "/about/" . decodeUtf8)
+        let loc = maybe "" decodeUtf8 (lookup "Location" (responseHeaders resp))
+        -- the WHOLE Location, not just a suffix: the root is one
+        -- percent-encoded segment and the path follows it
+        loc `shouldBe` "/api/files/site/" <> encSegment tmp <> "/about/"
+
+    it "the 301 Location for a directory decodes back to the same site path" $
+      withSite $ \tmp deps -> do
+        resp <- getSite deps tmp ["about"]
+        responseStatus resp `shouldBe` status301
+        let loc = maybe "" decodeUtf8 (lookup "Location" (responseHeaders resp))
+        loc `shouldSatisfy` T.isInfixOf (encSegment tmp)
+        -- decoded, the root segment is the folder itself again
+        T.isInfixOf (T.pack tmp) (T.replace "%2F" "/" loc) `shouldBe` True
 
     it "serves about/ as about/index.html" $
       withSite $ \tmp deps -> do
@@ -146,10 +157,9 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         resp <- getSite deps tmp []
         responseStatus resp `shouldBe` status301
         let loc = maybe "" decodeUtf8 (lookup "Location" (responseHeaders resp))
-        loc `shouldSatisfy` T.isSuffixOf "/"
-        -- the base URL problem: a document at the bare root would resolve
-        -- style.css to /api/files/site/style.css
-        loc `shouldSatisfy` T.isInfixOf "%2F"
+        -- the whole URL: the base-URL fix means the root is ONE
+        -- percent-encoded segment and the Location ends with the slash
+        loc `shouldBe` "/api/files/site/" <> encSegment tmp <> "/"
 
   describe "refusals are Seal's own message page, never a raw error body" $ do
     it "refuses a missing file with the escaped message page" $
@@ -347,6 +357,11 @@ stubCronStore = CronStore
   , csModify = \_ _ -> error "cron store stub: csModify"
   , csLock = error "cron store stub: csLock"
   }
+
+-- | A folder percent-encoded as ONE segment, the way the pane builds it:
+-- every "/" becomes %2F and nothing is split.
+encSegment :: FilePath -> Text
+encSegment = T.replace "/" "%2F" . T.pack
 
 -- | The message page's own assertion: 404, escaped copy, escaped under the
 -- app tokens, and no bridge.

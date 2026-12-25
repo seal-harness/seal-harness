@@ -41,7 +41,6 @@ module Seal.Gateway.DispatchRoutes
   , shadowingPairs
   ) where
 
-import Data.List (unsnoc)
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -262,9 +261,9 @@ shadowingPairs routes =
     -- pattern does not end in Rest. Total: a pattern that is only [Rest]
     -- has no leading segments at all.
     dropRest :: [RouteSeg] -> Maybe [RouteSeg]
-    dropRest segs = case unsnoc segs of
-      Just (lead, Rest) -> Just lead
-      _                 -> Nothing
+    dropRest segs = case reverse segs of
+      (Rest : revLead) -> Just (reverse revLead)
+      _                -> Nothing
     accepts :: RouteSeg -> RouteSeg -> Bool
     accepts Cap _             = True
     accepts (Lit a) (Lit b)   = a == b
