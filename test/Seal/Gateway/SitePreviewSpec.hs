@@ -41,10 +41,11 @@ spec = describe "Seal.Gateway.SitePreview" $ do
     it "drops empty segments" $
       siteRelPath ["a", "", "b"] `shouldBe` Right ["a", "b"]
 
-    it "keeps a trailing empty segment for the caller (the directory marker)" $
-      -- wai hands `about/` as [..., "about", ""]; the caller consumes that
-      -- trailing "" as the directory marker before calling siteRelPath, so
-      -- here it is dropped like any other empty segment.
+    it "drops a trailing empty segment too — the caller consumes that one first" $
+      -- wai hands `about/` as [..., "about", ""]. The CALLER consumes the
+      -- trailing "" as the directory marker (that is U2's handler, not this
+      -- module), so by the time siteRelPath sees a list, any "" left in it
+      -- — trailing included — is dropped like the rest.
       siteRelPath ["about", ""] `shouldBe` Right ["about"]
 
   describe "siteRelPath — refused paths" $ do
@@ -223,7 +224,11 @@ spec = describe "Seal.Gateway.SitePreview" $ do
 
     it "declares UTF-8 and pins the type with a nosniff meta" $ do
       T.pack page `shouldSatisfy` T.isInfixOf "<meta charset=\"utf-8\">"
-      T.pack page `shouldSatisfy` T.isInfixOf "http-equiv=\"x-content-type-options\""
+      -- The VALUE, not just the attribute name: a meta saying
+      -- content="text/html" would satisfy a name-only check, and is
+      -- exactly the sniffing risk the tag exists to prevent.
+      T.pack page `shouldSatisfy` T.isInfixOf
+        "<meta http-equiv=\"x-content-type-options\" content=\"nosniff\">"
 
     it "is a complete document with no script" $ do
       T.pack page `shouldSatisfy` T.isInfixOf "<!DOCTYPE html>"
