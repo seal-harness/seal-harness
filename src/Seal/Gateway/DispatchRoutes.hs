@@ -41,6 +41,7 @@ module Seal.Gateway.DispatchRoutes
   , shadowingPairs
   ) where
 
+import Data.List (unsnoc)
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -247,13 +248,23 @@ shadowingPairs routes =
     -- a 'Rest'-ended @cand@ — is shadowed by an earlier exact arm only when
     -- the exact arm is at least as long and accepts pointwise.
     shadows :: [RouteSeg] -> [RouteSeg] -> Bool
-    shadows pat cand
-      | endsInRest pat = length cand >= length pat - 1 && and (zipWith accepts (init pat) cand)
-      | endsInRest cand = length cand <= length pat && and (zipWith accepts pat cand)
-      | otherwise = length pat == length cand && and (zipWith accepts pat cand)
-    endsInRest :: [RouteSeg] -> Bool
-    endsInRest [] = False
-    endsInRest xs = last xs == Rest
+    shadows pat cand = case (dropRest pat, dropRest cand) of
+      -- both patterns end in Rest: pointwise over the leading segments
+      (Just patLead, Just _) -> and (zipWith accepts patLead cand)
+      -- the earlier arm ends in Rest: it accepts any longer candidate
+      (Just patLead, Nothing) -> length cand >= length patLead && and (zipWith accepts patLead cand)
+      -- the later arm ends in Rest: an exact earlier arm shadows it only
+      -- when it is no longer than the later arm and accepts pointwise
+      (Nothing, Just _) -> length cand <= length pat && and (zipWith accepts pat cand)
+      -- neither ends in Rest: the original length-exact rule
+      (Nothing, Nothing) -> length pat == length cand && and (zipWith accepts pat cand)
+    -- The leading segments of a Rest-ended pattern, or Nothing when the
+    -- pattern does not end in Rest. Total: a pattern that is only [Rest]
+    -- has no leading segments at all.
+    dropRest :: [RouteSeg] -> Maybe [RouteSeg]
+    dropRest segs = case unsnoc segs of
+      Just (lead, Rest) -> Just lead
+      _                 -> Nothing
     accepts :: RouteSeg -> RouteSeg -> Bool
     accepts Cap _             = True
     accepts (Lit a) (Lit b)   = a == b

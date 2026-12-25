@@ -96,6 +96,25 @@ spec = describe "gateway route table vs dispatch table" $ do
           later = rt "GET" [Lit "api", Lit "files", Lit "site"]
       shadowingPairs [earlier, later] `shouldBe` []
 
+    it "an exact earlier arm shadows a later Rest-ended arm only when it is at least as long and accepts pointwise" $ do
+      let restEnded = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+      -- A SHORTER exact arm cannot cover the Rest arm's paths.
+      shadowingPairs [rt "GET" [Lit "api", Lit "files"], restEnded] `shouldBe` []
+      -- As long, but a literal where the Rest arm captures: no shadow.
+      shadowingPairs [rt "GET" [Lit "api", Lit "files", Lit "site", Lit "x"], restEnded] `shouldBe` []
+      -- At least as long and all-capture where the Rest arm captures: reported.
+      let allCap = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Cap]
+      shadowingPairs [allCap, restEnded] `shouldBe` [(allCap, restEnded)]
+
+    it "shadows is total on the odd shapes: [Rest] alone, and empty paths against each other" $ do
+      let onlyRest = rt "GET" [Rest]
+          site = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+          emptyPath = rt "GET" []
+      -- neither crashes, and a lone Rest accepts everything of its method
+      shadowingPairs [onlyRest, site] `shouldBe` [(onlyRest, site)]
+      shadowingPairs [emptyPath, site] `shouldBe` []
+      shadowingPairs [onlyRest] `shouldBe` []
+
     it "the real table has the site arm, and nothing reports it shadowed" $ do
       map renderDispatchRoute (filter isSiteArm dispatchRoutes)
         `shouldBe` ["GET /api/files/site/:capture/:rest"]

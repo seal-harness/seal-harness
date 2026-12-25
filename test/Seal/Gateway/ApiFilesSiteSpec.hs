@@ -214,16 +214,38 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
       let hdrs = responseHeaders resp
       lookup "Content-Type" hdrs `shouldBe` Just "application/json"
 
-  describe "the workdirs exemption (checkBlockedPath, not a raw name test)" $
-    it "serves a site rooted under <cache>/workdirs" $
+  describe "the workdirs exemption (checkBlockedPath, not a raw name test)" $ do
+    it "serves a file in a site rooted under <cache>/workdirs" $
       withSystemTempDirectory "seal-site-workdirs" $ \tmp -> do
         let cacheRoot = tmp </> ".seal" </> "cache"
             site = cacheRoot </> "workdirs" </> "s1" </> "site"
         createDirectoryIfMissing True site
         TIO.writeFile (site </> "index.html") indexHtml
         deps <- mkDeps (mkLocalFileExplorer 131072 131072) True cacheRoot
-        resp <- getSite deps site []
-        responseStatus resp `shouldBe` status301
+        -- A FILE, not the bare root: the bare root is a 301 that reads
+        -- nothing, so it never reaches checkBlockedPath at all.
+        resp <- getSite deps site ["index.html"]
+        responseStatus resp `shouldBe` status200
+        body <- responseBodyStrict resp
+        body `shouldBe` indexBytes
+
+    it "still refuses a file in a blocked location outside the workdirs cache" $
+      withSystemTempDirectory "seal-site-blocked" $ \tmp -> do
+        -- No blocked NAME in the URL (so siteRelPath cannot catch it) —
+        -- the refusal must come from checkBlockedPath on the canonical
+        -- path. The site root itself carries .ssh, so the canonical
+        -- candidate does too, and the path is refused.
+        let cacheRoot = tmp </> ".seal" </> "cache"
+            site = tmp </> ".ssh" </> "site"
+        createDirectoryIfMissing True site
+        TIO.writeFile (site </> "index.html") indexHtml
+        deps <- mkDeps (mkLocalFileExplorer 131072 131072) True cacheRoot
+        resp <- getSite deps site ["index.html"]
+        responseStatus resp `shouldBe` status404
+        let hdrs = responseHeaders resp
+        lookup "Content-Security-Policy" hdrs `shouldBe` Just (TE.encodeUtf8 messageCsp)
+        body <- responseBodyText resp
+        body `shouldSatisfy` T.isInfixOf "isn&#39;t part of"
 
 -- ---------------------------------------------------------------------------
 -- Helpers
