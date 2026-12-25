@@ -180,11 +180,17 @@ HTML-escaped, element text only), `Content-Type: text/html; charset=utf-8`,
    in the frame, carrying the session. Everything it can reach is a **read**
    (every `methodGet` arm is a read) and the operator could type the same URL;
    nothing is exfiltrated because nothing can run. Stated, not defended.
-6. **The check-then-read window.** `feCanonicalize` then `feReadRange` is two
+6. **A page can make the browser issue same-origin GETs, blindly.** With
+   `img-src 'self'` and `style-src 'self'`, a site's markup or CSS can point an
+   `<img>` or a `url()` at any gateway URL (`/api/lists`, …); the request
+   carries the session. Every `methodGet` arm is a read, no response is
+   readable without script, and the operator could type the same URL. Stated,
+   not defended.
+7. **The check-then-read window.** `feCanonicalize` then `feReadRange` is two
    calls, so a process that already has filesystem access could swap a
    component between them — the same residual the file routes have today.
-7. **`about` without a trailing slash** answers a 301.
-8. **A folder with no `index.html`** shows the message; there is no listing
+8. **`about` without a trailing slash** answers a 301.
+9. **A folder with no `index.html`** shows the message; there is no listing
    and no "start at this file" (Decided 4).
 
 ## 6. Work units (sketch)
