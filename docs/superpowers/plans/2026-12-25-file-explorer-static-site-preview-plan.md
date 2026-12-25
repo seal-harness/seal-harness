@@ -5,7 +5,8 @@
 **Amendments**: `2026-12-22-file-explorer-static-site-preview-requirements-amendments.md` **A1–A5**
 **Branch**: `web/static-site-preview`
 **Date**: 2026-12-25
-**Plan Review Gate**: pending
+**Plan Review Gate**: round 1 — Feasibility FAIL, Completeness FAIL, Scope PASS
+(see "Gate status" at the end)
 
 Method: strict TDD per unit. Each unit's RED test is written and **run against
 the pre-unit tree, with the recorded failure in the commit message**, before its
@@ -23,8 +24,8 @@ frontend with `tsc`).
 | the file arms sit at `:1194-1210`, `["api","files","site"]` free | `API.hs:1194-1210` |
 | `unlessBlocked` exists and honours the workdirs exemption | `API.hs:4952-4953`, `:4960-4965` |
 | `streamPreview` returns before its first read at `total = 0` | `API.hs:4730-4746` |
-| `feStatFile` / `feReadRange` / `feCanonicalize` exist on all three arms | `FileExplorer.hs:139-146`, `:231-233`, `:251-253` |
-| `listingEntryLimit = 10000`; `truncated` is on the client listing | `FileExplorer.hs:161`; `browser.ts:26` |
+| `feStatFile` / `feReadRange` / `feCanonicalize` exist on all the arms (fail-closed, local, remote) | `src/Seal/Tools/Exec/FileExplorer.hs:139-146`, `:231-233` (fail-closed), `:251-253` (local), `:534-536` (remote). No handle change is needed, so the remote arm is not touched |
+| `listingEntryLimit = 10000`; `truncated` is on the client listing | `src/Seal/Tools/Exec/FileExplorer.hs:161`; `frontend/src/core/files/browser.ts:26` |
 | `gatewayFeatures` is a literal list; the 6 specs compare to it or `shouldContain` | `Stream.hs:659-660` |
 | `useFeature`, `problemOf`'s `off` (403 `file explorer disabled`), the `opener` focus pattern | `bind/live.tsx:19`; `problem.ts:16-17`; `FilesPage.tsx:53-60` |
 | `.files-warning` + `role="status"` markup; `EditorEmpty`; the `--text/--surface/--muted` tokens | `FolderColumn.tsx:123`; `states.tsx:83`; `seal.css:8-21` |
@@ -53,6 +54,8 @@ Depends on: none. File scope: the new module + its spec + the cabal wiring.
 
 **RED (write first, run, record the failure)**
 - `SitePreviewSpec`:
+  - the root segment arrives **percent-decoded** (`%2Fsrv%2Fwww` → `/srv/www`):
+    a case asserts the server's first segment is decoded before use;
   - `siteRelPath`: accepts `["a","b"]` → `Right`; rejects any segment containing
     `/` (`"sub/.env"`) or `\`; rejects a control char; rejects `".."`; drops
     `"."` and `""`; rejects every `blockedNames` entry (`Path.hs:53-54`);
@@ -107,24 +110,40 @@ Depends on: U1. File scope: see the table.
 - `StreamSpec`: `gatewayFeatures \`shouldContain\` ["site-preview"]`.
 
 **Change**
-1. `handleSiteFile` in `API.hs` (the §2.2 flow, in this order):
+1. **The dispatcher arm, in `API.hs` beside the other `["api","files",…]` arms
+   (`:1194-1210`)** — the `case` over `(requestMethod, pathInfo)` gains
+   `(m', "api" : "files" : "site" : root : rest) | m' == methodGet -> respond
+   =<< handleSiteFile deps req root rest`, **after** the literal file arms and
+   before the catch-all (a cons-pattern arm; `RouteSeg`/`dispatchRoutes` in
+   `DispatchRoutes.hs` is only the declarative table, so without this arm the
+   handler is dead code). It captures `≥ 2` segments after `"site"` — the root
+   plus zero or more rel, matching `Rest`'s zero-or-more.
+2. `handleSiteFile` in `API.hs` (the §2.2 flow, in this order):
    `adFileExplorerEnabled` → 403 JSON; the directory rule — trailing `""` →
    append `index.html`; else `siteRelPath` → the read → `FeIsDirectory` → 301 to
    the same URL plus `/`; the **bare root** (no segments) → **301 to `<root>/`**;
-   then `feCanonicalize` the candidate, require **equality** with `root </> rel`
-   and **under-root**, then `unlessBlocked deps path`; `feStatFile` for the size;
-   `feReadRange` in `adDownloadChunkBytes` chunks via the `streamPreview` shape
-   (`API.hs:4730-4746`) — **no ceiling, no buffering**; the §2.4 header list
-   (including `Referrer-Policy: no-referrer`) on **every** response; every
-   refusal → `siteMessagePage`.
-2. `DispatchRoutes.hs`: add `| Rest` to `RouteSeg`; the `shadows` rule
+   then `feCanonicalize` the candidate, require **equality** with an
+   **already-canonicalised `root`** (canonicalise the root once at the top —
+   `/tmp` and `/var` are symlinks on macOS, so a raw `root </> rel` never
+   equals the canonical candidate; the `isUnderWorkdirsRoot` idiom does the
+   same, `API.hs:4960-4965`) and **under-root**; then `checkBlockedPath deps
+   path` — **call `checkBlockedPath`, not `unlessBlocked`**: `unlessBlocked`
+   answers a 403 JSON `blocked_path` (`API.hs:4952-4953`), while Done-when 4
+   says "never a raw error body", so the handler maps that `Just _` response
+   to **`siteMessagePage` (404)** itself. Same check, same exemption
+   (`isUnderWorkdirsRoot`), the message page on top.
+   Then `feStatFile` for the size; `feReadRange` in `adDownloadChunkBytes`
+   chunks via the `streamPreview` shape (`API.hs:4730-4746`) — **no ceiling,
+   no buffering**; the §2.4 header list (including `Referrer-Policy:
+   no-referrer`) on **every** response; every refusal → `siteMessagePage`.
+3. `DispatchRoutes.hs`: add `| Rest` to `RouteSeg`; the `shadows` rule
    (`Rest` zero-or-more: `length cand >= length pat - 1 && and (zipWith accepts
    (init pat) cand)`; the reverse case `length cand <= length pat` and
    pointwise `accepts`); `accepts Rest _ = True`; the arm in **both** renderers
    (`:199-204`, `:208-212`); the row `rt "GET" [Lit "api", Lit "files", Lit
    "site", Cap, Rest]` after the literal `["api","files",…]` arms; the
-   `knownUndeclared` row in `DispatchRoutesSpec.hs:134`.
-3. `Stream.hs:659-660`: `gatewayFeatures` gains `"site-preview"` (the version
+   `knownUndeclared` row in `test/Seal/Gateway/DispatchRoutesSpec.hs:134-135`.
+4. `Stream.hs:659-660`: `gatewayFeatures` gains `"site-preview"` (the version
    gate). No other spec changes — they compare to the list or `shouldContain`.
 
 **DoD**
@@ -136,11 +155,20 @@ Depends on: U1. File scope: see the table.
 Depends on: U2. File scope: see the table.
 
 **RED**
-- `core/files/site.test.ts`: `siteUrl(root, rel)` per-segment encoding;
+- `core/files/site.test.ts`: `siteUrl(root, rel)` — **the root is ONE segment,
+  percent-encoded whole** (`%2Fsrv%2Fwww`, never `%2Fsrv%2Fwww` split on `/`):
+  a test asserts `siteUrl('/srv/www', 'style.css')` contains `%2Fsrv%2Fwww/`,
+  because a split root breaks base-URL resolution for every asset; per-segment
+  encoding of `rel` after it;
   `SiteState` transitions (`idle` → `previewing` | `no-index`;
   `previewing` | `no-index` → `idle` on Done / folder change / unmount); the
   no-index rule (an `index.html` entry present → `previewing`; absent and
-  `truncated` → let the server answer).
+  `truncated` → let the server answer: the frame opens at
+  `siteUrl(root, 'index.html')` and the server answers the page or the 404
+  message page — **not** the no-index literal, which needs a listing to
+  know. So the truncated branch can show the "isn't part of" wording where a
+  complete listing would say "No index.html in `<root>`."; a >10000-entry
+  folder is the only way to reach it, and it is noted in the design §3.
 - `ui/files/SitePreview.test.tsx`: **the iframe's `sandbox="allow-same-origin"`
   attribute**, asserted by `readFileSync` of `SitePreview.tsx` (the
   `styles/tokens.test.ts:1,29` precedent); the header (root, Done); the
@@ -255,5 +283,17 @@ revert needs no data migration.
 
 ## Gate status
 
-Plan Review Gate: pending (3 adversarial reviewers — Feasibility, Completeness,
-Scope & Alignment).
+Plan Review Gate: **round 1** — Feasibility FAIL, Completeness FAIL, Scope PASS.
+
+| # | Finding | Reviewer | Where fixed |
+| --- | --- | --- | --- |
+| 1 | The route was never wired: the plan named the `dispatchRoutes` table row but not the `dispatchApi` **case arm**, so `handleSiteFile` would be dead code and the e2e could not pass | Completeness | U2 change 1: the cons-pattern arm `(m', "api":"files":"site":root:rest)` in `API.hs`, after the literal file arms |
+| 2 | `unlessBlocked` answers a 403 JSON `blocked_path`, against "every refusal → `siteMessagePage`" | Completeness | U2 change 2: call `checkBlockedPath` and map its `Just _` to the message page |
+| 3 | The root's canonicalisation was unstated — a symlinked root (`/tmp` on macOS) makes the equality check fail on every request | Completeness | U2 change 2: canonicalise the root once at the top (`isUnderWorkdirsRoot` idiom) |
+| 4 | `siteUrl`'s root encoding was unpinned — the root must be **one** percent-encoded segment, or base-URL resolution breaks | Completeness | U3 RED: a case asserting `%2Fsrv%2Fwww/`; U1 RED: the server decodes that first segment |
+| 5 | `FileExplorer.hs` cited without its directory; "three arms" omits the remote one | Feasibility | facts table: `src/Seal/Tools/Exec/FileExplorer.hs`, and the four arm sites named (no handle change, so remote untouched) |
+| 6 | The truncated-listing branch's wording differs from the no-index literal | Scope (non-blocking) | U3 note + design §3: stated |
+| — | Five "wrong line number" claims (`API.hs:1194-1210`, `:4952-4953`, `:4960-4965`, `:4730-4746`, `DispatchRoutesSpec.hs:134`) | Feasibility | **rebutted, verified correct**: `1194`, `1197`…`1210` are the file arms; `unlessBlocked` is `4952-4953`; `isUnderWorkdirsRoot` `4960`; `streamPreview` `4730`; `knownUndeclared` `134` |
+
+**Round 1 counts:** IN SCOPE 5 (blocking 4), non-blocking 1; rebutted 1
+(Feasibility's line numbers). Round 2 pending.

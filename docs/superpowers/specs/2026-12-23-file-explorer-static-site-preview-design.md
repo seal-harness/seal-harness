@@ -251,7 +251,11 @@ pattern (`ui/settings/states.tsx`'s `EditorEmpty`), not a new component.
   `listing.entries`. **If `listing.truncated` is true and no such entry was
   seen, do not claim there is none** — press Preview site and let the server
   answer: it opens `<root>/index.html` (rule 3's URL) and the read answers the
-  page or the message page. Listings truncate at 10000
+  page or the message page. **The wording can differ there**: a complete
+  listing that lacks `index.html` shows the no-index literal; a *truncated*
+  listing cannot tell, so a missing page shows the "isn't part of `<root>`"
+  message instead. That needs a >10000-entry folder, and it is stated, not
+  hidden. Listings truncate at 10000
   (`FileExplorer.hs:161` `listingEntryLimit`; `flTruncated`), and `truncated` is on the client type
   (`core/files/browser.ts:26`).
 - `ui/files/SitePreview.tsx`: the header (`<div class="page-head
