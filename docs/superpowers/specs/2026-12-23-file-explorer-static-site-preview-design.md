@@ -4,8 +4,20 @@
 **Requirements**: `docs/superpowers/requirements/2026-12-22-file-explorer-static-site-preview-requirements.md`
 **Amendments**: `2026-12-22-file-explorer-static-site-preview-requirements-amendments.md` **A1–A5** (A1–A4 approved 2026-12-23; A5 approved 2026-12-25 — the previewed document is same-origin and scriptless)
 **Supersedes**: `2026-12-22-file-explorer-static-site-preview-design.md` (the pre-amendment design, approved at gate round 4)
-**Status**: gate round 1 run (Architect, Product, Designer, CTO CHANGES
-REQUIRED; Security timed out) — round-1 findings fixed; round 2 pending.
+**Status**: gate round 2 run (all five CHANGES REQUIRED; residue small) —
+round-2 findings fixed; round 3 pending.
+
+## Round 2 triage — fixed
+
+| # | Finding | Reviewer | Where fixed |
+| --- | --- | --- | --- |
+| 1 | `Rest` matching "one or more" made the bare root URL (`/api/files/site/<root>`, 4 segments) miss the arm → `/` 404s → Done-when 1's opening path is unserved and a pinned WU-2 test cannot pass | Architect, Security, Product, CTO | §2.3: `Rest` matches **zero or more**; `shadows` becomes `length cand >= length pat - 1`; a 4-segment `DispatchRoutesSpec` case added |
+| 2 | `SiteState.no-index` had no outgoing transition, though Done is on screen there | Architect, Product, Designer | §3: `previewing` **or `no-index`** → `idle` on Done / folder change / unmount |
+| 3 | Truncation evidence cited the wrong clamp | Architect | `FileExplorer.hs:161` `listingEntryLimit` (10000), not `Stream.hs`'s 200 |
+| 4 | The CSP was stated "on every HTML response" — an `.svg` served without it runs its script on direct navigation (`MediaType.hs:27-37`) | Security | §1: on **every** response this handler serves, svg included |
+| 5 | `<a ping>` may fire a credentialed POST that the CSP does not stop | Security | **measured 2026-12-25**: under `sitePreviewCsp` a pinged link fires no POST (the control does, `text/ping`). Recorded at §5.6 |
+| 6 | The confinement diverged from every other file route: a raw `blockedSegment` refuses the workdirs exemption, so a site under `~/.seal/cache/workdirs` is refused | Security | §2.2 step 3: reuse `unlessBlocked` (`API.hs:4952-4953`) — the minimal *and* conforming choice |
+| 7 | No `Referrer-Policy`, so the pane's approved external navigation leaks the gateway origin | Security | §2.4: `Referrer-Policy: no-referrer` added |
 
 ## Round 1 triage — fixed
 
@@ -74,8 +86,11 @@ land a scriptless-CSP-free document in the pane. `allow-same-origin` without
 - **Session-authenticated like every other file route.** No capability URL, no
   token, no access-control arm: the preview's requests are ordinary
   session-carrying `/api/files/*` requests (A1 §4).
-- **The served document is scriptless.** One CSP literal, on every HTML
-  response: `sandbox allow-same-origin; default-src 'none'; style-src 'self'
+- **The served document is scriptless.** One CSP literal, on **every**
+  response this handler serves — HTML *and* the image types, svg included
+  (an `<svg>` is a document: a response without the CSP would run its script on
+  direct navigation, `MediaType.hs:27-37`):
+  `sandbox allow-same-origin; default-src 'none'; style-src 'self'
   'unsafe-inline'; img-src 'self'; form-action 'none'; base-uri 'none'` —
   **and** the `<iframe>` element carries `sandbox="allow-same-origin"` (the
   attribute is the half that survives navigation; see the measured premise).
@@ -128,9 +143,15 @@ No new explorer method. `handleSiteFile` does what the other file routes do:
 3. `feCanonicalize` the candidate; **require it to EQUAL `root </> rel`** —
    that equality, not a prefix test, is what refuses a symlink (an in-root
    symlink canonicalises elsewhere and fails it, as does one pointing out of
-   the root) — **and** require it to lie under `root`, then `blockedSegment`
-   on it → any failure is the same message page. Symlinks are not followed,
-   as the requirements say.
+   the root) — **and** require it to lie under `root` → any failure is the
+   same message page. Symlinks are not followed, as the requirements say.
+   Then the **existing** blocked-path check, `unlessBlocked deps path`
+   (`API.hs:4952-4953`) — the same call every other file route makes, so the
+   preview refuses what the explorer refuses, including the workdirs exemption
+   (`isUnderWorkdirsRoot`, `API.hs:4960-4965`) an agent's own site will sit
+   under. That is the minimal choice *and* the conforming one (A3: "the same
+   path validation, the same refusals"); a raw `blockedSegment` here would
+   refuse every site under `~/.seal/cache/workdirs`.
 4. `feStatFile` for the size (`Content-Length`). `size == 0` needs no special
    case: the `streamPreview` loop returns before its first read when `total`
    is 0 (`API.hs:4731-4733`), so an empty file is an empty 200.
@@ -155,18 +176,20 @@ caller's to consume first.
 
 `GET /api/files/site/<root>/<rel…>`. The arm is variable-length, which
 `RouteSeg` (`Lit | Cap`, length-exact `shadows` — `DispatchRoutes.hs:50-53`,
-`:237-246`) cannot express: add one `Rest` constructor (matches **one or more**
-remaining segments; **must be last** — asserted by a test), and **change
-`shadows`** (today `length pat == length cand && and (zipWith accepts pat cand)`,
-a premise that is meaningless once a pattern ends in `Rest`): a `Rest`-ended
-pattern shadows a later same-method arm when
-`length cand >= length pat && and (zipWith accepts (init pat) cand)`; a
+`:237-246`) cannot express: add one `Rest` constructor matching **ZERO or more**
+remaining segments (so `/api/files/site/<root>` — four segments, no rel — still
+matches, which is what rule 3 of §2.2 serves; **must be last**, asserted by a
+test), and **change `shadows`** (today `length pat == length cand && and (zipWith
+accepts pat cand)`, a premise that is meaningless once a pattern ends in `Rest`):
+a `Rest`-ended pattern shadows a later same-method arm when
+`length cand >= length pat - 1 && and (zipWith accepts (init pat) cand)`; a
 `Rest`-ended *candidate* is shadowed by an exact earlier arm only when
 `length cand <= length pat` and pointwise `accepts` holds. Add the arm to
 **both** renderers (`renderDispatchRoute` `:199-204`, `renderMethodAndPath`
 `:208-212`). Pinned by `DispatchRoutesSpec` cases: (a) `Rest` is last, (b) a
 `Rest`-ended arm shadows a later longer literal arm, (c) a later 3-segment arm
-is NOT reported shadowed. The arm
+is NOT reported shadowed, (d) the 4-segment `["api","files","site",Cap]` path
+matches the arm. The arm
 goes into `dispatchRoutes` after the literal `["api","files",…]` arms and into
 the test-side `knownUndeclared` (`test/Seal/Gateway/DispatchRoutesSpec.hs:134`).
 No `SealRoute` constructor, no OpenAPI entry, no route-count change: the
@@ -176,7 +199,8 @@ arm is one `knownUndeclared` row.
 
 `Content-Type` (table, else `application/octet-stream`), `X-Content-Type-Options:
 nosniff`, `Cache-Control: no-store`, `Content-Security-Policy: <sitePreviewCsp>`,
-`Content-Length`. No `Content-Disposition`.
+`Referrer-Policy: no-referrer` (a navigated-to external site must not learn the
+gateway origin), `Content-Length`. No `Content-Disposition`.
 
 The **message page** is a small self-contained document:
 `siteMessagePage :: Text -> Text -> ByteString` (root, path — both
@@ -198,15 +222,17 @@ pattern (`ui/settings/states.tsx`'s `EditorEmpty`), not a new component.
   listing).
 - **Transitions.** `idle` →(press Preview site)→ `previewing` (the listing
   says `index.html` is there) or `no-index` (it does not, and the listing is
-  not truncated); `previewing` → `idle` on Done, a folder change, or unmount.
-  Nothing else — the frame loads its own page, so there is no loading state to
-  own and nothing that can fail after the listing.
+  not truncated). **`previewing` or `no-index` → `idle`** on Done, a folder
+  change, or unmount — Done is on screen in both states (it is the pane's
+  header), so both must close. A press while in `no-index` recomputes from the
+  listing. Nothing else — the frame loads its own page, so there is no loading
+  state to own and nothing that can fail after the listing.
 - **The no-index rule.** The page already has the folder's listing. A folder
   has a site iff an entry named `index.html` (exact, case-sensitive) is among
   `listing.entries`. **If `listing.truncated` is true and no such entry was
   seen, do not claim there is none** — press Preview site and let the server
-  answer (rule 3 above serves it or the message page). Listings clamp to 200
-  entries (`Stream.hs:653-654`), and `truncated` is already on the client type
+  answer (rule 3 above serves it or the message page). Listings truncate at 10000
+  (`FileExplorer.hs:161` `listingEntryLimit`; `flTruncated`), and `truncated` is on the client type
   (`core/files/browser.ts:26`).
 - `ui/files/SitePreview.tsx`: the header (`<div class="page-head
   site-preview-head">`: root path `h2.t-head.wrap`, **Done**), the
@@ -256,7 +282,7 @@ pattern (`ui/settings/states.tsx`'s `EditorEmpty`), not a new component.
 | A previewed page submits a form, opens a popup, or navigates the top window | The same `sandbox` (no `allow-forms`, no `allow-popups`, no `allow-top-navigation`). |
 | A previewed page reads Seal's session, cookies or storage | It cannot run script, so it cannot read anything. (It is same-origin so that its own stylesheet and image load — measured, §"Verified premise" — and `allow-same-origin` without `allow-scripts` cannot remove its own sandbox.) |
 | A page links to `../…`, a blocked name, a symlink, a missing file | `siteRelPath` refuses `..`, `/`-in-segment and blocked names; the `feCanonicalize` **equality** check (§2.2 step 3) refuses a symlink, and the under-root check refuses anything outside the root; every refusal is the escaped message page. |
-| A site rooted in a blocked location | the root is `feCanonicalize`d and `blockedSegment`-checked at the start of every request. |
+| A site rooted in a blocked location | the candidate is `feCanonicalize`d and run through the same `unlessBlocked` check as every other file route, on every request. |
 | Unknown file types rendered as HTML | Closed extension table; unknown → `application/octet-stream` + `nosniff`. |
 | Explorer disabled | Checked first (403), as on every file route. |
 
@@ -283,6 +309,11 @@ pattern (`ui/settings/states.tsx`'s `EditorEmpty`), not a new component.
    carries the session. Every `methodGet` arm is a read, no response is
    readable without script, and the operator could type the same URL. Stated,
    not defended.
+   **`<a ping>` does not widen this**: measured 2026-12-25 — a pinged link in a
+   document with `sitePreviewCsp` fires **no** POST, where the control without
+   the CSP fires one (`POST /got`, `Content-Type: text/ping`). `default-src
+   'none'` governs ping (it is a fetch); that is what stops the credentialed-POST
+   path, together with the iframe attribute.
 7. **The check-then-read window.** `feCanonicalize` then `feReadRange` is two
    calls, so a process that already has filesystem access could swap a
    component between them — the same residual the file routes have today.
