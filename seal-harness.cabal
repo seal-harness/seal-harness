@@ -85,6 +85,7 @@ library seal-gateway-types
 
 library seal-chat-channels
     import: settings
+    visibility: public
     exposed-modules:
         Seal.Channels.Chat.Types
         Seal.Channels.Chat.Route
@@ -125,6 +126,36 @@ library seal-chat-channels
       , base64-bytestring
       , seal-gateway-types
     hs-source-dirs: src-chat-channels
+
+library test-harness
+    import: settings
+    visibility: public
+    exposed-modules:
+        Seal.TestSupport.Gateway
+        Seal.TestSupport.Vault
+        Seal.TestSupport.ScriptProvider
+    build-depends:
+        base >= 4.18 && < 5
+      , seal-harness
+      , seal-gateway-types
+      , seal-chat-channels
+      , aeson
+      , async
+      , bytestring
+      , containers
+      , directory
+      , filepath
+      , http-client
+      , network
+      , stm
+      , text
+      , time
+      , temporary
+      , warp
+      , wai
+      , wai-websockets
+      , websockets
+    hs-source-dirs: src-test-harness
 
 library
     import: settings
@@ -345,7 +376,8 @@ library
         Seal.Agent.Injection
         Seal.Agent.StreamTimeout
 
-        Seal.Agent.ContextTruncation
+        Seal.Agent.ContextUsage
+        Seal.Agent.ContextCompaction
         Seal.Agent.Images
         Seal.Agent.PromptParts
         Seal.Agent.Def.Types
@@ -408,6 +440,7 @@ library
     -- (`-Werror`), pointing here. See Seal.Version for the full account.
     -- The local untrusted executor is omitted under -f remote-only-untrusted
     -- (the hardened build: untrusted execution can only run remotely).
+    c-sources: cbits/signal_sender.c
     if !flag(remote-only-untrusted)
         exposed-modules:
             Seal.Tools.Exec.Local
@@ -866,7 +899,8 @@ test-suite tests
         Seal.Transcript.ConvIndexReadSpec
         Seal.Agent.StreamTimeoutSpec
 
-        Seal.Agent.ContextTruncationSpec
+        Seal.Agent.ContextUsageSpec
+        Seal.Agent.ContextCompactionSpec
         Seal.Agent.ContextWarningSpec
         Seal.Agent.ImagesSpec
         Seal.ISA.DispatchSpec

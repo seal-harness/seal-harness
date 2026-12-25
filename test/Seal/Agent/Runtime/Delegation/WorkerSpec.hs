@@ -35,7 +35,7 @@ import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
 import Seal.Agent.Runtime.Delegation.Worker
 import Seal.Core.TurnEngine (broadcastSessionEntries)
 import Seal.Gateway.StreamBroker (newStreamBroker, readEntryCursor)
-import Seal.Channel.Caps (AskPrompt (..), ChannelCaps)
+import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Config.Machines (localMachineName, mkMachineName)
 import Seal.Config.File
   ( defaultMaxTurns, defaultMaxModelRetries, defaultModelRetryBaseDelayMs )
@@ -431,7 +431,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         hooks <- mkHooks
         outcome <- worker sampleAgentDef childSid task hooks
         cwoExitReason outcome `shouldBe` CerCompleted
-        cwoSummary outcome `shouldBe` Just "ollama/llama3> done"
+        cwoSummary outcome `shouldBe` Just "ollama/test-model> done"
         -- ^ deliverFinal is called with the channel-prefixed text
         --   (Loop.hs: "deliverFinal alreadySentText (prefix <> ...)");
         --   the fan-out hook (aeOnStop) captures it verbatim.
@@ -943,7 +943,7 @@ sampleAgentDef = AgentDef
   { adId = AgentDefId "a1"
   , adName = "test-agent"
   , adProvider = "ollama"
-  , adModel = ModelId "llama3"
+  , adModel = ModelId "test-model"
   , adSystem = Nothing
   , adTools = AllowAll
   , adGroup = Nothing
@@ -1012,7 +1012,7 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
     , dwdParentDepth = 0
     , dwdResolveProvider = \_def -> do
         ref <- newIORef []
-        pure (Right (SomeProvider (ScriptProvider ref), ModelId "llama3", ChildProviderInfo "test" Nothing Nothing))
+        pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model", ChildProviderInfo "test" Nothing Nothing))
     , dwdResolveProviderOverride = Nothing
     , dwdUnionDefBackend = error "dwdUnionDefBackend: unused (no nested AGENT_START in this test)"
     , dwdChildRegistry = \lineage _def _depth _role _sid (_caps :: ChannelCaps) -> do
@@ -1048,7 +1048,7 @@ mkDepsWithProvider tmp prov = do
   deps <- sampleWorkerDeps tmp
   pure deps
     { dwdResolveProvider = \_def ->
-        pure (Right (prov, ModelId "llama3", ChildProviderInfo "test" Nothing Nothing))
+        pure (Right (prov, ModelId "test-model", ChildProviderInfo "test" Nothing Nothing))
     }
 
 -- | A minimal 'SealPaths' fixture rooted at @tmp@.

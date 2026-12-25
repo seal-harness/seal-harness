@@ -18,6 +18,8 @@ module Seal.Channels.Chat.Telegram
   , tgFetchAttachment
   , tgDownloadCapped
   , tgDownloadCeiling
+  , TelegramOrigin
+  , mkTelegramOrigin
   , telegramApiOrigin
   , redactToken
   ) where
@@ -175,38 +177,76 @@ mkMockTelegramChatTransport scripted = do
 -- Real transport — Telegram Bot API over HTTPS
 -- ---------------------------------------------------------------------------
 
+-- | A validated Telegram Bot API origin, without a trailing slash.
+--
+-- The constructor is NOT exported: a hand-built origin could smuggle a path,
+-- a query or userinfo into a URL that also carries the bot token. Use
+-- 'mkTelegramOrigin', or the production 'telegramApiOrigin'.
+newtype TelegramOrigin = TelegramOrigin Text
+  deriving stock (Eq, Show)
+
+-- | Validate an origin. Scheme-first: @http://@ or @https://@, then a
+-- non-empty @host[:port]@, and nothing else — no path, query, fragment,
+-- userinfo or trailing slash. A leading dash therefore cannot be accepted,
+-- which forecloses option injection.
+mkTelegramOrigin :: Text -> Either Text TelegramOrigin
+mkTelegramOrigin t
+  | Just rest <- T.stripPrefix "https://" t = body "https://" rest
+  | Just rest <- T.stripPrefix "http://" t = body "http://" rest
+  | otherwise = Left "telegram origin must start with http:// or https://"
+  where
+    body scheme rest
+      | T.null rest = Left ("telegram origin has no host after " <> scheme)
+      | T.any badChar rest = Left "telegram origin must be host[:port] only (no path, query, fragment or userinfo)"
+      | otherwise = case T.splitOn ":" rest of
+          [host]
+            | T.null host -> Left "telegram origin has an empty host"
+            | otherwise -> Right (TelegramOrigin (scheme <> rest))
+          [host, port]
+            | T.null host -> Left "telegram origin has an empty host"
+            | T.null port || not (T.all (\c -> c >= '0' && c <= '9') port) ->
+                Left "telegram origin port must be digits"
+            | otherwise -> Right (TelegramOrigin (scheme <> rest))
+          _ -> Left "telegram origin must be host[:port] only"
+    badChar c = c == '/' || c == '?' || c == '#' || c == '@' || c == '\\' || c <= ' '
+
+-- | The origin as text — for the one call that still takes a @Text@
+-- ('tgFetchAttachment', whose signature the existing spec pins).
+telegramOriginText :: TelegramOrigin -> Text
+telegramOriginText (TelegramOrigin t) = t
+
 -- | The Telegram Bot API origin, without a trailing slash.
 --
--- Split out from 'telegramApiBase' so the attachment fetch can take the
--- origin as a PARAMETER: it builds a URL for the file-download host, and a
--- test must be able to point that at 127.0.0.1 without a live bot. Production
--- passes this constant; the transport's own methods use 'telegramApiBase'.
-telegramApiOrigin :: Text
-telegramApiOrigin = "https://api.telegram.org"
+-- Split out from 'telegramApiBase' so every Bot API call can take the origin
+-- as a PARAMETER: a test must be able to point that at 127.0.0.1 without a
+-- live bot. Production passes this constant.
+telegramApiOrigin :: TelegramOrigin
+telegramApiOrigin = TelegramOrigin "https://api.telegram.org"
 
 -- | The Telegram Bot API base URL for a method call.
-telegramApiBase :: Text
-telegramApiBase = telegramApiOrigin <> "/bot"
+telegramApiBase :: TelegramOrigin -> Text
+telegramApiBase (TelegramOrigin t) = t <> "/bot"
 
 -- | Spawn the real Telegram transport: long-polls @getUpdates@ and sends
 -- via @sendMessage@. The 'Manager' is the shared TLS-configured HTTP
 -- manager from the server. The token is the validated 'TelegramToken'
 -- text. Returns 'Left' with a diagnostic if the initial @getUpdates@
 -- call fails (the bot still works on retry — this is not fatal).
-mkRealTelegramChatTransport :: Text -> Network.HTTP.Client.Manager -> IO TelegramChatTransport
-mkRealTelegramChatTransport token mgr = do
+mkRealTelegramChatTransport
+  :: TelegramOrigin -> Text -> Network.HTTP.Client.Manager -> IO TelegramChatTransport
+mkRealTelegramChatTransport origin token mgr = do
   buffer <- newTQueueIO
   offsetRef <- newIORef (0 :: Int)
   pure TelegramChatTransport
     { tctReceive = fillAndReceive buffer offsetRef
-    , tctSend = sendViaApi mgr token
-    , tctSendWithId = tgSendWithIdViaApi mgr token
-    , tctSendWithIdSilently = tgSendWithIdSilentlyViaApi mgr token
-    , tctSendWithKeyboard = tgSendWithKeyboardViaApi mgr token
-    , tctAnswerCallback = answerCallbackQueryViaApi mgr token
-    , tctEditReplyMarkup = editReplyMarkupViaApi mgr token
-    , tctEditMessage = tgEditMessageViaApi mgr token
-    , tctGetAttachment = tgFetchAttachment mgr telegramApiOrigin token
+    , tctSend = sendViaApi mgr origin token
+    , tctSendWithId = tgSendWithIdViaApi mgr origin token
+    , tctSendWithIdSilently = tgSendWithIdSilentlyViaApi mgr origin token
+    , tctSendWithKeyboard = tgSendWithKeyboardViaApi mgr origin token
+    , tctAnswerCallback = answerCallbackQueryViaApi mgr origin token
+    , tctEditReplyMarkup = editReplyMarkupViaApi mgr origin token
+    , tctEditMessage = tgEditMessageViaApi mgr origin token
+    , tctGetAttachment = tgFetchAttachment mgr (telegramOriginText origin) token
     , tctClose = pure ()
     }
   where
@@ -216,7 +256,7 @@ mkRealTelegramChatTransport token mgr = do
         Just msg -> pure (Right msg)
         Nothing -> do
           offset <- readIORef offsetRef
-          eResult <- getUpdates mgr token offset
+          eResult <- getUpdates mgr origin token offset
           case eResult of
             Left err -> pure (Left err)
             Right (updates, rawIds) ->
@@ -462,9 +502,9 @@ mkSender t = case mkUserId t of
 -- updates as @(update_id, ReceivedMessage)@ pairs + all raw update ids
 -- (so the caller can advance the offset even when some updates fail to
 -- parse).
-getUpdates :: Manager -> Text -> Int -> IO (Either Text ([(Int, ReceivedMessage)], [Int]))
-getUpdates mgr token offset = do
-  let url = T.unpack (telegramApiBase <> token <> "/getUpdates")
+getUpdates :: Manager -> TelegramOrigin -> Text -> Int -> IO (Either Text ([(Int, ReceivedMessage)], [Int]))
+getUpdates mgr origin token offset = do
+  let url = T.unpack (telegramApiBase origin <> token <> "/getUpdates")
              <> "?offset=" <> show offset <> "&timeout=30&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D"
   eReq <- try @SomeException (parseRequest url)
   case eReq of
@@ -742,10 +782,10 @@ documentSize mo =
     _ -> []
 
 -- | Send a message via the Bot API @sendMessage@.
-sendViaApi :: Manager -> Text -> Text -> Text -> IO ()
-sendViaApi mgr token chatId body = do
+sendViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> IO ()
+sendViaApi mgr origin token chatId body = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/sendMessage")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/sendMessage")))
   case eReq of
     Left _ -> logSendFailure "invalid-request"
     Right req0 -> do
@@ -811,21 +851,24 @@ tgDownloadCeiling = 20 * 1024 * 1024
 --     mistake cannot put the token into a refusal;
 --   * the log line ('logFetchFailure') carries a fixed classifier only.
 tgFetchAttachment :: Manager -> Text -> Text -> Text -> IO (Either Text ByteString)
-tgFetchAttachment mgr origin token fid = do
-  r <- step
-  case r of
-    -- The log line carries the classifier only. It is emitted here, once, so
-    -- every failure on the path is diagnosable without any caller having to
-    -- remember to log it.
-    Left e -> logFetchFailure e
-    Right _ -> pure ()
-  pure (either (Left . redactToken token) Right r)
+tgFetchAttachment mgr origin token fid = case mkTelegramOrigin origin of
+  Left e -> pure (Left e)
+  Right o -> withOrigin o
   where
-    step = do
-      ePath <- tgGetFilePath mgr origin token fid
+    withOrigin o = do
+      r <- step (telegramOriginText o)
+      case r of
+        -- The log line carries the classifier only. It is emitted here, once, so
+        -- every failure on the path is diagnosable without any caller having to
+        -- remember to log it.
+        Left e -> logFetchFailure e
+        Right _ -> pure ()
+      pure (either (Left . redactToken token) Right r)
+    step originText = do
+      ePath <- tgGetFilePath mgr originText token fid
       case ePath of
         Left e -> pure (Left e)
-        Right fp -> tgDownloadCapped tgDownloadCeiling mgr origin token fp
+        Right fp -> tgDownloadCapped tgDownloadCeiling mgr originText token fp
 
 -- | @getFile@: resolve a @file_id@ to a @file_path@, refusing early when
 -- Telegram already reports a size no bot can download.
@@ -991,10 +1034,10 @@ logFetchFailure reason =
 -- Errors carry the Bot API's @description@ when it sent one (Telegram
 -- returns @{\"ok\":false,\"description\":\"…\"}@), otherwise
 -- @HTTP \<code\>@.
-tgSetCommandsViaApi :: Manager -> Text -> [BotCommand] -> IO (Either Text ())
-tgSetCommandsViaApi mgr token cmds = do
+tgSetCommandsViaApi :: Manager -> TelegramOrigin -> Text -> [BotCommand] -> IO (Either Text ())
+tgSetCommandsViaApi mgr origin token cmds = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/setMyCommands")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/setMyCommands")))
   case eReq of
     Left _ -> pure (Left "invalid Telegram API URL")
     Right req0 -> do
@@ -1025,24 +1068,24 @@ telegramErrorText code body =
     fallback = "HTTP " <> T.pack (show code)
 
 -- | Send a message and return the @message_id@.
-tgSendWithIdViaApi :: Manager -> Text -> Text -> Text -> IO (Maybe Text)
-tgSendWithIdViaApi mgr token chatId body =
-  tgSendMessageViaApi mgr token chatId body False
+tgSendWithIdViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> IO (Maybe Text)
+tgSendWithIdViaApi mgr origin token chatId body =
+  tgSendMessageViaApi mgr origin token chatId body False
 
 -- | Send a message with @disable_notification: true@ and return its
 -- @message_id@. Used for progress bubbles: the turn's progress should be
 -- visible without pinging the human.
-tgSendWithIdSilentlyViaApi :: Manager -> Text -> Text -> Text -> IO (Maybe Text)
-tgSendWithIdSilentlyViaApi mgr token chatId body =
-  tgSendMessageViaApi mgr token chatId body True
+tgSendWithIdSilentlyViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> IO (Maybe Text)
+tgSendWithIdSilentlyViaApi mgr origin token chatId body =
+  tgSendMessageViaApi mgr origin token chatId body True
 
 -- | The one @sendMessage@ call both variants use. @silent@ adds
 -- @disable_notification: true@ so the platform stores the message without
 -- raising a push notification.
-tgSendMessageViaApi :: Manager -> Text -> Text -> Text -> Bool -> IO (Maybe Text)
-tgSendMessageViaApi mgr token chatId body silent = do
+tgSendMessageViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> Bool -> IO (Maybe Text)
+tgSendMessageViaApi mgr origin token chatId body silent = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/sendMessage")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/sendMessage")))
   case eReq of
     Left _ -> do
       logSendFailure "invalid-request"
@@ -1069,10 +1112,10 @@ tgSendMessageViaApi mgr token chatId body silent = do
               pure Nothing
 
 -- | Edit a previously sent message via @editMessageText@.
-tgEditMessageViaApi :: Manager -> Text -> Text -> Text -> Text -> IO Bool
-tgEditMessageViaApi mgr token chatId messageId content = do
+tgEditMessageViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> Text -> IO Bool
+tgEditMessageViaApi mgr origin token chatId messageId content = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/editMessageText")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/editMessageText")))
   case eReq of
     Left _ -> pure False
     Right req0 -> do
@@ -1125,10 +1168,10 @@ parseOk bs =
 -- includes @reply_markup: {inline_keyboard: ...}@. MUST NOT set
 -- @parse_mode@ (plain text — no markdown/HTML interpretation). Returns the
 -- @message_id@ so the caller can remove the keyboard later.
-tgSendWithKeyboardViaApi :: Manager -> Text -> Text -> Text -> [[TelegramButton]] -> IO (Maybe Text)
-tgSendWithKeyboardViaApi mgr token chatId body keyboard = do
+tgSendWithKeyboardViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> [[TelegramButton]] -> IO (Maybe Text)
+tgSendWithKeyboardViaApi mgr origin token chatId body keyboard = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/sendMessage")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/sendMessage")))
   case eReq of
     Left _ -> pure Nothing
     Right req0 -> do
@@ -1153,10 +1196,10 @@ tgSendWithKeyboardViaApi mgr token chatId body keyboard = do
 
 -- | Acknowledge a @callback_query@ via @answerCallbackQuery@. Stops the
 -- button's loading spinner. Best-effort: never throws.
-answerCallbackQueryViaApi :: Manager -> Text -> Text -> IO ()
-answerCallbackQueryViaApi mgr token callbackQueryId = do
+answerCallbackQueryViaApi :: Manager -> TelegramOrigin -> Text -> Text -> IO ()
+answerCallbackQueryViaApi mgr origin token callbackQueryId = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/answerCallbackQuery")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/answerCallbackQuery")))
   case eReq of
     Left _ -> pure ()
     Right req0 -> do
@@ -1171,10 +1214,10 @@ answerCallbackQueryViaApi mgr token callbackQueryId = do
 -- | Remove the inline keyboard from a message via
 -- @editMessageReplyMarkup@ with an empty @reply_markup@. Disables buttons
 -- after a tap. Best-effort: never throws.
-editReplyMarkupViaApi :: Manager -> Text -> Text -> Text -> IO ()
-editReplyMarkupViaApi mgr token chatId messageId = do
+editReplyMarkupViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> IO ()
+editReplyMarkupViaApi mgr origin token chatId messageId = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/editMessageReplyMarkup")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/editMessageReplyMarkup")))
   case eReq of
     Left _ -> pure ()
     Right req0 -> do

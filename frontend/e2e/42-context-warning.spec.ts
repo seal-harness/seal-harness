@@ -8,8 +8,8 @@ import { freePort, ownGateway, type OwnGateway } from './lifecycleGateway'
  * settings route, run a turn whose reported usage crosses it, and see exactly
  * one line Seal said — then none on the next turn.
  *
- * The model id is deliberately `llama3-e2e`: it matches the `llama3` prefix in
- * the context-window table, so the window is a known 8192 tokens. The fake's
+ * The model id is deliberately `glm-5-e2e`: it matches the `glm-5` prefix in
+ * the context-window table, so the window is a known 1048576 tokens. The fake's
  * default model (`fake:latest`) matches no prefix, so its window is 0 and the
  * warning is correctly never considered — a spec written against it would pass
  * for the wrong reason.
@@ -23,9 +23,9 @@ let context: BrowserContext
 let page: Page
 
 const THRESHOLD = 10
-// The window `llama3-e2e` gets from the context-window table is 8192, so 10%
-// is 820 and 2000 reported tokens is comfortably above it.
-const USAGE = { prompt: 2000, eval: 0 }
+// The window `glm-5-e2e` gets from the context-window table is 1048576, so 10%
+// is 104858 and 200000 reported tokens is comfortably above it.
+const USAGE = { prompt: 200000, eval: 0 }
 
 test.beforeAll(async ({ browser }) => {
   // 'test.setTimeout' does not reach a 'beforeAll' hook here, so the vault +
@@ -93,7 +93,7 @@ test('a turn past the threshold says so once, and only once', async () => {
   // default, and the turn then fails as provider-unresolved instead of
   // reaching the stand-in.
   const id = (await (await page.request.post('/api/sessions/new', {
-    data: { provider: 'ollama', model: 'llama3-e2e' },
+    data: { provider: 'ollama', model: 'glm-5-e2e' },
   })).json()).session_id as string
   await page.goto(`/sessions/${id}`)
 
@@ -101,7 +101,7 @@ test('a turn past the threshold says so once, and only once', async () => {
   // warning is never considered and this test would pass for the wrong reason.
   // GET /api/sessions answers a bare array.
   const info = await (await page.request.get('/api/sessions')).json() as { id: string; model: string }[]
-  expect(info.find((s) => s.id === id)?.model).toBe('llama3-e2e')
+  expect(info.find((s) => s.id === id)?.model).toBe('glm-5-e2e')
 
   const box = page.getByRole('textbox', { name: /Message to/ })
   await box.fill('hello')

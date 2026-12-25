@@ -15,7 +15,7 @@ import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Channel.Caps (ChannelCaps (..))
 import Data.Default (def)
-import Seal.Channel.Cli (interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
+import Seal.Channel.Cli (cliTurnError, interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
 import Seal.Tools.Exec.Abort (AbortFlag, newAbortFlag)
@@ -194,6 +194,13 @@ spec = do
       aeMaxTurns env `shouldBe` 90
       -- The untrusted-execution environment is threaded into the env.
       aeUIOEnv env `seq` pure ()  -- type-level check: the field exists
+
+  describe "cliTurnError" $ do
+    it "does not double-prefix a TurnFailure report" $ do
+      cliTurnError "Turn failed — boom\n\nCause: x\nReference: r"
+        `shouldBe` "Turn failed — boom\n\nCause: x\nReference: r"
+    it "prefixes an ordinary error" $
+      cliTurnError "boom" `shouldBe` "turn failed: boom"
 
   describe "seal tui smoke (interactive — manual)" $
     it "seal tui launches and shows the > prompt" $

@@ -98,7 +98,8 @@ import Seal.Types.App (runApp)
 import Seal.ISA.Opcode (OpResult (..), localBackend, opRun)
 import Seal.Core.TurnEngine
   (TurnDeps (..), TurnAdapter (..), TurnFailureNotice,
-   TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
+   TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend,
+   shouldAutoTab)
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.ISA.Ops.Session (SessionSendDeps (..))
 import Seal.Core.ChannelKind (ChannelKind (Agent), channelKindFromText)
@@ -1358,13 +1359,25 @@ webTurnCaps mBroker store sid mTurnId = do
               broadcast broker (BeEntryUpdate sid (streamingEntryJson
                 "" acc (_liveResponse_id live) mTurnId (_liveResponse_rev live)))
         , ccPrompt = \(AskPrompt q opts kind) -> do
-            let notify = announceAsk mBroker store sid q opts kind
+            askIdRef <- newIORef (Nothing :: Maybe AskId)
+            let notify qid = do
+                  writeIORef askIdRef (Just qid)
+                  announceAsk mBroker store sid q opts kind qid
                 reportNeedsYou = reportSessionAsks mBroker store sid
-            outcome <- (case kind of
+                cleanup = do
+                  mQid <- readIORef askIdRef
+                  for_ mQid $ \qid -> do
+                    _ <- cancelAsk store qid
+                    -- askHumanCore reaps the pending entry on exception before
+                    -- this handler runs, so cancelAsk can return False; dismiss
+                    -- the card unconditionally for the id we recorded.
+                    broadcastAskResolved mBroker sid qid "cancelled"
+            outcome <- ((case kind of
               AkGate -> askGate store sid q Nothing notify
               AkAskHuman -> do
                 r <- askHumanWithOptions store sid q opts notify
                 pure (fmap (AskReply ScopeOnce) r))
+              `onException` cleanup)
               `finally` reportNeedsYou
             pure $ case (kind, outcome) of
               (_, Right ar) -> arText ar

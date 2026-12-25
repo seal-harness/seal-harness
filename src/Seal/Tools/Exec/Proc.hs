@@ -50,6 +50,9 @@ import System.Process.Internals (ProcessHandle__ (..), withProcessHandle)
 import qualified System.Posix.Signals as Posix
 import qualified System.Posix.Types as Posix
 
+import Katip (Severity (..), ls)
+
+import Seal.Logging.Global (globalLogIO)
 import Seal.Tools.OutputLog (OutputSink (..))
 
 -- | The default SIGTERM→SIGKILL grace period (5s). Matches
@@ -159,6 +162,7 @@ killProcessGroup ph pid graceMicros = do
   -- 'signalProcessGroup' takes a ProcessGroupID; a CPid and ProcessGroupID
   -- are both newtype'd Int, so we coerce via fromIntegral.
   let pgid = fromIntegral pid :: Posix.ProcessGroupID
+  globalLogIO DebugS (ls ("[proc] killProcessGroup pgid=" <> T.pack (show pid)))
   -- SIGTERM the whole group.
   _ <- try @IOException (Posix.signalProcessGroup Posix.sigTERM pgid)
   -- Poll for exit within the grace budget (no blind sleep).

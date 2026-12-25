@@ -9,6 +9,8 @@ module Seal.Channel.Cli
   , handlePlain
   , resolveSessionProvider
   , mkSessionAgentEnv
+  , cliPromptReply
+  , cliTurnError
   , TurnEnv (..)
   , Backends (..)
   , newBackends
@@ -82,9 +84,9 @@ import Seal.Tabs (TabsHandle, focusTabH, insertTabH, removeTabH, renameTabH, sna
 import Seal.Tabs.Types (TabSlashCommand (..), ForceMode (..), tabCount, tlTabs, Tab(..), TabRef (..), lookupByRef)
 import Seal.Handles.AskReply
   ( AskKind (..), AskOutcome (..), AskReply (..), ApprovalScope (..), AskReplyStore
-  , deliverNextAnswerResolvedAny
+  , QuestionOption, deliverNextAnswerResolvedAny
   , askGate, askHumanWithOptions, formatQuestionWithOptions, newApprovalCache
-  , sentinelCancelled, sentinelTimedOut )
+  , resolveOptionIndex, sentinelCancelled, sentinelTimedOut )
 import Seal.Handles.Tab (tabIndexToText, TabKind (..))
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store
@@ -105,6 +107,19 @@ import Seal.Harness.Tmux (TmuxRunner)
 -- plain (agent-bound) text; no Haskeline context is required. Routing plain
 -- text through an injected handler keeps this function testable without a live
 -- provider.
+-- | Resolve a foreground prompt line against the offered options: a 1-based
+-- number selects that option's label; anything else (including blank/EOF) is
+-- returned as typed. Pure, exported for tests.
+cliPromptReply :: [QuestionOption] -> Maybe String -> Text
+cliPromptReply opts mLine = resolveOptionIndex (maybe "" T.pack mLine) opts
+
+-- | Format a turn outcome error for the CLI without double-prefixing a
+-- 'TurnFailure' report that already starts with @Turn failed@.
+cliTurnError :: Text -> Text
+cliTurnError msg
+  | "Turn failed" `T.isPrefixOf` msg = msg
+  | otherwise = "turn failed: " <> msg
+
 interpretDisposition :: ChannelCaps -> (Text -> IO ()) -> Disposition -> IO ()
 interpretDisposition caps plainHandler d = do
   mFollowUp <- case d of
@@ -197,7 +212,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
         , ccPrompt       = \(AskPrompt prompt opts _) ->
             runInputT innerSettings $ do
               mLine <- getInputLine (T.unpack (formatQuestionWithOptions prompt opts))
-              pure (maybe "" T.pack mLine)
+              pure (cliPromptReply opts mLine)
         , ccPromptSecret = \prompt ->
             runInputT innerSettings $ do
               mPass <- getPassword (Just '*') (T.unpack prompt)
@@ -420,7 +435,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
         -- Requirement 5: the failure reads the same here as in the web
         -- transcript (headline + cause + reference), and says so -- the
         -- live path previously sent the message bare, with no prefix.
-        for_ (toError outcome) (\msg -> ccSend caps ("turn failed: " <> msg))
+        for_ (toError outcome) (ccSend caps . cliTurnError)
   runInputT hlSettings (loop caps plainHandler tabsH registryWithBg)
   where
     loop :: ChannelCaps -> (Text -> IO ()) -> TabsHandle -> Registry -> InputT IO ()

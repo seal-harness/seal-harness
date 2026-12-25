@@ -56,8 +56,9 @@ import Seal.Agent.Def.Backend (AgentDefBackend (..), workdirAgentDefBackend)
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText, mkAgentDefId)
 import Seal.Config.File (RuntimeConfig (..))
 import Seal.Config.Paths
-  ( SealPaths, SessionLocation (..), locateSession, sessionArchivedMarkerPath
-  , sessionDir, sessionMetaPath, sessionsRoot )
+  ( SealPaths, SessionLocation (..)
+  , locateSession, sessionArchivedMarkerPath, sessionDir, sessionMetaPath
+  , sessionsRoot )
 import Seal.Session.Mark (SessionMark (..), readSessionMark, writeSessionMark)
 import Seal.Core.Types (ModelId (..), SessionId, mkSessionId, sessionIdText)
 import Seal.Providers.Registry (resolveDefaultModelForName)

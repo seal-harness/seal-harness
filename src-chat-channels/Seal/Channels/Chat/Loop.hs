@@ -27,6 +27,10 @@ module Seal.Channels.Chat.Loop
   , bgOwnsSession
     -- * Pure helpers (for testing)
   , extractEntryText
+  , extractNoticeText
+  , extractFailureHeadline
+  , isUserRequestEntry
+  , latestTurnOutcome
   , extractTurnText
   , extractActivityKind
   , extractDirection
@@ -777,7 +781,7 @@ handleBackground cfg chan pendingAsks bgSessions key mSrc prompt
         Right bgSid -> do
           -- (c) per-session streaming state + delivery flag.
           ss <- newStreamingState
-          delivered <- newIORef False
+          delivered <- newIORef (False, False)
           let callback =
                 handleBgServerEvent cfg chan key pendingAsks bgSessions bgSid ss delivered
           -- (d) the dedicated connection for the bg session.
@@ -844,21 +848,37 @@ retireBgSession pendingAsks bgSessions key sid = do
 handleBgServerEvent
   :: ChatChannel c
   => ChatChannelConfig -> c -> ConversationKey -> PendingAsks -> BgSessions
-  -> SessionId -> StreamingState -> IORef Bool -> ServerEvent -> IO ()
+  -> SessionId -> StreamingState -> IORef (Bool, Bool) -> ServerEvent -> IO ()
 handleBgServerEvent cfg chan key pendingAsks bgSessions bgSid ss delivered ev =
   case ev of
     SeEntry sid val
-      | sid == bgSid
-      , extractDirection val == "response"
-      , not (T.null (extractEntryText val)) -> do
-          handleEntry cfg chan ss val
-          writeIORef delivered True
+      | sid == bgSid -> case extractNoticeText val of
+          Just notice -> do
+            ccSend chan notice
+            writeIORef delivered (True, True)
+          Nothing -> case extractFailureHeadline val of
+            Just headline -> do
+              (_d, failed) <- readIORef delivered
+              unless failed $
+                ccSend chan ("bg session " <> shortSessionId bgSid <> " failed: " <> headline)
+              writeIORef delivered (True, True)
+            Nothing
+              | extractDirection val == "response"
+              , not (T.null (extractEntryText val)) -> do
+                  handleEntry cfg chan ss val
+                  modifyIORef' delivered (\(_, f) -> (True, f))
+              | otherwise -> pure ()
     SeAsk sid val
       | sid == bgSid -> handleAsk cfg chan key pendingAsks sid val
     SeAskResolved _ val -> forgetAskByPrefix pendingAsks (extractAskId val)
     SeActivity sid val
       | sid == bgSid -> case extractActivityKind val of
           "tool-call" -> handleToolCallActivity cfg chan ss val
+          "turn-error" -> do
+            (_d, failed) <- readIORef delivered
+            unless failed $ for_ (extractActivityHeadline val) $ \headline ->
+              ccSend chan ("bg session " <> shortSessionId bgSid <> " failed: " <> headline)
+            writeIORef delivered (True, True)
           "harness-status"
             | extractActivityStatus val == "idle" -> do
                 -- The close trigger is harness-status idle only (not
@@ -866,9 +886,9 @@ handleBgServerEvent cfg chan key pendingAsks bgSessions bgSid ss delivered ev =
                 -- sub-agent children keep the session thinking).
                 wasTracked <- retireBgSession pendingAsks bgSessions key bgSid
                 when wasTracked $ do
-                  wasDelivered <- readIORef delivered
+                  (wasDelivered, wasFailed) <- readIORef delivered
                   if wasDelivered
-                    then do
+                    then unless wasFailed $ do
                       -- The reply was accumulated by 'handleEntry' but bg
                       -- idle retires the session WITHOUT going through
                       -- 'handleHarnessStatus', so nothing else would deliver
@@ -1266,17 +1286,19 @@ sendWatchNotification cfg chan sid = do
   -- rendered by 'lastAssistantText' (T.concat), unchanged, so the pre-existing
   -- watch assertions hold byte for byte; the tool line is only consulted when
   -- there is no text.
-  eEntries <- httpGetTranscript mgr apiBase sid
+  eEntries <- cccGetTranscript cfg mgr apiBase sid
   let entries = either (const []) id eEntries
-      mReply = lastAssistantText entries
-      mTool = mostRecentToolLine (assistantItems entries)
+      (notices, mReply, mFailure, turnEntries) = latestTurnOutcome entries
+      mTool = mostRecentToolLine (assistantItems turnEntries)
   dbg ("[watch] notification tabIdx=" <> tabIdx <> " sessionTitle=" <> sessionTitle <> " hasReply=" <> (case mReply of Just _ -> "true"; Nothing -> "false"))
   let header = "\x1F4D4 Tab " <> tabIdx <> " (" <> sessionTitle <> ") finished thinking"
-  case mReply of
-    Just reply | not (T.null reply) -> ccSend chan (header <> ":\n" <> reply)
-    -- A turn with no text must still say something: name the last tool, and
-    -- if it ran none, say that rather than sending a bare header (the
-    -- requirements forbid a bodyless notification unconditionally).
+      noticeLine = T.intercalate "\n"
+  case (notices, mReply, mFailure) of
+    (ns@(_:_), Just reply, _) | not (T.null reply) ->
+      ccSend chan (header <> ":\n" <> noticeLine ns <> "\n\n" <> reply)
+    (ns@(_:_), _, _) -> ccSend chan (header <> ":\n" <> noticeLine ns)
+    ([], Just reply, _) | not (T.null reply) -> ccSend chan (header <> ":\n" <> reply)
+    ([], Nothing, Just headline) -> ccSend chan (header <> ":\nTurn failed \8212 " <> headline)
     _ -> case mTool of
       Just line -> ccSend chan (header <> ":\n" <> line)
       Nothing -> ccSend chan (header <> ":\nno reply and no tool ran \8212 /last " <> tabIdx)
@@ -1600,38 +1622,41 @@ handleEntry
   :: ChatChannel c
   => ChatChannelConfig -> c -> StreamingState -> Value -> IO ()
 handleEntry cfg chan ss val = do
-  -- Only process response entries (skip request entries which would
-  -- incorrectly finalize the streaming bubble with the user's text).
+  -- A broker notice (no direction, our id prefix) is a plain line for the
+  -- person and must not touch the streaming state. Response entries keep
+  -- their existing finalization path; request entries are skipped.
   let direction = extractDirection val
-  when (direction == "response") $ do
-    let text = extractEntryText val
-    unless (T.null text) $ do
-      -- The recorded entry is the definitive delivery: mark the turn
-      -- finalized so late entry-updates are ignored. For non-streaming
-      -- channels, the recorded entry's text is the authoritative full
-      -- response — send it even if we already sent the accumulated text
-      -- via idle (the recorded entry is the canonical source). Skip if
-      -- we already delivered via finalizeBubble (mMsgId was set and
-      -- finalized).
-      alreadyDelivered <- readIORef (ssFinalized ss)
-      unless alreadyDelivered $
-        case ccProgressStyle chan of
-          -- Single bubble: the recorded entry is the authoritative text. It
-          -- arrives before the tool dispatch, so committing it here means the
-          -- bubble always shows exact text rather than a throttled prefix.
-          -- No finalization latch: later segment frames must still be able to
-          -- extend the bubble.
-          -- The answer is accumulated, not written into the progress
-          -- bubble: the bubble is a separate message that gets edited (no
-          -- notification), while the answer must arrive as a NEW message so
-          -- the human is notified. Response entries are appended because a
-          -- turn can record several (a StopMaxTokens continuation).
-          PsSingleBubble -> do
-            accum <- readIORef (ssAccumulated ss)
-            prev <- readIORef (ssLastEntry ss)
-            writeIORef (ssLastEntry ss) text
-            writeIORef (ssAccumulated ss) (mergeAnswer accum prev text)
-          PsSeparateMessages -> finalizeBubble cfg chan ss text True
+  case extractNoticeText val of
+    Just notice -> ccSend chan notice
+    Nothing -> when (direction == "response") $ do
+      let text = extractEntryText val
+      unless (T.null text) $ do
+        -- The recorded entry is the definitive delivery: mark the turn
+        -- finalized so late entry-updates are ignored. For non-streaming
+        -- channels, the recorded entry's text is the authoritative full
+        -- response — send it even if we already sent the accumulated text
+        -- via idle (the recorded entry is the canonical source). Skip if
+        -- we already delivered via finalizeBubble (mMsgId was set and
+        -- finalized).
+        alreadyDelivered <- readIORef (ssFinalized ss)
+        unless alreadyDelivered $
+          case ccProgressStyle chan of
+            -- Single bubble: the recorded entry is the authoritative text. It
+            -- arrives before the tool dispatch, so committing it here means the
+            -- bubble always shows exact text rather than a throttled prefix.
+            -- No finalization latch: later segment frames must still be able to
+            -- extend the bubble.
+            -- The answer is accumulated, not written into the progress
+            -- bubble: the bubble is a separate message that gets edited (no
+            -- notification), while the answer must arrive as a NEW message so
+            -- the human is notified. Response entries are appended because a
+            -- turn can record several (a StopMaxTokens continuation).
+            PsSingleBubble -> do
+              accum <- readIORef (ssAccumulated ss)
+              prev <- readIORef (ssLastEntry ss)
+              writeIORef (ssLastEntry ss) text
+              writeIORef (ssAccumulated ss) (mergeAnswer accum prev text)
+            PsSeparateMessages -> finalizeBubble cfg chan ss text True
 
 -- | Handle an @activity@ event: if harness-status is idle, finalize any
 -- in-progress streaming bubble.
@@ -1765,7 +1790,7 @@ handleAsk _cfg chan _key pendingAsks sid val = do
     then ccSend chan (formatAsk question [] <> gateHint)
     else do
       let prefix = T.take 8 askId
-      mMsgId <- ccSendWithOptions chan question opts prefix
+      mMsgId <- ccSendWithOptions chan (formatAsk question opts) opts prefix
       case mMsgId of
         Just _  -> pure ()
         Nothing -> ccSend chan (formatAsk question opts)
@@ -2581,6 +2606,86 @@ extractActivityKind val =
   case val of
     A.Object o -> fromMaybe "" (asText =<< KeyMap.lookup (Key.fromText "kind") o)
     _ -> ""
+
+-- | Extract the durable session-notice text from a transcript entry's
+-- payload (top-level @payload.sessionNotice@). Direction is irrelevant: the
+-- reconstructed durable entry is a request-direction harness entry.
+extractNoticeText :: Value -> Maybe Text
+extractNoticeText val = do
+  p <- payloadObject val
+  case KeyMap.lookup (Key.fromText "sessionNotice") p of
+    Just (A.String t) | not (T.null t) -> Just t
+    _ -> Nothing
+
+-- | The headline of a durable turn-failure entry's payload, if any.
+extractFailureHeadline :: Value -> Maybe Text
+extractFailureHeadline val = do
+  p <- payloadObject val
+  failure <- KeyMap.lookup (Key.fromText "failure") p
+  case failure of
+    A.Object fo -> asText =<< KeyMap.lookup (Key.fromText "headline") fo
+    _           -> Nothing
+
+-- | The headline field of a @turn-error@ activity payload, if any.
+extractActivityHeadline :: Value -> Maybe Text
+extractActivityHeadline val =
+  case val of
+    A.Object o
+      | extractActivityKind val == "turn-error" -> asText =<< KeyMap.lookup (Key.fromText "headline") o
+    _ -> Nothing
+
+-- | The payload object of a frontend transcript-entry value.
+payloadObject :: Value -> Maybe (KeyMap.KeyMap Value)
+payloadObject val =
+  case val of
+    A.Object o -> case KeyMap.lookup (Key.fromText "payload") o of
+      Just (A.Object p) -> Just p
+      _                 -> Nothing
+    _ -> Nothing
+
+-- | Whether an entry is the human message that opened a turn (a request whose
+-- last message is a user text/attachment, not a tool result or harness entry).
+isUserRequestEntry :: Value -> Bool
+isUserRequestEntry val =
+  case val of
+    A.Object _
+      | extractDirection val == "request" -> case payloadObject val of
+          Just p -> case KeyMap.lookup (Key.fromText "messages") p of
+            Just (A.Array msgs) -> any humanMessage (V.toList msgs)
+            _                   -> False
+          Nothing -> False
+    _ -> False
+  where
+    humanMessage m = case m of
+      A.Object mo
+        | Just (A.String "user") <- KeyMap.lookup (Key.fromText "role") mo ->
+            case KeyMap.lookup (Key.fromText "content") mo of
+              Just (A.Array blocks) -> any humanBlock (V.toList blocks)
+              _ -> False
+      _ -> False
+    humanBlock b = case b of
+      A.Object bo -> case KeyMap.lookup (Key.fromText "type") bo of
+        Just (A.String t) -> t == "text" || t == "image" || t == "file"
+        _ -> False
+      _ -> False
+
+-- | The outcome lines and reply for the just-finished turn in a transcript
+-- value list: entries from the last human request onward. A session notice or
+-- failure headline older than that turn is ignored (no stale repeats).
+latestTurnOutcome :: [Value] -> ([Text], Maybe Text, Maybe Text, [Value])
+latestTurnOutcome entries =
+  let startIdx = case [ i | (i, v) <- zip [0 :: Int ..] entries, isUserRequestEntry v ] of
+        [] -> 0
+        is -> last is
+      turnEntries = drop startIdx entries
+      notices = mapMaybe extractNoticeText turnEntries
+      failure = case mapMaybe extractFailureHeadline turnEntries of
+        (h : _) -> Just h
+        []      -> firstActivityFailure turnEntries
+      mReply = lastAssistantText turnEntries
+  in (notices, mReply, failure, turnEntries)
+  where
+    firstActivityFailure = foldr (\v acc -> maybe acc Just (extractActivityHeadline v)) Nothing
 
 -- | Extract the @direction@ field from an entry event payload.
 -- Returns @""@ when absent. Used to filter request entries (direction

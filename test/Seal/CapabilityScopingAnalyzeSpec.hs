@@ -148,13 +148,14 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
 
   describe "the truncation replay runs the loop's own code (decision 3)" $ do
 
-    it "Seal.Analyze.Context imports Seal.Agent.ContextTruncation and calls planRequest" $ do
+    it "Seal.Analyze.Context imports Seal.Agent.ContextCompaction and calls planRequest" $ do
       ctx <- readSrc "src/Seal/Analyze/Context.hs"
-      ctx `shouldSatisfy` isInfixOf "Seal.Agent.ContextTruncation"
+      ctx `shouldSatisfy` isInfixOf "Seal.Agent.ContextCompaction"
       ctx `shouldSatisfy` isInfixOf "planRequest"
       -- It must not mirror the arithmetic: either the estimate or the
-      -- truncation re-implemented would pass every behavioural test while
-      -- breaking the "the estimate and the decision are the loop's" invariant.
+      -- compaction decision re-implemented would pass every behavioural test
+      -- while breaking the "the estimate and the decision are the loop's"
+      -- invariant.
       ctx `shouldNotSatisfy` isInfixOf "modelContextWindow"
       ctx `shouldNotSatisfy` isInfixOf "truncateMessages"
 
@@ -200,16 +201,18 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
       anchors `shouldNotSatisfy` null
 
 -- | The analysis modules (the IO-free set). 'Seal.Analyze.Context' joins
--- this list in the unit that creates it (WU-5). 'Seal.Agent.ContextTruncation'
--- is here because the design (finding 125) makes the whitelisted edge
--- @Seal.Analyze.* → Seal.Agent.ContextTruncation@ covered, not transitive-only.
+-- this list in the unit that creates it (WU-5). 'Seal.Agent.ContextUsage' and
+-- 'Seal.Agent.ContextCompaction' are here because the design (finding 125)
+-- makes the whitelisted edge @Seal.Analyze.* → Seal.Agent.Context*@ covered,
+-- not transitive-only.
 ioFreeModules :: [FilePath]
 ioFreeModules =
   [ "src/Seal/Analyze/Types.hs"
   , "src/Seal/Analyze/Analyse.hs"
   , "src/Seal/Analyze/Render.hs"
   , "src/Seal/Analyze/Context.hs"
-  , "src/Seal/Agent/ContextTruncation.hs"
+  , "src/Seal/Agent/ContextUsage.hs"
+  , "src/Seal/Agent/ContextCompaction.hs"
   ]
 
 -- | The analysis subsystem: the file paths whose contents the guard does not

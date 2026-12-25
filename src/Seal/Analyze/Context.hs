@@ -8,9 +8,9 @@
 -- ('Seal.Command.Analyze').
 --
 -- The truncation replay **calls the agent loop's own decision function**
--- ('Seal.Agent.ContextTruncation.planRequest') — it does not re-implement the
--- estimate or the truncation, so the numbers cannot drift as the loop's
--- arithmetic changes (requirements decision 3).
+-- ('Seal.Agent.ContextCompaction.planRequest') — it does not re-implement the
+-- estimate or the compaction decision, so the numbers cannot drift as the
+-- loop's arithmetic changes (requirements decision 3).
 module Seal.Analyze.Context
   ( ContextResult (..)
   , emptyContextResult
@@ -39,9 +39,9 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 
-import Seal.Agent.ContextTruncation
-  ( ImageCostModel, RequestPlan (..), estimateTokenCount, imageCostModelFor
-  , planRequest )
+import Seal.Agent.ContextCompaction (RequestPlan (..), planRequest)
+import Seal.Agent.ContextUsage
+  ( ImageCostModel, estimateTokenCount, imageCostModelFor )
 import Seal.Analyze.Types (BlockTag (..), MessageRole (..), blockTagText )
 import Seal.Core.RepeatKey (canonicalKey)
 import Seal.Core.Types (ModelId (..), OpName (..))
