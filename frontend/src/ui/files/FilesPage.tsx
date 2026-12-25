@@ -63,27 +63,44 @@ export function FilesPage({ path }: { path?: string }) {
     void download.start(p)
   }
   // The button that opened the site preview, taken before the pane swaps, so
-  // Done can hand the focus back to it.
+  // Done can hand the focus back to it — after the swap, since in a narrow
+  // window the button is display:none while the preview is the shown step and
+  // cannot take the focus until the list is the step again.
   const previewOpener = useRef<HTMLElement | null>(null)
+  const refocusAfter = useRef(false)
   const openPreview = () => {
     if (folder.phase !== 'ready') return
     previewOpener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
     setSite(startPreview(folder.path, folder))
   }
   const closePreview = () => {
+    refocusAfter.current = true
     setSite(IDLE)
-    // The pane has swapped back: return the focus to the control that opened it.
-    previewOpener.current?.focus()
   }
-  // A folder change closes the preview: the site root is no longer the
-  // folder being shown. Derived rather than reset in an effect, so the pane
-  // never draws the old site under the new folder's header for a frame.
-  const activeSite = site.phase !== 'idle' && folder.path === site.root ? site : IDLE
+  // A folder change closes the preview: its root is not the folder being
+  // shown. This is React's own "adjust state when a prop changes" pattern,
+  // done at render rather than in an effect: an effect would draw the old
+  // site under the new folder's header for one frame, and comparing the
+  // stored root alone is not enough — navigating away and BACK to the same
+  // folder would reopen it without a press.
+  const [shownFolder, setShownFolder] = useState(folder.path)
+  if (shownFolder !== folder.path) {
+    setShownFolder(folder.path)
+    setSite(IDLE)
+  }
+  const activeSite = site
   // The Preview site control is offered when the server offers the preview,
   // the listing loaded, and it did not fail (the explorer's own gate lands
   // there — 'file explorer disabled').
   const canPreview = siteFeature && folder.phase === 'ready'
   const previewing = activeSite.phase !== 'idle'
+  // Done swaps the pane back first, then puts the focus on the control that
+  // opened the preview.
+  useEffect(() => {
+    if (previewing || !refocusAfter.current) return
+    refocusAfter.current = false
+    previewOpener.current?.focus()
+  }, [previewing])
   const step = slim && treeOpen ? 'tree' : file || previewing ? 'editor' : 'list'
   return (
     <main className="main files" aria-label="Files">

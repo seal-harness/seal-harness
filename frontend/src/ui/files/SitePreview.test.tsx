@@ -45,7 +45,10 @@ it('Done calls onDone', () => {
 
 it('the heading takes focus when the preview opens (it is the pane the person just swapped in)', () => {
   show()
-  expect(screen.getByRole('heading', { name: ROOT })).toHaveAttribute('tabindex', '-1')
+  const heading = screen.getByRole('heading', { name: ROOT })
+  expect(heading).toHaveAttribute('tabindex', '-1')
+  // the attribute alone would pass if the focus effect were deleted
+  expect(document.activeElement).toBe(heading)
 })
 
 it('a warning strip is shown when the folder carries one — announced in slim, hidden from AT in wide', () => {

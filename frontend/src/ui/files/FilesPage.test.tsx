@@ -4,6 +4,7 @@ import { createFakePorts } from '../../core/connection/fakePorts'
 import { createStore } from '../../core/store'
 import type { LiveConnection } from '../../core/stream/live'
 import { PortsProvider } from '../bind/core'
+import { LayoutContext, type Layout } from '../shell/layout'
 import { LiveProvider } from '../bind/live'
 import { FilesPage } from './FilesPage'
 
@@ -38,9 +39,14 @@ function host() {
 }
 
 /** A page-level render: the Files page reads the live connection's features. */
-function mount(ports: ReturnType<typeof createFakePorts>['ports'], path?: string, features: string[] = ['site-preview']) {
+function mount(ports: ReturnType<typeof createFakePorts>['ports'], path?: string, features: string[] = ['site-preview'], slim = false) {
   const live = { features: createStore<readonly string[] | null>(features) } as unknown as LiveConnection
-  const page = (p = path) => <LiveProvider live={live}><PortsProvider ports={ports}><FilesPage path={p} /></PortsProvider></LiveProvider>
+  const layout: Layout = { narrow: slim, slim, railOpen: false, showRail: () => undefined, hideRail: () => undefined }
+  const page = (p = path) => (
+    <LayoutContext.Provider value={layout}>
+      <LiveProvider live={live}><PortsProvider ports={ports}><FilesPage path={p} /></PortsProvider></LiveProvider>
+    </LayoutContext.Provider>
+  )
   return { live, page, ...render(page()) }
 }
 
@@ -201,4 +207,39 @@ it('choosing another folder closes the preview', async () => {
   rerender(page('/srv'))
   await flush()
   expect(screen.queryByTitle(/Preview of/)).toBeNull()
+})
+
+it('in a narrow window the preview is the editor step, so the list is not drawn beside it', async () => {
+  // The slim step is what stops the frame leaking beside the folder list.
+  const f = host()
+  mount(f.ports, '/srv/www', ['site-preview'], true)
+  await flush()
+  const steps = document.querySelector('.steps')!
+  expect(steps.className).toContain('is-list')
+  fireEvent.click(previewBtn()!)
+  await flush()
+  expect(steps.className).toContain('is-editor')
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  await flush()
+  expect(steps.className).toContain('is-list')
+})
+
+it('a preview is closed by navigating away and back to the same folder', async () => {
+  // Comparing the stored root alone would reopen the preview on the way back
+  // without a press: navigating to another folder sets folder.path while
+  // loading, so the root would match again.
+  const f = host()
+  const { rerender, page } = mount(f.ports, '/srv/www')
+  await flush()
+  fireEvent.click(previewBtn()!)
+  await flush()
+  expect(screen.getByTitle('Preview of /srv/www')).toBeInTheDocument()
+  rerender(page('/srv'))
+  await flush()
+  expect(screen.queryByTitle(/Preview of/)).toBeNull()
+  rerender(page('/srv/www'))
+  await flush()
+  expect(screen.queryByTitle(/Preview of/)).toBeNull()
+  // and the control is offered again, so the person can reopen it deliberately
+  expect(previewBtn()).toBeInTheDocument()
 })
