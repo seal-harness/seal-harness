@@ -124,15 +124,18 @@ it('Preview site is NOT offered while the listing failed (the explorer is off)',
 
 it('Preview site is NOT offered before the first listing has loaded', async () => {
   const f = createFakePorts()
-  let release: (() => void) | null = null
+  const held: (() => void)[] = []
   f.ports.http = (req) => new Promise((answer) => {
-    release = () => answer({ status: 200, body: { path: '/srv/www', entries: [file('index.html')], truncated: false, warning: null } })
+    held.push(() => answer({
+      status: 200,
+      body: { path: '/srv/www', entries: [file('index.html')], truncated: false, warning: null },
+    }))
     void req
   })
   mount(f.ports, '/srv/www')
   await act(() => new Promise<void>((r) => setTimeout(r, 0)))
   expect(previewBtn()).toBeNull()
-  release!()
+  held.forEach((release) => release())
   await flush()
   expect(previewBtn()).toBeInTheDocument()
 })
@@ -150,10 +153,8 @@ it('pressing Preview site opens the site above the file pane, at index.html', as
 
 it('the preview replaces the file view while open; Done restores the file', async () => {
   const f = host()
-  mount(f.ports, '/srv/www')
-  await flush()
-  // choose a file, then open the preview
-  fireEvent.click(screen.getByRole('link', { name: /index\.html/ }))
+  // opened on a file, so the pane is showing it at the moment of the press
+  mount(f.ports, '/srv/www/index.html')
   await flush()
   expect(screen.getByRole('region', { name: 'File index.html' })).toBeInTheDocument()
   fireEvent.click(previewBtn()!)

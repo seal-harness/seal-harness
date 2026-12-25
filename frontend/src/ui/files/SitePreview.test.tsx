@@ -20,8 +20,10 @@ it('the iframe is sandboxed with allow-same-origin and NOT allow-scripts', () =>
   // the scriptless guarantee (it survives navigation), so a refactor that
   // drops it must fail a test that cannot be satisfied by jsdom.
   const source = readFileSync('src/ui/files/SitePreview.tsx', 'utf8')
-  expect(source).toContain('sandbox="allow-same-origin"')
-  expect(source).not.toContain('allow-scripts')
+  // The whole attribute VALUE, not just a substring: `allow-scripts` in any
+  // position would hand the previewed page its script back.
+  const attr = source.match(/sandbox="([^"]*)"/)
+  expect(attr?.[1]).toBe('allow-same-origin')
 })
 
 it('shows the root in the header with a Done control, and a frame titled for the root', () => {
