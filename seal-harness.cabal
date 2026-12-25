@@ -85,6 +85,7 @@ library seal-gateway-types
 
 library seal-chat-channels
     import: settings
+    visibility: public
     exposed-modules:
         Seal.Channels.Chat.Types
         Seal.Channels.Chat.Route
@@ -125,6 +126,36 @@ library seal-chat-channels
       , base64-bytestring
       , seal-gateway-types
     hs-source-dirs: src-chat-channels
+
+library test-harness
+    import: settings
+    visibility: public
+    exposed-modules:
+        Seal.TestSupport.Gateway
+        Seal.TestSupport.Vault
+        Seal.TestSupport.ScriptProvider
+    build-depends:
+        base >= 4.18 && < 5
+      , seal-harness
+      , seal-gateway-types
+      , seal-chat-channels
+      , aeson
+      , async
+      , bytestring
+      , containers
+      , directory
+      , filepath
+      , http-client
+      , network
+      , stm
+      , text
+      , time
+      , temporary
+      , warp
+      , wai
+      , wai-websockets
+      , websockets
+    hs-source-dirs: src-test-harness
 
 library
     import: settings

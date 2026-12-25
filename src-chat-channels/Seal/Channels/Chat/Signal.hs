@@ -14,6 +14,10 @@ module Seal.Channels.Chat.Signal
   , mkMockSignalChatTransport
   , mkMockSignalChatTransportWith
   , mkRealSignalChatTransport
+  , mkRealSignalChatTransportWith
+  , SignalCliProgram (..)
+  , signalCliDefault
+  , signalCliArgv
   , chunkMessage
   , parseSignalEnvelope
   , maxParsedAttachments
@@ -155,20 +159,52 @@ mkMockSignalChatTransportWith scripted fetch = do
 -- -u <account> jsonRpc@ as a child process, line-buffered JSON-RPC over
 -- stdin/stdout. Returns 'Left' if signal-cli is not installed or fails to
 -- start.
+--
+-- This is the default-program caller: 'signalCliDefault' is the bare
+-- @signal-cli@ on PATH, as @seal serve@ has always run it.
 mkRealSignalChatTransport :: Text -> IO (Either Text SignalChatTransport)
-mkRealSignalChatTransport account = do
-  versionOk <- probeSignalCli
+mkRealSignalChatTransport = mkRealSignalChatTransportWith signalCliDefault
+
+-- | Which @signal-cli@ to run, and the argv to prepend.
+--
+-- 'scpPath' is the *program* argument of 'proc', never an argv element, so a
+-- path with spaces is fine; 'scpArgs' lets a stand-in be an interpreted
+-- script without a wrapper file. Neither is derived from message content.
+data SignalCliProgram = SignalCliProgram
+  { scpPath :: !FilePath
+  , scpArgs :: ![String]
+  } deriving stock (Eq, Show)
+
+-- | The production program: @signal-cli@ resolved on PATH, no extra argv.
+signalCliDefault :: SignalCliProgram
+signalCliDefault = SignalCliProgram "signal-cli" []
+
+-- | The full argv for one invocation: 'scpArgs' first, then the transport's
+-- own arguments (@--output=json --trust-new-identities=always -u <account>
+-- jsonRpc@). Pure, so an out-of-tree suite can assert the shape without
+-- spawning anything.
+signalCliArgv :: SignalCliProgram -> Text -> [String]
+signalCliArgv prog account =
+  scpArgs prog
+    <> [ "--output=json"
+       , "--trust-new-identities=always"
+       , "-u", T.unpack account
+       , "jsonRpc"
+       ]
+
+-- | Spawn the real transport with a chosen program. The @--version@ probe
+-- and the spawn take the same 'SignalCliProgram', so they can never disagree
+-- about which binary runs.
+mkRealSignalChatTransportWith
+  :: SignalCliProgram -> Text -> IO (Either Text SignalChatTransport)
+mkRealSignalChatTransportWith prog account = do
+  versionOk <- probeSignalCli prog
   if not versionOk
     then pure (Left "signal-cli not installed or on PATH")
     else do
       eStarted <- try @IOException $
         createProcess
-          ( (proc "signal-cli"
-              [ "--output=json"
-              , "--trust-new-identities=always"
-              , "-u", T.unpack account
-              , "jsonRpc"
-              ])
+          ( (proc (scpPath prog) (signalCliArgv prog account))
               { std_in = CreatePipe, std_out = CreatePipe, std_err = Inherit }
           )
       case eStarted of
@@ -352,12 +388,12 @@ extractTimestamp v =
       _ -> Nothing
     _ -> Nothing
 
--- | Preflight @signal-cli --version@.
-probeSignalCli :: IO Bool
-probeSignalCli = do
+-- | Preflight @signal-cli --version@ for the chosen program.
+probeSignalCli :: SignalCliProgram -> IO Bool
+probeSignalCli prog = do
   r <- try @IOException $
         withCreateProcess
-          ( (proc "signal-cli" ["--version"])
+          ( (proc (scpPath prog) (scpArgs prog <> ["--version"]))
               { std_out = CreatePipe, std_err = CreatePipe }
           ) $ \_ _ _ ph -> waitForProcess ph
   pure $ case r of
