@@ -55,9 +55,11 @@ Refusing both removes the machinery instead of defending it.
 
 - **The folder is the whole site.** `../`, blocked names, symlinks and missing
   files are still refused, and still show Seal's message naming the path.
-- **Never acts as the operator.** The previewed document still has an opaque
-  origin — it cannot read Seal's session, cookies or stored data, and cannot
-  call Seal's API.
+- **Never acts as the operator.** ~~The previewed document still has an opaque
+  origin~~ — **Amended A5**: the document is *same-origin* and *scriptless*
+  (`sandbox allow-same-origin`, no `allow-scripts`). It cannot read Seal's
+  session, cookies or stored data, and cannot call Seal's API — because it
+  cannot run script, not because it is opaque.
 - **Nothing runs on the execution machine**: no server, no port, no tunnel.
 - The sensitive-files warning, the no-`index.html` message, and no generated
   listing.
@@ -72,8 +74,9 @@ Refusing both removes the machinery instead of defending it.
   stylesheets still apply.
 - Because nothing is injected into served HTML, no HTML is buffered: every
   served file streams, with no size limit.
-- The served-file isolation that remains (the opaque origin) rests on one
-  response header, not on a sandboxed iframe plus a bridge script.
+- ~~The served-file isolation that remains (the opaque origin) rests on one
+  response header~~ — **Amended A5**: the isolation rests on the `<iframe
+  sandbox>` attribute *and* one response header, with no bridge script.
 
 ---
 
@@ -191,3 +194,47 @@ the authority.
   **no Back**; **no new tab**.
 - **Done** closes the preview and restores the pane.
 - Works locally and over SSH with nothing listening on the machine.
+
+
+---
+
+## A5 — the previewed document is same-origin and scriptless
+
+**Approved**: 2026-12-25 by the operator, on a measurement that showed A1's
+stated mechanism does not work.
+
+**Original text.** A1, "What did not change": "The previewed document still has
+an opaque origin"; and "The served-file isolation that remains (the opaque
+origin) rests on one response header".
+
+**Why it changed.** Measured in a real browser (2026-12-25): a `sandbox`ed
+document — which is what an opaque origin means — sends its **own** stylesheet
+and image requests `Sec-Fetch-Site: cross-site` and **with no cookie**, so the
+gateway answers 401 and the page has no styles and no images. The un-sandboxed
+control, and `sandbox allow-same-origin`, both arrive `same-origin` with the
+session cookie. With script refused (A1), the opaque origin protects nothing
+that the absence of script does not already protect.
+
+**What changed.**
+
+1. The previewed document is **same-origin** (it loads its own assets with the
+   session, like every other file view — A1 §4) and **scriptless**: the
+   `<iframe sandbox="allow-same-origin">` attribute (no `allow-scripts`, no
+   `allow-forms`, no `allow-popups`, no `allow-top-navigation`) plus the same
+   `sandbox` token in the response CSP.
+2. Measured: that attribute **survives navigation** — an iframe so sandboxed
+   that navigates to a page carrying a `<script>` does not run it (the control
+   without the attribute does). A response CSP binds only the document it is
+   delivered with, so the attribute is the load-bearing half.
+3. `style-src 'self' 'unsafe-inline'` stays in the literal: a site's own
+   `<style>` block and `style=` attributes must apply.
+
+**What did not change.** "Never acts as the operator" holds — by the absence of
+script. The folder confinement, the refusals, no-listing, nothing on the
+machine: unchanged. Nothing is added to the build; two attributes are added to
+the CSP literal and the iframe element.
+
+**Consequence a reviewer should not re-open.** The document can load same-origin
+gateway URLs as images/stylesheets (blind — it cannot read them without
+script), and a link navigates the pane. Both are stated limitations, not
+defects.

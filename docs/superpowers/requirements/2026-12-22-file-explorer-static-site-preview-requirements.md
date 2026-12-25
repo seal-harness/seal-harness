@@ -8,7 +8,10 @@ scope-change request, not a review fix.
 `2026-12-22-file-explorer-static-site-preview-requirements-amendments.md`
 A1–A4** (no JavaScript, no web fonts, nothing from the internet; no Back and
 no new-tab rule; the gate is `file_explorer_enabled`; root-absolute asset URLs
-are a stated limitation).
+are a stated limitation). **A5 (2026-12-25)**: the previewed document is
+same-origin and scriptless — `sandbox allow-same-origin`, no `allow-scripts` —
+because an opaque-origin document's own stylesheet and image requests carry no
+session cookie and fail.
 **Scope**: the Files page can show a folder on the execution machine as a
 rendered website — its `index.html` and the pages, stylesheets, scripts,
 images and fonts it links to — without a web server or port forwarding.
