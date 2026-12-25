@@ -41,7 +41,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Data.CaseInsensitive qualified as CI
 import Data.Either (fromRight, isRight)
 import Data.IORef (readIORef)
-import Data.List (find, isPrefixOf)
+import Data.List (find, isPrefixOf, unsnoc)
 import Data.Foldable (for_)
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Set qualified as Set
@@ -55,10 +55,11 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.Read (decimal)
 import Text.Read (readMaybe)
 import Network.HTTP.Client (Manager)
+import Network.HTTP.Types.URI (urlEncode)
 import Network.HTTP.Types
   ( Header, HeaderName, Status, methodDelete, methodGet, methodOptions
   , methodPost, methodPut, statusIsSuccessful
-  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status410, status500, status501, status502, status503 )
+  , status200, status201, status204, status301, status400, status403, status404, status409, status413, status416, status410, status500, status501, status502, status503 )
 import Network.Socket (SockAddr (..), hostAddressToTuple)
 import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
@@ -160,6 +161,7 @@ import Seal.Gateway.ProviderIcon
   ( IconCache, IconResult (..), resolveProviderIconBytes, newIconCache )
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
 import Seal.Gateway.MediaType (InlineMediaType (..), inlineMediaTypeFor, svgHardeningCsp)
+import Seal.Gateway.SitePreview (siteMediaTypeFor, siteMessageCsp, siteMessagePage, sitePreviewCsp, siteRelPath)
 import Seal.Gateway.SessionJson
   ( resolveFallbackMachine, sessionInfoJsonWithSnippet, tabToJson )
 import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures, streamHealthMessage, streamHealthStatus)
@@ -1208,6 +1210,12 @@ dispatchApi deps req respond =
     -- GET /api/files/download/chunk — a single byte range of a file.
     (m', ["api", "files", "download", "chunk"]) | m' == methodGet ->
       respond =<< handleFileChunk deps req
+    -- GET /api/files/site/:root/*rest — the static-site preview. A
+    -- variable-length arm (the `Rest` RouteSeg in DispatchRoutes.hs), so it
+    -- is a cons pattern rather than a list: :root is the previewed folder and
+    -- :rest is the path inside it (zero or more segments).
+    (m', "api" : "files" : "site" : root : rest) | m' == methodGet ->
+      respond =<< handleSiteFile deps root rest
     (m', ["api", "openapi.json"]) | m' == methodGet ->
       respond (jsonLBS status200 encodeOpenApi)
     (m', ["api", "openapi"]) | m' == methodGet ->
@@ -4744,6 +4752,145 @@ streamPreview deps path total write flush = go 0
                   write (BB.byteString bs)
                   flush
                   go (off + fromIntegral (BS.length bs))
+
+-- ---------------------------------------------------------------------------
+-- The static-site preview (GET /api/files/site/:root/*rest)
+-- ---------------------------------------------------------------------------
+
+-- | Handle GET @/api/files/site/:root/*rest@ — a folder served as a
+-- website, read-only, through the same file-explorer handle as every other
+-- file route. Design §2.2.
+--
+-- The flow, in order:
+--
+--   1. the explorer gate (@adFileExplorerEnabled@) — the same 403 JSON the
+--      other file routes answer;
+--   2. the bare root (no segments) is a 301 to @<root>\/@ — never a 200,
+--      because a document served at the bare root would resolve @style.css@
+--      against @/api/files/site/@ instead of the site's own root (measured);
+--   3. the directory marker: a URL ending in @\/@ arrives with a trailing
+--      @""@ segment, which is consumed and @index.html@ appended;
+--   4. @siteRelPath@ on the remaining segments — any segment with @\/@,
+--      @\\@, @..@, a control character or a blocked name is the message page;
+--   5. the read: a directory answers 301 to the same URL plus @\/@;
+--   6. the confinement: the candidate is @feCanonicalize@d and must EQUAL
+--      @canonRoot \</\> rel@ (that equality, not a prefix test, is what
+--      refuses a symlink — an in-root link canonicalises elsewhere) and lie
+--      under @canonRoot@; and 'checkBlockedPath' (the same check every file
+--      route uses, with the workdirs exemption) — its @Just _@ is the
+--      message page here, not the 403 JSON 'unlessBlocked' would answer,
+--      because a previewed page must never see a raw error body;
+--   7. @feStatFile@ for the size, then @feReadRange@ in
+--      @adDownloadChunkBytes@ chunks via 'streamPreview' — no ceiling and no
+--      buffering.
+--
+-- Every response carries the header list of design §2.4 — including the
+-- scriptless CSP on images and SVG, because an SVG is a document too — and
+-- no @Content-Disposition@.
+handleSiteFile :: ApiDeps -> Text -> [Text] -> IO Response
+handleSiteFile deps rootSeg rest
+  | not (adFileExplorerEnabled deps) =
+      pure (errJson status403 "file explorer disabled (gateway is not loopback)")
+  | otherwise = case validateFilePath rootSeg of
+      Left _ -> pure (siteMessagePageResponse rootSeg (joinSegments rest))
+      Right root
+        -- The bare root: 301 to <root>/ so the document has the site root as
+        -- its base URL. Nothing is read.
+        | null rest -> pure (siteRedirect (TE.encodeUtf8 (siteUrlFor root [] <> "/")))
+        | otherwise -> do
+            let (relSegs, isDir) = case unsnoc rest of
+                  Just (initSegs, "") -> (initSegs, True)
+                  _                   -> (rest, False)
+                target = if isDir then relSegs <> ["index.html"] else rest
+            case siteRelPath target of
+              Left _ -> pure (siteMessagePageResponse rootSeg (joinSegments rest))
+              -- a path of only "." / "" segments: nothing to serve
+              Right [] -> pure (siteRedirect (TE.encodeUtf8 (siteUrlFor root [] <> "/")))
+              Right rel -> serveSiteFile deps root rootSeg rel (joinSegments rest)
+
+-- | Serve one file inside the site: confine, stat, then stream.
+-- @rel@ is non-empty (the caller handles the empty case as the bare root).
+serveSiteFile :: ApiDeps -> FilePath -> Text -> [Text] -> Text -> IO Response
+serveSiteFile deps root rootSeg rel rawPath = do
+  eCanonRoot <- feCanonicalize (adFileExplorer deps) root
+  case eCanonRoot of
+    Left _ -> pure (siteMessagePageResponse rootSeg rawPath)
+    Right canonRoot -> do
+      let candidate = canonRoot </> joinPath (map T.unpack rel)
+          -- the file's own name: the last segment, and rel is never empty here
+          fileName = case unsnoc rel of
+            Just (_, name) -> name
+            Nothing -> ""
+      eCanon <- feCanonicalize (adFileExplorer deps) candidate
+      case eCanon of
+        Left _ -> pure (siteMessagePageResponse rootSeg rawPath)
+        Right canon
+          -- the equality IS the confinement: a symlink (in-root or escaping)
+          -- canonicalises to somewhere else, so it fails here.
+          | canon /= candidate -> pure (siteMessagePageResponse rootSeg rawPath)
+          | not (splitDirectories canonRoot `isPrefixOf` splitDirectories canon) ->
+              pure (siteMessagePageResponse rootSeg rawPath)
+          | otherwise -> do
+              mBlocked <- checkBlockedPath deps canon
+              case mBlocked of
+                Just _ -> pure (siteMessagePageResponse rootSeg rawPath)
+                Nothing -> do
+                  eStat <- feStatFile (adFileExplorer deps) candidate
+                  case eStat of
+                    Left FeIsDirectory ->
+                      pure (siteRedirect (TE.encodeUtf8 (siteUrlFor root rel <> "/")))
+                    Left _ -> pure (siteMessagePageResponse rootSeg rawPath)
+                    Right stat -> do
+                      let size = fsSize stat
+                          typeHdr = maybe
+                            "application/octet-stream" TE.encodeUtf8
+                            (siteMediaTypeFor (T.unpack fileName))
+                          hdrs =
+                            [ (mkHN "Content-Type", typeHdr)
+                            , (mkHN "X-Content-Type-Options", "nosniff")
+                            , (mkHN "Cache-Control", "no-store")
+                            , (mkHN "Content-Security-Policy", TE.encodeUtf8 sitePreviewCsp)
+                            , (mkHN "Referrer-Policy", "no-referrer")
+                            , (mkHN "Content-Length", BC.pack (show size))
+                            ]
+                      pure (responseStream status200 hdrs (streamPreview deps candidate size))
+
+-- | A 301 to @loc@ (already percent-encoded, as the site URL builder
+-- produces it).
+siteRedirect :: BC.ByteString -> Response
+siteRedirect loc =
+  responseLBS status301
+    [ (mkHN "Location", loc), (mkHN "Cache-Control", "no-store") ]
+    ""
+
+-- | The site URL for a root and relative segments, built the way the pane
+-- builds it: the root is ONE percent-encoded segment (splitting it on @/@
+-- would break base-URL resolution for every asset).
+siteUrlFor :: FilePath -> [Text] -> Text
+siteUrlFor root rel =
+  "/api/files/site/" <> encodeSeg (T.pack root) <> mconcat ["/" <> encodeSeg s | s <- rel]
+
+-- | Percent-encode one path segment. 'urlEncode' escapes everything that
+-- could separate or split a segment, including @\/@; the result has no
+-- separator in it, so a root and a relative segment encode the same way.
+encodeSeg :: Text -> Text
+encodeSeg = TE.decodeUtf8 . urlEncode True . TE.encodeUtf8
+
+-- | The message page as a response: the escaped document, the message CSP,
+-- nosniff, no-store.
+siteMessagePageResponse :: Text -> Text -> Response
+siteMessagePageResponse root path =
+  responseLBS status404
+    [ (mkHN "Content-Type", "text/html; charset=utf-8")
+    , (mkHN "X-Content-Type-Options", "nosniff")
+    , (mkHN "Cache-Control", "no-store")
+    , (mkHN "Content-Security-Policy", TE.encodeUtf8 siteMessageCsp)
+    ]
+    (BL.fromStrict (TE.encodeUtf8 (siteMessagePage root path)))
+
+-- | The relative path as one display string (for the message page).
+joinSegments :: [Text] -> Text
+joinSegments = T.intercalate "/"
 
 -- | Handle GET /api/files/stat — file metadata (size + mtime) for the
 -- chunked download path. Returns JSON @{path, size, mtimeEpoch}@ where

@@ -185,6 +185,7 @@ dispatchRoutes =
   , rt "GET"    [Lit "api", Lit "files", Lit "stat"]                    -- API.hs:1122
   , rt "GET"    [Lit "api", Lit "files", Lit "download", Lit "manifest"] -- API.hs:1125
   , rt "GET"    [Lit "api", Lit "files", Lit "download", Lit "chunk"]   -- API.hs:1128
+  , rt "GET"    [Lit "api", Lit "files", Lit "site", Cap, Rest]          -- API.hs:handleSiteFile
   , rt "GET"    [Lit "api", Lit "openapi.json"]                        -- API.hs:1130
   , rt "GET"    [Lit "api", Lit "openapi"]                             -- API.hs:1132
   , rt "GET"    [Lit "api", Lit "cron"]                                -- API.hs:1135
@@ -237,9 +238,22 @@ shadowingPairs routes =
   ]
   where
     -- Does @pat@ accept every concrete path @cand@ describes?
+    --
+    -- A pattern that ends in 'Rest' matches a VARIABLE number of trailing
+    -- segments (zero or more), so the length-exact test no longer applies:
+    -- @pat@ accepts @cand@ when @cand@ has at least as many segments as
+    -- @pat@ needs minus the one 'Rest' stands in for, and the leading
+    -- (non-'Rest') segments accept @cand@'s pointwise. The reverse case —
+    -- a 'Rest'-ended @cand@ — is shadowed by an earlier exact arm only when
+    -- the exact arm is at least as long and accepts pointwise.
     shadows :: [RouteSeg] -> [RouteSeg] -> Bool
-    shadows pat cand =
-      length pat == length cand && and (zipWith accepts pat cand)
+    shadows pat cand
+      | endsInRest pat = length cand >= length pat - 1 && and (zipWith accepts (init pat) cand)
+      | endsInRest cand = length cand <= length pat && and (zipWith accepts pat cand)
+      | otherwise = length pat == length cand && and (zipWith accepts pat cand)
+    endsInRest :: [RouteSeg] -> Bool
+    endsInRest [] = False
+    endsInRest xs = last xs == Rest
     accepts :: RouteSeg -> RouteSeg -> Bool
     accepts Cap _             = True
     accepts (Lit a) (Lit b)   = a == b

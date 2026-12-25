@@ -26,7 +26,7 @@ import Network.Wai
   , requestMethod, requestHeaders, responseHeaders, responseStatus
   , responseToStream )
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
-import System.Directory (createDirectoryIfMissing, createFileLink)
+import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -137,7 +137,8 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
       withSite $ \tmp deps -> do
         resp <- getSite deps tmp ["about", ""]
         responseStatus resp `shouldBe` status200
-        body <- responseBodyText resp
+        -- the body is streamed (responseStream), not a builder
+        body <- decodeUtf8 <$> responseBodyStrict resp
         body `shouldSatisfy` T.isInfixOf "About"
 
     it "answers the bare root with a 301 to <root>/, never a 200" $
@@ -175,6 +176,18 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         let link = tmp </> "escape.html"
         createFileLink (tmp </> "outside" </> "secret.html") link
         assertMessagePage (getSite deps tmp ["escape.html"]) tmp "escape.html"
+
+    it "refuses a symlink to a directory with the message page, not a 301" $
+      withSite $ \tmp deps -> do
+        -- The confinement check runs BEFORE the directory rule for this
+        -- reason: a link to a folder canonicalises elsewhere, so it is a
+        -- refusal like any other link, not a redirect into itself.
+        createDirectoryLink (tmp </> "about") (tmp </> "linkdir")
+        resp <- getSite deps tmp ["linkdir"]
+        responseStatus resp `shouldBe` status404
+        body <- responseBodyText resp
+        body `shouldSatisfy` T.isInfixOf "isn&#39;t part of"
+        lookup "Location" (responseHeaders resp) `shouldBe` Nothing
 
     it "escapes a script-y path on the message page" $
       withSite $ \tmp deps -> do

@@ -188,6 +188,9 @@ knownUndeclared =
   , rt "PUT"    [Lit "api", Lit "settings", Lit "attachments"]
     -- The tool-name catalog an agent can be given.
   , rt "GET"    [Lit "api", Lit "tools"]
+    -- The static-site preview (a folder served as a website). One
+    -- variable-length arm, so it has no trasa Route constructor.
+  , rt "GET"    [Lit "api", Lit "files", Lit "site", Cap, Rest]
     -- The OpenAPI document itself, and the Swagger UI that renders it.
   , rt "GET"    [Lit "api", Lit "openapi.json"]
   , rt "GET"    [Lit "api", Lit "openapi"]
