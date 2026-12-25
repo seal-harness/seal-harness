@@ -30,7 +30,7 @@ const START_TIMEOUT_MS = Number(process.env.SEAL_E2E_HEALTH_TIMEOUT ?? 60_000)
 /** The gateway prints its address once it has its listener settings; it binds right after. */
 const URL_LINE = /URL:\s+https?:\/\//
 
-export async function startGateway(opts: { port: number; staticDir: string; log: string }): Promise<Gateway> {
+export async function startGateway(opts: { port: number; staticDir: string; log: string; fileExplorerEnabled?: boolean }): Promise<Gateway> {
   const bin = process.env.SEAL_BIN
   if (!bin) throw new Error('SEAL_BIN is not set; run through `playwright test`, whose global setup finds or builds it')
   const { port, staticDir } = opts
@@ -51,6 +51,9 @@ export async function startGateway(opts: { port: number; staticDir: string; log:
     'host = "127.0.0.1"',
     `static_dir = "${staticDir}"`,
     `allowed_origins = ["http://localhost:${port}"]`,
+    // The file explorer (and with it the site preview) is on by default; the
+    // control-absent case sets it false.
+    ...(opts.fileExplorerEnabled === false ? ['file_explorer_enabled = false'] : []),
     '',
   ].join('\n'), { mode: 0o600 })
   // Point the Ollama provider at the stand-in instead of a real local Ollama.

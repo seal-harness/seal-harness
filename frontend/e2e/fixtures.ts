@@ -15,6 +15,8 @@ import { addVirtualPasskey, enrollmentToken } from './passkey'
 type WorkerFixtures = {
   /** Whether the worker's gateway is set up before its tests run. */
   setUpGateway: boolean
+  /** Whether the worker gateway offers the file explorer (the site preview's gate). */
+  fileExplorerEnabled: boolean
   gateway: Gateway & { authFile: string | undefined }
 }
 
@@ -28,12 +30,14 @@ export const test = base.extend<{ forgetChoices: void }, WorkerFixtures>({
   }, { auto: true }],
 
   setUpGateway: [true, { scope: 'worker', option: true }],
+  fileExplorerEnabled: [true, { scope: 'worker', option: true }],
 
-  gateway: [async ({ browser, setUpGateway }, use, workerInfo) => {
+  gateway: [async ({ browser, setUpGateway, fileExplorerEnabled }, use, workerInfo) => {
     const gateway = await startGateway({
       port: BASE_PORT + 1 + workerInfo.parallelIndex,
       staticDir: join(workerInfo.project.testDir, '..', 'dist'),
       log: join(workerInfo.project.outputDir, `gateway-${workerInfo.workerIndex}.log`),
+      fileExplorerEnabled,
     })
     // For the helpers that read them (passkey.ts, the OpenAI mock's address).
     process.env.SEAL_E2E_HOME = gateway.home
