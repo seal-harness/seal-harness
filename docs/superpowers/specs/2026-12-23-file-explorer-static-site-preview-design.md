@@ -4,9 +4,9 @@
 **Requirements**: `docs/superpowers/requirements/2026-12-22-file-explorer-static-site-preview-requirements.md`
 **Amendments**: `2026-12-22-file-explorer-static-site-preview-requirements-amendments.md` **A1–A5** (A1–A4 approved 2026-12-23; A5 approved 2026-12-25 — the previewed document is same-origin and scriptless)
 **Supersedes**: `2026-12-22-file-explorer-static-site-preview-design.md` (the pre-amendment design, approved at gate round 4)
-**Status**: gate round 3 run — Architect, Security, Product and CTO
-**APPROVE**; Designer CHANGES REQUIRED (one finding, fixed below); round 4
-pending (Designer confirm).
+**Status**: **APPROVED** — design review gate, round 4. Architect, Security,
+Product and CTO approved at round 3; the Designer's one round-3 blocker (the
+frame's opening URL) was fixed and the Designer approved on confirm.
 
 ## Round 3 triage — fixed
 
