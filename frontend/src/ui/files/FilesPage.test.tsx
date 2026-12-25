@@ -1,7 +1,10 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import type { FileEntry } from '../../core/api/files'
 import { createFakePorts } from '../../core/connection/fakePorts'
+import { createStore } from '../../core/store'
+import type { LiveConnection } from '../../core/stream/live'
 import { PortsProvider } from '../bind/core'
+import { LiveProvider } from '../bind/live'
 import { FilesPage } from './FilesPage'
 
 const dir = (name: string): FileEntry => ({ name, isDir: true, isSymlink: false, size: null, mtime: null })
@@ -15,6 +18,8 @@ const FOLDERS: Record<string, FileEntry[]> = {
   '/home/user/docs': [],
   '/srv': [dir('app')],
   '/srv/app': [],
+  '/srv/www': [file('index.html'), file('style.css')],
+  '/srv/nosite': [file('style.css')],
 }
 
 const flush = async () => { for (let i = 0; i < 4; i++) await act(() => new Promise<void>((r) => setTimeout(r, 0))) }
@@ -32,6 +37,13 @@ function host() {
   return f
 }
 
+/** A page-level render: the Files page reads the live connection's features. */
+function mount(ports: ReturnType<typeof createFakePorts>['ports'], path?: string, features: string[] = ['site-preview']) {
+  const live = { features: createStore<readonly string[] | null>(features) } as unknown as LiveConnection
+  const page = (p = path) => <LiveProvider live={live}><PortsProvider ports={ports}><FilesPage path={p} /></PortsProvider></LiveProvider>
+  return { live, page, ...render(page()) }
+}
+
 const tree = () => screen.getByRole('navigation', { name: 'Folder tree' })
 const row = (path: string) => tree().querySelector<HTMLElement>(`a.files-tree-row[title="${path}"]`)
 /** The open folders in the tree, as shown. */
@@ -39,7 +51,7 @@ const open = () => [...tree().querySelectorAll('a.files-tree-row[aria-expanded="
 
 it('opened on a file, the tree is open down to its folder, which is marked; files are not in it', async () => {
   const f = host()
-  render(<PortsProvider ports={f.ports}><FilesPage path="/home/user/src/main.ts" /></PortsProvider>)
+  mount(f.ports, "/home/user/src/main.ts")
   await flush()
   expect(open()).toEqual(['/home', '/home/user', '/home/user/src'])
   expect(row('/home/user/src')).toHaveAttribute('aria-current', 'true')
@@ -48,7 +60,7 @@ it('opened on a file, the tree is open down to its folder, which is marked; file
 
 it('opened on the home folder, the tree is open down to it once it is known', async () => {
   const f = host()
-  render(<PortsProvider ports={f.ports}><FilesPage /></PortsProvider>)
+  mount(f.ports)
   await flush()
   expect(open()).toEqual(['/home', '/home/user'])
   expect(row('/home/user')).toHaveAttribute('aria-current', 'true')
@@ -56,7 +68,7 @@ it('opened on the home folder, the tree is open down to it once it is known', as
 
 it('opened on a folder, the tree is open down to it and it is open too', async () => {
   const f = host()
-  render(<PortsProvider ports={f.ports}><FilesPage path="/srv" /></PortsProvider>)
+  mount(f.ports, "/srv")
   await flush()
   expect(open()).toEqual(['/srv'])
   expect(row('/srv')).toHaveAttribute('aria-current', 'true')
@@ -64,7 +76,7 @@ it('opened on a folder, the tree is open down to it and it is open too', async (
 
 it('after that the tree changes only by hand: going elsewhere by the list or the address opens and closes nothing', async () => {
   const f = host()
-  const { rerender } = render(<PortsProvider ports={f.ports}><FilesPage path="/home/user/a.md" /></PortsProvider>)
+  const { rerender, page } = mount(f.ports, "/home/user/a.md")
   await flush()
   expect(open()).toEqual(['/home', '/home/user'])
   expect(row('/home/user')).toHaveAttribute('aria-current', 'true')
@@ -73,7 +85,7 @@ it('after that the tree changes only by hand: going elsewhere by the list or the
   await flush()
   expect(open()).toEqual(['/home'])
   for (const path of ['/home/user/src/lib/x.ts', '/srv/app', '/home/user/docs', '/']) {
-    rerender(<PortsProvider ports={f.ports}><FilesPage path={path} /></PortsProvider>)
+    rerender(page(path))
     await flush()
     expect(open()).toEqual(['/home'])
   }
@@ -81,4 +93,111 @@ it('after that the tree changes only by hand: going elsewhere by the list or the
   fireEvent.click(row('/srv')!)
   await flush()
   expect(open()).toEqual(['/home', '/srv'])
+})
+
+
+// --- the static site preview -------------------------------------------------
+
+const previewBtn = () => screen.queryByRole('button', { name: 'Preview site' })
+
+it('Preview site is offered on a loaded folder when the server offers the preview', async () => {
+  const f = host()
+  mount(f.ports, '/srv/www')
+  await flush()
+  expect(previewBtn()).toBeInTheDocument()
+})
+
+it('Preview site is NOT offered when the server does not offer the feature (old gateway)', async () => {
+  const f = host()
+  mount(f.ports, '/srv/www', [])
+  await flush()
+  expect(previewBtn()).toBeNull()
+})
+
+it('Preview site is NOT offered while the listing failed (the explorer is off)', async () => {
+  const f = createFakePorts()
+  f.answerHttp(() => ({ status: 403, body: { error: 'file explorer disabled (gateway is not loopback)' } }))
+  mount(f.ports, '/srv/www')
+  await flush()
+  expect(previewBtn()).toBeNull()
+})
+
+it('Preview site is NOT offered before the first listing has loaded', async () => {
+  const f = createFakePorts()
+  let release: (() => void) | null = null
+  f.ports.http = (req) => new Promise((answer) => {
+    release = () => answer({ status: 200, body: { path: '/srv/www', entries: [file('index.html')], truncated: false, warning: null } })
+    void req
+  })
+  mount(f.ports, '/srv/www')
+  await act(() => new Promise<void>((r) => setTimeout(r, 0)))
+  expect(previewBtn()).toBeNull()
+  release!()
+  await flush()
+  expect(previewBtn()).toBeInTheDocument()
+})
+
+it('pressing Preview site opens the site above the file pane, at index.html', async () => {
+  const f = host()
+  mount(f.ports, '/srv/www')
+  await flush()
+  fireEvent.click(previewBtn()!)
+  await flush()
+  const frame = screen.getByTitle('Preview of /srv/www')
+  expect(frame).toHaveAttribute('src', '/api/files/site/%2Fsrv%2Fwww/index.html')
+  expect(screen.getByRole('heading', { name: '/srv/www' })).toBeInTheDocument()
+})
+
+it('the preview replaces the file view while open; Done restores the file', async () => {
+  const f = host()
+  mount(f.ports, '/srv/www')
+  await flush()
+  // choose a file, then open the preview
+  fireEvent.click(screen.getByRole('link', { name: /index\.html/ }))
+  await flush()
+  expect(screen.getByRole('region', { name: 'File index.html' })).toBeInTheDocument()
+  fireEvent.click(previewBtn()!)
+  await flush()
+  expect(screen.queryByRole('region', { name: 'File index.html' })).toBeNull()
+  expect(screen.getByTitle('Preview of /srv/www')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  await flush()
+  expect(screen.queryByTitle('Preview of /srv/www')).toBeNull()
+  expect(screen.getByRole('region', { name: 'File index.html' })).toBeInTheDocument()
+})
+
+it('Done puts the focus back on the Preview site button', async () => {
+  const f = host()
+  mount(f.ports, '/srv/www')
+  await flush()
+  const btn = previewBtn()!
+  btn.focus()
+  fireEvent.click(btn)
+  await flush()
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  await flush()
+  expect(document.activeElement).toBe(previewBtn())
+})
+
+it('a folder with no index.html shows the no-index message and NO frame', async () => {
+  const f = host()
+  mount(f.ports, '/srv/nosite')
+  await flush()
+  fireEvent.click(previewBtn()!)
+  await flush()
+  expect(screen.queryByTitle(/Preview of/)).toBeNull()
+  expect(screen.getByText('No index.html in /srv/nosite.')).toBeInTheDocument()
+  expect(screen.getByText('Choose the folder that holds the site and press Preview site.')).toBeInTheDocument()
+})
+
+it('choosing another folder closes the preview', async () => {
+  const f = host()
+  const { rerender, page } = mount(f.ports, '/srv/www')
+  await flush()
+  fireEvent.click(previewBtn()!)
+  await flush()
+  expect(screen.getByTitle('Preview of /srv/www')).toBeInTheDocument()
+  rerender(page('/srv'))
+  await flush()
+  expect(screen.queryByTitle(/Preview of/)).toBeNull()
 })
