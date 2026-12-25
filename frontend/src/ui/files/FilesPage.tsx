@@ -88,12 +88,11 @@ export function FilesPage({ path }: { path?: string }) {
     setShownFolder(folder.path)
     setSite(IDLE)
   }
-  const activeSite = site
   // The Preview site control is offered when the server offers the preview,
   // the listing loaded, and it did not fail (the explorer's own gate lands
   // there — 'file explorer disabled').
   const canPreview = siteFeature && folder.phase === 'ready'
-  const previewing = activeSite.phase !== 'idle'
+  const previewing = site.phase !== 'idle'
   // Done swaps the pane back first, then puts the focus on the control that
   // opened the preview.
   useEffect(() => {
@@ -112,10 +111,10 @@ export function FilesPage({ path }: { path?: string }) {
           <FolderColumn state={state} browser={browser} onRefresh={refresh} onShowTree={slim ? () => setTreeOpen(true) : undefined}
             onDownload={startDownload} downloading={d.phase === 'preparing' || d.phase === 'running'}
             onPreview={canPreview ? openPreview : undefined} />
-          {activeSite.phase === 'previewing'
-            ? <SitePreview root={activeSite.root} url={activeSite.url} warning={folder.phase === 'ready' ? folder.warning : null} onDone={closePreview} />
-            : activeSite.phase === 'no-index'
-            ? <SitePreviewNoIndex root={activeSite.root} onDone={closePreview} />
+          {site.phase === 'previewing'
+            ? <SitePreview root={site.root} url={site.url} warning={folder.phase === 'ready' ? folder.warning : null} onDone={closePreview} />
+            : site.phase === 'no-index'
+            ? <SitePreviewNoIndex root={site.root} onDone={closePreview} />
             : file ? <FileView key={file.path} file={file} download={download} onDownload={startDownload} />
             : folder.phase === 'loading' && folder.path === null && !folder.previous ? <EditorLoading text="Loading your home folder…" />
             : <EditorEmpty text={folder.phase === 'failed' ? '' : 'Choose a file to see it here.'} />}

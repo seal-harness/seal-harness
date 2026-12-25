@@ -243,3 +243,16 @@ it('a preview is closed by navigating away and back to the same folder', async (
   // and the control is offered again, so the person can reopen it deliberately
   expect(previewBtn()).toBeInTheDocument()
 })
+
+it('Done returns the focus to the button in a narrow window too, where the button is hidden until the list is the step again', async () => {
+  const f = host()
+  mount(f.ports, '/srv/www', ['site-preview'], true)
+  await flush()
+  const btn = previewBtn()!
+  btn.focus()
+  fireEvent.click(btn)
+  await flush()
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  await flush()
+  expect(document.activeElement).toBe(previewBtn())
+})
