@@ -1,5 +1,10 @@
 # Static site preview in the file explorer — Implementation Plan
 
+> **SUPERSEDED (2026-12-23)**: this plan was written for the pre-amendment
+> design and is ~4× the work the amended requirements ask for. The minimal
+> design is `docs/superpowers/specs/2026-12-23-file-explorer-static-site-preview-design.md`;
+> the plan for it will replace this file once the design gate passes.
+
 **Design**: `docs/superpowers/specs/2026-12-22-file-explorer-static-site-preview-design.md` (APPROVED, design review gate round 4)
 **Requirements**: `docs/superpowers/requirements/2026-12-22-file-explorer-static-site-preview-requirements.md` (FROZEN)
 **Branch**: `web/static-site-preview`

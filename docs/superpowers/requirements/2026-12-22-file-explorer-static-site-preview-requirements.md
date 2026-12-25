@@ -4,9 +4,16 @@
 accepted as written. FROZEN — changing a requirement needs an explicit
 scope-change request, not a review fix.
 **Branch**: `web/static-site-preview`
+**Amended 2026-12-23 — see
+`2026-12-22-file-explorer-static-site-preview-requirements-amendments.md`
+A1–A4** (no JavaScript, no web fonts, nothing from the internet; no Back and
+no new-tab rule; the gate is `file_explorer_enabled`; root-absolute asset URLs
+are a stated limitation).
 **Scope**: the Files page can show a folder on the execution machine as a
 rendered website — its `index.html` and the pages, stylesheets, scripts,
 images and fonts it links to — without a web server or port forwarding.
+**Amended A1**: no script runs, no web font is served, and nothing loads from
+outside the folder.
 
 > **What this document is.** The operator's review surface: the complete
 > user-facing behaviour of the feature, and nothing else. The baseline every
@@ -27,17 +34,17 @@ images and fonts it links to — without a web server or port forwarding.
    blocked location (`.env`, `.ssh`, `.seal`, …), is "not part of this site".
    *Consequence:* a site that pulls a shared stylesheet from outside its
    folder won't load that file.
-3. **May the page reach the outside internet?** Default: **yes** — external
-   stylesheets, fonts, CDN scripts and images load as they would on any web
-   page. *Consequence:* a CDN font works, and an analytics beacon in the
-   page would be sent from your browser.
+3. **May the page reach the outside internet?** ~~Default: yes~~ —
+   **Amended A1: no.** A previewed page loads only files in the previewed
+   folder: no CDN, no remote font or image, no analytics beacon.
 4. **A folder with no `index.html`?** Default: **no generated listing** — the
    preview says the folder has no `index.html`; you browse to the right folder
    in the folder column and press Preview site there. *Consequence:* a site
    whose start page is named something else (`main.html`) needs its containing
    folder chosen — there is no "start at this file" path.
 5. **Where the preview lives.** Default: **in the Files page**, in the pane a
-   file is shown in, with its own Back and Done; there is no standalone
+   file is shown in, with its own Back and Done (**Amended A2**: Done only —
+   no Back); there is no standalone
    address for it and no new tab. Clicking an `.html` file in the folder list
    still shows its source as today — only Preview site renders a page.
    *Consequence:* you cannot bookmark the preview or give it the whole
@@ -63,19 +70,21 @@ on that machine, no listening port and no port forwarding.
   relative to the site root, as on a static web server: `about/` and `about`
   both show `about/index.html`; `style.css`, `assets/app.js`,
   `images/logo.png` and `#section` anchors all work as the page intends.
-- Stylesheets apply, scripts run (including ES modules), images and fonts
-  draw, and a page's relative `fetch` of a JSON or text file returns that
-  file.
-- Absolute URLs to other sites open in a new browser tab; the preview never
-  navigates away from Seal.
+- Stylesheets apply, images draw. **Amended A1**: no script runs (so no ES
+  modules and no `fetch`), and no web font is served.
+- ~~Absolute URLs to other sites open in a new browser tab; the preview never
+  navigates away from Seal.~~ **Amended A2**: a link to another site shows
+  that site in the pane; there is no new-tab rule and no promise the preview
+  stays on Seal.
 - A link to a page outside the site root, to a blocked location, to a symlink
   or to a file that isn't there shows Seal's own short message naming the
   path — a preview page, never a raw error body.
-- **Back** steps back through the pages visited in the preview; **Done**
-  closes the preview and returns the pane to what it showed before.
+- ~~**Back** steps back through the pages visited in the preview~~
+  (**Amended A2**: no Back); **Done** closes the preview and returns the pane
+  to what it showed before.
 - **Refresh** in the folder column re-reads the site: a page whose source
-  changed on the machine shows the new version on the next Back or link
-  follow.
+  changed on the machine shows the new version on the next link follow
+  (**Amended A2**: "or Back" dropped).
 - Choosing another folder in the folder column closes the preview (the site
   root has changed).
 
@@ -88,9 +97,10 @@ what it refuses:
   the blocked names are never served — a page that links to `.env` gets the
   "not part of this site" page.
 - Symlinks are still not followed.
-- With the file explorer switched off in the gateway (or the gateway behind
-  a non-loopback address without opt-in), the Preview site control is not
-  offered and no preview can be opened.
+- With the file explorer switched off in the gateway~~ (or the gateway behind
+  a non-loopback address without opt-in)~~, the Preview site control is not
+  offered and no preview can be opened (**Amended A3**: the gate is
+  `file_explorer_enabled`, as it is for the explorer).
 - A file of a type Seal does not know is not guessed at: it is not rendered as
   a page.
 
@@ -106,7 +116,7 @@ Files 12                         [Preview site] [Refresh]
 The preview in the file pane:
 
 ```
-/srv/www                               [Back] [Done]
+/srv/www                                     [Done]
 ┌──────────────────────────────────────────────────┐
 │  My Portfolio                                    │
 │  Hello — this is my static site.                 │
@@ -160,17 +170,21 @@ This page isn't part of /srv/www: about/missing.html
 ## Done when
 
 1. On the Files page, a listed folder offers **Preview site**, and pressing it
-   shows that folder's `index.html` rendered, with its stylesheets, scripts
-   (including ES modules), images and fonts working.
+   shows that folder's `index.html` rendered, with the stylesheets and images
+   whose URLs are relative to the page working. **Amended A1**: no script runs
+   and no web font is served. **Amended A4**: a site whose asset URLs are
+   root-absolute (`/style.css`) will not load them.
 2. A relative link inside the page shows the linked page in the preview;
-   `about` and `about/` both show `about/index.html`; in-page anchors work.
-3. Back steps through pages visited in the preview; Done closes it and
-   restores the pane.
+   `about` and `about/` both show `about/index.html`; in-page anchors work
+   (the browser does that itself — no script needed).
+3. ~~Back steps through pages visited in the preview~~ (**Amended A2**: no
+   Back); Done closes it and restores the pane.
 4. A link to `../…`, to a blocked name, to a symlink, or to a missing file
    shows Seal's message naming the path, and no file outside the folder is
    served.
 5. A previewed page cannot read Seal's cookies or stored data, and cannot act
-   as the signed-in operator.
+   as the signed-in operator. (Amended A1: it carries no script at all, so
+   this is a property of the served document's own origin and CSP.)
 6. A folder without `index.html` shows the "no index.html" message, not a
    listing.
 7. With the file explorer disabled, the control is absent; the Files page
@@ -179,6 +193,11 @@ This page isn't part of /srv/www: about/missing.html
    listening or started on that machine.
 9. `make check` is green, and a person has run the preview against a real
    static site on a remote machine and seen 1–8.
+
+> **Done when, after A1–A4, in the operator's words.** A folder can be shown as
+> a rendered page — its `index.html`, the pages it links to, their stylesheets
+> and images — with no script, nothing loaded from outside the folder, no
+> Back, and the file explorer's own gate.
 
 ## Notes for the design phase
 

@@ -1,5 +1,14 @@
 # Static site preview in the file explorer — Design
 
+> **SUPERSEDED (2026-12-23)** by
+> `2026-12-23-file-explorer-static-site-preview-design.md`, after the operator
+> amended the requirements (A1–A4: no JavaScript, no web fonts, nothing from
+> the internet, no Back, `file_explorer_enabled` as the gate). Most of this
+> design existed to make *script* safe — the opaque-origin sandbox, the
+> session-less capability URL, the token store and its mint/delete routes, log
+> redaction, the bridge script, the HTML ceiling. All of that went with the
+> script. Kept for the record; the gate rounds below still read.
+
 **Branch**: `web/static-site-preview`
 **Requirements**: `docs/superpowers/requirements/2026-12-22-file-explorer-static-site-preview-requirements.md` (FROZEN — all five defaults accepted 2026-12-22)
 **Status**: **APPROVED** — design review gate, round 4. Architect, Security,
