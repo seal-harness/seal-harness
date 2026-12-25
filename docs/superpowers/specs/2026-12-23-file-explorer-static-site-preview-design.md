@@ -23,7 +23,7 @@ frame's opening URL) was fixed and the Designer approved on confirm.
 | 3 | Truncation evidence cited the wrong clamp | Architect | `FileExplorer.hs:161` `listingEntryLimit` (10000), not `Stream.hs`'s 200 |
 | 4 | The CSP was stated "on every HTML response" — an `.svg` served without it runs its script on direct navigation (`MediaType.hs:27-37`) | Security | §1: on **every** response this handler serves, svg included |
 | 5 | `<a ping>` may fire a credentialed POST that the CSP does not stop | Security | **measured 2026-12-25**: under `sitePreviewCsp` a pinged link fires no POST (the control does, `text/ping`). Recorded at §5.6 |
-| 6 | The confinement diverged from every other file route: a raw `blockedSegment` refuses the workdirs exemption, so a site under `~/.seal/cache/workdirs` is refused | Security | §2.2 step 3: reuse `unlessBlocked` (`API.hs:4952-4953`) — the minimal *and* conforming choice |
+| 6 | The confinement diverged from every other file route: a raw `blockedSegment` refuses the workdirs exemption, so a site under `~/.seal/cache/workdirs` is refused | Security | §2.2 step 3: reuse `checkBlockedPath` (`API.hs:4933-4934`), its response mapped to the message page — the minimal *and* conforming choice |
 | 7 | No `Referrer-Policy`, so the pane's approved external navigation leaks the gateway origin | Security | §2.4: `Referrer-Policy: no-referrer` added |
 
 ## Round 1 triage — fixed
@@ -152,13 +152,15 @@ No new explorer method. `handleSiteFile` does what the other file routes do:
    symlink canonicalises elsewhere and fails it, as does one pointing out of
    the root) — **and** require it to lie under `root` → any failure is the
    same message page. Symlinks are not followed, as the requirements say.
-   Then the **existing** blocked-path check, `unlessBlocked deps path`
-   (`API.hs:4952-4953`) — the same call every other file route makes, so the
-   preview refuses what the explorer refuses, including the workdirs exemption
-   (`isUnderWorkdirsRoot`, `API.hs:4960-4965`) an agent's own site will sit
-   under. That is the minimal choice *and* the conforming one (A3: "the same
-   path validation, the same refusals"); a raw `blockedSegment` here would
-   refuse every site under `~/.seal/cache/workdirs`.
+   Then the **existing** blocked-path check, `checkBlockedPath deps path`
+   (`API.hs:4933-4934`) — **not** `unlessBlocked`, whose 403 JSON `blocked_path`
+   would be a raw error body; the handler maps its `Just _` to
+   `siteMessagePage` (404). Same check, same exemption (`isUnderWorkdirsRoot`,
+   `API.hs:4960-4965`), so the preview refuses what the explorer refuses,
+   including the workdirs exemption an agent's own site will sit under. That is
+   the minimal choice *and* the conforming one (A3: "the same path validation,
+   the same refusals"); a raw `blockedSegment` here would refuse every site
+   under `~/.seal/cache/workdirs`.
 4. `feStatFile` for the size (`Content-Length`). `size == 0` needs no special
    case: the `streamPreview` loop returns before its first read when `total`
    is 0 (`API.hs:4731-4733`), so an empty file is an empty 200.
@@ -306,7 +308,7 @@ pattern (`ui/settings/states.tsx`'s `EditorEmpty`), not a new component.
 | A previewed page submits a form, opens a popup, or navigates the top window | The same `sandbox` (no `allow-forms`, no `allow-popups`, no `allow-top-navigation`). |
 | A previewed page reads Seal's session, cookies or storage | It cannot run script, so it cannot read anything. (It is same-origin so that its own stylesheet and image load — measured, §"Verified premise" — and `allow-same-origin` without `allow-scripts` cannot remove its own sandbox.) |
 | A page links to `../…`, a blocked name, a symlink, a missing file | `siteRelPath` refuses `..`, `/`-in-segment and blocked names; the `feCanonicalize` **equality** check (§2.2 step 3) refuses a symlink, and the under-root check refuses anything outside the root; every refusal is the escaped message page. |
-| A site rooted in a blocked location | the candidate is `feCanonicalize`d and run through the same `unlessBlocked` check as every other file route, on every request. |
+| A site rooted in a blocked location | the candidate is `feCanonicalize`d and run through the same `checkBlockedPath` check as every other file route, on every request; its refusal is the message page. |
 | Unknown file types rendered as HTML | Closed extension table; unknown → `application/octet-stream` + `nosniff`. |
 | Explorer disabled | Checked first (403), as on every file route. |
 

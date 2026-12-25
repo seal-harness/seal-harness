@@ -5,8 +5,8 @@
 **Amendments**: `2026-12-22-file-explorer-static-site-preview-requirements-amendments.md` **A1–A5**
 **Branch**: `web/static-site-preview`
 **Date**: 2026-12-25
-**Plan Review Gate**: round 1 — Feasibility FAIL, Completeness FAIL, Scope PASS
-(see "Gate status" at the end)
+**Plan Review Gate**: **APPROVED** at round 2 (Feasibility PASS, Completeness
+PASS, Scope PASS). Round 1 was FAIL/FAIL/PASS; see "Gate status" at the end
 
 Method: strict TDD per unit. Each unit's RED test is written and **run against
 the pre-unit tree, with the recorded failure in the commit message**, before its
@@ -22,7 +22,7 @@ frontend with `tsc`).
 | both `RouteSeg` renderers are partial matches | `renderDispatchRoute` `:199-204`, `renderMethodAndPath` `:208-212` |
 | `knownUndeclared` is test-side | `test/Seal/Gateway/DispatchRoutesSpec.hs:134` |
 | the file arms sit at `:1194-1210`, `["api","files","site"]` free | `API.hs:1194-1210` |
-| `unlessBlocked` exists and honours the workdirs exemption | `API.hs:4952-4953`, `:4960-4965` |
+| `checkBlockedPath` answers `Maybe Response` and honours the workdirs exemption (`unlessBlocked` wraps it with a 403 JSON, so the handler calls `checkBlockedPath`) | `API.hs:4933-4934`, `:4952-4953`, `:4960-4965` |
 | `streamPreview` returns before its first read at `total = 0` | `API.hs:4730-4746` |
 | `feStatFile` / `feReadRange` / `feCanonicalize` exist on all the arms (fail-closed, local, remote) | `src/Seal/Tools/Exec/FileExplorer.hs:139-146`, `:231-233` (fail-closed), `:251-253` (local), `:534-536` (remote). No handle change is needed, so the remote arm is not touched |
 | `listingEntryLimit = 10000`; `truncated` is on the client listing | `src/Seal/Tools/Exec/FileExplorer.hs:161`; `frontend/src/core/files/browser.ts:26` |
@@ -104,7 +104,7 @@ Depends on: U1. File scope: see the table.
     (Done-when 4);
   - a **blocked name** (`..env`) → the message page; a missing file → the
     message page; **an unknown extension** → `application/octet-stream` + `nosniff`;
-  - a **site under the workdirs root** serves (the `unlessBlocked` exemption);
+  - a **site under the workdirs root** serves (the `checkBlockedPath` exemption);
   - explorer disabled → 403 JSON; an `.svg` carries the CSP too;
   - the message page: escaped, `siteMessageCsp`, no bridge.
 - `StreamSpec`: `gatewayFeatures \`shouldContain\` ["site-preview"]`.
@@ -261,7 +261,7 @@ Remote machine: <host, OS>   Site: <path or URL>   Command: make serve
 | 1 `index.html` renders, relative stylesheets/images work (no script, no fonts; root-absolute URLs not resolved) | U1 (`siteMediaTypeFor`, CSP), U2 (the directory rule, the bare-root 301), U3 (`siteUrl(root,'index.html')`), U4 (computed style) |
 | 2 relative link; `about`/`about/` → `about/index.html`; anchors | U2 (301 + trailing-`""`), U3, U4 |
 | 3 **Done** closes it and restores the pane | U3 (`previewing` / `no-index` → `idle`), U4 |
-| 4 `../`, blocked, symlink, missing → Seal's message | U1 (`siteRelPath`), U2 (`feCanonicalize` equality, `unlessBlocked`, message page), U4 |
+| 4 `../`, blocked, symlink, missing → Seal's message | U1 (`siteRelPath`), U2 (`feCanonicalize` equality, `checkBlockedPath` → message page), U4 |
 | 5 no cookies/stored data, cannot act as the operator | U1 (CSP literal), U2 (CSP on every response), U3 (`sandbox` attribute), U4 (no script ran) |
 | 6 no `index.html` → message | U3 (the no-index rule), U4 |
 | 7 explorer disabled → control absent | U2 (`adFileExplorerEnabled` → 403), U3 (`useFeature` + `failed`), U4 (`gateway.ts` option) |
@@ -283,7 +283,8 @@ revert needs no data migration.
 
 ## Gate status
 
-Plan Review Gate: **round 1** — Feasibility FAIL, Completeness FAIL, Scope PASS.
+Plan Review Gate: **APPROVED — round 2** (Feasibility PASS, Completeness PASS,
+Scope PASS). Round 1: Feasibility FAIL, Completeness FAIL, Scope PASS.
 
 | # | Finding | Reviewer | Where fixed |
 | --- | --- | --- | --- |
@@ -296,4 +297,17 @@ Plan Review Gate: **round 1** — Feasibility FAIL, Completeness FAIL, Scope PAS
 | — | Five "wrong line number" claims (`API.hs:1194-1210`, `:4952-4953`, `:4960-4965`, `:4730-4746`, `DispatchRoutesSpec.hs:134`) | Feasibility | **rebutted, verified correct**: `1194`, `1197`…`1210` are the file arms; `unlessBlocked` is `4952-4953`; `isUnderWorkdirsRoot` `4960`; `streamPreview` `4730`; `knownUndeclared` `134` |
 
 **Round 1 counts:** IN SCOPE 5 (blocking 4), non-blocking 1; rebutted 1
-(Feasibility's line numbers). Round 2 pending.
+(Feasibility's line numbers).
+
+### Round 2 — all three PASS
+
+The three fresh reviewers confirmed the round-1 fixes against source and found
+no blockers. One stale word was left in a table row after round 1: the design
+still said `unlessBlocked` where the plan (correctly) said `checkBlockedPath`;
+both now say `checkBlockedPath` and map its response to the message page.
+
+One non-blocking observation, recorded: the `Rest` `RouteSeg` constructor plus
+the `shadows` change plus two renderer edits is the one piece of shared-router
+churn, and `knownUndeclared` alone would not cover it — but `dispatchRoutes`
+*is* the checked table (a row there without the `Rest` constructor could not
+describe a variable-length arm), so both rows are needed. Kept.
