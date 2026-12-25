@@ -78,11 +78,14 @@ test('the opening page renders with its stylesheet and image loaded', async ({ p
     .toBe(1)
 })
 
-test('a relative link shows the next page, and about/ and about both reach about/index.html', async ({ page, gateway }) => {
+test('a relative link shows about/index.html, and about/ (with the slash) does too', async ({ page, gateway }) => {
   const dir = await site(gateway.home)
   const frame = await openPreview(page, dir)
-  await frame.locator('#to-about').click()
   // about has no trailing slash: a 301 to about/ then about/index.html
+  await frame.locator('#to-about').click()
+  await expect(frame.locator('h1')).toHaveText('About', { timeout: 15_000 })
+  // and the slash form directly: a 200 serving about/index.html
+  await page.locator('iframe.site-frame').evaluate((el, url) => { (el as HTMLIFrameElement).src = url }, `/api/files/site/${encodeURIComponent(dir)}/about/`)
   await expect(frame.locator('h1')).toHaveText('About', { timeout: 15_000 })
 })
 
@@ -166,22 +169,22 @@ test('the iframe sandbox still binds after the pane navigates to a gateway page 
   const dir = await site(gateway.home)
   const frame = await openPreview(page, dir)
   await expect(frame.locator('h1')).toHaveText('My Portfolio', { timeout: 15_000 })
-  // navigate the frame to that page (as a link in a previewed page would)
+  // navigate the pane to that page (as a link in a previewed page would)
   await page.locator('iframe.site-frame').evaluate((el, url) => { (el as HTMLIFrameElement).src = url }, '/api/openapi')
-  // the inline script that Swagger UI would run: it sets window.__sandboxBroke
-  // only if the browsing context is NOT script-sandboxed
+  // FIRST prove the pane is actually at the no-CSP page: Swagger UI's own
+  // markup (#swagger-ui) has to be there before the script check means anything.
   const child = page.frameLocator('iframe.site-frame')
-  await expect.poll(async () => {
-    try {
-      return await child.locator('body').evaluate(() => {
-        const w = window as unknown as { __sandboxBroke?: boolean; document: Document }
-        const s = w.document.createElement('script')
-        s.textContent = 'window.__sandboxBroke = true'
-        w.document.body.appendChild(s)
-        return w.__sandboxBroke === true
-      })
-    } catch { return 'not-ready' }
-  }, { timeout: 15_000, intervals: [100, 200, 500] }).toBe(false)
+  await expect(child.locator('#swagger-ui')).toBeAttached({ timeout: 15_000 })
+  // Now inject a script as an element (Playwright's evaluate bypasses CSP) and
+  // read the flag: it is true only if the browsing context is not script-sandboxed.
+  const ran = await child.locator('body').evaluate(() => {
+    const w = window as unknown as { __sandboxBroke?: boolean; document: Document }
+    const s = w.document.createElement('script')
+    s.textContent = 'window.__sandboxBroke = true'
+    w.document.body.appendChild(s)
+    return w.__sandboxBroke === true
+  })
+  expect(ran).toBe(false)
 })
 
 test('a link to another gateway URL navigates the pane (the stated limitation)', async ({ page, gateway }) => {
