@@ -4,8 +4,15 @@
 **Requirements**: `docs/superpowers/requirements/2026-12-22-file-explorer-static-site-preview-requirements.md`
 **Amendments**: `2026-12-22-file-explorer-static-site-preview-requirements-amendments.md` **A1–A5** (A1–A4 approved 2026-12-23; A5 approved 2026-12-25 — the previewed document is same-origin and scriptless)
 **Supersedes**: `2026-12-22-file-explorer-static-site-preview-design.md` (the pre-amendment design, approved at gate round 4)
-**Status**: gate round 2 run (all five CHANGES REQUIRED; residue small) —
-round-2 findings fixed; round 3 pending.
+**Status**: gate round 3 run — Architect, Security, Product and CTO
+**APPROVE**; Designer CHANGES REQUIRED (one finding, fixed below); round 4
+pending (Designer confirm).
+
+## Round 3 triage — fixed
+
+| # | Finding | Reviewer | Where fixed |
+| --- | --- | --- | --- |
+| 1 | The frame would open at the **bare root** URL (`/api/files/site/<root>`), whose base strips the root segment → `style.css` resolves to `/api/files/site/style.css` (measured), so the opening page loads with no styles and no working relative links. Round 2's zero-or-more `Rest` made this the form that *works* (200) while the broken base ships | Designer | §2.2 rule 3: the bare root **301s to `<root>/`**; §3: the pane opens at `siteUrl(root, 'index.html')`; both pinned (an `ApiFilesSiteSpec` 301 case + an e2e case that the opening page's stylesheet loaded) |
 
 ## Round 2 triage — fixed
 
@@ -166,11 +173,21 @@ No new explorer method. `handleSiteFile` does what the other file routes do:
 2. otherwise `siteRelPath` runs, then the read: a directory → `FeIsDirectory` →
    **301 to the same URL plus `/`** (so `about` becomes `about/`, which rule 1
    then serves as `about/index.html`);
-3. the site root itself (no segments) → `index.html`.
+3. **the bare root (no segments) → 301 to `<root>/`**, never a 200.
 
-So `about` → 301 → `about/` → `about/index.html`, and the root opens at
-`index.html`. `siteRelPath` drops `""` anywhere else; the trailing one is the
-caller's to consume first.
+**Why rule 3 is a 301 and not a 200.** A document served at the bare root URL
+`/api/files/site/<root>` has that as its base, and relative resolution strips
+the last segment — so `style.css` would resolve to `/api/files/site/style.css`
+and `about/` to `/api/files/site/about/`, outside the site (measured). A
+document at `<root>/` or `<root>/index.html` has the site root as its base.
+So the pane **opens at `<root>/index.html`** (`siteUrl(root, 'index.html')` on
+the first press — not the bare root), and the bare root 301s to `<root>/` so a
+typed or linked bare-root URL still lands with the right base. Pinned by an
+`ApiFilesSiteSpec` case (the bare root answers 301, `Location: <root>/`) and an
+e2e case (the opening page's stylesheet loaded).
+
+`siteRelPath` drops `""` anywhere else; the trailing one is the caller's to
+consume first.
 
 ### 2.3 The route
 
@@ -216,7 +233,9 @@ pattern (`ui/settings/states.tsx`'s `EditorEmpty`), not a new component.
 ## 3. Frontend
 
 - `core/files/site.ts`: `siteUrl(root, rel)` — the one place a site URL is
-  built (per-segment `encodeURIComponent`); a `SiteState` of `idle` /
+  built (per-segment `encodeURIComponent`); **on the first press the frame
+  opens at `siteUrl(root, 'index.html')`**, not at the bare root (§2.2 rule 3);
+  a `SiteState` of `idle` /
   `previewing` / `no-index` (nothing else — no mint round trip, no
   `site_no_index` code, no `failed`: nothing in this design can fail after the
   listing).
@@ -231,7 +250,8 @@ pattern (`ui/settings/states.tsx`'s `EditorEmpty`), not a new component.
   has a site iff an entry named `index.html` (exact, case-sensitive) is among
   `listing.entries`. **If `listing.truncated` is true and no such entry was
   seen, do not claim there is none** — press Preview site and let the server
-  answer (rule 3 above serves it or the message page). Listings truncate at 10000
+  answer: it opens `<root>/index.html` (rule 3's URL) and the read answers the
+  page or the message page. Listings truncate at 10000
   (`FileExplorer.hs:161` `listingEntryLimit`; `flTruncated`), and `truncated` is on the client type
   (`core/files/browser.ts:26`).
 - `ui/files/SitePreview.tsx`: the header (`<div class="page-head
@@ -331,7 +351,7 @@ pattern (`ui/settings/states.tsx`'s `EditorEmpty`), not a new component.
    `knownUndeclared` row; `gatewayFeatures` + the new `StreamSpec` case;
    `ApiFilesSiteSpec`: the message page, an in-root **and** an escaping
    symlink, a blocked name, a missing file, a directory → 301, `about/` → the
-   trailing-marker rule, the root → `index.html`, a 0-byte file, an unknown
+   trailing-marker rule, the bare root → 301 (`Location: <root>/`), a 0-byte file, an unknown
    extension, no `Content-Disposition`, `no-store`, the CSP literal
    (full-token list). `DispatchRoutesSpec`: `Rest` is last, a `Rest`-ended arm
    shadows a later longer literal arm, a 3-segment arm is not.
