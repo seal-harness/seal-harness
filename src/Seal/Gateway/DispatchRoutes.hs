@@ -248,8 +248,14 @@ shadowingPairs routes =
     -- the exact arm is at least as long and accepts pointwise.
     shadows :: [RouteSeg] -> [RouteSeg] -> Bool
     shadows pat cand = case (dropRest pat, dropRest cand) of
-      -- both patterns end in Rest: pointwise over the leading segments
-      (Just patLead, Just _) -> and (zipWith accepts patLead cand)
+      -- both patterns end in Rest. The later arm matches every path of at
+      -- least @length candLead@ segments starting with @candLead@; the
+      -- earlier one matches every path of at least @length patLead@
+      -- segments starting with @patLead@. So the earlier shadows the later
+      -- only when its leading run is no longer (otherwise the later arm
+      -- still serves the shorter paths) and accepts candLead pointwise.
+      (Just patLead, Just candLead) ->
+        length patLead <= length candLead && and (zipWith accepts patLead candLead)
       -- the earlier arm ends in Rest: it accepts any longer candidate
       (Just patLead, Nothing) -> length cand >= length patLead && and (zipWith accepts patLead cand)
       -- the later arm ends in Rest: an exact earlier arm shadows it only

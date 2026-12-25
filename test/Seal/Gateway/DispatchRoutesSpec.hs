@@ -115,6 +115,17 @@ spec = describe "gateway route table vs dispatch table" $ do
       shadowingPairs [emptyPath, site] `shouldBe` []
       shadowingPairs [onlyRest] `shouldBe` []
 
+    it "a Rest-ended earlier arm does not shadow a later Rest-ended arm with fewer leading segments" $ do
+      -- The earlier arm needs 4 leading segments; the later one needs 3. So
+      -- the 3-segment path (and everything down to it) is still served by
+      -- the later arm — not shadowed.
+      let longer = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+          shorter = rt "GET" [Lit "api", Lit "files", Lit "site", Rest]
+      shadowingPairs [longer, shorter] `shouldBe` []
+      -- The other way round IS shadowed: the earlier arm matches everything
+      -- the later one matches, and more.
+      shadowingPairs [shorter, longer] `shouldBe` [(shorter, longer)]
+
     it "the real table has the site arm, and nothing reports it shadowed" $ do
       map renderDispatchRoute (filter isSiteArm dispatchRoutes)
         `shouldBe` ["GET /api/files/site/:capture/:rest"]
