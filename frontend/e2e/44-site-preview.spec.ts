@@ -25,6 +25,9 @@ async function site(home: string): Promise<string> {
   await writeFile(join(dir, 'outside', 'secret.html'), '<h1>outside the site</h1>')
   await writeFile(join(dir, 'style.css'), 'body { background-color: rgb(18, 52, 86); }')
   await writeFile(join(dir, 'logo.png'), PNG)
+  // #section sits well below the fold, so an anchor that does nothing is
+  // distinguishable from one that scrolls: the check is the scroll position.
+  const spacer = '<p style="height: 2000px">filler</p>'
   await writeFile(join(dir, 'index.html'), [
     '<!DOCTYPE html><html><head><title>Opening page</title>',
     '<link rel="stylesheet" href="style.css"></head><body>',
@@ -36,6 +39,8 @@ async function site(home: string): Promise<string> {
     '<a id="to-env" href=".env">Env</a>',
     '<a id="to-symlink" href="link.html">Link</a>',
     '<a id="to-gateway" href="/api/lists">Lists</a>',
+    '<a id="to-scripted" href="scripted.html">Scripted</a>',
+    spacer,
     '<h2 id="section">A section</h2>',
     '</body></html>',
   ].join(''))
@@ -81,12 +86,18 @@ test('a relative link shows the next page, and about/ and about both reach about
   await expect(frame.locator('h1')).toHaveText('About', { timeout: 15_000 })
 })
 
-test('an in-page anchor stays on the page', async ({ page, gateway }) => {
+test('an in-page anchor stays on the page and scrolls to the section', async ({ page, gateway }) => {
   const dir = await site(gateway.home)
   const frame = await openPreview(page, dir)
-  await frame.locator('#to-anchor').click()
   await expect(frame.locator('h1')).toHaveText('My Portfolio', { timeout: 15_000 })
+  // the #section heading is 2000px down: before the click the frame is at the top
+  const scrollY = () => frame.locator('body').evaluate(() => window.scrollY)
+  expect(await scrollY()).toBe(0)
+  await frame.locator('#to-anchor').click()
+  // an anchor that does nothing leaves scrollY at 0 — so this fails on a no-op
+  await expect.poll(scrollY, { timeout: 15_000 }).toBeGreaterThan(500)
   await expect(frame.locator('#section')).toHaveText('A section')
+  await expect(frame.locator('h1')).toHaveText('My Portfolio')
 })
 
 test('Done closes the preview and restores the file pane', async ({ page, gateway }) => {
@@ -135,14 +146,42 @@ test('a folder with no index.html shows the message, not a frame', async ({ page
   await expect(page.locator('iframe.site-frame')).toHaveCount(0)
 })
 
-test('no script runs: a page whose script would set document.title leaves it alone', async ({ page, gateway }) => {
+test('no script runs in the pane: the scripted page\'s script does not set its title', async ({ page, gateway }) => {
   const dir = await site(gateway.home)
   const frame = await openPreview(page, dir)
   await expect(frame.locator('h1')).toHaveText('My Portfolio', { timeout: 15_000 })
-  // navigate the frame to the scripted page by its URL (the index links to it below)
-  await page.goto(`/api/files/site/${encodeURIComponent(dir)}/scripted.html`)
-  await expect(page.locator('h1')).toHaveText('Scripted', { timeout: 15_000 })
-  await expect(page).toHaveTitle('before')
+  // follow the link FROM the pane: the sandbox attribute on the iframe is what
+  // must stop the script here (a top-level navigation would only prove the
+  // response CSP's sandbox directive, which is the other half).
+  await frame.locator('#to-scripted').click()
+  await expect(frame.locator('h1')).toHaveText('Scripted', { timeout: 15_000 })
+  // the script would set document.title = "AFTER" if it ran
+  expect(await frame.locator('body').evaluate(() => document.title)).toBe('before')
+})
+
+test('the iframe sandbox still binds after the pane navigates to a gateway page with no CSP', async ({ page, gateway }) => {
+  // The site's own pages carry the response CSP, so the attribute's job is
+  // the document that has none: a gateway page reachable by a link. The
+  // Swagger UI at /api/openapi is inline-script HTML with no CSP at all.
+  const dir = await site(gateway.home)
+  const frame = await openPreview(page, dir)
+  await expect(frame.locator('h1')).toHaveText('My Portfolio', { timeout: 15_000 })
+  // navigate the frame to that page (as a link in a previewed page would)
+  await page.locator('iframe.site-frame').evaluate((el, url) => { (el as HTMLIFrameElement).src = url }, '/api/openapi')
+  // the inline script that Swagger UI would run: it sets window.__sandboxBroke
+  // only if the browsing context is NOT script-sandboxed
+  const child = page.frameLocator('iframe.site-frame')
+  await expect.poll(async () => {
+    try {
+      return await child.locator('body').evaluate(() => {
+        const w = window as unknown as { __sandboxBroke?: boolean; document: Document }
+        const s = w.document.createElement('script')
+        s.textContent = 'window.__sandboxBroke = true'
+        w.document.body.appendChild(s)
+        return w.__sandboxBroke === true
+      })
+    } catch { return 'not-ready' }
+  }, { timeout: 15_000, intervals: [100, 200, 500] }).toBe(false)
 })
 
 test('a link to another gateway URL navigates the pane (the stated limitation)', async ({ page, gateway }) => {
@@ -154,17 +193,27 @@ test('a link to another gateway URL navigates the pane (the stated limitation)',
   await expect(frame.locator('body')).toContainText('{', { timeout: 15_000 })
 })
 
-test('Refresh re-reads the site: an edited page shows its new content on the next open', async ({ page, gateway }) => {
+test('the preview re-reads the site: an edited page shows its new content on the next open', async ({ page, gateway }) => {
   const dir = await site(gateway.home)
   const frame = await openPreview(page, dir)
   await expect(frame.locator('h1')).toHaveText('My Portfolio', { timeout: 15_000 })
   await page.getByRole('button', { name: 'Done' }).click()
   await writeFile(join(dir, 'index.html'), '<!DOCTYPE html><html><body><h1>Edited</h1></body></html>')
-  // Refresh in the folder column, then open the preview again
-  await page.getByRole('button', { name: 'Refresh' }).click()
   await page.getByRole('button', { name: 'Preview site' }).click()
   const f2 = frameOf(page)
   await expect(f2.locator('h1')).toHaveText('Edited', { timeout: 15_000 })
+})
+
+test('Refresh in the folder column re-reads the folder from disk', async ({ page, gateway }) => {
+  const dir = await site(gateway.home)
+  await page.goto(filesUrl(dir))
+  const list = page.getByRole('region', { name: 'Folder' })
+  await expect(list.getByRole('link', { name: /index\.html/ })).toBeVisible({ timeout: 15_000 })
+  // a new file appears on disk and no other event will tell the page
+  await writeFile(join(dir, 'fresh.html'), '<h1>fresh</h1>')
+  await expect(list.getByRole('link', { name: /fresh\.html/ })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Refresh' }).click()
+  await expect(list.getByRole('link', { name: /fresh\.html/ })).toBeVisible({ timeout: 15_000 })
 })
 
 test('an unknown extension is not rendered as a page', async ({ page, gateway }) => {
