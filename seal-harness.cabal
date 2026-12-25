@@ -313,6 +313,7 @@ library
          Seal.Gateway.SessionJson
          Seal.Gateway.ListsSnapshot
          Seal.Gateway.MediaType
+        Seal.Gateway.SitePreview
          Seal.Gateway.Attachments
          Seal.Gateway.AttachmentSettings
          Seal.Gateway.ContextSettings
@@ -597,6 +598,7 @@ test-suite tests
         Seal.Gateway.ApiSendSpec
         Seal.Gateway.ApiFilesSpec
         Seal.Gateway.MediaTypeSpec
+        Seal.Gateway.SitePreviewSpec
         Seal.Gateway.AttachmentsSpec
         Seal.Gateway.AttachmentSettingsSpec
         Seal.Gateway.ContextSettingsSpec
