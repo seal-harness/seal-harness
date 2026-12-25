@@ -50,6 +50,7 @@ import qualified Data.Text as T
 data RouteSeg
   = Lit !Text
   | Cap
+  | Rest
   deriving stock (Eq, Ord, Show)
 
 -- | One @case@ arm of 'Seal.Gateway.API.dispatchApi': an HTTP method and the
@@ -202,6 +203,7 @@ renderDispatchRoute route =
   where
     seg (Lit t) = t
     seg Cap     = ":capture"
+    seg Rest    = ":rest"
 
 -- | Render just the method and path, for the two-list diff in a failure
 -- message (the caller adds which side the route is missing from).
@@ -210,6 +212,7 @@ renderMethodAndPath m p = m <> " /" <> T.intercalate "/" (map seg p)
   where
     seg (Lit t) = t
     seg Cap     = ":capture"
+    seg Rest    = ":rest"
 
 -- | Find capture arms that shadow a later arm of the same method.
 --
@@ -244,3 +247,5 @@ shadowingPairs routes =
     -- one: the earlier arm only fires for that one literal, so the later
     -- capture arm is still reachable for every other segment.
     accepts (Lit _) Cap       = False
+    accepts Rest _            = True
+    accepts (Lit _) Rest      = False

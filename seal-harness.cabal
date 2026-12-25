@@ -597,6 +597,7 @@ test-suite tests
         Seal.Gateway.ApiSessionAgentsSpec
         Seal.Gateway.ApiSendSpec
         Seal.Gateway.ApiFilesSpec
+        Seal.Gateway.ApiFilesSiteSpec
         Seal.Gateway.MediaTypeSpec
         Seal.Gateway.SitePreviewSpec
         Seal.Gateway.AttachmentsSpec

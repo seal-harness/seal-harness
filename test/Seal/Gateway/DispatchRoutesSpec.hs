@@ -69,6 +69,38 @@ spec = describe "gateway route table vs dispatch table" $ do
       failWith "recorded as a known gap, but no dispatchApi arm serves it" $
         sortedNames (knownUndeclared \\ dispatchRoutes)
 
+  describe "the Rest constructor (a variable-length arm)" $ do
+    it "no arm has Rest anywhere but its last segment" $ do
+      let bad = [ r | r <- dispatchRoutes
+                , not (null (drPath r))
+                , any isRest (init (drPath r)) ]
+      map renderDispatchRoute bad `shouldBe` []
+
+    it "a Rest-ended arm shadows a later longer literal arm" $ do
+      -- `GET /api/files/site/:capture/:*` matches /api/files/site/x/y too, so
+      -- a later literal arm of the same method would be dead code.
+      let earlier = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+          later = rt "GET" [Lit "api", Lit "files", Lit "site", Lit "fixed", Lit "x"]
+      shadowingPairs [earlier, later] `shouldBe` [(earlier, later)]
+
+    it "a Rest-ended arm shadows a later 4-segment arm (Rest is zero-or-more)" $ do
+      -- length cand (4) >= length pat (5) - 1 = 4 and the first four accept,
+      -- so a later [api files site :capture] arm would never fire.
+      let earlier = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+          later = rt "GET" [Lit "api", Lit "files", Lit "site", Cap]
+      shadowingPairs [earlier, later] `shouldBe` [(earlier, later)]
+
+    it "reports a later 3-segment literal arm as NOT shadowed by the Rest arm" $ do
+      -- length 3 < length 5 - 1 = 4: the Rest arm cannot match it.
+      let earlier = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+          later = rt "GET" [Lit "api", Lit "files", Lit "site"]
+      shadowingPairs [earlier, later] `shouldBe` []
+
+    it "the real table has the site arm, and nothing reports it shadowed" $ do
+      map renderDispatchRoute (filter isSiteArm dispatchRoutes)
+        `shouldBe` ["GET /api/files/site/:capture/:rest"]
+      shadowingPairs dispatchRoutes `shouldBe` []
+
   describe "literal-before-capture ordering" $
     it "no capture arm shadows a later arm of the same method" $
       -- A hand-rolled router matches top to bottom. An earlier arm whose
@@ -160,6 +192,15 @@ knownUndeclared =
   , rt "GET"    [Lit "api", Lit "openapi.json"]
   , rt "GET"    [Lit "api", Lit "openapi"]
   ]
+
+-- | Whether a segment is the variable-length tail marker.
+isRest :: RouteSeg -> Bool
+isRest Rest = True
+isRest _ = False
+
+-- | Whether a route is the site-preview arm.
+isSiteArm :: DispatchRoute -> Bool
+isSiteArm r = drMethod r == "GET" && drPath r == [Lit "api", Lit "files", Lit "site", Cap, Rest]
 
 -- | Shorthand for 'DispatchRoute' (see 'Seal.Gateway.DispatchRoutes.rt').
 rt :: Text -> [RouteSeg] -> DispatchRoute
