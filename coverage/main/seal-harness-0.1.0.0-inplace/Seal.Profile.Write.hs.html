@@ -1,0 +1,138 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The only module in the profile command that writes anything.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- It exists as a separate module for one reason: an import-grep test cannot
+<span class="lineno">    5 </span>-- both forbid @renameFile@ in the command's module *and* require it for atomic
+<span class="lineno">    6 </span>-- writes. Isolating the writer makes &quot;exactly one module can write&quot; checkable
+<span class="lineno">    7 </span>-- rather than asserted (design §1, tests 29/29b).
+<span class="lineno">    8 </span>--
+<span class="lineno">    9 </span>-- Its two responsibilities are both about not damaging transcripts:
+<span class="lineno">   10 </span>--
+<span class="lineno">   11 </span>--   * the **self-overwrite guard** — refuse to write output over one of the
+<span class="lineno">   12 </span>--     command's own inputs, catching symlinked parents and hardlinks as well as
+<span class="lineno">   13 </span>--     plain path equality;
+<span class="lineno">   14 </span>--   * the **atomic CSV write** — @openTempFile@ in the destination's own
+<span class="lineno">   15 </span>--     directory then @renameFile@, so a failure mid-write leaves any previous
+<span class="lineno">   16 </span>--     file intact instead of truncated.
+<span class="lineno">   17 </span>module Seal.Profile.Write
+<span class="lineno">   18 </span>  ( WriteError (..)
+<span class="lineno">   19 </span>  , renderWriteError
+<span class="lineno">   20 </span>  , checkNotInput
+<span class="lineno">   21 </span>  , writeCsvFile
+<span class="lineno">   22 </span>  , writeCsvStdout
+<span class="lineno">   23 </span>  ) where
+<span class="lineno">   24 </span>
+<span class="lineno">   25 </span>import Control.Exception (IOException, bracketOnError, try)
+<span class="lineno">   26 </span>import Data.ByteString.Builder (Builder, hPutBuilder)
+<span class="lineno">   27 </span>import Data.Maybe (isJust)
+<span class="lineno">   28 </span>import Data.Text (Text)
+<span class="lineno">   29 </span>import Data.Text qualified as T
+<span class="lineno">   30 </span>import System.Directory
+<span class="lineno">   31 </span>  ( canonicalizePath, doesFileExist, removeFile, renameFile )
+<span class="lineno">   32 </span>import System.FilePath (takeDirectory, takeFileName, (&lt;/&gt;))
+<span class="lineno">   33 </span>import System.IO (hClose, openBinaryTempFile, stdout)
+<span class="lineno">   34 </span>import System.Posix.Files (FileStatus, deviceID, fileID, getFileStatus)
+<span class="lineno">   35 </span>
+<span class="lineno">   36 </span>-- | Why a write was refused or failed.
+<span class="lineno">   37 </span>data WriteError
+<span class="lineno">   38 </span>  = WriteOverInput FilePath
+<span class="lineno">   39 </span>    -- ^ the @--csv@ path is also an input; writing would truncate a transcript
+<span class="lineno">   40 </span>  | WriteFailed FilePath Text
+<span class="lineno">   41 </span>    -- ^ an I/O failure, naming the path that failed
+<span class="lineno">   42 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   43 </span>
+<span class="lineno">   44 </span>renderWriteError :: WriteError -&gt; Text
+<span class="lineno">   45 </span><span class="decl"><span class="istickedoff">renderWriteError = \case</span>
+<span class="lineno">   46 </span><span class="spaces">  </span><span class="istickedoff">WriteOverInput p -&gt;</span>
+<span class="lineno">   47 </span><span class="spaces">    </span><span class="istickedoff">&quot;seal profile: refusing to overwrite an input transcript: --csv &quot;</span>
+<span class="lineno">   48 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; T.pack p &lt;&gt; &quot; is also an --entries/--session file&quot;</span>
+<span class="lineno">   49 </span><span class="spaces">  </span><span class="istickedoff">WriteFailed p why -&gt;</span>
+<span class="lineno">   50 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">&quot;seal profile: cannot write &quot; &lt;&gt; T.pack p &lt;&gt; &quot;: &quot; &lt;&gt; why</span></span></span>
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>-- | Refuse a @--csv@ path that names one of the inputs.
+<span class="lineno">   53 </span>--
+<span class="lineno">   54 </span>-- Three ways two paths can be the same file, all covered: equality after
+<span class="lineno">   55 </span>-- canonicalisation; a symlinked parent directory (canonicalising the parent
+<span class="lineno">   56 </span>-- resolves it even when the leaf does not exist yet); and a hardlink, which has
+<span class="lineno">   57 </span>-- a different path but the same device and inode.
+<span class="lineno">   58 </span>checkNotInput :: FilePath -&gt; [FilePath] -&gt; IO (Either WriteError ())
+<span class="lineno">   59 </span><span class="decl"><span class="istickedoff">checkNotInput csvPath inputs = do</span>
+<span class="lineno">   60 </span><span class="spaces">  </span><span class="istickedoff">csvCanon &lt;- canonicalise csvPath</span>
+<span class="lineno">   61 </span><span class="spaces">  </span><span class="istickedoff">csvId    &lt;- identity csvPath</span>
+<span class="lineno">   62 </span><span class="spaces">  </span><span class="istickedoff">checked  &lt;- mapM (\p -&gt; (,) &lt;$&gt; canonicalise p &lt;*&gt; identity p) inputs</span>
+<span class="lineno">   63 </span><span class="spaces">  </span><span class="istickedoff">pure $ if any (same csvCanon csvId) checked</span>
+<span class="lineno">   64 </span><span class="spaces">           </span><span class="istickedoff">then Left (WriteOverInput csvPath)</span>
+<span class="lineno">   65 </span><span class="spaces">           </span><span class="istickedoff">else Right ()</span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   67 </span><span class="spaces">    </span><span class="istickedoff">same csvCanon csvId (pCanon, pId) =</span>
+<span class="lineno">   68 </span><span class="spaces">      </span><span class="istickedoff">csvCanon == pCanon || (isJust csvId &amp;&amp; <span class="nottickedoff">csvId == pId</span>)</span>
+<span class="lineno">   69 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">   70 </span><span class="spaces">    </span><span class="istickedoff">canonicalise p = do</span>
+<span class="lineno">   71 </span><span class="spaces">      </span><span class="istickedoff">exists &lt;- doesFileExist p</span>
+<span class="lineno">   72 </span><span class="spaces">      </span><span class="istickedoff">if exists</span>
+<span class="lineno">   73 </span><span class="spaces">        </span><span class="istickedoff">then canonicalizePath p</span>
+<span class="lineno">   74 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">   75 </span><span class="spaces">          </span><span class="istickedoff">parentCanon &lt;- canonicalizePath (takeDirectory p)</span>
+<span class="lineno">   76 </span><span class="spaces">          </span><span class="istickedoff">pure (parentCanon &lt;/&gt; takeFileName p)</span>
+<span class="lineno">   77 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">   78 </span><span class="spaces">    </span><span class="istickedoff">identity p = do</span>
+<span class="lineno">   79 </span><span class="spaces">      </span><span class="istickedoff">exists &lt;- doesFileExist p</span>
+<span class="lineno">   80 </span><span class="spaces">      </span><span class="istickedoff">if not exists</span>
+<span class="lineno">   81 </span><span class="spaces">        </span><span class="istickedoff">then pure Nothing</span>
+<span class="lineno">   82 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">   83 </span><span class="spaces">          </span><span class="istickedoff">r &lt;- try (getFileStatus p) :: IO (Either IOException FileStatus)</span>
+<span class="lineno">   84 </span><span class="spaces">          </span><span class="istickedoff">pure <span class="nottickedoff">(either (const Nothing) (Just . pair) r)</span></span>
+<span class="lineno">   85 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">   86 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">pair st = (show (deviceID st), show (fileID st))</span></span></span>
+<span class="lineno">   87 </span>
+<span class="lineno">   88 </span>-- | Write the CSV atomically: a uniquely-named temp file in the destination's
+<span class="lineno">   89 </span>-- own directory, then rename into place.
+<span class="lineno">   90 </span>--
+<span class="lineno">   91 </span>-- Consequences stated rather than discovered (design §6): a @--csv@ that is a
+<span class="lineno">   92 </span>-- symlink is *replaced*, not written through; a @SIGKILL@ leaves the temp file
+<span class="lineno">   93 </span>-- behind; and a failure leaves any previous file intact.
+<span class="lineno">   94 </span>writeCsvFile :: FilePath -&gt; Builder -&gt; IO (Either WriteError ())
+<span class="lineno">   95 </span><span class="decl"><span class="istickedoff">writeCsvFile path builder = do</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="istickedoff">let dir = takeDirectory path</span>
+<span class="lineno">   97 </span><span class="spaces">  </span><span class="istickedoff">result &lt;- try (bracketOnError</span>
+<span class="lineno">   98 </span><span class="spaces">    </span><span class="istickedoff">(openBinaryTempFile dir (takeFileName path))</span>
+<span class="lineno">   99 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">cleanupTemp</span></span>
+<span class="lineno">  100 </span><span class="spaces">    </span><span class="istickedoff">(\(tmp, h) -&gt; do</span>
+<span class="lineno">  101 </span><span class="spaces">        </span><span class="istickedoff">hPutBuilder h builder</span>
+<span class="lineno">  102 </span><span class="spaces">        </span><span class="istickedoff">hClose h</span>
+<span class="lineno">  103 </span><span class="spaces">        </span><span class="istickedoff">renameFile tmp path))</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">pure $ case result of</span>
+<span class="lineno">  105 </span><span class="spaces">    </span><span class="istickedoff">Right ()                -&gt; Right ()</span>
+<span class="lineno">  106 </span><span class="spaces">    </span><span class="istickedoff">Left (e :: IOException) -&gt; <span class="nottickedoff">Left (WriteFailed path (T.pack (show e)))</span></span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  108 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">cleanupTemp (tmp, h) = do</span></span>
+<span class="lineno">  109 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">_ &lt;- try (hClose h) :: IO (Either IOException ())</span></span>
+<span class="lineno">  110 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">_ &lt;- try (removeFile tmp) :: IO (Either IOException ())</span></span>
+<span class="lineno">  111 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">pure ()</span></span></span>
+<span class="lineno">  112 </span>
+<span class="lineno">  113 </span>-- | Stream the CSV to stdout for @--csv -@.
+<span class="lineno">  114 </span>writeCsvStdout :: Builder -&gt; IO ()
+<span class="lineno">  115 </span><span class="decl"><span class="nottickedoff">writeCsvStdout = hPutBuilder stdout</span></span>
+
+</pre>
+</body>
+</html>

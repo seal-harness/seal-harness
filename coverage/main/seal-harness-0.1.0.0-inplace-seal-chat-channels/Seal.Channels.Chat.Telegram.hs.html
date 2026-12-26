@@ -1,0 +1,1257 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The Telegram chat-channel adapter. Implements 'ChatChannel' for
+<span class="lineno">    3 </span>-- 'TelegramChatChannel', wrapping the transport + inbox + allow-list.
+<span class="lineno">    4 </span>-- Mirrors the Signal adapter in structure, including the inbound admission
+<span class="lineno">    5 </span>-- check in 'Seal.Channels.Chat.Admit'.
+<span class="lineno">    6 </span>module Seal.Channels.Chat.Telegram
+<span class="lineno">    7 </span>  ( TelegramChatChannel (..)
+<span class="lineno">    8 </span>  , withTelegramChatChannel
+<span class="lineno">    9 </span>  , TelegramChatTransport (..)
+<span class="lineno">   10 </span>  , TelegramButton (..)
+<span class="lineno">   11 </span>  , mkMockTelegramChatTransport
+<span class="lineno">   12 </span>  , mkRealTelegramChatTransport
+<span class="lineno">   13 </span>  , tgSetCommandsViaApi
+<span class="lineno">   14 </span>  , chunkMessage
+<span class="lineno">   15 </span>    -- * Parsing (exported so the update shapes are testable without a bot)
+<span class="lineno">   16 </span>  , parseTelegramUpdate
+<span class="lineno">   17 </span>    -- * Attachment download (exported for the transport-level tests)
+<span class="lineno">   18 </span>  , tgFetchAttachment
+<span class="lineno">   19 </span>  , tgDownloadCapped
+<span class="lineno">   20 </span>  , tgDownloadCeiling
+<span class="lineno">   21 </span>  , TelegramOrigin
+<span class="lineno">   22 </span>  , mkTelegramOrigin
+<span class="lineno">   23 </span>  , telegramApiOrigin
+<span class="lineno">   24 </span>  , redactToken
+<span class="lineno">   25 </span>  ) where
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>import Control.Concurrent (forkIO, killThread, threadDelay)
+<span class="lineno">   28 </span>import Control.Concurrent.STM
+<span class="lineno">   29 </span>  (TQueue, atomically, newTQueueIO, tryReadTQueue, writeTQueue)
+<span class="lineno">   30 </span>import Control.Exception (fromException, bracket, SomeException, try)
+<span class="lineno">   31 </span>import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+<span class="lineno">   32 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   33 </span>import Data.Text (Text)
+<span class="lineno">   34 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   35 </span>import Data.Text qualified as T
+<span class="lineno">   36 </span>
+<span class="lineno">   37 </span>import System.IO (hPutStrLn, stderr)
+<span class="lineno">   38 </span>
+<span class="lineno">   39 </span>import Seal.Channels.Chat.Bubble qualified as Bubble
+<span class="lineno">   40 </span>import Seal.Channels.Chat.Class
+<span class="lineno">   41 </span>  (ChunkUnit (..), ChatChannel (..), ProgressStyle (..), QuestionOption (..))
+<span class="lineno">   42 </span>import Seal.Channels.Chat.TelegramCommands
+<span class="lineno">   43 </span>  (BotCommand, commandsPayload)
+<span class="lineno">   44 </span>import Seal.Channels.Chat.Admit (Admission (..), admission, describeRejection)
+<span class="lineno">   45 </span>import Seal.Channels.Chat.Types
+<span class="lineno">   46 </span>  (InboundMessage (..), ChatMessageId (..), ReceivedMessage (..), ReceivedAttachment (..))
+<span class="lineno">   47 </span>import Seal.Gateway.Types.AllowList (AllowList (..))
+<span class="lineno">   48 </span>import Seal.Gateway.Types.ChannelKind (ChannelKind (..))
+<span class="lineno">   49 </span>import Seal.Gateway.Types.MessageSource
+<span class="lineno">   50 </span>  (UserId, MessageSource (..), mkMessageSource, mkConversationId, mkUserId)
+<span class="lineno">   51 </span>
+<span class="lineno">   52 </span>import Data.Aeson (Value, (.=))
+<span class="lineno">   53 </span>import Data.Aeson qualified as A
+<span class="lineno">   54 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   55 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   56 </span>import Data.ByteString (ByteString)
+<span class="lineno">   57 </span>import Data.ByteString qualified as BS
+<span class="lineno">   58 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   59 </span>import Data.Vector qualified as V
+<span class="lineno">   60 </span>import Network.HTTP.Client
+<span class="lineno">   61 </span>  ( HttpException (..), HttpExceptionContent (..), Manager
+<span class="lineno">   62 </span>  , Request (..), brReadSome, httpLbs, parseRequest, requestBody
+<span class="lineno">   63 </span>  , responseBody, responseStatus, responseTimeoutMicro, withResponse
+<span class="lineno">   64 </span>  , RequestBody (RequestBodyLBS) )
+<span class="lineno">   65 </span>import Network.HTTP.Types (statusCode, methodPost)
+<span class="lineno">   66 </span>import Network.HTTP.Types.URI (urlEncode)
+<span class="lineno">   67 </span>
+<span class="lineno">   68 </span>-- | The testability seam over the Telegram Bot API. Mirrors the existing
+<span class="lineno">   69 </span>-- 'Seal.Channels.Telegram.Transport.TelegramTransport' but in the
+<span class="lineno">   70 </span>-- chat-channels package namespace.
+<span class="lineno">   71 </span>data TelegramChatTransport = TelegramChatTransport
+<span class="lineno">   72 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">tctReceive</span></span></span> :: IO (Either Text ReceivedMessage)
+<span class="lineno">   73 </span>    -- ^ Next inbound message (from Bot API long-poll).
+<span class="lineno">   74 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tctSend</span></span></span>    :: Text -&gt; Text -&gt; IO ()
+<span class="lineno">   75 </span>    -- ^ Send a message: chat id, body.
+<span class="lineno">   76 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tctSendWithId</span></span></span> :: Text -&gt; Text -&gt; IO (Maybe Text)
+<span class="lineno">   77 </span>    -- ^ Send a message and return the message_id.
+<span class="lineno">   78 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tctSendWithIdSilently</span></span></span> :: Text -&gt; Text -&gt; IO (Maybe Text)
+<span class="lineno">   79 </span>    -- ^ Send a message with @disable_notification: true@ and return the
+<span class="lineno">   80 </span>    -- message_id. Used for a turn's progress bubble so that creating it does
+<span class="lineno">   81 </span>    -- not ping the human. 'Nothing' means the platform refused or the send
+<span class="lineno">   82 </span>    -- failed; the caller falls back to 'tctSendWithId' (which notifies).
+<span class="lineno">   83 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">tctSendWithKeyboard</span></span></span> :: Text -&gt; Text -&gt; [[TelegramButton]] -&gt; IO (Maybe Text)
+<span class="lineno">   84 </span>    -- ^ Send a message with an inline keyboard: chat id, body, keyboard
+<span class="lineno">   85 </span>    -- rows. Returns the message_id (for later keyboard removal).
+<span class="lineno">   86 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">tctAnswerCallback</span></span></span> :: Text -&gt; IO ()
+<span class="lineno">   87 </span>    -- ^ Acknowledge a callback_query (dismiss the button's loading spinner).
+<span class="lineno">   88 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">tctEditReplyMarkup</span></span></span> :: Text -&gt; Text -&gt; IO ()
+<span class="lineno">   89 </span>    -- ^ Remove the inline keyboard from a message: chat id, message_id.
+<span class="lineno">   90 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tctEditMessage</span></span></span> :: Text -&gt; Text -&gt; Text -&gt; IO Bool
+<span class="lineno">   91 </span>    -- ^ Edit a previously sent message: chat id, message_id, new content.
+<span class="lineno">   92 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tctGetAttachment</span></span></span> :: Text -&gt; IO (Either Text BS.ByteString)
+<span class="lineno">   93 </span>    -- ^ Fetch one attachment's bytes by Telegram @file_id@.
+<span class="lineno">   94 </span>    --
+<span class="lineno">   95 </span>    -- The two-step @getFile@ + download lives behind this seam, so the
+<span class="lineno">   96 </span>    -- channel instance is a one-liner and the loop cannot observe a
+<span class="lineno">   97 </span>    -- half-completed fetch. The download URL embeds the bot token; see
+<span class="lineno">   98 </span>    -- 'tgFetchAttachment' for why nothing on this path is ever shown.
+<span class="lineno">   99 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tctClose</span></span></span>   :: IO ()
+<span class="lineno">  100 </span>  }
+<span class="lineno">  101 </span>
+<span class="lineno">  102 </span>-- | One inline-keyboard button: the visible text + the callback_data (sent
+<span class="lineno">  103 </span>-- back to the bot when the human taps the button). Mirrors
+<span class="lineno">  104 </span>-- 'Seal.Channels.Telegram.Transport.TelegramButton'.
+<span class="lineno">  105 </span>data TelegramButton = TelegramButton
+<span class="lineno">  106 </span>  { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">tbText</span></span></span>         :: !Text
+<span class="lineno">  107 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">tbCallbackData</span></span></span> :: !Text
+<span class="lineno">  108 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  109 </span>
+<span class="lineno">  110 </span>-- | ToJSON for 'TelegramButton' — encodes as @{\&quot;text\&quot;:..., \&quot;callback_data\&quot;:...}@.
+<span class="lineno">  111 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">A.ToJSON TelegramButton</span></span></span></span></span></span></span></span> where
+<span class="lineno">  112 </span>  <span class="decl"><span class="nottickedoff">toJSON (TelegramButton txt cbd) = A.object</span>
+<span class="lineno">  113 </span><span class="spaces">    </span><span class="nottickedoff">[ &quot;text&quot; A..= txt</span>
+<span class="lineno">  114 </span><span class="spaces">    </span><span class="nottickedoff">, &quot;callback_data&quot; A..= cbd</span>
+<span class="lineno">  115 </span><span class="spaces">    </span><span class="nottickedoff">]</span></span>
+<span class="lineno">  116 </span>
+<span class="lineno">  117 </span>-- | Split a reply to Telegram's message budget, breaking at the most natural
+<span class="lineno">  118 </span>-- boundary that fits (paragraph, line, sentence, clause, word).
+<span class="lineno">  119 </span>--
+<span class="lineno">  120 </span>-- Delegates to 'Seal.Channels.Chat.Bubble.chunkMessage'. The unit is UTF-16
+<span class="lineno">  121 </span>-- CODE UNITS, which is what Telegram's 4096 limit is expressed in -- not bytes
+<span class="lineno">  122 </span>-- (Signal's unit) and not code points ('T.length', which undercounts an emoji
+<span class="lineno">  123 </span>-- by half).
+<span class="lineno">  124 </span>chunkMessage :: Int -&gt; Text -&gt; [Text]
+<span class="lineno">  125 </span><span class="decl"><span class="istickedoff">chunkMessage = Bubble.chunkMessage ChunkUtf16Units</span></span>
+<span class="lineno">  126 </span>
+<span class="lineno">  127 </span>-- | A mock transport backed by a 'TQueue' of inbound messages and an
+<span class="lineno">  128 </span>-- 'IORef' of captured sends. For testing.
+<span class="lineno">  129 </span>--
+<span class="lineno">  130 </span>-- Returns the transport, a getter for the bodies sent through
+<span class="lineno">  131 </span>-- 'tctSend'/'tctSendWithId', and a getter for the @(id, body)@ edits — so a
+<span class="lineno">  132 </span>-- test can assert an edit landed on the message that was created.
+<span class="lineno">  133 </span>mkMockTelegramChatTransport
+<span class="lineno">  134 </span>  :: [ReceivedMessage]
+<span class="lineno">  135 </span>  -&gt; IO (TelegramChatTransport, IO [Text], IO [(Text, Text)])
+<span class="lineno">  136 </span><span class="decl"><span class="istickedoff">mkMockTelegramChatTransport scripted = do</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">q &lt;- newTQueueIO</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">mapM_ (atomically . writeTQueue q) scripted</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">capRef &lt;- newIORef []</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="istickedoff">editRef &lt;- newIORef <span class="nottickedoff">([] :: [(Text, Text)])</span></span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="istickedoff">silentRef &lt;- newIORef <span class="nottickedoff">([] :: [(Bool, Text)])</span></span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">msgIdRef &lt;- newIORef <span class="nottickedoff">(0 :: Int)</span></span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">let transport = TelegramChatTransport</span>
+<span class="lineno">  144 </span><span class="spaces">        </span><span class="istickedoff">{ tctReceive = do</span>
+<span class="lineno">  145 </span><span class="spaces">            </span><span class="istickedoff">m &lt;- atomically (tryReadTQueue q)</span>
+<span class="lineno">  146 </span><span class="spaces">            </span><span class="istickedoff">case m of</span>
+<span class="lineno">  147 </span><span class="spaces">              </span><span class="istickedoff">Just msg -&gt; pure (Right msg)</span>
+<span class="lineno">  148 </span><span class="spaces">              </span><span class="istickedoff">Nothing -&gt; pure (Left &quot;inbox empty&quot;)</span>
+<span class="lineno">  149 </span><span class="spaces">        </span><span class="istickedoff">, tctSend = \_c b -&gt; modifyIORef' capRef (b :)</span>
+<span class="lineno">  150 </span><span class="spaces">        </span><span class="istickedoff">, tctSendWithId = \_c _b -&gt; do</span>
+<span class="lineno">  151 </span><span class="spaces">            </span><span class="istickedoff">n &lt;- readIORef msgIdRef</span>
+<span class="lineno">  152 </span><span class="spaces">            </span><span class="istickedoff">writeIORef msgIdRef <span class="nottickedoff">(n + 1)</span></span>
+<span class="lineno">  153 </span><span class="spaces">            </span><span class="istickedoff">modifyIORef' silentRef (<span class="nottickedoff">(False, _b)</span> :)</span>
+<span class="lineno">  154 </span><span class="spaces">            </span><span class="istickedoff">pure (Just <span class="nottickedoff">(T.pack (show (n + 1)))</span>)</span>
+<span class="lineno">  155 </span><span class="spaces">        </span><span class="istickedoff">, tctSendWithIdSilently = \_c _b -&gt; do</span>
+<span class="lineno">  156 </span><span class="spaces">            </span><span class="istickedoff">n &lt;- readIORef msgIdRef</span>
+<span class="lineno">  157 </span><span class="spaces">            </span><span class="istickedoff">writeIORef msgIdRef <span class="nottickedoff">(n + 1)</span></span>
+<span class="lineno">  158 </span><span class="spaces">            </span><span class="istickedoff">modifyIORef' silentRef (<span class="nottickedoff">(True, _b)</span> :)</span>
+<span class="lineno">  159 </span><span class="spaces">            </span><span class="istickedoff">pure (Just <span class="nottickedoff">(T.pack (show (n + 1)))</span>)</span>
+<span class="lineno">  160 </span><span class="spaces">        </span><span class="istickedoff">, tctSendWithKeyboard = <span class="nottickedoff">\_c _b _kb -&gt; do</span></span>
+<span class="lineno">  161 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">n &lt;- readIORef msgIdRef</span></span>
+<span class="lineno">  162 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">writeIORef msgIdRef (n + 1)</span></span>
+<span class="lineno">  163 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">pure (Just (T.pack (show (n + 1))))</span></span>
+<span class="lineno">  164 </span><span class="spaces">        </span><span class="istickedoff">, tctAnswerCallback = <span class="nottickedoff">\_cbId -&gt; pure ()</span></span>
+<span class="lineno">  165 </span><span class="spaces">        </span><span class="istickedoff">, tctEditReplyMarkup = <span class="nottickedoff">\_c _mid -&gt; pure ()</span></span>
+<span class="lineno">  166 </span><span class="spaces">        </span><span class="istickedoff">, tctEditMessage = \_c mid content -&gt; do</span>
+<span class="lineno">  167 </span><span class="spaces">            </span><span class="istickedoff">modifyIORef' editRef (<span class="nottickedoff">(mid, content)</span> :)</span>
+<span class="lineno">  168 </span><span class="spaces">            </span><span class="istickedoff">pure True</span>
+<span class="lineno">  169 </span><span class="spaces">        </span><span class="istickedoff">, tctGetAttachment = <span class="nottickedoff">\_ -&gt; pure (Left &quot;no attachment transport in this mock&quot;)</span></span>
+<span class="lineno">  170 </span><span class="spaces">        </span><span class="istickedoff">, tctClose = pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  171 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">  172 </span><span class="spaces">      </span><span class="istickedoff">getCaptured = reverse &lt;$&gt; readIORef capRef</span>
+<span class="lineno">  173 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">getEdits = reverse &lt;$&gt; readIORef editRef</span></span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">pure (transport, getCaptured, <span class="nottickedoff">getEdits</span>)</span></span>
+<span class="lineno">  175 </span>
+<span class="lineno">  176 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  177 </span>-- Real transport — Telegram Bot API over HTTPS
+<span class="lineno">  178 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  179 </span>
+<span class="lineno">  180 </span>-- | A validated Telegram Bot API origin, without a trailing slash.
+<span class="lineno">  181 </span>--
+<span class="lineno">  182 </span>-- The constructor is NOT exported: a hand-built origin could smuggle a path,
+<span class="lineno">  183 </span>-- a query or userinfo into a URL that also carries the bot token. Use
+<span class="lineno">  184 </span>-- 'mkTelegramOrigin', or the production 'telegramApiOrigin'.
+<span class="lineno">  185 </span>newtype TelegramOrigin = TelegramOrigin Text
+<span class="lineno">  186 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  187 </span>
+<span class="lineno">  188 </span>-- | Validate an origin. Scheme-first: @http://@ or @https://@, then a
+<span class="lineno">  189 </span>-- non-empty @host[:port]@, and nothing else — no path, query, fragment,
+<span class="lineno">  190 </span>-- userinfo or trailing slash. A leading dash therefore cannot be accepted,
+<span class="lineno">  191 </span>-- which forecloses option injection.
+<span class="lineno">  192 </span>mkTelegramOrigin :: Text -&gt; Either Text TelegramOrigin
+<span class="lineno">  193 </span><span class="decl"><span class="istickedoff">mkTelegramOrigin t</span>
+<span class="lineno">  194 </span><span class="spaces">  </span><span class="istickedoff">| Just rest &lt;- T.stripPrefix &quot;https://&quot; t = <span class="nottickedoff">body &quot;https://&quot; rest</span></span>
+<span class="lineno">  195 </span><span class="spaces">  </span><span class="istickedoff">| Just rest &lt;- T.stripPrefix &quot;http://&quot; t = body &quot;http://&quot; rest</span>
+<span class="lineno">  196 </span><span class="spaces">  </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> = <span class="nottickedoff">Left &quot;telegram origin must start with http:// or https://&quot;</span></span>
+<span class="lineno">  197 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  198 </span><span class="spaces">    </span><span class="istickedoff">body scheme rest</span>
+<span class="lineno">  199 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">T.null rest</span> = <span class="nottickedoff">Left (&quot;telegram origin has no host after &quot; &lt;&gt; scheme)</span></span>
+<span class="lineno">  200 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">T.any badChar rest</span> = <span class="nottickedoff">Left &quot;telegram origin must be host[:port] only (no path, query, fragment or userinfo)&quot;</span></span>
+<span class="lineno">  201 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = case T.splitOn &quot;:&quot; rest of</span>
+<span class="lineno">  202 </span><span class="spaces">          </span><span class="istickedoff">[host]</span>
+<span class="lineno">  203 </span><span class="spaces">            </span><span class="istickedoff">| <span class="nottickedoff">T.null host</span> -&gt; <span class="nottickedoff">Left &quot;telegram origin has an empty host&quot;</span></span>
+<span class="lineno">  204 </span><span class="spaces">            </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> -&gt; <span class="nottickedoff">Right (TelegramOrigin (scheme &lt;&gt; rest))</span></span>
+<span class="lineno">  205 </span><span class="spaces">          </span><span class="istickedoff">[host, port]</span>
+<span class="lineno">  206 </span><span class="spaces">            </span><span class="istickedoff">| <span class="tickonlyfalse">T.null host</span> -&gt; <span class="nottickedoff">Left &quot;telegram origin has an empty host&quot;</span></span>
+<span class="lineno">  207 </span><span class="spaces">            </span><span class="istickedoff">| <span class="tickonlyfalse">T.null port || not (T.all (\c -&gt; c &gt;= '0' &amp;&amp; c &lt;= '9') port)</span> -&gt;</span>
+<span class="lineno">  208 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">Left &quot;telegram origin port must be digits&quot;</span></span>
+<span class="lineno">  209 </span><span class="spaces">            </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; Right (TelegramOrigin (scheme &lt;&gt; rest))</span>
+<span class="lineno">  210 </span><span class="spaces">          </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Left &quot;telegram origin must be host[:port] only&quot;</span></span>
+<span class="lineno">  211 </span><span class="spaces">    </span><span class="istickedoff">badChar c = c == '/' || c == '?' || c == '#' || c == '@' || c == '\\' || c &lt;= ' '</span></span>
+<span class="lineno">  212 </span>
+<span class="lineno">  213 </span>-- | The origin as text — for the one call that still takes a @Text@
+<span class="lineno">  214 </span>-- ('tgFetchAttachment', whose signature the existing spec pins).
+<span class="lineno">  215 </span>telegramOriginText :: TelegramOrigin -&gt; Text
+<span class="lineno">  216 </span><span class="decl"><span class="istickedoff">telegramOriginText (TelegramOrigin t) = t</span></span>
+<span class="lineno">  217 </span>
+<span class="lineno">  218 </span>-- | The Telegram Bot API origin, without a trailing slash.
+<span class="lineno">  219 </span>--
+<span class="lineno">  220 </span>-- Split out from 'telegramApiBase' so every Bot API call can take the origin
+<span class="lineno">  221 </span>-- as a PARAMETER: a test must be able to point that at 127.0.0.1 without a
+<span class="lineno">  222 </span>-- live bot. Production passes this constant.
+<span class="lineno">  223 </span>telegramApiOrigin :: TelegramOrigin
+<span class="lineno">  224 </span><span class="decl"><span class="nottickedoff">telegramApiOrigin = TelegramOrigin &quot;https://api.telegram.org&quot;</span></span>
+<span class="lineno">  225 </span>
+<span class="lineno">  226 </span>-- | The Telegram Bot API base URL for a method call.
+<span class="lineno">  227 </span>telegramApiBase :: TelegramOrigin -&gt; Text
+<span class="lineno">  228 </span><span class="decl"><span class="nottickedoff">telegramApiBase (TelegramOrigin t) = t &lt;&gt; &quot;/bot&quot;</span></span>
+<span class="lineno">  229 </span>
+<span class="lineno">  230 </span>-- | Spawn the real Telegram transport: long-polls @getUpdates@ and sends
+<span class="lineno">  231 </span>-- via @sendMessage@. The 'Manager' is the shared TLS-configured HTTP
+<span class="lineno">  232 </span>-- manager from the server. The token is the validated 'TelegramToken'
+<span class="lineno">  233 </span>-- text. Returns 'Left' with a diagnostic if the initial @getUpdates@
+<span class="lineno">  234 </span>-- call fails (the bot still works on retry — this is not fatal).
+<span class="lineno">  235 </span>mkRealTelegramChatTransport
+<span class="lineno">  236 </span>  :: TelegramOrigin -&gt; Text -&gt; Network.HTTP.Client.Manager -&gt; IO TelegramChatTransport
+<span class="lineno">  237 </span><span class="decl"><span class="nottickedoff">mkRealTelegramChatTransport origin token mgr = do</span>
+<span class="lineno">  238 </span><span class="spaces">  </span><span class="nottickedoff">buffer &lt;- newTQueueIO</span>
+<span class="lineno">  239 </span><span class="spaces">  </span><span class="nottickedoff">offsetRef &lt;- newIORef (0 :: Int)</span>
+<span class="lineno">  240 </span><span class="spaces">  </span><span class="nottickedoff">pure TelegramChatTransport</span>
+<span class="lineno">  241 </span><span class="spaces">    </span><span class="nottickedoff">{ tctReceive = fillAndReceive buffer offsetRef</span>
+<span class="lineno">  242 </span><span class="spaces">    </span><span class="nottickedoff">, tctSend = sendViaApi mgr origin token</span>
+<span class="lineno">  243 </span><span class="spaces">    </span><span class="nottickedoff">, tctSendWithId = tgSendWithIdViaApi mgr origin token</span>
+<span class="lineno">  244 </span><span class="spaces">    </span><span class="nottickedoff">, tctSendWithIdSilently = tgSendWithIdSilentlyViaApi mgr origin token</span>
+<span class="lineno">  245 </span><span class="spaces">    </span><span class="nottickedoff">, tctSendWithKeyboard = tgSendWithKeyboardViaApi mgr origin token</span>
+<span class="lineno">  246 </span><span class="spaces">    </span><span class="nottickedoff">, tctAnswerCallback = answerCallbackQueryViaApi mgr origin token</span>
+<span class="lineno">  247 </span><span class="spaces">    </span><span class="nottickedoff">, tctEditReplyMarkup = editReplyMarkupViaApi mgr origin token</span>
+<span class="lineno">  248 </span><span class="spaces">    </span><span class="nottickedoff">, tctEditMessage = tgEditMessageViaApi mgr origin token</span>
+<span class="lineno">  249 </span><span class="spaces">    </span><span class="nottickedoff">, tctGetAttachment = tgFetchAttachment mgr (telegramOriginText origin) token</span>
+<span class="lineno">  250 </span><span class="spaces">    </span><span class="nottickedoff">, tctClose = pure ()</span>
+<span class="lineno">  251 </span><span class="spaces">    </span><span class="nottickedoff">}</span>
+<span class="lineno">  252 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  253 </span><span class="spaces">    </span><span class="nottickedoff">fillAndReceive buffer offsetRef = do</span>
+<span class="lineno">  254 </span><span class="spaces">      </span><span class="nottickedoff">m &lt;- atomically (tryReadTQueue buffer)</span>
+<span class="lineno">  255 </span><span class="spaces">      </span><span class="nottickedoff">case m of</span>
+<span class="lineno">  256 </span><span class="spaces">        </span><span class="nottickedoff">Just msg -&gt; pure (Right msg)</span>
+<span class="lineno">  257 </span><span class="spaces">        </span><span class="nottickedoff">Nothing -&gt; do</span>
+<span class="lineno">  258 </span><span class="spaces">          </span><span class="nottickedoff">offset &lt;- readIORef offsetRef</span>
+<span class="lineno">  259 </span><span class="spaces">          </span><span class="nottickedoff">eResult &lt;- getUpdates mgr origin token offset</span>
+<span class="lineno">  260 </span><span class="spaces">          </span><span class="nottickedoff">case eResult of</span>
+<span class="lineno">  261 </span><span class="spaces">            </span><span class="nottickedoff">Left err -&gt; pure (Left err)</span>
+<span class="lineno">  262 </span><span class="spaces">            </span><span class="nottickedoff">Right (updates, rawIds) -&gt;</span>
+<span class="lineno">  263 </span><span class="spaces">              </span><span class="nottickedoff">if null updates</span>
+<span class="lineno">  264 </span><span class="spaces">                </span><span class="nottickedoff">then</span>
+<span class="lineno">  265 </span><span class="spaces">                  </span><span class="nottickedoff">if null rawIds</span>
+<span class="lineno">  266 </span><span class="spaces">                    </span><span class="nottickedoff">then fillAndReceive buffer offsetRef</span>
+<span class="lineno">  267 </span><span class="spaces">                    </span><span class="nottickedoff">else do</span>
+<span class="lineno">  268 </span><span class="spaces">                      </span><span class="nottickedoff">let lastId = maximum rawIds</span>
+<span class="lineno">  269 </span><span class="spaces">                      </span><span class="nottickedoff">modifyIORef' offsetRef (const (lastId + 1))</span>
+<span class="lineno">  270 </span><span class="spaces">                      </span><span class="nottickedoff">fillAndReceive buffer offsetRef</span>
+<span class="lineno">  271 </span><span class="spaces">                </span><span class="nottickedoff">else do</span>
+<span class="lineno">  272 </span><span class="spaces">                  </span><span class="nottickedoff">let lastId = maximum (map fst updates)</span>
+<span class="lineno">  273 </span><span class="spaces">                  </span><span class="nottickedoff">modifyIORef' offsetRef (const (lastId + 1))</span>
+<span class="lineno">  274 </span><span class="spaces">                  </span><span class="nottickedoff">mapM_ ((atomically . writeTQueue buffer) . snd) updates</span>
+<span class="lineno">  275 </span><span class="spaces">                  </span><span class="nottickedoff">fillAndReceive buffer offsetRef</span></span>
+<span class="lineno">  276 </span>
+<span class="lineno">  277 </span>-- | The live Telegram chat channel state.
+<span class="lineno">  278 </span>data TelegramChatChannel = TelegramChatChannel
+<span class="lineno">  279 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">tccAllowList</span></span></span>  :: AllowList UserId
+<span class="lineno">  280 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tccChunkLimit</span></span></span> :: Int
+<span class="lineno">  281 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tccInbox</span></span></span>      :: TQueue InboundMessage
+<span class="lineno">  282 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tccTransport</span></span></span>  :: TelegramChatTransport
+<span class="lineno">  283 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tccLastChat</span></span></span>   :: IORef (Maybe Text)
+<span class="lineno">  284 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">tccReaderAlive</span></span></span> :: IORef Bool
+<span class="lineno">  285 </span>  }
+<span class="lineno">  286 </span>
+<span class="lineno">  287 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ChatChannel TelegramChatChannel</span></span></span></span> where
+<span class="lineno">  288 </span>  <span class="decl"><span class="istickedoff">ccReceive ch = do</span>
+<span class="lineno">  289 </span><span class="spaces">    </span><span class="istickedoff">mMsg &lt;- atomically (tryReadTQueue (tccInbox ch))</span>
+<span class="lineno">  290 </span><span class="spaces">    </span><span class="istickedoff">case mMsg of</span>
+<span class="lineno">  291 </span><span class="spaces">      </span><span class="istickedoff">Just msg -&gt; pure (Just msg)</span>
+<span class="lineno">  292 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; do</span>
+<span class="lineno">  293 </span><span class="spaces">        </span><span class="istickedoff">alive &lt;- readIORef (tccReaderAlive ch)</span>
+<span class="lineno">  294 </span><span class="spaces">        </span><span class="istickedoff">if <span class="tickonlytrue">alive</span></span>
+<span class="lineno">  295 </span><span class="spaces">          </span><span class="istickedoff">then threadDelay 1000 &gt;&gt; ccReceive ch</span>
+<span class="lineno">  296 </span><span class="spaces">          </span><span class="istickedoff">else <span class="nottickedoff">pure Nothing</span></span></span>
+<span class="lineno">  297 </span>
+<span class="lineno">  298 </span>  <span class="decl"><span class="istickedoff">ccSend ch t =</span>
+<span class="lineno">  299 </span><span class="spaces">    </span><span class="istickedoff">mapM_ (sendRaw ch) (chunkMessage (tccChunkLimit ch) t)</span></span>
+<span class="lineno">  300 </span>
+<span class="lineno">  301 </span>  <span class="decl"><span class="istickedoff">ccSendWithId ch t = do</span>
+<span class="lineno">  302 </span><span class="spaces">    </span><span class="istickedoff">mChat &lt;- readIORef (tccLastChat ch)</span>
+<span class="lineno">  303 </span><span class="spaces">    </span><span class="istickedoff">case mChat of</span>
+<span class="lineno">  304 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">  305 </span><span class="spaces">      </span><span class="istickedoff">Just chatId -&gt; do</span>
+<span class="lineno">  306 </span><span class="spaces">        </span><span class="istickedoff">mId &lt;- tctSendWithId (tccTransport ch) <span class="nottickedoff">chatId</span> <span class="nottickedoff">t</span></span>
+<span class="lineno">  307 </span><span class="spaces">        </span><span class="istickedoff">pure (<span class="nottickedoff">ChatMessageId</span> &lt;$&gt; mId)</span></span>
+<span class="lineno">  308 </span>
+<span class="lineno">  309 </span>  -- A turn's progress bubble is created WITHOUT a notification: the progress
+<span class="lineno">  310 </span>  -- should be visible without pinging the human. Editing it afterwards is
+<span class="lineno">  311 </span>  -- silent anyway, so the whole bubble costs zero notifications - which is
+<span class="lineno">  312 </span>  -- what makes &quot;tool calls don't notify&quot; exact rather than approximate on
+<span class="lineno">  313 </span>  -- Telegram.
+<span class="lineno">  314 </span>  <span class="decl"><span class="istickedoff">ccSendWithIdSilently ch t = do</span>
+<span class="lineno">  315 </span><span class="spaces">    </span><span class="istickedoff">mChat &lt;- readIORef (tccLastChat ch)</span>
+<span class="lineno">  316 </span><span class="spaces">    </span><span class="istickedoff">case mChat of</span>
+<span class="lineno">  317 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">  318 </span><span class="spaces">      </span><span class="istickedoff">Just chatId -&gt; do</span>
+<span class="lineno">  319 </span><span class="spaces">        </span><span class="istickedoff">mId &lt;- tctSendWithIdSilently (tccTransport ch) <span class="nottickedoff">chatId</span> <span class="nottickedoff">t</span></span>
+<span class="lineno">  320 </span><span class="spaces">        </span><span class="istickedoff">pure (<span class="nottickedoff">ChatMessageId</span> &lt;$&gt; mId)</span></span>
+<span class="lineno">  321 </span>
+<span class="lineno">  322 </span>  <span class="decl"><span class="istickedoff">ccEditMessage ch (ChatMessageId msgId) content = do</span>
+<span class="lineno">  323 </span><span class="spaces">    </span><span class="istickedoff">mChat &lt;- readIORef (tccLastChat ch)</span>
+<span class="lineno">  324 </span><span class="spaces">    </span><span class="istickedoff">case mChat of</span>
+<span class="lineno">  325 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure False</span></span>
+<span class="lineno">  326 </span><span class="spaces">      </span><span class="istickedoff">Just chatId -&gt; tctEditMessage (tccTransport ch) <span class="nottickedoff">chatId</span> <span class="nottickedoff">msgId</span> <span class="nottickedoff">content</span></span></span>
+<span class="lineno">  327 </span>
+<span class="lineno">  328 </span>  <span class="decl"><span class="istickedoff">ccLabel _ = &quot;telegram&quot;</span></span>
+<span class="lineno">  329 </span>
+<span class="lineno">  330 </span>  -- Telegram's getFile is keyed on the file_id alone: the reply target is not
+<span class="lineno">  331 </span>  -- a parameter, which is why it is unused here. (Signal needs the target to
+<span class="lineno">  332 </span>  -- choose recipient vs groupId.) The target is still what ccSendTo uses.
+<span class="lineno">  333 </span>  --
+<span class="lineno">  334 </span>  -- This override is the whole of DoD 7. PR #446 shipped the equivalent for
+<span class="lineno">  335 </span>  -- Signal with the transport method implemented and the instance missing, so
+<span class="lineno">  336 </span>  -- the class default answered every fetch.
+<span class="lineno">  337 </span>  <span class="decl"><span class="istickedoff">ccFetchAttachment ch _replyTo a =</span>
+<span class="lineno">  338 </span><span class="spaces">    </span><span class="istickedoff">tctGetAttachment (tccTransport ch) (raId a)</span></span>
+<span class="lineno">  339 </span>
+<span class="lineno">  340 </span>  -- A channel-authored line goes to its own message's target, NOT to
+<span class="lineno">  341 </span>  -- 'tccLastChat'. That field is one global IORef read at send time, and an
+<span class="lineno">  342 </span>  -- attachment fetch takes seconds, so a sender admitted meanwhile would
+<span class="lineno">  343 </span>  -- receive this message's refusal (the H5 defect from #446, now reachable on
+<span class="lineno">  344 </span>  -- this channel because a fetch is the first slow thing between admission
+<span class="lineno">  345 </span>  -- and reply).
+<span class="lineno">  346 </span>  <span class="decl"><span class="nottickedoff">ccPlatformName _ = &quot;Telegram&quot;</span></span>
+<span class="lineno">  347 </span>
+<span class="lineno">  348 </span>  <span class="decl"><span class="istickedoff">ccSendTo ch target t =</span>
+<span class="lineno">  349 </span><span class="spaces">    </span><span class="istickedoff">mapM_ (tctSend (tccTransport ch) target)</span>
+<span class="lineno">  350 </span><span class="spaces">          </span><span class="istickedoff">(chunkMessage (tccChunkLimit ch) t)</span></span>
+<span class="lineno">  351 </span>
+<span class="lineno">  352 </span>  <span class="decl"><span class="nottickedoff">ccSendWithOptions ch body opts askIdPrefix = do</span>
+<span class="lineno">  353 </span><span class="spaces">    </span><span class="nottickedoff">mChat &lt;- readIORef (tccLastChat ch)</span>
+<span class="lineno">  354 </span><span class="spaces">    </span><span class="nottickedoff">case mChat of</span>
+<span class="lineno">  355 </span><span class="spaces">      </span><span class="nottickedoff">Nothing -&gt; pure Nothing</span>
+<span class="lineno">  356 </span><span class="spaces">      </span><span class="nottickedoff">Just chatId -&gt; do</span>
+<span class="lineno">  357 </span><span class="spaces">        </span><span class="nottickedoff">let keyboard = buildKeyboard askIdPrefix opts</span>
+<span class="lineno">  358 </span><span class="spaces">        </span><span class="nottickedoff">mId &lt;- tctSendWithKeyboard (tccTransport ch) chatId body keyboard</span>
+<span class="lineno">  359 </span><span class="spaces">        </span><span class="nottickedoff">pure (ChatMessageId &lt;$&gt; mId)</span></span>
+<span class="lineno">  360 </span>
+<span class="lineno">  361 </span>  <span class="decl"><span class="nottickedoff">ccAnswerCallback ch = tctAnswerCallback (tccTransport ch)</span></span>
+<span class="lineno">  362 </span>
+<span class="lineno">  363 </span>  <span class="decl"><span class="nottickedoff">ccEditReplyMarkup ch (ChatMessageId msgId) = do</span>
+<span class="lineno">  364 </span><span class="spaces">    </span><span class="nottickedoff">mChat &lt;- readIORef (tccLastChat ch)</span>
+<span class="lineno">  365 </span><span class="spaces">    </span><span class="nottickedoff">case mChat of</span>
+<span class="lineno">  366 </span><span class="spaces">      </span><span class="nottickedoff">Nothing -&gt; pure ()</span>
+<span class="lineno">  367 </span><span class="spaces">      </span><span class="nottickedoff">Just chatId -&gt; tctEditReplyMarkup (tccTransport ch) chatId msgId</span></span>
+<span class="lineno">  368 </span>
+<span class="lineno">  369 </span>  <span class="decl"><span class="istickedoff">ccLastChatId ch = readIORef (tccLastChat ch)</span></span>
+<span class="lineno">  370 </span>
+<span class="lineno">  371 </span>  -- One edited message per turn instead of one message per text segment and
+<span class="lineno">  372 </span>  -- per tool call. On Telegram an edit does not notify, so this is what turns
+<span class="lineno">  373 </span>  -- a 5-tool turn from ~6 pushes into exactly one (the answer).
+<span class="lineno">  374 </span>  <span class="decl"><span class="istickedoff">ccProgressStyle _ = PsSingleBubble</span></span>
+<span class="lineno">  375 </span>
+<span class="lineno">  376 </span>  -- Telegram enforces a hard 4096-character limit (we leave headroom via
+<span class="lineno">  377 </span>  -- 'tccChunkLimit', default 3900). Without this the single-bubble path has no
+<span class="lineno">  378 </span>  -- idea when its body has outgrown a message and would keep editing until the
+<span class="lineno">  379 </span>  -- platform rejected it.
+<span class="lineno">  380 </span>  <span class="decl"><span class="istickedoff">ccChunkLimit ch = Just (tccChunkLimit ch)</span></span>
+<span class="lineno">  381 </span>
+<span class="lineno">  382 </span>  -- Telegram's 4096 limit is in UTF-16 CODE UNITS -- one per BMP character,
+<span class="lineno">  383 </span>  -- two per astral one (an emoji). Counting code points ('T.length')
+<span class="lineno">  384 </span>  -- undercounts an emoji by half.
+<span class="lineno">  385 </span>  <span class="decl"><span class="nottickedoff">ccChunkUnit _ = ChunkUtf16Units</span></span>
+<span class="lineno">  386 </span>
+<span class="lineno">  387 </span>-- | Send one chunk verbatim to the last chat.
+<span class="lineno">  388 </span>sendRaw :: TelegramChatChannel -&gt; Text -&gt; IO ()
+<span class="lineno">  389 </span><span class="decl"><span class="istickedoff">sendRaw ch t = do</span>
+<span class="lineno">  390 </span><span class="spaces">  </span><span class="istickedoff">mChat &lt;- readIORef (tccLastChat ch)</span>
+<span class="lineno">  391 </span><span class="spaces">  </span><span class="istickedoff">case mChat of</span>
+<span class="lineno">  392 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">pure ()</span></span>
+<span class="lineno">  393 </span><span class="spaces">    </span><span class="istickedoff">Just chatId -&gt; tctSend (tccTransport ch) <span class="nottickedoff">chatId</span> t</span></span>
+<span class="lineno">  394 </span>
+<span class="lineno">  395 </span>-- | Build the inline keyboard: one row per option (button label = the
+<span class="lineno">  396 </span>-- option's 'qoLabel', callback_data = @\&quot;&lt;prefix&gt;:&lt;idx&gt;\&quot;@). Pure. The
+<span class="lineno">  397 </span>-- callback_data is always ≤ 64 bytes (8 hex + 1 colon + ≤ 1 char = ≤ 10
+<span class="lineno">  398 </span>-- bytes). Mirrors the old 'Seal.Channels.Telegram.Run.buildKeyboard'.
+<span class="lineno">  399 </span>buildKeyboard :: Text -&gt; [QuestionOption] -&gt; [[TelegramButton]]
+<span class="lineno">  400 </span><span class="decl"><span class="nottickedoff">buildKeyboard prefix opts =</span>
+<span class="lineno">  401 </span><span class="spaces">  </span><span class="nottickedoff">[ [TelegramButton (qoLabel o) (prefix &lt;&gt; &quot;:&quot; &lt;&gt; T.pack (show i))]</span>
+<span class="lineno">  402 </span><span class="spaces">  </span><span class="nottickedoff">| (i, o) &lt;- zip [0 :: Int ..] opts</span>
+<span class="lineno">  403 </span><span class="spaces">  </span><span class="nottickedoff">]</span></span>
+<span class="lineno">  404 </span>
+<span class="lineno">  405 </span>-- | Run the reader thread with cleanup. Spawns a background thread that
+<span class="lineno">  406 </span>-- loops 'tctReceive', decides admission for the sender, and pushes the
+<span class="lineno">  407 </span>-- admitted 'InboundMessage's to 'tccInbox'. A rejected sender's message is
+<span class="lineno">  408 </span>-- dropped and logged, and never reaches the inbox or the reply target. On
+<span class="lineno">  409 </span>-- transport close or exception, the thread exits.
+<span class="lineno">  410 </span>-- The initial backoff (microseconds) is used for retry delays on
+<span class="lineno">  411 </span>-- transient errors; it doubles on each consecutive error (capped at 30s)
+<span class="lineno">  412 </span>-- and resets on a successful receive.
+<span class="lineno">  413 </span>withTelegramChatChannel
+<span class="lineno">  414 </span>  :: AllowList UserId
+<span class="lineno">  415 </span>  -&gt; Int
+<span class="lineno">  416 </span>  -&gt; Int
+<span class="lineno">  417 </span>  -- ^ Initial backoff in microseconds (for retry on transient errors)
+<span class="lineno">  418 </span>  -&gt; TelegramChatTransport
+<span class="lineno">  419 </span>  -&gt; (TelegramChatChannel -&gt; IO a)
+<span class="lineno">  420 </span>  -&gt; IO a
+<span class="lineno">  421 </span><span class="decl"><span class="istickedoff">withTelegramChatChannel allow chunkLimit initialBackoff transport action =</span>
+<span class="lineno">  422 </span><span class="spaces">  </span><span class="istickedoff">bracket before after (action . snd)</span>
+<span class="lineno">  423 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  424 </span><span class="spaces">    </span><span class="istickedoff">before = do</span>
+<span class="lineno">  425 </span><span class="spaces">      </span><span class="istickedoff">inbox &lt;- newTQueueIO</span>
+<span class="lineno">  426 </span><span class="spaces">      </span><span class="istickedoff">lastChat &lt;- newIORef <span class="nottickedoff">(Nothing :: Maybe Text)</span></span>
+<span class="lineno">  427 </span><span class="spaces">      </span><span class="istickedoff">alive &lt;- newIORef True</span>
+<span class="lineno">  428 </span><span class="spaces">      </span><span class="istickedoff">let ch = TelegramChatChannel</span>
+<span class="lineno">  429 </span><span class="spaces">            </span><span class="istickedoff">{ tccAllowList = allow</span>
+<span class="lineno">  430 </span><span class="spaces">            </span><span class="istickedoff">, tccChunkLimit = chunkLimit</span>
+<span class="lineno">  431 </span><span class="spaces">            </span><span class="istickedoff">, tccInbox = inbox</span>
+<span class="lineno">  432 </span><span class="spaces">            </span><span class="istickedoff">, tccTransport = transport</span>
+<span class="lineno">  433 </span><span class="spaces">            </span><span class="istickedoff">, tccLastChat = lastChat</span>
+<span class="lineno">  434 </span><span class="spaces">            </span><span class="istickedoff">, tccReaderAlive = alive</span>
+<span class="lineno">  435 </span><span class="spaces">            </span><span class="istickedoff">}</span>
+<span class="lineno">  436 </span><span class="spaces">      </span><span class="istickedoff">tid &lt;- forkIO (readerLoop ch initialBackoff)</span>
+<span class="lineno">  437 </span><span class="spaces">      </span><span class="istickedoff">pure (tid, ch)</span>
+<span class="lineno">  438 </span><span class="spaces">    </span><span class="istickedoff">after (tid, _) = do</span>
+<span class="lineno">  439 </span><span class="spaces">      </span><span class="istickedoff">killThread tid</span>
+<span class="lineno">  440 </span><span class="spaces">      </span><span class="istickedoff">tctClose transport</span></span>
+<span class="lineno">  441 </span>
+<span class="lineno">  442 </span>-- | The background reader: loop 'tctReceive', construct a 'MessageSource'
+<span class="lineno">  443 </span>-- from the received conversation id + sender, decide admission, and — only
+<span class="lineno">  444 </span>-- when admitted — update the last chat id and push to the inbox. The check
+<span class="lineno">  445 </span>-- precedes the reply-target write on purpose: a non-allow-listed sender must
+<span class="lineno">  446 </span>-- not be able to retarget the channel. Exits when 'tctReceive' returns
+<span class="lineno">  447 </span>-- 'Left'.
+<span class="lineno">  448 </span>-- Retries with exponential backoff on transient errors instead of dying.
+<span class="lineno">  449 </span>readerLoop :: TelegramChatChannel -&gt; Int -&gt; IO ()
+<span class="lineno">  450 </span><span class="decl"><span class="istickedoff">readerLoop ch initialBackoff = go initialBackoff</span>
+<span class="lineno">  451 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  452 </span><span class="spaces">    </span><span class="istickedoff">maxBackoff = 30_000_000  -- 30 seconds</span>
+<span class="lineno">  453 </span><span class="spaces">    </span><span class="istickedoff">go backoff = do</span>
+<span class="lineno">  454 </span><span class="spaces">      </span><span class="istickedoff">eVal &lt;- try (tctReceive (tccTransport ch)) :: IO (Either SomeException (Either Text ReceivedMessage))</span>
+<span class="lineno">  455 </span><span class="spaces">      </span><span class="istickedoff">case eVal of</span>
+<span class="lineno">  456 </span><span class="spaces">        </span><span class="istickedoff">Left ex -&gt; <span class="nottickedoff">do</span></span>
+<span class="lineno">  457 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">logErr (&quot;reader exception: &quot; &lt;&gt; T.pack (show ex))</span></span>
+<span class="lineno">  458 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">threadDelay backoff</span></span>
+<span class="lineno">  459 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">go (min (backoff * 2) maxBackoff)</span></span>
+<span class="lineno">  460 </span><span class="spaces">        </span><span class="istickedoff">Right (Left err) -&gt; do</span>
+<span class="lineno">  461 </span><span class="spaces">          </span><span class="istickedoff">logErr (&quot;receive error: &quot; &lt;&gt; err)</span>
+<span class="lineno">  462 </span><span class="spaces">          </span><span class="istickedoff">threadDelay backoff</span>
+<span class="lineno">  463 </span><span class="spaces">          </span><span class="istickedoff">go (min (backoff * 2) maxBackoff)</span>
+<span class="lineno">  464 </span><span class="spaces">        </span><span class="istickedoff">Right (Right (ReceivedMessage cid mSender replyTo body mCbData _mCbId _mCbMsgId atts))</span>
+<span class="lineno">  465 </span><span class="spaces">          </span><span class="istickedoff">-- A message carrying a file is a complete message even with an</span>
+<span class="lineno">  466 </span><span class="spaces">          </span><span class="istickedoff">-- empty body: a caption-less photo is not malformed. Without the</span>
+<span class="lineno">  467 </span><span class="spaces">          </span><span class="istickedoff">-- attachment half of this guard the message is discarded before</span>
+<span class="lineno">  468 </span><span class="spaces">          </span><span class="istickedoff">-- admission, before the inbox and before the loop, and no reply is</span>
+<span class="lineno">  469 </span><span class="spaces">          </span><span class="istickedoff">-- ever sent.</span>
+<span class="lineno">  470 </span><span class="spaces">          </span><span class="istickedoff">| not (T.null body) || not (null atts) -&gt; do</span>
+<span class="lineno">  471 </span><span class="spaces">              </span><span class="istickedoff">case mkMessageSource <span class="nottickedoff">cid</span> <span class="nottickedoff">Telegram</span> (mkSender &lt;$&gt; mSender) mempty of</span>
+<span class="lineno">  472 </span><span class="spaces">                </span><span class="istickedoff">Right ms -&gt; do</span>
+<span class="lineno">  473 </span><span class="spaces">                  </span><span class="istickedoff">-- Admission control runs BEFORE the reply-target write.</span>
+<span class="lineno">  474 </span><span class="spaces">                  </span><span class="istickedoff">-- Checking after would still let a non-allow-listed sender</span>
+<span class="lineno">  475 </span><span class="spaces">                  </span><span class="istickedoff">-- win the retarget, since every send and edit reads</span>
+<span class="lineno">  476 </span><span class="spaces">                  </span><span class="istickedoff">-- 'tccLastChat' (issue #332).</span>
+<span class="lineno">  477 </span><span class="spaces">                  </span><span class="istickedoff">case admission (tccAllowList ch) (msUserId ms) of</span>
+<span class="lineno">  478 </span><span class="spaces">                    </span><span class="istickedoff">Admitted -&gt;</span>
+<span class="lineno">  479 </span><span class="spaces">                      </span><span class="istickedoff">writeIORef (tccLastChat ch) (Just replyTo)</span>
+<span class="lineno">  480 </span><span class="spaces">                        </span><span class="istickedoff">&gt;&gt; atomically (writeTQueue (tccInbox ch)</span>
+<span class="lineno">  481 </span><span class="spaces">                                        </span><span class="istickedoff">(InboundMessage <span class="nottickedoff">ms</span> body mCbData atts <span class="nottickedoff">replyTo</span>))</span>
+<span class="lineno">  482 </span><span class="spaces">                    </span><span class="istickedoff">rejected -&gt;</span>
+<span class="lineno">  483 </span><span class="spaces">                      </span><span class="istickedoff">mapM_ logRejected (describeRejection &quot;telegram&quot; (msUserId ms) rejected)</span>
+<span class="lineno">  484 </span><span class="spaces">                </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">pure ()</span></span>
+<span class="lineno">  485 </span><span class="spaces">              </span><span class="istickedoff">go initialBackoff</span>
+<span class="lineno">  486 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; go initialBackoff</span>
+<span class="lineno">  487 </span><span class="spaces">    </span><span class="istickedoff">logErr msg = hPutStrLn stderr (&quot;[telegram] &quot; &lt;&gt; T.unpack msg)</span>
+<span class="lineno">  488 </span><span class="spaces">    </span><span class="istickedoff">-- One line per rejection; the body is never logged.</span>
+<span class="lineno">  489 </span><span class="spaces">    </span><span class="istickedoff">logRejected msg = hPutStrLn stderr (&quot;[telegram] &quot; &lt;&gt; T.unpack msg)</span></span>
+<span class="lineno">  490 </span>
+<span class="lineno">  491 </span>-- | Construct a 'UserId' from a sender text, best-effort.
+<span class="lineno">  492 </span>mkSender :: Text -&gt; UserId
+<span class="lineno">  493 </span><span class="decl"><span class="istickedoff">mkSender t = case mkUserId t of</span>
+<span class="lineno">  494 </span><span class="spaces">  </span><span class="istickedoff">Right u -&gt; u</span>
+<span class="lineno">  495 </span><span class="spaces">  </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">case mkUserId &quot;unknown&quot; of Right u -&gt; u; Left _ -&gt; error &quot;unreachable&quot;</span></span></span>
+<span class="lineno">  496 </span>
+<span class="lineno">  497 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  498 </span>-- Telegram Bot API HTTP functions
+<span class="lineno">  499 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  500 </span>
+<span class="lineno">  501 </span>-- | Call @getUpdates@ with long-polling (30s timeout). Returns the parsed
+<span class="lineno">  502 </span>-- updates as @(update_id, ReceivedMessage)@ pairs + all raw update ids
+<span class="lineno">  503 </span>-- (so the caller can advance the offset even when some updates fail to
+<span class="lineno">  504 </span>-- parse).
+<span class="lineno">  505 </span>getUpdates :: Manager -&gt; TelegramOrigin -&gt; Text -&gt; Int -&gt; IO (Either Text ([(Int, ReceivedMessage)], [Int]))
+<span class="lineno">  506 </span><span class="decl"><span class="nottickedoff">getUpdates mgr origin token offset = do</span>
+<span class="lineno">  507 </span><span class="spaces">  </span><span class="nottickedoff">let url = T.unpack (telegramApiBase origin &lt;&gt; token &lt;&gt; &quot;/getUpdates&quot;)</span>
+<span class="lineno">  508 </span><span class="spaces">             </span><span class="nottickedoff">&lt;&gt; &quot;?offset=&quot; &lt;&gt; show offset &lt;&gt; &quot;&amp;timeout=30&amp;allowed_updates=%5B%22message%22%2C%22callback_query%22%5D&quot;</span>
+<span class="lineno">  509 </span><span class="spaces">  </span><span class="nottickedoff">eReq &lt;- try @SomeException (parseRequest url)</span>
+<span class="lineno">  510 </span><span class="spaces">  </span><span class="nottickedoff">case eReq of</span>
+<span class="lineno">  511 </span><span class="spaces">    </span><span class="nottickedoff">Left ex -&gt; pure (Left (&quot;getUpdates request error: &quot; &lt;&gt; T.pack (show ex)))</span>
+<span class="lineno">  512 </span><span class="spaces">    </span><span class="nottickedoff">Right req0 -&gt; do</span>
+<span class="lineno">  513 </span><span class="spaces">      </span><span class="nottickedoff">let req = req0 { responseTimeout = responseTimeoutMicro 60000000 }</span>
+<span class="lineno">  514 </span><span class="spaces">      </span><span class="nottickedoff">eResp &lt;- try @SomeException (httpLbs req mgr)</span>
+<span class="lineno">  515 </span><span class="spaces">      </span><span class="nottickedoff">case eResp of</span>
+<span class="lineno">  516 </span><span class="spaces">        </span><span class="nottickedoff">Left ex -&gt; pure (Left (&quot;getUpdates network error: &quot; &lt;&gt; T.pack (show ex)))</span>
+<span class="lineno">  517 </span><span class="spaces">        </span><span class="nottickedoff">Right resp -&gt;</span>
+<span class="lineno">  518 </span><span class="spaces">          </span><span class="nottickedoff">let code = statusCode (responseStatus resp)</span>
+<span class="lineno">  519 </span><span class="spaces">              </span><span class="nottickedoff">body = responseBody resp</span>
+<span class="lineno">  520 </span><span class="spaces">          </span><span class="nottickedoff">in if code == 200</span>
+<span class="lineno">  521 </span><span class="spaces">               </span><span class="nottickedoff">then pure (parseGetUpdatesResponse body)</span>
+<span class="lineno">  522 </span><span class="spaces">               </span><span class="nottickedoff">else pure (Left (&quot;getUpdates returned HTTP &quot; &lt;&gt; T.pack (show code)</span>
+<span class="lineno">  523 </span><span class="spaces">                              </span><span class="nottickedoff">&lt;&gt; &quot; — &quot; &lt;&gt; T.pack (show body)))</span></span>
+<span class="lineno">  524 </span>
+<span class="lineno">  525 </span>-- | Parse the JSON response from @getUpdates@.
+<span class="lineno">  526 </span>parseGetUpdatesResponse :: BL.ByteString -&gt; Either Text ([(Int, ReceivedMessage)], [Int])
+<span class="lineno">  527 </span><span class="decl"><span class="nottickedoff">parseGetUpdatesResponse body =</span>
+<span class="lineno">  528 </span><span class="spaces">  </span><span class="nottickedoff">case A.decode body of</span>
+<span class="lineno">  529 </span><span class="spaces">    </span><span class="nottickedoff">Nothing -&gt; Left &quot;getUpdates: malformed JSON response&quot;</span>
+<span class="lineno">  530 </span><span class="spaces">    </span><span class="nottickedoff">Just (A.Object o) -&gt; case KeyMap.lookup (Key.fromString &quot;result&quot;) o of</span>
+<span class="lineno">  531 </span><span class="spaces">      </span><span class="nottickedoff">Just (A.Array arr) -&gt;</span>
+<span class="lineno">  532 </span><span class="spaces">        </span><span class="nottickedoff">let raws = V.toList arr</span>
+<span class="lineno">  533 </span><span class="spaces">            </span><span class="nottickedoff">allIds = [ uid | v &lt;- raws, Just uid &lt;- [rawUpdateId v] ]</span>
+<span class="lineno">  534 </span><span class="spaces">            </span><span class="nottickedoff">parsed = [ parseOneUpdate v | v &lt;- raws ]</span>
+<span class="lineno">  535 </span><span class="spaces">            </span><span class="nottickedoff">okUpdates = [ (uid, u) | Right (uid, u) &lt;- parsed ]</span>
+<span class="lineno">  536 </span><span class="spaces">        </span><span class="nottickedoff">in Right (okUpdates, allIds)</span>
+<span class="lineno">  537 </span><span class="spaces">      </span><span class="nottickedoff">_ -&gt; Right ([], [])</span>
+<span class="lineno">  538 </span><span class="spaces">    </span><span class="nottickedoff">Just _ -&gt; Left &quot;getUpdates: response not an object&quot;</span>
+<span class="lineno">  539 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  540 </span><span class="spaces">    </span><span class="nottickedoff">parseOneUpdate v = do</span>
+<span class="lineno">  541 </span><span class="spaces">      </span><span class="nottickedoff">uid &lt;- updateId v</span>
+<span class="lineno">  542 </span><span class="spaces">      </span><span class="nottickedoff">case parseTelegramUpdate v of</span>
+<span class="lineno">  543 </span><span class="spaces">        </span><span class="nottickedoff">Left err -&gt; Left err</span>
+<span class="lineno">  544 </span><span class="spaces">        </span><span class="nottickedoff">Right u  -&gt; Right (uid, u)</span></span>
+<span class="lineno">  545 </span>
+<span class="lineno">  546 </span>-- | Extract the raw @update_id@ from an update object.
+<span class="lineno">  547 </span>rawUpdateId :: Value -&gt; Maybe Int
+<span class="lineno">  548 </span><span class="decl"><span class="nottickedoff">rawUpdateId v =</span>
+<span class="lineno">  549 </span><span class="spaces">  </span><span class="nottickedoff">case v of</span>
+<span class="lineno">  550 </span><span class="spaces">    </span><span class="nottickedoff">A.Object o -&gt; case KeyMap.lookup (Key.fromString &quot;update_id&quot;) o of</span>
+<span class="lineno">  551 </span><span class="spaces">      </span><span class="nottickedoff">Just (A.Number n) -&gt; Just (round n)</span>
+<span class="lineno">  552 </span><span class="spaces">      </span><span class="nottickedoff">_ -&gt; Nothing</span>
+<span class="lineno">  553 </span><span class="spaces">    </span><span class="nottickedoff">_ -&gt; Nothing</span></span>
+<span class="lineno">  554 </span>
+<span class="lineno">  555 </span>-- | Extract the numeric @update_id@.
+<span class="lineno">  556 </span>updateId :: Value -&gt; Either Text Int
+<span class="lineno">  557 </span><span class="decl"><span class="nottickedoff">updateId v =</span>
+<span class="lineno">  558 </span><span class="spaces">  </span><span class="nottickedoff">case v of</span>
+<span class="lineno">  559 </span><span class="spaces">    </span><span class="nottickedoff">A.Object o -&gt; case KeyMap.lookup (Key.fromString &quot;update_id&quot;) o of</span>
+<span class="lineno">  560 </span><span class="spaces">      </span><span class="nottickedoff">Just (A.Number n) -&gt; Right (round n)</span>
+<span class="lineno">  561 </span><span class="spaces">      </span><span class="nottickedoff">_ -&gt; Left &quot;update missing update_id&quot;</span>
+<span class="lineno">  562 </span><span class="spaces">    </span><span class="nottickedoff">_ -&gt; Left &quot;update not an object&quot;</span></span>
+<span class="lineno">  563 </span>
+<span class="lineno">  564 </span>-- | Parse a Telegram update into a 'ReceivedMessage'. Handles @message@
+<span class="lineno">  565 </span>-- updates (text messages). Skips non-message updates with a 'Left'.
+<span class="lineno">  566 </span>parseTelegramUpdate :: Value -&gt; Either Text ReceivedMessage
+<span class="lineno">  567 </span><span class="decl"><span class="istickedoff">parseTelegramUpdate v =</span>
+<span class="lineno">  568 </span><span class="spaces">  </span><span class="istickedoff">case v of</span>
+<span class="lineno">  569 </span><span class="spaces">    </span><span class="istickedoff">A.Object o -&gt;</span>
+<span class="lineno">  570 </span><span class="spaces">      </span><span class="istickedoff">case KeyMap.lookup (Key.fromString &quot;callback_query&quot;) o of</span>
+<span class="lineno">  571 </span><span class="spaces">        </span><span class="istickedoff">Just cq -&gt; <span class="nottickedoff">parseCallbackQuery cq</span></span>
+<span class="lineno">  572 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; case KeyMap.lookup (Key.fromString &quot;message&quot;) o of</span>
+<span class="lineno">  573 </span><span class="spaces">          </span><span class="istickedoff">Just m  -&gt; parseMessage m</span>
+<span class="lineno">  574 </span><span class="spaces">          </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Left &quot;update has no message or callback_query field&quot;</span></span>
+<span class="lineno">  575 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Left &quot;update not an object&quot;</span></span>
+<span class="lineno">  576 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  577 </span><span class="spaces">    </span><span class="istickedoff">parseMessage msg =</span>
+<span class="lineno">  578 </span><span class="spaces">      </span><span class="istickedoff">case msg of</span>
+<span class="lineno">  579 </span><span class="spaces">        </span><span class="istickedoff">A.Object mo -&gt; do</span>
+<span class="lineno">  580 </span><span class="spaces">          </span><span class="istickedoff">chatId &lt;- requireChatId mo</span>
+<span class="lineno">  581 </span><span class="spaces">          </span><span class="istickedoff">cid &lt;- case mkConversationId (&quot;tg:&quot; &lt;&gt; chatId) of</span>
+<span class="lineno">  582 </span><span class="spaces">            </span><span class="istickedoff">Right c -&gt; Right <span class="nottickedoff">c</span></span>
+<span class="lineno">  583 </span><span class="spaces">            </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">Left (&quot;conversation id construction failed: &quot; &lt;&gt; err)</span></span>
+<span class="lineno">  584 </span><span class="spaces">          </span><span class="istickedoff">let <span class="nottickedoff">mSender = extractSenderId mo</span></span>
+<span class="lineno">  585 </span><span class="spaces">              </span><span class="istickedoff">body = extractText mo</span>
+<span class="lineno">  586 </span><span class="spaces">              </span><span class="istickedoff">atts = extractAttachments mo</span>
+<span class="lineno">  587 </span><span class="spaces">          </span><span class="istickedoff">Right ReceivedMessage</span>
+<span class="lineno">  588 </span><span class="spaces">            </span><span class="istickedoff">{ rmConversationId = <span class="nottickedoff">cid</span></span>
+<span class="lineno">  589 </span><span class="spaces">            </span><span class="istickedoff">, rmSender = <span class="nottickedoff">mSender</span></span>
+<span class="lineno">  590 </span><span class="spaces">            </span><span class="istickedoff">, rmReplyTo = <span class="nottickedoff">chatId</span></span>
+<span class="lineno">  591 </span><span class="spaces">            </span><span class="istickedoff">, rmBody = body</span>
+<span class="lineno">  592 </span><span class="spaces">            </span><span class="istickedoff">, rmCallbackData = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  593 </span><span class="spaces">            </span><span class="istickedoff">, rmCallbackId = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  594 </span><span class="spaces">            </span><span class="istickedoff">, rmCallbackMessageId = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  595 </span><span class="spaces">            </span><span class="istickedoff">, rmAttachments = atts</span>
+<span class="lineno">  596 </span><span class="spaces">            </span><span class="istickedoff">}</span>
+<span class="lineno">  597 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Left &quot;message not an object&quot;</span></span>
+<span class="lineno">  598 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">parseCallbackQuery cq =</span></span>
+<span class="lineno">  599 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">case cq of</span></span>
+<span class="lineno">  600 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">A.Object cqo -&gt; do</span></span>
+<span class="lineno">  601 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">callbackId &lt;- case KeyMap.lookup (Key.fromString &quot;id&quot;) cqo of</span></span>
+<span class="lineno">  602 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">Just (A.String t) -&gt; Right t</span></span>
+<span class="lineno">  603 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">Just (A.Number n) -&gt; Right (T.pack (show (round n :: Int)))</span></span>
+<span class="lineno">  604 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">_ -&gt; Left &quot;callback_query.id missing&quot;</span></span>
+<span class="lineno">  605 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">callbackData &lt;- case KeyMap.lookup (Key.fromString &quot;data&quot;) cqo of</span></span>
+<span class="lineno">  606 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">Just (A.String t) -&gt; Right t</span></span>
+<span class="lineno">  607 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">_ -&gt; Left &quot;callback_query.data missing&quot;</span></span>
+<span class="lineno">  608 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">msg &lt;- case KeyMap.lookup (Key.fromString &quot;message&quot;) cqo of</span></span>
+<span class="lineno">  609 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">Just m -&gt; Right m</span></span>
+<span class="lineno">  610 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">Nothing -&gt; Left &quot;callback_query has no message field&quot;</span></span>
+<span class="lineno">  611 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">case msg of</span></span>
+<span class="lineno">  612 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">A.Object mo -&gt; do</span></span>
+<span class="lineno">  613 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">chatId &lt;- requireChatId mo</span></span>
+<span class="lineno">  614 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">cid &lt;- case mkConversationId (&quot;tg:&quot; &lt;&gt; chatId) of</span></span>
+<span class="lineno">  615 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">Right c -&gt; Right c</span></span>
+<span class="lineno">  616 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">Left err -&gt; Left (&quot;conversation id construction failed: &quot; &lt;&gt; err)</span></span>
+<span class="lineno">  617 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">let mSender = extractSenderId cqo</span></span>
+<span class="lineno">  618 </span><span class="spaces">                  </span><span class="istickedoff"><span class="nottickedoff">mMsgId = case KeyMap.lookup (Key.fromString &quot;message_id&quot;) mo of</span></span>
+<span class="lineno">  619 </span><span class="spaces">                    </span><span class="istickedoff"><span class="nottickedoff">Just (A.Number n) -&gt; Just (T.pack (show (round n :: Int)))</span></span>
+<span class="lineno">  620 </span><span class="spaces">                    </span><span class="istickedoff"><span class="nottickedoff">_ -&gt; Nothing</span></span>
+<span class="lineno">  621 </span><span class="spaces">              </span><span class="istickedoff"><span class="nottickedoff">Right ReceivedMessage</span></span>
+<span class="lineno">  622 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">{ rmConversationId = cid</span></span>
+<span class="lineno">  623 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">, rmSender = mSender</span></span>
+<span class="lineno">  624 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">, rmReplyTo = chatId</span></span>
+<span class="lineno">  625 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">, rmBody = callbackData</span></span>
+<span class="lineno">  626 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">, rmCallbackData = Just callbackData</span></span>
+<span class="lineno">  627 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">, rmCallbackId = Just callbackId</span></span>
+<span class="lineno">  628 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">, rmCallbackMessageId = mMsgId</span></span>
+<span class="lineno">  629 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">, rmAttachments = []</span></span>
+<span class="lineno">  630 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">}</span></span>
+<span class="lineno">  631 </span><span class="spaces">            </span><span class="istickedoff"><span class="nottickedoff">_ -&gt; Left &quot;callback_query.message not an object&quot;</span></span>
+<span class="lineno">  632 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">_ -&gt; Left &quot;callback_query not an object&quot;</span></span></span>
+<span class="lineno">  633 </span>
+<span class="lineno">  634 </span>-- | Extract @chat.id@ from a message object.
+<span class="lineno">  635 </span>requireChatId :: A.Object -&gt; Either Text Text
+<span class="lineno">  636 </span><span class="decl"><span class="istickedoff">requireChatId mo =</span>
+<span class="lineno">  637 </span><span class="spaces">  </span><span class="istickedoff">case KeyMap.lookup (Key.fromString &quot;chat&quot;) mo of</span>
+<span class="lineno">  638 </span><span class="spaces">    </span><span class="istickedoff">Just (A.Object co) -&gt; case KeyMap.lookup (Key.fromString &quot;id&quot;) co of</span>
+<span class="lineno">  639 </span><span class="spaces">      </span><span class="istickedoff">Just (A.Number n) -&gt; Right (T.pack (show (round n :: Int)))</span>
+<span class="lineno">  640 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Left &quot;chat.id missing&quot;</span></span>
+<span class="lineno">  641 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Left &quot;chat field missing&quot;</span></span></span>
+<span class="lineno">  642 </span>
+<span class="lineno">  643 </span>-- | Extract @from.id@ from a message object as text.
+<span class="lineno">  644 </span>extractSenderId :: A.Object -&gt; Maybe Text
+<span class="lineno">  645 </span><span class="decl"><span class="nottickedoff">extractSenderId mo =</span>
+<span class="lineno">  646 </span><span class="spaces">  </span><span class="nottickedoff">case KeyMap.lookup (Key.fromString &quot;from&quot;) mo of</span>
+<span class="lineno">  647 </span><span class="spaces">    </span><span class="nottickedoff">Just (A.Object fo) -&gt; case KeyMap.lookup (Key.fromString &quot;id&quot;) fo of</span>
+<span class="lineno">  648 </span><span class="spaces">      </span><span class="nottickedoff">Just (A.Number n) -&gt; Just (T.pack (show (round n :: Int)))</span>
+<span class="lineno">  649 </span><span class="spaces">      </span><span class="nottickedoff">_ -&gt; Nothing</span>
+<span class="lineno">  650 </span><span class="spaces">    </span><span class="nottickedoff">_ -&gt; Nothing</span></span>
+<span class="lineno">  651 </span>
+<span class="lineno">  652 </span>-- | The message body: @caption@ when present, else @text@, else @&quot;&quot;@.
+<span class="lineno">  653 </span>--
+<span class="lineno">  654 </span>-- Telegram puts a photo's caption in @message.caption@ — a SEPARATE top-level
+<span class="lineno">  655 </span>-- field, not in @text@. Reading only @text@ is why a captioned photo used to
+<span class="lineno">  656 </span>-- be dropped as an empty message: worse than the Signal equivalent, where the
+<span class="lineno">  657 </span>-- caption at least arrived as the body.
+<span class="lineno">  658 </span>--
+<span class="lineno">  659 </span>-- The order is requirement 5's own wording (&quot;caption when present; otherwise
+<span class="lineno">  660 </span>-- text&quot;). The two fields are mutually exclusive in the API — @caption@ only on
+<span class="lineno">  661 </span>-- media, @text@ only on text messages — so no real update is reordered, and a
+<span class="lineno">  662 </span>-- plain text message is byte-identical to before.
+<span class="lineno">  663 </span>extractText :: A.Object -&gt; Text
+<span class="lineno">  664 </span><span class="decl"><span class="istickedoff">extractText mo =</span>
+<span class="lineno">  665 </span><span class="spaces">  </span><span class="istickedoff">case fieldString &quot;caption&quot; mo of</span>
+<span class="lineno">  666 </span><span class="spaces">    </span><span class="istickedoff">Just c | <span class="tickonlytrue">not (T.null c)</span> -&gt; c</span>
+<span class="lineno">  667 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; fromMaybe &quot;&quot; (fieldString &quot;text&quot; mo)</span></span>
+<span class="lineno">  668 </span>
+<span class="lineno">  669 </span>-- | A top-level string field.
+<span class="lineno">  670 </span>fieldString :: Text -&gt; A.Object -&gt; Maybe Text
+<span class="lineno">  671 </span><span class="decl"><span class="istickedoff">fieldString k mo = case KeyMap.lookup (Key.fromText k) mo of</span>
+<span class="lineno">  672 </span><span class="spaces">  </span><span class="istickedoff">Just (A.String v) -&gt; Just v</span>
+<span class="lineno">  673 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; Nothing</span></span>
+<span class="lineno">  674 </span>
+<span class="lineno">  675 </span>-- | A top-level integral field, as an 'Int'. Anything else is 'Nothing': these
+<span class="lineno">  676 </span>-- values are hints, never checks.
+<span class="lineno">  677 </span>fieldInt :: Text -&gt; A.Object -&gt; Maybe Int
+<span class="lineno">  678 </span><span class="decl"><span class="istickedoff">fieldInt k mo = case KeyMap.lookup (Key.fromText k) mo of</span>
+<span class="lineno">  679 </span><span class="spaces">  </span><span class="istickedoff">Just (A.Number n) -&gt; Just (round n)</span>
+<span class="lineno">  680 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; Nothing</span></span>
+<span class="lineno">  681 </span>
+<span class="lineno">  682 </span>-- | The files a message carries, in a fixed order: the photo (if any), then
+<span class="lineno">  683 </span>-- the document (if any).
+<span class="lineno">  684 </span>--
+<span class="lineno">  685 </span>-- At most TWO entries, and both are objects in the update rather than open
+<span class="lineno">  686 </span>-- ended arrays, so — unlike Signal — nothing here needs a parsed-count cap.
+<span class="lineno">  687 </span>-- @message.photo@ is an ARRAY, but it is folded to a single winner rather than
+<span class="lineno">  688 </span>-- turned into records, so a hostile 100k-element array costs linear time and
+<span class="lineno">  689 </span>-- constant space.
+<span class="lineno">  690 </span>extractAttachments :: A.Object -&gt; [ReceivedAttachment]
+<span class="lineno">  691 </span><span class="decl"><span class="istickedoff">extractAttachments mo = photoSize mo ++ documentSize mo</span></span>
+<span class="lineno">  692 </span>
+<span class="lineno">  693 </span>-- | The one size kept from @message.photo@: the largest by pixel area.
+<span class="lineno">  694 </span>--
+<span class="lineno">  695 </span>-- Telegram sends the same image at several resolutions. Taking every one would
+<span class="lineno">  696 </span>-- put the same picture in the model's context several times; taking the first
+<span class="lineno">  697 </span>-- or the last is an assumption about ordering the API does not make. Area is a
+<span class="lineno">  698 </span>-- property of the data, so area it is, tie-broken by the larger declared size
+<span class="lineno">  699 </span>-- and then by first-seen.
+<span class="lineno">  700 </span>--
+<span class="lineno">  701 </span>-- A 'PhotoSize' has no file_name and no mime_type, so both are 'Nothing'; the
+<span class="lineno">  702 </span>-- gateway names the stored file from its content hash and the extension of its
+<span class="lineno">  703 </span>-- sniffed format.
+<span class="lineno">  704 </span>photoSize :: A.Object -&gt; [ReceivedAttachment]
+<span class="lineno">  705 </span><span class="decl"><span class="istickedoff">photoSize mo =</span>
+<span class="lineno">  706 </span><span class="spaces">  </span><span class="istickedoff">case KeyMap.lookup (Key.fromText &quot;photo&quot;) mo of</span>
+<span class="lineno">  707 </span><span class="spaces">    </span><span class="istickedoff">Just (A.Array arr) -&gt;</span>
+<span class="lineno">  708 </span><span class="spaces">      </span><span class="istickedoff">-- Folded, not materialised: only the running winner is ever held, so a</span>
+<span class="lineno">  709 </span><span class="spaces">      </span><span class="istickedoff">-- hostile array costs linear time and constant space. The dimensions</span>
+<span class="lineno">  710 </span><span class="spaces">      </span><span class="istickedoff">-- travel beside the candidate because 'ReceivedAttachment' (a shared</span>
+<span class="lineno">  711 </span><span class="spaces">      </span><span class="istickedoff">-- type) has no field for them, and they are needed only to compare.</span>
+<span class="lineno">  712 </span><span class="spaces">      </span><span class="istickedoff">case V.foldl' better Nothing arr of</span>
+<span class="lineno">  713 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">[]</span></span>
+<span class="lineno">  714 </span><span class="spaces">        </span><span class="istickedoff">Just cand -&gt; [pcAttachment cand]</span>
+<span class="lineno">  715 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; []</span></span>
+<span class="lineno">  716 </span>
+<span class="lineno">  717 </span>-- | One parsed @PhotoSize@: its metadata plus the pixel area used to rank it.
+<span class="lineno">  718 </span>data PhotoCandidate = PhotoCandidate
+<span class="lineno">  719 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">pcAttachment</span></span></span> :: !ReceivedAttachment
+<span class="lineno">  720 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pcArea</span></span></span>       :: !Int
+<span class="lineno">  721 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">pcDeclared</span></span></span>   :: !Int
+<span class="lineno">  722 </span>  }
+<span class="lineno">  723 </span>
+<span class="lineno">  724 </span>-- | Keep the larger of two candidates: by pixel area, then by declared size.
+<span class="lineno">  725 </span>--
+<span class="lineno">  726 </span>-- Area is a property of the data, so it decides; &quot;the last element&quot; would be
+<span class="lineno">  727 </span>-- an assumption about array ordering that the API does not make. The declared
+<span class="lineno">  728 </span>-- size only breaks a genuine tie, and it is a hint — never a check.
+<span class="lineno">  729 </span>better :: Maybe PhotoCandidate -&gt; Value -&gt; Maybe PhotoCandidate
+<span class="lineno">  730 </span><span class="decl"><span class="istickedoff">better Nothing v = photoCandidate v</span>
+<span class="lineno">  731 </span><span class="spaces"></span><span class="istickedoff">better (Just best) v = case photoCandidate v of</span>
+<span class="lineno">  732 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Just best</span></span>
+<span class="lineno">  733 </span><span class="spaces">  </span><span class="istickedoff">Just a</span>
+<span class="lineno">  734 </span><span class="spaces">    </span><span class="istickedoff">| pcArea a &gt; pcArea best -&gt; Just a</span>
+<span class="lineno">  735 </span><span class="spaces">    </span><span class="istickedoff">| pcArea a &lt; pcArea best -&gt; Just best</span>
+<span class="lineno">  736 </span><span class="spaces">    </span><span class="istickedoff">| <span class="tickonlytrue">pcDeclared a &gt; pcDeclared best</span> -&gt; Just a</span>
+<span class="lineno">  737 </span><span class="spaces">    </span><span class="istickedoff">| <span class="nottickedoff">otherwise</span> -&gt; <span class="nottickedoff">Just best</span></span></span>
+<span class="lineno">  738 </span>
+<span class="lineno">  739 </span>photoCandidate :: Value -&gt; Maybe PhotoCandidate
+<span class="lineno">  740 </span><span class="decl"><span class="istickedoff">photoCandidate v = case v of</span>
+<span class="lineno">  741 </span><span class="spaces">  </span><span class="istickedoff">A.Object o -&gt; case fieldString &quot;file_id&quot; o of</span>
+<span class="lineno">  742 </span><span class="spaces">    </span><span class="istickedoff">Just fid | <span class="tickonlytrue">not (T.null (T.strip fid))</span> -&gt;</span>
+<span class="lineno">  743 </span><span class="spaces">      </span><span class="istickedoff">let w = max 1 (fromMaybe <span class="nottickedoff">0</span> (fieldInt &quot;width&quot; o))</span>
+<span class="lineno">  744 </span><span class="spaces">          </span><span class="istickedoff">h = max 1 (fromMaybe <span class="nottickedoff">0</span> (fieldInt &quot;height&quot; o))</span>
+<span class="lineno">  745 </span><span class="spaces">          </span><span class="istickedoff">declared = fromMaybe 0 (fieldInt &quot;file_size&quot; o)</span>
+<span class="lineno">  746 </span><span class="spaces">      </span><span class="istickedoff">in Just PhotoCandidate</span>
+<span class="lineno">  747 </span><span class="spaces">        </span><span class="istickedoff">{ pcAttachment = ReceivedAttachment</span>
+<span class="lineno">  748 </span><span class="spaces">            </span><span class="istickedoff">{ raId = fid</span>
+<span class="lineno">  749 </span><span class="spaces">            </span><span class="istickedoff">-- A PhotoSize carries neither a name nor a mime type; the gateway</span>
+<span class="lineno">  750 </span><span class="spaces">            </span><span class="istickedoff">-- names the stored file from its content hash and sniffed format.</span>
+<span class="lineno">  751 </span><span class="spaces">            </span><span class="istickedoff">, raFileName = Nothing</span>
+<span class="lineno">  752 </span><span class="spaces">            </span><span class="istickedoff">, raContentType = Nothing</span>
+<span class="lineno">  753 </span><span class="spaces">            </span><span class="istickedoff">, raSize = fieldInt &quot;file_size&quot; o</span>
+<span class="lineno">  754 </span><span class="spaces">            </span><span class="istickedoff">, raCaption = Nothing</span>
+<span class="lineno">  755 </span><span class="spaces">            </span><span class="istickedoff">}</span>
+<span class="lineno">  756 </span><span class="spaces">        </span><span class="istickedoff">, pcArea = w * h</span>
+<span class="lineno">  757 </span><span class="spaces">        </span><span class="istickedoff">, pcDeclared = declared</span>
+<span class="lineno">  758 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">  759 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  760 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  761 </span>
+<span class="lineno">  762 </span>-- | The document carried by @message.document@, if it has a @file_id@.
+<span class="lineno">  763 </span>--
+<span class="lineno">  764 </span>-- An entry with no id is dropped: it can never be fetched, and keeping it
+<span class="lineno">  765 </span>-- would make the count check see a file that cannot be delivered.
+<span class="lineno">  766 </span>--
+<span class="lineno">  767 </span>-- Note that Telegram also sets @document@ for an @animation@ (documented, for
+<span class="lineno">  768 </span>-- backward compatibility), so such an update arrives here as an ordinary file.
+<span class="lineno">  769 </span>-- Animated media is out of scope; this reads @document@ and nothing else.
+<span class="lineno">  770 </span>documentSize :: A.Object -&gt; [ReceivedAttachment]
+<span class="lineno">  771 </span><span class="decl"><span class="istickedoff">documentSize mo =</span>
+<span class="lineno">  772 </span><span class="spaces">  </span><span class="istickedoff">case KeyMap.lookup (Key.fromText &quot;document&quot;) mo of</span>
+<span class="lineno">  773 </span><span class="spaces">    </span><span class="istickedoff">Just (A.Object o) -&gt; case fieldString &quot;file_id&quot; o of</span>
+<span class="lineno">  774 </span><span class="spaces">      </span><span class="istickedoff">Just fid | <span class="tickonlytrue">not (T.null (T.strip fid))</span> -&gt; [ReceivedAttachment</span>
+<span class="lineno">  775 </span><span class="spaces">        </span><span class="istickedoff">{ raId = fid</span>
+<span class="lineno">  776 </span><span class="spaces">        </span><span class="istickedoff">, raFileName = fieldString &quot;file_name&quot; o</span>
+<span class="lineno">  777 </span><span class="spaces">        </span><span class="istickedoff">, raContentType = fieldString &quot;mime_type&quot; o</span>
+<span class="lineno">  778 </span><span class="spaces">        </span><span class="istickedoff">, raSize = fieldInt &quot;file_size&quot; o</span>
+<span class="lineno">  779 </span><span class="spaces">        </span><span class="istickedoff">, raCaption = Nothing</span>
+<span class="lineno">  780 </span><span class="spaces">        </span><span class="istickedoff">}]</span>
+<span class="lineno">  781 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; []</span>
+<span class="lineno">  782 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; []</span></span>
+<span class="lineno">  783 </span>
+<span class="lineno">  784 </span>-- | Send a message via the Bot API @sendMessage@.
+<span class="lineno">  785 </span>sendViaApi :: Manager -&gt; TelegramOrigin -&gt; Text -&gt; Text -&gt; Text -&gt; IO ()
+<span class="lineno">  786 </span><span class="decl"><span class="nottickedoff">sendViaApi mgr origin token chatId body = do</span>
+<span class="lineno">  787 </span><span class="spaces">  </span><span class="nottickedoff">eReq &lt;- try @SomeException</span>
+<span class="lineno">  788 </span><span class="spaces">    </span><span class="nottickedoff">(parseRequest (T.unpack (telegramApiBase origin &lt;&gt; token &lt;&gt; &quot;/sendMessage&quot;)))</span>
+<span class="lineno">  789 </span><span class="spaces">  </span><span class="nottickedoff">case eReq of</span>
+<span class="lineno">  790 </span><span class="spaces">    </span><span class="nottickedoff">Left _ -&gt; logSendFailure &quot;invalid-request&quot;</span>
+<span class="lineno">  791 </span><span class="spaces">    </span><span class="nottickedoff">Right req0 -&gt; do</span>
+<span class="lineno">  792 </span><span class="spaces">      </span><span class="nottickedoff">let payload = A.object [ &quot;chat_id&quot; .= chatId, &quot;text&quot; .= body ]</span>
+<span class="lineno">  793 </span><span class="spaces">          </span><span class="nottickedoff">req = req0 { method = methodPost</span>
+<span class="lineno">  794 </span><span class="spaces">                     </span><span class="nottickedoff">, requestBody = RequestBodyLBS (A.encode payload)</span>
+<span class="lineno">  795 </span><span class="spaces">                     </span><span class="nottickedoff">, requestHeaders = [(&quot;Content-Type&quot;, &quot;application/json&quot;)]</span>
+<span class="lineno">  796 </span><span class="spaces">                     </span><span class="nottickedoff">}</span>
+<span class="lineno">  797 </span><span class="spaces">      </span><span class="nottickedoff">eResp &lt;- try @SomeException (httpLbs req mgr)</span>
+<span class="lineno">  798 </span><span class="spaces">      </span><span class="nottickedoff">case eResp of</span>
+<span class="lineno">  799 </span><span class="spaces">        </span><span class="nottickedoff">Left _ -&gt; logSendFailure &quot;network-error&quot;</span>
+<span class="lineno">  800 </span><span class="spaces">        </span><span class="nottickedoff">Right resp -&gt;</span>
+<span class="lineno">  801 </span><span class="spaces">          </span><span class="nottickedoff">let code = statusCode (responseStatus resp)</span>
+<span class="lineno">  802 </span><span class="spaces">          </span><span class="nottickedoff">in if code &gt;= 200 &amp;&amp; code &lt;= 299</span>
+<span class="lineno">  803 </span><span class="spaces">               </span><span class="nottickedoff">then pure ()</span>
+<span class="lineno">  804 </span><span class="spaces">               </span><span class="nottickedoff">else logSendFailure (&quot;http-&quot; &lt;&gt; T.pack (show code))</span></span>
+<span class="lineno">  805 </span>
+<span class="lineno">  806 </span>-- | Report a failed @sendMessage@ so a dropped notification is diagnosable
+<span class="lineno">  807 </span>-- instead of silent. Deliberately carries ONLY a fixed classifier (a status
+<span class="lineno">  808 </span>-- code or a category) - never the response body, the request URL, or a raw
+<span class="lineno">  809 </span>-- exception. The bot token is embedded in the URL, and exception text renders
+<span class="lineno">  810 </span>-- it; the @getUpdates@ path already leaks @show ex@ on a token-bearing URL, so
+<span class="lineno">  811 </span>-- do not copy that pattern here.
+<span class="lineno">  812 </span>logSendFailure :: Text -&gt; IO ()
+<span class="lineno">  813 </span><span class="decl"><span class="nottickedoff">logSendFailure reason =</span>
+<span class="lineno">  814 </span><span class="spaces">  </span><span class="nottickedoff">hPutStrLn stderr (&quot;[telegram] sendMessage failed: &quot; &lt;&gt; T.unpack reason)</span></span>
+<span class="lineno">  815 </span>
+<span class="lineno">  816 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  817 </span>-- Attachment download — the two-step fetch
+<span class="lineno">  818 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  819 </span>
+<span class="lineno">  820 </span>-- | Telegram's own maximum for a file a bot may download: 20 MB.
+<span class="lineno">  821 </span>--
+<span class="lineno">  822 </span>-- This is the TRANSPORT ceiling, not the operator's policy limit. The two are
+<span class="lineno">  823 </span>-- different numbers on purpose: an operator may lower @maxFileMb@ through the
+<span class="lineno">  824 </span>-- settings route, and Telegram's 20 MB is not configurable at all. The loop
+<span class="lineno">  825 </span>-- enforces the policy limit (and names it in a refusal); this enforces the
+<span class="lineno">  826 </span>-- platform's, because a download over it cannot succeed.
+<span class="lineno">  827 </span>tgDownloadCeiling :: Int
+<span class="lineno">  828 </span><span class="decl"><span class="istickedoff">tgDownloadCeiling = 20 * 1024 * 1024</span></span>
+<span class="lineno">  829 </span>
+<span class="lineno">  830 </span>-- | Fetch one attachment's bytes: @getFile@ for a @file_path@, then an HTTPS
+<span class="lineno">  831 </span>-- GET of the file itself.
+<span class="lineno">  832 </span>--
+<span class="lineno">  833 </span>-- @origin@ is a parameter so a test can point the fetch at a scripted local
+<span class="lineno">  834 </span>-- server; production passes 'telegramApiOrigin'.
+<span class="lineno">  835 </span>--
+<span class="lineno">  836 </span>-- === The token is in the download URL
+<span class="lineno">  837 </span>--
+<span class="lineno">  838 </span>-- The download URL is @&lt;origin&gt;/file/bot&lt;token&gt;/&lt;file_path&gt;@, so the bot
+<span class="lineno">  839 </span>-- token is part of a request this function makes, and must never reach a log
+<span class="lineno">  840 </span>-- line, an exception message, a refusal text, the transcript or the model.
+<span class="lineno">  841 </span>-- Verified in http-client 0.7.19 that this is not merely a matter of care:
+<span class="lineno">  842 </span>-- @Show Request@ renders the request's @path@
+<span class="lineno">  843 </span>-- (Network/HTTP/Client/Types.hs:670) and that path IS the token, while
+<span class="lineno">  844 </span>-- @InvalidUrlException@ carries the raw URL string (Request.hs:141). So any
+<span class="lineno">  845 </span>-- @show@ of any exception on this path leaks it. Therefore:
+<span class="lineno">  846 </span>--
+<span class="lineno">  847 </span>--   * every exception is pattern-matched by constructor
+<span class="lineno">  848 </span>--     ('classifyHttpFailure') and never rendered;
+<span class="lineno">  849 </span>--   * no response body and no URL appears in a 'Left';
+<span class="lineno">  850 </span>--   * 'redactToken' runs over every 'Left' as a backstop, so even a future
+<span class="lineno">  851 </span>--     mistake cannot put the token into a refusal;
+<span class="lineno">  852 </span>--   * the log line ('logFetchFailure') carries a fixed classifier only.
+<span class="lineno">  853 </span>tgFetchAttachment :: Manager -&gt; Text -&gt; Text -&gt; Text -&gt; IO (Either Text ByteString)
+<span class="lineno">  854 </span><span class="decl"><span class="istickedoff">tgFetchAttachment mgr origin token fid = case mkTelegramOrigin origin of</span>
+<span class="lineno">  855 </span><span class="spaces">  </span><span class="istickedoff">Left e -&gt; <span class="nottickedoff">pure (Left e)</span></span>
+<span class="lineno">  856 </span><span class="spaces">  </span><span class="istickedoff">Right o -&gt; withOrigin o</span>
+<span class="lineno">  857 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  858 </span><span class="spaces">    </span><span class="istickedoff">withOrigin o = do</span>
+<span class="lineno">  859 </span><span class="spaces">      </span><span class="istickedoff">r &lt;- step (telegramOriginText o)</span>
+<span class="lineno">  860 </span><span class="spaces">      </span><span class="istickedoff">case r of</span>
+<span class="lineno">  861 </span><span class="spaces">        </span><span class="istickedoff">-- The log line carries the classifier only. It is emitted here, once, so</span>
+<span class="lineno">  862 </span><span class="spaces">        </span><span class="istickedoff">-- every failure on the path is diagnosable without any caller having to</span>
+<span class="lineno">  863 </span><span class="spaces">        </span><span class="istickedoff">-- remember to log it.</span>
+<span class="lineno">  864 </span><span class="spaces">        </span><span class="istickedoff">Left e -&gt; logFetchFailure e</span>
+<span class="lineno">  865 </span><span class="spaces">        </span><span class="istickedoff">Right _ -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  866 </span><span class="spaces">      </span><span class="istickedoff">pure (either (Left . redactToken token) Right r)</span>
+<span class="lineno">  867 </span><span class="spaces">    </span><span class="istickedoff">step originText = do</span>
+<span class="lineno">  868 </span><span class="spaces">      </span><span class="istickedoff">ePath &lt;- tgGetFilePath mgr originText token fid</span>
+<span class="lineno">  869 </span><span class="spaces">      </span><span class="istickedoff">case ePath of</span>
+<span class="lineno">  870 </span><span class="spaces">        </span><span class="istickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  871 </span><span class="spaces">        </span><span class="istickedoff">Right fp -&gt; tgDownloadCapped tgDownloadCeiling mgr originText token fp</span></span>
+<span class="lineno">  872 </span>
+<span class="lineno">  873 </span>-- | @getFile@: resolve a @file_id@ to a @file_path@, refusing early when
+<span class="lineno">  874 </span>-- Telegram already reports a size no bot can download.
+<span class="lineno">  875 </span>tgGetFilePath :: Manager -&gt; Text -&gt; Text -&gt; Text -&gt; IO (Either Text Text)
+<span class="lineno">  876 </span><span class="decl"><span class="istickedoff">tgGetFilePath mgr origin token fid = do</span>
+<span class="lineno">  877 </span><span class="spaces">  </span><span class="istickedoff">let url = T.unpack origin &lt;&gt; &quot;/bot&quot; &lt;&gt; T.unpack token &lt;&gt; &quot;/getFile?file_id=&quot;</span>
+<span class="lineno">  878 </span><span class="spaces">              </span><span class="istickedoff">&lt;&gt; T.unpack (TE.decodeUtf8 (urlEncode True (TE.encodeUtf8 fid)))</span>
+<span class="lineno">  879 </span><span class="spaces">  </span><span class="istickedoff">eReq &lt;- try @SomeException (parseRequest url)</span>
+<span class="lineno">  880 </span><span class="spaces">  </span><span class="istickedoff">case eReq of</span>
+<span class="lineno">  881 </span><span class="spaces">    </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">pure (Left &quot;Telegram getFile failed: request error&quot;)</span></span>
+<span class="lineno">  882 </span><span class="spaces">    </span><span class="istickedoff">Right req0 -&gt; do</span>
+<span class="lineno">  883 </span><span class="spaces">      </span><span class="istickedoff">let req = req0 { responseTimeout = responseTimeoutMicro 30000000 }</span>
+<span class="lineno">  884 </span><span class="spaces">      </span><span class="istickedoff">eResp &lt;- try @SomeException (httpLbs req mgr)</span>
+<span class="lineno">  885 </span><span class="spaces">      </span><span class="istickedoff">case eResp of</span>
+<span class="lineno">  886 </span><span class="spaces">        </span><span class="istickedoff">Left ex -&gt; pure (Left (&quot;Telegram getFile failed: &quot; &lt;&gt; classifyHttpFailure ex))</span>
+<span class="lineno">  887 </span><span class="spaces">        </span><span class="istickedoff">Right resp -&gt;</span>
+<span class="lineno">  888 </span><span class="spaces">          </span><span class="istickedoff">let code = statusCode (responseStatus resp)</span>
+<span class="lineno">  889 </span><span class="spaces">              </span><span class="istickedoff">body = responseBody resp</span>
+<span class="lineno">  890 </span><span class="spaces">          </span><span class="istickedoff">in if code &gt;= 200 &amp;&amp; code &lt;= 299</span>
+<span class="lineno">  891 </span><span class="spaces">               </span><span class="istickedoff">then pure (extractFilePath body)</span>
+<span class="lineno">  892 </span><span class="spaces">               </span><span class="istickedoff">else pure (Left (&quot;Telegram getFile failed: &quot;</span>
+<span class="lineno">  893 </span><span class="spaces">                                </span><span class="istickedoff">&lt;&gt; telegramErrorText <span class="nottickedoff">code</span> body))</span></span>
+<span class="lineno">  894 </span>
+<span class="lineno">  895 </span>-- | The @result.file_path@ of a @getFile@ answer, plus the declared-size
+<span class="lineno">  896 </span>-- pre-check.
+<span class="lineno">  897 </span>--
+<span class="lineno">  898 </span>-- @file_size@ is optional, and its absence causes no refusal: the streamed
+<span class="lineno">  899 </span>-- ceiling in 'tgDownloadCapped' is authoritative either way.
+<span class="lineno">  900 </span>extractFilePath :: BL.ByteString -&gt; Either Text Text
+<span class="lineno">  901 </span><span class="decl"><span class="istickedoff">extractFilePath body =</span>
+<span class="lineno">  902 </span><span class="spaces">  </span><span class="istickedoff">case A.decode body of</span>
+<span class="lineno">  903 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Left &quot;Telegram getFile failed: the response was not JSON&quot;</span></span>
+<span class="lineno">  904 </span><span class="spaces">    </span><span class="istickedoff">Just (A.Object o) -&gt; case KeyMap.lookup (Key.fromText &quot;result&quot;) o of</span>
+<span class="lineno">  905 </span><span class="spaces">      </span><span class="istickedoff">Just (A.Object ro) -&gt; do</span>
+<span class="lineno">  906 </span><span class="spaces">        </span><span class="istickedoff">case KeyMap.lookup (Key.fromText &quot;file_size&quot;) ro of</span>
+<span class="lineno">  907 </span><span class="spaces">          </span><span class="istickedoff">Just (A.Number n) | <span class="tickonlytrue">n &gt; fromIntegral tgDownloadCeiling</span> -&gt;</span>
+<span class="lineno">  908 </span><span class="spaces">            </span><span class="istickedoff">Left &quot;Telegram reports this file is larger than the 20 MB a bot can download&quot;</span>
+<span class="lineno">  909 </span><span class="spaces">          </span><span class="istickedoff">_ -&gt; pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  910 </span><span class="spaces">        </span><span class="istickedoff">case KeyMap.lookup (Key.fromText &quot;file_path&quot;) ro of</span>
+<span class="lineno">  911 </span><span class="spaces">          </span><span class="istickedoff">Just (A.String p) | <span class="tickonlytrue">not (T.null (T.strip p))</span> -&gt; Right p</span>
+<span class="lineno">  912 </span><span class="spaces">          </span><span class="istickedoff">_ -&gt; Left &quot;Telegram getFile failed: the response had no file_path&quot;</span>
+<span class="lineno">  913 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Left &quot;Telegram getFile failed: the response had no result&quot;</span></span>
+<span class="lineno">  914 </span><span class="spaces">    </span><span class="istickedoff">Just _ -&gt; <span class="nottickedoff">Left &quot;Telegram getFile failed: the response was not an object&quot;</span></span></span>
+<span class="lineno">  915 </span>
+<span class="lineno">  916 </span>-- | Download the file at @file_path@, reading at most @cap@ bytes.
+<span class="lineno">  917 </span>--
+<span class="lineno">  918 </span>-- @cap@ is a parameter for the same reason @origin@ is: a test proves the
+<span class="lineno">  919 </span>-- discard-and-refuse behaviour with a tiny cap instead of moving 20 MiB
+<span class="lineno">  920 </span>-- through a socket, and asserts 'tgDownloadCeiling' separately.
+<span class="lineno">  921 </span>--
+<span class="lineno">  922 </span>-- 'httpLbs' is deliberately unused: it reads the whole body, so a hostile or
+<span class="lineno">  923 </span>-- broken response allocates without bound. 'withResponse' plus a manual
+<span class="lineno">  924 </span>-- 'brReadSome' loop is what makes the cap enforceable — the same shape as
+<span class="lineno">  925 </span>-- 'Seal.Providers.OllamaReadinessProbe.readCapped'.
+<span class="lineno">  926 </span>tgDownloadCapped :: Int -&gt; Manager -&gt; Text -&gt; Text -&gt; Text -&gt; IO (Either Text ByteString)
+<span class="lineno">  927 </span><span class="decl"><span class="istickedoff">tgDownloadCapped cap mgr origin token filePath =</span>
+<span class="lineno">  928 </span><span class="spaces">  </span><span class="istickedoff">case filePathUrl origin token filePath of</span>
+<span class="lineno">  929 </span><span class="spaces">    </span><span class="istickedoff">Left e -&gt; pure (Left e)</span>
+<span class="lineno">  930 </span><span class="spaces">    </span><span class="istickedoff">Right url -&gt; do</span>
+<span class="lineno">  931 </span><span class="spaces">      </span><span class="istickedoff">eReq &lt;- try @SomeException (parseRequest (T.unpack url))</span>
+<span class="lineno">  932 </span><span class="spaces">      </span><span class="istickedoff">case eReq of</span>
+<span class="lineno">  933 </span><span class="spaces">        </span><span class="istickedoff">Left _ -&gt; <span class="nottickedoff">pure (Left &quot;Telegram download failed: request error&quot;)</span></span>
+<span class="lineno">  934 </span><span class="spaces">        </span><span class="istickedoff">Right req0 -&gt; do</span>
+<span class="lineno">  935 </span><span class="spaces">          </span><span class="istickedoff">let req = req0 { responseTimeout = responseTimeoutMicro 60000000 }</span>
+<span class="lineno">  936 </span><span class="spaces">          </span><span class="istickedoff">eResp &lt;- try @SomeException (readCapped cap req mgr)</span>
+<span class="lineno">  937 </span><span class="spaces">          </span><span class="istickedoff">case eResp of</span>
+<span class="lineno">  938 </span><span class="spaces">            </span><span class="istickedoff">Left ex -&gt; <span class="nottickedoff">pure (Left (&quot;Telegram download failed: &quot; &lt;&gt; classifyHttpFailure ex))</span></span>
+<span class="lineno">  939 </span><span class="spaces">            </span><span class="istickedoff">Right (code, bytes)</span>
+<span class="lineno">  940 </span><span class="spaces">              </span><span class="istickedoff">| code &lt; 200 || code &gt; 299 -&gt; pure (Left (&quot;Telegram download failed: HTTP &quot;</span>
+<span class="lineno">  941 </span><span class="spaces">                                                        </span><span class="istickedoff">&lt;&gt; T.pack (show code)))</span>
+<span class="lineno">  942 </span><span class="spaces">              </span><span class="istickedoff">-- The reader stops one chunk past the cap so the excess is</span>
+<span class="lineno">  943 </span><span class="spaces">              </span><span class="istickedoff">-- PROVABLE, and the refusal happens here. A body at or under the</span>
+<span class="lineno">  944 </span><span class="spaces">              </span><span class="istickedoff">-- cap is returned whole.</span>
+<span class="lineno">  945 </span><span class="spaces">              </span><span class="istickedoff">| BS.length bytes &gt; cap -&gt;</span>
+<span class="lineno">  946 </span><span class="spaces">                  </span><span class="istickedoff">pure (Left (&quot;Telegram stopped the download at the &quot;</span>
+<span class="lineno">  947 </span><span class="spaces">                              </span><span class="istickedoff">&lt;&gt; capText cap &lt;&gt; &quot; limit&quot;))</span>
+<span class="lineno">  948 </span><span class="spaces">              </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; pure (Right bytes)</span></span>
+<span class="lineno">  949 </span>
+<span class="lineno">  950 </span>-- | A byte cap as the human-readable limit it enforces: whole megabytes when
+<span class="lineno">  951 </span>-- it divides evenly (20 MB), otherwise the byte count. The refusal names the
+<span class="lineno">  952 </span>-- limit that actually applied, so a lowered setting reads correctly.
+<span class="lineno">  953 </span>capText :: Int -&gt; Text
+<span class="lineno">  954 </span><span class="decl"><span class="istickedoff">capText cap</span>
+<span class="lineno">  955 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">cap &lt;= 0</span> = <span class="nottickedoff">&quot;0 MB&quot;</span></span>
+<span class="lineno">  956 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">cap `mod` (1024 * 1024) == 0</span> = <span class="nottickedoff">T.pack (show (cap `div` (1024 * 1024))) &lt;&gt; &quot; MB&quot;</span></span>
+<span class="lineno">  957 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = T.pack (show cap) &lt;&gt; &quot; bytes&quot;</span></span>
+<span class="lineno">  958 </span>
+<span class="lineno">  959 </span>-- | The download URL for a @file_path@, with every path segment encoded.
+<span class="lineno">  960 </span>--
+<span class="lineno">  961 </span>-- @file_path@ is Telegram's value but still remote input: a segment that is
+<span class="lineno">  962 </span>-- empty, @.@ or @..@ is refused rather than spliced, and an unencoded @?@ or
+<span class="lineno">  963 </span>-- @#@ would truncate the request.
+<span class="lineno">  964 </span>filePathUrl :: Text -&gt; Text -&gt; Text -&gt; Either Text Text
+<span class="lineno">  965 </span><span class="decl"><span class="istickedoff">filePathUrl origin token filePath = do</span>
+<span class="lineno">  966 </span><span class="spaces">  </span><span class="istickedoff">let segs = T.splitOn &quot;/&quot; filePath</span>
+<span class="lineno">  967 </span><span class="spaces">  </span><span class="istickedoff">if null segs || any unusable segs</span>
+<span class="lineno">  968 </span><span class="spaces">    </span><span class="istickedoff">then Left &quot;Telegram getFile failed: the response had an unusable file_path&quot;</span>
+<span class="lineno">  969 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  970 </span><span class="spaces">      </span><span class="istickedoff">let encoded = T.intercalate &quot;/&quot;</span>
+<span class="lineno">  971 </span><span class="spaces">            </span><span class="istickedoff">(map (TE.decodeUtf8 . urlEncode True . TE.encodeUtf8) segs)</span>
+<span class="lineno">  972 </span><span class="spaces">      </span><span class="istickedoff">Right (origin &lt;&gt; &quot;/file/bot&quot; &lt;&gt; token &lt;&gt; &quot;/&quot; &lt;&gt; encoded)</span>
+<span class="lineno">  973 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  974 </span><span class="spaces">    </span><span class="istickedoff">unusable s = T.null s || s == &quot;.&quot; || s == &quot;..&quot;</span></span>
+<span class="lineno">  975 </span>
+<span class="lineno">  976 </span>-- | Read a response body up to @cap@ bytes. One chunk past the cap is
+<span class="lineno">  977 </span>-- enough to know the body is over it.
+<span class="lineno">  978 </span>readCapped :: Int -&gt; Request -&gt; Manager -&gt; IO (Int, ByteString)
+<span class="lineno">  979 </span><span class="decl"><span class="istickedoff">readCapped cap req mgr = withResponse req mgr $ \resp -&gt; do</span>
+<span class="lineno">  980 </span><span class="spaces">  </span><span class="istickedoff">let code = statusCode (responseStatus resp)</span>
+<span class="lineno">  981 </span><span class="spaces">  </span><span class="istickedoff">if code &lt; 200 || code &gt; 299</span>
+<span class="lineno">  982 </span><span class="spaces">    </span><span class="istickedoff">then pure (code, <span class="nottickedoff">BS.empty</span>)</span>
+<span class="lineno">  983 </span><span class="spaces">    </span><span class="istickedoff">else do</span>
+<span class="lineno">  984 </span><span class="spaces">      </span><span class="istickedoff">-- 'brReadSome' yields a LAZY chunk; accumulate lazily and convert once,</span>
+<span class="lineno">  985 </span><span class="spaces">      </span><span class="istickedoff">-- so the conversion cannot re-copy each chunk.</span>
+<span class="lineno">  986 </span><span class="spaces">      </span><span class="istickedoff">lazyBytes &lt;- drain (responseBody resp) BL.empty</span>
+<span class="lineno">  987 </span><span class="spaces">      </span><span class="istickedoff">pure (code, BL.toStrict lazyBytes)</span>
+<span class="lineno">  988 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  989 </span><span class="spaces">    </span><span class="istickedoff">drain br acc</span>
+<span class="lineno">  990 </span><span class="spaces">      </span><span class="istickedoff">| BL.length acc &gt; fromIntegral cap = pure acc</span>
+<span class="lineno">  991 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  992 </span><span class="spaces">          </span><span class="istickedoff">chunk &lt;- brReadSome br 65536</span>
+<span class="lineno">  993 </span><span class="spaces">          </span><span class="istickedoff">if BL.null chunk then pure acc else drain br (acc &lt;&gt; chunk)</span></span>
+<span class="lineno">  994 </span>
+<span class="lineno">  995 </span>-- | Classify a request failure by CONSTRUCTOR, so no exception is ever shown.
+<span class="lineno">  996 </span>-- The resulting text reaches a chat, and every exception on the download path
+<span class="lineno">  997 </span>-- carries the token-bearing URL (see 'tgFetchAttachment').
+<span class="lineno">  998 </span>--
+<span class="lineno">  999 </span>-- Mirrors 'Seal.SourceControl.AccessCheck.classifyHttpException', which binds
+<span class="lineno"> 1000 </span>-- the 'Request' away for the same reason.
+<span class="lineno"> 1001 </span>classifyHttpFailure :: SomeException -&gt; Text
+<span class="lineno"> 1002 </span><span class="decl"><span class="istickedoff">classifyHttpFailure ex = case fromException ex of</span>
+<span class="lineno"> 1003 </span><span class="spaces">  </span><span class="istickedoff">Just (InvalidUrlException _ _) -&gt; <span class="nottickedoff">&quot;request error&quot;</span></span>
+<span class="lineno"> 1004 </span><span class="spaces">  </span><span class="istickedoff">Just (HttpExceptionRequest _ content) -&gt; case content of</span>
+<span class="lineno"> 1005 </span><span class="spaces">    </span><span class="istickedoff">ResponseTimeout -&gt; <span class="nottickedoff">&quot;request timed out&quot;</span></span>
+<span class="lineno"> 1006 </span><span class="spaces">    </span><span class="istickedoff">ConnectionTimeout -&gt; <span class="nottickedoff">&quot;request timed out&quot;</span></span>
+<span class="lineno"> 1007 </span><span class="spaces">    </span><span class="istickedoff">ConnectionFailure _ -&gt; &quot;network error&quot;</span>
+<span class="lineno"> 1008 </span><span class="spaces">    </span><span class="istickedoff">ConnectionClosed -&gt; <span class="nottickedoff">&quot;network error&quot;</span></span>
+<span class="lineno"> 1009 </span><span class="spaces">    </span><span class="istickedoff">NoResponseDataReceived -&gt; <span class="nottickedoff">&quot;network error&quot;</span></span>
+<span class="lineno"> 1010 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">&quot;request error&quot;</span></span>
+<span class="lineno"> 1011 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">&quot;request error&quot;</span></span></span>
+<span class="lineno"> 1012 </span>
+<span class="lineno"> 1013 </span>-- | Replace every occurrence of the token in @t@ with @[redacted]@.
+<span class="lineno"> 1014 </span>--
+<span class="lineno"> 1015 </span>-- The backstop for the whole download path: even if a category, a fallback or
+<span class="lineno"> 1016 </span>-- a future edit were wrong, the token cannot appear in what the human reads.
+<span class="lineno"> 1017 </span>redactToken :: Text -&gt; Text -&gt; Text
+<span class="lineno"> 1018 </span><span class="decl"><span class="istickedoff">redactToken token t</span>
+<span class="lineno"> 1019 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">T.null token</span> = <span class="nottickedoff">t</span></span>
+<span class="lineno"> 1020 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = T.replace token &quot;[redacted]&quot; t</span></span>
+<span class="lineno"> 1021 </span>
+<span class="lineno"> 1022 </span>-- | Report a failed attachment fetch. Carries ONLY a fixed classifier, for the
+<span class="lineno"> 1023 </span>-- same reason 'logSendFailure' does: the exception text and the URL both
+<span class="lineno"> 1024 </span>-- render the bot token.
+<span class="lineno"> 1025 </span>logFetchFailure :: Text -&gt; IO ()
+<span class="lineno"> 1026 </span><span class="decl"><span class="istickedoff">logFetchFailure reason =</span>
+<span class="lineno"> 1027 </span><span class="spaces">  </span><span class="istickedoff">hPutStrLn stderr (&quot;[telegram] attachment fetch failed: &quot; &lt;&gt; T.unpack reason)</span></span>
+<span class="lineno"> 1028 </span>
+<span class="lineno"> 1029 </span>
+<span class="lineno"> 1030 </span>-- | Register the bot's command menu (@setMyCommands@). This is what the
+<span class="lineno"> 1031 </span>-- Telegram client renders after the user types @\/@; registering the same
+<span class="lineno"> 1032 </span>-- list twice is harmless (the last call wins).
+<span class="lineno"> 1033 </span>--
+<span class="lineno"> 1034 </span>-- Errors carry the Bot API's @description@ when it sent one (Telegram
+<span class="lineno"> 1035 </span>-- returns @{\&quot;ok\&quot;:false,\&quot;description\&quot;:\&quot;…\&quot;}@), otherwise
+<span class="lineno"> 1036 </span>-- @HTTP \&lt;code\&gt;@.
+<span class="lineno"> 1037 </span>tgSetCommandsViaApi :: Manager -&gt; TelegramOrigin -&gt; Text -&gt; [BotCommand] -&gt; IO (Either Text ())
+<span class="lineno"> 1038 </span><span class="decl"><span class="nottickedoff">tgSetCommandsViaApi mgr origin token cmds = do</span>
+<span class="lineno"> 1039 </span><span class="spaces">  </span><span class="nottickedoff">eReq &lt;- try @SomeException</span>
+<span class="lineno"> 1040 </span><span class="spaces">    </span><span class="nottickedoff">(parseRequest (T.unpack (telegramApiBase origin &lt;&gt; token &lt;&gt; &quot;/setMyCommands&quot;)))</span>
+<span class="lineno"> 1041 </span><span class="spaces">  </span><span class="nottickedoff">case eReq of</span>
+<span class="lineno"> 1042 </span><span class="spaces">    </span><span class="nottickedoff">Left _ -&gt; pure (Left &quot;invalid Telegram API URL&quot;)</span>
+<span class="lineno"> 1043 </span><span class="spaces">    </span><span class="nottickedoff">Right req0 -&gt; do</span>
+<span class="lineno"> 1044 </span><span class="spaces">      </span><span class="nottickedoff">let req = req0 { method = methodPost</span>
+<span class="lineno"> 1045 </span><span class="spaces">                     </span><span class="nottickedoff">, requestBody = RequestBodyLBS (A.encode (commandsPayload cmds))</span>
+<span class="lineno"> 1046 </span><span class="spaces">                     </span><span class="nottickedoff">, requestHeaders = [(&quot;Content-Type&quot;, &quot;application/json&quot;)]</span>
+<span class="lineno"> 1047 </span><span class="spaces">                     </span><span class="nottickedoff">}</span>
+<span class="lineno"> 1048 </span><span class="spaces">      </span><span class="nottickedoff">eResp &lt;- try @SomeException (httpLbs req mgr)</span>
+<span class="lineno"> 1049 </span><span class="spaces">      </span><span class="nottickedoff">case eResp of</span>
+<span class="lineno"> 1050 </span><span class="spaces">        </span><span class="nottickedoff">Left e -&gt; pure (Left (T.pack (show e)))</span>
+<span class="lineno"> 1051 </span><span class="spaces">        </span><span class="nottickedoff">Right resp -&gt;</span>
+<span class="lineno"> 1052 </span><span class="spaces">          </span><span class="nottickedoff">let code = statusCode (responseStatus resp)</span>
+<span class="lineno"> 1053 </span><span class="spaces">          </span><span class="nottickedoff">in if code &gt;= 200 &amp;&amp; code &lt;= 299</span>
+<span class="lineno"> 1054 </span><span class="spaces">               </span><span class="nottickedoff">then pure (Right ())</span>
+<span class="lineno"> 1055 </span><span class="spaces">               </span><span class="nottickedoff">else pure (Left (telegramErrorText code (responseBody resp)))</span></span>
+<span class="lineno"> 1056 </span>
+<span class="lineno"> 1057 </span>-- | The text of a failed Bot API response: its @description@ when present,
+<span class="lineno"> 1058 </span>-- otherwise @HTTP \&lt;code\&gt;@.
+<span class="lineno"> 1059 </span>telegramErrorText :: Int -&gt; BL.ByteString -&gt; Text
+<span class="lineno"> 1060 </span><span class="decl"><span class="istickedoff">telegramErrorText code body =</span>
+<span class="lineno"> 1061 </span><span class="spaces">  </span><span class="istickedoff">case A.decode body :: Maybe A.Value of</span>
+<span class="lineno"> 1062 </span><span class="spaces">    </span><span class="istickedoff">Just (A.Object o) -&gt;</span>
+<span class="lineno"> 1063 </span><span class="spaces">      </span><span class="istickedoff">case KeyMap.lookup (Key.fromText &quot;description&quot;) o of</span>
+<span class="lineno"> 1064 </span><span class="spaces">        </span><span class="istickedoff">Just (A.String d) | <span class="tickonlytrue">not (T.null d)</span> -&gt; d</span>
+<span class="lineno"> 1065 </span><span class="spaces">        </span><span class="istickedoff">_                                  -&gt; <span class="nottickedoff">fallback</span></span>
+<span class="lineno"> 1066 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">fallback</span></span>
+<span class="lineno"> 1067 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno"> 1068 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">fallback = &quot;HTTP &quot; &lt;&gt; T.pack (show code)</span></span></span>
+<span class="lineno"> 1069 </span>
+<span class="lineno"> 1070 </span>-- | Send a message and return the @message_id@.
+<span class="lineno"> 1071 </span>tgSendWithIdViaApi :: Manager -&gt; TelegramOrigin -&gt; Text -&gt; Text -&gt; Text -&gt; IO (Maybe Text)
+<span class="lineno"> 1072 </span><span class="decl"><span class="nottickedoff">tgSendWithIdViaApi mgr origin token chatId body =</span>
+<span class="lineno"> 1073 </span><span class="spaces">  </span><span class="nottickedoff">tgSendMessageViaApi mgr origin token chatId body False</span></span>
+<span class="lineno"> 1074 </span>
+<span class="lineno"> 1075 </span>-- | Send a message with @disable_notification: true@ and return its
+<span class="lineno"> 1076 </span>-- @message_id@. Used for progress bubbles: the turn's progress should be
+<span class="lineno"> 1077 </span>-- visible without pinging the human.
+<span class="lineno"> 1078 </span>tgSendWithIdSilentlyViaApi :: Manager -&gt; TelegramOrigin -&gt; Text -&gt; Text -&gt; Text -&gt; IO (Maybe Text)
+<span class="lineno"> 1079 </span><span class="decl"><span class="nottickedoff">tgSendWithIdSilentlyViaApi mgr origin token chatId body =</span>
+<span class="lineno"> 1080 </span><span class="spaces">  </span><span class="nottickedoff">tgSendMessageViaApi mgr origin token chatId body True</span></span>
+<span class="lineno"> 1081 </span>
+<span class="lineno"> 1082 </span>-- | The one @sendMessage@ call both variants use. @silent@ adds
+<span class="lineno"> 1083 </span>-- @disable_notification: true@ so the platform stores the message without
+<span class="lineno"> 1084 </span>-- raising a push notification.
+<span class="lineno"> 1085 </span>tgSendMessageViaApi :: Manager -&gt; TelegramOrigin -&gt; Text -&gt; Text -&gt; Text -&gt; Bool -&gt; IO (Maybe Text)
+<span class="lineno"> 1086 </span><span class="decl"><span class="nottickedoff">tgSendMessageViaApi mgr origin token chatId body silent = do</span>
+<span class="lineno"> 1087 </span><span class="spaces">  </span><span class="nottickedoff">eReq &lt;- try @SomeException</span>
+<span class="lineno"> 1088 </span><span class="spaces">    </span><span class="nottickedoff">(parseRequest (T.unpack (telegramApiBase origin &lt;&gt; token &lt;&gt; &quot;/sendMessage&quot;)))</span>
+<span class="lineno"> 1089 </span><span class="spaces">  </span><span class="nottickedoff">case eReq of</span>
+<span class="lineno"> 1090 </span><span class="spaces">    </span><span class="nottickedoff">Left _ -&gt; do</span>
+<span class="lineno"> 1091 </span><span class="spaces">      </span><span class="nottickedoff">logSendFailure &quot;invalid-request&quot;</span>
+<span class="lineno"> 1092 </span><span class="spaces">      </span><span class="nottickedoff">pure Nothing</span>
+<span class="lineno"> 1093 </span><span class="spaces">    </span><span class="nottickedoff">Right req0 -&gt; do</span>
+<span class="lineno"> 1094 </span><span class="spaces">      </span><span class="nottickedoff">let payload = A.object</span>
+<span class="lineno"> 1095 </span><span class="spaces">            </span><span class="nottickedoff">( [ &quot;chat_id&quot; .= chatId, &quot;text&quot; .= body ]</span>
+<span class="lineno"> 1096 </span><span class="spaces">              </span><span class="nottickedoff">&lt;&gt; [ &quot;disable_notification&quot; .= True | silent ]</span>
+<span class="lineno"> 1097 </span><span class="spaces">            </span><span class="nottickedoff">)</span>
+<span class="lineno"> 1098 </span><span class="spaces">          </span><span class="nottickedoff">req = req0 { method = methodPost</span>
+<span class="lineno"> 1099 </span><span class="spaces">                     </span><span class="nottickedoff">, requestBody = RequestBodyLBS (A.encode payload)</span>
+<span class="lineno"> 1100 </span><span class="spaces">                     </span><span class="nottickedoff">, requestHeaders = [(&quot;Content-Type&quot;, &quot;application/json&quot;)]</span>
+<span class="lineno"> 1101 </span><span class="spaces">                     </span><span class="nottickedoff">}</span>
+<span class="lineno"> 1102 </span><span class="spaces">      </span><span class="nottickedoff">eResp &lt;- try @SomeException (httpLbs req mgr)</span>
+<span class="lineno"> 1103 </span><span class="spaces">      </span><span class="nottickedoff">case eResp of</span>
+<span class="lineno"> 1104 </span><span class="spaces">        </span><span class="nottickedoff">Left _ -&gt; do</span>
+<span class="lineno"> 1105 </span><span class="spaces">          </span><span class="nottickedoff">logSendFailure &quot;network-error&quot;</span>
+<span class="lineno"> 1106 </span><span class="spaces">          </span><span class="nottickedoff">pure Nothing</span>
+<span class="lineno"> 1107 </span><span class="spaces">        </span><span class="nottickedoff">Right resp -&gt;</span>
+<span class="lineno"> 1108 </span><span class="spaces">          </span><span class="nottickedoff">if statusCode (responseStatus resp) == 200</span>
+<span class="lineno"> 1109 </span><span class="spaces">            </span><span class="nottickedoff">then pure (parseMessageId (responseBody resp))</span>
+<span class="lineno"> 1110 </span><span class="spaces">            </span><span class="nottickedoff">else do</span>
+<span class="lineno"> 1111 </span><span class="spaces">              </span><span class="nottickedoff">logSendFailure (&quot;http-&quot; &lt;&gt; T.pack (show (statusCode (responseStatus resp))))</span>
+<span class="lineno"> 1112 </span><span class="spaces">              </span><span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno"> 1113 </span>
+<span class="lineno"> 1114 </span>-- | Edit a previously sent message via @editMessageText@.
+<span class="lineno"> 1115 </span>tgEditMessageViaApi :: Manager -&gt; TelegramOrigin -&gt; Text -&gt; Text -&gt; Text -&gt; Text -&gt; IO Bool
+<span class="lineno"> 1116 </span><span class="decl"><span class="nottickedoff">tgEditMessageViaApi mgr origin token chatId messageId content = do</span>
+<span class="lineno"> 1117 </span><span class="spaces">  </span><span class="nottickedoff">eReq &lt;- try @SomeException</span>
+<span class="lineno"> 1118 </span><span class="spaces">    </span><span class="nottickedoff">(parseRequest (T.unpack (telegramApiBase origin &lt;&gt; token &lt;&gt; &quot;/editMessageText&quot;)))</span>
+<span class="lineno"> 1119 </span><span class="spaces">  </span><span class="nottickedoff">case eReq of</span>
+<span class="lineno"> 1120 </span><span class="spaces">    </span><span class="nottickedoff">Left _ -&gt; pure False</span>
+<span class="lineno"> 1121 </span><span class="spaces">    </span><span class="nottickedoff">Right req0 -&gt; do</span>
+<span class="lineno"> 1122 </span><span class="spaces">      </span><span class="nottickedoff">let payload = A.object</span>
+<span class="lineno"> 1123 </span><span class="spaces">            </span><span class="nottickedoff">[ &quot;chat_id&quot; .= chatId</span>
+<span class="lineno"> 1124 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;message_id&quot; .= messageId</span>
+<span class="lineno"> 1125 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;text&quot; .= content</span>
+<span class="lineno"> 1126 </span><span class="spaces">            </span><span class="nottickedoff">]</span>
+<span class="lineno"> 1127 </span><span class="spaces">          </span><span class="nottickedoff">req = req0 { method = methodPost</span>
+<span class="lineno"> 1128 </span><span class="spaces">                     </span><span class="nottickedoff">, requestBody = RequestBodyLBS (A.encode payload)</span>
+<span class="lineno"> 1129 </span><span class="spaces">                     </span><span class="nottickedoff">, requestHeaders = [(&quot;Content-Type&quot;, &quot;application/json&quot;)]</span>
+<span class="lineno"> 1130 </span><span class="spaces">                     </span><span class="nottickedoff">}</span>
+<span class="lineno"> 1131 </span><span class="spaces">      </span><span class="nottickedoff">eResp &lt;- try @SomeException (httpLbs req mgr)</span>
+<span class="lineno"> 1132 </span><span class="spaces">      </span><span class="nottickedoff">case eResp of</span>
+<span class="lineno"> 1133 </span><span class="spaces">        </span><span class="nottickedoff">Left _ -&gt; pure False</span>
+<span class="lineno"> 1134 </span><span class="spaces">        </span><span class="nottickedoff">Right resp -&gt;</span>
+<span class="lineno"> 1135 </span><span class="spaces">          </span><span class="nottickedoff">if statusCode (responseStatus resp) == 200</span>
+<span class="lineno"> 1136 </span><span class="spaces">            </span><span class="nottickedoff">then pure (parseOk (responseBody resp))</span>
+<span class="lineno"> 1137 </span><span class="spaces">            </span><span class="nottickedoff">else</span>
+<span class="lineno"> 1138 </span><span class="spaces">              </span><span class="nottickedoff">let errText = TE.decodeUtf8 (BL.toStrict (responseBody resp))</span>
+<span class="lineno"> 1139 </span><span class="spaces">              </span><span class="nottickedoff">in if &quot;not modified&quot; `T.isInfixOf` errText</span>
+<span class="lineno"> 1140 </span><span class="spaces">                   </span><span class="nottickedoff">then pure True</span>
+<span class="lineno"> 1141 </span><span class="spaces">                   </span><span class="nottickedoff">else pure False</span></span>
+<span class="lineno"> 1142 </span>
+<span class="lineno"> 1143 </span>-- | Parse the @result.message_id@ from a @sendMessage@ response.
+<span class="lineno"> 1144 </span>parseMessageId :: BL.ByteString -&gt; Maybe Text
+<span class="lineno"> 1145 </span><span class="decl"><span class="nottickedoff">parseMessageId bs =</span>
+<span class="lineno"> 1146 </span><span class="spaces">  </span><span class="nottickedoff">case A.decode bs of</span>
+<span class="lineno"> 1147 </span><span class="spaces">    </span><span class="nottickedoff">Just (A.Object o) -&gt; case KeyMap.lookup (Key.fromString &quot;result&quot;) o of</span>
+<span class="lineno"> 1148 </span><span class="spaces">      </span><span class="nottickedoff">Just (A.Object ro) -&gt; case KeyMap.lookup (Key.fromString &quot;message_id&quot;) ro of</span>
+<span class="lineno"> 1149 </span><span class="spaces">        </span><span class="nottickedoff">Just (A.Number n) -&gt; Just (T.pack (show (round n :: Int)))</span>
+<span class="lineno"> 1150 </span><span class="spaces">        </span><span class="nottickedoff">_ -&gt; Nothing</span>
+<span class="lineno"> 1151 </span><span class="spaces">      </span><span class="nottickedoff">_ -&gt; Nothing</span>
+<span class="lineno"> 1152 </span><span class="spaces">    </span><span class="nottickedoff">_ -&gt; Nothing</span></span>
+<span class="lineno"> 1153 </span>
+<span class="lineno"> 1154 </span>-- | Parse the @ok@ boolean from a Bot API JSON response.
+<span class="lineno"> 1155 </span>parseOk :: BL.ByteString -&gt; Bool
+<span class="lineno"> 1156 </span><span class="decl"><span class="nottickedoff">parseOk bs =</span>
+<span class="lineno"> 1157 </span><span class="spaces">  </span><span class="nottickedoff">case A.decode bs of</span>
+<span class="lineno"> 1158 </span><span class="spaces">    </span><span class="nottickedoff">Just (A.Object o) -&gt; case KeyMap.lookup (Key.fromString &quot;ok&quot;) o of</span>
+<span class="lineno"> 1159 </span><span class="spaces">      </span><span class="nottickedoff">Just (A.Bool b) -&gt; b</span>
+<span class="lineno"> 1160 </span><span class="spaces">      </span><span class="nottickedoff">_ -&gt; False</span>
+<span class="lineno"> 1161 </span><span class="spaces">    </span><span class="nottickedoff">_ -&gt; False</span></span>
+<span class="lineno"> 1162 </span>
+<span class="lineno"> 1163 </span>-- ---------------------------------------------------------------------------
+<span class="lineno"> 1164 </span>-- Inline keyboard + callback API functions
+<span class="lineno"> 1165 </span>-- ---------------------------------------------------------------------------
+<span class="lineno"> 1166 </span>
+<span class="lineno"> 1167 </span>-- | Send a message with an inline keyboard via @sendMessage@. The payload
+<span class="lineno"> 1168 </span>-- includes @reply_markup: {inline_keyboard: ...}@. MUST NOT set
+<span class="lineno"> 1169 </span>-- @parse_mode@ (plain text — no markdown/HTML interpretation). Returns the
+<span class="lineno"> 1170 </span>-- @message_id@ so the caller can remove the keyboard later.
+<span class="lineno"> 1171 </span>tgSendWithKeyboardViaApi :: Manager -&gt; TelegramOrigin -&gt; Text -&gt; Text -&gt; Text -&gt; [[TelegramButton]] -&gt; IO (Maybe Text)
+<span class="lineno"> 1172 </span><span class="decl"><span class="nottickedoff">tgSendWithKeyboardViaApi mgr origin token chatId body keyboard = do</span>
+<span class="lineno"> 1173 </span><span class="spaces">  </span><span class="nottickedoff">eReq &lt;- try @SomeException</span>
+<span class="lineno"> 1174 </span><span class="spaces">    </span><span class="nottickedoff">(parseRequest (T.unpack (telegramApiBase origin &lt;&gt; token &lt;&gt; &quot;/sendMessage&quot;)))</span>
+<span class="lineno"> 1175 </span><span class="spaces">  </span><span class="nottickedoff">case eReq of</span>
+<span class="lineno"> 1176 </span><span class="spaces">    </span><span class="nottickedoff">Left _ -&gt; pure Nothing</span>
+<span class="lineno"> 1177 </span><span class="spaces">    </span><span class="nottickedoff">Right req0 -&gt; do</span>
+<span class="lineno"> 1178 </span><span class="spaces">      </span><span class="nottickedoff">let payload = A.object</span>
+<span class="lineno"> 1179 </span><span class="spaces">            </span><span class="nottickedoff">[ &quot;chat_id&quot; .= chatId</span>
+<span class="lineno"> 1180 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;text&quot; .= body</span>
+<span class="lineno"> 1181 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;reply_markup&quot; A..= A.object</span>
+<span class="lineno"> 1182 </span><span class="spaces">                </span><span class="nottickedoff">[ &quot;inline_keyboard&quot; A..= map (map A.toJSON) keyboard</span>
+<span class="lineno"> 1183 </span><span class="spaces">                </span><span class="nottickedoff">]</span>
+<span class="lineno"> 1184 </span><span class="spaces">            </span><span class="nottickedoff">]</span>
+<span class="lineno"> 1185 </span><span class="spaces">          </span><span class="nottickedoff">req = req0 { method = methodPost</span>
+<span class="lineno"> 1186 </span><span class="spaces">                     </span><span class="nottickedoff">, requestBody = RequestBodyLBS (A.encode payload)</span>
+<span class="lineno"> 1187 </span><span class="spaces">                     </span><span class="nottickedoff">, requestHeaders = [(&quot;Content-Type&quot;, &quot;application/json&quot;)]</span>
+<span class="lineno"> 1188 </span><span class="spaces">                     </span><span class="nottickedoff">}</span>
+<span class="lineno"> 1189 </span><span class="spaces">      </span><span class="nottickedoff">eResp &lt;- try @SomeException (httpLbs req mgr)</span>
+<span class="lineno"> 1190 </span><span class="spaces">      </span><span class="nottickedoff">case eResp of</span>
+<span class="lineno"> 1191 </span><span class="spaces">        </span><span class="nottickedoff">Left _ -&gt; pure Nothing</span>
+<span class="lineno"> 1192 </span><span class="spaces">        </span><span class="nottickedoff">Right resp -&gt;</span>
+<span class="lineno"> 1193 </span><span class="spaces">          </span><span class="nottickedoff">if statusCode (responseStatus resp) == 200</span>
+<span class="lineno"> 1194 </span><span class="spaces">            </span><span class="nottickedoff">then pure (parseMessageId (responseBody resp))</span>
+<span class="lineno"> 1195 </span><span class="spaces">            </span><span class="nottickedoff">else pure Nothing</span></span>
+<span class="lineno"> 1196 </span>
+<span class="lineno"> 1197 </span>-- | Acknowledge a @callback_query@ via @answerCallbackQuery@. Stops the
+<span class="lineno"> 1198 </span>-- button's loading spinner. Best-effort: never throws.
+<span class="lineno"> 1199 </span>answerCallbackQueryViaApi :: Manager -&gt; TelegramOrigin -&gt; Text -&gt; Text -&gt; IO ()
+<span class="lineno"> 1200 </span><span class="decl"><span class="nottickedoff">answerCallbackQueryViaApi mgr origin token callbackQueryId = do</span>
+<span class="lineno"> 1201 </span><span class="spaces">  </span><span class="nottickedoff">eReq &lt;- try @SomeException</span>
+<span class="lineno"> 1202 </span><span class="spaces">    </span><span class="nottickedoff">(parseRequest (T.unpack (telegramApiBase origin &lt;&gt; token &lt;&gt; &quot;/answerCallbackQuery&quot;)))</span>
+<span class="lineno"> 1203 </span><span class="spaces">  </span><span class="nottickedoff">case eReq of</span>
+<span class="lineno"> 1204 </span><span class="spaces">    </span><span class="nottickedoff">Left _ -&gt; pure ()</span>
+<span class="lineno"> 1205 </span><span class="spaces">    </span><span class="nottickedoff">Right req0 -&gt; do</span>
+<span class="lineno"> 1206 </span><span class="spaces">      </span><span class="nottickedoff">let payload = A.object [ &quot;callback_query_id&quot; .= callbackQueryId ]</span>
+<span class="lineno"> 1207 </span><span class="spaces">          </span><span class="nottickedoff">req = req0 { method = methodPost</span>
+<span class="lineno"> 1208 </span><span class="spaces">                     </span><span class="nottickedoff">, requestBody = RequestBodyLBS (A.encode payload)</span>
+<span class="lineno"> 1209 </span><span class="spaces">                     </span><span class="nottickedoff">, requestHeaders = [(&quot;Content-Type&quot;, &quot;application/json&quot;)]</span>
+<span class="lineno"> 1210 </span><span class="spaces">                     </span><span class="nottickedoff">}</span>
+<span class="lineno"> 1211 </span><span class="spaces">      </span><span class="nottickedoff">_ &lt;- try @SomeException (httpLbs req mgr)</span>
+<span class="lineno"> 1212 </span><span class="spaces">      </span><span class="nottickedoff">pure ()</span></span>
+<span class="lineno"> 1213 </span>
+<span class="lineno"> 1214 </span>-- | Remove the inline keyboard from a message via
+<span class="lineno"> 1215 </span>-- @editMessageReplyMarkup@ with an empty @reply_markup@. Disables buttons
+<span class="lineno"> 1216 </span>-- after a tap. Best-effort: never throws.
+<span class="lineno"> 1217 </span>editReplyMarkupViaApi :: Manager -&gt; TelegramOrigin -&gt; Text -&gt; Text -&gt; Text -&gt; IO ()
+<span class="lineno"> 1218 </span><span class="decl"><span class="nottickedoff">editReplyMarkupViaApi mgr origin token chatId messageId = do</span>
+<span class="lineno"> 1219 </span><span class="spaces">  </span><span class="nottickedoff">eReq &lt;- try @SomeException</span>
+<span class="lineno"> 1220 </span><span class="spaces">    </span><span class="nottickedoff">(parseRequest (T.unpack (telegramApiBase origin &lt;&gt; token &lt;&gt; &quot;/editMessageReplyMarkup&quot;)))</span>
+<span class="lineno"> 1221 </span><span class="spaces">  </span><span class="nottickedoff">case eReq of</span>
+<span class="lineno"> 1222 </span><span class="spaces">    </span><span class="nottickedoff">Left _ -&gt; pure ()</span>
+<span class="lineno"> 1223 </span><span class="spaces">    </span><span class="nottickedoff">Right req0 -&gt; do</span>
+<span class="lineno"> 1224 </span><span class="spaces">      </span><span class="nottickedoff">let payload = A.object</span>
+<span class="lineno"> 1225 </span><span class="spaces">            </span><span class="nottickedoff">[ &quot;chat_id&quot; .= chatId</span>
+<span class="lineno"> 1226 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;message_id&quot; .= messageId</span>
+<span class="lineno"> 1227 </span><span class="spaces">            </span><span class="nottickedoff">, &quot;reply_markup&quot; A..= A.object [ &quot;inline_keyboard&quot; A..= ([] :: [[A.Value]]) ]</span>
+<span class="lineno"> 1228 </span><span class="spaces">            </span><span class="nottickedoff">]</span>
+<span class="lineno"> 1229 </span><span class="spaces">          </span><span class="nottickedoff">req = req0 { method = methodPost</span>
+<span class="lineno"> 1230 </span><span class="spaces">                     </span><span class="nottickedoff">, requestBody = RequestBodyLBS (A.encode payload)</span>
+<span class="lineno"> 1231 </span><span class="spaces">                     </span><span class="nottickedoff">, requestHeaders = [(&quot;Content-Type&quot;, &quot;application/json&quot;)]</span>
+<span class="lineno"> 1232 </span><span class="spaces">                     </span><span class="nottickedoff">}</span>
+<span class="lineno"> 1233 </span><span class="spaces">      </span><span class="nottickedoff">_ &lt;- try @SomeException (httpLbs req mgr)</span>
+<span class="lineno"> 1234 </span><span class="spaces">      </span><span class="nottickedoff">pure ()</span></span>
+
+</pre>
+</body>
+</html>

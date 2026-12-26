@@ -1,0 +1,470 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>{-# LANGUAGE TypeApplications #-}
+<span class="lineno">    3 </span>-- | The SSH-agent capability seam — a record-of-IO-actions (mirrors
+<span class="lineno">    4 </span>-- 'Seal.Tools.Exec.Remote.RemoteRunner' and 'Seal.Security.Vault.VaultHandle')
+<span class="lineno">    5 </span>-- so the ssh-agent lifecycle is testable without spawning a real
+<span class="lineno">    6 </span>-- @ssh-agent@ / @ssh-add@ (unit-test-speed; no process spawning in the
+<span class="lineno">    7 </span>-- test suite).
+<span class="lineno">    8 </span>--
+<span class="lineno">    9 </span>-- Security model (one agent per repo, key persists for the harness lifetime):
+<span class="lineno">   10 </span>--
+<span class="lineno">   11 </span>--   * Each unique repo (identified by its vault key) gets its own
+<span class="lineno">   12 </span>--     @ssh-agent -s@ process, started lazily on first use. The agent
+<span class="lineno">   13 </span>--     persists until the harness shuts down (no @-t@ lifetime, no
+<span class="lineno">   14 </span>--     per-op @sahDeleteAll@).
+<span class="lineno">   15 </span>--   * @sahAddKey@ runs @ssh-add &lt;keyfile&gt;@ once per repo (when the agent
+<span class="lineno">   16 </span>--     is first started). The passphrase is supplied via an
+<span class="lineno">   17 </span>--     @SSH_ASKPASS@ helper script + @SSH_ASKPASS_REQUIRE=force@. The
+<span class="lineno">   18 </span>--     helper script reads the passphrase from the @SEAL_ASKPASS_SECRET@
+<span class="lineno">   19 </span>--     environment variable — the script itself contains NO secret, so it
+<span class="lineno">   20 </span>--     can be written to a temp file without violating the &quot;no secret on
+<span class="lineno">   21 </span>--     disk&quot; requirement. The passphrase flows: vault (encrypted at rest)
+<span class="lineno">   22 </span>--     → Haskell process memory → @ssh-add@'s env → askpass helper's
+<span class="lineno">   23 </span>--     inherited env → stdout → @ssh-add@. Never touches disk.
+<span class="lineno">   24 </span>--   * @sahGetAuthEnv@ yields the @SSH_AUTH_SOCK@ / @SSH_AGENT_PID@ env to
+<span class="lineno">   25 </span>--     forward to the untrusted git run (via @ssh -A@ agent forwarding).
+<span class="lineno">   26 </span>--
+<span class="lineno">   27 </span>-- The untrusted machine NEVER sees the keyfile (encrypted or otherwise) —
+<span class="lineno">   28 </span>-- only the forwarded @SSH_AUTH_SOCK@ via @ssh -A@. The agent keeps
+<span class="lineno">   29 </span>-- passwords in memory, not on disk.
+<span class="lineno">   30 </span>module Seal.Tools.Ssh.Agent
+<span class="lineno">   31 </span>  ( SshAgentEnv (..)
+<span class="lineno">   32 </span>  , SshAgentHandle (..)
+<span class="lineno">   33 </span>  , mkRealSshAgentHandle
+<span class="lineno">   34 </span>  , mkFakeSshAgentHandle
+<span class="lineno">   35 </span>  , FakeAgentCall (..)
+<span class="lineno">   36 </span>  , agentCreateProcessCloseFds
+<span class="lineno">   37 </span>  , addKeyCreateProcessCloseFds
+<span class="lineno">   38 </span>  , killCreateProcessCloseFds
+<span class="lineno">   39 </span>  , writeMachineAskpassHelper
+<span class="lineno">   40 </span>  , keyFileNeedsPassphrase
+<span class="lineno">   41 </span>  , keyFileAlgorithm
+<span class="lineno">   42 </span>  , askpassEnvFor
+<span class="lineno">   43 </span>  , askpassSecretEnv
+<span class="lineno">   44 </span>  ) where
+<span class="lineno">   45 </span>
+<span class="lineno">   46 </span>import Control.Applicative ((&lt;|&gt;))
+<span class="lineno">   47 </span>import Control.Exception (try)
+<span class="lineno">   48 </span>import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.=), (.:))
+<span class="lineno">   49 </span>import Data.ByteString (ByteString)
+<span class="lineno">   50 </span>import Data.ByteString qualified as BS
+<span class="lineno">   51 </span>import Data.ByteString.Base64 qualified as B64
+<span class="lineno">   52 </span>import Data.ByteString.Char8 qualified as BC
+<span class="lineno">   53 </span>import Data.IORef
+<span class="lineno">   54 </span>import Data.List (isInfixOf, isPrefixOf)
+<span class="lineno">   55 </span>import Data.Text (Text)
+<span class="lineno">   56 </span>import Data.Text qualified as T
+<span class="lineno">   57 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   58 </span>import Data.Word (Word32)
+<span class="lineno">   59 </span>import System.Directory (createDirectoryIfMissing, removeFile)
+<span class="lineno">   60 </span>import System.Exit (ExitCode (..))
+<span class="lineno">   61 </span>import System.IO (Handle, hClose, hFlush)
+<span class="lineno">   62 </span>import System.IO.Temp (openBinaryTempFile)
+<span class="lineno">   63 </span>import System.FilePath (takeDirectory)
+<span class="lineno">   64 </span>import System.Posix.Files (setFileMode)
+<span class="lineno">   65 </span>import System.Process
+<span class="lineno">   66 </span>  ( CreateProcess (..), StdStream (..), proc, readCreateProcessWithExitCode
+<span class="lineno">   67 </span>  , waitForProcess, withCreateProcess
+<span class="lineno">   68 </span>  )
+<span class="lineno">   69 </span>
+<span class="lineno">   70 </span>----------------------------------------------------------------------------
+<span class="lineno">   71 </span>-- Types
+<span class="lineno">   72 </span>----------------------------------------------------------------------------
+<span class="lineno">   73 </span>
+<span class="lineno">   74 </span>-- | The shared agent environment — the @SSH_AUTH_SOCK@ / @SSH_AGENT_PID@
+<span class="lineno">   75 </span>-- values to forward to the untrusted git run (via the env-override seam on
+<span class="lineno">   76 </span>-- 'UntrustedIO' / the @-A@ flag on 'sshExecArgv'). Built once when the
+<span class="lineno">   77 </span>-- agent starts; reused across all ops for that repo.
+<span class="lineno">   78 </span>data SshAgentEnv = SshAgentEnv
+<span class="lineno">   79 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">saeAuthSock</span></span></span> :: String
+<span class="lineno">   80 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">saeAgentPid</span></span></span> :: String
+<span class="lineno">   81 </span>  }
+<span class="lineno">   82 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>-- | JSON codec for persistence (the agent registry serializes these to
+<span class="lineno">   85 </span>-- @~\/.seal\/state\/ssh-agents\/registry.json@). The values are non-secret
+<span class="lineno">   86 </span>-- (a socket path + PID); the key material lives only in the agent's memory.
+<span class="lineno">   87 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">ToJSON SshAgentEnv</span></span></span></span></span></span></span></span> where
+<span class="lineno">   88 </span>  <span class="decl"><span class="nottickedoff">toJSON env = object [ &quot;auth_sock&quot; .= saeAuthSock env</span>
+<span class="lineno">   89 </span><span class="spaces">                      </span><span class="nottickedoff">, &quot;agent_pid&quot; .= saeAgentPid env ]</span></span>
+<span class="lineno">   90 </span>
+<span class="lineno">   91 </span>instance <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">FromJSON SshAgentEnv</span></span></span></span> where
+<span class="lineno">   92 </span>  <span class="decl"><span class="istickedoff">parseJSON = withObject <span class="nottickedoff">&quot;SshAgentEnv&quot;</span> $ \o -&gt; do</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff">sock &lt;- o .: &quot;auth_sock&quot;</span>
+<span class="lineno">   94 </span><span class="spaces">    </span><span class="istickedoff">pid  &lt;- o .: &quot;agent_pid&quot;</span>
+<span class="lineno">   95 </span><span class="spaces">    </span><span class="istickedoff">pure SshAgentEnv { saeAuthSock = sock, saeAgentPid = pid }</span></span>
+<span class="lineno">   96 </span>
+<span class="lineno">   97 </span>-- | The capability seam. Each field is an IO action the clone/git opcode
+<span class="lineno">   98 </span>-- calls; the smart constructors wire the real or fake implementation.
+<span class="lineno">   99 </span>-- The constructor is NOT exported — only the smart constructors are.
+<span class="lineno">  100 </span>--
+<span class="lineno">  101 </span>-- The lifecycle is one-agent-per-repo:
+<span class="lineno">  102 </span>--   @sahStart@ (once per repo) → @sahAddKey@ (once per repo) → run.
+<span class="lineno">  103 </span>-- The agent process + key persist for the harness lifetime; @sahKill@
+<span class="lineno">  104 </span>-- is called at shutdown.
+<span class="lineno">  105 </span>data SshAgentHandle = SshAgentHandle
+<span class="lineno">  106 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">sahStart</span></span></span>      :: IO (Either Text SshAgentEnv)
+<span class="lineno">  107 </span>    -- ^ Start @ssh-agent -s@ (once per repo, lazily on first use). Parse
+<span class="lineno">  108 </span>    -- @SSH_AUTH_SOCK@ / @SSH_AGENT_PID@ from its stdout.
+<span class="lineno">  109 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sahAddKey</span></span></span>     :: SshAgentEnv -&gt; FilePath -&gt; ByteString -&gt; IO (Either Text ())
+<span class="lineno">  110 </span>    -- ^ @ssh-add &lt;keyfile&gt;@: the passphrase (the 'ByteString') is supplied
+<span class="lineno">  111 </span>    -- via an @SSH_ASKPASS@ helper script that reads it from the
+<span class="lineno">  112 </span>    -- @SEAL_ASKPASS_SECRET@ environment variable (no secret on disk). The
+<span class="lineno">  113 </span>    -- agent decrypts the encrypted keyfile into memory. Called once per
+<span class="lineno">  114 </span>    -- repo (when the agent is first started).
+<span class="lineno">  115 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">sahDeleteAll</span></span></span>  :: SshAgentEnv -&gt; IO ()
+<span class="lineno">  116 </span>    -- ^ @ssh-add -D@ — forget all keys. Not called per-op in the
+<span class="lineno">  117 </span>    -- one-agent-per-repo model; retained for fail-closed cleanup on
+<span class="lineno">  118 </span>    -- @sahAddKey@ failure.
+<span class="lineno">  119 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">sahKill</span></span></span>       :: SshAgentEnv -&gt; IO ()
+<span class="lineno">  120 </span>    -- ^ @ssh-agent -k@ — terminate the agent. Called once at harness
+<span class="lineno">  121 </span>    -- shutdown.
+<span class="lineno">  122 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sahGetAuthEnv</span></span></span> :: SshAgentEnv -&gt; [(String, String)]
+<span class="lineno">  123 </span>    -- ^ The @SSH_AUTH_SOCK@ / @SSH_AGENT_PID@ env to forward.
+<span class="lineno">  124 </span>  }
+<span class="lineno">  125 </span>
+<span class="lineno">  126 </span>----------------------------------------------------------------------------
+<span class="lineno">  127 </span>-- Helpers (render env extras, parse agent stdout)
+<span class="lineno">  128 </span>----------------------------------------------------------------------------
+<span class="lineno">  129 </span>
+<span class="lineno">  130 </span>-- | Render the env extras for forwarding to the untrusted git run.
+<span class="lineno">  131 </span>saeGetAuthEnv :: SshAgentEnv -&gt; [(String, String)]
+<span class="lineno">  132 </span><span class="decl"><span class="istickedoff">saeGetAuthEnv env =</span>
+<span class="lineno">  133 </span><span class="spaces">  </span><span class="istickedoff">[ (&quot;SSH_AUTH_SOCK&quot;, saeAuthSock env)</span>
+<span class="lineno">  134 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;SSH_AGENT_PID&quot;, saeAgentPid env)</span>
+<span class="lineno">  135 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  136 </span>
+<span class="lineno">  137 </span>-- | Parse @ssh-agent -s@ stdout for @SSH_AUTH_SOCK@ and @SSH_AGENT_PID@.
+<span class="lineno">  138 </span>parseAgentEnv :: String -&gt; Maybe SshAgentEnv
+<span class="lineno">  139 </span><span class="decl"><span class="nottickedoff">parseAgentEnv out = do</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="nottickedoff">sock &lt;- findAssign &quot;SSH_AUTH_SOCK&quot;</span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="nottickedoff">pid  &lt;- findAssign &quot;SSH_AGENT_PID&quot;</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="nottickedoff">Just SshAgentEnv { saeAuthSock = sock, saeAgentPid = pid }</span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  144 </span><span class="spaces">    </span><span class="nottickedoff">ls = lines out</span>
+<span class="lineno">  145 </span><span class="spaces">    </span><span class="nottickedoff">findAssign name =</span>
+<span class="lineno">  146 </span><span class="spaces">      </span><span class="nottickedoff">let prefix = name &lt;&gt; &quot;=&quot;</span>
+<span class="lineno">  147 </span><span class="spaces">      </span><span class="nottickedoff">in case filter (prefix `isPrefixOf`) ls of</span>
+<span class="lineno">  148 </span><span class="spaces">           </span><span class="nottickedoff">(l : _) -&gt; Just (takeWhile (/= ';') (drop (length prefix) l))</span>
+<span class="lineno">  149 </span><span class="spaces">           </span><span class="nottickedoff">[]      -&gt; Nothing</span></span>
+<span class="lineno">  150 </span>
+<span class="lineno">  151 </span>----------------------------------------------------------------------------
+<span class="lineno">  152 </span>-- Real implementation (spawns ssh-agent / ssh-add)
+<span class="lineno">  153 </span>----------------------------------------------------------------------------
+<span class="lineno">  154 </span>
+<span class="lineno">  155 </span>-- | The real @ssh-agent@ / @ssh-add@ implementation. Spawns a real agent
+<span class="lineno">  156 </span>-- process per repo (no @-t@ lifetime — the key persists for the harness
+<span class="lineno">  157 </span>-- lifetime). @sahAddKey@ loads the key once per repo using an env-var
+<span class="lineno">  158 </span>-- askpass helper (no secret on disk).
+<span class="lineno">  159 </span>mkRealSshAgentHandle :: SshAgentHandle
+<span class="lineno">  160 </span><span class="decl"><span class="nottickedoff">mkRealSshAgentHandle = SshAgentHandle</span>
+<span class="lineno">  161 </span><span class="spaces">  </span><span class="nottickedoff">{ sahStart = do</span>
+<span class="lineno">  162 </span><span class="spaces">      </span><span class="nottickedoff">let agentArgv = [&quot;ssh-agent&quot;, &quot;-s&quot;]</span>
+<span class="lineno">  163 </span><span class="spaces">      </span><span class="nottickedoff">eRes &lt;- try @IOError (readProcessCollect agentArgv &quot;&quot;)</span>
+<span class="lineno">  164 </span><span class="spaces">      </span><span class="nottickedoff">pure $ case eRes of</span>
+<span class="lineno">  165 </span><span class="spaces">        </span><span class="nottickedoff">Left _ioErr -&gt; Left &quot;ssh-agent: failed to start (unreachable)&quot;</span>
+<span class="lineno">  166 </span><span class="spaces">        </span><span class="nottickedoff">Right (ExitSuccess, out, _err) -&gt; case parseAgentEnv out of</span>
+<span class="lineno">  167 </span><span class="spaces">          </span><span class="nottickedoff">Nothing -&gt; Left &quot;ssh-agent: could not parse SSH_AUTH_SOCK/SSH_AGENT_PID&quot;</span>
+<span class="lineno">  168 </span><span class="spaces">          </span><span class="nottickedoff">Just env -&gt; Right env</span>
+<span class="lineno">  169 </span><span class="spaces">        </span><span class="nottickedoff">Right (ExitFailure _n, _out, _err) -&gt; Left &quot;ssh-agent: non-zero exit&quot;</span>
+<span class="lineno">  170 </span><span class="spaces">  </span><span class="nottickedoff">, sahAddKey = \env keyfile passphrase -&gt; do</span>
+<span class="lineno">  171 </span><span class="spaces">      </span><span class="nottickedoff">-- The askpass helper script contains NO secret — it reads the</span>
+<span class="lineno">  172 </span><span class="spaces">      </span><span class="nottickedoff">-- passphrase from the SEAL_ASKPASS_SECRET environment variable.</span>
+<span class="lineno">  173 </span><span class="spaces">      </span><span class="nottickedoff">-- The passphrase flows: Haskell memory → ssh-add's env → askpass</span>
+<span class="lineno">  174 </span><span class="spaces">      </span><span class="nottickedoff">-- helper's inherited env → stdout → ssh-add. Never touches disk.</span>
+<span class="lineno">  175 </span><span class="spaces">      </span><span class="nottickedoff">-- The script is written to a 0700 temp file, used once, then removed.</span>
+<span class="lineno">  176 </span><span class="spaces">      </span><span class="nottickedoff">(askpassPath, askpassCleanup) &lt;- writeAskpassHelper</span>
+<span class="lineno">  177 </span><span class="spaces">      </span><span class="nottickedoff">let addEnv =</span>
+<span class="lineno">  178 </span><span class="spaces">            </span><span class="nottickedoff">[ (&quot;SSH_ASKPASS&quot;, askpassPath)</span>
+<span class="lineno">  179 </span><span class="spaces">            </span><span class="nottickedoff">, (&quot;SSH_ASKPASS_REQUIRE&quot;, &quot;force&quot;)</span>
+<span class="lineno">  180 </span><span class="spaces">            </span><span class="nottickedoff">, (&quot;SEAL_ASKPASS_SECRET&quot;, T.unpack (TE.decodeUtf8Lenient passphrase))</span>
+<span class="lineno">  181 </span><span class="spaces">            </span><span class="nottickedoff">] ++ saeGetAuthEnv env</span>
+<span class="lineno">  182 </span><span class="spaces">      </span><span class="nottickedoff">eRes &lt;- try @IOError (runProcessEnv addEnv &quot;ssh-add&quot; [keyfile] &quot;&quot;)</span>
+<span class="lineno">  183 </span><span class="spaces">      </span><span class="nottickedoff">askpassCleanup</span>
+<span class="lineno">  184 </span><span class="spaces">      </span><span class="nottickedoff">pure $ case eRes of</span>
+<span class="lineno">  185 </span><span class="spaces">        </span><span class="nottickedoff">Left _ioErr -&gt; Left &quot;ssh-add: failed to start&quot;</span>
+<span class="lineno">  186 </span><span class="spaces">        </span><span class="nottickedoff">Right (ExitSuccess, _out, _err) -&gt; Right ()</span>
+<span class="lineno">  187 </span><span class="spaces">        </span><span class="nottickedoff">Right (ExitFailure _n, _out, err)</span>
+<span class="lineno">  188 </span><span class="spaces">          </span><span class="nottickedoff">| &quot;Enter passphrase&quot; `isInfixOf` T.unpack err -&gt;</span>
+<span class="lineno">  189 </span><span class="spaces">              </span><span class="nottickedoff">Left &quot;ssh-add: passphrase rejected (wrong passphrase?)&quot;</span>
+<span class="lineno">  190 </span><span class="spaces">          </span><span class="nottickedoff">| T.null err -&gt; Left &quot;ssh-add: non-zero exit&quot;</span>
+<span class="lineno">  191 </span><span class="spaces">          </span><span class="nottickedoff">| otherwise -&gt; Left (&quot;ssh-add: &quot; &lt;&gt; err)</span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="nottickedoff">, sahDeleteAll = \env -&gt; do</span>
+<span class="lineno">  193 </span><span class="spaces">      </span><span class="nottickedoff">_ &lt;- try @IOError (runProcessEnv (saeGetAuthEnv env) &quot;ssh-add&quot; [&quot;-D&quot;] &quot;&quot;)</span>
+<span class="lineno">  194 </span><span class="spaces">      </span><span class="nottickedoff">pure ()</span>
+<span class="lineno">  195 </span><span class="spaces">  </span><span class="nottickedoff">, sahKill = \env -&gt; do</span>
+<span class="lineno">  196 </span><span class="spaces">      </span><span class="nottickedoff">_ &lt;- try @IOError (runProcessEnv (saeGetAuthEnv env) &quot;ssh-agent&quot; [&quot;-k&quot;] &quot;&quot;)</span>
+<span class="lineno">  197 </span><span class="spaces">      </span><span class="nottickedoff">pure ()</span>
+<span class="lineno">  198 </span><span class="spaces">  </span><span class="nottickedoff">, sahGetAuthEnv = saeGetAuthEnv</span>
+<span class="lineno">  199 </span><span class="spaces">  </span><span class="nottickedoff">}</span></span>
+<span class="lineno">  200 </span>
+<span class="lineno">  201 </span>-- | The 'CreateProcess' for @ssh-agent -s@ (sahStart). Exposed for the
+<span class="lineno">  202 </span>-- FD-leak regression test (#88): @close_fds = True@ ensures ssh-agent does
+<span class="lineno">  203 </span>-- NOT inherit seal's TCP sockets (the WS stream port) + transcript file
+<span class="lineno">  204 </span>-- handles. Without this, a crashed seal leaves ssh-agent holding the
+<span class="lineno">  205 </span>-- gateway's ports hostage.
+<span class="lineno">  206 </span>agentCreateProcess :: [String] -&gt; CreateProcess
+<span class="lineno">  207 </span><span class="decl"><span class="istickedoff">agentCreateProcess argv =</span>
+<span class="lineno">  208 </span><span class="spaces">  </span><span class="istickedoff">case argv of</span>
+<span class="lineno">  209 </span><span class="spaces">    </span><span class="istickedoff">(p : as) -&gt; mkCloseFds (proc <span class="nottickedoff">p</span> <span class="nottickedoff">as</span>)</span>
+<span class="lineno">  210 </span><span class="spaces">    </span><span class="istickedoff">[]       -&gt; <span class="nottickedoff">error &quot;agentCreateProcess: empty argv (unreachable)&quot;</span></span>
+<span class="lineno">  211 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  212 </span><span class="spaces">    </span><span class="istickedoff">mkCloseFds cp = cp { close_fds = True }</span></span>
+<span class="lineno">  213 </span>
+<span class="lineno">  214 </span>-- | The 'CreateProcess' for @ssh-add@ (sahAddKey / sahDeleteAll).
+<span class="lineno">  215 </span>addKeyCreateProcess :: [(String, String)] -&gt; String -&gt; [String] -&gt; CreateProcess
+<span class="lineno">  216 </span><span class="decl"><span class="istickedoff">addKeyCreateProcess env program args =</span>
+<span class="lineno">  217 </span><span class="spaces">  </span><span class="istickedoff">(proc <span class="nottickedoff">program</span> <span class="nottickedoff">args</span>) { close_fds = True, std_in = <span class="nottickedoff">CreatePipe</span></span>
+<span class="lineno">  218 </span><span class="spaces">                      </span><span class="istickedoff">, std_out = <span class="nottickedoff">CreatePipe</span>, std_err = <span class="nottickedoff">CreatePipe</span></span>
+<span class="lineno">  219 </span><span class="spaces">                      </span><span class="istickedoff">, env = <span class="nottickedoff">Just env</span> }</span></span>
+<span class="lineno">  220 </span>
+<span class="lineno">  221 </span>-- | The 'CreateProcess' for @ssh-agent -k@ (sahKill).
+<span class="lineno">  222 </span>killCreateProcess :: [(String, String)] -&gt; CreateProcess
+<span class="lineno">  223 </span><span class="decl"><span class="istickedoff">killCreateProcess env =</span>
+<span class="lineno">  224 </span><span class="spaces">  </span><span class="istickedoff">(proc <span class="nottickedoff">&quot;ssh-agent&quot;</span> <span class="nottickedoff">[&quot;-k&quot;]</span>) { close_fds = True</span>
+<span class="lineno">  225 </span><span class="spaces">                             </span><span class="istickedoff">, std_in = <span class="nottickedoff">CreatePipe</span></span>
+<span class="lineno">  226 </span><span class="spaces">                             </span><span class="istickedoff">, std_out = <span class="nottickedoff">CreatePipe</span></span>
+<span class="lineno">  227 </span><span class="spaces">                             </span><span class="istickedoff">, std_err = <span class="nottickedoff">CreatePipe</span></span>
+<span class="lineno">  228 </span><span class="spaces">                             </span><span class="istickedoff">, env = <span class="nottickedoff">Just env</span> }</span></span>
+<span class="lineno">  229 </span>
+<span class="lineno">  230 </span>-- | Test-visible projections of the 'close_fds' field (the FD-leak
+<span class="lineno">  231 </span>-- regression test asserts these are 'True').
+<span class="lineno">  232 </span>agentCreateProcessCloseFds :: Bool
+<span class="lineno">  233 </span><span class="decl"><span class="istickedoff">agentCreateProcessCloseFds =</span>
+<span class="lineno">  234 </span><span class="spaces">  </span><span class="istickedoff">close_fds (agentCreateProcess [<span class="nottickedoff">&quot;ssh-agent&quot;</span>, <span class="nottickedoff">&quot;-s&quot;</span>])</span></span>
+<span class="lineno">  235 </span>
+<span class="lineno">  236 </span>addKeyCreateProcessCloseFds :: Bool
+<span class="lineno">  237 </span><span class="decl"><span class="istickedoff">addKeyCreateProcessCloseFds =</span>
+<span class="lineno">  238 </span><span class="spaces">  </span><span class="istickedoff">close_fds (addKeyCreateProcess <span class="nottickedoff">[]</span> <span class="nottickedoff">&quot;ssh-add&quot;</span> <span class="nottickedoff">[&quot;-D&quot;]</span>)</span></span>
+<span class="lineno">  239 </span>
+<span class="lineno">  240 </span>killCreateProcessCloseFds :: Bool
+<span class="lineno">  241 </span><span class="decl"><span class="istickedoff">killCreateProcessCloseFds = close_fds (killCreateProcess <span class="nottickedoff">[]</span>)</span></span>
+<span class="lineno">  242 </span>
+<span class="lineno">  243 </span>-- | Run a process with a given env + stdin 'ByteString', capturing
+<span class="lineno">  244 </span>-- stdout/stderr as 'Text'.
+<span class="lineno">  245 </span>runProcessEnv
+<span class="lineno">  246 </span>  :: [(String, String)] -&gt; String -&gt; [String] -&gt; ByteString
+<span class="lineno">  247 </span>  -&gt; IO (ExitCode, Text, Text)
+<span class="lineno">  248 </span><span class="decl"><span class="nottickedoff">runProcessEnv env program args stdinBytes = do</span>
+<span class="lineno">  249 </span><span class="spaces">  </span><span class="nottickedoff">let cp = addKeyCreateProcess env program args</span>
+<span class="lineno">  250 </span><span class="spaces">  </span><span class="nottickedoff">withCreateProcess cp $ \mIn mOut mErr ph -&gt; do</span>
+<span class="lineno">  251 </span><span class="spaces">    </span><span class="nottickedoff">case mIn of</span>
+<span class="lineno">  252 </span><span class="spaces">      </span><span class="nottickedoff">Just hIn -&gt; do</span>
+<span class="lineno">  253 </span><span class="spaces">        </span><span class="nottickedoff">BS.hPutStr hIn stdinBytes</span>
+<span class="lineno">  254 </span><span class="spaces">        </span><span class="nottickedoff">hFlush hIn</span>
+<span class="lineno">  255 </span><span class="spaces">        </span><span class="nottickedoff">hClose hIn</span>
+<span class="lineno">  256 </span><span class="spaces">      </span><span class="nottickedoff">Nothing -&gt; pure ()</span>
+<span class="lineno">  257 </span><span class="spaces">    </span><span class="nottickedoff">out &lt;- readHandle mOut</span>
+<span class="lineno">  258 </span><span class="spaces">    </span><span class="nottickedoff">err &lt;- readHandle mErr</span>
+<span class="lineno">  259 </span><span class="spaces">    </span><span class="nottickedoff">ec  &lt;- waitForProcess ph</span>
+<span class="lineno">  260 </span><span class="spaces">    </span><span class="nottickedoff">pure (ec, out, err)</span>
+<span class="lineno">  261 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  262 </span><span class="spaces">    </span><span class="nottickedoff">readHandle :: Maybe Handle -&gt; IO Text</span>
+<span class="lineno">  263 </span><span class="spaces">    </span><span class="nottickedoff">readHandle Nothing  = pure &quot;&quot;</span>
+<span class="lineno">  264 </span><span class="spaces">    </span><span class="nottickedoff">readHandle (Just h) = TE.decodeUtf8Lenient &lt;$&gt; BS.hGetContents h</span></span>
+<span class="lineno">  265 </span>
+<span class="lineno">  266 </span>-- | Run a process with inherited env + a 'String' stdin, capturing
+<span class="lineno">  267 </span>-- stdout/stderr as 'String' (used by 'sahStart' to parse the agent env).
+<span class="lineno">  268 </span>readProcessCollect :: [String] -&gt; String -&gt; IO (ExitCode, String, String)
+<span class="lineno">  269 </span><span class="decl"><span class="nottickedoff">readProcessCollect argv stdinStr =</span>
+<span class="lineno">  270 </span><span class="spaces">  </span><span class="nottickedoff">case argv of</span>
+<span class="lineno">  271 </span><span class="spaces">    </span><span class="nottickedoff">(_ : _) -&gt; readCreateProcessWithExitCode (agentCreateProcess argv) stdinStr</span>
+<span class="lineno">  272 </span><span class="spaces">    </span><span class="nottickedoff">[]       -&gt; error &quot;readProcessCollect: empty argv (unreachable)&quot;</span></span>
+<span class="lineno">  273 </span>
+<span class="lineno">  274 </span>----------------------------------------------------------------------------
+<span class="lineno">  275 </span>-- Askpass helper (generic script that reads passphrase from env var)
+<span class="lineno">  276 </span>----------------------------------------------------------------------------
+<span class="lineno">  277 </span>
+<span class="lineno">  278 </span>-- | Write a generic @SSH_ASKPASS@ helper script that reads the passphrase
+<span class="lineno">  279 </span>-- from the @SEAL_ASKPASS_SECRET@ environment variable. The script contains
+<span class="lineno">  280 </span>-- NO secret — only the env var *name*. It can be written to a temp file
+<span class="lineno">  281 </span>-- without violating the &quot;no secret on disk&quot; requirement. The temp file is
+<span class="lineno">  282 </span>-- 0700 (private), used once by @ssh-add@, then removed.
+<span class="lineno">  283 </span>writeAskpassHelper :: IO (FilePath, IO ())
+<span class="lineno">  284 </span><span class="decl"><span class="nottickedoff">writeAskpassHelper = do</span>
+<span class="lineno">  285 </span><span class="spaces">  </span><span class="nottickedoff">let script = &quot;#!/bin/sh\necho $SEAL_ASKPASS_SECRET\n&quot;</span>
+<span class="lineno">  286 </span><span class="spaces">  </span><span class="nottickedoff">(path, h) &lt;- openBinaryTempFile &quot;/tmp&quot; &quot;seal-askpass-&quot;</span>
+<span class="lineno">  287 </span><span class="spaces">  </span><span class="nottickedoff">BS.hPutStr h (TE.encodeUtf8 (T.pack script))</span>
+<span class="lineno">  288 </span><span class="spaces">  </span><span class="nottickedoff">hClose h</span>
+<span class="lineno">  289 </span><span class="spaces">  </span><span class="nottickedoff">setFileMode path 0o700</span>
+<span class="lineno">  290 </span><span class="spaces">  </span><span class="nottickedoff">let cleanup = do</span>
+<span class="lineno">  291 </span><span class="spaces">        </span><span class="nottickedoff">_ &lt;- try @IOError (removeFile path)</span>
+<span class="lineno">  292 </span><span class="spaces">        </span><span class="nottickedoff">pure ()</span>
+<span class="lineno">  293 </span><span class="spaces">  </span><span class="nottickedoff">pure (path, cleanup)</span></span>
+<span class="lineno">  294 </span>
+<span class="lineno">  295 </span> ----------------------------------------------------------------------------
+<span class="lineno">  296 </span>-- Fake (records calls in an IORef; no real process)
+<span class="lineno">  297 </span>----------------------------------------------------------------------------
+<span class="lineno">  298 </span>
+<span class="lineno">  299 </span>-- | A recorded fake call (for the per-repo scoping test — assert exactly one
+<span class="lineno">  300 </span>-- @SahStart@ + one @SahAddKey@ per repo; no per-op @SahDeleteAll@).
+<span class="lineno">  301 </span>data FakeAgentCall
+<span class="lineno">  302 </span>  = SahStart
+<span class="lineno">  303 </span>  | SahAddKey FilePath ByteString
+<span class="lineno">  304 </span>  | SahDeleteAll
+<span class="lineno">  305 </span>  | SahKill
+<span class="lineno">  306 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  307 </span>
+<span class="lineno">  308 </span>-- | A fake 'SshAgentHandle' that records every call into the 'IORef'
+<span class="lineno">  309 </span>-- (oldest-last) and returns a canned 'SshAgentEnv'. No real process is
+<span class="lineno">  310 </span>-- spawned.
+<span class="lineno">  311 </span>mkFakeSshAgentHandle :: IORef [FakeAgentCall] -&gt; SshAgentEnv -&gt; SshAgentHandle
+<span class="lineno">  312 </span><span class="decl"><span class="istickedoff">mkFakeSshAgentHandle ref cannedEnv = SshAgentHandle</span>
+<span class="lineno">  313 </span><span class="spaces">  </span><span class="istickedoff">{ sahStart = do</span>
+<span class="lineno">  314 </span><span class="spaces">      </span><span class="istickedoff">modifyIORef' ref (++ [SahStart])</span>
+<span class="lineno">  315 </span><span class="spaces">      </span><span class="istickedoff">pure (Right cannedEnv)</span>
+<span class="lineno">  316 </span><span class="spaces">  </span><span class="istickedoff">, sahAddKey = \_env keyfile pass -&gt; do</span>
+<span class="lineno">  317 </span><span class="spaces">      </span><span class="istickedoff">modifyIORef' ref (++ [SahAddKey keyfile pass])</span>
+<span class="lineno">  318 </span><span class="spaces">      </span><span class="istickedoff">pure (Right ())</span>
+<span class="lineno">  319 </span><span class="spaces">  </span><span class="istickedoff">, sahDeleteAll = <span class="nottickedoff">\_env -&gt; do</span></span>
+<span class="lineno">  320 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">modifyIORef' ref (++ [SahDeleteAll])</span></span>
+<span class="lineno">  321 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">pure ()</span></span>
+<span class="lineno">  322 </span><span class="spaces">  </span><span class="istickedoff">, sahKill = <span class="nottickedoff">\_env -&gt; do</span></span>
+<span class="lineno">  323 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">modifyIORef' ref (++ [SahKill])</span></span>
+<span class="lineno">  324 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">pure ()</span></span>
+<span class="lineno">  325 </span><span class="spaces">  </span><span class="istickedoff">, sahGetAuthEnv = saeGetAuthEnv</span>
+<span class="lineno">  326 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  327 </span>----------------------------------------------------------------------------
+<span class="lineno">  328 </span>-- Askpass for machine keys (B15)
+<span class="lineno">  329 </span>----------------------------------------------------------------------------
+<span class="lineno">  330 </span>
+<span class="lineno">  331 </span>-- | The persistent @SSH_ASKPASS@ helper for machine keys, and an idempotent
+<span class="lineno">  332 </span>-- writer for it.
+<span class="lineno">  333 </span>--
+<span class="lineno">  334 </span>-- Unlike the per-use helper in 'sahAddKey', this one has to outlive a single
+<span class="lineno">  335 </span>-- spawn: an encrypted @-i@ keyfile needs the askpass mechanism on EVERY @ssh@
+<span class="lineno">  336 </span>-- child that uses it, not once when an agent is loaded. Leaving it on disk is
+<span class="lineno">  337 </span>-- safe precisely because of what it does not contain — the script reads the
+<span class="lineno">  338 </span>-- passphrase out of @SEAL_ASKPASS_SECRET@ at run time, so the file is a
+<span class="lineno">  339 </span>-- two-line shell script with no secret in it. The passphrase itself is supplied
+<span class="lineno">  340 </span>-- per spawn from the vault.
+<span class="lineno">  341 </span>writeMachineAskpassHelper :: FilePath -&gt; IO ()
+<span class="lineno">  342 </span><span class="decl"><span class="istickedoff">writeMachineAskpassHelper path = do</span>
+<span class="lineno">  343 </span><span class="spaces">  </span><span class="istickedoff">createDirectoryIfMissing True (takeDirectory path)</span>
+<span class="lineno">  344 </span><span class="spaces">  </span><span class="istickedoff">BS.writeFile path (TE.encodeUtf8 (T.pack &quot;#!/bin/sh\necho $SEAL_ASKPASS_SECRET\n&quot;))</span>
+<span class="lineno">  345 </span><span class="spaces">  </span><span class="istickedoff">setFileMode path 0o700</span></span>
+<span class="lineno">  346 </span>
+<span class="lineno">  347 </span>-- | Whether this private key needs a passphrase to decrypt.
+<span class="lineno">  348 </span>--
+<span class="lineno">  349 </span>-- The machine resolver is pure and cannot stat or parse the key file, so a
+<span class="lineno">  350 </span>-- supplied @key@ is recorded without knowing whether a passphrase is stored for
+<span class="lineno">  351 </span>-- it. This probe lets the exec seam tell two otherwise identical states apart:
+<span class="lineno">  352 </span>-- an unencrypted key (no vault entry is expected; nothing is wrong) and an
+<span class="lineno">  353 </span>-- encrypted key whose passphrase has gone missing (a real dead end worth
+<span class="lineno">  354 </span>-- logging). Only a definite passphrase answer counts as encrypted, so a broken
+<span class="lineno">  355 </span>-- or unreadable file does not masquerade as one.
+<span class="lineno">  356 </span>keyFileNeedsPassphrase :: FilePath -&gt; IO Bool
+<span class="lineno">  357 </span><span class="decl"><span class="istickedoff">keyFileNeedsPassphrase path = do</span>
+<span class="lineno">  358 </span><span class="spaces">  </span><span class="istickedoff">eRes &lt;- try @IOError (readCreateProcessWithExitCode</span>
+<span class="lineno">  359 </span><span class="spaces">    </span><span class="istickedoff">(proc &quot;ssh-keygen&quot; [&quot;-y&quot;, &quot;-P&quot;, &quot;&quot;, &quot;-f&quot;, path]) &quot;&quot;)</span>
+<span class="lineno">  360 </span><span class="spaces">  </span><span class="istickedoff">pure $ case eRes of</span>
+<span class="lineno">  361 </span><span class="spaces">    </span><span class="istickedoff">Left _                       -&gt; <span class="nottickedoff">False</span></span>
+<span class="lineno">  362 </span><span class="spaces">    </span><span class="istickedoff">Right (ExitSuccess, _, _)    -&gt; False</span>
+<span class="lineno">  363 </span><span class="spaces">    </span><span class="istickedoff">Right (ExitFailure _, _, err) -&gt; &quot;passphrase&quot; `isInfixOf` err</span></span>
+<span class="lineno">  364 </span>
+<span class="lineno">  365 </span>-- | The public-key algorithm named in an OpenSSH private key file, without a
+<span class="lineno">  366 </span>-- passphrase and without a subprocess. The algorithm name is plaintext in the
+<span class="lineno">  367 </span>-- file even when the key material is encrypted: @openssh-key-v1\\0@, then the
+<span class="lineno">  368 </span>-- ciphername, kdfname, kdfoptions, nkeys, and the length-prefixed public-key
+<span class="lineno">  369 </span>-- blob whose first field is the algorithm name.
+<span class="lineno">  370 </span>--
+<span class="lineno">  371 </span>-- 'Nothing' for anything not in that format (a legacy PEM key, a truncated
+<span class="lineno">  372 </span>-- file, a non-key). 'Nothing' never warns: guessing on a parse failure is how a
+<span class="lineno">  373 </span>-- security warning becomes noise.
+<span class="lineno">  374 </span>--
+<span class="lineno">  375 </span>-- Deliberately NOT @ssh-keygen -y -P ''@: on an encrypted key with stdin held
+<span class="lineno">  376 </span>-- open it hangs (verified: exit 124 after 8s). This parse is bounded by
+<span class="lineno">  377 </span>-- construction.
+<span class="lineno">  378 </span>keyFileAlgorithm :: ByteString -&gt; Maybe Text
+<span class="lineno">  379 </span><span class="decl"><span class="istickedoff">keyFileAlgorithm bs = parseBlob bs &lt;|&gt; (decodePemArmor bs &gt;&gt;= parseBlob)</span>
+<span class="lineno">  380 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  381 </span><span class="spaces">    </span><span class="istickedoff">parseBlob raw = do</span>
+<span class="lineno">  382 </span><span class="spaces">      </span><span class="istickedoff">rest0 &lt;- BS.stripPrefix &quot;openssh-key-v1\0&quot; raw</span>
+<span class="lineno">  383 </span><span class="spaces">      </span><span class="istickedoff">(_, rest1) &lt;- getLenString rest0     -- ciphername</span>
+<span class="lineno">  384 </span><span class="spaces">      </span><span class="istickedoff">(_, rest2) &lt;- getLenString rest1     -- kdfname</span>
+<span class="lineno">  385 </span><span class="spaces">      </span><span class="istickedoff">(_, rest3) &lt;- getLenString rest2     -- kdfoptions</span>
+<span class="lineno">  386 </span><span class="spaces">      </span><span class="istickedoff">(_, rest4) &lt;- getWord32BE rest3      -- nkeys</span>
+<span class="lineno">  387 </span><span class="spaces">      </span><span class="istickedoff">(pubBlob, _) &lt;- getLenString rest4   -- public-key blob</span>
+<span class="lineno">  388 </span><span class="spaces">      </span><span class="istickedoff">(alg, _) &lt;- getLenString pubBlob     -- algorithm name</span>
+<span class="lineno">  389 </span><span class="spaces">      </span><span class="istickedoff">if <span class="tickonlyfalse">BS.null alg</span> then <span class="nottickedoff">Nothing</span> else either <span class="nottickedoff">(const Nothing)</span> Just (TE.decodeUtf8' alg)</span>
+<span class="lineno">  390 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  391 </span><span class="spaces">    </span><span class="istickedoff">-- On-disk OpenSSH private keys are PEM-armored base64 of the binary blob;</span>
+<span class="lineno">  392 </span><span class="spaces">    </span><span class="istickedoff">-- the raw form above is what the generator produces before armor. Accept</span>
+<span class="lineno">  393 </span><span class="spaces">    </span><span class="istickedoff">-- both so a real key file classifies.</span>
+<span class="lineno">  394 </span><span class="spaces">    </span><span class="istickedoff">decodePemArmor raw = do</span>
+<span class="lineno">  395 </span><span class="spaces">      </span><span class="istickedoff">body &lt;- pemBody raw</span>
+<span class="lineno">  396 </span><span class="spaces">      </span><span class="istickedoff">either <span class="nottickedoff">(const Nothing)</span> Just (B64.decode body)</span>
+<span class="lineno">  397 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  398 </span><span class="spaces">    </span><span class="istickedoff">pemBody raw = do</span>
+<span class="lineno">  399 </span><span class="spaces">      </span><span class="istickedoff">let ls = BC.lines raw</span>
+<span class="lineno">  400 </span><span class="spaces">      </span><span class="istickedoff">(_, afterBegin) &lt;- dropThroughBegin ls</span>
+<span class="lineno">  401 </span><span class="spaces">      </span><span class="istickedoff">let content = takeWhile (not . isEnd) afterBegin</span>
+<span class="lineno">  402 </span><span class="spaces">      </span><span class="istickedoff">if <span class="tickonlyfalse">null content</span> then <span class="nottickedoff">Nothing</span> else Just (BS.intercalate &quot;&quot; (map BC.strip content))</span>
+<span class="lineno">  403 </span><span class="spaces">      </span><span class="istickedoff">where</span>
+<span class="lineno">  404 </span><span class="spaces">        </span><span class="istickedoff">dropThroughBegin [] = Nothing</span>
+<span class="lineno">  405 </span><span class="spaces">        </span><span class="istickedoff">dropThroughBegin (l : rest)</span>
+<span class="lineno">  406 </span><span class="spaces">          </span><span class="istickedoff">| &quot;-----BEGIN OPENSSH PRIVATE KEY-----&quot; `BS.isPrefixOf` l = Just (<span class="nottickedoff">BS.empty</span>, rest)</span>
+<span class="lineno">  407 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = dropThroughBegin rest</span>
+<span class="lineno">  408 </span><span class="spaces">        </span><span class="istickedoff">isEnd l = &quot;-----END OPENSSH PRIVATE KEY-----&quot; `BS.isPrefixOf` l</span></span>
+<span class="lineno">  409 </span>
+<span class="lineno">  410 </span>-- | Read a big-endian Word32 and the rest of the input, or 'Nothing' if fewer
+<span class="lineno">  411 </span>-- than four bytes remain.
+<span class="lineno">  412 </span>getWord32BE :: ByteString -&gt; Maybe (Word32, ByteString)
+<span class="lineno">  413 </span><span class="decl"><span class="istickedoff">getWord32BE b</span>
+<span class="lineno">  414 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">BS.length b &lt; 4</span> = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  415 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  416 </span><span class="spaces">      </span><span class="istickedoff">let (h, t) = BS.splitAt 4 b</span>
+<span class="lineno">  417 </span><span class="spaces">          </span><span class="istickedoff">w = foldl' (\acc x -&gt; acc * 256 + fromIntegral x) (0 :: Word32) (BS.unpack h)</span>
+<span class="lineno">  418 </span><span class="spaces">      </span><span class="istickedoff">in Just (w, t)</span></span>
+<span class="lineno">  419 </span>
+<span class="lineno">  420 </span>-- | Read a length-prefixed byte string (OpenSSH @string@) and the rest.
+<span class="lineno">  421 </span>getLenString :: ByteString -&gt; Maybe (ByteString, ByteString)
+<span class="lineno">  422 </span><span class="decl"><span class="istickedoff">getLenString b = do</span>
+<span class="lineno">  423 </span><span class="spaces">  </span><span class="istickedoff">(n, rest) &lt;- getWord32BE b</span>
+<span class="lineno">  424 </span><span class="spaces">  </span><span class="istickedoff">let len = fromIntegral n</span>
+<span class="lineno">  425 </span><span class="spaces">  </span><span class="istickedoff">if BS.length rest &lt; len then Nothing else Just (BS.splitAt len rest)</span></span>
+<span class="lineno">  426 </span>
+<span class="lineno">  427 </span>-- | The environment entries that make @ssh@ consult the helper for an encrypted
+<span class="lineno">  428 </span>-- keyfile. Pure: the helper path is stable and the passphrase is supplied
+<span class="lineno">  429 </span>-- separately, so this can be computed where the subprocess is built.
+<span class="lineno">  430 </span>--
+<span class="lineno">  431 </span>-- @SSH_ASKPASS_REQUIRE=force@ makes ssh consult the helper even when it could
+<span class="lineno">  432 </span>-- read a terminal instead. On its own it is not enough: ssh still ignores
+<span class="lineno">  433 </span>-- @SSH_ASKPASS@ while @BatchMode=yes@ is set (observed on OpenSSH 9.6p1), so
+<span class="lineno">  434 </span>-- the caller must also turn batch mode off for a passphrase-armed spawn — see
+<span class="lineno">  435 </span>-- 'withMachineKeyRunner' in 'Seal.Session.Workdir'.
+<span class="lineno">  436 </span>askpassEnvFor :: FilePath -&gt; [(String, String)]
+<span class="lineno">  437 </span><span class="decl"><span class="istickedoff">askpassEnvFor helper =</span>
+<span class="lineno">  438 </span><span class="spaces">  </span><span class="istickedoff">[ (&quot;SSH_ASKPASS&quot;, <span class="nottickedoff">helper</span>)</span>
+<span class="lineno">  439 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;SSH_ASKPASS_REQUIRE&quot;, &quot;force&quot;)</span>
+<span class="lineno">  440 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  441 </span>
+<span class="lineno">  442 </span>-- | The secret half of the askpass environment: the passphrase, which the
+<span class="lineno">  443 </span>-- helper echoes. Kept separate from 'askpassEnvFor' so that the non-secret
+<span class="lineno">  444 </span>-- entries can be built in a pure function while the secret is only ever
+<span class="lineno">  445 </span>-- materialised at the moment of a spawn.
+<span class="lineno">  446 </span>askpassSecretEnv :: Text -&gt; [(String, String)]
+<span class="lineno">  447 </span><span class="decl"><span class="istickedoff">askpassSecretEnv passphrase = [(&quot;SEAL_ASKPASS_SECRET&quot;, T.unpack passphrase)]</span></span>
+
+</pre>
+</body>
+</html>

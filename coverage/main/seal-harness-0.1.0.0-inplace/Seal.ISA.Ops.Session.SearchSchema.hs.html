@@ -1,0 +1,539 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The SESSION_MANAGE @search@ input schema and its pure filter layer.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- This module exists so the search options have ONE definition. Before it,
+<span class="lineno">    5 </span>-- the opcode's schema was a flat bag of untyped properties and the only way
+<span class="lineno">    6 </span>-- to learn what a field meant was to read the handler. Now:
+<span class="lineno">    7 </span>--
+<span class="lineno">    8 </span>-- * 'searchInputProperties' is the schema fragment, and every default it
+<span class="lineno">    9 </span>--   names is the same constant the parser applies, so a documented default
+<span class="lineno">   10 </span>--   cannot drift from the real one.
+<span class="lineno">   11 </span>-- * 'parseSearchInput' turns a 'Value' into a 'SessionSearchInput' once, at
+<span class="lineno">   12 </span>--   the boundary; the rest of the opcode works with the typed record.
+<span class="lineno">   13 </span>-- * 'matchesFilters' is the metadata narrowing, exported pure so &quot;each
+<span class="lineno">   14 </span>--   filter narrows correctly&quot; is an id-set assertion rather than a string
+<span class="lineno">   15 </span>--   inspection.
+<span class="lineno">   16 </span>--
+<span class="lineno">   17 </span>-- Two policy decisions, stated once:
+<span class="lineno">   18 </span>--
+<span class="lineno">   19 </span>-- * __Reject versus clamp.__ @from@, @since@, @before@, @sessions@ and
+<span class="lineno">   20 </span>--   @archived@ REJECT a bad value; @limit@ CLAMPS. A clamped limit still
+<span class="lineno">   21 </span>--   expresses the caller's intent, but a rejected @from@ cannot silently
+<span class="lineno">   22 </span>--   widen to @any@ — a model that asked for human text and received
+<span class="lineno">   23 </span>--   assistant text under a filter it believes is human-only is exactly the
+<span class="lineno">   24 </span>--   requirements' DoD 2 failing.
+<span class="lineno">   25 </span>-- * __Dates are UTC days.__ The rendered @last active@ timestamps are UTC
+<span class="lineno">   26 </span>--   ('Seal.ISA.Ops.Session.renderSessionMeta'), so UTC is the only choice
+<span class="lineno">   27 </span>--   that lets the agent check a date against the timestamps it is reading.
+<span class="lineno">   28 </span>--   @since@ is inclusive of the day; @before@ is exclusive, so &quot;on or
+<span class="lineno">   29 </span>--   before X&quot; is asked for as @before: X+1 day@.
+<span class="lineno">   30 </span>--
+<span class="lineno">   31 </span>-- __The archived scope is NOT part of 'matchesFilters'.__ It cannot be: a
+<span class="lineno">   32 </span>-- session's archived state is a marker file, not a 'SessionMeta' field, so
+<span class="lineno">   33 </span>-- the only way to honour the scope is to enumerate the requested store in
+<span class="lineno">   34 </span>-- the first place. 'matchesFilters' therefore only receives metas the
+<span class="lineno">   35 </span>-- caller already scoped, and the &quot;@sessions@ versus @archived@&quot; interaction
+<span class="lineno">   36 </span>-- is enforced there. 'sfArchived' is deliberately absent rather than
+<span class="lineno">   37 </span>-- carried and ignored — a field that looks load-bearing and is not is how
+<span class="lineno">   38 </span>-- a filter silently stops filtering.
+<span class="lineno">   39 </span>module Seal.ISA.Ops.Session.SearchSchema
+<span class="lineno">   40 </span>  ( -- * Input
+<span class="lineno">   41 </span>    SessionSearchInput (..)
+<span class="lineno">   42 </span>  , ArchivedScope (..)
+<span class="lineno">   43 </span>  , parseSearchInput
+<span class="lineno">   44 </span>  , authorizeSearchInput
+<span class="lineno">   45 </span>    -- * Filters
+<span class="lineno">   46 </span>  , SearchFilters (..)
+<span class="lineno">   47 </span>  , defaultSearchFilters
+<span class="lineno">   48 </span>  , searchFiltersOf
+<span class="lineno">   49 </span>  , matchesFilters
+<span class="lineno">   50 </span>    -- * Schema
+<span class="lineno">   51 </span>  , searchInputProperties
+<span class="lineno">   52 </span>    -- * Limits and parsing
+<span class="lineno">   53 </span>  , searchLimitDefault
+<span class="lineno">   54 </span>  , searchLimitMax
+<span class="lineno">   55 </span>  , searchQueryMaxChars
+<span class="lineno">   56 </span>  , parseSearchDay
+<span class="lineno">   57 </span>    -- * Shared constants
+<span class="lineno">   58 </span>  , zeroTime
+<span class="lineno">   59 </span>  ) where
+<span class="lineno">   60 </span>
+<span class="lineno">   61 </span>import Data.Aeson (FromJSON (parseJSON), Object, Value (..), object, (.=))
+<span class="lineno">   62 </span>import Data.Aeson.Key (fromText)
+<span class="lineno">   63 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   64 </span>import Data.Aeson.Types (Pair, parseMaybe)
+<span class="lineno">   65 </span>import Data.Char (isDigit)
+<span class="lineno">   66 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   67 </span>import Data.Text (Text)
+<span class="lineno">   68 </span>import Data.Text qualified as T
+<span class="lineno">   69 </span>import Data.Time
+<span class="lineno">   70 </span>  ( Day, UTCTime (..), addDays, defaultTimeLocale, parseTimeM )
+<span class="lineno">   71 </span>
+<span class="lineno">   72 </span>import Seal.Agent.Def.Types (bareAgentDefIdText)
+<span class="lineno">   73 </span>import Seal.Core.Types (SessionId, mkSessionId)
+<span class="lineno">   74 </span>import Seal.Session.Meta (SessionMeta (..))
+<span class="lineno">   75 </span>import Seal.Session.Search (AuthorFilter (..))
+<span class="lineno">   76 </span>
+<span class="lineno">   77 </span>-- | The zero timestamp, for a synthesised record that has no real one.
+<span class="lineno">   78 </span>zeroTime :: UTCTime
+<span class="lineno">   79 </span><span class="decl"><span class="istickedoff">zeroTime = UTCTime (toEnum 0) 0</span></span>
+<span class="lineno">   80 </span>
+<span class="lineno">   81 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   82 </span>-- Limits
+<span class="lineno">   83 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   84 </span>
+<span class="lineno">   85 </span>-- | Result rows rendered when the caller does not say.
+<span class="lineno">   86 </span>searchLimitDefault :: Int
+<span class="lineno">   87 </span><span class="decl"><span class="istickedoff">searchLimitDefault = 20</span></span>
+<span class="lineno">   88 </span>
+<span class="lineno">   89 </span>-- | Hard ceiling on result rows. A row is a SESSION — a header plus up to
+<span class="lineno">   90 </span>-- three snippets — so this is already a large reply.
+<span class="lineno">   91 </span>searchLimitMax :: Int
+<span class="lineno">   92 </span><span class="decl"><span class="istickedoff">searchLimitMax = 50</span></span>
+<span class="lineno">   93 </span>
+<span class="lineno">   94 </span>-- | Cap on the query text. A multi-megabyte query makes each
+<span class="lineno">   95 </span>-- @toCaseFold@/@isInfixOf@ superlinear per block, so it is refused rather
+<span class="lineno">   96 </span>-- than quietly truncated.
+<span class="lineno">   97 </span>searchQueryMaxChars :: Int
+<span class="lineno">   98 </span><span class="decl"><span class="istickedoff">searchQueryMaxChars = 500</span></span>
+<span class="lineno">   99 </span>
+<span class="lineno">  100 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  101 </span>-- Archived scope
+<span class="lineno">  102 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  103 </span>
+<span class="lineno">  104 </span>-- | Which session store to enumerate.
+<span class="lineno">  105 </span>--
+<span class="lineno">  106 </span>-- The frozen requirement pins the NAME @archived@ and these three values, so
+<span class="lineno">  107 </span>-- the property accepts a string OR the legacy boolean: @handleList@ keeps
+<span class="lineno">  108 </span>-- reading the boolean unchanged, and only @search@ interprets either shape.
+<span class="lineno">  109 </span>-- Renaming the option would have been a scope change on an approved
+<span class="lineno">  110 </span>-- baseline.
+<span class="lineno">  111 </span>data ArchivedScope
+<span class="lineno">  112 </span>  = ArchivedActive
+<span class="lineno">  113 </span>  | ArchivedArchived
+<span class="lineno">  114 </span>  | ArchivedBoth
+<span class="lineno">  115 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  116 </span>
+<span class="lineno">  117 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  118 </span>-- Input
+<span class="lineno">  119 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  120 </span>
+<span class="lineno">  121 </span>-- | A parsed, validated search request.
+<span class="lineno">  122 </span>data SessionSearchInput = SessionSearchInput
+<span class="lineno">  123 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiQuery</span></span></span> :: !Text
+<span class="lineno">  124 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiFrom</span></span></span> :: !AuthorFilter
+<span class="lineno">  125 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiSessions</span></span></span> :: ![SessionId]
+<span class="lineno">  126 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiSessionsGiven</span></span></span> :: !Bool
+<span class="lineno">  127 </span>    -- ^ Distinguishes &quot;no @sessions@ restriction&quot; from &quot;the caller passed
+<span class="lineno">  128 </span>    -- @[]@&quot;, which selects nothing. Collapsing them would turn
+<span class="lineno">  129 </span>    -- @sessions: []@ into &quot;search everything&quot; — the opposite of the ask.
+<span class="lineno">  130 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiRepo</span></span></span> :: !(Maybe Text)
+<span class="lineno">  131 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiChannel</span></span></span> :: !(Maybe Text)
+<span class="lineno">  132 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiAgent</span></span></span> :: !(Maybe Text)
+<span class="lineno">  133 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiSince</span></span></span> :: !(Maybe UTCTime)
+<span class="lineno">  134 </span>    -- ^ UTC midnight of the named day, inclusive.
+<span class="lineno">  135 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiBefore</span></span></span> :: !(Maybe UTCTime)
+<span class="lineno">  136 </span>    -- ^ UTC midnight of the day AFTER the named day, exclusive — so the
+<span class="lineno">  137 </span>    -- named day is included.
+<span class="lineno">  138 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiArchived</span></span></span> :: !ArchivedScope
+<span class="lineno">  139 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiIncludeChildren</span></span></span> :: !Bool
+<span class="lineno">  140 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">ssiLimit</span></span></span> :: !Int
+<span class="lineno">  141 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  142 </span>
+<span class="lineno">  143 </span>-- | Parse and validate a search request.
+<span class="lineno">  144 </span>--
+<span class="lineno">  145 </span>-- Every 'Left' message names the field and the accepted shape, because the
+<span class="lineno">  146 </span>-- only consumer is a model choosing arguments.
+<span class="lineno">  147 </span>parseSearchInput :: Value -&gt; Either Text SessionSearchInput
+<span class="lineno">  148 </span><span class="decl"><span class="istickedoff">parseSearchInput v = do</span>
+<span class="lineno">  149 </span><span class="spaces">  </span><span class="istickedoff">q &lt;- queryField v</span>
+<span class="lineno">  150 </span><span class="spaces">  </span><span class="istickedoff">from' &lt;- parseFrom v</span>
+<span class="lineno">  151 </span><span class="spaces">  </span><span class="istickedoff">(sessions, sessionsGiven) &lt;- parseSessions v</span>
+<span class="lineno">  152 </span><span class="spaces">  </span><span class="istickedoff">since &lt;- parseDayField v &quot;since&quot;</span>
+<span class="lineno">  153 </span><span class="spaces">  </span><span class="istickedoff">before &lt;- parseDayField v &quot;before&quot;</span>
+<span class="lineno">  154 </span><span class="spaces">  </span><span class="istickedoff">archived &lt;- parseArchived v</span>
+<span class="lineno">  155 </span><span class="spaces">  </span><span class="istickedoff">repo &lt;- optionalField v &quot;repo&quot;</span>
+<span class="lineno">  156 </span><span class="spaces">  </span><span class="istickedoff">channel &lt;- optionalField v &quot;channel&quot;</span>
+<span class="lineno">  157 </span><span class="spaces">  </span><span class="istickedoff">agent &lt;- optionalField v &quot;agent&quot;</span>
+<span class="lineno">  158 </span><span class="spaces">  </span><span class="istickedoff">includeChildren &lt;- optionalField v &quot;include_children&quot;</span>
+<span class="lineno">  159 </span><span class="spaces">  </span><span class="istickedoff">limit &lt;- optionalField v &quot;limit&quot;</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">pure SessionSearchInput</span>
+<span class="lineno">  161 </span><span class="spaces">    </span><span class="istickedoff">{ ssiQuery = q</span>
+<span class="lineno">  162 </span><span class="spaces">    </span><span class="istickedoff">, ssiFrom = from'</span>
+<span class="lineno">  163 </span><span class="spaces">    </span><span class="istickedoff">, ssiSessions = sessions</span>
+<span class="lineno">  164 </span><span class="spaces">    </span><span class="istickedoff">, ssiSessionsGiven = sessionsGiven</span>
+<span class="lineno">  165 </span><span class="spaces">    </span><span class="istickedoff">, ssiRepo = repo</span>
+<span class="lineno">  166 </span><span class="spaces">    </span><span class="istickedoff">, ssiChannel = channel</span>
+<span class="lineno">  167 </span><span class="spaces">    </span><span class="istickedoff">, ssiAgent = agent</span>
+<span class="lineno">  168 </span><span class="spaces">    </span><span class="istickedoff">, ssiSince = since</span>
+<span class="lineno">  169 </span><span class="spaces">    </span><span class="istickedoff">, ssiBefore = fmap (\(UTCTime d _) -&gt; UTCTime (addDays 1 d) 0) before</span>
+<span class="lineno">  170 </span><span class="spaces">    </span><span class="istickedoff">, ssiArchived = archived</span>
+<span class="lineno">  171 </span><span class="spaces">    </span><span class="istickedoff">, ssiIncludeChildren = includeChildren == Just True</span>
+<span class="lineno">  172 </span><span class="spaces">    </span><span class="istickedoff">, ssiLimit = clampLimit limit</span>
+<span class="lineno">  173 </span><span class="spaces">    </span><span class="istickedoff">}</span></span>
+<span class="lineno">  174 </span>
+<span class="lineno">  175 </span>-- | Authorize-time validation. Separate from the parse so the gate runs
+<span class="lineno">  176 </span>-- before any work happens.
+<span class="lineno">  177 </span>authorizeSearchInput :: Value -&gt; Either Text ()
+<span class="lineno">  178 </span><span class="decl"><span class="istickedoff">authorizeSearchInput v = do</span>
+<span class="lineno">  179 </span><span class="spaces">  </span><span class="istickedoff">si &lt;- parseSearchInput v</span>
+<span class="lineno">  180 </span><span class="spaces">  </span><span class="istickedoff">if T.length (ssiQuery si) &gt; searchQueryMaxChars</span>
+<span class="lineno">  181 </span><span class="spaces">    </span><span class="istickedoff">then Left <span class="nottickedoff">(&quot;search: query is longer than &quot;</span></span>
+<span class="lineno">  182 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.pack (show searchQueryMaxChars)</span></span>
+<span class="lineno">  183 </span><span class="spaces">                </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; characters; use a shorter phrase&quot;)</span></span>
+<span class="lineno">  184 </span><span class="spaces">    </span><span class="istickedoff">else Right ()</span></span>
+<span class="lineno">  185 </span>
+<span class="lineno">  186 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  187 </span>-- Field parsers
+<span class="lineno">  188 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  189 </span>
+<span class="lineno">  190 </span>queryField :: Value -&gt; Either Text Text
+<span class="lineno">  191 </span><span class="decl"><span class="istickedoff">queryField v = do</span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="istickedoff">mq &lt;- optionalField v &quot;query&quot;</span>
+<span class="lineno">  193 </span><span class="spaces">  </span><span class="istickedoff">case mq of</span>
+<span class="lineno">  194 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Left &quot;search requires {query:string}&quot;</span>
+<span class="lineno">  195 </span><span class="spaces">    </span><span class="istickedoff">Just t</span>
+<span class="lineno">  196 </span><span class="spaces">      </span><span class="istickedoff">| T.null (T.strip t) -&gt; Left <span class="nottickedoff">&quot;search: query is empty&quot;</span></span>
+<span class="lineno">  197 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; Right (T.strip t)</span></span>
+<span class="lineno">  198 </span>
+<span class="lineno">  199 </span>-- | @user@, @assistant@ or @any@. An unknown value REJECTS rather than
+<span class="lineno">  200 </span>-- defaulting — see the module header.
+<span class="lineno">  201 </span>parseFrom :: Value -&gt; Either Text AuthorFilter
+<span class="lineno">  202 </span><span class="decl"><span class="istickedoff">parseFrom v = do</span>
+<span class="lineno">  203 </span><span class="spaces">  </span><span class="istickedoff">mf &lt;- optionalField v &quot;from&quot;</span>
+<span class="lineno">  204 </span><span class="spaces">  </span><span class="istickedoff">case mf of</span>
+<span class="lineno">  205 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Right FilterAny</span>
+<span class="lineno">  206 </span><span class="spaces">    </span><span class="istickedoff">Just (&quot;user&quot; :: Text) -&gt; Right FilterUser</span>
+<span class="lineno">  207 </span><span class="spaces">    </span><span class="istickedoff">Just &quot;assistant&quot; -&gt; Right FilterAssistant</span>
+<span class="lineno">  208 </span><span class="spaces">    </span><span class="istickedoff">Just &quot;any&quot; -&gt; Right FilterAny</span>
+<span class="lineno">  209 </span><span class="spaces">    </span><span class="istickedoff">Just other -&gt; Left <span class="nottickedoff">(&quot;search: unknown from=&quot; &lt;&gt; other</span></span>
+<span class="lineno">  210 </span><span class="spaces">                         </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; (accepted: user, assistant, any)&quot;)</span></span></span>
+<span class="lineno">  211 </span>
+<span class="lineno">  212 </span>-- | The @sessions@ id list and whether it was given at all.
+<span class="lineno">  213 </span>parseSessions :: Value -&gt; Either Text ([SessionId], Bool)
+<span class="lineno">  214 </span><span class="decl"><span class="istickedoff">parseSessions v = case lookupKey v &quot;sessions&quot; of</span>
+<span class="lineno">  215 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; Right ([], False)</span>
+<span class="lineno">  216 </span><span class="spaces">  </span><span class="istickedoff">Just (Array _) -&gt; do</span>
+<span class="lineno">  217 </span><span class="spaces">    </span><span class="istickedoff">ms &lt;- optionalField v &quot;sessions&quot;</span>
+<span class="lineno">  218 </span><span class="spaces">    </span><span class="istickedoff">case (ms :: Maybe [Text]) of</span>
+<span class="lineno">  219 </span><span class="spaces">      </span><span class="istickedoff">Just ts -&gt; do</span>
+<span class="lineno">  220 </span><span class="spaces">        </span><span class="istickedoff">sids &lt;- mapM toSid ts</span>
+<span class="lineno">  221 </span><span class="spaces">        </span><span class="istickedoff">pure (sids, True)</span>
+<span class="lineno">  222 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Left (&quot;search: sessions must be an array of strings (got &quot;</span></span>
+<span class="lineno">  223 </span><span class="spaces">                        </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; describeValue (fromMaybe Null (lookupKey v &quot;sessions&quot;))</span></span>
+<span class="lineno">  224 </span><span class="spaces">                        </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;)&quot;)</span></span>
+<span class="lineno">  225 </span><span class="spaces">  </span><span class="istickedoff">Just other -&gt; Left <span class="nottickedoff">(&quot;search: sessions must be an array of strings (got &quot;</span></span>
+<span class="lineno">  226 </span><span class="spaces">                       </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; describeValue other &lt;&gt; &quot;)&quot;)</span></span>
+<span class="lineno">  227 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  228 </span><span class="spaces">    </span><span class="istickedoff">toSid t = case mkSessionId (T.strip t) of</span>
+<span class="lineno">  229 </span><span class="spaces">      </span><span class="istickedoff">Right sid -&gt; Right sid</span>
+<span class="lineno">  230 </span><span class="spaces">      </span><span class="istickedoff">Left e -&gt; Left <span class="nottickedoff">(&quot;search: malformed session id &quot; &lt;&gt; T.pack (show t)</span></span>
+<span class="lineno">  231 </span><span class="spaces">                       </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;: &quot; &lt;&gt; e)</span></span></span>
+<span class="lineno">  232 </span>
+<span class="lineno">  233 </span>-- | @since@/@before@ as a @YYYY-MM-DD@ day, returned as UTC midnight.
+<span class="lineno">  234 </span>parseDayField :: Value -&gt; Text -&gt; Either Text (Maybe UTCTime)
+<span class="lineno">  235 </span><span class="decl"><span class="istickedoff">parseDayField v key = do</span>
+<span class="lineno">  236 </span><span class="spaces">  </span><span class="istickedoff">mt &lt;- optionalField v key</span>
+<span class="lineno">  237 </span><span class="spaces">  </span><span class="istickedoff">case mt of</span>
+<span class="lineno">  238 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Right Nothing</span>
+<span class="lineno">  239 </span><span class="spaces">    </span><span class="istickedoff">Just t -&gt; case parseSearchDay t of</span>
+<span class="lineno">  240 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; Left <span class="nottickedoff">(&quot;search: &quot; &lt;&gt; key &lt;&gt; &quot;=&quot; &lt;&gt; t</span></span>
+<span class="lineno">  241 </span><span class="spaces">                        </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; is not a date; use YYYY-MM-DD (UTC day boundaries)&quot;)</span></span>
+<span class="lineno">  242 </span><span class="spaces">      </span><span class="istickedoff">Just d -&gt; Right (Just (UTCTime d 0))</span></span>
+<span class="lineno">  243 </span>
+<span class="lineno">  244 </span>-- | Parse @YYYY-MM-DD@ into a 'Day'.
+<span class="lineno">  245 </span>--
+<span class="lineno">  246 </span>-- The shape is checked first so a bare number or a full datetime is
+<span class="lineno">  247 </span>-- rejected rather than half-parsed, and 'parseTimeM' returns 'Nothing' on a
+<span class="lineno">  248 </span>-- bad date instead of throwing.
+<span class="lineno">  249 </span>parseSearchDay :: Text -&gt; Maybe Day
+<span class="lineno">  250 </span><span class="decl"><span class="istickedoff">parseSearchDay t</span>
+<span class="lineno">  251 </span><span class="spaces">  </span><span class="istickedoff">| not (validDayShape t) = Nothing</span>
+<span class="lineno">  252 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = parseTimeM True <span class="nottickedoff">defaultTimeLocale</span> &quot;%Y-%m-%d&quot; (T.unpack t)</span></span>
+<span class="lineno">  253 </span>
+<span class="lineno">  254 </span>-- | Exactly @dddd-dd-dd@.
+<span class="lineno">  255 </span>validDayShape :: Text -&gt; Bool
+<span class="lineno">  256 </span><span class="decl"><span class="istickedoff">validDayShape t =</span>
+<span class="lineno">  257 </span><span class="spaces">  </span><span class="istickedoff">let s = T.unpack t</span>
+<span class="lineno">  258 </span><span class="spaces">  </span><span class="istickedoff">in length s == 10</span>
+<span class="lineno">  259 </span><span class="spaces">       </span><span class="istickedoff">&amp;&amp; all isDigit (take 4 s)</span>
+<span class="lineno">  260 </span><span class="spaces">       </span><span class="istickedoff">&amp;&amp; s !! 4 == '-'</span>
+<span class="lineno">  261 </span><span class="spaces">       </span><span class="istickedoff">&amp;&amp; all isDigit (take 2 (drop 5 s))</span>
+<span class="lineno">  262 </span><span class="spaces">       </span><span class="istickedoff">&amp;&amp; s !! 7 == '-'</span>
+<span class="lineno">  263 </span><span class="spaces">       </span><span class="istickedoff">&amp;&amp; all isDigit (drop 8 s)</span></span>
+<span class="lineno">  264 </span>
+<span class="lineno">  265 </span>-- | @archived@ as a string or the legacy boolean.
+<span class="lineno">  266 </span>-- | @archived@ accepts a string OR the legacy boolean, so it is inspected
+<span class="lineno">  267 </span>-- raw: 'optionalField' would insist on one type.
+<span class="lineno">  268 </span>parseArchived :: Value -&gt; Either Text ArchivedScope
+<span class="lineno">  269 </span><span class="decl"><span class="istickedoff">parseArchived v = case lookupKey v &quot;archived&quot; of</span>
+<span class="lineno">  270 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; Right ArchivedActive</span>
+<span class="lineno">  271 </span><span class="spaces">  </span><span class="istickedoff">Just (String t) -&gt; case t of</span>
+<span class="lineno">  272 </span><span class="spaces">    </span><span class="istickedoff">&quot;active&quot; -&gt; Right ArchivedActive</span>
+<span class="lineno">  273 </span><span class="spaces">    </span><span class="istickedoff">&quot;archived&quot; -&gt; Right ArchivedArchived</span>
+<span class="lineno">  274 </span><span class="spaces">    </span><span class="istickedoff">&quot;both&quot; -&gt; Right ArchivedBoth</span>
+<span class="lineno">  275 </span><span class="spaces">    </span><span class="istickedoff">other -&gt; Left <span class="nottickedoff">(&quot;search: unknown archived=&quot; &lt;&gt; other</span></span>
+<span class="lineno">  276 </span><span class="spaces">                    </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; (accepted: active, archived, both)&quot;)</span></span>
+<span class="lineno">  277 </span><span class="spaces">  </span><span class="istickedoff">Just (Bool True) -&gt; Right ArchivedArchived</span>
+<span class="lineno">  278 </span><span class="spaces">  </span><span class="istickedoff">Just (Bool False) -&gt; Right ArchivedActive</span>
+<span class="lineno">  279 </span><span class="spaces">  </span><span class="istickedoff">Just other -&gt; Left <span class="nottickedoff">(&quot;search: archived must be a string &quot;</span></span>
+<span class="lineno">  280 </span><span class="spaces">                       </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;(active|archived|both) or a boolean (got &quot;</span></span>
+<span class="lineno">  281 </span><span class="spaces">                       </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; describeValue other &lt;&gt; &quot;)&quot;)</span></span></span>
+<span class="lineno">  282 </span>
+<span class="lineno">  283 </span>clampLimit :: Maybe Int -&gt; Int
+<span class="lineno">  284 </span><span class="decl"><span class="istickedoff">clampLimit Nothing = searchLimitDefault</span>
+<span class="lineno">  285 </span><span class="spaces"></span><span class="istickedoff">clampLimit (Just n) = max 1 (min searchLimitMax n)</span></span>
+<span class="lineno">  286 </span>
+<span class="lineno">  287 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  288 </span>-- Filters
+<span class="lineno">  289 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  290 </span>
+<span class="lineno">  291 </span>-- | The pure narrowing predicate's inputs. See the module header for why
+<span class="lineno">  292 </span>-- the archived scope is not among them.
+<span class="lineno">  293 </span>data SearchFilters = SearchFilters
+<span class="lineno">  294 </span>  { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">sfFrom</span></span></span> :: !AuthorFilter
+<span class="lineno">  295 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sfSessions</span></span></span> :: ![SessionId]
+<span class="lineno">  296 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sfSessionsGiven</span></span></span> :: !Bool
+<span class="lineno">  297 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sfRepo</span></span></span> :: !(Maybe Text)
+<span class="lineno">  298 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sfChannel</span></span></span> :: !(Maybe Text)
+<span class="lineno">  299 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sfAgent</span></span></span> :: !(Maybe Text)
+<span class="lineno">  300 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sfSince</span></span></span> :: !(Maybe UTCTime)
+<span class="lineno">  301 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sfBefore</span></span></span> :: !(Maybe UTCTime)
+<span class="lineno">  302 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">sfIncludeChildren</span></span></span> :: !Bool
+<span class="lineno">  303 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  304 </span>
+<span class="lineno">  305 </span>-- | No narrowing at all.
+<span class="lineno">  306 </span>defaultSearchFilters :: SearchFilters
+<span class="lineno">  307 </span><span class="decl"><span class="istickedoff">defaultSearchFilters = SearchFilters</span>
+<span class="lineno">  308 </span><span class="spaces">  </span><span class="istickedoff">{ sfFrom = FilterAny</span>
+<span class="lineno">  309 </span><span class="spaces">  </span><span class="istickedoff">, sfSessions = []</span>
+<span class="lineno">  310 </span><span class="spaces">  </span><span class="istickedoff">, sfSessionsGiven = False</span>
+<span class="lineno">  311 </span><span class="spaces">  </span><span class="istickedoff">, sfRepo = Nothing</span>
+<span class="lineno">  312 </span><span class="spaces">  </span><span class="istickedoff">, sfChannel = Nothing</span>
+<span class="lineno">  313 </span><span class="spaces">  </span><span class="istickedoff">, sfAgent = Nothing</span>
+<span class="lineno">  314 </span><span class="spaces">  </span><span class="istickedoff">, sfSince = Nothing</span>
+<span class="lineno">  315 </span><span class="spaces">  </span><span class="istickedoff">, sfBefore = Nothing</span>
+<span class="lineno">  316 </span><span class="spaces">  </span><span class="istickedoff">, sfIncludeChildren = False</span>
+<span class="lineno">  317 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  318 </span>
+<span class="lineno">  319 </span>-- | Project a parsed input onto the filter predicate.
+<span class="lineno">  320 </span>searchFiltersOf :: SessionSearchInput -&gt; SearchFilters
+<span class="lineno">  321 </span><span class="decl"><span class="istickedoff">searchFiltersOf si = SearchFilters</span>
+<span class="lineno">  322 </span><span class="spaces">  </span><span class="istickedoff">{ sfFrom = ssiFrom si</span>
+<span class="lineno">  323 </span><span class="spaces">  </span><span class="istickedoff">, sfSessions = ssiSessions si</span>
+<span class="lineno">  324 </span><span class="spaces">  </span><span class="istickedoff">, sfSessionsGiven = ssiSessionsGiven si</span>
+<span class="lineno">  325 </span><span class="spaces">  </span><span class="istickedoff">, sfRepo = ssiRepo si</span>
+<span class="lineno">  326 </span><span class="spaces">  </span><span class="istickedoff">, sfChannel = ssiChannel si</span>
+<span class="lineno">  327 </span><span class="spaces">  </span><span class="istickedoff">, sfAgent = ssiAgent si</span>
+<span class="lineno">  328 </span><span class="spaces">  </span><span class="istickedoff">, sfSince = ssiSince si</span>
+<span class="lineno">  329 </span><span class="spaces">  </span><span class="istickedoff">, sfBefore = ssiBefore si</span>
+<span class="lineno">  330 </span><span class="spaces">  </span><span class="istickedoff">, sfIncludeChildren = ssiIncludeChildren si</span>
+<span class="lineno">  331 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  332 </span>
+<span class="lineno">  333 </span>-- | Does this session survive the caller's filters?
+<span class="lineno">  334 </span>--
+<span class="lineno">  335 </span>-- The @lineage@ is subtracted HERE rather than later, so a session named
+<span class="lineno">  336 </span>-- explicitly in @sessions@ is still excluded when it is the caller or an
+<span class="lineno">  337 </span>-- ancestor: @sessions@ NARROWS, it never widens.
+<span class="lineno">  338 </span>--
+<span class="lineno">  339 </span>-- A child session is identified by its parent link and is excluded unless
+<span class="lineno">  340 </span>-- @include_children@ is set (the requirements' DoD 10 as a default). Its
+<span class="lineno">  341 </span>-- metadata also carries @smAgent = Nothing@ and @smDescription = Nothing@,
+<span class="lineno">  342 </span>-- so the agent filter can never match one — stated rather than silently
+<span class="lineno">  343 </span>-- impossible.
+<span class="lineno">  344 </span>matchesFilters :: [SessionId] -&gt; SearchFilters -&gt; SessionMeta -&gt; Bool
+<span class="lineno">  345 </span><span class="decl"><span class="istickedoff">matchesFilters lineage f m =</span>
+<span class="lineno">  346 </span><span class="spaces">  </span><span class="istickedoff">smId m `notElem` lineage</span>
+<span class="lineno">  347 </span><span class="spaces">  </span><span class="istickedoff">&amp;&amp; childOk</span>
+<span class="lineno">  348 </span><span class="spaces">  </span><span class="istickedoff">&amp;&amp; sessionsOk</span>
+<span class="lineno">  349 </span><span class="spaces">  </span><span class="istickedoff">&amp;&amp; repoOk</span>
+<span class="lineno">  350 </span><span class="spaces">  </span><span class="istickedoff">&amp;&amp; channelOk</span>
+<span class="lineno">  351 </span><span class="spaces">  </span><span class="istickedoff">&amp;&amp; agentOk</span>
+<span class="lineno">  352 </span><span class="spaces">  </span><span class="istickedoff">&amp;&amp; sinceOk</span>
+<span class="lineno">  353 </span><span class="spaces">  </span><span class="istickedoff">&amp;&amp; beforeOk</span>
+<span class="lineno">  354 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  355 </span><span class="spaces">    </span><span class="istickedoff">childOk = sfIncludeChildren f || isTopLevel m</span>
+<span class="lineno">  356 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  357 </span><span class="spaces">    </span><span class="istickedoff">sessionsOk</span>
+<span class="lineno">  358 </span><span class="spaces">      </span><span class="istickedoff">| not (sfSessionsGiven f) = True</span>
+<span class="lineno">  359 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = smId m `elem` sfSessions f</span>
+<span class="lineno">  360 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  361 </span><span class="spaces">    </span><span class="istickedoff">repoOk = case sfRepo f of</span>
+<span class="lineno">  362 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; True</span>
+<span class="lineno">  363 </span><span class="spaces">      </span><span class="istickedoff">Just needle -&gt;</span>
+<span class="lineno">  364 </span><span class="spaces">        </span><span class="istickedoff">T.toCaseFold needle `T.isInfixOf`</span>
+<span class="lineno">  365 </span><span class="spaces">          </span><span class="istickedoff">T.toCaseFold (fromMaybe &quot;&quot; (smRepoUrl m))</span>
+<span class="lineno">  366 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  367 </span><span class="spaces">    </span><span class="istickedoff">channelOk = case sfChannel f of</span>
+<span class="lineno">  368 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; True</span>
+<span class="lineno">  369 </span><span class="spaces">      </span><span class="istickedoff">Just needle -&gt; T.toCaseFold needle == T.toCaseFold (smChannel m)</span>
+<span class="lineno">  370 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  371 </span><span class="spaces">    </span><span class="istickedoff">agentOk = case sfAgent f of</span>
+<span class="lineno">  372 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; True</span>
+<span class="lineno">  373 </span><span class="spaces">      </span><span class="istickedoff">Just needle -&gt; case smAgent m of</span>
+<span class="lineno">  374 </span><span class="spaces">        </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">False</span></span>
+<span class="lineno">  375 </span><span class="spaces">        </span><span class="istickedoff">Just aid -&gt; T.toCaseFold needle == T.toCaseFold (bareAgentDefIdText aid)</span>
+<span class="lineno">  376 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  377 </span><span class="spaces">    </span><span class="istickedoff">sinceOk = case sfSince f of</span>
+<span class="lineno">  378 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; True</span>
+<span class="lineno">  379 </span><span class="spaces">      </span><span class="istickedoff">Just t -&gt; smLastActive m &gt;= t</span>
+<span class="lineno">  380 </span><span class="spaces"></span><span class="istickedoff"></span>
+<span class="lineno">  381 </span><span class="spaces">    </span><span class="istickedoff">beforeOk = case sfBefore f of</span>
+<span class="lineno">  382 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; True</span>
+<span class="lineno">  383 </span><span class="spaces">      </span><span class="istickedoff">Just t -&gt; smLastActive m &lt; t</span></span>
+<span class="lineno">  384 </span>
+<span class="lineno">  385 </span>isTopLevel :: SessionMeta -&gt; Bool
+<span class="lineno">  386 </span><span class="decl"><span class="istickedoff">isTopLevel m = case smParent m of</span>
+<span class="lineno">  387 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; True</span>
+<span class="lineno">  388 </span><span class="spaces">  </span><span class="istickedoff">Just _ -&gt; False</span></span>
+<span class="lineno">  389 </span>
+<span class="lineno">  390 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  391 </span>-- Schema
+<span class="lineno">  392 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  393 </span>
+<span class="lineno">  394 </span>-- | The @search@-specific schema properties, as pairs so the consolidated
+<span class="lineno">  395 </span>-- opcode can splice them into its own object.
+<span class="lineno">  396 </span>searchInputProperties :: [Pair]
+<span class="lineno">  397 </span><span class="decl"><span class="istickedoff">searchInputProperties =</span>
+<span class="lineno">  398 </span><span class="spaces">  </span><span class="istickedoff">[ fromText &quot;from&quot; .= object</span>
+<span class="lineno">  399 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;string&quot; :: Text)</span>
+<span class="lineno">  400 </span><span class="spaces">      </span><span class="istickedoff">, &quot;enum&quot; .= ([&quot;user&quot;, &quot;assistant&quot;, &quot;any&quot;] :: [Text])</span>
+<span class="lineno">  401 </span><span class="spaces">      </span><span class="istickedoff">, &quot;description&quot; .= (T.concat</span>
+<span class="lineno">  402 </span><span class="spaces">          </span><span class="istickedoff">[ &quot;Which authors to search (search). user = text a HUMAN TYPED — &quot;</span>
+<span class="lineno">  403 </span><span class="spaces">          </span><span class="istickedoff">, &quot;excludes assistant prose, tool calls and results, thinking, and &quot;</span>
+<span class="lineno">  404 </span><span class="spaces">          </span><span class="istickedoff">, &quot;harness-injected notices. assistant = the assistant's prose &quot;</span>
+<span class="lineno">  405 </span><span class="spaces">          </span><span class="istickedoff">, &quot;only. any = everything. Default: any. An unknown value is &quot;</span>
+<span class="lineno">  406 </span><span class="spaces">          </span><span class="istickedoff">, &quot;REJECTED, not defaulted.&quot; ] :: Text)</span>
+<span class="lineno">  407 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  408 </span><span class="spaces">  </span><span class="istickedoff">, fromText &quot;sessions&quot; .= object</span>
+<span class="lineno">  409 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;array&quot; :: Text)</span>
+<span class="lineno">  410 </span><span class="spaces">      </span><span class="istickedoff">, &quot;items&quot; .= object [&quot;type&quot; .= (&quot;string&quot; :: Text)]</span>
+<span class="lineno">  411 </span><span class="spaces">      </span><span class="istickedoff">, &quot;description&quot; .= (&quot;Restrict to these exact session ids (search). &quot;</span>
+<span class="lineno">  412 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;Narrows only, never widens: a session in this session's &quot;</span>
+<span class="lineno">  413 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;lineage stays excluded, and a child id still needs &quot;</span>
+<span class="lineno">  414 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;include_children. [] selects no sessions.&quot; :: Text)</span>
+<span class="lineno">  415 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  416 </span><span class="spaces">  </span><span class="istickedoff">, fromText &quot;repo&quot; .= object</span>
+<span class="lineno">  417 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;string&quot; :: Text)</span>
+<span class="lineno">  418 </span><span class="spaces">      </span><span class="istickedoff">, &quot;description&quot; .= (&quot;Case-insensitive SUBSTRING of the session's repo &quot;</span>
+<span class="lineno">  419 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;URL (search) — not a glob.&quot; :: Text)</span>
+<span class="lineno">  420 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  421 </span><span class="spaces">  </span><span class="istickedoff">, fromText &quot;channel&quot; .= object</span>
+<span class="lineno">  422 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;string&quot; :: Text)</span>
+<span class="lineno">  423 </span><span class="spaces">      </span><span class="istickedoff">, &quot;description&quot; .= (&quot;Exact, case-insensitive channel (search): &quot;</span>
+<span class="lineno">  424 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;cli|web|telegram|signal|api|agent|cron. An open set, because &quot;</span>
+<span class="lineno">  425 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;delegation uses agent and cron uses cron.&quot; :: Text)</span>
+<span class="lineno">  426 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  427 </span><span class="spaces">  </span><span class="istickedoff">, fromText &quot;agent&quot; .= object</span>
+<span class="lineno">  428 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;string&quot; :: Text)</span>
+<span class="lineno">  429 </span><span class="spaces">      </span><span class="istickedoff">, &quot;description&quot; .= (&quot;Agent def id bound to the session (search), bare &quot;</span>
+<span class="lineno">  430 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;or repo-qualified.&quot; :: Text)</span>
+<span class="lineno">  431 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  432 </span><span class="spaces">  </span><span class="istickedoff">, fromText &quot;since&quot; .= object</span>
+<span class="lineno">  433 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;string&quot; :: Text)</span>
+<span class="lineno">  434 </span><span class="spaces">      </span><span class="istickedoff">, &quot;description&quot; .= (&quot;YYYY-MM-DD only (search). Sessions active ON OR &quot;</span>
+<span class="lineno">  435 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;AFTER UTC midnight of that day. A malformed date is REJECTED.&quot; :: Text)</span>
+<span class="lineno">  436 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  437 </span><span class="spaces">  </span><span class="istickedoff">, fromText &quot;before&quot; .= object</span>
+<span class="lineno">  438 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;string&quot; :: Text)</span>
+<span class="lineno">  439 </span><span class="spaces">      </span><span class="istickedoff">, &quot;description&quot; .= (&quot;YYYY-MM-DD only (search). Sessions active BEFORE &quot;</span>
+<span class="lineno">  440 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;UTC midnight of that day — to include a day, pass the next &quot;</span>
+<span class="lineno">  441 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;day. A malformed date is REJECTED.&quot; :: Text)</span>
+<span class="lineno">  442 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  443 </span><span class="spaces">  </span><span class="istickedoff">, fromText &quot;archived&quot; .= object</span>
+<span class="lineno">  444 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;string&quot; :: Text)</span>
+<span class="lineno">  445 </span><span class="spaces">      </span><span class="istickedoff">, &quot;enum&quot; .= ([&quot;active&quot;, &quot;archived&quot;, &quot;both&quot;] :: [Text])</span>
+<span class="lineno">  446 </span><span class="spaces">      </span><span class="istickedoff">, &quot;description&quot; .= (&quot;Search scope (search): active (default) = live &quot;</span>
+<span class="lineno">  447 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;sessions, archived = archived only, both = both. Also accepts &quot;</span>
+<span class="lineno">  448 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;the legacy boolean: true = archived, false = active. For &quot;</span>
+<span class="lineno">  449 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;list it stays boolean: true = archived sessions.&quot; :: Text)</span>
+<span class="lineno">  450 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  451 </span><span class="spaces">  </span><span class="istickedoff">, fromText &quot;include_children&quot; .= object</span>
+<span class="lineno">  452 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;boolean&quot; :: Text)</span>
+<span class="lineno">  453 </span><span class="spaces">      </span><span class="istickedoff">, &quot;description&quot; .= (&quot;Include sub-agent (child) transcripts (search). &quot;</span>
+<span class="lineno">  454 </span><span class="spaces">          </span><span class="istickedoff">&lt;&gt; &quot;Default: false.&quot; :: Text)</span>
+<span class="lineno">  455 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  456 </span><span class="spaces">  </span><span class="istickedoff">, fromText &quot;limit&quot; .= object</span>
+<span class="lineno">  457 </span><span class="spaces">      </span><span class="istickedoff">[ &quot;type&quot; .= (&quot;integer&quot; :: Text)</span>
+<span class="lineno">  458 </span><span class="spaces">      </span><span class="istickedoff">, &quot;description&quot; .= (T.concat</span>
+<span class="lineno">  459 </span><span class="spaces">          </span><span class="istickedoff">[ &quot;Max result SESSIONS to list (search); each row is a header plus &quot;</span>
+<span class="lineno">  460 </span><span class="spaces">          </span><span class="istickedoff">, &quot;up to 3 snippets. Default: &quot;, T.pack (show searchLimitDefault)</span>
+<span class="lineno">  461 </span><span class="spaces">          </span><span class="istickedoff">, &quot;, max: &quot;, T.pack (show searchLimitMax), &quot;, clamped. For get it &quot;</span>
+<span class="lineno">  462 </span><span class="spaces">          </span><span class="istickedoff">, &quot;is max messages: default 50, max 200.&quot; ] :: Text)</span>
+<span class="lineno">  463 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  464 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  465 </span>
+<span class="lineno">  466 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  467 </span>-- Small JSON helpers
+<span class="lineno">  468 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  469 </span>
+<span class="lineno">  470 </span>-- | Read a field as @Just value@ when present and correctly typed,
+<span class="lineno">  471 </span>-- @Nothing@ when absent, and a 'Left' when present with the WRONG TYPE.
+<span class="lineno">  472 </span>--
+<span class="lineno">  473 </span>-- The three-way split is the whole point. Collapsing &quot;malformed&quot; into
+<span class="lineno">  474 </span>-- &quot;absent&quot; silently widens a search: @sessions: &quot;&lt;id&gt;&quot;@ would become &quot;no
+<span class="lineno">  475 </span>-- sessions restriction&quot; (the entire store) and @from: 5@ would become
+<span class="lineno">  476 </span>-- @any@. Both are the opposite of what was asked, and neither is visible in
+<span class="lineno">  477 </span>-- the reply.
+<span class="lineno">  478 </span>optionalField :: FromJSON a =&gt; Value -&gt; Text -&gt; Either Text (Maybe a)
+<span class="lineno">  479 </span><span class="decl"><span class="istickedoff">optionalField v key =</span>
+<span class="lineno">  480 </span><span class="spaces">  </span><span class="istickedoff">case lookupKey v key of</span>
+<span class="lineno">  481 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; Right Nothing</span>
+<span class="lineno">  482 </span><span class="spaces">    </span><span class="istickedoff">Just raw -&gt; case parseMaybe parseJSON raw of</span>
+<span class="lineno">  483 </span><span class="spaces">      </span><span class="istickedoff">Just x -&gt; Right (Just x)</span>
+<span class="lineno">  484 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; Left <span class="nottickedoff">(&quot;search: &quot; &lt;&gt; key &lt;&gt; &quot; must be &quot;</span></span>
+<span class="lineno">  485 </span><span class="spaces">                        </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; expectedShape key &lt;&gt; &quot; (got &quot; &lt;&gt; describeValue raw &lt;&gt; &quot;)&quot;)</span></span></span>
+<span class="lineno">  486 </span>
+<span class="lineno">  487 </span>-- | The raw 'Value' for a key, or 'Nothing' when the key is absent.
+<span class="lineno">  488 </span>lookupKey :: Value -&gt; Text -&gt; Maybe Value
+<span class="lineno">  489 </span><span class="decl"><span class="istickedoff">lookupKey v key =</span>
+<span class="lineno">  490 </span><span class="spaces">  </span><span class="istickedoff">case v of</span>
+<span class="lineno">  491 </span><span class="spaces">    </span><span class="istickedoff">Object o -&gt; lookupObjectKey o key</span>
+<span class="lineno">  492 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  493 </span>
+<span class="lineno">  494 </span>lookupObjectKey :: Object -&gt; Text -&gt; Maybe Value
+<span class="lineno">  495 </span><span class="decl"><span class="istickedoff">lookupObjectKey o key = KeyMap.lookup (fromText key) o</span></span>
+<span class="lineno">  496 </span>
+<span class="lineno">  497 </span>-- | The shape a field expects, for an actionable error message.
+<span class="lineno">  498 </span>expectedShape :: Text -&gt; Text
+<span class="lineno">  499 </span><span class="decl"><span class="nottickedoff">expectedShape key</span>
+<span class="lineno">  500 </span><span class="spaces">  </span><span class="nottickedoff">| key == &quot;include_children&quot; = &quot;a boolean&quot;</span>
+<span class="lineno">  501 </span><span class="spaces">  </span><span class="nottickedoff">| key == &quot;limit&quot; = &quot;an integer&quot;</span>
+<span class="lineno">  502 </span><span class="spaces">  </span><span class="nottickedoff">| key == &quot;sessions&quot; = &quot;an array of strings&quot;</span>
+<span class="lineno">  503 </span><span class="spaces">  </span><span class="nottickedoff">| key `elem` [&quot;from&quot;, &quot;archived&quot;, &quot;repo&quot;, &quot;channel&quot;, &quot;agent&quot;, &quot;since&quot;, &quot;before&quot;]</span>
+<span class="lineno">  504 </span><span class="spaces">  </span><span class="nottickedoff">= &quot;a string&quot;</span>
+<span class="lineno">  505 </span><span class="spaces">  </span><span class="nottickedoff">| otherwise = &quot;the documented type&quot;</span></span>
+<span class="lineno">  506 </span>
+<span class="lineno">  507 </span>-- | A short description of what was actually supplied.
+<span class="lineno">  508 </span>describeValue :: Value -&gt; Text
+<span class="lineno">  509 </span><span class="decl"><span class="nottickedoff">describeValue val = case val of</span>
+<span class="lineno">  510 </span><span class="spaces">  </span><span class="nottickedoff">String _ -&gt; &quot;a string&quot;</span>
+<span class="lineno">  511 </span><span class="spaces">  </span><span class="nottickedoff">Number _ -&gt; &quot;a number&quot;</span>
+<span class="lineno">  512 </span><span class="spaces">  </span><span class="nottickedoff">Bool _ -&gt; &quot;a boolean&quot;</span>
+<span class="lineno">  513 </span><span class="spaces">  </span><span class="nottickedoff">Array _ -&gt; &quot;an array&quot;</span>
+<span class="lineno">  514 </span><span class="spaces">  </span><span class="nottickedoff">Object _ -&gt; &quot;an object&quot;</span>
+<span class="lineno">  515 </span><span class="spaces">  </span><span class="nottickedoff">Null -&gt; &quot;null&quot;</span></span>
+<span class="lineno">  516 </span>
+
+</pre>
+</body>
+</html>

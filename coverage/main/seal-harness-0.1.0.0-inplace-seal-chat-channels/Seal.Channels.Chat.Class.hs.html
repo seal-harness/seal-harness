@@ -1,0 +1,245 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | The 'ChatChannel' type class — the seam a chat channel implements to
+<span class="lineno">    3 </span>-- be wired into the generic loop ('Seal.Channels.Chat.Loop'). Each method
+<span class="lineno">    4 </span>-- is an 'IO' action so the type is uniform between real and mock variants.
+<span class="lineno">    5 </span>--
+<span class="lineno">    6 </span>-- The class is minimal: receive from the platform, send to the platform,
+<span class="lineno">    7 </span>-- send with a returned message id (for editing), edit a message, and a
+<span class="lineno">    8 </span>-- label. The generic loop handles all routing, session tracking, WS
+<span class="lineno">    9 </span>-- streaming, and ASK_HUMAN through the gateway API.
+<span class="lineno">   10 </span>--
+<span class="lineno">   11 </span>-- Optional methods ('ccSendWithOptions', 'ccAnswerCallback',
+<span class="lineno">   12 </span>-- 'ccEditReplyMarkup', 'ccLastChatId') have default no-op / 'Nothing'
+<span class="lineno">   13 </span>-- implementations so channels that don't support inline keyboards (Signal,
+<span class="lineno">   14 </span>-- mock) fall back to the text-based question rendering.
+<span class="lineno">   15 </span>module Seal.Channels.Chat.Class
+<span class="lineno">   16 </span>  ( ChatChannel (..)
+<span class="lineno">   17 </span>  , ChunkUnit (..)
+<span class="lineno">   18 </span>  , QuestionOption (..)
+<span class="lineno">   19 </span>  , ProgressStyle (..)
+<span class="lineno">   20 </span>  ) where
+<span class="lineno">   21 </span>
+<span class="lineno">   22 </span>import Data.ByteString (ByteString)
+<span class="lineno">   23 </span>import Data.Text (Text)
+<span class="lineno">   24 </span>
+<span class="lineno">   25 </span>import Seal.Channels.Chat.Types (InboundMessage, ChatMessageId, ReceivedAttachment)
+<span class="lineno">   26 </span>
+<span class="lineno">   27 </span>-- | How the loop renders a turn's progress on the platform.
+<span class="lineno">   28 </span>--
+<span class="lineno">   29 </span>-- 'PsSeparateMessages' (the default) is the long-standing behaviour: each
+<span class="lineno">   30 </span>-- text segment and each tool call becomes its own message. 'PsSingleBubble'
+<span class="lineno">   31 </span>-- creates one message per turn and edits it in place, so a turn produces a
+<span class="lineno">   32 </span>-- single notification instead of one per tool call.
+<span class="lineno">   33 </span>--
+<span class="lineno">   34 </span>-- Deliberately opt-in per channel: it depends on the platform's edit support
+<span class="lineno">   35 </span>-- being reliable in practice. Signal and Telegram both opt in; every other
+<span class="lineno">   36 </span>-- channel keeps the default.
+<span class="lineno">   37 </span>data ProgressStyle
+<span class="lineno">   38 </span>  = PsSeparateMessages
+<span class="lineno">   39 </span>  | PsSingleBubble
+<span class="lineno">   40 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   41 </span>
+<span class="lineno">   42 </span>-- | The unit a platform expresses its maximum message length in.
+<span class="lineno">   43 </span>--
+<span class="lineno">   44 </span>-- This is not cosmetic. Signal's limit is a byte budget (it inlines the first
+<span class="lineno">   45 </span>-- ~2048 /utf-8 bytes/ and moves the rest to an attachment), while Telegram's
+<span class="lineno">   46 </span>-- 4096 is measured in /utf-16 code units/. Counting code points — 'T.length' —
+<span class="lineno">   47 </span>-- is correct for neither: an emoji is 4 bytes and 2 UTF-16 units but a single
+<span class="lineno">   48 </span>-- code point. Chunking a multi-byte message by code-point count silently
+<span class="lineno">   49 </span>-- overruns the platform's real limit and the tail gets truncated or demoted to
+<span class="lineno">   50 </span>-- an attachment.
+<span class="lineno">   51 </span>--
+<span class="lineno">   52 </span>-- Lives here rather than in &quot;Seal.Channels.Chat.Bubble&quot; so the 'ChatChannel'
+<span class="lineno">   53 </span>-- class can name it without an import cycle ('Bubble' already imports this
+<span class="lineno">   54 </span>-- module).
+<span class="lineno">   55 </span>data ChunkUnit
+<span class="lineno">   56 </span>  = ChunkUtf8Bytes
+<span class="lineno">   57 </span>  | ChunkUtf16Units
+<span class="lineno">   58 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   59 </span>
+<span class="lineno">   60 </span>-- | One discrete choice offered alongside an ASK_HUMAN question. Mirrors
+<span class="lineno">   61 </span>-- 'Seal.Handles.AskReply.QuestionOption' but lives in the chat-channel
+<span class="lineno">   62 </span>-- package (no dependency on server internals). The label is the value
+<span class="lineno">   63 </span>-- returned when the human picks this choice; the description is a one-line
+<span class="lineno">   64 </span>-- explanation shown alongside the button.
+<span class="lineno">   65 </span>data QuestionOption = QuestionOption
+<span class="lineno">   66 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">qoLabel</span></span></span>       :: !Text
+<span class="lineno">   67 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">qoDescription</span></span></span> :: !Text
+<span class="lineno">   68 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   69 </span>
+<span class="lineno">   70 </span>-- | The seam a chat channel implements. Each method is an 'IO' action.
+<span class="lineno">   71 </span>class ChatChannel c where
+<span class="lineno">   72 </span>  -- | Receive one inbound message from the platform. Returns 'Nothing' on
+<span class="lineno">   73 </span>  -- EOF (the platform connection closed + inbox drained).
+<span class="lineno">   74 </span>  ccReceive :: c -&gt; IO (Maybe InboundMessage)
+<span class="lineno">   75 </span>
+<span class="lineno">   76 </span>  -- | Send a message to the platform (plain text, no returned id).
+<span class="lineno">   77 </span>  ccSend :: c -&gt; Text -&gt; IO ()
+<span class="lineno">   78 </span>
+<span class="lineno">   79 </span>  -- | Send a message and return its platform id (for later editing via
+<span class="lineno">   80 </span>  -- 'ccEditMessage'). 'Nothing' if the send failed or the platform doesn't
+<span class="lineno">   81 </span>  -- support message ids.
+<span class="lineno">   82 </span>  ccSendWithId :: c -&gt; Text -&gt; IO (Maybe ChatMessageId)
+<span class="lineno">   83 </span>
+<span class="lineno">   84 </span>  -- | Edit a previously sent message: message id, new content. Returns
+<span class="lineno">   85 </span>  -- 'True' on success, 'False' on failure (or unsupported).
+<span class="lineno">   86 </span>  ccEditMessage :: c -&gt; ChatMessageId -&gt; Text -&gt; IO Bool
+<span class="lineno">   87 </span>
+<span class="lineno">   88 </span>  -- | Send a message that must NOT raise a platform notification, returning
+<span class="lineno">   89 </span>  -- its id so it can be edited later. Used for a turn's progress bubble: the
+<span class="lineno">   90 </span>  -- progress should be visible without pinging the human.
+<span class="lineno">   91 </span>  --
+<span class="lineno">   92 </span>  -- 'Nothing' means the platform cannot send silently, or the send failed; the
+<span class="lineno">   93 </span>  -- loop then falls back to 'ccSendWithId' (which notifies) so progress is
+<span class="lineno">   94 </span>  -- never lost. Default: 'ccSendWithId' — i.e. a channel that cannot send
+<span class="lineno">   95 </span>  -- silently keeps today's behaviour exactly.
+<span class="lineno">   96 </span>  --
+<span class="lineno">   97 </span>  -- Deliberately NOT used for @ASK_HUMAN@ (or any message that must reach the
+<span class="lineno">   98 </span>  -- human): those always use the notifying path.
+<span class="lineno">   99 </span>  ccSendWithIdSilently :: c -&gt; Text -&gt; IO (Maybe ChatMessageId)
+<span class="lineno">  100 </span>  <span class="decl"><span class="nottickedoff">ccSendWithIdSilently c t = ccSendWithId c t</span></span>
+<span class="lineno">  101 </span>
+<span class="lineno">  102 </span>  -- | The channel's label (e.g. @&quot;signal&quot;@, @&quot;telegram&quot;@).
+<span class="lineno">  103 </span>  ccLabel :: c -&gt; Text
+<span class="lineno">  104 </span>
+<span class="lineno">  105 </span>  -- | Whether the channel supports progressive message editing (streaming
+<span class="lineno">  106 </span>  -- text bubbles). Only consulted by the @PsSeparateMessages@ style - a
+<span class="lineno">  107 </span>  -- @PsSingleBubble@ channel always edits, so this is inert for Signal and
+<span class="lineno">  108 </span>  -- Telegram. Default: 'True' (most channels support editing).
+<span class="lineno">  109 </span>  ccSupportsStreaming :: c -&gt; Bool
+<span class="lineno">  110 </span>  <span class="decl"><span class="istickedoff">ccSupportsStreaming _ = True</span></span>
+<span class="lineno">  111 </span>
+<span class="lineno">  112 </span>  -- | How to render a turn's progress. Default 'PsSeparateMessages' — the
+<span class="lineno">  113 </span>  -- long-standing one-message-per-segment/tool behaviour — so a channel is
+<span class="lineno">  114 </span>  -- unaffected unless it explicitly opts in.
+<span class="lineno">  115 </span>  ccProgressStyle :: c -&gt; ProgressStyle
+<span class="lineno">  116 </span>  <span class="decl"><span class="istickedoff">ccProgressStyle _ = PsSeparateMessages</span></span>
+<span class="lineno">  117 </span>
+<span class="lineno">  118 </span>  -- | The platform's maximum message length in codepoints, when it has one.
+<span class="lineno">  119 </span>  -- Used by 'PsSingleBubble' to stop live-editing a bubble that has outgrown
+<span class="lineno">  120 </span>  -- a single message and fall back to chunked sends. 'Nothing' (the default)
+<span class="lineno">  121 </span>  -- means no known limit. The loop is polymorphic in the channel, so the
+<span class="lineno">  122 </span>  -- limit has to be reachable through the class rather than from a
+<span class="lineno">  123 </span>  -- channel-specific record field.
+<span class="lineno">  124 </span>  ccChunkLimit :: c -&gt; Maybe Int
+<span class="lineno">  125 </span>  <span class="decl"><span class="nottickedoff">ccChunkLimit _ = Nothing</span></span>
+<span class="lineno">  126 </span>
+<span class="lineno">  127 </span>  -- | The unit 'ccChunkLimit' is expressed in. Only consulted by the chunked
+<span class="lineno">  128 </span>  -- send path ('Seal.Channels.Chat.Bubble.chunkMessage').
+<span class="lineno">  129 </span>  --
+<span class="lineno">  130 </span>  -- Defaults to 'ChunkUtf8Bytes', the stricter of the two: a byte budget
+<span class="lineno">  131 </span>  -- never overruns a platform that actually counts UTF-16 units only for
+<span class="lineno">  132 </span>  -- characters outside the BMP, whereas counting code points overruns both.
+<span class="lineno">  133 </span>  -- A channel whose documented limit is in code units should say so, because
+<span class="lineno">  134 </span>  -- a byte budget then splits earlier than it needs to.
+<span class="lineno">  135 </span>  ccChunkUnit :: c -&gt; ChunkUnit
+<span class="lineno">  136 </span>  <span class="decl"><span class="nottickedoff">ccChunkUnit _ = ChunkUtf8Bytes</span></span>
+<span class="lineno">  137 </span>
+<span class="lineno">  138 </span>  -- | Minimum milliseconds between live edits of a turn's single progress
+<span class="lineno">  139 </span>  -- bubble. Both edit sources (streaming frames and tool calls) share one
+<span class="lineno">  140 </span>  -- bucket, so a turn cannot exceed one edit per interval.
+<span class="lineno">  141 </span>  --
+<span class="lineno">  142 </span>  -- Defaults to 'spcEditIntervalMs' of the streaming config (1500 ms), i.e.
+<span class="lineno">  143 </span>  -- the same cadence the separate-messages style already uses - so this is
+<span class="lineno">  144 </span>  -- not a second, drift-prone constant. It exists because that style's
+<span class="lineno">  145 </span>  -- 'shouldEdit' is an @||@: its 80-codepoint branch forces an edit on every
+<span class="lineno">  146 </span>  -- frame once the accumulator passes the threshold, which is unbounded. The
+<span class="lineno">  147 </span>  -- single-bubble path needs an interval-only gate.
+<span class="lineno">  148 </span>  --
+<span class="lineno">  149 </span>  -- Only consulted by 'PsSingleBubble'. The @idle@ closing edit is never
+<span class="lineno">  150 </span>  -- gated, so a turn always ends on its final content.
+<span class="lineno">  151 </span>  ccEditIntervalMs :: c -&gt; Int
+<span class="lineno">  152 </span>  <span class="decl"><span class="istickedoff">ccEditIntervalMs _ = 1500</span></span>
+<span class="lineno">  153 </span>
+<span class="lineno">  154 </span>  -- | Send a question with multiple-choice options as an inline keyboard
+<span class="lineno">  155 </span>  -- (one button per option). The @askIdPrefix@ is the 8-hex prefix of the
+<span class="lineno">  156 </span>  -- ask id — the channel embeds it in the callback_data
+<span class="lineno">  157 </span>  -- (@\&quot;&lt;prefix&gt;:&lt;index&gt;\&quot;@) so the loop can tie a button tap back to the
+<span class="lineno">  158 </span>  -- specific pending question. The body carries the full question + option
+<span class="lineno">  159 </span>  -- descriptions; the buttons carry just the short labels. Returns the
+<span class="lineno">  160 </span>  -- platform message id of the sent message (for later keyboard removal
+<span class="lineno">  161 </span>  -- via 'ccEditReplyMarkup'). 'Nothing' if the channel doesn't support
+<span class="lineno">  162 </span>  -- inline keyboards — the loop falls back to 'ccSend' with a numbered
+<span class="lineno">  163 </span>  -- list. Default: 'Nothing' (unsupported).
+<span class="lineno">  164 </span>  ccSendWithOptions
+<span class="lineno">  165 </span>    :: c -&gt; Text -&gt; [QuestionOption] -&gt; Text -&gt; IO (Maybe ChatMessageId)
+<span class="lineno">  166 </span>  <span class="decl"><span class="nottickedoff">ccSendWithOptions _ _ _ _ = pure Nothing</span></span>
+<span class="lineno">  167 </span>
+<span class="lineno">  168 </span>  -- | Acknowledge a callback query (dismiss the button's loading spinner).
+<span class="lineno">  169 </span>  -- Best-effort: never throws. Default: no-op (unsupported).
+<span class="lineno">  170 </span>  ccAnswerCallback :: c -&gt; Text -&gt; IO ()
+<span class="lineno">  171 </span>  <span class="decl"><span class="nottickedoff">ccAnswerCallback _ _ = pure ()</span></span>
+<span class="lineno">  172 </span>
+<span class="lineno">  173 </span>  -- | Remove the inline keyboard from a previously sent message (disable
+<span class="lineno">  174 </span>  -- buttons after a tap so they can't be re-clicked). Best-effort: never
+<span class="lineno">  175 </span>  -- throws. Default: no-op (unsupported).
+<span class="lineno">  176 </span>  ccEditReplyMarkup :: c -&gt; ChatMessageId -&gt; IO ()
+<span class="lineno">  177 </span>  <span class="decl"><span class="nottickedoff">ccEditReplyMarkup _ _ = pure ()</span></span>
+<span class="lineno">  178 </span>
+<span class="lineno">  179 </span>  -- | The last chat id (the platform-specific reply target). 'Nothing' if
+<span class="lineno">  180 </span>  -- no message has been received yet. Used by the loop to determine whether
+<span class="lineno">  181 </span>  -- inline keyboard sends are possible. Default: 'Nothing'.
+<span class="lineno">  182 </span>  ccLastChatId :: c -&gt; IO (Maybe Text)
+<span class="lineno">  183 </span>  <span class="decl"><span class="nottickedoff">ccLastChatId _ = pure Nothing</span></span>
+<span class="lineno">  184 </span>
+<span class="lineno">  185 </span>  -- | The platform's name as it appears in a sentence to a person:
+<span class="lineno">  186 </span>  -- @&quot;Signal&quot;@, @&quot;Telegram&quot;@. Used where the channel itself authors a line
+<span class="lineno">  187 </span>  -- about a message it could not deliver, so the person is told about their
+<span class="lineno">  188 </span>  -- own medium rather than another one.
+<span class="lineno">  189 </span>  --
+<span class="lineno">  190 </span>  -- Default: the channel label, which is already the platform's lowercase
+<span class="lineno">  191 </span>  -- name and is what a channel with no override should say.
+<span class="lineno">  192 </span>  ccPlatformName :: c -&gt; Text
+<span class="lineno">  193 </span>  <span class="decl"><span class="istickedoff">ccPlatformName = ccLabel</span></span>
+<span class="lineno">  194 </span>
+<span class="lineno">  195 </span>  -- | Send a message to an explicit target rather than to the channel's last
+<span class="lineno">  196 </span>  -- sender.
+<span class="lineno">  197 </span>  --
+<span class="lineno">  198 </span>  -- Every line a channel itself authors about an inbound message (a refusal,
+<span class="lineno">  199 </span>  -- a &quot;not attached&quot; note) goes through here. The alternative — 'ccSend',
+<span class="lineno">  200 </span>  -- which reads the last-sender field — is wrong as soon as the channel does
+<span class="lineno">  201 </span>  -- any work between admitting a message and answering it: a second sender
+<span class="lineno">  202 </span>  -- admitted meanwhile would receive the first message's reply. Fetching an
+<span class="lineno">  203 </span>  -- attachment takes long enough for that to be reachable.
+<span class="lineno">  204 </span>  --
+<span class="lineno">  205 </span>  -- The target is the value the transport put on the inbound message
+<span class="lineno">  206 </span>  -- ('Seal.Channels.Chat.Types.imReplyTo'); it is never derived from message
+<span class="lineno">  207 </span>  -- text. Default: ignore the target and use 'ccSend', for channels whose
+<span class="lineno">  208 </span>  -- sends are inherently addressed.
+<span class="lineno">  209 </span>  ccSendTo :: c -&gt; Text -&gt; Text -&gt; IO ()
+<span class="lineno">  210 </span>  <span class="decl"><span class="nottickedoff">ccSendTo c _ = ccSend c</span></span>
+<span class="lineno">  211 </span>
+<span class="lineno">  212 </span>  -- | Fetch the bytes of one attachment the sender included.
+<span class="lineno">  213 </span>  --
+<span class="lineno">  214 </span>  -- Called only from the loop, after the sender has been admitted and the
+<span class="lineno">  215 </span>  -- conversation's session resolved. The default refuses, so a channel that
+<span class="lineno">  216 </span>  -- does not implement attachment downloads carries on as it always has.
+<span class="lineno">  217 </span>  --
+<span class="lineno">  218 </span>  -- The target is the message's own reply target ('imReplyTo'), not the
+<span class="lineno">  219 </span>  -- channel's last-sender field: a fetch can take seconds.
+<span class="lineno">  220 </span>  ccFetchAttachment
+<span class="lineno">  221 </span>    :: c -&gt; Text -&gt; ReceivedAttachment -&gt; IO (Either Text ByteString)
+<span class="lineno">  222 </span>  <span class="decl"><span class="nottickedoff">ccFetchAttachment _ _ _ = pure (Left &quot;attachments are not supported on this channel&quot;)</span></span>
+
+</pre>
+</body>
+</html>

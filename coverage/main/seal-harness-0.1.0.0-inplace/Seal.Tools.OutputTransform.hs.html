@@ -1,0 +1,615 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE GADTs #-}
+<span class="lineno">    2 </span>{-# LANGUAGE LambdaCase #-}
+<span class="lineno">    3 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    4 </span>-- | The operator-configured transform chain applied to a logged tool output
+<span class="lineno">    5 </span>-- before it is shown to the model.
+<span class="lineno">    6 </span>module Seal.Tools.OutputTransform
+<span class="lineno">    7 </span>  ( Processor (..)
+<span class="lineno">    8 </span>  , TransformConfig (..)
+<span class="lineno">    9 </span>  , defaultTransform
+<span class="lineno">   10 </span>  , defaultProcessorTimeoutMicros
+<span class="lineno">   11 </span>  , StageInput (..)
+<span class="lineno">   12 </span>  , applyTransform
+<span class="lineno">   13 </span>  , applyTransformWithTimeout
+<span class="lineno">   14 </span>  , capText
+<span class="lineno">   15 </span>  , runAgrSummary
+<span class="lineno">   16 </span>  , transformMarker
+<span class="lineno">   17 </span>  , transformConfigCodec
+<span class="lineno">   18 </span>  , processorBiMap
+<span class="lineno">   19 </span>  , preprocessToolOutputToml
+<span class="lineno">   20 </span>  , restoreToolOutputToml
+<span class="lineno">   21 </span>  ) where
+<span class="lineno">   22 </span>
+<span class="lineno">   23 </span>import Control.Concurrent.Async (Async, wait, withAsync)
+<span class="lineno">   24 </span>import Control.Exception (IOException, catch)
+<span class="lineno">   25 </span>import Control.Monad (foldM, unless)
+<span class="lineno">   26 </span>import Data.Aeson qualified as A
+<span class="lineno">   27 </span>import Data.ByteString qualified as BS
+<span class="lineno">   28 </span>import Data.Char (isDigit)
+<span class="lineno">   29 </span>import Data.ByteString.Lazy qualified as BL
+<span class="lineno">   30 </span>import Data.Text (Text)
+<span class="lineno">   31 </span>import Data.Text qualified as T
+<span class="lineno">   32 </span>import Data.Text.Encoding qualified as TE
+<span class="lineno">   33 </span>import Data.Text.Encoding.Error qualified as TEE
+<span class="lineno">   34 </span>import System.Exit (ExitCode (..))
+<span class="lineno">   35 </span>import System.FilePath (takeFileName)
+<span class="lineno">   36 </span>import System.IO (Handle, IOMode (ReadMode), hClose, withBinaryFile)
+<span class="lineno">   37 </span>import System.Process
+<span class="lineno">   38 </span>  ( CreateProcess (..), ProcessHandle, StdStream (..), proc, waitForProcess )
+<span class="lineno">   39 </span>import System.Timeout (timeout)
+<span class="lineno">   40 </span>import Toml qualified
+<span class="lineno">   41 </span>import Toml.Codec.BiMap (BiMap (..), TomlBiMap, TomlBiMapError (..))
+<span class="lineno">   42 </span>import Toml.Type.AnyValue (AnyValue (..))
+<span class="lineno">   43 </span>import Toml.Type.Value qualified as TV
+<span class="lineno">   44 </span>
+<span class="lineno">   45 </span>import Seal.Tools.Exec.Proc (withManagedProcess)
+<span class="lineno">   46 </span>
+<span class="lineno">   47 </span>data Processor
+<span class="lineno">   48 </span>  = PTruncate
+<span class="lineno">   49 </span>  | PAgr
+<span class="lineno">   50 </span>  | PCommand [Text]
+<span class="lineno">   51 </span>  | PUnknown Text
+<span class="lineno">   52 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   53 </span>
+<span class="lineno">   54 </span>newtype TransformConfig = TransformConfig
+<span class="lineno">   55 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">tcProcessors</span></span></span> :: [Processor]
+<span class="lineno">   56 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   57 </span>
+<span class="lineno">   58 </span>defaultTransform :: TransformConfig
+<span class="lineno">   59 </span><span class="decl"><span class="istickedoff">defaultTransform = TransformConfig [PTruncate]</span></span>
+<span class="lineno">   60 </span>
+<span class="lineno">   61 </span>defaultProcessorTimeoutMicros :: Int
+<span class="lineno">   62 </span><span class="decl"><span class="istickedoff">defaultProcessorTimeoutMicros = 30_000_000</span></span>
+<span class="lineno">   63 </span>
+<span class="lineno">   64 </span>data StageInput
+<span class="lineno">   65 </span>  = FromFile FilePath Integer
+<span class="lineno">   66 </span>  | FromText Text
+<span class="lineno">   67 </span>  deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   68 </span>
+<span class="lineno">   69 </span>data CommandInput
+<span class="lineno">   70 </span>  = InputNone
+<span class="lineno">   71 </span>  | InputFile FilePath
+<span class="lineno">   72 </span>  | InputText Text
+<span class="lineno">   73 </span>
+<span class="lineno">   74 </span>applyTransform
+<span class="lineno">   75 </span>  :: TransformConfig
+<span class="lineno">   76 </span>  -&gt; Int
+<span class="lineno">   77 </span>  -&gt; FilePath
+<span class="lineno">   78 </span>  -&gt; Integer
+<span class="lineno">   79 </span>  -&gt; IO Text
+<span class="lineno">   80 </span><span class="decl"><span class="istickedoff">applyTransform = applyTransformWithTimeout defaultProcessorTimeoutMicros</span></span>
+<span class="lineno">   81 </span>
+<span class="lineno">   82 </span>applyTransformWithTimeout
+<span class="lineno">   83 </span>  :: Int
+<span class="lineno">   84 </span>  -&gt; TransformConfig
+<span class="lineno">   85 </span>  -&gt; Int
+<span class="lineno">   86 </span>  -&gt; FilePath
+<span class="lineno">   87 </span>  -&gt; Integer
+<span class="lineno">   88 </span>  -&gt; IO Text
+<span class="lineno">   89 </span><span class="decl"><span class="istickedoff">applyTransformWithTimeout procTimeout cfg cap path size = do</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">let name = T.pack (takeFileName path)</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">final &lt;- foldM (step procTimeout cap name) (FromFile path size) (tcProcessors cfg)</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">case final of</span>
+<span class="lineno">   93 </span><span class="spaces">    </span><span class="istickedoff">FromFile p n -&gt; do</span>
+<span class="lineno">   94 </span><span class="spaces">      </span><span class="istickedoff">t &lt;- readHeadWithMarker p n cap</span>
+<span class="lineno">   95 </span><span class="spaces">      </span><span class="istickedoff">pure (capText cap t)</span>
+<span class="lineno">   96 </span><span class="spaces">    </span><span class="istickedoff">FromText t -&gt; pure (capText cap t)</span></span>
+<span class="lineno">   97 </span>
+<span class="lineno">   98 </span>step :: Int -&gt; Int -&gt; Text -&gt; StageInput -&gt; Processor -&gt; IO StageInput
+<span class="lineno">   99 </span><span class="decl"><span class="istickedoff">step procTimeout cap name input = \case</span>
+<span class="lineno">  100 </span><span class="spaces">  </span><span class="istickedoff">PTruncate -&gt; case input of</span>
+<span class="lineno">  101 </span><span class="spaces">    </span><span class="istickedoff">FromFile p n -&gt; FromText &lt;$&gt; readHeadWithMarker p n cap</span>
+<span class="lineno">  102 </span><span class="spaces">    </span><span class="istickedoff">FromText t -&gt; <span class="nottickedoff">pure (FromText (capText cap t))</span></span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">PAgr -&gt; case input of</span>
+<span class="lineno">  104 </span><span class="spaces">    </span><span class="istickedoff">FromFile p n</span>
+<span class="lineno">  105 </span><span class="spaces">      </span><span class="istickedoff">| n &lt;= fromIntegral cap -&gt; pure input</span>
+<span class="lineno">  106 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; do</span>
+<span class="lineno">  107 </span><span class="spaces">          </span><span class="istickedoff">mOut &lt;- runCommand [&quot;agr&quot;, T.pack p] InputNone cap procTimeout</span>
+<span class="lineno">  108 </span><span class="spaces">          </span><span class="istickedoff">pure $ maybe <span class="nottickedoff">input</span> (\out -&gt; FromText (out &lt;&gt; hints name out)) mOut</span>
+<span class="lineno">  109 </span><span class="spaces">    </span><span class="istickedoff">FromText t</span>
+<span class="lineno">  110 </span><span class="spaces">      </span><span class="istickedoff">| byteLength t &lt;= cap -&gt; pure input</span>
+<span class="lineno">  111 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; do</span>
+<span class="lineno">  112 </span><span class="spaces">          </span><span class="istickedoff">mOut &lt;- runCommand [&quot;agr&quot;, &quot;-&quot;] (InputText t) cap procTimeout</span>
+<span class="lineno">  113 </span><span class="spaces">          </span><span class="istickedoff">pure $ maybe <span class="nottickedoff">input</span> (\out -&gt; FromText (out &lt;&gt; hints name out)) mOut</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">PCommand argv -&gt; do</span>
+<span class="lineno">  115 </span><span class="spaces">    </span><span class="istickedoff">let cmdInput = case input of</span>
+<span class="lineno">  116 </span><span class="spaces">          </span><span class="istickedoff">FromFile p _ -&gt; InputFile p</span>
+<span class="lineno">  117 </span><span class="spaces">          </span><span class="istickedoff">FromText t -&gt; InputText t</span>
+<span class="lineno">  118 </span><span class="spaces">    </span><span class="istickedoff">mOut &lt;- runCommand argv cmdInput cap procTimeout</span>
+<span class="lineno">  119 </span><span class="spaces">    </span><span class="istickedoff">pure $ maybe input FromText mOut</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">PUnknown _ -&gt; pure input</span></span>
+<span class="lineno">  121 </span>
+<span class="lineno">  122 </span>hints :: Text -&gt; Text -&gt; Text
+<span class="lineno">  123 </span><span class="decl"><span class="istickedoff">hints name out</span>
+<span class="lineno">  124 </span><span class="spaces">  </span><span class="istickedoff">| not (&quot;agr-summary: v1&quot; `T.isPrefixOf` out) = &quot;&quot;</span>
+<span class="lineno">  125 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  126 </span><span class="spaces">      </span><span class="istickedoff">(if <span class="tickonlytrue">&quot;\n&quot; `T.isSuffixOf` out</span> then &quot;&quot; else <span class="nottickedoff">&quot;\n&quot;</span>)</span>
+<span class="lineno">  127 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;Dig deeper: SESSION_MANAGE {action: \&quot;summarize_output\&quot;, file: \&quot;&quot;</span>
+<span class="lineno">  128 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; name</span>
+<span class="lineno">  129 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;\&quot;, find: \&quot;...\&quot;}\n&quot;</span>
+<span class="lineno">  130 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;         or SESSION_MANAGE {action: \&quot;read_output\&quot;, file: \&quot;&quot;</span>
+<span class="lineno">  131 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; name</span>
+<span class="lineno">  132 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;\&quot;, offset: 0, limit: 500}&quot;</span></span>
+<span class="lineno">  133 </span>
+<span class="lineno">  134 </span>readHeadText :: FilePath -&gt; Integer -&gt; Int -&gt; IO Text
+<span class="lineno">  135 </span><span class="decl"><span class="istickedoff">readHeadText path size cap</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">| size &lt;= fromIntegral cap = decodeLenient &lt;$&gt; BS.readFile path</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  138 </span><span class="spaces">      </span><span class="istickedoff">withBinaryFile path ReadMode $ \h -&gt; decodeLenient &lt;$&gt; BS.hGet h cap</span></span>
+<span class="lineno">  139 </span>
+<span class="lineno">  140 </span>readHeadWithMarker :: FilePath -&gt; Integer -&gt; Int -&gt; IO Text
+<span class="lineno">  141 </span><span class="decl"><span class="istickedoff">readHeadWithMarker path size cap</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">| size &lt;= fromIntegral cap = readHeadText path size cap</span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  144 </span><span class="spaces">      </span><span class="istickedoff">t &lt;- readHeadText path size cap</span>
+<span class="lineno">  145 </span><span class="spaces">      </span><span class="istickedoff">pure (t &lt;&gt; transformMarker cap)</span></span>
+<span class="lineno">  146 </span>
+<span class="lineno">  147 </span>decodeLenient :: BS.ByteString -&gt; Text
+<span class="lineno">  148 </span><span class="decl"><span class="istickedoff">decodeLenient = TE.decodeUtf8With <span class="nottickedoff">TEE.lenientDecode</span></span></span>
+<span class="lineno">  149 </span>
+<span class="lineno">  150 </span>byteLength :: Text -&gt; Int
+<span class="lineno">  151 </span><span class="decl"><span class="istickedoff">byteLength = BS.length . TE.encodeUtf8</span></span>
+<span class="lineno">  152 </span>
+<span class="lineno">  153 </span>transformMarker :: Int -&gt; Text
+<span class="lineno">  154 </span><span class="decl"><span class="istickedoff">transformMarker cap =</span>
+<span class="lineno">  155 </span><span class="spaces">  </span><span class="istickedoff">&quot;\n[output truncated at &quot; &lt;&gt; T.pack (show cap)</span>
+<span class="lineno">  156 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; &quot; bytes — redirect to a file and FILE_READ with pagination for full output]&quot;</span></span>
+<span class="lineno">  157 </span>
+<span class="lineno">  158 </span>capText :: Int -&gt; Text -&gt; Text
+<span class="lineno">  159 </span><span class="decl"><span class="istickedoff">capText cap t</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">| byteLength t &lt;= cap = t</span>
+<span class="lineno">  161 </span><span class="spaces">  </span><span class="istickedoff">| let marker = transformMarker cap</span>
+<span class="lineno">  162 </span><span class="spaces">  </span><span class="istickedoff">, marker `T.isSuffixOf` t</span>
+<span class="lineno">  163 </span><span class="spaces">  </span><span class="istickedoff">, <span class="tickonlytrue">byteLength (T.dropEnd (T.length marker) t) &lt;= cap</span> = t</span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  165 </span><span class="spaces">      </span><span class="istickedoff">decodeLenient (BS.take cap (TE.encodeUtf8 t)) &lt;&gt; transformMarker cap</span></span>
+<span class="lineno">  166 </span>
+<span class="lineno">  167 </span>runCommand
+<span class="lineno">  168 </span>  :: [Text]
+<span class="lineno">  169 </span>  -&gt; CommandInput
+<span class="lineno">  170 </span>  -&gt; Int
+<span class="lineno">  171 </span>  -&gt; Int
+<span class="lineno">  172 </span>  -&gt; IO (Maybe Text)
+<span class="lineno">  173 </span>runAgrSummary :: Int -&gt; FilePath -&gt; [Text] -&gt; IO (Maybe Text)
+<span class="lineno">  174 </span><span class="decl"><span class="nottickedoff">runAgrSummary cap path extra =</span>
+<span class="lineno">  175 </span><span class="spaces">  </span><span class="nottickedoff">runCommand (&quot;agr&quot; : extra &lt;&gt; [T.pack path]) InputNone cap defaultProcessorTimeoutMicros</span></span>
+<span class="lineno">  176 </span>
+<span class="lineno">  177 </span><span class="decl"><span class="istickedoff">runCommand [] _ _ _ = <span class="nottickedoff">pure Nothing</span></span>
+<span class="lineno">  178 </span><span class="spaces"></span><span class="istickedoff">runCommand (exe : args) input cap timeoutMicros = do</span>
+<span class="lineno">  179 </span><span class="spaces">  </span><span class="istickedoff">let hasStdin = case input of</span>
+<span class="lineno">  180 </span><span class="spaces">        </span><span class="istickedoff">InputNone -&gt; False</span>
+<span class="lineno">  181 </span><span class="spaces">        </span><span class="istickedoff">_ -&gt; True</span>
+<span class="lineno">  182 </span><span class="spaces">      </span><span class="istickedoff">cp = (proc (T.unpack exe) (map T.unpack args))</span>
+<span class="lineno">  183 </span><span class="spaces">        </span><span class="istickedoff">{ std_in = if hasStdin then CreatePipe else NoStream</span>
+<span class="lineno">  184 </span><span class="spaces">        </span><span class="istickedoff">, std_out = CreatePipe</span>
+<span class="lineno">  185 </span><span class="spaces">        </span><span class="istickedoff">, std_err = CreatePipe</span>
+<span class="lineno">  186 </span><span class="spaces">        </span><span class="istickedoff">}</span>
+<span class="lineno">  187 </span><span class="spaces">  </span><span class="istickedoff">res &lt;- timeout timeoutMicros $</span>
+<span class="lineno">  188 </span><span class="spaces">    </span><span class="istickedoff">withManagedProcess cp</span>
+<span class="lineno">  189 </span><span class="spaces">      </span><span class="istickedoff">(\ph mIn mOut mErr -&gt;</span>
+<span class="lineno">  190 </span><span class="spaces">        </span><span class="istickedoff">case (mOut, mErr) of</span>
+<span class="lineno">  191 </span><span class="spaces">          </span><span class="istickedoff">(Just hOut, Just hErr) -&gt;</span>
+<span class="lineno">  192 </span><span class="spaces">            </span><span class="istickedoff">withAsync (drainHandle hErr) $ \errA -&gt;</span>
+<span class="lineno">  193 </span><span class="spaces">              </span><span class="istickedoff">case (mIn, input) of</span>
+<span class="lineno">  194 </span><span class="spaces">                </span><span class="istickedoff">(Just hIn, InputFile p) -&gt;</span>
+<span class="lineno">  195 </span><span class="spaces">                  </span><span class="istickedoff">withAsync (writeFileToHandle p hIn) $ \inA -&gt;</span>
+<span class="lineno">  196 </span><span class="spaces">                    </span><span class="istickedoff">collect ph hOut errA (Just inA)</span>
+<span class="lineno">  197 </span><span class="spaces">                </span><span class="istickedoff">(Just hIn, InputText t) -&gt;</span>
+<span class="lineno">  198 </span><span class="spaces">                  </span><span class="istickedoff">withAsync (writeTextToHandle t hIn) $ \inA -&gt;</span>
+<span class="lineno">  199 </span><span class="spaces">                    </span><span class="istickedoff">collect ph hOut errA (Just inA)</span>
+<span class="lineno">  200 </span><span class="spaces">                </span><span class="istickedoff">_ -&gt; collect ph hOut errA Nothing</span>
+<span class="lineno">  201 </span><span class="spaces">          </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">pure Nothing</span>)</span>
+<span class="lineno">  202 </span><span class="spaces">      </span><span class="istickedoff">`catch` \(_ :: IOException) -&gt; pure Nothing</span>
+<span class="lineno">  203 </span><span class="spaces">  </span><span class="istickedoff">case res of</span>
+<span class="lineno">  204 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; pure Nothing</span>
+<span class="lineno">  205 </span><span class="spaces">    </span><span class="istickedoff">Just Nothing -&gt; pure Nothing</span>
+<span class="lineno">  206 </span><span class="spaces">    </span><span class="istickedoff">Just (Just bs)</span>
+<span class="lineno">  207 </span><span class="spaces">      </span><span class="istickedoff">| BS.null bs -&gt; pure Nothing</span>
+<span class="lineno">  208 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; pure (Just (decodeLenient bs))</span>
+<span class="lineno">  209 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  210 </span><span class="spaces">    </span><span class="istickedoff">collect</span>
+<span class="lineno">  211 </span><span class="spaces">      </span><span class="istickedoff">:: ProcessHandle</span>
+<span class="lineno">  212 </span><span class="spaces">      </span><span class="istickedoff">-&gt; Handle</span>
+<span class="lineno">  213 </span><span class="spaces">      </span><span class="istickedoff">-&gt; Async ()</span>
+<span class="lineno">  214 </span><span class="spaces">      </span><span class="istickedoff">-&gt; Maybe (Async ())</span>
+<span class="lineno">  215 </span><span class="spaces">      </span><span class="istickedoff">-&gt; IO (Maybe BS.ByteString)</span>
+<span class="lineno">  216 </span><span class="spaces">    </span><span class="istickedoff">collect ph hOut errA inA = do</span>
+<span class="lineno">  217 </span><span class="spaces">      </span><span class="istickedoff">outBytes &lt;- readUpTo hOut (cap + 1)</span>
+<span class="lineno">  218 </span><span class="spaces">      </span><span class="istickedoff">if BS.length outBytes &gt; cap</span>
+<span class="lineno">  219 </span><span class="spaces">        </span><span class="istickedoff">then pure (Just outBytes)</span>
+<span class="lineno">  220 </span><span class="spaces">        </span><span class="istickedoff">else do</span>
+<span class="lineno">  221 </span><span class="spaces">          </span><span class="istickedoff">wait errA</span>
+<span class="lineno">  222 </span><span class="spaces">          </span><span class="istickedoff">maybe (pure <span class="nottickedoff">()</span>) wait inA</span>
+<span class="lineno">  223 </span><span class="spaces">          </span><span class="istickedoff">ec &lt;- waitForProcess ph</span>
+<span class="lineno">  224 </span><span class="spaces">          </span><span class="istickedoff">pure (case ec of</span>
+<span class="lineno">  225 </span><span class="spaces">            </span><span class="istickedoff">ExitSuccess -&gt; Just outBytes</span>
+<span class="lineno">  226 </span><span class="spaces">            </span><span class="istickedoff">ExitFailure _ -&gt; Nothing)</span></span>
+<span class="lineno">  227 </span>
+<span class="lineno">  228 </span>writeFileToHandle :: FilePath -&gt; Handle -&gt; IO ()
+<span class="lineno">  229 </span><span class="decl"><span class="istickedoff">writeFileToHandle path h = do</span>
+<span class="lineno">  230 </span><span class="spaces">  </span><span class="istickedoff">withBinaryFile path ReadMode (`copyChunks` h)</span>
+<span class="lineno">  231 </span><span class="spaces">    </span><span class="istickedoff">`catch` <span class="nottickedoff">\(_ :: IOException) -&gt; pure ()</span></span>
+<span class="lineno">  232 </span><span class="spaces">  </span><span class="istickedoff">hClose h `catch` <span class="nottickedoff">\(_ :: IOException) -&gt; pure ()</span></span></span>
+<span class="lineno">  233 </span>
+<span class="lineno">  234 </span>writeTextToHandle :: Text -&gt; Handle -&gt; IO ()
+<span class="lineno">  235 </span><span class="decl"><span class="istickedoff">writeTextToHandle t h = do</span>
+<span class="lineno">  236 </span><span class="spaces">  </span><span class="istickedoff">BS.hPut h (TE.encodeUtf8 t)</span>
+<span class="lineno">  237 </span><span class="spaces">    </span><span class="istickedoff">`catch` <span class="nottickedoff">\(_ :: IOException) -&gt; pure ()</span></span>
+<span class="lineno">  238 </span><span class="spaces">  </span><span class="istickedoff">hClose h `catch` <span class="nottickedoff">\(_ :: IOException) -&gt; pure ()</span></span></span>
+<span class="lineno">  239 </span>
+<span class="lineno">  240 </span>copyChunks :: Handle -&gt; Handle -&gt; IO ()
+<span class="lineno">  241 </span><span class="decl"><span class="istickedoff">copyChunks src dst = go</span>
+<span class="lineno">  242 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  243 </span><span class="spaces">    </span><span class="istickedoff">go = do</span>
+<span class="lineno">  244 </span><span class="spaces">      </span><span class="istickedoff">chunk &lt;- BS.hGetSome src 32768</span>
+<span class="lineno">  245 </span><span class="spaces">      </span><span class="istickedoff">if BS.null chunk</span>
+<span class="lineno">  246 </span><span class="spaces">        </span><span class="istickedoff">then pure <span class="nottickedoff">()</span></span>
+<span class="lineno">  247 </span><span class="spaces">        </span><span class="istickedoff">else BS.hPut dst chunk &gt;&gt; go</span></span>
+<span class="lineno">  248 </span>
+<span class="lineno">  249 </span>drainHandle :: Handle -&gt; IO ()
+<span class="lineno">  250 </span><span class="decl"><span class="istickedoff">drainHandle h = go</span>
+<span class="lineno">  251 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  252 </span><span class="spaces">    </span><span class="istickedoff">go = do</span>
+<span class="lineno">  253 </span><span class="spaces">      </span><span class="istickedoff">chunk &lt;- BS.hGetSome h 32768</span>
+<span class="lineno">  254 </span><span class="spaces">      </span><span class="istickedoff">unless (BS.null chunk) <span class="nottickedoff">go</span></span></span>
+<span class="lineno">  255 </span>
+<span class="lineno">  256 </span>readUpTo :: Handle -&gt; Int -&gt; IO BS.ByteString
+<span class="lineno">  257 </span><span class="decl"><span class="istickedoff">readUpTo h = go []</span>
+<span class="lineno">  258 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  259 </span><span class="spaces">    </span><span class="istickedoff">go acc need</span>
+<span class="lineno">  260 </span><span class="spaces">      </span><span class="istickedoff">| need &lt;= 0 = pure (BS.concat (reverse acc))</span>
+<span class="lineno">  261 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  262 </span><span class="spaces">          </span><span class="istickedoff">chunk &lt;- BS.hGetSome h (min 32768 need)</span>
+<span class="lineno">  263 </span><span class="spaces">          </span><span class="istickedoff">if BS.null chunk</span>
+<span class="lineno">  264 </span><span class="spaces">            </span><span class="istickedoff">then pure (BS.concat (reverse acc))</span>
+<span class="lineno">  265 </span><span class="spaces">            </span><span class="istickedoff">else go (chunk : acc) (need - BS.length chunk)</span></span>
+<span class="lineno">  266 </span>
+<span class="lineno">  267 </span>processorBiMap :: TomlBiMap Processor AnyValue
+<span class="lineno">  268 </span><span class="decl"><span class="istickedoff">processorBiMap = BiMap</span>
+<span class="lineno">  269 </span><span class="spaces">  </span><span class="istickedoff">{ forward = \case</span>
+<span class="lineno">  270 </span><span class="spaces">      </span><span class="istickedoff">PTruncate -&gt; <span class="nottickedoff">Right (AnyValue (TV.Text &quot;truncate&quot;))</span></span>
+<span class="lineno">  271 </span><span class="spaces">      </span><span class="istickedoff">PAgr -&gt; Right (AnyValue (TV.Text &quot;agr&quot;))</span>
+<span class="lineno">  272 </span><span class="spaces">      </span><span class="istickedoff">PUnknown t -&gt; <span class="nottickedoff">Right (AnyValue (TV.Text t))</span></span>
+<span class="lineno">  273 </span><span class="spaces">      </span><span class="istickedoff">PCommand argv -&gt;</span>
+<span class="lineno">  274 </span><span class="spaces">        </span><span class="istickedoff">Right (AnyValue (TV.Text (sentinelPrefix &lt;&gt; encodeArgv argv)))</span>
+<span class="lineno">  275 </span><span class="spaces">  </span><span class="istickedoff">, backward = \case</span>
+<span class="lineno">  276 </span><span class="spaces">      </span><span class="istickedoff">AnyValue (TV.Text t)</span>
+<span class="lineno">  277 </span><span class="spaces">        </span><span class="istickedoff">| Just rest &lt;- T.stripPrefix sentinelPrefix t -&gt;</span>
+<span class="lineno">  278 </span><span class="spaces">            </span><span class="istickedoff">case A.eitherDecodeStrict' (TE.encodeUtf8 rest) of</span>
+<span class="lineno">  279 </span><span class="spaces">              </span><span class="istickedoff">Right argv -&gt; Right (PCommand argv)</span>
+<span class="lineno">  280 </span><span class="spaces">              </span><span class="istickedoff">Left err -&gt; <span class="nottickedoff">Left (ArbitraryError (&quot;invalid transform command: &quot; &lt;&gt; T.pack err))</span></span>
+<span class="lineno">  281 </span><span class="spaces">        </span><span class="istickedoff">| t == &quot;truncate&quot; -&gt; Right PTruncate</span>
+<span class="lineno">  282 </span><span class="spaces">        </span><span class="istickedoff">| t == &quot;agr&quot; -&gt; Right PAgr</span>
+<span class="lineno">  283 </span><span class="spaces">        </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; Right (PUnknown t)</span>
+<span class="lineno">  284 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Left (ArbitraryError &quot;transform entries must be a built-in name or an argv list&quot;)</span></span>
+<span class="lineno">  285 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  286 </span>
+<span class="lineno">  287 </span>sentinelPrefix :: Text
+<span class="lineno">  288 </span><span class="decl"><span class="istickedoff">sentinelPrefix = &quot;__seal_cmd__:&quot;</span></span>
+<span class="lineno">  289 </span>
+<span class="lineno">  290 </span>encodeArgv :: [Text] -&gt; Text
+<span class="lineno">  291 </span><span class="decl"><span class="istickedoff">encodeArgv = TE.decodeUtf8 . BL.toStrict . A.encode</span></span>
+<span class="lineno">  292 </span>
+<span class="lineno">  293 </span>transformConfigCodec :: Toml.TomlCodec TransformConfig
+<span class="lineno">  294 </span><span class="decl"><span class="istickedoff">transformConfigCodec =</span>
+<span class="lineno">  295 </span><span class="spaces">  </span><span class="istickedoff">Toml.dimap toMaybe fromMaybe (Toml.dioptional (Toml.arrayOf processorBiMap &quot;transform&quot;))</span>
+<span class="lineno">  296 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  297 </span><span class="spaces">    </span><span class="istickedoff">toMaybe cfg = Just (tcProcessors cfg)</span>
+<span class="lineno">  298 </span><span class="spaces">    </span><span class="istickedoff">fromMaybe Nothing = <span class="nottickedoff">defaultTransform</span></span>
+<span class="lineno">  299 </span><span class="spaces">    </span><span class="istickedoff">fromMaybe (Just ps) = TransformConfig ps</span></span>
+<span class="lineno">  300 </span>
+<span class="lineno">  301 </span>preprocessToolOutputToml :: Text -&gt; Text
+<span class="lineno">  302 </span><span class="decl"><span class="istickedoff">preprocessToolOutputToml = rewriteTransformSection False</span></span>
+<span class="lineno">  303 </span>
+<span class="lineno">  304 </span>restoreToolOutputToml :: Text -&gt; Text
+<span class="lineno">  305 </span><span class="decl"><span class="istickedoff">restoreToolOutputToml = restoreTransformSection False</span></span>
+<span class="lineno">  306 </span>
+<span class="lineno">  307 </span>rewriteTransformSection :: Bool -&gt; Text -&gt; Text
+<span class="lineno">  308 </span><span class="decl"><span class="istickedoff">rewriteTransformSection inSection src = T.intercalate &quot;\n&quot; (go inSection (T.splitOn &quot;\n&quot; src))</span>
+<span class="lineno">  309 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  310 </span><span class="spaces">    </span><span class="istickedoff">go _ [] = []</span>
+<span class="lineno">  311 </span><span class="spaces">    </span><span class="istickedoff">go inSec (line : rest) =</span>
+<span class="lineno">  312 </span><span class="spaces">      </span><span class="istickedoff">let trimmed = T.strip line</span>
+<span class="lineno">  313 </span><span class="spaces">      </span><span class="istickedoff">in case tableHeader trimmed of</span>
+<span class="lineno">  314 </span><span class="spaces">        </span><span class="istickedoff">Just sec -&gt;</span>
+<span class="lineno">  315 </span><span class="spaces">          </span><span class="istickedoff">let in' = sec == &quot;tool_output&quot;</span>
+<span class="lineno">  316 </span><span class="spaces">          </span><span class="istickedoff">in line : go in' rest</span>
+<span class="lineno">  317 </span><span class="spaces">        </span><span class="istickedoff">Nothing</span>
+<span class="lineno">  318 </span><span class="spaces">          </span><span class="istickedoff">| inSec &amp;&amp; isTransformKey trimmed -&gt;</span>
+<span class="lineno">  319 </span><span class="spaces">              </span><span class="istickedoff">let (chunkLines, remaining) = collectTransformLines (line : rest)</span>
+<span class="lineno">  320 </span><span class="spaces">                  </span><span class="istickedoff">chunk = T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> chunkLines</span>
+<span class="lineno">  321 </span><span class="spaces">              </span><span class="istickedoff">in rewriteTransformValue chunk : go inSec remaining</span>
+<span class="lineno">  322 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; line : go inSec rest</span></span>
+<span class="lineno">  323 </span>
+<span class="lineno">  324 </span>restoreTransformSection :: Bool -&gt; Text -&gt; Text
+<span class="lineno">  325 </span><span class="decl"><span class="istickedoff">restoreTransformSection inSection src = T.intercalate &quot;\n&quot; (go inSection (T.splitOn &quot;\n&quot; src))</span>
+<span class="lineno">  326 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  327 </span><span class="spaces">    </span><span class="istickedoff">go _ [] = []</span>
+<span class="lineno">  328 </span><span class="spaces">    </span><span class="istickedoff">go inSec (line : rest) =</span>
+<span class="lineno">  329 </span><span class="spaces">      </span><span class="istickedoff">let trimmed = T.strip line</span>
+<span class="lineno">  330 </span><span class="spaces">      </span><span class="istickedoff">in case tableHeader trimmed of</span>
+<span class="lineno">  331 </span><span class="spaces">        </span><span class="istickedoff">Just sec -&gt;</span>
+<span class="lineno">  332 </span><span class="spaces">          </span><span class="istickedoff">let in' = sec == &quot;tool_output&quot;</span>
+<span class="lineno">  333 </span><span class="spaces">          </span><span class="istickedoff">in line : go in' rest</span>
+<span class="lineno">  334 </span><span class="spaces">        </span><span class="istickedoff">Nothing</span>
+<span class="lineno">  335 </span><span class="spaces">          </span><span class="istickedoff">| inSec &amp;&amp; isTransformKey trimmed -&gt;</span>
+<span class="lineno">  336 </span><span class="spaces">              </span><span class="istickedoff">let (chunkLines, remaining) = collectTransformLines (line : rest)</span>
+<span class="lineno">  337 </span><span class="spaces">                  </span><span class="istickedoff">chunk = T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> chunkLines</span>
+<span class="lineno">  338 </span><span class="spaces">              </span><span class="istickedoff">in restoreTransformValue chunk : go inSec remaining</span>
+<span class="lineno">  339 </span><span class="spaces">          </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> -&gt; line : go inSec rest</span></span>
+<span class="lineno">  340 </span>
+<span class="lineno">  341 </span>tableHeader :: Text -&gt; Maybe Text
+<span class="lineno">  342 </span><span class="decl"><span class="istickedoff">tableHeader trimmed</span>
+<span class="lineno">  343 </span><span class="spaces">  </span><span class="istickedoff">| &quot;[&quot; `T.isPrefixOf` trimmed</span>
+<span class="lineno">  344 </span><span class="spaces">  </span><span class="istickedoff">, <span class="tickonlytrue">not (&quot;[[&quot; `T.isPrefixOf` trimmed)</span> =</span>
+<span class="lineno">  345 </span><span class="spaces">      </span><span class="istickedoff">let body = T.takeWhile (/= ']') (T.drop 1 trimmed)</span>
+<span class="lineno">  346 </span><span class="spaces">      </span><span class="istickedoff">in Just (T.strip body)</span>
+<span class="lineno">  347 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Nothing</span></span>
+<span class="lineno">  348 </span>
+<span class="lineno">  349 </span>isTransformKey :: Text -&gt; Bool
+<span class="lineno">  350 </span><span class="decl"><span class="istickedoff">isTransformKey trimmed =</span>
+<span class="lineno">  351 </span><span class="spaces">  </span><span class="istickedoff">case T.stripPrefix &quot;transform&quot; trimmed of</span>
+<span class="lineno">  352 </span><span class="spaces">    </span><span class="istickedoff">Just rest -&gt; case T.uncons (T.stripStart rest) of</span>
+<span class="lineno">  353 </span><span class="spaces">      </span><span class="istickedoff">Just ('=', _) -&gt; True</span>
+<span class="lineno">  354 </span><span class="spaces">      </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">False</span></span>
+<span class="lineno">  355 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; False</span></span>
+<span class="lineno">  356 </span>
+<span class="lineno">  357 </span>collectTransformLines :: [Text] -&gt; ([Text], [Text])
+<span class="lineno">  358 </span><span class="decl"><span class="istickedoff">collectTransformLines [] = <span class="nottickedoff">([], [])</span></span>
+<span class="lineno">  359 </span><span class="spaces"></span><span class="istickedoff">collectTransformLines (l : ls) =</span>
+<span class="lineno">  360 </span><span class="spaces">  </span><span class="istickedoff">case T.findIndex (== '=') l of</span>
+<span class="lineno">  361 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">([l], ls)</span></span>
+<span class="lineno">  362 </span><span class="spaces">    </span><span class="istickedoff">Just eqIdx -&gt;</span>
+<span class="lineno">  363 </span><span class="spaces">      </span><span class="istickedoff">let valueStart = T.drop (eqIdx + 1) l</span>
+<span class="lineno">  364 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlytrue">valueStarted valueStart</span></span>
+<span class="lineno">  365 </span><span class="spaces">           </span><span class="istickedoff">then gather 0 Nothing False [l] valueStart ls</span>
+<span class="lineno">  366 </span><span class="spaces">           </span><span class="istickedoff">else <span class="nottickedoff">([l], ls)</span></span>
+<span class="lineno">  367 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  368 </span><span class="spaces">    </span><span class="istickedoff">valueStarted = not . T.null . T.strip</span></span>
+<span class="lineno">  369 </span>
+<span class="lineno">  370 </span>gather :: Int -&gt; Maybe Char -&gt; Bool -&gt; [Text] -&gt; Text -&gt; [Text] -&gt; ([Text], [Text])
+<span class="lineno">  371 </span><span class="decl"><span class="istickedoff">gather depth quote escaped acc lastText rest =</span>
+<span class="lineno">  372 </span><span class="spaces">  </span><span class="istickedoff">case scanValue depth quote escaped lastText of</span>
+<span class="lineno">  373 </span><span class="spaces">    </span><span class="istickedoff">Done -&gt; (reverse acc, rest)</span>
+<span class="lineno">  374 </span><span class="spaces">    </span><span class="istickedoff">More d q e -&gt; <span class="nottickedoff">case rest of</span></span>
+<span class="lineno">  375 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">[] -&gt; (reverse acc, [])</span></span>
+<span class="lineno">  376 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">(n : ns) -&gt; gather d q e (n : acc) n ns</span></span></span>
+<span class="lineno">  377 </span>
+<span class="lineno">  378 </span>data ScanState = Done | More Int (Maybe Char) Bool
+<span class="lineno">  379 </span>
+<span class="lineno">  380 </span>scanValue :: Int -&gt; Maybe Char -&gt; Bool -&gt; Text -&gt; ScanState
+<span class="lineno">  381 </span><span class="decl"><span class="istickedoff">scanValue depth0 quote0 escaped0 txt = go depth0 quote0 escaped0 (T.unpack txt)</span>
+<span class="lineno">  382 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  383 </span><span class="spaces">    </span><span class="istickedoff">go depth quote escaped [] =</span>
+<span class="lineno">  384 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">if depth &gt; 0 then More depth quote escaped else Done</span></span>
+<span class="lineno">  385 </span><span class="spaces">    </span><span class="istickedoff">go depth quote escaped (c : cs)</span>
+<span class="lineno">  386 </span><span class="spaces">      </span><span class="istickedoff">| escaped = go depth quote False cs</span>
+<span class="lineno">  387 </span><span class="spaces">      </span><span class="istickedoff">| quote == Just '&quot;' =</span>
+<span class="lineno">  388 </span><span class="spaces">          </span><span class="istickedoff">if c == '\\' then go depth quote True cs</span>
+<span class="lineno">  389 </span><span class="spaces">          </span><span class="istickedoff">else if c == '&quot;' then go depth Nothing False cs</span>
+<span class="lineno">  390 </span><span class="spaces">          </span><span class="istickedoff">else go depth quote False cs</span>
+<span class="lineno">  391 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">quote == Just <span class="nottickedoff">'\''</span></span> =</span>
+<span class="lineno">  392 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">if c == '\'' then go depth Nothing False cs</span></span>
+<span class="lineno">  393 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">else go depth quote False cs</span></span>
+<span class="lineno">  394 </span><span class="spaces">      </span><span class="istickedoff">| c == '&quot;' = go depth (Just '&quot;') False cs</span>
+<span class="lineno">  395 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">c == '\''</span> = <span class="nottickedoff">go depth (Just '\'') False cs</span></span>
+<span class="lineno">  396 </span><span class="spaces">      </span><span class="istickedoff">| c == '[' = go (depth + 1) quote False cs</span>
+<span class="lineno">  397 </span><span class="spaces">      </span><span class="istickedoff">| c == ']' =</span>
+<span class="lineno">  398 </span><span class="spaces">          </span><span class="istickedoff">let d = depth - 1</span>
+<span class="lineno">  399 </span><span class="spaces">          </span><span class="istickedoff">in if d &lt;= 0 then Done else go d quote False cs</span>
+<span class="lineno">  400 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = go depth quote False cs</span></span>
+<span class="lineno">  401 </span>
+<span class="lineno">  402 </span>rewriteTransformValue :: Text -&gt; Text
+<span class="lineno">  403 </span><span class="decl"><span class="istickedoff">rewriteTransformValue chunk =</span>
+<span class="lineno">  404 </span><span class="spaces">  </span><span class="istickedoff">case T.findIndex (== '[') chunk of</span>
+<span class="lineno">  405 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">chunk</span></span>
+<span class="lineno">  406 </span><span class="spaces">    </span><span class="istickedoff">Just i -&gt;</span>
+<span class="lineno">  407 </span><span class="spaces">      </span><span class="istickedoff">let (before, fromBracket) = T.splitAt i chunk</span>
+<span class="lineno">  408 </span><span class="spaces">      </span><span class="istickedoff">in case findOuterEnd fromBracket of</span>
+<span class="lineno">  409 </span><span class="spaces">           </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">chunk</span></span>
+<span class="lineno">  410 </span><span class="spaces">           </span><span class="istickedoff">Just (outerWithClose, suffix) -&gt;</span>
+<span class="lineno">  411 </span><span class="spaces">             </span><span class="istickedoff">let inner = T.drop 1 (T.dropEnd 1 outerWithClose)</span>
+<span class="lineno">  412 </span><span class="spaces">                 </span><span class="istickedoff">inner' = rewriteNested inner</span>
+<span class="lineno">  413 </span><span class="spaces">             </span><span class="istickedoff">in before &lt;&gt; &quot;[&quot; &lt;&gt; inner' &lt;&gt; &quot;]&quot; &lt;&gt; suffix</span></span>
+<span class="lineno">  414 </span>
+<span class="lineno">  415 </span>restoreTransformValue :: Text -&gt; Text
+<span class="lineno">  416 </span><span class="decl"><span class="istickedoff">restoreTransformValue chunk =</span>
+<span class="lineno">  417 </span><span class="spaces">  </span><span class="istickedoff">case T.findIndex (== '[') chunk of</span>
+<span class="lineno">  418 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">chunk</span></span>
+<span class="lineno">  419 </span><span class="spaces">    </span><span class="istickedoff">Just i -&gt;</span>
+<span class="lineno">  420 </span><span class="spaces">      </span><span class="istickedoff">let (before, fromBracket) = T.splitAt i chunk</span>
+<span class="lineno">  421 </span><span class="spaces">      </span><span class="istickedoff">in case findOuterEnd fromBracket of</span>
+<span class="lineno">  422 </span><span class="spaces">           </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">chunk</span></span>
+<span class="lineno">  423 </span><span class="spaces">           </span><span class="istickedoff">Just (outerWithClose, suffix) -&gt;</span>
+<span class="lineno">  424 </span><span class="spaces">             </span><span class="istickedoff">let inner = T.drop 1 (T.dropEnd 1 outerWithClose)</span>
+<span class="lineno">  425 </span><span class="spaces">                 </span><span class="istickedoff">inner' = restoreStrings inner</span>
+<span class="lineno">  426 </span><span class="spaces">             </span><span class="istickedoff">in before &lt;&gt; &quot;[&quot; &lt;&gt; inner' &lt;&gt; &quot;]&quot; &lt;&gt; suffix</span></span>
+<span class="lineno">  427 </span>
+<span class="lineno">  428 </span>findOuterEnd :: Text -&gt; Maybe (Text, Text)
+<span class="lineno">  429 </span><span class="decl"><span class="istickedoff">findOuterEnd t = go 0 Nothing False 0 (T.unpack t)</span>
+<span class="lineno">  430 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  431 </span><span class="spaces">    </span><span class="istickedoff">go :: Int -&gt; Maybe Char -&gt; Bool -&gt; Int -&gt; String -&gt; Maybe (Text, Text)</span>
+<span class="lineno">  432 </span><span class="spaces">    </span><span class="istickedoff">go _ _ _ _ [] = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  433 </span><span class="spaces">    </span><span class="istickedoff">go depth quote escaped idx (c : cs)</span>
+<span class="lineno">  434 </span><span class="spaces">      </span><span class="istickedoff">| escaped = go depth quote False (idx + 1) cs</span>
+<span class="lineno">  435 </span><span class="spaces">      </span><span class="istickedoff">| quote == Just '&quot;' =</span>
+<span class="lineno">  436 </span><span class="spaces">          </span><span class="istickedoff">if c == '\\' then go depth quote True (idx + 1) cs</span>
+<span class="lineno">  437 </span><span class="spaces">          </span><span class="istickedoff">else if c == '&quot;' then go depth Nothing False (idx + 1) cs</span>
+<span class="lineno">  438 </span><span class="spaces">          </span><span class="istickedoff">else go depth quote False (idx + 1) cs</span>
+<span class="lineno">  439 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">quote == Just <span class="nottickedoff">'\''</span></span> =</span>
+<span class="lineno">  440 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">if c == '\'' then go depth Nothing False (idx + 1) cs</span></span>
+<span class="lineno">  441 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">else go depth quote False (idx + 1) cs</span></span>
+<span class="lineno">  442 </span><span class="spaces">      </span><span class="istickedoff">| c == '&quot;' = go depth (Just '&quot;') False (idx + 1) cs</span>
+<span class="lineno">  443 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlyfalse">c == '\''</span> = <span class="nottickedoff">go depth (Just '\'') False (idx + 1) cs</span></span>
+<span class="lineno">  444 </span><span class="spaces">      </span><span class="istickedoff">| c == '[' = go (depth + 1) quote False (idx + 1) cs</span>
+<span class="lineno">  445 </span><span class="spaces">      </span><span class="istickedoff">| c == ']' =</span>
+<span class="lineno">  446 </span><span class="spaces">          </span><span class="istickedoff">let d = depth - 1</span>
+<span class="lineno">  447 </span><span class="spaces">          </span><span class="istickedoff">in if d == 0</span>
+<span class="lineno">  448 </span><span class="spaces">               </span><span class="istickedoff">then let end = idx + 1</span>
+<span class="lineno">  449 </span><span class="spaces">                    </span><span class="istickedoff">in Just (T.take end t, T.drop end t)</span>
+<span class="lineno">  450 </span><span class="spaces">               </span><span class="istickedoff">else go d quote False (idx + 1) cs</span>
+<span class="lineno">  451 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = go depth quote False (idx + 1) cs</span></span>
+<span class="lineno">  452 </span>
+<span class="lineno">  453 </span>rewriteNested :: Text -&gt; Text
+<span class="lineno">  454 </span><span class="decl"><span class="istickedoff">rewriteNested = go Nothing False 0 []</span>
+<span class="lineno">  455 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  456 </span><span class="spaces">    </span><span class="istickedoff">go :: Maybe Char -&gt; Bool -&gt; Int -&gt; [Text] -&gt; Text -&gt; Text</span>
+<span class="lineno">  457 </span><span class="spaces">    </span><span class="istickedoff">go _ _ _ acc s | T.null s = T.concat (reverse acc)</span>
+<span class="lineno">  458 </span><span class="spaces">    </span><span class="istickedoff">go quote escaped depth acc s =</span>
+<span class="lineno">  459 </span><span class="spaces">      </span><span class="istickedoff">let c = T.head s</span>
+<span class="lineno">  460 </span><span class="spaces">          </span><span class="istickedoff">rest = T.tail s</span>
+<span class="lineno">  461 </span><span class="spaces">      </span><span class="istickedoff">in if <span class="tickonlyfalse">escaped</span></span>
+<span class="lineno">  462 </span><span class="spaces">           </span><span class="istickedoff">then <span class="nottickedoff">go quote False depth (T.singleton c : acc) rest</span></span>
+<span class="lineno">  463 </span><span class="spaces">           </span><span class="istickedoff">else if quote == Just '&quot;'</span>
+<span class="lineno">  464 </span><span class="spaces">             </span><span class="istickedoff">then if <span class="tickonlyfalse">c == '\\'</span></span>
+<span class="lineno">  465 </span><span class="spaces">                    </span><span class="istickedoff">then <span class="nottickedoff">go quote True depth (T.singleton c : acc) rest</span></span>
+<span class="lineno">  466 </span><span class="spaces">                    </span><span class="istickedoff">else if c == '&quot;'</span>
+<span class="lineno">  467 </span><span class="spaces">                      </span><span class="istickedoff">then go Nothing False depth (T.singleton c : acc) rest</span>
+<span class="lineno">  468 </span><span class="spaces">                      </span><span class="istickedoff">else go quote False depth (T.singleton c : acc) rest</span>
+<span class="lineno">  469 </span><span class="spaces">             </span><span class="istickedoff">else if <span class="tickonlyfalse">quote == Just <span class="nottickedoff">'\''</span></span></span>
+<span class="lineno">  470 </span><span class="spaces">               </span><span class="istickedoff">then <span class="nottickedoff">if c == '\''</span></span>
+<span class="lineno">  471 </span><span class="spaces">                      </span><span class="istickedoff"><span class="nottickedoff">then go Nothing False depth (T.singleton c : acc) rest</span></span>
+<span class="lineno">  472 </span><span class="spaces">                      </span><span class="istickedoff"><span class="nottickedoff">else go quote False depth (T.singleton c : acc) rest</span></span>
+<span class="lineno">  473 </span><span class="spaces">               </span><span class="istickedoff">else if c == '&quot;'</span>
+<span class="lineno">  474 </span><span class="spaces">                 </span><span class="istickedoff">then go (Just '&quot;') False depth (T.singleton c : acc) rest</span>
+<span class="lineno">  475 </span><span class="spaces">                 </span><span class="istickedoff">else if <span class="tickonlyfalse">c == '\''</span></span>
+<span class="lineno">  476 </span><span class="spaces">                   </span><span class="istickedoff">then <span class="nottickedoff">go (Just '\'') False depth (T.singleton c : acc) rest</span></span>
+<span class="lineno">  477 </span><span class="spaces">                   </span><span class="istickedoff">else if c == '[' &amp;&amp; depth == 0</span>
+<span class="lineno">  478 </span><span class="spaces">                     </span><span class="istickedoff">then case parseNestedAt s of</span>
+<span class="lineno">  479 </span><span class="spaces">                            </span><span class="istickedoff">Just (argv, _consumed, remaining) -&gt;</span>
+<span class="lineno">  480 </span><span class="spaces">                              </span><span class="istickedoff">let replacement = quoteBasic (sentinelPrefix &lt;&gt; encodeArgv argv)</span>
+<span class="lineno">  481 </span><span class="spaces">                              </span><span class="istickedoff">in go <span class="nottickedoff">Nothing</span> <span class="nottickedoff">False</span> <span class="nottickedoff">depth</span> (replacement : acc) remaining</span>
+<span class="lineno">  482 </span><span class="spaces">                            </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">go Nothing False depth (&quot;[&quot; : acc) rest</span></span>
+<span class="lineno">  483 </span><span class="spaces">                     </span><span class="istickedoff">else if <span class="tickonlyfalse">c == '['</span></span>
+<span class="lineno">  484 </span><span class="spaces">                       </span><span class="istickedoff">then <span class="nottickedoff">go Nothing False (depth + 1) (&quot;[&quot; : acc) rest</span></span>
+<span class="lineno">  485 </span><span class="spaces">                       </span><span class="istickedoff">else if <span class="tickonlyfalse">c == ']'</span></span>
+<span class="lineno">  486 </span><span class="spaces">                         </span><span class="istickedoff">then <span class="nottickedoff">go Nothing False (max 0 (depth - 1)) (&quot;]&quot; : acc) rest</span></span>
+<span class="lineno">  487 </span><span class="spaces">                         </span><span class="istickedoff">else go Nothing False depth (T.singleton c : acc) rest</span></span>
+<span class="lineno">  488 </span>
+<span class="lineno">  489 </span>parseNestedAt :: Text -&gt; Maybe ([Text], Int, Text)
+<span class="lineno">  490 </span><span class="decl"><span class="istickedoff">parseNestedAt s</span>
+<span class="lineno">  491 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">not (&quot;[&quot; `T.isPrefixOf` s)</span> = <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  492 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = do</span>
+<span class="lineno">  493 </span><span class="spaces">      </span><span class="istickedoff">let afterOpen = T.drop 1 s</span>
+<span class="lineno">  494 </span><span class="spaces">      </span><span class="istickedoff">(items, consumedRest) &lt;- parseArgvItems afterOpen</span>
+<span class="lineno">  495 </span><span class="spaces">      </span><span class="istickedoff">pure (items, <span class="nottickedoff">1 + (T.length s - T.length consumedRest)</span>, consumedRest)</span></span>
+<span class="lineno">  496 </span>
+<span class="lineno">  497 </span>parseArgvItems :: Text -&gt; Maybe ([Text], Text)
+<span class="lineno">  498 </span><span class="decl"><span class="istickedoff">parseArgvItems = go []</span>
+<span class="lineno">  499 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  500 </span><span class="spaces">    </span><span class="istickedoff">go acc t =</span>
+<span class="lineno">  501 </span><span class="spaces">      </span><span class="istickedoff">let t' = skipSpace t</span>
+<span class="lineno">  502 </span><span class="spaces">      </span><span class="istickedoff">in case T.uncons t' of</span>
+<span class="lineno">  503 </span><span class="spaces">           </span><span class="istickedoff">Just (']', rest) -&gt; <span class="nottickedoff">Just (reverse acc, rest)</span></span>
+<span class="lineno">  504 </span><span class="spaces">           </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  505 </span><span class="spaces">           </span><span class="istickedoff">_ -&gt; do</span>
+<span class="lineno">  506 </span><span class="spaces">             </span><span class="istickedoff">(item, rest) &lt;- parseString t'</span>
+<span class="lineno">  507 </span><span class="spaces">             </span><span class="istickedoff">let rest' = T.dropWhile (`elem` (&quot; \t\r\n&quot; :: String)) rest</span>
+<span class="lineno">  508 </span><span class="spaces">             </span><span class="istickedoff">case T.uncons rest' of</span>
+<span class="lineno">  509 </span><span class="spaces">               </span><span class="istickedoff">Just (']', rest'') -&gt; Just (reverse (item : acc), rest'')</span>
+<span class="lineno">  510 </span><span class="spaces">               </span><span class="istickedoff">Just (',', rest'') -&gt; go (item : acc) rest''</span>
+<span class="lineno">  511 </span><span class="spaces">               </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  512 </span><span class="spaces">    </span><span class="istickedoff">skipSpace = T.dropWhile (`elem` (&quot; \t\r\n&quot; :: String))</span></span>
+<span class="lineno">  513 </span>
+<span class="lineno">  514 </span>parseString :: Text -&gt; Maybe (Text, Text)
+<span class="lineno">  515 </span><span class="decl"><span class="istickedoff">parseString t = case T.uncons t of</span>
+<span class="lineno">  516 </span><span class="spaces">  </span><span class="istickedoff">Just ('&quot;', rest) -&gt; parseBasic rest []</span>
+<span class="lineno">  517 </span><span class="spaces">  </span><span class="istickedoff">Just ('\'', rest) -&gt;</span>
+<span class="lineno">  518 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">let (body, after) = T.break (== '\'') rest</span></span>
+<span class="lineno">  519 </span><span class="spaces">    </span><span class="istickedoff"><span class="nottickedoff">in if T.null after then Nothing else Just (body, T.tail after)</span></span>
+<span class="lineno">  520 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  521 </span>
+<span class="lineno">  522 </span>parseBasic :: Text -&gt; [Char] -&gt; Maybe (Text, Text)
+<span class="lineno">  523 </span><span class="decl"><span class="istickedoff">parseBasic t acc = case T.uncons t of</span>
+<span class="lineno">  524 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  525 </span><span class="spaces">  </span><span class="istickedoff">Just ('&quot;', rest) -&gt; Just (T.pack (reverse acc), rest)</span>
+<span class="lineno">  526 </span><span class="spaces">  </span><span class="istickedoff">Just ('\\', rest) -&gt; case T.uncons rest of</span>
+<span class="lineno">  527 </span><span class="spaces">    </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  528 </span><span class="spaces">    </span><span class="istickedoff">Just ('&quot;', r) -&gt; parseBasic r ('&quot;' : acc)</span>
+<span class="lineno">  529 </span><span class="spaces">    </span><span class="istickedoff">Just ('\\', r) -&gt; <span class="nottickedoff">parseBasic r ('\\' : acc)</span></span>
+<span class="lineno">  530 </span><span class="spaces">    </span><span class="istickedoff">Just ('n', r) -&gt; <span class="nottickedoff">parseBasic r ('\n' : acc)</span></span>
+<span class="lineno">  531 </span><span class="spaces">    </span><span class="istickedoff">Just ('t', r) -&gt; <span class="nottickedoff">parseBasic r ('\t' : acc)</span></span>
+<span class="lineno">  532 </span><span class="spaces">    </span><span class="istickedoff">Just ('r', r) -&gt; <span class="nottickedoff">parseBasic r ('\r' : acc)</span></span>
+<span class="lineno">  533 </span><span class="spaces">    </span><span class="istickedoff">Just ('b', r) -&gt; <span class="nottickedoff">parseBasic r ('\b' : acc)</span></span>
+<span class="lineno">  534 </span><span class="spaces">    </span><span class="istickedoff">Just ('f', r) -&gt; <span class="nottickedoff">parseBasic r ('\f' : acc)</span></span>
+<span class="lineno">  535 </span><span class="spaces">    </span><span class="istickedoff">Just ('u', r) -&gt; <span class="nottickedoff">parseUnicode 4 r acc</span></span>
+<span class="lineno">  536 </span><span class="spaces">    </span><span class="istickedoff">Just ('U', r) -&gt; <span class="nottickedoff">parseUnicode 8 r acc</span></span>
+<span class="lineno">  537 </span><span class="spaces">    </span><span class="istickedoff">Just (c, r) -&gt; <span class="nottickedoff">parseBasic r (c : acc)</span></span>
+<span class="lineno">  538 </span><span class="spaces">  </span><span class="istickedoff">Just (c, rest) -&gt; parseBasic rest (c : acc)</span></span>
+<span class="lineno">  539 </span>
+<span class="lineno">  540 </span>parseUnicode :: Int -&gt; Text -&gt; [Char] -&gt; Maybe (Text, Text)
+<span class="lineno">  541 </span><span class="decl"><span class="nottickedoff">parseUnicode n t acc =</span>
+<span class="lineno">  542 </span><span class="spaces">  </span><span class="nottickedoff">let (hex, rest) = T.splitAt n t</span>
+<span class="lineno">  543 </span><span class="spaces">  </span><span class="nottickedoff">in if T.length hex /= n || not (T.all isHex hex)</span>
+<span class="lineno">  544 </span><span class="spaces">       </span><span class="nottickedoff">then Nothing</span>
+<span class="lineno">  545 </span><span class="spaces">       </span><span class="nottickedoff">else case readHexText hex of</span>
+<span class="lineno">  546 </span><span class="spaces">         </span><span class="nottickedoff">Nothing -&gt; Nothing</span>
+<span class="lineno">  547 </span><span class="spaces">         </span><span class="nottickedoff">Just cp</span>
+<span class="lineno">  548 </span><span class="spaces">           </span><span class="nottickedoff">| cp &gt; 0x10FFFF -&gt; Nothing</span>
+<span class="lineno">  549 </span><span class="spaces">           </span><span class="nottickedoff">| otherwise -&gt; parseBasic rest (reverse (T.unpack (T.singleton (toEnum cp))) ++ acc)</span></span>
+<span class="lineno">  550 </span>
+<span class="lineno">  551 </span>isHex :: Char -&gt; Bool
+<span class="lineno">  552 </span><span class="decl"><span class="nottickedoff">isHex c = isDigit c || (c &gt;= 'a' &amp;&amp; c &lt;= 'f') || (c &gt;= 'A' &amp;&amp; c &lt;= 'F')</span></span>
+<span class="lineno">  553 </span>
+<span class="lineno">  554 </span>readHexText :: Text -&gt; Maybe Int
+<span class="lineno">  555 </span><span class="decl"><span class="nottickedoff">readHexText = T.foldl' stepHex (Just 0)</span>
+<span class="lineno">  556 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  557 </span><span class="spaces">    </span><span class="nottickedoff">stepHex Nothing _ = Nothing</span>
+<span class="lineno">  558 </span><span class="spaces">    </span><span class="nottickedoff">stepHex (Just n) c</span>
+<span class="lineno">  559 </span><span class="spaces">      </span><span class="nottickedoff">| isDigit c = Just (n * 16 + (fromEnum c - fromEnum '0'))</span>
+<span class="lineno">  560 </span><span class="spaces">      </span><span class="nottickedoff">| c &gt;= 'a' &amp;&amp; c &lt;= 'f' = Just (n * 16 + 10 + (fromEnum c - fromEnum 'a'))</span>
+<span class="lineno">  561 </span><span class="spaces">      </span><span class="nottickedoff">| c &gt;= 'A' &amp;&amp; c &lt;= 'F' = Just (n * 16 + 10 + (fromEnum c - fromEnum 'A'))</span>
+<span class="lineno">  562 </span><span class="spaces">      </span><span class="nottickedoff">| otherwise = Nothing</span></span>
+<span class="lineno">  563 </span>
+<span class="lineno">  564 </span>restoreStrings :: Text -&gt; Text
+<span class="lineno">  565 </span><span class="decl"><span class="istickedoff">restoreStrings = go []</span>
+<span class="lineno">  566 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  567 </span><span class="spaces">    </span><span class="istickedoff">go acc t</span>
+<span class="lineno">  568 </span><span class="spaces">      </span><span class="istickedoff">| T.null t = T.concat (reverse acc)</span>
+<span class="lineno">  569 </span><span class="spaces">      </span><span class="istickedoff">| T.head t == '&quot;' =</span>
+<span class="lineno">  570 </span><span class="spaces">          </span><span class="istickedoff">case parseString t of</span>
+<span class="lineno">  571 </span><span class="spaces">            </span><span class="istickedoff">Just (val, rest)</span>
+<span class="lineno">  572 </span><span class="spaces">              </span><span class="istickedoff">| Just encoded &lt;- T.stripPrefix sentinelPrefix val</span>
+<span class="lineno">  573 </span><span class="spaces">              </span><span class="istickedoff">, Right argv &lt;- A.eitherDecodeStrict' (TE.encodeUtf8 encoded) -&gt;</span>
+<span class="lineno">  574 </span><span class="spaces">                  </span><span class="istickedoff">let replacement = &quot;[&quot; &lt;&gt; T.intercalate &quot;, &quot; (map quoteBasic argv) &lt;&gt; &quot;]&quot;</span>
+<span class="lineno">  575 </span><span class="spaces">                  </span><span class="istickedoff">in go (replacement : acc) rest</span>
+<span class="lineno">  576 </span><span class="spaces">            </span><span class="istickedoff">Just (_, rest) -&gt;</span>
+<span class="lineno">  577 </span><span class="spaces">              </span><span class="istickedoff">let (literal, _) = T.splitAt (T.length t - T.length rest) t</span>
+<span class="lineno">  578 </span><span class="spaces">              </span><span class="istickedoff">in go (literal : acc) rest</span>
+<span class="lineno">  579 </span><span class="spaces">            </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">T.concat (reverse (t : acc))</span></span>
+<span class="lineno">  580 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  581 </span><span class="spaces">          </span><span class="istickedoff">let (plain, rest) = T.break (== '&quot;') t</span>
+<span class="lineno">  582 </span><span class="spaces">          </span><span class="istickedoff">in go (plain : acc) rest</span></span>
+<span class="lineno">  583 </span>
+<span class="lineno">  584 </span>quoteBasic :: Text -&gt; Text
+<span class="lineno">  585 </span><span class="decl"><span class="istickedoff">quoteBasic t = &quot;\&quot;&quot; &lt;&gt; T.concatMap escape t &lt;&gt; &quot;\&quot;&quot;</span>
+<span class="lineno">  586 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  587 </span><span class="spaces">    </span><span class="istickedoff">escape '&quot;' = &quot;\\\&quot;&quot;</span>
+<span class="lineno">  588 </span><span class="spaces">    </span><span class="istickedoff">escape '\\' = <span class="nottickedoff">&quot;\\\\&quot;</span></span>
+<span class="lineno">  589 </span><span class="spaces">    </span><span class="istickedoff">escape '\n' = <span class="nottickedoff">&quot;\\n&quot;</span></span>
+<span class="lineno">  590 </span><span class="spaces">    </span><span class="istickedoff">escape '\r' = <span class="nottickedoff">&quot;\\r&quot;</span></span>
+<span class="lineno">  591 </span><span class="spaces">    </span><span class="istickedoff">escape '\t' = <span class="nottickedoff">&quot;\\t&quot;</span></span>
+<span class="lineno">  592 </span><span class="spaces">    </span><span class="istickedoff">escape c = T.singleton c</span></span>
+
+</pre>
+</body>
+</html>

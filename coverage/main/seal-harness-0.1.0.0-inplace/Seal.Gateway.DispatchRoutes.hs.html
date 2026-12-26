@@ -1,0 +1,269 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE GADTs #-}
+<span class="lineno">    2 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    3 </span>-- | A declarative description of 'Seal.Gateway.API.dispatchApi'\'s case
+<span class="lineno">    4 </span>-- table, and the machinery to check it against the declared route spec
+<span class="lineno">    5 </span>-- ('Seal.Gateway.Route.allRoutes').
+<span class="lineno">    6 </span>--
+<span class="lineno">    7 </span>-- == Why this exists
+<span class="lineno">    8 </span>--
+<span class="lineno">    9 </span>-- Two hand-maintained lists describe the gateway's HTTP API, and nothing
+<span class="lineno">   10 </span>-- compares them:
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>--   * 'Seal.Gateway.Route.allRoutes' — the route spec, which
+<span class="lineno">   13 </span>--     'Seal.Gateway.OpenApi' renders into @\/api\/openapi.json@. This is
+<span class="lineno">   14 </span>--     what the world sees.
+<span class="lineno">   15 </span>--   * 'Seal.Gateway.API.dispatchApi' — a single @case@ over
+<span class="lineno">   16 </span>--     @(requestMethod, pathInfo)@, and the only thing that actually serves
+<span class="lineno">   17 </span>--     a request. 'Seal.Gateway.Route.sealRouter' is exported and used by
+<span class="lineno">   18 </span>--     nothing, so nothing enforces the spec.
+<span class="lineno">   19 </span>--
+<span class="lineno">   20 </span>-- So the published spec can under-document or mis-document the API while
+<span class="lineno">   21 </span>-- CI stays green. The cross-check in
+<span class="lineno">   22 </span>-- 'Seal.Gateway.DispatchRoutesSpec' is what closes that gap: it fails when
+<span class="lineno">   23 </span>-- the two lists disagree, and names the routes.
+<span class="lineno">   24 </span>--
+<span class="lineno">   25 </span>-- == This is a description, not a router
+<span class="lineno">   26 </span>--
+<span class="lineno">   27 </span>-- 'dispatchRoutes' is written beside the code it describes; 'dispatchApi'
+<span class="lineno">   28 </span>-- remains hand-rolled and does NOT consult it. Turning the @case@ into a
+<span class="lineno">   29 </span>-- router driven by this list is a deliberate non-goal (it is a much larger,
+<span class="lineno">   30 </span>-- riskier change). The list's only job is to be checked.
+<span class="lineno">   31 </span>--
+<span class="lineno">   32 </span>-- Keep 'dispatchRoutes' in @case@ order. Order is load-bearing in a
+<span class="lineno">   33 </span>-- hand-rolled router: 'shadowingPairs' uses it to find a capture arm that
+<span class="lineno">   34 </span>-- swallows a later literal arm, which is the classic way these tables break.
+<span class="lineno">   35 </span>module Seal.Gateway.DispatchRoutes
+<span class="lineno">   36 </span>  ( RouteSeg (..)
+<span class="lineno">   37 </span>  , DispatchRoute (..)
+<span class="lineno">   38 </span>  , dispatchRoutes
+<span class="lineno">   39 </span>  , renderDispatchRoute
+<span class="lineno">   40 </span>  , renderMethodAndPath
+<span class="lineno">   41 </span>  , shadowingPairs
+<span class="lineno">   42 </span>  ) where
+<span class="lineno">   43 </span>
+<span class="lineno">   44 </span>import Data.Text (Text)
+<span class="lineno">   45 </span>import qualified Data.Text as T
+<span class="lineno">   46 </span>
+<span class="lineno">   47 </span>-- | One segment of a dispatched path, as 'Seal.Gateway.API.dispatchApi'
+<span class="lineno">   48 </span>-- sees it: @pathInfo@ is already split, so a segment is either a literal
+<span class="lineno">   49 </span>-- (compared with @==@) or a capture (bound to a variable, matches anything).
+<span class="lineno">   50 </span>data RouteSeg
+<span class="lineno">   51 </span>  = Lit !Text
+<span class="lineno">   52 </span>  | Cap
+<span class="lineno">   53 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Ord</span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   54 </span>
+<span class="lineno">   55 </span>-- | One @case@ arm of 'Seal.Gateway.API.dispatchApi': an HTTP method and the
+<span class="lineno">   56 </span>-- path shape it matches. The leading @\&quot;api\&quot;@ segment is included, because
+<span class="lineno">   57 </span>-- that is what the arm actually pattern-matches on (&quot;the gateway strips
+<span class="lineno">   58 </span>-- @\/api@ before dispatching&quot; is not true of this router — it matches
+<span class="lineno">   59 </span>-- @[\&quot;api\&quot;, …]@ directly).
+<span class="lineno">   60 </span>data DispatchRoute = DispatchRoute
+<span class="lineno">   61 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">drMethod</span></span></span> :: !Text
+<span class="lineno">   62 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">drPath</span></span></span>   :: ![RouteSeg]
+<span class="lineno">   63 </span>  }
+<span class="lineno">   64 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Ord</span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">   65 </span>
+<span class="lineno">   66 </span>-- | Shorthand for 'DispatchRoute' so the tables below read as tables.
+<span class="lineno">   67 </span>-- (Spelling the record out at every row would make the paths very hard to
+<span class="lineno">   68 </span>-- scan — and scanning them next to @dispatchApi@ is the whole point.)
+<span class="lineno">   69 </span>rt :: Text -&gt; [RouteSeg] -&gt; DispatchRoute
+<span class="lineno">   70 </span><span class="decl"><span class="istickedoff">rt = DispatchRoute</span></span>
+<span class="lineno">   71 </span>
+<span class="lineno">   72 </span>-- | The @dispatchApi@ table, one entry per arm, in @case@ order.
+<span class="lineno">   73 </span>--
+<span class="lineno">   74 </span>-- The trailing catch-alls (the @OPTIONS@ 204 and the 404) are deliberately
+<span class="lineno">   75 </span>-- absent: they match no path shape, so they are not routes. Anything that
+<span class="lineno">   76 </span>-- reaches them is a request the gateway does not serve.
+<span class="lineno">   77 </span>dispatchRoutes :: [DispatchRoute]
+<span class="lineno">   78 </span><span class="decl"><span class="istickedoff">dispatchRoutes =</span>
+<span class="lineno">   79 </span><span class="spaces">  </span><span class="istickedoff">[ rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;health&quot;]                              -- API.hs:364</span>
+<span class="lineno">   80 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;setup&quot;]                               -- API.hs:384</span>
+<span class="lineno">   81 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;setup&quot;, Lit &quot;vault&quot;]                   -- API.hs:386</span>
+<span class="lineno">   82 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;setup&quot;, Lit &quot;vault&quot;, Lit &quot;reopen&quot;]     -- API.hs:390</span>
+<span class="lineno">   83 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;setup&quot;, Lit &quot;vault&quot;, Lit &quot;use-key&quot;]    -- API.hs:394</span>
+<span class="lineno">   84 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;setup&quot;, Lit &quot;vault&quot;, Lit &quot;start-over&quot;] -- API.hs:398</span>
+<span class="lineno">   85 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;setup&quot;, Lit &quot;local-execution&quot;]          -- API.hs:setup arm</span>
+<span class="lineno">   86 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;providers&quot;, Cap, Lit &quot;test&quot;]           -- API.hs:402</span>
+<span class="lineno">   87 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;commands&quot;]                            -- API.hs:410</span>
+<span class="lineno">   88 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;machines&quot;]                            -- API.hs:416</span>
+<span class="lineno">   89 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;machines&quot;, Lit &quot;key&quot;, Lit &quot;classify&quot;]   -- API.hs:420</span>
+<span class="lineno">   90 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;machines&quot;, Cap, Lit &quot;key&quot;]             -- API.hs:424</span>
+<span class="lineno">   91 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;DELETE&quot; [Lit &quot;api&quot;, Lit &quot;machines&quot;, Cap, Lit &quot;key&quot;, Cap]        -- API.hs:427</span>
+<span class="lineno">   92 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;machines&quot;, Cap]                        -- API.hs:430</span>
+<span class="lineno">   93 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;machines&quot;]                            -- API.hs:434</span>
+<span class="lineno">   94 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;machines&quot;, Lit &quot;default&quot;]              -- API.hs:439</span>
+<span class="lineno">   95 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;machines&quot;, Cap]                        -- API.hs:444</span>
+<span class="lineno">   96 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;DELETE&quot; [Lit &quot;api&quot;, Lit &quot;machines&quot;, Cap]                        -- API.hs:448</span>
+<span class="lineno">   97 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;machines&quot;, Cap, Lit &quot;test&quot;]            -- API.hs:456</span>
+<span class="lineno">   98 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;tabs&quot;]                                -- API.hs:459</span>
+<span class="lineno">   99 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;version&quot;]                             -- API.hs:471</span>
+<span class="lineno">  100 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;health&quot;, Lit &quot;checks&quot;]                 -- API.hs:479</span>
+<span class="lineno">  101 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;lists&quot;]                               -- API.hs:482</span>
+<span class="lineno">  102 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;]                            -- API.hs:496</span>
+<span class="lineno">  103 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Lit &quot;archived&quot;]             -- API.hs:504</span>
+<span class="lineno">  104 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;transcript&quot;]      -- API.hs:513</span>
+<span class="lineno">  105 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;transcript&quot;, Lit &quot;tool-result&quot;] -- API.hs:517</span>
+<span class="lineno">  106 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;send&quot;]            -- API.hs:524</span>
+<span class="lineno">  107 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;stop&quot;]            -- API.hs:558</span>
+<span class="lineno">  108 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;setup-repo&quot;]      -- API.hs:601</span>
+<span class="lineno">  109 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;agents&quot;]          -- API.hs:623</span>
+<span class="lineno">  110 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;attachments&quot;]     -- API.hs:637</span>
+<span class="lineno">  111 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;attachments&quot;, Cap] -- API.hs:642</span>
+<span class="lineno">  112 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;workdir&quot;]         -- API.hs:644</span>
+<span class="lineno">  113 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;description&quot;]     -- API.hs:655</span>
+<span class="lineno">  114 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;archived&quot;]        -- API.hs:665</span>
+<span class="lineno">  115 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;mark&quot;]            -- API.hs:678</span>
+<span class="lineno">  116 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;prompt&quot;]          -- API.hs:691</span>
+<span class="lineno">  117 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;agent&quot;]           -- API.hs:701</span>
+<span class="lineno">  118 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;seal-front-matter&quot;] -- API.hs:715</span>
+<span class="lineno">  119 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;state&quot;]           -- API.hs:729</span>
+<span class="lineno">  120 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;questions&quot;]       -- API.hs:733</span>
+<span class="lineno">  121 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;questions&quot;, Cap, Lit &quot;answer&quot;] -- API.hs:746</span>
+<span class="lineno">  122 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;questions&quot;, Cap, Lit &quot;cancel&quot;] -- API.hs:769</span>
+<span class="lineno">  123 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;harnesses&quot;]                           -- API.hs:779</span>
+<span class="lineno">  124 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;harnesses&quot;, Lit &quot;discover&quot;]            -- API.hs:782</span>
+<span class="lineno">  125 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;agents&quot;]                              -- API.hs:792</span>
+<span class="lineno">  126 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;agents&quot;, Lit &quot;default&quot;]                -- API.hs:799</span>
+<span class="lineno">  127 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;agents&quot;, Lit &quot;default&quot;]                -- API.hs:805</span>
+<span class="lineno">  128 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;agents&quot;, Cap]                          -- API.hs:810</span>
+<span class="lineno">  129 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;agents&quot;]                              -- API.hs:817</span>
+<span class="lineno">  130 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;agents&quot;, Cap]                          -- API.hs:824</span>
+<span class="lineno">  131 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;DELETE&quot; [Lit &quot;api&quot;, Lit &quot;agents&quot;, Cap]                          -- API.hs:829</span>
+<span class="lineno">  132 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;tools&quot;]                               -- API.hs:833</span>
+<span class="lineno">  133 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;skills&quot;]                              -- API.hs:836</span>
+<span class="lineno">  134 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;skills&quot;, Cap]                          -- API.hs:841</span>
+<span class="lineno">  135 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;skills&quot;]                              -- API.hs:847</span>
+<span class="lineno">  136 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;skills&quot;, Cap]                          -- API.hs:853</span>
+<span class="lineno">  137 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;DELETE&quot; [Lit &quot;api&quot;, Lit &quot;skills&quot;, Cap]                          -- API.hs:858</span>
+<span class="lineno">  138 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;repos&quot;]                               -- API.hs:862</span>
+<span class="lineno">  139 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;repos&quot;]                               -- API.hs:868</span>
+<span class="lineno">  140 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;repos&quot;, Cap]                           -- API.hs:873</span>
+<span class="lineno">  141 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;repos&quot;, Cap]                           -- API.hs:878</span>
+<span class="lineno">  142 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;DELETE&quot; [Lit &quot;api&quot;, Lit &quot;repos&quot;, Cap]                           -- API.hs:883</span>
+<span class="lineno">  143 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;repos&quot;, Cap, Lit &quot;deploy-key&quot;]         -- API.hs:888</span>
+<span class="lineno">  144 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;repos&quot;, Cap, Lit &quot;deploy-key&quot;, Lit &quot;generate&quot;] -- API.hs:893</span>
+<span class="lineno">  145 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;repos&quot;, Cap, Lit &quot;check&quot;]              -- API.hs:899</span>
+<span class="lineno">  146 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;repos&quot;, Cap, Lit &quot;branches&quot;]           -- API.hs:905</span>
+<span class="lineno">  147 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;secrets&quot;]                             -- API.hs:910</span>
+<span class="lineno">  148 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;secrets&quot;]                             -- API.hs:915</span>
+<span class="lineno">  149 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;secrets&quot;, Cap]                         -- API.hs:922</span>
+<span class="lineno">  150 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;DELETE&quot; [Lit &quot;api&quot;, Lit &quot;secrets&quot;, Cap]                         -- API.hs:928</span>
+<span class="lineno">  151 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;providers&quot;]                           -- API.hs:936</span>
+<span class="lineno">  152 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;providers&quot;, Lit &quot;all&quot;]                 -- API.hs:959</span>
+<span class="lineno">  153 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;providers&quot;]                           -- API.hs:963</span>
+<span class="lineno">  154 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;providers&quot;, Lit &quot;default&quot;]             -- API.hs:968</span>
+<span class="lineno">  155 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;providers&quot;, Lit &quot;default&quot;]             -- API.hs:972</span>
+<span class="lineno">  156 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;providers&quot;, Cap]                       -- API.hs:978</span>
+<span class="lineno">  157 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;DELETE&quot; [Lit &quot;api&quot;, Lit &quot;providers&quot;, Cap]                       -- API.hs:982</span>
+<span class="lineno">  158 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;providers&quot;, Cap, Lit &quot;icon&quot;]           -- API.hs:991</span>
+<span class="lineno">  159 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;providers&quot;, Cap, Lit &quot;models&quot;]         -- API.hs:997</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;providers&quot;, Cap, Lit &quot;models&quot;, Cap, Lit &quot;context&quot;] -- API.hs:1001</span>
+<span class="lineno">  161 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;channels&quot;]                            -- API.hs:1011</span>
+<span class="lineno">  162 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;channels&quot;]                            -- API.hs:1017</span>
+<span class="lineno">  163 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;channels&quot;, Cap]                        -- API.hs:1024</span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;DELETE&quot; [Lit &quot;api&quot;, Lit &quot;channels&quot;, Cap]                        -- API.hs:1030</span>
+<span class="lineno">  165 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;settings&quot;, Lit &quot;attachments&quot;]          -- API.hs:1038</span>
+<span class="lineno">  166 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;settings&quot;, Lit &quot;attachments&quot;]          -- API.hs:1040</span>
+<span class="lineno">  167 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;ui&quot;, Lit &quot;state&quot;]                      -- API.hs:1043</span>
+<span class="lineno">  168 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;ui&quot;, Lit &quot;state&quot;]                      -- API.hs:1049</span>
+<span class="lineno">  169 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;ui&quot;, Lit &quot;custom-models&quot;]              -- API.hs:1056</span>
+<span class="lineno">  170 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;ui&quot;, Lit &quot;repos&quot;]                      -- API.hs:1064</span>
+<span class="lineno">  171 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;tabs&quot;, Lit &quot;new&quot;]                      -- API.hs:1069</span>
+<span class="lineno">  172 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Lit &quot;new&quot;]                  -- API.hs:1078</span>
+<span class="lineno">  173 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;sessions&quot;, Cap, Lit &quot;new&quot;]             -- API.hs:1089</span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;tabs&quot;, Cap, Lit &quot;close&quot;]               -- API.hs:1094</span>
+<span class="lineno">  175 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;tabs&quot;, Cap, Lit &quot;rename&quot;]              -- API.hs:1096</span>
+<span class="lineno">  176 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;tabs&quot;, Cap, Lit &quot;dismiss&quot;]             -- API.hs:1099</span>
+<span class="lineno">  177 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;tabs&quot;, Cap, Lit &quot;acknowledge&quot;]         -- API.hs:1101</span>
+<span class="lineno">  178 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;tabs&quot;, Cap, Lit &quot;release&quot;]             -- API.hs:1103</span>
+<span class="lineno">  179 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;tabs&quot;, Cap, Lit &quot;destroy&quot;]             -- API.hs:1105</span>
+<span class="lineno">  180 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;adopt&quot;]                               -- API.hs:1108</span>
+<span class="lineno">  181 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;files&quot;]                               -- API.hs:1113</span>
+<span class="lineno">  182 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;files&quot;, Lit &quot;content&quot;]                 -- API.hs:1116</span>
+<span class="lineno">  183 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;files&quot;, Lit &quot;download&quot;]                -- API.hs:1119</span>
+<span class="lineno">  184 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;files&quot;, Lit &quot;stat&quot;]                    -- API.hs:1122</span>
+<span class="lineno">  185 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;files&quot;, Lit &quot;download&quot;, Lit &quot;manifest&quot;] -- API.hs:1125</span>
+<span class="lineno">  186 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;files&quot;, Lit &quot;download&quot;, Lit &quot;chunk&quot;]   -- API.hs:1128</span>
+<span class="lineno">  187 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;openapi.json&quot;]                        -- API.hs:1130</span>
+<span class="lineno">  188 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;openapi&quot;]                             -- API.hs:1132</span>
+<span class="lineno">  189 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;cron&quot;]                                -- API.hs:1135</span>
+<span class="lineno">  190 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;POST&quot;   [Lit &quot;api&quot;, Lit &quot;cron&quot;]                                -- API.hs:1138</span>
+<span class="lineno">  191 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;GET&quot;    [Lit &quot;api&quot;, Lit &quot;cron&quot;, Cap]                            -- API.hs:1142</span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;PUT&quot;    [Lit &quot;api&quot;, Lit &quot;cron&quot;, Cap]                            -- API.hs:1145</span>
+<span class="lineno">  193 </span><span class="spaces">  </span><span class="istickedoff">, rt &quot;DELETE&quot; [Lit &quot;api&quot;, Lit &quot;cron&quot;, Cap]                            -- API.hs:1149</span>
+<span class="lineno">  194 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  195 </span>
+<span class="lineno">  196 </span>-- | Render a route the way it is written in the source comments:
+<span class="lineno">  197 </span>-- @GET \/api\/sessions\/:id\/transcript@. Used by failure messages, where
+<span class="lineno">  198 </span>-- naming the route matters more than a count.
+<span class="lineno">  199 </span>renderDispatchRoute :: DispatchRoute -&gt; Text
+<span class="lineno">  200 </span><span class="decl"><span class="nottickedoff">renderDispatchRoute route =</span>
+<span class="lineno">  201 </span><span class="spaces">  </span><span class="nottickedoff">drMethod route &lt;&gt; &quot; /&quot; &lt;&gt; T.intercalate &quot;/&quot; (map seg (drPath route))</span>
+<span class="lineno">  202 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  203 </span><span class="spaces">    </span><span class="nottickedoff">seg (Lit t) = t</span>
+<span class="lineno">  204 </span><span class="spaces">    </span><span class="nottickedoff">seg Cap     = &quot;:capture&quot;</span></span>
+<span class="lineno">  205 </span>
+<span class="lineno">  206 </span>-- | Render just the method and path, for the two-list diff in a failure
+<span class="lineno">  207 </span>-- message (the caller adds which side the route is missing from).
+<span class="lineno">  208 </span>renderMethodAndPath :: Text -&gt; [RouteSeg] -&gt; Text
+<span class="lineno">  209 </span><span class="decl"><span class="nottickedoff">renderMethodAndPath m p = m &lt;&gt; &quot; /&quot; &lt;&gt; T.intercalate &quot;/&quot; (map seg p)</span>
+<span class="lineno">  210 </span><span class="spaces">  </span><span class="nottickedoff">where</span>
+<span class="lineno">  211 </span><span class="spaces">    </span><span class="nottickedoff">seg (Lit t) = t</span>
+<span class="lineno">  212 </span><span class="spaces">    </span><span class="nottickedoff">seg Cap     = &quot;:capture&quot;</span></span>
+<span class="lineno">  213 </span>
+<span class="lineno">  214 </span>-- | Find capture arms that shadow a later arm of the same method.
+<span class="lineno">  215 </span>--
+<span class="lineno">  216 </span>-- @dispatchApi@ matches on the exact @pathInfo@ list, so two arms can only
+<span class="lineno">  217 </span>-- collide when their paths have the same length. An earlier arm whose
+<span class="lineno">  218 </span>-- segments are all 'Cap' where the later arm has a 'Lit' matches every
+<span class="lineno">  219 </span>-- request the later arm was written for — the later arm is dead code, and
+<span class="lineno">  220 </span>-- the endpoint it was meant to serve silently answers as the capture
+<span class="lineno">  221 </span>-- handler. That is the characteristic bug of a hand-rolled router (the
+<span class="lineno">  222 </span>-- source comments call it out: @Literal &quot;key&quot; precedes the :name capture@),
+<span class="lineno">  223 </span>-- so it is checked rather than assumed.
+<span class="lineno">  224 </span>--
+<span class="lineno">  225 </span>-- Duplicate shapes also fall out of this: an arm shadows an identical
+<span class="lineno">  226 </span>-- later arm.
+<span class="lineno">  227 </span>shadowingPairs :: [DispatchRoute] -&gt; [(DispatchRoute, DispatchRoute)]
+<span class="lineno">  228 </span><span class="decl"><span class="istickedoff">shadowingPairs routes =</span>
+<span class="lineno">  229 </span><span class="spaces">  </span><span class="istickedoff">[ <span class="nottickedoff">(earlier, later)</span></span>
+<span class="lineno">  230 </span><span class="spaces">  </span><span class="istickedoff">| (i, earlier) &lt;- zip [0 :: Int ..] routes</span>
+<span class="lineno">  231 </span><span class="spaces">  </span><span class="istickedoff">, later &lt;- drop (i + 1) routes</span>
+<span class="lineno">  232 </span><span class="spaces">  </span><span class="istickedoff">, drMethod earlier == drMethod later</span>
+<span class="lineno">  233 </span><span class="spaces">  </span><span class="istickedoff">, <span class="tickonlyfalse">shadows (drPath earlier) (drPath later)</span></span>
+<span class="lineno">  234 </span><span class="spaces">  </span><span class="istickedoff">]</span>
+<span class="lineno">  235 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  236 </span><span class="spaces">    </span><span class="istickedoff">-- Does @pat@ accept every concrete path @cand@ describes?</span>
+<span class="lineno">  237 </span><span class="spaces">    </span><span class="istickedoff">shadows :: [RouteSeg] -&gt; [RouteSeg] -&gt; Bool</span>
+<span class="lineno">  238 </span><span class="spaces">    </span><span class="istickedoff">shadows pat cand =</span>
+<span class="lineno">  239 </span><span class="spaces">      </span><span class="istickedoff">length pat == length cand &amp;&amp; and (zipWith accepts pat cand)</span>
+<span class="lineno">  240 </span><span class="spaces">    </span><span class="istickedoff">accepts :: RouteSeg -&gt; RouteSeg -&gt; Bool</span>
+<span class="lineno">  241 </span><span class="spaces">    </span><span class="istickedoff">accepts Cap _             = True</span>
+<span class="lineno">  242 </span><span class="spaces">    </span><span class="istickedoff">accepts (Lit a) (Lit b)   = a == b</span>
+<span class="lineno">  243 </span><span class="spaces">    </span><span class="istickedoff">-- A literal in the earlier arm does not accept a capture in the later</span>
+<span class="lineno">  244 </span><span class="spaces">    </span><span class="istickedoff">-- one: the earlier arm only fires for that one literal, so the later</span>
+<span class="lineno">  245 </span><span class="spaces">    </span><span class="istickedoff">-- capture arm is still reachable for every other segment.</span>
+<span class="lineno">  246 </span><span class="spaces">    </span><span class="istickedoff">accepts (Lit _) Cap       = False</span></span>
+
+</pre>
+</body>
+</html>

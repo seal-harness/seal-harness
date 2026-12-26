@@ -1,0 +1,1021 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Pure context compaction: the planning half of a lossy checkpoint.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- This module ports the best-in-class pieces of the harness compaction
+<span class="lineno">    5 </span>-- algorithms into one pure pipeline. It never calls a provider and never
+<span class="lineno">    6 </span>-- mutates a transcript. 'planCompaction' inspects the history and produces a
+<span class="lineno">    7 </span>-- 'CompactionPlan' (what to prune, what to keep verbatim, what to summarize,
+<span class="lineno">    8 </span>-- and the prompts for the summarizer). 'finalizeCompaction' takes the
+<span class="lineno">    9 </span>-- summarizer's structured checkpoint and produces a 'CompactionResult' — the
+<span class="lineno">   10 </span>-- pieces a caller can splice into the next request.
+<span class="lineno">   11 </span>--
+<span class="lineno">   12 </span>-- The pipeline, cheapest first:
+<span class="lineno">   13 </span>--
+<span class="lineno">   14 </span>-- 1. Prune old tool-result bodies (no model call), keeping the call metadata
+<span class="lineno">   15 </span>--    and the tail of the output.
+<span class="lineno">   16 </span>-- 2. Protect the head of the conversation verbatim, and keep a recent tail
+<span class="lineno">   17 </span>--    selected by token budget rather than a message count. Cuts are only made
+<span class="lineno">   18 </span>--    at safe manipulation indices, so a tool-use/tool-result pair is never
+<span class="lineno">   19 </span>--    split.
+<span class="lineno">   20 </span>-- 3. Quote human user messages from the middle verbatim (very long ones keep
+<span class="lineno">   21 </span>--    their opening and point at the transcript).
+<span class="lineno">   22 </span>-- 4. Summarize the remaining middle with a fixed schema, chunked to fit the
+<span class="lineno">   23 </span>--    auxiliary model's window, merging a previous checkpoint in place.
+<span class="lineno">   24 </span>-- 5. Reject a compaction that did not actually shrink the context.
+<span class="lineno">   25 </span>--
+<span class="lineno">   26 </span>-- The caller owns the model call, the transcript event, the memory-flush
+<span class="lineno">   27 </span>-- turn, and replaying the triggering user message on overflow; this module
+<span class="lineno">   28 </span>-- owns only the deterministic decision making.
+<span class="lineno">   29 </span>module Seal.Agent.ContextCompaction
+<span class="lineno">   30 </span>  ( -- * Configuration
+<span class="lineno">   31 </span>    CompactionConfig (..)
+<span class="lineno">   32 </span>  , defaultCompactionConfig
+<span class="lineno">   33 </span>    -- * When to compact
+<span class="lineno">   34 </span>  , CompactionReason (..)
+<span class="lineno">   35 </span>  , usableWindowTokens
+<span class="lineno">   36 </span>  , compactionTriggerTokens
+<span class="lineno">   37 </span>  , compactionDue
+<span class="lineno">   38 </span>  , memoryFlushDue
+<span class="lineno">   39 </span>    -- * Structured checkpoint
+<span class="lineno">   40 </span>  , SummarySection (..)
+<span class="lineno">   41 </span>  , summarySchema
+<span class="lineno">   42 </span>  , summarySectionTag
+<span class="lineno">   43 </span>  , SummaryCheckpoint (..)
+<span class="lineno">   44 </span>  , emptySummaryCheckpoint
+<span class="lineno">   45 </span>  , mergeCheckpoints
+<span class="lineno">   46 </span>  , renderCheckpoint
+<span class="lineno">   47 </span>  , parseCheckpoint
+<span class="lineno">   48 </span>    -- * Planning
+<span class="lineno">   49 </span>  , CompactionChunk (..)
+<span class="lineno">   50 </span>  , CompactionPlan (..)
+<span class="lineno">   51 </span>  , planCompaction
+<span class="lineno">   52 </span>  , pruneOldToolResults
+<span class="lineno">   53 </span>  , selectVerbatimUserMessages
+<span class="lineno">   54 </span>  , selectTail
+<span class="lineno">   55 </span>  , safeCutIndices
+<span class="lineno">   56 </span>  , summaryPrompt
+<span class="lineno">   57 </span>  , mergeSummaryTemplate
+<span class="lineno">   58 </span>  , mergeSummaryPrompt
+<span class="lineno">   59 </span>    -- * Finalizing
+<span class="lineno">   60 </span>  , CompactionResult (..)
+<span class="lineno">   61 </span>  , finalizeCompaction
+<span class="lineno">   62 </span>    -- * Durable checkpoint entry
+<span class="lineno">   63 </span>  , Checkpoint (..)
+<span class="lineno">   64 </span>  , checkpointMessage
+<span class="lineno">   65 </span>  , checkpointMeta
+<span class="lineno">   66 </span>  , newestCheckpoint
+<span class="lineno">   67 </span>  , compactionSystemPrompt
+<span class="lineno">   68 </span>    -- * Helpers
+<span class="lineno">   69 </span>  , elideToolText
+<span class="lineno">   70 </span>  ) where
+<span class="lineno">   71 </span>
+<span class="lineno">   72 </span>import Data.Aeson (Value)
+<span class="lineno">   73 </span>import Data.Aeson qualified as A
+<span class="lineno">   74 </span>import Data.List (find)
+<span class="lineno">   75 </span>import Data.Map.Strict (Map)
+<span class="lineno">   76 </span>import Data.Map.Strict qualified as Map
+<span class="lineno">   77 </span>import Data.Maybe (fromMaybe)
+<span class="lineno">   78 </span>import Data.Text (Text)
+<span class="lineno">   79 </span>import Data.Text qualified as T
+<span class="lineno">   80 </span>import Data.Text.Lazy qualified as TL
+<span class="lineno">   81 </span>import Data.Text.Lazy.Encoding qualified as TLE
+<span class="lineno">   82 </span>
+<span class="lineno">   83 </span>import Seal.Agent.ContextUsage
+<span class="lineno">   84 </span>  ( ImageCostModel (..), estimateTokenCount )
+<span class="lineno">   85 </span>import Seal.Agent.Injection
+<span class="lineno">   86 </span>  ( Author (..), MessageContext (..), checkpointCloseLine,
+<span class="lineno">   87 </span>    checkpointOpenLine, classifyMessage )
+<span class="lineno">   88 </span>import Seal.Attachment (attachmentNote)
+<span class="lineno">   89 </span>import Seal.Core.Types (OpName (..), ToolCallId (..))
+<span class="lineno">   90 </span>import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
+<span class="lineno">   91 </span>import Seal.Providers.Class
+<span class="lineno">   92 </span>  ( ContentBlock (..), Message (..), MessageOrigin (..), Role (..)
+<span class="lineno">   93 </span>  , ToolResultPart (..), noImageData, textMsg )
+<span class="lineno">   94 </span>
+<span class="lineno">   95 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   96 </span>-- Configuration
+<span class="lineno">   97 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">   98 </span>
+<span class="lineno">   99 </span>-- | Everything the compaction planner needs to know. Derived thresholds are
+<span class="lineno">  100 </span>-- computed from the context window and output reserve, so a window with a
+<span class="lineno">  101 </span>-- large output allowance does not compact at a misleading percentage of the
+<span class="lineno">  102 </span>-- raw window.
+<span class="lineno">  103 </span>data CompactionConfig = CompactionConfig
+<span class="lineno">  104 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_contextWindow</span></span></span> :: !Int
+<span class="lineno">  105 </span>    -- ^ The model's total context window.
+<span class="lineno">  106 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_outputReserve</span></span></span> :: !Int
+<span class="lineno">  107 </span>    -- ^ Tokens reserved for the model's reply. Subtracted before the
+<span class="lineno">  108 </span>    -- occupancy percentage is computed.
+<span class="lineno">  109 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_safetyReserve</span></span></span> :: !Int
+<span class="lineno">  110 </span>    -- ^ Extra free-token floor at the top of the usable window. The trigger
+<span class="lineno">  111 </span>    -- is @min(triggerPercent of usable, usable - safetyReserve)@.
+<span class="lineno">  112 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_triggerPercent</span></span></span> :: !Int
+<span class="lineno">  113 </span>    -- ^ Percentage of the usable window at which compaction is due.
+<span class="lineno">  114 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_keepRecentTokens</span></span></span> :: !Int
+<span class="lineno">  115 </span>    -- ^ Token budget of the verbatim recent tail.
+<span class="lineno">  116 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_overflowTailTokens</span></span></span> :: !Int
+<span class="lineno">  117 </span>    -- ^ Smaller tail budget used after a provider prompt-too-long error.
+<span class="lineno">  118 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_tailMinMessages</span></span></span> :: !Int
+<span class="lineno">  119 </span>    -- ^ Floor on the number of messages in the recent tail, applied at a
+<span class="lineno">  120 </span>    -- safe boundary.
+<span class="lineno">  121 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_headProtectMessages</span></span></span> :: !Int
+<span class="lineno">  122 </span>    -- ^ Leading messages kept verbatim. The boundary is advanced if needed
+<span class="lineno">  123 </span>    -- so a tool pair is not split.
+<span class="lineno">  124 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_pruneKeepRecentToolResults</span></span></span> :: !Int
+<span class="lineno">  125 </span>    -- ^ The most recent tool results of this count are left unpruned.
+<span class="lineno">  126 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_pruneToolResultMinChars</span></span></span> :: !Int
+<span class="lineno">  127 </span>    -- ^ Tool-result text at or below this size is left alone by pruning.
+<span class="lineno">  128 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_toolResultPreviewLines</span></span></span> :: !Int
+<span class="lineno">  129 </span>    -- ^ Lines of a pruned tool result that are kept.
+<span class="lineno">  130 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_toolResultPreviewChars</span></span></span> :: !Int
+<span class="lineno">  131 </span>    -- ^ Character cap on the kept preview of a pruned tool result.
+<span class="lineno">  132 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_maxVerbatimUserChars</span></span></span> :: !Int
+<span class="lineno">  133 </span>    -- ^ Longest user message quoted verbatim. @&lt;= 0@ disables the cap.
+<span class="lineno">  134 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_summaryWindow</span></span></span> :: !Int
+<span class="lineno">  135 </span>    -- ^ Context window of the auxiliary summarizer model.
+<span class="lineno">  136 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_summarySafetyMargin</span></span></span> :: !Double
+<span class="lineno">  137 </span>    -- ^ Multiplier applied to the summarizer budget.
+<span class="lineno">  138 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_chunkBaseRatio</span></span></span> :: !Double
+<span class="lineno">  139 </span>    -- ^ Target share of the summarizer window per chunk.
+<span class="lineno">  140 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_chunkMinRatio</span></span></span> :: !Double
+<span class="lineno">  141 </span>    -- ^ Smallest share of the summarizer window used for a chunk budget.
+<span class="lineno">  142 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_memoryFlushEnabled</span></span></span> :: !Bool
+<span class="lineno">  143 </span>    -- ^ Whether a durable-memory flush should run before a summarization.
+<span class="lineno">  144 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_memoryFlushSoftMarginTokens</span></span></span> :: !Int
+<span class="lineno">  145 </span>    -- ^ How many tokens before the compaction trigger the memory flush is due.
+<span class="lineno">  146 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionConfig_minimumSavingsTokens</span></span></span> :: !Int
+<span class="lineno">  147 </span>    -- ^ A finalized compaction must save at least this many tokens (and in
+<span class="lineno">  148 </span>    -- every case must strictly shrink).
+<span class="lineno">  149 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_compactionConfig_imageCost</span></span></span> :: ImageCostModel
+<span class="lineno">  150 </span>    -- ^ Image token-cost model used by the shared estimator.
+<span class="lineno">  151 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  152 </span>
+<span class="lineno">  153 </span>-- | Sensible defaults: 85% of the usable window, a 20k-token verbatim tail,
+<span class="lineno">  154 </span>-- 3 protected head messages, pruning of all but the last 3 tool results,
+<span class="lineno">  155 </span>-- and a 128k-token auxiliary summarizer window.
+<span class="lineno">  156 </span>defaultCompactionConfig :: CompactionConfig
+<span class="lineno">  157 </span><span class="decl"><span class="istickedoff">defaultCompactionConfig = CompactionConfig</span>
+<span class="lineno">  158 </span><span class="spaces">  </span><span class="istickedoff">{ _compactionConfig_contextWindow = 200000</span>
+<span class="lineno">  159 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_outputReserve = 32000</span>
+<span class="lineno">  160 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_safetyReserve = 0</span>
+<span class="lineno">  161 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_triggerPercent = 85</span>
+<span class="lineno">  162 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_keepRecentTokens = 20000</span>
+<span class="lineno">  163 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_overflowTailTokens = 4000</span>
+<span class="lineno">  164 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_tailMinMessages = 2</span>
+<span class="lineno">  165 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_headProtectMessages = 3</span>
+<span class="lineno">  166 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_pruneKeepRecentToolResults = 3</span>
+<span class="lineno">  167 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_pruneToolResultMinChars = 200</span>
+<span class="lineno">  168 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_toolResultPreviewLines = 30</span>
+<span class="lineno">  169 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_toolResultPreviewChars = 4000</span>
+<span class="lineno">  170 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_maxVerbatimUserChars = 2000</span>
+<span class="lineno">  171 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_summaryWindow = 128000</span>
+<span class="lineno">  172 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_summarySafetyMargin = 1.2</span>
+<span class="lineno">  173 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_chunkBaseRatio = 0.4</span>
+<span class="lineno">  174 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_chunkMinRatio = 0.15</span>
+<span class="lineno">  175 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_memoryFlushEnabled = True</span>
+<span class="lineno">  176 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_memoryFlushSoftMarginTokens = 4000</span>
+<span class="lineno">  177 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_minimumSavingsTokens = 0</span>
+<span class="lineno">  178 </span><span class="spaces">  </span><span class="istickedoff">, _compactionConfig_imageCost = <span class="nottickedoff">ImageCostUnknown</span></span>
+<span class="lineno">  179 </span><span class="spaces">  </span><span class="istickedoff">}</span></span>
+<span class="lineno">  180 </span>
+<span class="lineno">  181 </span>-- | Why compaction was considered.
+<span class="lineno">  182 </span>data CompactionReason
+<span class="lineno">  183 </span>  = CompactThreshold
+<span class="lineno">  184 </span>  | CompactOverflow
+<span class="lineno">  185 </span>  | CompactManual
+<span class="lineno">  186 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  187 </span>
+<span class="lineno">  188 </span>-- | Tokens genuinely available to the conversation: the window less the
+<span class="lineno">  189 </span>-- model's output reserve.
+<span class="lineno">  190 </span>usableWindowTokens :: CompactionConfig -&gt; Int
+<span class="lineno">  191 </span><span class="decl"><span class="istickedoff">usableWindowTokens cfg =</span>
+<span class="lineno">  192 </span><span class="spaces">  </span><span class="istickedoff">max 0 (_compactionConfig_contextWindow cfg - _compactionConfig_outputReserve cfg)</span></span>
+<span class="lineno">  193 </span>
+<span class="lineno">  194 </span>-- | The occupancy at which compaction is due. This is
+<span class="lineno">  195 </span>-- @min(triggerPercent% of the usable window, usable - safetyReserve)@ — never
+<span class="lineno">  196 </span>-- a fixed percentage of the raw window.
+<span class="lineno">  197 </span>compactionTriggerTokens :: CompactionConfig -&gt; Int
+<span class="lineno">  198 </span><span class="decl"><span class="istickedoff">compactionTriggerTokens cfg =</span>
+<span class="lineno">  199 </span><span class="spaces">  </span><span class="istickedoff">min byPercent byReserve</span>
+<span class="lineno">  200 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  201 </span><span class="spaces">    </span><span class="istickedoff">usable = usableWindowTokens cfg</span>
+<span class="lineno">  202 </span><span class="spaces">    </span><span class="istickedoff">percent = clamp 1 100 (_compactionConfig_triggerPercent cfg)</span>
+<span class="lineno">  203 </span><span class="spaces">    </span><span class="istickedoff">byPercent = (usable * percent) `div` 100</span>
+<span class="lineno">  204 </span><span class="spaces">    </span><span class="istickedoff">byReserve = max 0 (usable - max 0 (_compactionConfig_safetyReserve cfg))</span></span>
+<span class="lineno">  205 </span>
+<span class="lineno">  206 </span>-- | 'Just CompactThreshold' once occupancy reaches the trigger, else
+<span class="lineno">  207 </span>-- 'Nothing'. A negative occupancy is treated as zero.
+<span class="lineno">  208 </span>compactionDue :: CompactionConfig -&gt; Int -&gt; Maybe CompactionReason
+<span class="lineno">  209 </span><span class="decl"><span class="istickedoff">compactionDue cfg used</span>
+<span class="lineno">  210 </span><span class="spaces">  </span><span class="istickedoff">| used &lt; 0 = Nothing</span>
+<span class="lineno">  211 </span><span class="spaces">  </span><span class="istickedoff">| used &gt;= compactionTriggerTokens cfg = Just CompactThreshold</span>
+<span class="lineno">  212 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Nothing</span></span>
+<span class="lineno">  213 </span>
+<span class="lineno">  214 </span>-- | Whether a durable-memory flush should run ahead of compaction. The flush
+<span class="lineno">  215 </span>-- fires a soft margin before the compaction trigger so the good stuff is
+<span class="lineno">  216 </span>-- saved while the cache is still warm and before summarization is forced.
+<span class="lineno">  217 </span>memoryFlushDue :: CompactionConfig -&gt; Int -&gt; Bool
+<span class="lineno">  218 </span><span class="decl"><span class="istickedoff">memoryFlushDue cfg used =</span>
+<span class="lineno">  219 </span><span class="spaces">  </span><span class="istickedoff">_compactionConfig_memoryFlushEnabled cfg</span>
+<span class="lineno">  220 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; used &gt;= max 0 (compactionTriggerTokens cfg</span>
+<span class="lineno">  221 </span><span class="spaces">                        </span><span class="istickedoff">- max 0 (_compactionConfig_memoryFlushSoftMarginTokens cfg))</span></span>
+<span class="lineno">  222 </span>
+<span class="lineno">  223 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  224 </span>-- Structured checkpoint
+<span class="lineno">  225 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  226 </span>
+<span class="lineno">  227 </span>-- | The fixed checkpoint schema. Every field is part of the contract; the
+<span class="lineno">  228 </span>-- order here is the order rendered into the prompt and checkpoint text.
+<span class="lineno">  229 </span>data SummarySection
+<span class="lineno">  230 </span>  = SummaryObjective
+<span class="lineno">  231 </span>  | SummaryActiveTasks
+<span class="lineno">  232 </span>  | SummaryLastUserRequest
+<span class="lineno">  233 </span>  | SummaryDecisions
+<span class="lineno">  234 </span>  | SummaryFiles
+<span class="lineno">  235 </span>  | SummaryErrors
+<span class="lineno">  236 </span>  | SummaryConstraints
+<span class="lineno">  237 </span>  | SummaryRemainingWork
+<span class="lineno">  238 </span>  | SummaryNextStep
+<span class="lineno">  239 </span>  deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Ord</span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Enum</span></span></span></span></span></span></span></span></span></span></span></span></span></span></span></span>, <span class="decl"><span class="istickedoff"><span class="decl"><span class="istickedoff">Bounded</span></span></span></span>)
+<span class="lineno">  240 </span>
+<span class="lineno">  241 </span>-- | Every section in a stable order.
+<span class="lineno">  242 </span>summarySchema :: [SummarySection]
+<span class="lineno">  243 </span><span class="decl"><span class="istickedoff">summarySchema = [minBound .. maxBound]</span></span>
+<span class="lineno">  244 </span>
+<span class="lineno">  245 </span>-- | The XML-ish tag used for a section in prompts and checkpoint text.
+<span class="lineno">  246 </span>summarySectionTag :: SummarySection -&gt; Text
+<span class="lineno">  247 </span><span class="decl"><span class="istickedoff">summarySectionTag = \case</span>
+<span class="lineno">  248 </span><span class="spaces">  </span><span class="istickedoff">SummaryObjective -&gt; &quot;objective&quot;</span>
+<span class="lineno">  249 </span><span class="spaces">  </span><span class="istickedoff">SummaryActiveTasks -&gt; &quot;active_tasks&quot;</span>
+<span class="lineno">  250 </span><span class="spaces">  </span><span class="istickedoff">SummaryLastUserRequest -&gt; &quot;last_user_request&quot;</span>
+<span class="lineno">  251 </span><span class="spaces">  </span><span class="istickedoff">SummaryDecisions -&gt; &quot;decisions&quot;</span>
+<span class="lineno">  252 </span><span class="spaces">  </span><span class="istickedoff">SummaryFiles -&gt; &quot;files&quot;</span>
+<span class="lineno">  253 </span><span class="spaces">  </span><span class="istickedoff">SummaryErrors -&gt; &quot;errors&quot;</span>
+<span class="lineno">  254 </span><span class="spaces">  </span><span class="istickedoff">SummaryConstraints -&gt; &quot;constraints&quot;</span>
+<span class="lineno">  255 </span><span class="spaces">  </span><span class="istickedoff">SummaryRemainingWork -&gt; &quot;remaining_work&quot;</span>
+<span class="lineno">  256 </span><span class="spaces">  </span><span class="istickedoff">SummaryNextStep -&gt; &quot;next_step&quot;</span></span>
+<span class="lineno">  257 </span>
+<span class="lineno">  258 </span>summarySectionDescription :: SummarySection -&gt; Text
+<span class="lineno">  259 </span><span class="decl"><span class="istickedoff">summarySectionDescription = \case</span>
+<span class="lineno">  260 </span><span class="spaces">  </span><span class="istickedoff">SummaryObjective -&gt; &quot;What the user is ultimately trying to achieve.&quot;</span>
+<span class="lineno">  261 </span><span class="spaces">  </span><span class="istickedoff">SummaryActiveTasks -&gt; &quot;Active tasks with status, including batch progress such as 5/17.&quot;</span>
+<span class="lineno">  262 </span><span class="spaces">  </span><span class="istickedoff">SummaryLastUserRequest -&gt; &quot;The user's most recent request, quoted verbatim.&quot;</span>
+<span class="lineno">  263 </span><span class="spaces">  </span><span class="istickedoff">SummaryDecisions -&gt; &quot;Decisions made and their rationale; keep recent over older.&quot;</span>
+<span class="lineno">  264 </span><span class="spaces">  </span><span class="istickedoff">SummaryFiles -&gt; &quot;Files touched, created, read, or changed and their current state.&quot;</span>
+<span class="lineno">  265 </span><span class="spaces">  </span><span class="istickedoff">SummaryErrors -&gt; &quot;Errors encountered and fixes applied or still needed.&quot;</span>
+<span class="lineno">  266 </span><span class="spaces">  </span><span class="istickedoff">SummaryConstraints -&gt; &quot;TODOs, constraints, commitments, and things not to break.&quot;</span>
+<span class="lineno">  267 </span><span class="spaces">  </span><span class="istickedoff">SummaryRemainingWork -&gt; &quot;Work still outstanding.&quot;</span>
+<span class="lineno">  268 </span><span class="spaces">  </span><span class="istickedoff">SummaryNextStep -&gt; &quot;The immediate next action.&quot;</span></span>
+<span class="lineno">  269 </span>
+<span class="lineno">  270 </span>-- | A structured checkpoint whose sections are keyed by the fixed schema.
+<span class="lineno">  271 </span>newtype SummaryCheckpoint = SummaryCheckpoint
+<span class="lineno">  272 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_summaryCheckpoint_sections</span></span></span> :: Map SummarySection Text
+<span class="lineno">  273 </span>  } deriving stock (<span class="decl"><span class="istickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  274 </span>
+<span class="lineno">  275 </span>-- | No facts yet.
+<span class="lineno">  276 </span>emptySummaryCheckpoint :: SummaryCheckpoint
+<span class="lineno">  277 </span><span class="decl"><span class="istickedoff">emptySummaryCheckpoint = SummaryCheckpoint Map.empty</span></span>
+<span class="lineno">  278 </span>
+<span class="lineno">  279 </span>-- | Update @previous@ in place with @fresh@: a non-empty fresh section wins,
+<span class="lineno">  280 </span>-- an empty or missing fresh section keeps the previous value. This is how an
+<span class="lineno">  281 </span>-- incremental compaction avoids summary-of-summary drift.
+<span class="lineno">  282 </span>mergeCheckpoints :: SummaryCheckpoint -&gt; SummaryCheckpoint -&gt; SummaryCheckpoint
+<span class="lineno">  283 </span><span class="decl"><span class="istickedoff">mergeCheckpoints previous fresh =</span>
+<span class="lineno">  284 </span><span class="spaces">  </span><span class="istickedoff">SummaryCheckpoint (Map.unionWith keepFresh (sections previous) (sections fresh))</span>
+<span class="lineno">  285 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  286 </span><span class="spaces">    </span><span class="istickedoff">sections = _summaryCheckpoint_sections</span>
+<span class="lineno">  287 </span><span class="spaces">    </span><span class="istickedoff">keepFresh old new = if T.null (T.strip new) then old else new</span></span>
+<span class="lineno">  288 </span>
+<span class="lineno">  289 </span>checkpointIsEmpty :: SummaryCheckpoint -&gt; Bool
+<span class="lineno">  290 </span><span class="decl"><span class="istickedoff">checkpointIsEmpty (SummaryCheckpoint sections) =</span>
+<span class="lineno">  291 </span><span class="spaces">  </span><span class="istickedoff">all</span>
+<span class="lineno">  292 </span><span class="spaces">    </span><span class="istickedoff">(\sec -&gt; maybe True (T.null . T.strip) (Map.lookup sec sections))</span>
+<span class="lineno">  293 </span><span class="spaces">    </span><span class="istickedoff">summarySchema</span></span>
+<span class="lineno">  294 </span>
+<span class="lineno">  295 </span>-- | Render the checkpoint as a drop-in @&lt;state_snapshot&gt;@ block. An entirely
+<span class="lineno">  296 </span>-- empty checkpoint renders as the empty text, so an unneeded checkpoint does
+<span class="lineno">  297 </span>-- not add a fixed overhead to the context estimate.
+<span class="lineno">  298 </span>renderCheckpoint :: SummaryCheckpoint -&gt; Text
+<span class="lineno">  299 </span><span class="decl"><span class="istickedoff">renderCheckpoint cp@(SummaryCheckpoint sections)</span>
+<span class="lineno">  300 </span><span class="spaces">  </span><span class="istickedoff">| checkpointIsEmpty cp = &quot;&quot;</span>
+<span class="lineno">  301 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  302 </span><span class="spaces">      </span><span class="istickedoff">T.intercalate &quot;\n&quot; $</span>
+<span class="lineno">  303 </span><span class="spaces">        </span><span class="istickedoff">[&quot;&lt;state_snapshot&gt;&quot;]</span>
+<span class="lineno">  304 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; [ &quot;&lt;&quot; &lt;&gt; tag &lt;&gt; &quot;&gt;\n&quot;</span>
+<span class="lineno">  305 </span><span class="spaces">               </span><span class="istickedoff">&lt;&gt; T.strip (Map.findWithDefault <span class="nottickedoff">&quot;&quot;</span> sec sections)</span>
+<span class="lineno">  306 </span><span class="spaces">               </span><span class="istickedoff">&lt;&gt; &quot;\n&lt;/&quot; &lt;&gt; tag &lt;&gt; &quot;&gt;&quot;</span>
+<span class="lineno">  307 </span><span class="spaces">           </span><span class="istickedoff">| sec &lt;- summarySchema</span>
+<span class="lineno">  308 </span><span class="spaces">           </span><span class="istickedoff">, let tag = summarySectionTag sec</span>
+<span class="lineno">  309 </span><span class="spaces">           </span><span class="istickedoff">]</span>
+<span class="lineno">  310 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; [&quot;&lt;/state_snapshot&gt;&quot;]</span></span>
+<span class="lineno">  311 </span>
+<span class="lineno">  312 </span>-- | Parse a @&lt;state_snapshot&gt;@ block back into a checkpoint. Missing sections
+<span class="lineno">  313 </span>-- become empty strings; a missing or unterminated @&lt;state_snapshot&gt;@ is an
+<span class="lineno">  314 </span>-- error because the summarizer did not follow the schema.
+<span class="lineno">  315 </span>parseCheckpoint :: Text -&gt; Either Text SummaryCheckpoint
+<span class="lineno">  316 </span><span class="decl"><span class="istickedoff">parseCheckpoint input = do</span>
+<span class="lineno">  317 </span><span class="spaces">  </span><span class="istickedoff">snapshot &lt;- maybe (Left <span class="nottickedoff">&quot;missing &lt;state_snapshot&gt; in summary&quot;</span>) Right</span>
+<span class="lineno">  318 </span><span class="spaces">    </span><span class="istickedoff">(extractTag &quot;state_snapshot&quot; input)</span>
+<span class="lineno">  319 </span><span class="spaces">  </span><span class="istickedoff">pure (SummaryCheckpoint (Map.fromList</span>
+<span class="lineno">  320 </span><span class="spaces">    </span><span class="istickedoff">[ (sec, T.strip (fromMaybe &quot;&quot; (extractTag (summarySectionTag sec) snapshot)))</span>
+<span class="lineno">  321 </span><span class="spaces">    </span><span class="istickedoff">| sec &lt;- summarySchema</span>
+<span class="lineno">  322 </span><span class="spaces">    </span><span class="istickedoff">]))</span></span>
+<span class="lineno">  323 </span>
+<span class="lineno">  324 </span>-- | Extract the text between @&lt;tag&gt;@ and @&lt;/tag&gt;@. Nested markup inside a
+<span class="lineno">  325 </span>-- section is left intact; only the first matching pair is considered.
+<span class="lineno">  326 </span>extractTag :: Text -&gt; Text -&gt; Maybe Text
+<span class="lineno">  327 </span><span class="decl"><span class="istickedoff">extractTag tag body =</span>
+<span class="lineno">  328 </span><span class="spaces">  </span><span class="istickedoff">let open = &quot;&lt;&quot; &lt;&gt; tag &lt;&gt; &quot;&gt;&quot;</span>
+<span class="lineno">  329 </span><span class="spaces">      </span><span class="istickedoff">close = &quot;&lt;/&quot; &lt;&gt; tag &lt;&gt; &quot;&gt;&quot;</span>
+<span class="lineno">  330 </span><span class="spaces">      </span><span class="istickedoff">(_, afterOpen) = T.breakOn open body</span>
+<span class="lineno">  331 </span><span class="spaces">  </span><span class="istickedoff">in if T.null afterOpen</span>
+<span class="lineno">  332 </span><span class="spaces">       </span><span class="istickedoff">then Nothing</span>
+<span class="lineno">  333 </span><span class="spaces">       </span><span class="istickedoff">else</span>
+<span class="lineno">  334 </span><span class="spaces">         </span><span class="istickedoff">let rest = T.drop (T.length open) afterOpen</span>
+<span class="lineno">  335 </span><span class="spaces">             </span><span class="istickedoff">(inside, afterClose) = T.breakOn close rest</span>
+<span class="lineno">  336 </span><span class="spaces">         </span><span class="istickedoff">in if <span class="tickonlyfalse">T.null afterClose</span> then <span class="nottickedoff">Nothing</span> else Just inside</span></span>
+<span class="lineno">  337 </span>
+<span class="lineno">  338 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  339 </span>-- Planning
+<span class="lineno">  340 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  341 </span>
+<span class="lineno">  342 </span>-- | One summarizer call's chunk: the messages it covers and the prompt that
+<span class="lineno">  343 </span>-- asks for the fixed-schema checkpoint of that slice.
+<span class="lineno">  344 </span>data CompactionChunk = CompactionChunk
+<span class="lineno">  345 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionChunk_messages</span></span></span> :: [Message]
+<span class="lineno">  346 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_compactionChunk_tokens</span></span></span> :: !Int
+<span class="lineno">  347 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionChunk_index</span></span></span> :: !Int
+<span class="lineno">  348 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionChunk_total</span></span></span> :: !Int
+<span class="lineno">  349 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionChunk_prompt</span></span></span> :: Text
+<span class="lineno">  350 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  351 </span>
+<span class="lineno">  352 </span>-- | The deterministic plan for one compaction. Nothing here has called a
+<span class="lineno">  353 </span>-- model yet.
+<span class="lineno">  354 </span>data CompactionPlan = CompactionPlan
+<span class="lineno">  355 </span>  { <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_compactionPlan_reason</span></span></span> :: !CompactionReason
+<span class="lineno">  356 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionPlan_originalTokens</span></span></span> :: !Int
+<span class="lineno">  357 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_compactionPlan_prunedMessages</span></span></span> :: [Message]
+<span class="lineno">  358 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionPlan_prunedTokens</span></span></span> :: !Int
+<span class="lineno">  359 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionPlan_head</span></span></span> :: [Message]
+<span class="lineno">  360 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionPlan_toSummarize</span></span></span> :: [Message]
+<span class="lineno">  361 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionPlan_tail</span></span></span> :: [Message]
+<span class="lineno">  362 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionPlan_preservedUserMessages</span></span></span> :: [Message]
+<span class="lineno">  363 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionPlan_previousSummary</span></span></span> :: Maybe SummaryCheckpoint
+<span class="lineno">  364 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionPlan_chunks</span></span></span> :: [CompactionChunk]
+<span class="lineno">  365 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionPlan_mergePrompt</span></span></span> :: Maybe Text
+<span class="lineno">  366 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionPlan_memoryFlushRequired</span></span></span> :: !Bool
+<span class="lineno">  367 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  368 </span>
+<span class="lineno">  369 </span>-- | Build the plan: prune cheaply, split head / middle / tail at safe
+<span class="lineno">  370 </span>-- boundaries, preserve human user messages from the middle, and chunk the
+<span class="lineno">  371 </span>-- rest for the summarizer.
+<span class="lineno">  372 </span>planCompaction
+<span class="lineno">  373 </span>  :: CompactionConfig
+<span class="lineno">  374 </span>  -&gt; CompactionReason
+<span class="lineno">  375 </span>  -&gt; Maybe SummaryCheckpoint
+<span class="lineno">  376 </span>  -&gt; [Message]
+<span class="lineno">  377 </span>  -&gt; CompactionPlan
+<span class="lineno">  378 </span><span class="decl"><span class="istickedoff">planCompaction cfg reason previousSummary msgs =</span>
+<span class="lineno">  379 </span><span class="spaces">  </span><span class="istickedoff">CompactionPlan</span>
+<span class="lineno">  380 </span><span class="spaces">    </span><span class="istickedoff">{ _compactionPlan_reason = reason</span>
+<span class="lineno">  381 </span><span class="spaces">    </span><span class="istickedoff">, _compactionPlan_originalTokens = originalTokens</span>
+<span class="lineno">  382 </span><span class="spaces">    </span><span class="istickedoff">, _compactionPlan_prunedMessages = <span class="nottickedoff">pruned</span></span>
+<span class="lineno">  383 </span><span class="spaces">    </span><span class="istickedoff">, _compactionPlan_prunedTokens = prunedTokens</span>
+<span class="lineno">  384 </span><span class="spaces">    </span><span class="istickedoff">, _compactionPlan_head = headMsgs</span>
+<span class="lineno">  385 </span><span class="spaces">    </span><span class="istickedoff">, _compactionPlan_toSummarize = middle</span>
+<span class="lineno">  386 </span><span class="spaces">    </span><span class="istickedoff">, _compactionPlan_tail = tailMsgs</span>
+<span class="lineno">  387 </span><span class="spaces">    </span><span class="istickedoff">, _compactionPlan_preservedUserMessages = userMessages</span>
+<span class="lineno">  388 </span><span class="spaces">    </span><span class="istickedoff">, _compactionPlan_previousSummary = previousSummary</span>
+<span class="lineno">  389 </span><span class="spaces">    </span><span class="istickedoff">, _compactionPlan_chunks = chunks</span>
+<span class="lineno">  390 </span><span class="spaces">    </span><span class="istickedoff">, _compactionPlan_mergePrompt = mergePrompt</span>
+<span class="lineno">  391 </span><span class="spaces">    </span><span class="istickedoff">, _compactionPlan_memoryFlushRequired = memoryFlush</span>
+<span class="lineno">  392 </span><span class="spaces">    </span><span class="istickedoff">}</span>
+<span class="lineno">  393 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  394 </span><span class="spaces">    </span><span class="istickedoff">originalTokens = msgTokens <span class="nottickedoff">cfg</span> msgs</span>
+<span class="lineno">  395 </span><span class="spaces">    </span><span class="istickedoff">pruned = pruneOldToolResults cfg msgs</span>
+<span class="lineno">  396 </span><span class="spaces">    </span><span class="istickedoff">prunedTokens = msgTokens <span class="nottickedoff">cfg</span> pruned</span>
+<span class="lineno">  397 </span><span class="spaces">    </span><span class="istickedoff">(headMsgs, rest) = splitHead cfg pruned</span>
+<span class="lineno">  398 </span><span class="spaces">    </span><span class="istickedoff">tailMsgs = selectTail cfg reason rest</span>
+<span class="lineno">  399 </span><span class="spaces">    </span><span class="istickedoff">middle = take (length rest - length tailMsgs) rest</span>
+<span class="lineno">  400 </span><span class="spaces">    </span><span class="istickedoff">userMessages = selectVerbatimUserMessages cfg middle</span>
+<span class="lineno">  401 </span><span class="spaces">    </span><span class="istickedoff">chunks = buildChunks cfg <span class="nottickedoff">previousSummary</span> middle</span>
+<span class="lineno">  402 </span><span class="spaces">    </span><span class="istickedoff">totalChunks = length chunks</span>
+<span class="lineno">  403 </span><span class="spaces">    </span><span class="istickedoff">mergePrompt =</span>
+<span class="lineno">  404 </span><span class="spaces">      </span><span class="istickedoff">if <span class="tickonlytrue">totalChunks &gt; 1</span></span>
+<span class="lineno">  405 </span><span class="spaces">        </span><span class="istickedoff">then Just (mergeSummaryTemplate previousSummary)</span>
+<span class="lineno">  406 </span><span class="spaces">        </span><span class="istickedoff">else <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  407 </span><span class="spaces">    </span><span class="istickedoff">memoryFlush =</span>
+<span class="lineno">  408 </span><span class="spaces">      </span><span class="istickedoff">_compactionConfig_memoryFlushEnabled cfg &amp;&amp; not (null middle)</span></span>
+<span class="lineno">  409 </span>
+<span class="lineno">  410 </span>-- | Build chunks with their prompts. A single chunk receives the previous
+<span class="lineno">  411 </span>-- checkpoint directly; a multi-chunk plan puts it in the merge prompt.
+<span class="lineno">  412 </span>buildChunks
+<span class="lineno">  413 </span>  :: CompactionConfig
+<span class="lineno">  414 </span>  -&gt; Maybe SummaryCheckpoint
+<span class="lineno">  415 </span>  -&gt; [Message]
+<span class="lineno">  416 </span>  -&gt; [CompactionChunk]
+<span class="lineno">  417 </span><span class="decl"><span class="istickedoff">buildChunks cfg previousSummary msgs =</span>
+<span class="lineno">  418 </span><span class="spaces">  </span><span class="istickedoff">[ CompactionChunk</span>
+<span class="lineno">  419 </span><span class="spaces">      </span><span class="istickedoff">{ _compactionChunk_messages = chunkMsgs</span>
+<span class="lineno">  420 </span><span class="spaces">      </span><span class="istickedoff">, _compactionChunk_tokens = msgTokens <span class="nottickedoff">cfg</span> chunkMsgs</span>
+<span class="lineno">  421 </span><span class="spaces">      </span><span class="istickedoff">, _compactionChunk_index = index</span>
+<span class="lineno">  422 </span><span class="spaces">      </span><span class="istickedoff">, _compactionChunk_total = total</span>
+<span class="lineno">  423 </span><span class="spaces">      </span><span class="istickedoff">, _compactionChunk_prompt =</span>
+<span class="lineno">  424 </span><span class="spaces">          </span><span class="istickedoff">summaryPrompt <span class="nottickedoff">cfg</span> chunkPrevious index total chunkMsgs</span>
+<span class="lineno">  425 </span><span class="spaces">      </span><span class="istickedoff">}</span>
+<span class="lineno">  426 </span><span class="spaces">  </span><span class="istickedoff">| (index, chunkMsgs) &lt;- zip [1 ..] rawChunks</span>
+<span class="lineno">  427 </span><span class="spaces">  </span><span class="istickedoff">]</span>
+<span class="lineno">  428 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  429 </span><span class="spaces">    </span><span class="istickedoff">rawChunks = splitIntoChunks cfg msgs</span>
+<span class="lineno">  430 </span><span class="spaces">    </span><span class="istickedoff">total = length rawChunks</span>
+<span class="lineno">  431 </span><span class="spaces">    </span><span class="istickedoff">chunkPrevious = if <span class="tickonlyfalse">total == 1</span> then <span class="nottickedoff">previousSummary</span> else Nothing</span></span>
+<span class="lineno">  432 </span>
+<span class="lineno">  433 </span>-- | Prune old tool-result bodies without calling a model. The most recent
+<span class="lineno">  434 </span>-- 'pruneKeepRecentToolResults' result messages are left alone; older result
+<span class="lineno">  435 </span>-- bodies become a short tail plus a pointer to the full output. The tool-call
+<span class="lineno">  436 </span>-- id and error flag are preserved.
+<span class="lineno">  437 </span>pruneOldToolResults :: CompactionConfig -&gt; [Message] -&gt; [Message]
+<span class="lineno">  438 </span><span class="decl"><span class="istickedoff">pruneOldToolResults cfg = reverse . go 0 . reverse</span>
+<span class="lineno">  439 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  440 </span><span class="spaces">    </span><span class="istickedoff">keepRecent = max 0 (_compactionConfig_pruneKeepRecentToolResults cfg)</span>
+<span class="lineno">  441 </span><span class="spaces">    </span><span class="istickedoff">go _ [] = []</span>
+<span class="lineno">  442 </span><span class="spaces">    </span><span class="istickedoff">go seen (m : rest)</span>
+<span class="lineno">  443 </span><span class="spaces">      </span><span class="istickedoff">| hasToolResult m</span>
+<span class="lineno">  444 </span><span class="spaces">      </span><span class="istickedoff">, seen &lt; keepRecent = m : go (seen + 1) rest</span>
+<span class="lineno">  445 </span><span class="spaces">      </span><span class="istickedoff">| hasToolResult m = pruneMessage m : go <span class="nottickedoff">seen</span> rest</span>
+<span class="lineno">  446 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = m : go seen rest</span>
+<span class="lineno">  447 </span><span class="spaces">    </span><span class="istickedoff">pruneMessage m = m { msgContent = map pruneBlock (msgContent m) }</span>
+<span class="lineno">  448 </span><span class="spaces">    </span><span class="istickedoff">pruneBlock CbToolResult { cbForId, cbParts, cbIsError } =</span>
+<span class="lineno">  449 </span><span class="spaces">      </span><span class="istickedoff">CbToolResult cbForId (map prunePart cbParts) cbIsError</span>
+<span class="lineno">  450 </span><span class="spaces">    </span><span class="istickedoff">pruneBlock block = <span class="nottickedoff">block</span></span>
+<span class="lineno">  451 </span><span class="spaces">    </span><span class="istickedoff">prunePart (TrpText t) = TrpText (elideToolText cfg t)</span></span>
+<span class="lineno">  452 </span>
+<span class="lineno">  453 </span>hasToolResult :: Message -&gt; Bool
+<span class="lineno">  454 </span><span class="decl"><span class="istickedoff">hasToolResult msg = any isResultBlock (msgContent msg)</span>
+<span class="lineno">  455 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  456 </span><span class="spaces">    </span><span class="istickedoff">isResultBlock CbToolResult {} = True</span>
+<span class="lineno">  457 </span><span class="spaces">    </span><span class="istickedoff">isResultBlock _ = False</span></span>
+<span class="lineno">  458 </span>
+<span class="lineno">  459 </span>-- | Elide one tool-result body. Text at or below the configured minimum is
+<span class="lineno">  460 </span>-- returned unchanged; otherwise keep the last 'toolResultPreviewLines' lines,
+<span class="lineno">  461 </span>-- capped by 'toolResultPreviewChars', behind an explanatory header. The
+<span class="lineno">  462 </span>-- result is guaranteed not to be longer than the original text.
+<span class="lineno">  463 </span>elideToolText :: CompactionConfig -&gt; Text -&gt; Text
+<span class="lineno">  464 </span><span class="decl"><span class="istickedoff">elideToolText cfg text</span>
+<span class="lineno">  465 </span><span class="spaces">  </span><span class="istickedoff">| textLength &lt;= max 0 (_compactionConfig_pruneToolResultMinChars cfg) = text</span>
+<span class="lineno">  466 </span><span class="spaces">  </span><span class="istickedoff">| textLength &lt;= headerLength + 2 = text</span>
+<span class="lineno">  467 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = header &lt;&gt; &quot;\n&quot; &lt;&gt; kept</span>
+<span class="lineno">  468 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  469 </span><span class="spaces">    </span><span class="istickedoff">textLength = T.length text</span>
+<span class="lineno">  470 </span><span class="spaces">    </span><span class="istickedoff">linesKept = takeEndList (max 0 (_compactionConfig_toolResultPreviewLines cfg))</span>
+<span class="lineno">  471 </span><span class="spaces">      </span><span class="istickedoff">(T.lines text)</span>
+<span class="lineno">  472 </span><span class="spaces">    </span><span class="istickedoff">joined = T.intercalate &quot;\n&quot; linesKept</span>
+<span class="lineno">  473 </span><span class="spaces">    </span><span class="istickedoff">shownLines = length linesKept</span>
+<span class="lineno">  474 </span><span class="spaces">    </span><span class="istickedoff">header =</span>
+<span class="lineno">  475 </span><span class="spaces">      </span><span class="istickedoff">&quot;[tool output elided - &quot; &lt;&gt; tshow textLength</span>
+<span class="lineno">  476 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; chars; full output is in the transcript; showing last &quot;</span>
+<span class="lineno">  477 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; tshow shownLines &lt;&gt; &quot; lines]&quot;</span>
+<span class="lineno">  478 </span><span class="spaces">    </span><span class="istickedoff">headerLength = T.length header</span>
+<span class="lineno">  479 </span><span class="spaces">    </span><span class="istickedoff">cap = max 0 (min (_compactionConfig_toolResultPreviewChars cfg)</span>
+<span class="lineno">  480 </span><span class="spaces">                   </span><span class="istickedoff">(textLength - headerLength - 2))</span>
+<span class="lineno">  481 </span><span class="spaces">    </span><span class="istickedoff">kept = takeEndChars cap joined</span></span>
+<span class="lineno">  482 </span>
+<span class="lineno">  483 </span>-- | Select human-authored user messages to quote verbatim in the compacted
+<span class="lineno">  484 </span>-- context. Harness-injected user messages and tool-result-only messages are
+<span class="lineno">  485 </span>-- not human intent and are left out. Very long messages keep their opening
+<span class="lineno">  486 </span>-- with a pointer to the full text.
+<span class="lineno">  487 </span>selectVerbatimUserMessages :: CompactionConfig -&gt; [Message] -&gt; [Message]
+<span class="lineno">  488 </span><span class="decl"><span class="istickedoff">selectVerbatimUserMessages cfg = map keepUserBlocks . filter isHumanUserMessage</span>
+<span class="lineno">  489 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  490 </span><span class="spaces">    </span><span class="istickedoff">keepUserBlocks msg =</span>
+<span class="lineno">  491 </span><span class="spaces">      </span><span class="istickedoff">msg { msgContent =</span>
+<span class="lineno">  492 </span><span class="spaces">              </span><span class="istickedoff">[ trimBlock cfg block</span>
+<span class="lineno">  493 </span><span class="spaces">              </span><span class="istickedoff">| (author, block) &lt;- classifyMessage transcriptContext msg</span>
+<span class="lineno">  494 </span><span class="spaces">              </span><span class="istickedoff">, <span class="tickonlytrue">author == AuthorUser</span></span>
+<span class="lineno">  495 </span><span class="spaces">              </span><span class="istickedoff">] }</span></span>
+<span class="lineno">  496 </span>
+<span class="lineno">  497 </span>transcriptContext :: MessageContext
+<span class="lineno">  498 </span><span class="decl"><span class="istickedoff">transcriptContext = MessageContext False</span></span>
+<span class="lineno">  499 </span>
+<span class="lineno">  500 </span>isHumanUserMessage :: Message -&gt; Bool
+<span class="lineno">  501 </span><span class="decl"><span class="istickedoff">isHumanUserMessage msg =</span>
+<span class="lineno">  502 </span><span class="spaces">  </span><span class="istickedoff">msgRole msg == User</span>
+<span class="lineno">  503 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; any ((== AuthorUser) . fst)</span>
+<span class="lineno">  504 </span><span class="spaces">         </span><span class="istickedoff">(classifyMessage transcriptContext msg)</span></span>
+<span class="lineno">  505 </span>
+<span class="lineno">  506 </span>-- | A user message with long text capped (and attachments stripped to their
+<span class="lineno">  507 </span>-- reference so an old image cannot blow the context). Used by the summarizer
+<span class="lineno">  508 </span>-- prompt; the full text remains in the transcript.
+<span class="lineno">  509 </span>trimMessageForPrompt :: CompactionConfig -&gt; Message -&gt; Message
+<span class="lineno">  510 </span><span class="decl"><span class="istickedoff">trimMessageForPrompt cfg msg</span>
+<span class="lineno">  511 </span><span class="spaces">  </span><span class="istickedoff">| msgRole msg == User = msg { msgContent = map (trimBlock cfg) (msgContent msg) }</span>
+<span class="lineno">  512 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = msg</span></span>
+<span class="lineno">  513 </span>
+<span class="lineno">  514 </span>trimBlock :: CompactionConfig -&gt; ContentBlock -&gt; ContentBlock
+<span class="lineno">  515 </span><span class="decl"><span class="istickedoff">trimBlock cfg = \case</span>
+<span class="lineno">  516 </span><span class="spaces">  </span><span class="istickedoff">CbText text -&gt; CbText (trimLongUserText cfg text)</span>
+<span class="lineno">  517 </span><span class="spaces">  </span><span class="istickedoff">CbAttachment ref _ -&gt; <span class="nottickedoff">CbAttachment ref noImageData</span></span>
+<span class="lineno">  518 </span><span class="spaces">  </span><span class="istickedoff">other -&gt; <span class="nottickedoff">other</span></span></span>
+<span class="lineno">  519 </span>
+<span class="lineno">  520 </span>trimLongUserText :: CompactionConfig -&gt; Text -&gt; Text
+<span class="lineno">  521 </span><span class="decl"><span class="istickedoff">trimLongUserText cfg text</span>
+<span class="lineno">  522 </span><span class="spaces">  </span><span class="istickedoff">| maxChars &lt;= 0 || T.length text &lt;= maxChars = text</span>
+<span class="lineno">  523 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> =</span>
+<span class="lineno">  524 </span><span class="spaces">      </span><span class="istickedoff">T.take maxChars text</span>
+<span class="lineno">  525 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;\n[user message truncated after &quot; &lt;&gt; tshow maxChars &lt;&gt; &quot; of &quot;</span>
+<span class="lineno">  526 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; tshow (T.length text)</span>
+<span class="lineno">  527 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot; chars; full text remains in the transcript]&quot;</span>
+<span class="lineno">  528 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  529 </span><span class="spaces">    </span><span class="istickedoff">maxChars = _compactionConfig_maxVerbatimUserChars cfg</span></span>
+<span class="lineno">  530 </span>
+<span class="lineno">  531 </span>-- | Split the history into head (protected verbatim), middle (summarized),
+<span class="lineno">  532 </span>-- and tail (recent verbatim). The head boundary advances to the next safe
+<span class="lineno">  533 </span>-- manipulation index if the configured count would split a tool pair.
+<span class="lineno">  534 </span>splitHead :: CompactionConfig -&gt; [Message] -&gt; ([Message], [Message])
+<span class="lineno">  535 </span><span class="decl"><span class="istickedoff">splitHead cfg msgs =</span>
+<span class="lineno">  536 </span><span class="spaces">  </span><span class="istickedoff">splitAt headCount msgs</span>
+<span class="lineno">  537 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  538 </span><span class="spaces">    </span><span class="istickedoff">count = length msgs</span>
+<span class="lineno">  539 </span><span class="spaces">    </span><span class="istickedoff">target = clamp 0 count (_compactionConfig_headProtectMessages cfg)</span>
+<span class="lineno">  540 </span><span class="spaces">    </span><span class="istickedoff">cuts = safeCutIndices msgs</span>
+<span class="lineno">  541 </span><span class="spaces">    </span><span class="istickedoff">headCount = fromMaybe <span class="nottickedoff">count</span> (find (&gt;= target) cuts)</span></span>
+<span class="lineno">  542 </span>
+<span class="lineno">  543 </span>-- | Select a suffix of @msgs@ chosen by token budget, not message count.
+<span class="lineno">  544 </span>-- Whole turns (starting at a human user message or the start of the slice)
+<span class="lineno">  545 </span>-- are taken from the end while they fit. If the newest turn alone is larger
+<span class="lineno">  546 </span>-- than the budget, it is split at the latest safe boundary that keeps the
+<span class="lineno">  547 </span>-- suffix within budget (or at least the last atomic unit). The
+<span class="lineno">  548 </span>-- 'tailMinMessages' floor is then applied at a safe boundary.
+<span class="lineno">  549 </span>selectTail :: CompactionConfig -&gt; CompactionReason -&gt; [Message] -&gt; [Message]
+<span class="lineno">  550 </span><span class="decl"><span class="istickedoff">selectTail cfg reason msgs</span>
+<span class="lineno">  551 </span><span class="spaces">  </span><span class="istickedoff">| null msgs = []</span>
+<span class="lineno">  552 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = drop start msgs</span>
+<span class="lineno">  553 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  554 </span><span class="spaces">    </span><span class="istickedoff">count = length msgs</span>
+<span class="lineno">  555 </span><span class="spaces">    </span><span class="istickedoff">safe = safeCutIndices msgs</span>
+<span class="lineno">  556 </span><span class="spaces">    </span><span class="istickedoff">boundaries =</span>
+<span class="lineno">  557 </span><span class="spaces">      </span><span class="istickedoff">0</span>
+<span class="lineno">  558 </span><span class="spaces">        </span><span class="istickedoff">: [ i</span>
+<span class="lineno">  559 </span><span class="spaces">          </span><span class="istickedoff">| (i, m) &lt;- zip [0 ..] msgs</span>
+<span class="lineno">  560 </span><span class="spaces">          </span><span class="istickedoff">, i &gt; 0</span>
+<span class="lineno">  561 </span><span class="spaces">          </span><span class="istickedoff">, isHumanUserMessage m</span>
+<span class="lineno">  562 </span><span class="spaces">          </span><span class="istickedoff">, <span class="tickonlytrue">i `elem` safe</span></span>
+<span class="lineno">  563 </span><span class="spaces">          </span><span class="istickedoff">]</span>
+<span class="lineno">  564 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; [count]</span>
+<span class="lineno">  565 </span><span class="spaces">    </span><span class="istickedoff">turns = turnRanges boundaries</span>
+<span class="lineno">  566 </span><span class="spaces">    </span><span class="istickedoff">perMessage = [ msgTokens <span class="nottickedoff">cfg</span> [m] | m &lt;- msgs ]</span>
+<span class="lineno">  567 </span><span class="spaces">    </span><span class="istickedoff">budget = effectiveTailBudget cfg reason</span>
+<span class="lineno">  568 </span><span class="spaces">    </span><span class="istickedoff">rangeTokens lo hi = sum (take (hi - lo) (drop lo perMessage))</span>
+<span class="lineno">  569 </span><span class="spaces">    </span><span class="istickedoff">startByBudget = pickTailStart budget rangeTokens safe <span class="nottickedoff">count</span> turns</span>
+<span class="lineno">  570 </span><span class="spaces">    </span><span class="istickedoff">start = enforceMinTail cfg count safe startByBudget</span></span>
+<span class="lineno">  571 </span>
+<span class="lineno">  572 </span>-- | The tail budget is smaller after an overflow: the emergency path keeps
+<span class="lineno">  573 </span>-- only the most recent exchange(s) and retries.
+<span class="lineno">  574 </span>effectiveTailBudget :: CompactionConfig -&gt; CompactionReason -&gt; Int
+<span class="lineno">  575 </span><span class="decl"><span class="istickedoff">effectiveTailBudget cfg reason =</span>
+<span class="lineno">  576 </span><span class="spaces">  </span><span class="istickedoff">max 0 $ case reason of</span>
+<span class="lineno">  577 </span><span class="spaces">    </span><span class="istickedoff">CompactOverflow -&gt; min (_compactionConfig_keepRecentTokens cfg)</span>
+<span class="lineno">  578 </span><span class="spaces">                            </span><span class="istickedoff">(_compactionConfig_overflowTailTokens cfg)</span>
+<span class="lineno">  579 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; _compactionConfig_keepRecentTokens cfg</span></span>
+<span class="lineno">  580 </span>
+<span class="lineno">  581 </span>pickTailStart
+<span class="lineno">  582 </span>  :: Int
+<span class="lineno">  583 </span>  -&gt; (Int -&gt; Int -&gt; Int)
+<span class="lineno">  584 </span>  -&gt; [Int]
+<span class="lineno">  585 </span>  -&gt; Int
+<span class="lineno">  586 </span>  -&gt; [(Int, Int)]
+<span class="lineno">  587 </span>  -&gt; Int
+<span class="lineno">  588 </span><span class="decl"><span class="istickedoff">pickTailStart budget rangeTokens safe count turns =</span>
+<span class="lineno">  589 </span><span class="spaces">  </span><span class="istickedoff">case reverse turns of</span>
+<span class="lineno">  590 </span><span class="spaces">    </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">count</span></span>
+<span class="lineno">  591 </span><span class="spaces">    </span><span class="istickedoff">(lastTurn : earlierReversed) -&gt;</span>
+<span class="lineno">  592 </span><span class="spaces">      </span><span class="istickedoff">let (lastStart, lastEnd) = lastTurn</span>
+<span class="lineno">  593 </span><span class="spaces">          </span><span class="istickedoff">lastTokens = rangeTokens lastStart lastEnd</span>
+<span class="lineno">  594 </span><span class="spaces">      </span><span class="istickedoff">in if lastTokens &gt; budget</span>
+<span class="lineno">  595 </span><span class="spaces">           </span><span class="istickedoff">then splitTurn lastStart lastEnd</span>
+<span class="lineno">  596 </span><span class="spaces">           </span><span class="istickedoff">else pickEarlier earlierReversed lastStart lastTokens</span>
+<span class="lineno">  597 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  598 </span><span class="spaces">    </span><span class="istickedoff">splitTurn start end =</span>
+<span class="lineno">  599 </span><span class="spaces">      </span><span class="istickedoff">let fits =</span>
+<span class="lineno">  600 </span><span class="spaces">            </span><span class="istickedoff">[ c</span>
+<span class="lineno">  601 </span><span class="spaces">            </span><span class="istickedoff">| c &lt;- safe</span>
+<span class="lineno">  602 </span><span class="spaces">            </span><span class="istickedoff">, <span class="tickonlytrue">c &gt;= start</span></span>
+<span class="lineno">  603 </span><span class="spaces">            </span><span class="istickedoff">, c &lt; end</span>
+<span class="lineno">  604 </span><span class="spaces">            </span><span class="istickedoff">, rangeTokens c end &lt;= budget</span>
+<span class="lineno">  605 </span><span class="spaces">            </span><span class="istickedoff">]</span>
+<span class="lineno">  606 </span><span class="spaces">          </span><span class="istickedoff">interior = [ c | c &lt;- safe, <span class="tickonlytrue">c &gt;= start</span>, c &lt; end ]</span>
+<span class="lineno">  607 </span><span class="spaces">      </span><span class="istickedoff">in case fits of</span>
+<span class="lineno">  608 </span><span class="spaces">          </span><span class="istickedoff">(c : _) -&gt; c</span>
+<span class="lineno">  609 </span><span class="spaces">          </span><span class="istickedoff">[] -&gt; foldl' (\_ c -&gt; c) start interior</span>
+<span class="lineno">  610 </span><span class="spaces">    </span><span class="istickedoff">pickEarlier [] start _ = start</span>
+<span class="lineno">  611 </span><span class="spaces">    </span><span class="istickedoff">pickEarlier ((start, end) : rest) currentStart currentTokens =</span>
+<span class="lineno">  612 </span><span class="spaces">      </span><span class="istickedoff">let tokens = rangeTokens start end</span>
+<span class="lineno">  613 </span><span class="spaces">      </span><span class="istickedoff">in if currentTokens + tokens &lt;= budget</span>
+<span class="lineno">  614 </span><span class="spaces">           </span><span class="istickedoff">then pickEarlier rest start (currentTokens + tokens)</span>
+<span class="lineno">  615 </span><span class="spaces">           </span><span class="istickedoff">else currentStart</span></span>
+<span class="lineno">  616 </span>
+<span class="lineno">  617 </span>enforceMinTail :: CompactionConfig -&gt; Int -&gt; [Int] -&gt; Int -&gt; Int
+<span class="lineno">  618 </span><span class="decl"><span class="istickedoff">enforceMinTail cfg count safe start =</span>
+<span class="lineno">  619 </span><span class="spaces">  </span><span class="istickedoff">if minMessages &lt;= 0 || count - start &gt;= minMessages</span>
+<span class="lineno">  620 </span><span class="spaces">    </span><span class="istickedoff">then start</span>
+<span class="lineno">  621 </span><span class="spaces">    </span><span class="istickedoff">else min start best</span>
+<span class="lineno">  622 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  623 </span><span class="spaces">    </span><span class="istickedoff">minMessages = max 0 (_compactionConfig_tailMinMessages cfg)</span>
+<span class="lineno">  624 </span><span class="spaces">    </span><span class="istickedoff">limit = count - minMessages</span>
+<span class="lineno">  625 </span><span class="spaces">    </span><span class="istickedoff">candidates = [ <span class="nottickedoff">c</span> | c &lt;- safe, <span class="tickonlyfalse">c &lt;= limit</span> ]</span>
+<span class="lineno">  626 </span><span class="spaces">    </span><span class="istickedoff">best = foldl' <span class="nottickedoff">(\_ c -&gt; c)</span> 0 candidates</span></span>
+<span class="lineno">  627 </span>
+<span class="lineno">  628 </span>-- | Turn ranges from sorted boundaries.
+<span class="lineno">  629 </span>turnRanges :: [Int] -&gt; [(Int, Int)]
+<span class="lineno">  630 </span><span class="decl"><span class="istickedoff">turnRanges [] = <span class="nottickedoff">[]</span></span>
+<span class="lineno">  631 </span><span class="spaces"></span><span class="istickedoff">turnRanges [_] = []</span>
+<span class="lineno">  632 </span><span class="spaces"></span><span class="istickedoff">turnRanges (a : b : rest) = (a, b) : turnRanges (b : rest)</span></span>
+<span class="lineno">  633 </span>
+<span class="lineno">  634 </span>-- | Cut positions that do not split a tool-use/tool-result pair. A cut @c@
+<span class="lineno">  635 </span>-- means the first @c@ messages are before the cut; every pair stays entirely
+<span class="lineno">  636 </span>-- on one side.
+<span class="lineno">  637 </span>safeCutIndices :: [Message] -&gt; [Int]
+<span class="lineno">  638 </span><span class="decl"><span class="istickedoff">safeCutIndices msgs =</span>
+<span class="lineno">  639 </span><span class="spaces">  </span><span class="istickedoff">[ c</span>
+<span class="lineno">  640 </span><span class="spaces">  </span><span class="istickedoff">| c &lt;- [0 .. count]</span>
+<span class="lineno">  641 </span><span class="spaces">  </span><span class="istickedoff">, all (\(lo, hi) -&gt; not (lo &lt; c &amp;&amp; c &lt;= hi)) spans</span>
+<span class="lineno">  642 </span><span class="spaces">  </span><span class="istickedoff">]</span>
+<span class="lineno">  643 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  644 </span><span class="spaces">    </span><span class="istickedoff">count = length msgs</span>
+<span class="lineno">  645 </span><span class="spaces">    </span><span class="istickedoff">indexed = zip [0 ..] msgs</span>
+<span class="lineno">  646 </span><span class="spaces">    </span><span class="istickedoff">uses =</span>
+<span class="lineno">  647 </span><span class="spaces">      </span><span class="istickedoff">[ (cid, i)</span>
+<span class="lineno">  648 </span><span class="spaces">      </span><span class="istickedoff">| (i, m) &lt;- indexed</span>
+<span class="lineno">  649 </span><span class="spaces">      </span><span class="istickedoff">, CbToolUse cid _ _ &lt;- msgContent m</span>
+<span class="lineno">  650 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  651 </span><span class="spaces">    </span><span class="istickedoff">results =</span>
+<span class="lineno">  652 </span><span class="spaces">      </span><span class="istickedoff">Map.fromList</span>
+<span class="lineno">  653 </span><span class="spaces">        </span><span class="istickedoff">[ (cid, i)</span>
+<span class="lineno">  654 </span><span class="spaces">        </span><span class="istickedoff">| (i, m) &lt;- indexed</span>
+<span class="lineno">  655 </span><span class="spaces">        </span><span class="istickedoff">, CbToolResult cid _ _ &lt;- msgContent m</span>
+<span class="lineno">  656 </span><span class="spaces">        </span><span class="istickedoff">]</span>
+<span class="lineno">  657 </span><span class="spaces">    </span><span class="istickedoff">spans =</span>
+<span class="lineno">  658 </span><span class="spaces">      </span><span class="istickedoff">[ (min useIndex resultIndex, max useIndex resultIndex)</span>
+<span class="lineno">  659 </span><span class="spaces">      </span><span class="istickedoff">| (cid, useIndex) &lt;- uses</span>
+<span class="lineno">  660 </span><span class="spaces">      </span><span class="istickedoff">, Just resultIndex &lt;- [Map.lookup cid results]</span>
+<span class="lineno">  661 </span><span class="spaces">      </span><span class="istickedoff">]</span></span>
+<span class="lineno">  662 </span>
+<span class="lineno">  663 </span>-- | Chunk budget derived from the auxiliary model's window: the base ratio,
+<span class="lineno">  664 </span>-- divided by the safety margin, floored at the minimum ratio.
+<span class="lineno">  665 </span>chunkBudget :: CompactionConfig -&gt; Int
+<span class="lineno">  666 </span><span class="decl"><span class="istickedoff">chunkBudget cfg =</span>
+<span class="lineno">  667 </span><span class="spaces">  </span><span class="istickedoff">max 1 (floor (max minShare baseShare))</span>
+<span class="lineno">  668 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  669 </span><span class="spaces">    </span><span class="istickedoff">window = fromIntegral (max 1 (_compactionConfig_summaryWindow cfg)) :: Double</span>
+<span class="lineno">  670 </span><span class="spaces">    </span><span class="istickedoff">margin = max 0.01 (_compactionConfig_summarySafetyMargin cfg)</span>
+<span class="lineno">  671 </span><span class="spaces">    </span><span class="istickedoff">baseRatio = max 0 (_compactionConfig_chunkBaseRatio cfg)</span>
+<span class="lineno">  672 </span><span class="spaces">    </span><span class="istickedoff">minRatio = max 0 (_compactionConfig_chunkMinRatio cfg)</span>
+<span class="lineno">  673 </span><span class="spaces">    </span><span class="istickedoff">baseShare = window * baseRatio / margin</span>
+<span class="lineno">  674 </span><span class="spaces">    </span><span class="istickedoff">minShare = window * minRatio</span></span>
+<span class="lineno">  675 </span>
+<span class="lineno">  676 </span>-- | Split messages into chunks no larger than 'chunkBudget', cutting only at
+<span class="lineno">  677 </span>-- safe boundaries. A single atomic unit larger than the budget is kept whole
+<span class="lineno">  678 </span>-- (never split a tool pair).
+<span class="lineno">  679 </span>splitIntoChunks :: CompactionConfig -&gt; [Message] -&gt; [[Message]]
+<span class="lineno">  680 </span><span class="decl"><span class="istickedoff">splitIntoChunks cfg msgs</span>
+<span class="lineno">  681 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlyfalse">null msgs</span> = <span class="nottickedoff">[]</span></span>
+<span class="lineno">  682 </span><span class="spaces">  </span><span class="istickedoff">| msgTokens <span class="nottickedoff">cfg</span> msgs &lt;= budget = [msgs]</span>
+<span class="lineno">  683 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = chunk : splitIntoChunks cfg rest</span>
+<span class="lineno">  684 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  685 </span><span class="spaces">    </span><span class="istickedoff">budget = chunkBudget cfg</span>
+<span class="lineno">  686 </span><span class="spaces">    </span><span class="istickedoff">count = length msgs</span>
+<span class="lineno">  687 </span><span class="spaces">    </span><span class="istickedoff">safe = safeCutIndices msgs</span>
+<span class="lineno">  688 </span><span class="spaces">    </span><span class="istickedoff">interior = [ c | c &lt;- safe, c &gt; 0, c &lt; count ]</span>
+<span class="lineno">  689 </span><span class="spaces">    </span><span class="istickedoff">fits =</span>
+<span class="lineno">  690 </span><span class="spaces">      </span><span class="istickedoff">[ c</span>
+<span class="lineno">  691 </span><span class="spaces">      </span><span class="istickedoff">| c &lt;- interior</span>
+<span class="lineno">  692 </span><span class="spaces">      </span><span class="istickedoff">, msgTokens <span class="nottickedoff">cfg</span> (take c msgs) &lt;= budget</span>
+<span class="lineno">  693 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  694 </span><span class="spaces">    </span><span class="istickedoff">cut = case reverse fits of</span>
+<span class="lineno">  695 </span><span class="spaces">      </span><span class="istickedoff">(c : _) -&gt; c</span>
+<span class="lineno">  696 </span><span class="spaces">      </span><span class="istickedoff">[] -&gt; <span class="nottickedoff">case interior of</span></span>
+<span class="lineno">  697 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">(c : _) -&gt; c</span></span>
+<span class="lineno">  698 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">[] -&gt; count</span></span>
+<span class="lineno">  699 </span><span class="spaces">    </span><span class="istickedoff">(chunk, rest) = splitAt cut msgs</span></span>
+<span class="lineno">  700 </span>
+<span class="lineno">  701 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  702 </span>-- Summary prompts
+<span class="lineno">  703 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  704 </span>
+<span class="lineno">  705 </span>-- | The prompt for one summarizer chunk. The output must be a single
+<span class="lineno">  706 </span>-- @&lt;state_snapshot&gt;@ using the fixed schema; the previous checkpoint, when
+<span class="lineno">  707 </span>-- present, is updated in place.
+<span class="lineno">  708 </span>summaryPrompt
+<span class="lineno">  709 </span>  :: CompactionConfig
+<span class="lineno">  710 </span>  -&gt; Maybe SummaryCheckpoint
+<span class="lineno">  711 </span>  -&gt; Int
+<span class="lineno">  712 </span>  -&gt; Int
+<span class="lineno">  713 </span>  -&gt; [Message]
+<span class="lineno">  714 </span>  -&gt; Text
+<span class="lineno">  715 </span><span class="decl"><span class="istickedoff">summaryPrompt cfg previous index total msgs =</span>
+<span class="lineno">  716 </span><span class="spaces">  </span><span class="istickedoff">T.intercalate &quot;\n&quot;</span>
+<span class="lineno">  717 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;Write a compact, durable checkpoint of the conversation excerpt below.&quot;</span>
+<span class="lineno">  718 </span><span class="spaces">    </span><span class="istickedoff">, &quot;Do not call tools. Think privately inside &lt;scratchpad&gt;...&lt;/scratchpad&gt;, \</span>
+<span class="lineno">  719 </span><span class="spaces">      </span><span class="istickedoff">\then output exactly one &lt;state_snapshot&gt;...&lt;/state_snapshot&gt; using the \</span>
+<span class="lineno">  720 </span><span class="spaces">      </span><span class="istickedoff">\schema below. Do not add prose outside the snapshot.&quot;</span>
+<span class="lineno">  721 </span><span class="spaces">    </span><span class="istickedoff">, partInstruction</span>
+<span class="lineno">  722 </span><span class="spaces">    </span><span class="istickedoff">, previousInstruction previous</span>
+<span class="lineno">  723 </span><span class="spaces">    </span><span class="istickedoff">, mustPreserveText</span>
+<span class="lineno">  724 </span><span class="spaces">    </span><span class="istickedoff">, schemaText</span>
+<span class="lineno">  725 </span><span class="spaces">    </span><span class="istickedoff">, previousBlock previous</span>
+<span class="lineno">  726 </span><span class="spaces">    </span><span class="istickedoff">, &quot;&lt;conversation&gt;&quot;</span>
+<span class="lineno">  727 </span><span class="spaces">    </span><span class="istickedoff">, renderConversation cfg msgs</span>
+<span class="lineno">  728 </span><span class="spaces">    </span><span class="istickedoff">, &quot;&lt;/conversation&gt;&quot;</span>
+<span class="lineno">  729 </span><span class="spaces">    </span><span class="istickedoff">]</span>
+<span class="lineno">  730 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  731 </span><span class="spaces">    </span><span class="istickedoff">partInstruction</span>
+<span class="lineno">  732 </span><span class="spaces">      </span><span class="istickedoff">| total &gt; 1 =</span>
+<span class="lineno">  733 </span><span class="spaces">          </span><span class="istickedoff">&quot;This is part &quot; &lt;&gt; tshow index &lt;&gt; &quot; of &quot; &lt;&gt; tshow total</span>
+<span class="lineno">  734 </span><span class="spaces">            </span><span class="istickedoff">&lt;&gt; &quot;. Summarize only this part; the parts are merged afterwards.&quot;</span>
+<span class="lineno">  735 </span><span class="spaces">      </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = &quot;&quot;</span></span>
+<span class="lineno">  736 </span>
+<span class="lineno">  737 </span>-- | Instructions for merging chunk summaries (or updating a previous
+<span class="lineno">  738 </span>-- checkpoint) without losing the things the model cannot reconstruct.
+<span class="lineno">  739 </span>mergeSummaryTemplate :: Maybe SummaryCheckpoint -&gt; Text
+<span class="lineno">  740 </span><span class="decl"><span class="istickedoff">mergeSummaryTemplate previous =</span>
+<span class="lineno">  741 </span><span class="spaces">  </span><span class="istickedoff">T.intercalate &quot;\n&quot;</span>
+<span class="lineno">  742 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;Merge the part summaries into one durable checkpoint.&quot;</span>
+<span class="lineno">  743 </span><span class="spaces">    </span><span class="istickedoff">, &quot;Do not call tools. Think privately inside &lt;scratchpad&gt;...&lt;/scratchpad&gt;, \</span>
+<span class="lineno">  744 </span><span class="spaces">      </span><span class="istickedoff">\then output exactly one &lt;state_snapshot&gt;...&lt;/state_snapshot&gt; using the \</span>
+<span class="lineno">  745 </span><span class="spaces">      </span><span class="istickedoff">\schema below. Do not add prose outside the snapshot.&quot;</span>
+<span class="lineno">  746 </span><span class="spaces">    </span><span class="istickedoff">, previousInstruction previous</span>
+<span class="lineno">  747 </span><span class="spaces">    </span><span class="istickedoff">, mustPreserveText</span>
+<span class="lineno">  748 </span><span class="spaces">    </span><span class="istickedoff">, schemaText</span>
+<span class="lineno">  749 </span><span class="spaces">    </span><span class="istickedoff">, previousBlock previous</span>
+<span class="lineno">  750 </span><span class="spaces">    </span><span class="istickedoff">]</span></span>
+<span class="lineno">  751 </span>
+<span class="lineno">  752 </span>-- | A complete merge prompt for the actual chunk summary texts.
+<span class="lineno">  753 </span>mergeSummaryPrompt :: Maybe SummaryCheckpoint -&gt; [Text] -&gt; Text
+<span class="lineno">  754 </span><span class="decl"><span class="istickedoff">mergeSummaryPrompt previous parts =</span>
+<span class="lineno">  755 </span><span class="spaces">  </span><span class="istickedoff">T.intercalate &quot;\n&quot;</span>
+<span class="lineno">  756 </span><span class="spaces">    </span><span class="istickedoff">( [ mergeSummaryTemplate previous</span>
+<span class="lineno">  757 </span><span class="spaces">      </span><span class="istickedoff">, &quot;&lt;part_summaries&gt;&quot;</span>
+<span class="lineno">  758 </span><span class="spaces">      </span><span class="istickedoff">]</span>
+<span class="lineno">  759 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; [ &quot;&lt;part_summary index=\&quot;&quot; &lt;&gt; tshow index &lt;&gt; &quot;\&quot;&gt;\n&quot;</span>
+<span class="lineno">  760 </span><span class="spaces">             </span><span class="istickedoff">&lt;&gt; part &lt;&gt; &quot;\n&lt;/part_summary&gt;&quot;</span>
+<span class="lineno">  761 </span><span class="spaces">         </span><span class="istickedoff">| (index, part) &lt;- zip [1 :: Int ..] parts</span>
+<span class="lineno">  762 </span><span class="spaces">         </span><span class="istickedoff">]</span>
+<span class="lineno">  763 </span><span class="spaces">      </span><span class="istickedoff">&lt;&gt; [&quot;&lt;/part_summaries&gt;&quot;]</span>
+<span class="lineno">  764 </span><span class="spaces">    </span><span class="istickedoff">)</span></span>
+<span class="lineno">  765 </span>
+<span class="lineno">  766 </span>previousInstruction :: Maybe SummaryCheckpoint -&gt; Text
+<span class="lineno">  767 </span><span class="decl"><span class="istickedoff">previousInstruction = \case</span>
+<span class="lineno">  768 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; &quot;&quot;</span>
+<span class="lineno">  769 </span><span class="spaces">  </span><span class="istickedoff">Just _ -&gt;</span>
+<span class="lineno">  770 </span><span class="spaces">    </span><span class="istickedoff">&quot;A previous checkpoint is provided. Update it in place: keep still-valid \</span>
+<span class="lineno">  771 </span><span class="spaces">    </span><span class="istickedoff">\facts, replace stale ones, and prefer recent information over older.&quot;</span></span>
+<span class="lineno">  772 </span>
+<span class="lineno">  773 </span>previousBlock :: Maybe SummaryCheckpoint -&gt; Text
+<span class="lineno">  774 </span><span class="decl"><span class="istickedoff">previousBlock = \case</span>
+<span class="lineno">  775 </span><span class="spaces">  </span><span class="istickedoff">Nothing -&gt; &quot;&quot;</span>
+<span class="lineno">  776 </span><span class="spaces">  </span><span class="istickedoff">Just cp -&gt; case renderCheckpoint cp of</span>
+<span class="lineno">  777 </span><span class="spaces">    </span><span class="istickedoff">&quot;&quot; -&gt; <span class="nottickedoff">&quot;&quot;</span></span>
+<span class="lineno">  778 </span><span class="spaces">    </span><span class="istickedoff">rendered -&gt; &quot;&lt;previous_checkpoint&gt;\n&quot; &lt;&gt; rendered &lt;&gt; &quot;\n&lt;/previous_checkpoint&gt;&quot;</span></span>
+<span class="lineno">  779 </span>
+<span class="lineno">  780 </span>mustPreserveText :: Text
+<span class="lineno">  781 </span><span class="decl"><span class="istickedoff">mustPreserveText =</span>
+<span class="lineno">  782 </span><span class="spaces">  </span><span class="istickedoff">T.intercalate &quot;\n&quot;</span>
+<span class="lineno">  783 </span><span class="spaces">    </span><span class="istickedoff">[ &quot;MUST PRESERVE:&quot;</span>
+<span class="lineno">  784 </span><span class="spaces">    </span><span class="istickedoff">, &quot;- Active tasks and their status, including batch progress such as 5/17.&quot;</span>
+<span class="lineno">  785 </span><span class="spaces">    </span><span class="istickedoff">, &quot;- The user's last request.&quot;</span>
+<span class="lineno">  786 </span><span class="spaces">    </span><span class="istickedoff">, &quot;- Decisions and their rationale.&quot;</span>
+<span class="lineno">  787 </span><span class="spaces">    </span><span class="istickedoff">, &quot;- TODOs, constraints, commitments, and things that must not break.&quot;</span>
+<span class="lineno">  788 </span><span class="spaces">    </span><span class="istickedoff">, &quot;- Files touched and their state; errors and the fixes applied or pending.&quot;</span>
+<span class="lineno">  789 </span><span class="spaces">    </span><span class="istickedoff">, &quot;- Identifiers verbatim: UUIDs, hashes, tokens, hostnames, IPs, ports, \</span>
+<span class="lineno">  790 </span><span class="spaces">      </span><span class="istickedoff">\URLs, and filenames.&quot;</span>
+<span class="lineno">  791 </span><span class="spaces">    </span><span class="istickedoff">, &quot;- Prefer recent information over older information when they conflict.&quot;</span>
+<span class="lineno">  792 </span><span class="spaces">    </span><span class="istickedoff">]</span></span>
+<span class="lineno">  793 </span>
+<span class="lineno">  794 </span>schemaText :: Text
+<span class="lineno">  795 </span><span class="decl"><span class="istickedoff">schemaText =</span>
+<span class="lineno">  796 </span><span class="spaces">  </span><span class="istickedoff">T.intercalate &quot;\n&quot; $</span>
+<span class="lineno">  797 </span><span class="spaces">    </span><span class="istickedoff">[&quot;The &lt;state_snapshot&gt; schema:&quot;]</span>
+<span class="lineno">  798 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; [ &quot;&lt;&quot; &lt;&gt; summarySectionTag sec &lt;&gt; &quot;&gt;: &quot;</span>
+<span class="lineno">  799 </span><span class="spaces">           </span><span class="istickedoff">&lt;&gt; summarySectionDescription sec</span>
+<span class="lineno">  800 </span><span class="spaces">       </span><span class="istickedoff">| sec &lt;- summarySchema</span>
+<span class="lineno">  801 </span><span class="spaces">       </span><span class="istickedoff">]</span>
+<span class="lineno">  802 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; [&quot;Keep every section tag, even if its value is empty.&quot;]</span></span>
+<span class="lineno">  803 </span>
+<span class="lineno">  804 </span>renderConversation :: CompactionConfig -&gt; [Message] -&gt; Text
+<span class="lineno">  805 </span><span class="decl"><span class="istickedoff">renderConversation cfg msgs =</span>
+<span class="lineno">  806 </span><span class="spaces">  </span><span class="istickedoff">T.intercalate <span class="nottickedoff">&quot;\n\n&quot;</span> (map renderOne msgs)</span>
+<span class="lineno">  807 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  808 </span><span class="spaces">    </span><span class="istickedoff">renderOne msg =</span>
+<span class="lineno">  809 </span><span class="spaces">      </span><span class="istickedoff">let trimmed = trimMessageForPrompt cfg msg</span>
+<span class="lineno">  810 </span><span class="spaces">          </span><span class="istickedoff">header = roleText (msgRole trimmed) &lt;&gt; originText (msgOrigin trimmed)</span>
+<span class="lineno">  811 </span><span class="spaces">      </span><span class="istickedoff">in header &lt;&gt; &quot;\n&quot;</span>
+<span class="lineno">  812 </span><span class="spaces">           </span><span class="istickedoff">&lt;&gt; T.intercalate <span class="nottickedoff">&quot;\n&quot;</span> (map renderBlock (msgContent trimmed))</span>
+<span class="lineno">  813 </span><span class="spaces">    </span><span class="istickedoff">roleText User = &quot;User&quot;</span>
+<span class="lineno">  814 </span><span class="spaces">    </span><span class="istickedoff">roleText Assistant = &quot;Assistant&quot;</span>
+<span class="lineno">  815 </span><span class="spaces">    </span><span class="istickedoff">originText Nothing = &quot;&quot;</span>
+<span class="lineno">  816 </span><span class="spaces">    </span><span class="istickedoff">originText (Just origin) =</span>
+<span class="lineno">  817 </span><span class="spaces">      </span><span class="istickedoff">&quot; [from &quot; &lt;&gt; moChannel origin</span>
+<span class="lineno">  818 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; maybe <span class="nottickedoff">&quot;&quot;</span> (&quot;:&quot; &lt;&gt;) (moUserId origin)</span>
+<span class="lineno">  819 </span><span class="spaces">        </span><span class="istickedoff">&lt;&gt; &quot;]&quot;</span>
+<span class="lineno">  820 </span><span class="spaces">    </span><span class="istickedoff">renderBlock = \case</span>
+<span class="lineno">  821 </span><span class="spaces">      </span><span class="istickedoff">CbText text -&gt; text</span>
+<span class="lineno">  822 </span><span class="spaces">      </span><span class="istickedoff">CbThinking text -&gt; <span class="nottickedoff">&quot;[thinking]\n&quot; &lt;&gt; text</span></span>
+<span class="lineno">  823 </span><span class="spaces">      </span><span class="istickedoff">CbToolUse cid name input -&gt;</span>
+<span class="lineno">  824 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&quot;[tool_use id=&quot; &lt;&gt; toolCallIdText cid</span></span>
+<span class="lineno">  825 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; name=&quot; &lt;&gt; opNameText name &lt;&gt; &quot;]\n&quot;</span></span>
+<span class="lineno">  826 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; jsonText input</span></span>
+<span class="lineno">  827 </span><span class="spaces">      </span><span class="istickedoff">CbToolResult cid parts isError -&gt;</span>
+<span class="lineno">  828 </span><span class="spaces">        </span><span class="istickedoff"><span class="nottickedoff">&quot;[tool_result id=&quot; &lt;&gt; toolCallIdText cid</span></span>
+<span class="lineno">  829 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot; error=&quot; &lt;&gt; boolText isError &lt;&gt; &quot;]\n&quot;</span></span>
+<span class="lineno">  830 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; T.intercalate &quot;\n&quot; [part | TrpText part &lt;- parts]</span></span>
+<span class="lineno">  831 </span><span class="spaces">      </span><span class="istickedoff">CbAttachment ref _ -&gt; <span class="nottickedoff">&quot;[attachment] &quot; &lt;&gt; attachmentNote ref</span></span></span>
+<span class="lineno">  832 </span>
+<span class="lineno">  833 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  834 </span>-- Finalizing
+<span class="lineno">  835 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  836 </span>
+<span class="lineno">  837 </span>-- | The compacted context pieces after a summarizer call has returned. A
+<span class="lineno">  838 </span>-- caller splices these around its own summary marker; this module does not
+<span class="lineno">  839 </span>-- invent a transcript message or modify the transcript.
+<span class="lineno">  840 </span>data CompactionResult = CompactionResult
+<span class="lineno">  841 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionResult_summary</span></span></span> :: SummaryCheckpoint
+<span class="lineno">  842 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionResult_checkpointText</span></span></span> :: Text
+<span class="lineno">  843 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionResult_head</span></span></span> :: [Message]
+<span class="lineno">  844 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionResult_preservedUserMessages</span></span></span> :: [Message]
+<span class="lineno">  845 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionResult_tail</span></span></span> :: [Message]
+<span class="lineno">  846 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionResult_originalTokens</span></span></span> :: !Int
+<span class="lineno">  847 </span>  , <span class="nottickedoff"><span class="decl"><span class="nottickedoff">_compactionResult_prunedTokens</span></span></span> :: !Int
+<span class="lineno">  848 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">_compactionResult_projectedTokens</span></span></span> :: !Int
+<span class="lineno">  849 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  850 </span>
+<span class="lineno">  851 </span>-- | Merge the fresh checkpoint into the previous one and compute the final
+<span class="lineno">  852 </span>-- context size. Returns 'Left' when the result would not strictly shrink (or
+<span class="lineno">  853 </span>-- would not save the configured minimum), so a caller can refuse to replace
+<span class="lineno">  854 </span>-- a working context with a non-improving summary.
+<span class="lineno">  855 </span>finalizeCompaction
+<span class="lineno">  856 </span>  :: CompactionConfig
+<span class="lineno">  857 </span>  -&gt; CompactionPlan
+<span class="lineno">  858 </span>  -&gt; SummaryCheckpoint
+<span class="lineno">  859 </span>  -&gt; Either Text CompactionResult
+<span class="lineno">  860 </span><span class="decl"><span class="istickedoff">finalizeCompaction cfg plan freshSummary =</span>
+<span class="lineno">  861 </span><span class="spaces">  </span><span class="istickedoff">if savings &gt;= minimumSavings &amp;&amp; savings &gt; 0</span>
+<span class="lineno">  862 </span><span class="spaces">    </span><span class="istickedoff">then Right CompactionResult</span>
+<span class="lineno">  863 </span><span class="spaces">      </span><span class="istickedoff">{ _compactionResult_summary = merged</span>
+<span class="lineno">  864 </span><span class="spaces">      </span><span class="istickedoff">, _compactionResult_checkpointText = checkpointText</span>
+<span class="lineno">  865 </span><span class="spaces">      </span><span class="istickedoff">, _compactionResult_head = headMsgs</span>
+<span class="lineno">  866 </span><span class="spaces">      </span><span class="istickedoff">, _compactionResult_preservedUserMessages = userMessages</span>
+<span class="lineno">  867 </span><span class="spaces">      </span><span class="istickedoff">, _compactionResult_tail = tailMsgs</span>
+<span class="lineno">  868 </span><span class="spaces">      </span><span class="istickedoff">, _compactionResult_originalTokens = original</span>
+<span class="lineno">  869 </span><span class="spaces">      </span><span class="istickedoff">, _compactionResult_prunedTokens = _compactionPlan_prunedTokens plan</span>
+<span class="lineno">  870 </span><span class="spaces">      </span><span class="istickedoff">, _compactionResult_projectedTokens = projected</span>
+<span class="lineno">  871 </span><span class="spaces">      </span><span class="istickedoff">}</span>
+<span class="lineno">  872 </span><span class="spaces">    </span><span class="istickedoff">else Left</span>
+<span class="lineno">  873 </span><span class="spaces">      </span><span class="istickedoff"><span class="nottickedoff">( &quot;compaction did not reduce context tokens (saved &quot; &lt;&gt; tshow savings</span></span>
+<span class="lineno">  874 </span><span class="spaces">          </span><span class="istickedoff"><span class="nottickedoff">&lt;&gt; &quot;, required at least &quot; &lt;&gt; tshow (max 1 minimumSavings) &lt;&gt; &quot;)&quot; )</span></span>
+<span class="lineno">  875 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  876 </span><span class="spaces">    </span><span class="istickedoff">previous = fromMaybe emptySummaryCheckpoint</span>
+<span class="lineno">  877 </span><span class="spaces">      </span><span class="istickedoff">(_compactionPlan_previousSummary plan)</span>
+<span class="lineno">  878 </span><span class="spaces">    </span><span class="istickedoff">merged = mergeCheckpoints previous freshSummary</span>
+<span class="lineno">  879 </span><span class="spaces">    </span><span class="istickedoff">checkpointText = renderCheckpoint merged</span>
+<span class="lineno">  880 </span><span class="spaces">    </span><span class="istickedoff">headMsgs = _compactionPlan_head plan</span>
+<span class="lineno">  881 </span><span class="spaces">    </span><span class="istickedoff">userMessages = _compactionPlan_preservedUserMessages plan</span>
+<span class="lineno">  882 </span><span class="spaces">    </span><span class="istickedoff">tailMsgs = _compactionPlan_tail plan</span>
+<span class="lineno">  883 </span><span class="spaces">    </span><span class="istickedoff">projected =</span>
+<span class="lineno">  884 </span><span class="spaces">      </span><span class="istickedoff">msgTokens <span class="nottickedoff">cfg</span> headMsgs</span>
+<span class="lineno">  885 </span><span class="spaces">        </span><span class="istickedoff">+ msgTokens <span class="nottickedoff">cfg</span> userMessages</span>
+<span class="lineno">  886 </span><span class="spaces">        </span><span class="istickedoff">+ textTokens checkpointText</span>
+<span class="lineno">  887 </span><span class="spaces">        </span><span class="istickedoff">+ msgTokens <span class="nottickedoff">cfg</span> tailMsgs</span>
+<span class="lineno">  888 </span><span class="spaces">    </span><span class="istickedoff">original = _compactionPlan_originalTokens plan</span>
+<span class="lineno">  889 </span><span class="spaces">    </span><span class="istickedoff">savings = original - projected</span>
+<span class="lineno">  890 </span><span class="spaces">    </span><span class="istickedoff">minimumSavings = max 0 (_compactionConfig_minimumSavingsTokens cfg)</span></span>
+<span class="lineno">  891 </span>
+<span class="lineno">  892 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  893 </span>-- Durable checkpoint entry
+<span class="lineno">  894 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  895 </span>
+<span class="lineno">  896 </span>-- | A checkpoint as persisted in an @EKCompaction@ entry's @erMeta@: the
+<span class="lineno">  897 </span>-- rendered summary, how many messages this checkpoint folded, and the
+<span class="lineno">  898 </span>-- conversation index where the verbatim tail begins.
+<span class="lineno">  899 </span>data Checkpoint = Checkpoint
+<span class="lineno">  900 </span>  { <span class="istickedoff"><span class="decl"><span class="istickedoff">cpSummary</span></span></span> :: !Text
+<span class="lineno">  901 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cpFolded</span></span></span> :: !Int
+<span class="lineno">  902 </span>  , <span class="istickedoff"><span class="decl"><span class="istickedoff">cpKeptFrom</span></span></span> :: !Int
+<span class="lineno">  903 </span>  } deriving stock (<span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Eq</span></span></span></span>, <span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff"><span class="decl"><span class="nottickedoff">Show</span></span></span></span></span></span>)
+<span class="lineno">  904 </span>
+<span class="lineno">  905 </span>-- | The three-line user-role checkpoint message the model sees in place of the
+<span class="lineno">  906 </span>-- folded history. It is bracketed by the injection markers so the harness can
+<span class="lineno">  907 </span>-- recognise it as its own on later reads.
+<span class="lineno">  908 </span>checkpointMessage :: Text -&gt; Int -&gt; Message
+<span class="lineno">  909 </span><span class="decl"><span class="istickedoff">checkpointMessage summary folded =</span>
+<span class="lineno">  910 </span><span class="spaces">  </span><span class="istickedoff">textMsg User (T.intercalate &quot;\n&quot;</span>
+<span class="lineno">  911 </span><span class="spaces">    </span><span class="istickedoff">[ checkpointOpenLine &lt;&gt; tshow folded &lt;&gt; &quot; messages summarized]&quot;</span>
+<span class="lineno">  912 </span><span class="spaces">    </span><span class="istickedoff">, summary</span>
+<span class="lineno">  913 </span><span class="spaces">    </span><span class="istickedoff">, checkpointCloseLine</span>
+<span class="lineno">  914 </span><span class="spaces">    </span><span class="istickedoff">])</span></span>
+<span class="lineno">  915 </span>
+<span class="lineno">  916 </span>-- | The @erMeta@ payload written on the @EKCompaction@ entry.
+<span class="lineno">  917 </span>checkpointMeta :: Checkpoint -&gt; Map Text Value
+<span class="lineno">  918 </span><span class="decl"><span class="istickedoff">checkpointMeta cp = Map.fromList</span>
+<span class="lineno">  919 </span><span class="spaces">  </span><span class="istickedoff">[ (&quot;checkpoint.summary&quot;, A.toJSON (cpSummary cp))</span>
+<span class="lineno">  920 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;checkpoint.folded&quot;, A.toJSON (cpFolded cp))</span>
+<span class="lineno">  921 </span><span class="spaces">  </span><span class="istickedoff">, (&quot;checkpoint.keptFrom&quot;, A.toJSON (cpKeptFrom cp))</span>
+<span class="lineno">  922 </span><span class="spaces">  </span><span class="istickedoff">]</span></span>
+<span class="lineno">  923 </span>
+<span class="lineno">  924 </span>-- | The newest valid checkpoint in the entry stream. A malformed entry, an
+<span class="lineno">  925 </span>-- entry with an out-of-range @keptFrom@, or an older build's empty @erMeta@ is
+<span class="lineno">  926 </span>-- ignored: the session behaves as if it had no checkpoint.
+<span class="lineno">  927 </span>newestCheckpoint :: [EntryRecord] -&gt; Int -&gt; Maybe Checkpoint
+<span class="lineno">  928 </span><span class="decl"><span class="istickedoff">newestCheckpoint entries priorLen =</span>
+<span class="lineno">  929 </span><span class="spaces">  </span><span class="istickedoff">case [ cp</span>
+<span class="lineno">  930 </span><span class="spaces">       </span><span class="istickedoff">| e &lt;- reverse entries</span>
+<span class="lineno">  931 </span><span class="spaces">       </span><span class="istickedoff">, erKind e == EKCompaction</span>
+<span class="lineno">  932 </span><span class="spaces">       </span><span class="istickedoff">, Just cp &lt;- [checkpointFromMeta (erMeta e)]</span>
+<span class="lineno">  933 </span><span class="spaces">       </span><span class="istickedoff">, <span class="tickonlytrue">cpKeptFrom cp &gt;= 0</span></span>
+<span class="lineno">  934 </span><span class="spaces">       </span><span class="istickedoff">, <span class="tickonlytrue">cpKeptFrom cp &lt;= priorLen</span></span>
+<span class="lineno">  935 </span><span class="spaces">       </span><span class="istickedoff">] of</span>
+<span class="lineno">  936 </span><span class="spaces">    </span><span class="istickedoff">(cp : _) -&gt; Just cp</span>
+<span class="lineno">  937 </span><span class="spaces">    </span><span class="istickedoff">[] -&gt; Nothing</span></span>
+<span class="lineno">  938 </span>
+<span class="lineno">  939 </span>checkpointFromMeta :: Map Text Value -&gt; Maybe Checkpoint
+<span class="lineno">  940 </span><span class="decl"><span class="istickedoff">checkpointFromMeta meta = do</span>
+<span class="lineno">  941 </span><span class="spaces">  </span><span class="istickedoff">summary &lt;- case Map.lookup &quot;checkpoint.summary&quot; meta of</span>
+<span class="lineno">  942 </span><span class="spaces">    </span><span class="istickedoff">Just (A.String t) | <span class="tickonlytrue">not (T.null (T.strip t))</span> -&gt; Just t</span>
+<span class="lineno">  943 </span><span class="spaces">    </span><span class="istickedoff">_ -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  944 </span><span class="spaces">  </span><span class="istickedoff">folded &lt;- lookupInt &quot;checkpoint.folded&quot;</span>
+<span class="lineno">  945 </span><span class="spaces">  </span><span class="istickedoff">keptFrom &lt;- lookupInt &quot;checkpoint.keptFrom&quot;</span>
+<span class="lineno">  946 </span><span class="spaces">  </span><span class="istickedoff">if <span class="tickonlyfalse">folded &lt; 0 || keptFrom &lt; 0</span></span>
+<span class="lineno">  947 </span><span class="spaces">    </span><span class="istickedoff">then <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  948 </span><span class="spaces">    </span><span class="istickedoff">else Just (Checkpoint summary folded keptFrom)</span>
+<span class="lineno">  949 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">  950 </span><span class="spaces">    </span><span class="istickedoff">lookupInt key = case Map.lookup key meta of</span>
+<span class="lineno">  951 </span><span class="spaces">      </span><span class="istickedoff">Just v -&gt; case A.fromJSON v of</span>
+<span class="lineno">  952 </span><span class="spaces">        </span><span class="istickedoff">A.Success n -&gt; Just (n :: Int)</span>
+<span class="lineno">  953 </span><span class="spaces">        </span><span class="istickedoff">A.Error _ -&gt; <span class="nottickedoff">Nothing</span></span>
+<span class="lineno">  954 </span><span class="spaces">      </span><span class="istickedoff">Nothing -&gt; <span class="nottickedoff">Nothing</span></span></span>
+<span class="lineno">  955 </span>
+<span class="lineno">  956 </span>-- | The fixed system prompt for the auxiliary summarizer call. The detailed
+<span class="lineno">  957 </span>-- chunk instructions and schema ride in the user prompt.
+<span class="lineno">  958 </span>compactionSystemPrompt :: Text
+<span class="lineno">  959 </span><span class="decl"><span class="nottickedoff">compactionSystemPrompt =</span>
+<span class="lineno">  960 </span><span class="spaces">  </span><span class="nottickedoff">&quot;You write durable, compact checkpoints of a conversation so another model \</span>
+<span class="lineno">  961 </span><span class="spaces">  </span><span class="nottickedoff">\can continue the work. Follow the supplied schema exactly. Do not call \</span>
+<span class="lineno">  962 </span><span class="spaces">  </span><span class="nottickedoff">\tools and do not add prose outside the &lt;state_snapshot&gt; block.&quot;</span></span>
+<span class="lineno">  963 </span>
+<span class="lineno">  964 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  965 </span>-- Small shared helpers
+<span class="lineno">  966 </span>-- ---------------------------------------------------------------------------
+<span class="lineno">  967 </span>
+<span class="lineno">  968 </span>msgTokens :: CompactionConfig -&gt; [Message] -&gt; Int
+<span class="lineno">  969 </span><span class="decl"><span class="istickedoff">msgTokens cfg msgs =</span>
+<span class="lineno">  970 </span><span class="spaces">  </span><span class="istickedoff">estimateTokenCount <span class="nottickedoff">(_compactionConfig_imageCost cfg)</span> Nothing msgs []</span></span>
+<span class="lineno">  971 </span>
+<span class="lineno">  972 </span>textTokens :: Text -&gt; Int
+<span class="lineno">  973 </span><span class="decl"><span class="istickedoff">textTokens text = if <span class="tickonlyfalse">T.null text</span> then <span class="nottickedoff">0</span> else max 1 (T.length text `div` 4)</span></span>
+<span class="lineno">  974 </span>
+<span class="lineno">  975 </span>tshow :: Show a =&gt; a -&gt; Text
+<span class="lineno">  976 </span><span class="decl"><span class="istickedoff">tshow = T.pack . show</span></span>
+<span class="lineno">  977 </span>
+<span class="lineno">  978 </span>clamp :: Ord a =&gt; a -&gt; a -&gt; a -&gt; a
+<span class="lineno">  979 </span><span class="decl"><span class="istickedoff">clamp lo hi = max lo . min hi</span></span>
+<span class="lineno">  980 </span>
+<span class="lineno">  981 </span>toolCallIdText :: ToolCallId -&gt; Text
+<span class="lineno">  982 </span><span class="decl"><span class="nottickedoff">toolCallIdText (ToolCallId t) = t</span></span>
+<span class="lineno">  983 </span>
+<span class="lineno">  984 </span>opNameText :: OpName -&gt; Text
+<span class="lineno">  985 </span><span class="decl"><span class="nottickedoff">opNameText (OpName t) = t</span></span>
+<span class="lineno">  986 </span>
+<span class="lineno">  987 </span>boolText :: Bool -&gt; Text
+<span class="lineno">  988 </span><span class="decl"><span class="nottickedoff">boolText True = &quot;true&quot;</span>
+<span class="lineno">  989 </span><span class="spaces"></span><span class="nottickedoff">boolText False = &quot;false&quot;</span></span>
+<span class="lineno">  990 </span>
+<span class="lineno">  991 </span>jsonText :: Value -&gt; Text
+<span class="lineno">  992 </span><span class="decl"><span class="nottickedoff">jsonText = TL.toStrict . TLE.decodeUtf8 . A.encode</span></span>
+<span class="lineno">  993 </span>
+<span class="lineno">  994 </span>takeEndList :: Int -&gt; [a] -&gt; [a]
+<span class="lineno">  995 </span><span class="decl"><span class="istickedoff">takeEndList n xs = drop (max 0 (length xs - n)) xs</span></span>
+<span class="lineno">  996 </span>
+<span class="lineno">  997 </span>takeEndChars :: Int -&gt; Text -&gt; Text
+<span class="lineno">  998 </span><span class="decl"><span class="istickedoff">takeEndChars n text = T.drop (max 0 (T.length text - n)) text</span></span>
+
+</pre>
+</body>
+</html>

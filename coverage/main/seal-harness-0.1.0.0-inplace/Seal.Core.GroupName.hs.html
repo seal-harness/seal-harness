@@ -1,0 +1,90 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<style type="text/css">
+span.lineno { color: white; background: #aaaaaa; border-right: solid white 12px }
+span.nottickedoff { background: yellow}
+span.istickedoff { background: white }
+span.tickonlyfalse { margin: -1px; border: 1px solid #f20913; background: #f20913 }
+span.tickonlytrue  { margin: -1px; border: 1px solid #60de51; background: #60de51 }
+span.funcount { font-size: small; color: orange; z-index: 2; position: absolute; right: 20 }
+span.decl { font-weight: bold }
+span.spaces    { background: white }
+</style>
+</head>
+<body>
+<pre>
+<span class="decl"><span class="nottickedoff">never executed</span> <span class="tickonlytrue">always true</span> <span class="tickonlyfalse">always false</span></span>
+</pre>
+<pre>
+<span class="lineno">    1 </span>{-# LANGUAGE OverloadedStrings #-}
+<span class="lineno">    2 </span>-- | Group names for agent definitions and skills.
+<span class="lineno">    3 </span>--
+<span class="lineno">    4 </span>-- A group becomes one directory level under the agents or skills folder
+<span class="lineno">    5 </span>-- (@\&lt;root\&gt;\/\&lt;group\&gt;\/\&lt;id\&gt;.md@), so it must be a plain name: letters,
+<span class="lineno">    6 </span>-- digits, @-@ and @_@ only, not starting with @-@, at most
+<span class="lineno">    7 </span>-- 'maxGroupNameLength' characters. Callers strip surrounding spaces first;
+<span class="lineno">    8 </span>-- an empty (stripped) group means &quot;no group&quot; and is not checked here.
+<span class="lineno">    9 </span>module Seal.Core.GroupName
+<span class="lineno">   10 </span>  ( checkGroupName
+<span class="lineno">   11 </span>  , isPlainGroupName
+<span class="lineno">   12 </span>  , groupFieldProblem
+<span class="lineno">   13 </span>  , checkOptionalGroup
+<span class="lineno">   14 </span>  , maxGroupNameLength
+<span class="lineno">   15 </span>  , groupNameRule
+<span class="lineno">   16 </span>  ) where
+<span class="lineno">   17 </span>
+<span class="lineno">   18 </span>import Data.Aeson (Value (..))
+<span class="lineno">   19 </span>import Data.Aeson.Key qualified as Key
+<span class="lineno">   20 </span>import Data.Aeson.KeyMap qualified as KeyMap
+<span class="lineno">   21 </span>import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
+<span class="lineno">   22 </span>import Data.Text (Text)
+<span class="lineno">   23 </span>import Data.Text qualified as T
+<span class="lineno">   24 </span>
+<span class="lineno">   25 </span>-- | The longest group name accepted.
+<span class="lineno">   26 </span>maxGroupNameLength :: Int
+<span class="lineno">   27 </span><span class="decl"><span class="istickedoff">maxGroupNameLength = 64</span></span>
+<span class="lineno">   28 </span>
+<span class="lineno">   29 </span>-- | The rule, worded for a refusal message.
+<span class="lineno">   30 </span>groupNameRule :: Text
+<span class="lineno">   31 </span><span class="decl"><span class="istickedoff">groupNameRule =</span>
+<span class="lineno">   32 </span><span class="spaces">  </span><span class="istickedoff">&quot;a group is a plain name: letters, digits, - and _ only, not starting with -, at most &quot;</span>
+<span class="lineno">   33 </span><span class="spaces">    </span><span class="istickedoff">&lt;&gt; T.pack (show maxGroupNameLength) &lt;&gt; &quot; characters&quot;</span></span>
+<span class="lineno">   34 </span>
+<span class="lineno">   35 </span>-- | 'Right' for a plain group name; 'Left' naming the rule otherwise.
+<span class="lineno">   36 </span>checkGroupName :: Text -&gt; Either Text ()
+<span class="lineno">   37 </span><span class="decl"><span class="istickedoff">checkGroupName g</span>
+<span class="lineno">   38 </span><span class="spaces">  </span><span class="istickedoff">| isPlainGroupName g = Right ()</span>
+<span class="lineno">   39 </span><span class="spaces">  </span><span class="istickedoff">| <span class="tickonlytrue">otherwise</span> = Left (&quot;invalid group &quot; &lt;&gt; T.pack (show g) &lt;&gt; &quot;: &quot; &lt;&gt; groupNameRule)</span></span>
+<span class="lineno">   40 </span>
+<span class="lineno">   41 </span>-- | Whether the text is a plain group name.
+<span class="lineno">   42 </span>isPlainGroupName :: Text -&gt; Bool
+<span class="lineno">   43 </span><span class="decl"><span class="istickedoff">isPlainGroupName g =</span>
+<span class="lineno">   44 </span><span class="spaces">  </span><span class="istickedoff">not (T.null g)</span>
+<span class="lineno">   45 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; T.length g &lt;= maxGroupNameLength</span>
+<span class="lineno">   46 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; not (&quot;-&quot; `T.isPrefixOf` g)</span>
+<span class="lineno">   47 </span><span class="spaces">    </span><span class="istickedoff">&amp;&amp; T.all allowed g</span>
+<span class="lineno">   48 </span><span class="spaces">  </span><span class="istickedoff">where</span>
+<span class="lineno">   49 </span><span class="spaces">    </span><span class="istickedoff">allowed c = isAsciiLower c || isAsciiUpper c || isDigit c || c == '-' || c == '_'</span></span>
+<span class="lineno">   50 </span>
+<span class="lineno">   51 </span>-- | The problem with the @group@ field of a JSON object, if any. An absent,
+<span class="lineno">   52 </span>-- non-string or empty (after stripping) group is not a problem: it means
+<span class="lineno">   53 </span>-- &quot;no group&quot; or &quot;keep the current one&quot;.
+<span class="lineno">   54 </span>groupFieldProblem :: Value -&gt; Maybe Text
+<span class="lineno">   55 </span><span class="decl"><span class="istickedoff">groupFieldProblem (Object o) = case KeyMap.lookup (Key.fromText &quot;group&quot;) o of</span>
+<span class="lineno">   56 </span><span class="spaces">  </span><span class="istickedoff">Just (String t) -&gt;</span>
+<span class="lineno">   57 </span><span class="spaces">    </span><span class="istickedoff">let g = T.strip t</span>
+<span class="lineno">   58 </span><span class="spaces">    </span><span class="istickedoff">in if T.null g then Nothing else either Just (const Nothing) (checkGroupName g)</span>
+<span class="lineno">   59 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; Nothing</span>
+<span class="lineno">   60 </span><span class="spaces"></span><span class="istickedoff">groupFieldProblem _ = Nothing</span></span>
+<span class="lineno">   61 </span>
+<span class="lineno">   62 </span>-- | 'checkGroupName' for an optional group: 'Nothing' or an empty (stripped)
+<span class="lineno">   63 </span>-- group means &quot;no group&quot; and passes.
+<span class="lineno">   64 </span>checkOptionalGroup :: Maybe Text -&gt; Either Text ()
+<span class="lineno">   65 </span><span class="decl"><span class="istickedoff">checkOptionalGroup mg = case T.strip &lt;$&gt; mg of</span>
+<span class="lineno">   66 </span><span class="spaces">  </span><span class="istickedoff">Just g | <span class="tickonlytrue">not (T.null g)</span> -&gt; checkGroupName g</span>
+<span class="lineno">   67 </span><span class="spaces">  </span><span class="istickedoff">_ -&gt; Right ()</span></span>
+
+</pre>
+</body>
+</html>
