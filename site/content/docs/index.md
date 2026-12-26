@@ -6,6 +6,10 @@ and the append-only transcript is the record of everything that happened.
 
 ## Start here
 
+- **[Introduction](introduction.md)** — what Seal Harness is: the seven data
+  structures it is built around, and the API and web frontend that work with
+  them.
+
 - **[Getting started](getting-started.md)** — from a fresh install to a working
   session: the two-step setup wizard, adding a GitHub token to the vault,
   registering a repo, adding a chat channel, and browsing a session's files.
