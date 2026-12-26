@@ -30,9 +30,11 @@ import qualified Seal.Gateway.ApiIntegrationSpec
 import qualified Seal.Gateway.AgentIntegrationSpec
 import qualified Seal.Gateway.ApiSpec
 import qualified Seal.Gateway.ApiFilesSpec
+import qualified Seal.Gateway.ApiFilesSiteSpec
 import qualified Seal.Gateway.SubagentsSpec
 import qualified Seal.Gateway.ApiTranscriptOwnMetaSpec
 import qualified Seal.Gateway.MediaTypeSpec
+import qualified Seal.Gateway.SitePreviewSpec
 import qualified Seal.Gateway.AttachmentsSpec
 import qualified Seal.Gateway.AttachmentSettingsSpec
 import qualified Seal.Gateway.ContextSettingsSpec
@@ -362,6 +364,7 @@ specs = do
   Seal.Command.AccessControlSpec.spec
   Seal.Gateway.ApiSpec.spec
   Seal.Gateway.ApiFilesSpec.spec
+  Seal.Gateway.ApiFilesSiteSpec.spec
   -- NOTE: ApiTranscriptSpec exports specWith (it needs a shared state dir)
   -- and is not wired into this runner — a pre-existing gap, unrelated to the
   -- transcript-resolution change. Tracked separately rather than changed here.
@@ -369,6 +372,7 @@ specs = do
   Seal.Gateway.SubagentsSpec.routeSpec
   Seal.Gateway.ApiTranscriptOwnMetaSpec.spec
   Seal.Gateway.MediaTypeSpec.spec
+  Seal.Gateway.SitePreviewSpec.spec
   Seal.Gateway.AttachmentsSpec.spec
   Seal.Gateway.AttachmentSettingsSpec.spec
   Seal.Gateway.ContextSettingsSpec.spec

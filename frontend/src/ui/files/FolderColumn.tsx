@@ -72,13 +72,15 @@ function FolderProblem({ problem, onRetry }: { problem: Problem; onRetry: () => 
  * narrow window, `onShowTree` offers the folder tree; with `onDownload` each
  * file row has its own Download, off while `downloading`.
  */
-export function FolderColumn({ state, browser, onRefresh = browser.refresh, onShowTree, onDownload, downloading = false }: {
+export function FolderColumn({ state, browser, onRefresh = browser.refresh, onShowTree, onDownload, downloading = false, onPreview }: {
   state: BrowserState
   browser: FilesBrowser
   onRefresh?: () => void
   onShowTree?: () => void
   onDownload?: (path: string) => void
   downloading?: boolean
+  /** Opens the static site preview for this folder; absent when it can't be offered. */
+  onPreview?: () => void
 }) {
   const { folder, file, showHidden } = state
   const listed = folder.phase === 'ready' ? folder : folder.phase === 'loading' ? folder.previous : null
@@ -93,6 +95,7 @@ export function FolderColumn({ state, browser, onRefresh = browser.refresh, onSh
         {folder.phase === 'ready' ? <span className="t-meta">{entries.length}</span> : null}
         <span className="row push" style={{ gap: 8 }}>
           {onShowTree ? <button type="button" className="btn btn-sm" onClick={onShowTree}>Folders</button> : null}
+          {onPreview ? <button type="button" className="btn btn-sm" onClick={onPreview}>Preview site</button> : null}
           <button type="button" className="btn btn-sm" onClick={onRefresh}>Refresh</button>
         </span>
       </div>

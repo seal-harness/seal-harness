@@ -50,6 +50,7 @@ import qualified Data.Text as T
 data RouteSeg
   = Lit !Text
   | Cap
+  | Rest
   deriving stock (Eq, Ord, Show)
 
 -- | One @case@ arm of 'Seal.Gateway.API.dispatchApi': an HTTP method and the
@@ -184,6 +185,7 @@ dispatchRoutes =
   , rt "GET"    [Lit "api", Lit "files", Lit "stat"]                    -- API.hs:1122
   , rt "GET"    [Lit "api", Lit "files", Lit "download", Lit "manifest"] -- API.hs:1125
   , rt "GET"    [Lit "api", Lit "files", Lit "download", Lit "chunk"]   -- API.hs:1128
+  , rt "GET"    [Lit "api", Lit "files", Lit "site", Cap, Rest]          -- API.hs:handleSiteFile
   , rt "GET"    [Lit "api", Lit "openapi.json"]                        -- API.hs:1130
   , rt "GET"    [Lit "api", Lit "openapi"]                             -- API.hs:1132
   , rt "GET"    [Lit "api", Lit "cron"]                                -- API.hs:1135
@@ -202,6 +204,7 @@ renderDispatchRoute route =
   where
     seg (Lit t) = t
     seg Cap     = ":capture"
+    seg Rest    = ":rest"
 
 -- | Render just the method and path, for the two-list diff in a failure
 -- message (the caller adds which side the route is missing from).
@@ -210,6 +213,7 @@ renderMethodAndPath m p = m <> " /" <> T.intercalate "/" (map seg p)
   where
     seg (Lit t) = t
     seg Cap     = ":capture"
+    seg Rest    = ":rest"
 
 -- | Find capture arms that shadow a later arm of the same method.
 --
@@ -234,9 +238,38 @@ shadowingPairs routes =
   ]
   where
     -- Does @pat@ accept every concrete path @cand@ describes?
+    --
+    -- A pattern that ends in 'Rest' matches a VARIABLE number of trailing
+    -- segments (zero or more), so the length-exact test no longer applies:
+    -- @pat@ accepts @cand@ when @cand@ has at least as many segments as
+    -- @pat@ needs minus the one 'Rest' stands in for, and the leading
+    -- (non-'Rest') segments accept @cand@'s pointwise. The reverse case —
+    -- a 'Rest'-ended @cand@ — is shadowed by an earlier exact arm only when
+    -- the exact arm is at least as long and accepts pointwise.
     shadows :: [RouteSeg] -> [RouteSeg] -> Bool
-    shadows pat cand =
-      length pat == length cand && and (zipWith accepts pat cand)
+    shadows pat cand = case (dropRest pat, dropRest cand) of
+      -- both patterns end in Rest. The later arm matches every path of at
+      -- least @length candLead@ segments starting with @candLead@; the
+      -- earlier one matches every path of at least @length patLead@
+      -- segments starting with @patLead@. So the earlier shadows the later
+      -- only when its leading run is no longer (otherwise the later arm
+      -- still serves the shorter paths) and accepts candLead pointwise.
+      (Just patLead, Just candLead) ->
+        length patLead <= length candLead && and (zipWith accepts patLead candLead)
+      -- the earlier arm ends in Rest: it accepts any longer candidate
+      (Just patLead, Nothing) -> length cand >= length patLead && and (zipWith accepts patLead cand)
+      -- the later arm ends in Rest: an exact earlier arm shadows it only
+      -- when it is no longer than the later arm and accepts pointwise
+      (Nothing, Just _) -> length cand <= length pat && and (zipWith accepts pat cand)
+      -- neither ends in Rest: the original length-exact rule
+      (Nothing, Nothing) -> length pat == length cand && and (zipWith accepts pat cand)
+    -- The leading segments of a Rest-ended pattern, or Nothing when the
+    -- pattern does not end in Rest. Total: a pattern that is only [Rest]
+    -- has no leading segments at all.
+    dropRest :: [RouteSeg] -> Maybe [RouteSeg]
+    dropRest segs = case reverse segs of
+      (Rest : revLead) -> Just (reverse revLead)
+      _                -> Nothing
     accepts :: RouteSeg -> RouteSeg -> Bool
     accepts Cap _             = True
     accepts (Lit a) (Lit b)   = a == b
@@ -244,3 +277,5 @@ shadowingPairs routes =
     -- one: the earlier arm only fires for that one literal, so the later
     -- capture arm is still reachable for every other segment.
     accepts (Lit _) Cap       = False
+    accepts Rest _            = True
+    accepts (Lit _) Rest      = False

@@ -69,6 +69,68 @@ spec = describe "gateway route table vs dispatch table" $ do
       failWith "recorded as a known gap, but no dispatchApi arm serves it" $
         sortedNames (knownUndeclared \\ dispatchRoutes)
 
+  describe "the Rest constructor (a variable-length arm)" $ do
+    it "no arm has Rest anywhere but its last segment" $ do
+      let bad = [ r | r <- dispatchRoutes
+                , not (null (drPath r))
+                , any isRest (init (drPath r)) ]
+      map renderDispatchRoute bad `shouldBe` []
+
+    it "a Rest-ended arm shadows a later longer literal arm" $ do
+      -- `GET /api/files/site/:capture/:*` matches /api/files/site/x/y too, so
+      -- a later literal arm of the same method would be dead code.
+      let earlier = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+          later = rt "GET" [Lit "api", Lit "files", Lit "site", Lit "fixed", Lit "x"]
+      shadowingPairs [earlier, later] `shouldBe` [(earlier, later)]
+
+    it "a Rest-ended arm shadows a later 4-segment arm (Rest is zero-or-more)" $ do
+      -- length cand (4) >= length pat (5) - 1 = 4 and the first four accept,
+      -- so a later [api files site :capture] arm would never fire.
+      let earlier = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+          later = rt "GET" [Lit "api", Lit "files", Lit "site", Cap]
+      shadowingPairs [earlier, later] `shouldBe` [(earlier, later)]
+
+    it "reports a later 3-segment literal arm as NOT shadowed by the Rest arm" $ do
+      -- length 3 < length 5 - 1 = 4: the Rest arm cannot match it.
+      let earlier = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+          later = rt "GET" [Lit "api", Lit "files", Lit "site"]
+      shadowingPairs [earlier, later] `shouldBe` []
+
+    it "an exact earlier arm shadows a later Rest-ended arm only when it is at least as long and accepts pointwise" $ do
+      let restEnded = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+      -- A SHORTER exact arm cannot cover the Rest arm's paths.
+      shadowingPairs [rt "GET" [Lit "api", Lit "files"], restEnded] `shouldBe` []
+      -- As long, but a literal where the Rest arm captures: no shadow.
+      shadowingPairs [rt "GET" [Lit "api", Lit "files", Lit "site", Lit "x"], restEnded] `shouldBe` []
+      -- At least as long and all-capture where the Rest arm captures: reported.
+      let allCap = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Cap]
+      shadowingPairs [allCap, restEnded] `shouldBe` [(allCap, restEnded)]
+
+    it "shadows is total on the odd shapes: [Rest] alone, and empty paths against each other" $ do
+      let onlyRest = rt "GET" [Rest]
+          site = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+          emptyPath = rt "GET" []
+      -- neither crashes, and a lone Rest accepts everything of its method
+      shadowingPairs [onlyRest, site] `shouldBe` [(onlyRest, site)]
+      shadowingPairs [emptyPath, site] `shouldBe` []
+      shadowingPairs [onlyRest] `shouldBe` []
+
+    it "a Rest-ended earlier arm does not shadow a later Rest-ended arm with fewer leading segments" $ do
+      -- The earlier arm needs 4 leading segments; the later one needs 3. So
+      -- the 3-segment path (and everything down to it) is still served by
+      -- the later arm — not shadowed.
+      let longer = rt "GET" [Lit "api", Lit "files", Lit "site", Cap, Rest]
+          shorter = rt "GET" [Lit "api", Lit "files", Lit "site", Rest]
+      shadowingPairs [longer, shorter] `shouldBe` []
+      -- The other way round IS shadowed: the earlier arm matches everything
+      -- the later one matches, and more.
+      shadowingPairs [shorter, longer] `shouldBe` [(shorter, longer)]
+
+    it "the real table has the site arm, and nothing reports it shadowed" $ do
+      map renderDispatchRoute (filter isSiteArm dispatchRoutes)
+        `shouldBe` ["GET /api/files/site/:capture/:rest"]
+      shadowingPairs dispatchRoutes `shouldBe` []
+
   describe "literal-before-capture ordering" $
     it "no capture arm shadows a later arm of the same method" $
       -- A hand-rolled router matches top to bottom. An earlier arm whose
@@ -156,10 +218,22 @@ knownUndeclared =
   , rt "PUT"    [Lit "api", Lit "settings", Lit "attachments"]
     -- The tool-name catalog an agent can be given.
   , rt "GET"    [Lit "api", Lit "tools"]
+    -- The static-site preview (a folder served as a website). One
+    -- variable-length arm, so it has no trasa Route constructor.
+  , rt "GET"    [Lit "api", Lit "files", Lit "site", Cap, Rest]
     -- The OpenAPI document itself, and the Swagger UI that renders it.
   , rt "GET"    [Lit "api", Lit "openapi.json"]
   , rt "GET"    [Lit "api", Lit "openapi"]
   ]
+
+-- | Whether a segment is the variable-length tail marker.
+isRest :: RouteSeg -> Bool
+isRest Rest = True
+isRest _ = False
+
+-- | Whether a route is the site-preview arm.
+isSiteArm :: DispatchRoute -> Bool
+isSiteArm r = drMethod r == "GET" && drPath r == [Lit "api", Lit "files", Lit "site", Cap, Rest]
 
 -- | Shorthand for 'DispatchRoute' (see 'Seal.Gateway.DispatchRoutes.rt').
 rt :: Text -> [RouteSeg] -> DispatchRoute

@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { openFilesBrowser } from '../../core/files/browser'
 import { createChunkedDownload } from '../../core/files/chunked'
 import { normalise } from '../../core/files/paths'
+import { IDLE, startPreview, type SiteState } from '../../core/files/site'
 import { openFolderTree } from '../../core/files/tree'
 import { usePorts, useStore } from '../bind/core'
+import { useFeature } from '../bind/live'
 import { saveBytes } from '../platform/browserPorts'
 import { sha256OfBlob } from '../platform/sha256'
 import { EditorEmpty, EditorLoading } from '../settings/states'
@@ -14,6 +16,7 @@ import { DownloadConfirm } from './DownloadConfirm'
 import { FileView } from './FileView'
 import { FolderColumn } from './FolderColumn'
 import { FolderTree } from './FolderTree'
+import { SitePreview, SitePreviewNoIndex } from './SitePreview'
 
 /**
  * The host's files, read-only: the folder tree from `/`, then a folder's
@@ -29,6 +32,8 @@ export function FilesPage({ path }: { path?: string }) {
   const [download] = useState(() => createChunkedDownload({ ports, sha256: sha256OfBlob, save: saveBytes }))
   const [tree] = useState(() => openFolderTree(ports))
   const [treeOpen, setTreeOpen] = useState(false)
+  const [site, setSite] = useState<SiteState>(IDLE)
+  const siteFeature = useFeature('site-preview')
   useEffect(() => browser.go(path), [browser, path])
   useEffect(() => tree.start(), [tree])
   // Leaving the page stops a download; nothing half-fetched is saved.
@@ -57,7 +62,45 @@ export function FilesPage({ path }: { path?: string }) {
     opener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
     void download.start(p)
   }
-  const step = slim && treeOpen ? 'tree' : file ? 'editor' : 'list'
+  // The button that opened the site preview, taken before the pane swaps, so
+  // Done can hand the focus back to it — after the swap, since in a narrow
+  // window the button is display:none while the preview is the shown step and
+  // cannot take the focus until the list is the step again.
+  const previewOpener = useRef<HTMLElement | null>(null)
+  const refocusAfter = useRef(false)
+  const openPreview = () => {
+    if (folder.phase !== 'ready') return
+    previewOpener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+    setSite(startPreview(folder.path, folder))
+  }
+  const closePreview = () => {
+    refocusAfter.current = true
+    setSite(IDLE)
+  }
+  // A folder change closes the preview: its root is not the folder being
+  // shown. This is React's own "adjust state when a prop changes" pattern,
+  // done at render rather than in an effect: an effect would draw the old
+  // site under the new folder's header for one frame, and comparing the
+  // stored root alone is not enough — navigating away and BACK to the same
+  // folder would reopen it without a press.
+  const [shownFolder, setShownFolder] = useState(folder.path)
+  if (shownFolder !== folder.path) {
+    setShownFolder(folder.path)
+    setSite(IDLE)
+  }
+  // The Preview site control is offered when the server offers the preview,
+  // the listing loaded, and it did not fail (the explorer's own gate lands
+  // there — 'file explorer disabled').
+  const canPreview = siteFeature && folder.phase === 'ready'
+  const previewing = site.phase !== 'idle'
+  // Done swaps the pane back first, then puts the focus on the control that
+  // opened the preview.
+  useEffect(() => {
+    if (previewing || !refocusAfter.current) return
+    refocusAfter.current = false
+    previewOpener.current?.focus()
+  }, [previewing])
+  const step = slim && treeOpen ? 'tree' : file || previewing ? 'editor' : 'list'
   return (
     <main className="main files" aria-label="Files">
       <div className="files-body">
@@ -66,8 +109,13 @@ export function FilesPage({ path }: { path?: string }) {
             onOpen={(p) => { setTreeOpen(false); if (p !== path) navigate({ page: 'files', path: p }) }}
             onClose={slim ? () => setTreeOpen(false) : undefined} />
           <FolderColumn state={state} browser={browser} onRefresh={refresh} onShowTree={slim ? () => setTreeOpen(true) : undefined}
-            onDownload={startDownload} downloading={d.phase === 'preparing' || d.phase === 'running'} />
-          {file ? <FileView key={file.path} file={file} download={download} onDownload={startDownload} />
+            onDownload={startDownload} downloading={d.phase === 'preparing' || d.phase === 'running'}
+            onPreview={canPreview ? openPreview : undefined} />
+          {site.phase === 'previewing'
+            ? <SitePreview root={site.root} url={site.url} warning={folder.phase === 'ready' ? folder.warning : null} onDone={closePreview} />
+            : site.phase === 'no-index'
+            ? <SitePreviewNoIndex root={site.root} onDone={closePreview} />
+            : file ? <FileView key={file.path} file={file} download={download} onDownload={startDownload} />
             : folder.phase === 'loading' && folder.path === null && !folder.previous ? <EditorLoading text="Loading your home folder…" />
             : <EditorEmpty text={folder.phase === 'failed' ? '' : 'Choose a file to see it here.'} />}
         </div>
