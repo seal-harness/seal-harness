@@ -30,6 +30,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (getCurrentTime)
 
+import Seal.Core.GroupName (checkOptionalGroup, groupFieldProblem)
 import Seal.Core.Types (OpName (..), SessionId, TrustLevel (..))
 import Seal.Types.App (App)
 import Seal.ISA.Opcode
@@ -101,6 +102,9 @@ groupField v = do
 -- ---------------------------------------------------------------------------
 
 handleSkillWrite :: SkillBackend -> SessionId -> Value -> App OpResult
+handleSkillWrite _backend _session v
+  | Just why <- groupFieldProblem v =
+      pure (OpResult [TrpText why] True (object []))
 handleSkillWrite backend session v = do
   let mId = idField v >>= either (const Nothing) Just . mkSkillId
       mNewGroup = groupField v
@@ -133,6 +137,13 @@ handleSkillWrite backend session v = do
                   }
               , True
               )
+      -- A group kept from the existing skill is checked too: it may come
+      -- from a file's frontmatter rather than from a write.
+      case checkOptionalGroup (skGroup skill) of
+        Left why -> pure (OpResult [TrpText why] True (object []))
+        Right () -> storeSkill sid skill wasNew
+  where
+    storeSkill sid skill wasNew = do
       liftIO (sbCreate backend skill)
       let recorded = object
             [ "id" .= skillIdText sid
@@ -216,12 +227,19 @@ ambiguousSkillMsg sid ids =
 -- Authorize gate
 -- ---------------------------------------------------------------------------
 
+-- | Authorize a skill write: a valid id, and a group (when given) that is a
+-- plain name.
+authorizeSkillWrite :: Text -> Value -> Either Text ()
+authorizeSkillWrite label v
+  | Just why <- groupFieldProblem v = Left (label <> ": " <> why)
+  | otherwise = maybe (Left (label <> " requires {id:string}")) checkSkillId (idField v)
+
 authorizeSkillManage :: Value -> Either Text ()
 authorizeSkillManage v =
   case parseSkillAction v of
     Left e -> Left e
     Right action -> case action of
-      SkWrite  -> maybe (Left "write requires {id:string}") checkSkillId . idField $ v
+      SkWrite  -> authorizeSkillWrite "write" v
       SkLoad   -> maybe (Left "load requires {id:string}") checkSkillId . idField $ v
       SkList   -> Right ()
       SkDelete -> maybe (Left "delete requires {id:string}") checkSkillId . idField $ v
@@ -309,7 +327,7 @@ skillWriteOp backend session = TrustedOpcode
       , "required" .= (["id", "description", "body"] :: [Text])
       ]
   , toOutSchema = object []
-  , toAuthorize = maybe (Left "SKILL_WRITE requires {id:string}") checkSkillId . idField
+  , toAuthorize = authorizeSkillWrite "SKILL_WRITE"
   , toBlocking = False
   , toRun = \_ v -> handleSkillWrite backend session v
   }

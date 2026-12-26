@@ -5,6 +5,7 @@ import Data.IORef
 import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Agent.Env
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
@@ -12,6 +13,7 @@ import Seal.Tools.Exec.Abort (AbortFlag, newAbortFlag)
 import Seal.ISA.RepeatDetect (RepeatTrack, newRepeatTrack)
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Channel.Cli
 import Seal.Core.Types
 import Seal.Handles.AskReply (newApprovalCache)
@@ -88,6 +90,9 @@ spec = describe "Seal.Channel.Cli.handlePlain" $
            , aeAbortFlag = testAbortFlag
            , aeRepeatTrack = testRepeatTrack
            , aeToolTimeout = defaultToolTimeoutConfig
+           , aeOutputLogDir = Nothing
+           , aeOutputTransform = defaultTransform
+           , aeStreamTimeout = defaultStreamTimeoutConfig
           }
     logger <- testSealLogger
     env <- mkEnv logger defaultConfig

@@ -54,8 +54,11 @@ spec = describe "Seal.Tools.Exec.Abort" $ do
       flag <- newAbortFlag
       -- Simulate a delayed abort: set the flag after 50ms.
       forkSetAbort flag 50_000
-      -- waitForAbort polls every 10ms; should detect within ~60ms.
-      r <- waitForAbort flag 10_000_000
+      -- waitForAbort polls every 10ms; should detect within ~60ms. The second
+      -- argument is the POLL INTERVAL in microseconds, not a deadline — it was
+      -- 10_000_000 (10 s), which contradicted this comment and made this the
+      -- single slowest example in the suite at 10.0 s.
+      r <- waitForAbort flag 10_000
       r `shouldBe` True
 
     it "multiple flags are independent" $ do

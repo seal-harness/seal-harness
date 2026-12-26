@@ -6,6 +6,7 @@
 module Seal.Channels.Chat.Types
   ( -- * Inbound messages
     InboundMessage (..)
+  , ReceivedAttachment (..)
   , ChatMessageId (..)
     -- * Session tracking
   , ConversationKey (..)
@@ -19,6 +20,9 @@ module Seal.Channels.Chat.Types
   , GatewayConfig (..)
   , defaultGatewayConfig
   , mkGatewayConfig
+    -- * Pending asks
+  , PendingAskKind (..)
+  , pendingAskKindFromText
     -- * Streaming
   , StreamingState (..)
   , newStreamingState
@@ -51,6 +55,40 @@ data InboundMessage = InboundMessage
     -- ^ @Just data@ when this message is a @callback_query@ (button tap);
     -- @Nothing@ for a regular text message. The loop uses this to route
     -- callback taps to the ASK_HUMAN answer-delivery path.
+  , imAttachments :: [ReceivedAttachment]
+    -- ^ Files the sender attached, in the order they arrived. Empty for a
+    -- plain text message. The transport does NOT download them; the loop
+    -- fetches each one only after the sender has been admitted and the
+    -- conversation's session is resolved (see
+    -- 'Seal.Channels.Chat.Class.ccFetchAttachment').
+  , imReplyTo :: Text
+    -- ^ The platform's reply target for THIS message (a Signal peer number or
+    -- @group:\<id\>@). Carried per message rather than read back from the
+    -- channel's last-sender field: an attachment fetch can take seconds, and
+    -- a sender admitted meanwhile must not receive this message's refusal.
+  } deriving stock (Eq, Show)
+
+-- | One file a sender attached to a message.
+--
+-- Deliberately metadata only. Nothing here can open a file: 'raId' is an
+-- opaque id @signal-cli@ can resolve, not a path, and the bytes are fetched
+-- through the transport once the sender has been admitted.
+data ReceivedAttachment = ReceivedAttachment
+  { raId          :: !Text
+    -- ^ @signal-cli@'s attachment id.
+  , raFileName    :: !(Maybe Text)
+    -- ^ The sender's file name. Display data only — the stored file is named
+    -- from its content hash by the gateway.
+  , raContentType :: !(Maybe Text)
+    -- ^ The type the sender declared. Never decides whether the file is an
+    -- image: that is decided by sniffing the bytes.
+  , raSize        :: !(Maybe Int)
+    -- ^ The size the sender declared. A hint for an early refusal; the
+    -- decoded bytes are measured again, and the gateway enforces the limit.
+  , raCaption     :: !(Maybe Text)
+    -- ^ A caption carried on the attachment itself. Signal writes a photo's
+    -- caption into the message body, but an attachment's own caption also
+    -- occurs, so both are read.
   } deriving stock (Eq, Show)
 
 -- | A raw received message from the transport: the conversation id, the
@@ -77,6 +115,8 @@ data ReceivedMessage = ReceivedMessage
     -- ^ @Just msgId@ for callback_query (the message holding the
     -- keyboard, so the adapter can remove it after a tap); @Nothing@
     -- for regular messages.
+  , rmAttachments :: [ReceivedAttachment]
+    -- ^ Attached files, metadata only. See 'ReceivedAttachment'.
   } deriving stock (Eq, Show)
 
 -- | A platform message identifier (opaque: a Telegram @message_id@ or a
@@ -159,6 +199,22 @@ mkGatewayConfig host port secure cert = GatewayConfig
     scheme = if secure then "https" else "http"
     wsScheme = if secure then "wss" else "ws"
     portText = T.pack (show port)
+
+-- | The kind of a pending ask, decoded from the gateway's ask payload
+-- (@kind: "gate" | "ask_human"@). This package depends only on
+-- 'seal-gateway-types' (it cannot import the gateway's own 'AskKind'), so
+-- the wire contract is mirrored here; unknown or absent values default to
+-- 'PakAskHuman' (the wire change is additive, so an old server without
+-- the field is indistinguishable from an ASK_HUMAN ask).
+data PendingAskKind
+  = PakAskHuman
+  | PakGate
+  deriving stock (Eq, Show)
+
+-- | Decode the wire text. Anything other than @"gate"@ — including the
+-- absent field an old server effectively sends — is 'PakAskHuman'.
+pendingAskKindFromText :: Text -> PendingAskKind
+pendingAskKindFromText t = if t == "gate" then PakGate else PakAskHuman
 
 -- | Mutable streaming state for one conversation's streaming bubble. Lives
 -- in 'IORef's so the WS event handler can call create/edit without passing

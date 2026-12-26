@@ -21,24 +21,22 @@ module Seal.Session.Lock
   ( SessionLocks
   , newSessionLocks
   , withSessionLock
+  , tryWithSessionLock
   , sessionTurnInFlight
   , ReplyRegistry
   , newReplyRegistry
   , replySubscribe
-  , replyUnsubscribe
   , replyFanout
   , replyFanoutMessage
   , replySubscriberCount
   , replyIsSubscribed
-  , replyMigrateAll
   ) where
 
 import Control.Concurrent.MVar
-  ( MVar, newMVar, tryReadMVar, withMVar )
+  ( MVar, newMVar, putMVar, tryReadMVar, tryTakeMVar, withMVar )
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
-import Control.Exception (IOException, catch)
+import Control.Exception (IOException, catch, finally, mask)
 import Data.Foldable (for_)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
@@ -66,21 +64,38 @@ newSessionLocks = SessionLocks <$> newTVarIO Map.empty
 -- 'MVar' on first use. Different sessions run concurrently; only turns on
 -- the SAME session serialize.
 withSessionLock :: SessionLocks -> SessionId -> IO a -> IO a
-withSessionLock (SessionLocks tv) sid action = do
-  lock <- do
-    m <- readTVarIO tv
-    case Map.lookup sid m of
-      Just l  -> pure l
-      Nothing -> do
-        l <- newMVar ()
-        atomically $ do
-          m' <- readTVar tv
-          case Map.lookup sid m' of
-            Just existing -> pure existing
-            Nothing -> do
-              writeTVar tv (Map.insert sid l m')
-              pure l
+withSessionLock locks sid action = do
+  lock <- sessionLock locks sid
   withMVar lock (const action)
+
+-- | Run the action under the session's lock only if the lock is free right
+-- now; 'Nothing' (and the action never runs) while a turn holds it. Used by
+-- writers that must not add entries beside a running turn. The lock is
+-- released when the action returns or throws.
+tryWithSessionLock :: SessionLocks -> SessionId -> IO a -> IO (Maybe a)
+tryWithSessionLock locks sid action = do
+  lock <- sessionLock locks sid
+  mask $ \restore -> do
+    got <- tryTakeMVar lock
+    case got of
+      Nothing -> pure Nothing
+      Just () -> (Just <$> restore action) `finally` putMVar lock ()
+
+-- | The session's lock 'MVar', created on first use.
+sessionLock :: SessionLocks -> SessionId -> IO (MVar ())
+sessionLock (SessionLocks tv) sid = do
+  m <- readTVarIO tv
+  case Map.lookup sid m of
+    Just l  -> pure l
+    Nothing -> do
+      l <- newMVar ()
+      atomically $ do
+        m' <- readTVar tv
+        case Map.lookup sid m' of
+          Just existing -> pure existing
+          Nothing -> do
+            writeTVar tv (Map.insert sid l m')
+            pure l
 
 -- | Non-blocking check: is a turn currently in flight for this session?
 -- Returns 'True' if the session's lock MVar is empty (held by a running
@@ -103,14 +118,11 @@ sessionTurnInFlight (SessionLocks tv) sid = do
 -- Reply fan-out
 -- ---------------------------------------------------------------------------
 
--- | A reply sink wraps a 'ChannelHandle' and an 'IORef' guard so the
--- same handle can be subscribed to at most one session at a time. The
--- guard carries the 'SessionId' the handle is currently subscribed to;
--- 'replyUnsubscribe' only removes it if the guard matches (preventing a
--- race where the handle already re-subscribed to a different session).
+-- | A reply sink wraps a 'ChannelHandle' and its channel label, so a
+-- re-subscription with the same label can replace the old handle (keeping
+-- a handle subscribed to at most one session at a time).
 data ReplySink = ReplySink
   { rsHandle :: ChannelHandle
-  , rsGuard  :: IORef (Maybe SessionId)
   , rsLabel  :: Text
   }
 
@@ -132,9 +144,7 @@ newReplyRegistry = ReplyRegistry <$> newTVarIO Map.empty
 -- same Telegram conversation updates its handle without creating a
 -- duplicate), but a DIFFERENT channel kind (e.g. Signal) is preserved.
 -- This lets a session be followed by one handle per append-only channel
--- simultaneously, enabling cross-channel message mirroring. The handle is
--- associated with an 'IORef' guard (returned to the caller) so it can be
--- later unsubscribed.
+-- simultaneously, enabling cross-channel message mirroring.
 --
 -- A same-label sink is also removed from any /other/ session it was
 -- subscribed to: a channel handle is subscribed to at most one session at
@@ -145,10 +155,9 @@ newReplyRegistry = ReplyRegistry <$> newTVarIO Map.empty
 -- changed focus — the "streaming continues after tab focus" bug.
 replySubscribe
   :: ReplyRegistry -> ChannelHandle -> SessionId
-  -> IO (IORef (Maybe SessionId))
+  -> IO ()
 replySubscribe (ReplyRegistry tv) h sid = do
-  guard <- newIORef (Just sid)
-  let sink = ReplySink h guard (chLabel h)
+  let sink = ReplySink h (chLabel h)
   atomically $ do
     m <- readTVar tv
     -- Remove any existing sink with the same channel label from ALL
@@ -159,23 +168,7 @@ replySubscribe (ReplyRegistry tv) h sid = do
         -- same-kind), then prepend the new one.
         sinks' = sink : filter (\s -> rsLabel s /= rsLabel sink) sinks
     writeTVar tv (Map.insert sid sinks' (Map.filter (not . null) m'))
-  pure guard
-
--- | Unsubscribe a handle from a session. The 'IORef' guard must match
--- the session id; if it doesn't (the handle already re-subscribed to a
--- different session), this is a no-op. This prevents a stale unsubscribe
--- from removing a handle that's now listening to a different session.
-replyUnsubscribe :: ReplyRegistry -> IORef (Maybe SessionId) -> SessionId -> IO ()
-replyUnsubscribe (ReplyRegistry tv) guard sid = do
-  g <- readIORef guard
-  case g of
-    Just s | s == sid -> do
-      atomically $ do
-        m <- readTVar tv
-        let m' = Map.adjust (filter (\sink -> rsGuard sink /= guard)) sid m
-        writeTVar tv (Map.filter (not . null) m')
-      writeIORef guard Nothing
-    _ -> pure ()
+  pure ()
 
 -- | Fan out a reply to every 'ChannelHandle' subscribed to a session.
 -- The reply text is sent via 'chSend' to each handle. The web frontend
@@ -237,19 +230,3 @@ replyIsSubscribed (ReplyRegistry tv) label sid = do
     Nothing  -> pure False
     Just sinks -> pure (any (\s -> rsLabel s == label) sinks)
 
--- | Migrate every 'ReplySink' subscribed to @oldSid@ to @newSid@. Used by
--- @\/new@ when a tab is rebound to a fresh session: the channel handles
--- subscribed to the old session should follow the rebind so future
--- fan-outs (including tab-close notifications) reach them under the new
--- session id. Single STM transaction — race-safe vs concurrent
--- subscribe/unsubscribe/fan-out. Returns the count of migrated sinks.
-replyMigrateAll :: ReplyRegistry -> SessionId -> SessionId -> IO Int
-replyMigrateAll (ReplyRegistry tv) oldSid newSid = atomically $ do
-  m <- readTVar tv
-  let (matched, rest) = Map.partitionWithKey (\k _ -> k == oldSid) m
-      sinks = concat (Map.elems matched)
-      m' = if null sinks
-             then rest
-             else Map.insertWith (++) newSid sinks (Map.delete oldSid rest)
-  writeTVar tv m'
-  pure (length sinks)

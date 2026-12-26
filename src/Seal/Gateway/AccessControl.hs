@@ -20,9 +20,12 @@ module Seal.Gateway.AccessControl
   ( AccessControlHandle
   , NewAccess (..)
   , AuthDecision (..)
+  , RequestCaller (..)
   , GrantBanner (..)
   , newAccessControlHandle
   , accessControlAuthorize
+  , accessControlCaller
+  , callerIsPerson
   , accessControlMiddleware
   , accessControlStatusJson
   , accessControlMode
@@ -116,6 +119,9 @@ data Session = Session
     -- ^ Sliding, refreshed on every authenticated request.
   , sesCreatedAt  :: !UTCTime
     -- ^ Fixed absolute cap, so a continuously used stolen cookie still dies.
+  , sesCredential :: !Text
+    -- ^ The passkey this browser signed in (or registered) with. Removing that
+    -- passkey ends the session.
   }
 
 data AccessControlState = AccessControlState
@@ -175,7 +181,34 @@ data AuthDecision
     -- ^ @passkey@ mode and no valid session: 401.
   | AuthSetupRequired
     -- ^ @unconfigured@: 403, only the setup screen is served.
+  | AuthPersonOnly
+    -- ^ A person-only path called with the per-run service token: 403. The
+    -- token authenticates the app's own background callers; it must not make a
+    -- bootstrap decision that is the operator's alone.
   deriving stock (Eq, Show)
+
+-- | Who sent a request, as far as how it was authenticated shows. Nothing
+-- the request says about itself (a body field, a header other than the
+-- credential) can change it.
+data RequestCaller
+  = CallerSignedIn
+    -- ^ A browser session cookie earned by signing in with a passkey.
+  | CallerLocalOpen
+    -- ^ Access control is off, so the local app needs no sign-in.
+  | CallerService
+    -- ^ Seal's own per-boot service token: chat channels and other
+    -- in-process callers, never a person.
+  | CallerUnknown
+    -- ^ None of these.
+  deriving stock (Eq, Show)
+
+-- | Is the caller a person at a browser?
+callerIsPerson :: RequestCaller -> Bool
+callerIsPerson = \case
+  CallerSignedIn -> True
+  CallerLocalOpen -> True
+  CallerService -> False
+  CallerUnknown -> False
 
 -- Constants ------------------------------------------------------------------
 
@@ -210,6 +243,14 @@ maxAuthBody = 64 * 1024
 -- running gateway cannot change what it trusts. Minting follows
 -- 'bpMintGrant' — nothing is minted when a usable credential exists, because
 -- there is already an authority the operator can present.
+--
+-- While nothing is enrolled, a live grant is *replaced* rather than preserved.
+-- Only the digest is ever stored, so a token that was printed and then scrolled
+-- past is unrecoverable, and there is no credential whose assertion could
+-- authorize a new one: a restart that kept the old grant left the operator with
+-- a gateway they could not enroll into (issue #417). Once any credential is
+-- enrolled the grant is preserved as before — a token the operator minted must
+-- not be invalidated by a restart.
 newAccessControlHandle :: SealPaths -> BootPlan -> IO NewAccess
 newAccessControlHandle paths plan = do
   serviceToken <- generateToken 32
@@ -217,17 +258,21 @@ newAccessControlHandle paths plan = do
   let creds = bpCreds plan
       mOrigin = bpOrigin plan
       mRpId = bpRpId plan
-  -- Boot never clobbers an outstanding grant (design §7.3, §16.9). The CLI
-  -- mints while the daemon runs, so a restart that minted unconditionally would
-  -- invalidate a token the operator is holding. Minting is also skipped
-  -- entirely when a usable credential exists: an assertion is already the
-  -- authority.
+      -- Nothing enrolled: no registered key can sign in here and no code is
+      -- recoverable, so boot is the only thing that can hand the operator one.
+      nothingEnrolled = Map.null creds
+  -- Boot never clobbers an outstanding grant while a credential is enrolled
+  -- (design §7.3, §16.9): the CLI mints while the daemon runs, so a restart
+  -- that minted unconditionally would invalidate a token the operator is
+  -- holding. With nothing enrolled there is nothing to preserve — see
+  -- 'newAccessControlHandle'. Minting is skipped entirely when a usable
+  -- credential exists: an assertion is already the authority.
   (mCode, naBanner) <- case bpMintGrant plan of
     Nothing -> pure (Nothing, Nothing)
     Just source -> do
       outstanding <- loadGrantFile (enrollmentGrantPath paths)
       case outstanding of
-        Just grant | grantLiveAt now grant ->
+        Just grant | grantLiveAt now grant, not nothingEnrolled ->
           pure (Nothing, Just (banner (grSource grant) now grant False))
         _ -> do
           minted <- enrollGrant paths source (defaultTtlFor source) True
@@ -305,14 +350,42 @@ accessControlAuthorize h req = do
           AccessOpen -> AuthAllow
           AccessUnconfigured
             | path `elem` unconfiguredAllow -> AuthAllow
+            | isPersonOnly path && hasServiceToken st req -> AuthPersonOnly
             | hasServiceToken st req && not (isAuthPath path) -> AuthAllow
             | otherwise -> AuthSetupRequired
           AccessPasskey
             | path `elem` passkeyAllow -> AuthAllow
             | isRegisterPath path && isJustSetup st -> AuthAllow
+            | isPersonOnly path && hasServiceToken st req -> AuthPersonOnly
             | hasServiceToken st req && not (isAuthPath path) -> AuthAllow
             | sessionValid now st (sessionKeyFromRequest req) -> AuthAllow
             | otherwise -> AuthUnauthorized
+
+-- | Who sent the request ('RequestCaller'). The service token is checked
+-- first, so a request carrying it is never a person, whatever else it
+-- carries. In @passkey@ mode only the session cookie counts: a session token
+-- sent as a bearer token is not a browser.
+accessControlCaller :: AccessControlHandle -> Request -> IO RequestCaller
+accessControlCaller h req = do
+  now <- getCurrentTime
+  st <- withMVar (achState h) pure
+  pure $ if hasServiceToken st req then CallerService else case acsMode st of
+    AccessOpen -> CallerLocalOpen
+    AccessUnconfigured -> CallerUnknown
+    AccessPasskey
+      | sessionValid now st (tokenKey <$> cookieValue cookieName req) -> CallerSignedIn
+      | otherwise -> CallerUnknown
+
+-- | Paths only a person at a browser may call. Checked BEFORE the service-token
+-- arms above: the token authenticates the app's own background callers and must
+-- not make a bootstrap decision that is the operator's alone. The list is
+-- explicit, not a prefix rule: a future person-only setup writer must be added
+-- to it.
+isPersonOnly :: [Text] -> Bool
+isPersonOnly path = path `elem` personOnlyPaths
+
+personOnlyPaths :: [[Text]]
+personOnlyPaths = [["api", "setup", "local-execution"]]
 
 unconfiguredAllow :: [[Text]]
 unconfiguredAllow =
@@ -352,6 +425,8 @@ accessControlMiddleware h inner req respond
                                  "a passkey session is required")
         AuthSetupRequired -> respond (authError status403 "access_control_required"
                                  "access control is not configured yet; finish setup in the browser")
+        AuthPersonOnly -> respond (authError status403 "forbidden"
+                                 "this setup choice is the operator's alone and cannot be made with a service token")
 
 -- ---------------------------------------------------------------------------
 -- Status
@@ -448,15 +523,17 @@ sessionValid now st mKey = case mKey >>= (`Map.lookup` acsSessions st) of
   Just ses -> now < sesIdleExpiry ses
     && now < addUTCTime (fromIntegral sessionAbsoluteSeconds) (sesCreatedAt ses)
 
--- | Mint a session and return the raw token (the caller sets the cookie).
-mintSession :: AccessControlHandle -> IO Text
-mintSession h = do
+-- | Mint a session for the passkey that was just used, and return the raw
+-- token (the caller sets the cookie).
+mintSession :: AccessControlHandle -> Text -> IO Text
+mintSession h credentialId = do
   raw <- generateToken 32
   now <- getCurrentTime
   modifyMVar_ (achState h) $ \st ->
     pure st { acsSessions = Map.insert (tokenKey raw) Session
                        { sesIdleExpiry = addUTCTime (fromIntegral sessionIdleSeconds) now
                        , sesCreatedAt = now
+                       , sesCredential = credentialId
                        }
                        (Map.filter (stillLive now) (acsSessions st))
             }
@@ -1013,7 +1090,7 @@ persistRegistration h authority isAdd result now = do
           when (acsMode st /= AccessPasskey) $
             auditEvent h (emptyAuditFields Audit.ModeEnabled) { afOrigin = acsOrigin st }
           auditEvent h (emptyAuditFields Audit.GrantConsumed) { afOrigin = acsOrigin st }
-          token <- mintSession h
+          token <- mintSession h rawId
           cookie <- sessionCookie h token
           pure (Right ( object
             [ "ok" .= True
@@ -1082,7 +1159,7 @@ loginVerify h req = do
                                     Left err -> pure (Left (AuthErr status500 "write_failed" err))
                                     Right () -> do
                                       resetBackoff h
-                                      token <- mintSession h
+                                      token <- mintSession h claimedId
                                       cookie <- sessionCookie h token
                                       pure (Right ( object
                                         ["ok" .= True, "credential" .= claimedId]
@@ -1408,8 +1485,14 @@ deleteCredential h cid = do
   case written of
     Left err -> pure (Left (AuthErr status409 "last_credential" err))
     Right () -> do
+      -- Every browser signed in with the removed passkey is signed out with
+      -- it, and any step-up grant those sessions held goes too.
       modifyMVar_ (achState h) $ \s ->
-        pure s { acsCredentials = Map.delete cid (acsCredentials s) }
+        let (ended, kept) = Map.partition ((== cid) . sesCredential) (acsSessions s)
+        in pure s { acsCredentials = Map.delete cid (acsCredentials s)
+                  , acsSessions = kept
+                  , acsSessionGrants = acsSessionGrants s `Map.difference` ended
+                  }
       auditEvent h (emptyAuditFields Audit.CredentialRemoved)
         { afCredentialId = Just cid
         , afRpId = rpId

@@ -3,6 +3,7 @@ module Seal.Tabs.PartitionSpec (spec) where
 
 import Data.Either (fromRight)
 import Data.List (nub)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
 import Test.Hspec
@@ -11,7 +12,7 @@ import Seal.Core.Types (mkSessionId, SessionId)
 import Seal.Handles.Tab (TabKind (..))
 import Seal.Harness.Id (HarnessId, parseHarnessId)
 import Seal.Session.Meta (SessionMeta (..))
-import Seal.Tabs.Partition (PartitionedSessions (..), partitionSessions)
+import Seal.Tabs.Partition (PartitionedSessions (..), limitSessions, partitionSessions)
 import Seal.Tabs.Types (TabList (..), TabRef (..), emptyTabList, insertTab)
 
 sampleTime :: UTCTime
@@ -37,10 +38,18 @@ mkMeta s =
     , smDescription = Nothing
     , smSealFrontMatter = True
     , smRepoUrl = Nothing
+    ,smMachine    = Nothing
     , smRepoBranch = Nothing
+    , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
     , smCreatedAt = sampleTime
     , smLastActive = sampleTime
     }
+
+-- | A session whose @lastActive@ is @offset@ seconds after the sample time.
+mkMetaAt :: Int -> String -> SessionMeta
+mkMetaAt offset s =
+  let meta = mkMeta s
+  in meta { smLastActive = UTCTime (fromGregorian 2026 7 1) (secondsToDiffTime (43200 + fromIntegral offset)) }
 
 insert :: TabRef -> TabKind -> TabList -> TabList
 insert ref kind tl = fromRight (error "insert failed") (insertTab ref kind Nothing tl)
@@ -66,11 +75,11 @@ spec = describe "partitionSessions" $ do
     psRecentSessions ps `shouldBe` []
     psTabSessions ps `shouldBe` []
 
-  it "archived + tab-bound -> tabSessions (tab wins)" $ do
+  it "archived + tab-bound -> archivedSessions (the archive flag wins)" $ do
     let tl = insert (BoundSession (mkSid "s1")) KindAi emptyTabList
         ps = partitionSessions tl [] [mkMeta "s1"]
-    psTabSessions ps `shouldBe` [mkMeta "s1"]
-    psArchivedSessions ps `shouldBe` []
+    psArchivedSessions ps `shouldBe` [mkMeta "s1"]
+    psTabSessions ps `shouldBe` []
     psRecentSessions ps `shouldBe` []
 
   it "harness tab does not pull a session into tabSessions" $ do
@@ -95,3 +104,25 @@ spec = describe "partitionSessions" $ do
     -- same set, same length (mutual exclusion guarantees no dup -> bijection)
     allOutputIds `shouldSatisfy` (\xs -> length xs == length allInputIds)
     allOutputIds `shouldSatisfy` all (`elem` allInputIds)
+
+  describe "limitSessions" $ do
+    it "keeps at most n sessions, newest first" $ do
+      let xs = [mkMetaAt t ("s" <> show t) | t <- [1 .. 5]]
+          kept = limitSessions Set.empty 2 xs
+      map smId kept `shouldBe` map (mkSid . ("s" <>)) ["5", "4"]
+
+    it "keeps nothing when n is zero" $
+      limitSessions Set.empty 0 [mkMetaAt 1 "s1", mkMetaAt 2 "s2"] `shouldBe` []
+
+    it "never drops a kept session, even when it is older than the cap" $ do
+      let xs = [mkMetaAt t ("s" <> show t) | t <- [1 .. 5]]
+          keep = Set.fromList [mkSid "s1"]
+          kept = limitSessions keep 2 xs
+      -- s1 (oldest) is kept alongside the two newest others; the result is
+      -- still newest-first, so s1 sorts last.
+      map smId kept `shouldBe` map (mkSid . ("s" <>)) ["5", "4", "1"]
+
+    it "keeps all kept sessions even when there are more than n" $ do
+      let xs = [mkMetaAt t ("s" <> show t) | t <- [1 .. 3]]
+          keep = Set.fromList (map mkSid ["s1", "s2", "s3"])
+      limitSessions keep 1 xs `shouldBe` reverse xs

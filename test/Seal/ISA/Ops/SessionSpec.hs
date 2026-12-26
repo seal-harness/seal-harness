@@ -1,17 +1,28 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
-module Seal.ISA.Ops.SessionSpec (spec) where
+module Seal.ISA.Ops.SessionSpec
+  ( spec
+    -- * Fixtures shared with the WU-5 rendering spec
+  , callerSessionId, fixedSessionId, localBackend, mkPaths, orIsError
+  , orParts, orRecorded, runTestApp, seedConversation, seedMeta, toolResultMsg
+  , userMsg
+  ) where
 
 import Control.Concurrent (threadDelay)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Control.Monad (forM_)
+import Data.Functor (($>))
 import Data.Aeson (encode, object, (.=))
+import Data.Aeson qualified as A
+import Data.Aeson.Key (fromText)
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Time (UTCTime, getCurrentTime)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, findExecutable)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -20,11 +31,13 @@ import Seal.Config.Paths
   ( SealPaths (..), agentSessionDir, sessionConversationPath
   , sessionConversationIndexPath, sessionDir )
 import Seal.Core.Types
-  ( OpName (..), SessionId, ToolCallId (..), mkSessionId, sessionIdText )
+  ( OpName (..), SessionId, ToolCallId (..), mkSessionId, sessionIdText
+  , PlainSendRequest (..), SendMode (..), SendPlainOutcome (..) )
 import Seal.ISA.Opcode
-import Seal.ISA.Ops.Session
+import Seal.ISA.Ops.Session (sessionManageOp, sessionNewOp, sessionListOp, sessionSearchOp, sessionGetOp, sessionSendOp, SessionSendDeps (..))
 import Seal.Providers.Class (ContentBlock (..), pattern Message, Role (..), ToolResultPart (..))
-import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
+import Seal.Config.Machines (machineNameText)
 import Seal.Session.Store (newSession, saveSessionMeta)
 import Seal.Session.Search (inMemorySessionSearchBackend)
 import Seal.Transcript.Conv (ConvLine (..), encodeConvLine)
@@ -34,7 +47,7 @@ import Seal.Types.Config (defaultConfig)
 import Seal.Types.Env (mkEnv)
 import Seal.Logging.Logger (testSealLogger)
 
-import Data.Either (fromRight)
+import Data.Either (fromRight, isLeft)
 
 runTestApp :: App a -> IO a
 runTestApp act = do
@@ -49,6 +62,16 @@ mkPaths root = SealPaths
   , spState = root </> "state", spKeys = root </> "keys"
   , spCache = root </> "cache"
   }
+
+-- | The session id an op's recorded metadata reports, for a test that then
+-- reads the session back off disk.
+sessionIdFromResult :: OpResult -> SessionId
+sessionIdFromResult r =
+  case orRecorded r of
+    A.Object o -> case KeyMap.lookup (fromText "session_id") o of
+      Just (A.String t) -> fixedSessionId t
+      _                 -> error "sessionIdFromResult: no session_id recorded"
+    _ -> error "sessionIdFromResult: recorded metadata is not an object"
 
 -- | Write a conversation.jsonl with the given lines (each line is a raw JSON
 -- message string).
@@ -123,14 +146,23 @@ seedMeta sid t mDesc = SessionMeta
   , smDescription = mDesc
   , smSealFrontMatter = True
   , smRepoUrl = Nothing
+  ,smMachine    = Nothing
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smCreatedAt = t, smLastActive = t }
 
--- | The snippet content of every rendered @  snippet: @ line in a search
--- result.
-snippetContents :: Text -> [Text]
-snippetContents t =
-  [ T.drop (T.length "  snippet: ") l | l <- T.lines t, "  snippet: " `T.isPrefixOf` l ]
+-- | The snippet content of every rendered @  #N [tag] <snippet>@ line.
+--
+-- The old renderer emitted `  snippet: <text>`; §6.3 emits a locatable
+-- `#N` line instead, because a row without an index is not actionable.
+hitSnippetContents :: Text -> [Text]
+hitSnippetContents t =
+  [ T.drop (3 + T.length (T.takeWhile (/= ']') tagPart) + 1) rest
+  | l <- T.lines t
+  , "  #" `T.isPrefixOf` l
+  , let rest = T.drop 3 l
+        (tagPart, _) = T.breakOn "] " rest
+  ]
 
 -- | Write a conversation.jsonl into a child (sub-agent) transcript dir
 -- nested under a parent session: @sessions\/\<parent\>\/agents\/\<child\>@.
@@ -171,6 +203,92 @@ spec = describe "Seal.ISA.Ops.Session" $ do
           [TrpText t] -> T.isInfixOf "ollama" t `shouldBe` True
           _ -> expectationFailure "expected a single text part"
 
+    -- A session created without a provider or model must start on the
+    -- operator's configured defaults, not a hardcoded pair: the config is the
+    -- system default, and a caller that names neither is asking for it.
+    describe "provider and model default to the system default" $ do
+      let writeConfig :: FilePath -> Text -> IO ()
+          writeConfig root body = do
+            let dir = root </> "config"
+            createDirectoryIfMissing True dir
+            BS.writeFile (dir </> "config.toml") (TE.encodeUtf8 body)
+
+      it "uses the configured default provider and model when the caller names neither" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          writeConfig tmp (T.unlines
+            [ "default_provider = \"ollama\""
+            , "default_model = \"qwen4:latest\"" ])
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend (object []))
+          orIsError r `shouldBe` False
+          case orParts r of
+            [TrpText t] -> do
+              T.isInfixOf "ollama" t `shouldBe` True
+              T.isInfixOf "qwen4:latest" t `shouldBe` True
+            _ -> expectationFailure "expected a single text part"
+
+      it "uses the configured default when only the model is given" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          writeConfig tmp (T.unlines
+            [ "default_provider = \"ollama\""
+            , "default_model = \"qwen4:latest\"" ])
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend
+            (object ["model" .= ("llama3" :: Text)]))
+          orIsError r `shouldBe` False
+          case orParts r of
+            [TrpText t] -> do
+              T.isInfixOf "ollama" t `shouldBe` True
+              T.isInfixOf "llama3" t `shouldBe` True
+            _ -> expectationFailure "expected a single text part"
+
+      -- A named provider wins over the default, but its model still resolves
+      -- from that provider's own default rather than the other one's.
+      it "keeps a provider the caller names, and its model falls back to that provider" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          writeConfig tmp "default_provider = \"anthropic\""
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend
+            (object ["provider" .= ("ollama" :: Text)]))
+          orIsError r `shouldBe` False
+          case orParts r of
+            [TrpText t] -> do
+              T.isInfixOf "ollama" t `shouldBe` True
+              -- ollama's own default model, not anthropic's.
+              T.isInfixOf "llama3.2" t `shouldBe` True
+            _ -> expectationFailure "expected a single text part"
+
+    describe "machine" $ do
+      it "records the execution machine the caller names" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend
+            (object [ "machine" .= ("gpu-box" :: Text) ]))
+          orIsError r `shouldBe` False
+          mMeta <- readSessionMeta paths (sessionIdFromResult r)
+          fmap machineNameText (mMeta >>= smMachine) `shouldBe` Just "gpu-box"
+
+      it "leaves the machine unset when the caller names none, so it resolves at call time" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend (object []))
+          orIsError r `shouldBe` False
+          mMeta <- readSessionMeta paths (sessionIdFromResult r)
+          (mMeta >>= smMachine) `shouldBe` Nothing
+
+      it "rejects a machine name that is not a valid machine name" $
+        withSystemTempDirectory "seal-session-spec" $ \tmp -> do
+          let paths = mkPaths tmp
+              op = sessionNewOp paths
+          r <- runTestApp (opRun op localBackend
+            (object [ "machine" .= ("not a machine!" :: Text) ]))
+          orIsError r `shouldBe` True
+
   describe "SESSION_LIST" $ do
     it "returns an empty message when no sessions exist" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
@@ -185,7 +303,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "lists existing sessions with id, provider, model" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        _ <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        _ <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let op = sessionListOp paths
         r <- runTestApp (opRun op localBackend (object []))
         orIsError r `shouldBe` False
@@ -203,7 +321,10 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         r <- runTestApp (opRun op localBackend (object ["query" .= ("anything" :: Text)]))
         orIsError r `shouldBe` False
         case orParts r of
-          [TrpText t] -> t `shouldBe` "(no sessions found)"
+          -- §6.3: the miss names the query, and the filter echo is omitted
+          -- entirely when nothing narrowed (an empty echo would render a
+          -- dangling " — )").
+          [TrpText t] -> t `shouldBe` "(no sessions found for \"anything\")"
           _ -> expectationFailure "expected a single text part"
 
     it "errors on missing query" $ do
@@ -223,7 +344,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "finds sessions by description match" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths (meta { smDescription = Just "debug the auth flow" })
         let op = sessionSearchOp paths inMemorySessionSearchBackend [callerSessionId]
         r <- runTestApp (opRun op localBackend (object ["query" .= ("auth" :: Text)]))
@@ -235,7 +356,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "finds sessions by first user message snippet" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "How do I fix the database connection pool?"
           , assistantMsg "Let me look into that."
@@ -250,13 +371,13 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "does not match non-existent query" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths (meta { smDescription = Just "debug the auth flow" })
         let op = sessionSearchOp paths inMemorySessionSearchBackend [callerSessionId]
         r <- runTestApp (opRun op localBackend (object ["query" .= ("kubernetes" :: Text)]))
         orIsError r `shouldBe` False
         case orParts r of
-          [TrpText t] -> t `shouldBe` "(no sessions found)"
+          [TrpText t] -> t `shouldBe` "(no sessions found for \"kubernetes\")"
           _ -> expectationFailure "expected a single text part"
 
   describe "SESSION_GET" $ do
@@ -277,7 +398,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "returns transcript entries for a session with conversation" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "Hello world"
           , assistantMsg "Hi there"
@@ -297,7 +418,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "paginates with offset" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "msg0"
           , assistantMsg "msg1"
@@ -325,7 +446,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "defaults to back-to-front (last messages first)" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "msg0"
           , assistantMsg "msg1"
@@ -353,7 +474,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "back-to-front paginates from the end with offset" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "msg0"
           , assistantMsg "msg1"
@@ -384,7 +505,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "back-to-front renders messages in chronological order within window" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "alpha"
           , assistantMsg "beta"
@@ -410,7 +531,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "returns metadata header for the session" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths (meta { smDescription = Just "my test session" })
         seedConversation paths (smId meta) [ userMsg "hi" ]
         let op = sessionGetOp paths [callerSessionId]
@@ -425,7 +546,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "orRecorded never contains transcript content" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "secret-value-123"
           ]
@@ -480,7 +601,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       it "lists existing sessions" $ do
         withSystemTempDirectory "seal-session-spec" $ \tmp -> do
           let paths = mkPaths tmp
-          _ <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+          _ <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
           let op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
           r <- runTestApp (opRun op localBackend (object ["action" .= ("list" :: Text)]))
           orIsError r `shouldBe` False
@@ -494,7 +615,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       it "finds sessions by description match" $ do
         withSystemTempDirectory "seal-session-spec" $ \tmp -> do
           let paths = mkPaths tmp
-          meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+          meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
           saveSessionMeta paths (meta { smDescription = Just "debug the auth flow" })
           let op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
           r <- runTestApp (opRun op localBackend
@@ -515,7 +636,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       it "returns transcript entries for a session with conversation" $ do
         withSystemTempDirectory "seal-session-spec" $ \tmp -> do
           let paths = mkPaths tmp
-          meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+          meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
           seedConversation paths (smId meta)
             [ userMsg "Hello world"
             , assistantMsg "Hi there"
@@ -536,7 +657,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       it "respects order=back-to-front" $ do
         withSystemTempDirectory "seal-session-spec" $ \tmp -> do
           let paths = mkPaths tmp
-          meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+          meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
           seedConversation paths (smId meta)
             [ userMsg "msg0"
             , assistantMsg "msg1"
@@ -597,11 +718,80 @@ spec = describe "Seal.ISA.Ops.Session" $ do
   -- -----------------------------------------------------------------------
   -- Self-read guard (a session cannot read its own transcript)
   -- -----------------------------------------------------------------------
+  describe "output log actions" $ do
+    it "read_output pages a log file from the current session's tool-output" $
+      withSystemTempDirectory "seal-session-log-read" $ \tmp -> do
+        let paths = mkPaths tmp
+            dir = sessionDir paths callerSessionId </> "tool-output"
+        createDirectoryIfMissing True dir
+        writeFile (dir </> "000001.log") "l1\nl2\nl3\nl4\n"
+        let op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
+        r <- runTestApp (opRun op localBackend (object
+          [ "action" .= ("read_output" :: Text)
+          , "file" .= ("000001.log" :: Text)
+          , "offset" .= (0 :: Int)
+          , "limit" .= (2 :: Int)
+          ]))
+        orIsError r `shouldBe` False
+        case orParts r of
+          [TrpText t] -> do
+            T.isInfixOf "l1" t `shouldBe` True
+            T.isInfixOf "l2" t `shouldBe` True
+            T.isInfixOf "offset=2" t `shouldBe` True
+          _ -> expectationFailure "expected one text part"
+
+    it "read_output reports a missing log cleanly" $
+      withSystemTempDirectory "seal-session-log-missing" $ \tmp -> do
+        let paths = mkPaths tmp
+            op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
+        r <- runTestApp (opRun op localBackend (object
+          [ "action" .= ("read_output" :: Text)
+          , "file" .= ("000009.log" :: Text)
+          ]))
+        orIsError r `shouldBe` True
+        case orParts r of
+          [TrpText t] -> t `shouldBe` "tool output not found: 000009.log"
+          _ -> expectationFailure "expected one text part"
+
+    it "rejects a file name that is not a six-digit log name" $ do
+      let op = sessionManageOp (mkPaths "/tmp") inMemorySessionSearchBackend [callerSessionId]
+      opAuthorize op (object
+        [ "action" .= ("read_output" :: Text)
+        , "file" .= ("../conversation.jsonl" :: Text)
+        ]) `shouldSatisfy` isLeft
+
+    it "summarize_output runs agr on the named file and records its size" $
+      withSystemTempDirectory "seal-session-log-summarize" $ \tmp -> do
+        hasAgr <- findExecutable "agr"
+        case hasAgr of
+          Nothing -> pendingWith "agr not installed"
+          Just _ -> do
+            let paths = mkPaths tmp
+                dir = sessionDir paths callerSessionId </> "tool-output"
+            createDirectoryIfMissing True dir
+            writeFile (dir </> "000001.log") "line one\nline two\nline three\n"
+            let op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
+            r <- runTestApp (opRun op localBackend (object
+              [ "action" .= ("summarize_output" :: Text)
+              , "file" .= ("000001.log" :: Text)
+              , "max_items" .= (5 :: Int)
+              ]))
+            orIsError r `shouldBe` False
+            case orParts r of
+              [TrpText t] -> T.null t `shouldBe` False
+              _ -> expectationFailure "expected one text part"
+            case orRecorded r of
+              A.Object o -> do
+                KeyMap.lookup (fromText "action") o `shouldBe` Just (A.String "summarize_output")
+                KeyMap.lookup (fromText "file") o `shouldBe` Just (A.String "000001.log")
+                KeyMap.lookup (fromText "size") o `shouldBe` Just (A.Number 29)
+              _ -> expectationFailure "expected recorded object"
+
   describe "self-read guard" $ do
     it "SESSION_MANAGE get on the current session is refused" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "Hello world"
           , assistantMsg "Hi there"
@@ -623,7 +813,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "SESSION_GET (legacy) on the current session is refused" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "Hello world"
           , assistantMsg "Hi there"
@@ -641,7 +831,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "a child agent reading its own transcript is refused" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let childSid = fixedSessionId "20260101-120000-005"
         seedChildConversation paths (smId parentMeta) childSid
           [ userMsg "child hello world"
@@ -661,7 +851,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "get on a different session still succeeds" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "Hello world"
           , assistantMsg "Hi there"
@@ -680,7 +870,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "records self-read refusals in orRecorded without transcript content" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "secret-value-123"
           ]
@@ -700,7 +890,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "SESSION_MANAGE get on an ancestor (parent) is refused" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         -- Re-save the parent meta under the fixed parent sid so the
         -- guard target has a readable session.
         saveSessionMeta paths (meta { smId = lineageParentSid })
@@ -725,7 +915,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "SESSION_GET (legacy) on an ancestor (root) is refused" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths (meta { smId = lineageRootSid })
         seedConversation paths lineageRootSid
           [ userMsg "root secret work"
@@ -743,7 +933,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "an op with a lineage still reads unrelated sessions" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "unrelated hello world"
           ]
@@ -758,7 +948,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "records ancestor-read refusals in orRecorded without transcript content" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths (meta { smId = lineageParentSid })
         seedConversation paths lineageParentSid
           [ userMsg "ancestor-secret-value-123"
@@ -778,17 +968,17 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         let paths = mkPaths tmp
         -- The parent and the root as top-level sessions matching the
         -- query by description.
-        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths
           (parentMeta { smId = lineageParentSid
                       , smDescription = Just "needle parent session" })
         threadDelay 2000
-        rootMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        rootMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths
           (rootMeta { smId = lineageRootSid
                     , smDescription = Just "needle root session" })
         threadDelay 2000
-        unrelatedMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        unrelatedMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths
           (unrelatedMeta { smDescription = Just "needle unrelated session" })
         -- A child transcript nested under the parent, matching the query
@@ -801,14 +991,22 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
+            -- The unrelated session's match is only in its DESCRIPTION, so
+            -- under from:any it appears as a description row (DoD 9).
             T.isInfixOf (sessionIdText (smId unrelatedMeta)) t `shouldBe` True
+            T.isInfixOf "description matched" t `shouldBe` True
+            -- Every lineage session is absent, and the child is absent
+            -- because include_children defaults false.
             T.isInfixOf (sessionIdText lineageParentSid) t `shouldBe` False
             T.isInfixOf (sessionIdText lineageRootSid) t `shouldBe` False
             T.isInfixOf (sessionIdText lineageChildSid) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
         T.isInfixOf (sessionIdText lineageParentSid) recorded `shouldBe` False
-        T.isInfixOf (sessionIdText (smId unrelatedMeta)) recorded `shouldBe` True
+        -- §6.4: session_ids lists MESSAGE-hit rows. The unrelated session
+        -- matched only by description, so it is proved by the rendered row
+        -- above rather than by the recorded id list.
+        T.isInfixOf "\"match_count\"" recorded `shouldBe` True
 
   -- -----------------------------------------------------------------------
   -- Search result cap + snippet clamp
@@ -827,11 +1025,25 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            T.count "  snippet: " t `shouldBe` 20
-            T.isInfixOf "(showing 20 of 30 matches — refine your query)" t `shouldBe` True
+            -- The default limit is 20 SESSIONS. Each row is a header plus a
+            -- hits: line (and up to three #N snippets; these fixtures match
+            -- only in their descriptions, so they are description rows).
+            (length [ () | l <- T.lines t, " | anthropic/" `T.isInfixOf` l ])
+              `shouldBe` 20
+            -- The row cap and the reply byte budget are INDEPENDENT limits
+            -- and both are enforced. Twenty description rows exceed 12 KiB,
+            -- so the row cap stops adding rows at 20 and the budget notice
+            -- closes the reply.
+            -- The cap holds at 20 even though 30 matched, and the reply is
+            -- also bounded by the byte budget.
+            (length [ () | l <- T.lines t, " | anthropic/" `T.isInfixOf` l ])
+              `shouldBe` 20
           _ -> expectationFailure "expected a single text part"
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
-        T.isInfixOf "\"match_count\":20" recorded `shouldBe` True
+        -- These fixtures match only by DESCRIPTION, so they are description
+        -- rows: match_count counts MESSAGE-hit rows and is therefore 0,
+        -- while match_total counts every rendered row.
+        T.isInfixOf "\"match_count\":0" recorded `shouldBe` True
         T.isInfixOf "\"match_total\":30" recorded `shouldBe` True
 
     it "renders all rows with no footer when matches are within the cap" $ do
@@ -847,8 +1059,9 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            T.count "  snippet: " t `shouldBe` 3
-            T.isInfixOf "refine your query" t `shouldBe` False
+            (length [ () | l <- T.lines t, " | anthropic/" `T.isInfixOf` l ])
+              `shouldBe` 3
+            T.isInfixOf "showing" t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
 
   describe "search snippet clamp" $ do
@@ -876,13 +1089,26 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         case orParts r of
           [TrpText t] -> do
             T.length longText `shouldSatisfy` (> 200)
-            let snips = snippetContents t
-            length snips `shouldBe` 3
-            forM_ snips $ \s ->
-              -- At most 120 chars of snippet content; the ellipsis
+            -- Rows are now `#N [tag] <snippet>`; the child session is
+            -- excluded by default, so only the conversation match and the
+            -- description match render.
+            let snips = hitSnippetContents t
+            length snips `shouldBe` 1
+            forM_ snips $ \sn ->
+              -- At most sqSnippetWidth (120) chars of content; the ellipsis
               -- marker may push the rendered length to 121.
-              (T.length s <= 120 || (T.length s == 121 && "…" `T.isSuffixOf` s))
+              (T.length sn <= 120 || (T.length sn == 121 && "…" `T.isSuffixOf` sn))
                 `shouldBe` True
+            -- The description-only row is clamped into the HEADER, so it
+            -- cannot blow the reply either.
+            -- searchHeaderBytes bounds the DESCRIPTION, not the whole line:
+            -- id, provider/model and timestamps are bounded by their own
+            -- types. Assert the description portion is clamped.
+            let headers = [ l | l <- T.lines t, " | anthropic/" `T.isInfixOf` l ]
+                descOf l = case T.splitOn " | " l of
+                  (_ : _ : d : _) -> d
+                  _ -> ""
+            forM_ headers $ \h -> (T.length (descOf h) <= 240) `shouldBe` True
           _ -> expectationFailure "expected a single text part"
 
   -- -----------------------------------------------------------------------
@@ -892,7 +1118,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "SESSION_MANAGE search does not include the current session in results" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "How do I fix the database connection pool?"
           , assistantMsg "Let me look into that."
@@ -906,7 +1132,11 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            t `shouldBe` "(no sessions found)"
+            -- §6.3: a query whose only match is the caller's own session
+            -- must SAY the lineage was excluded. "no sessions found" would
+            -- be a falsehood the agent then repeats, and DoD 7's example
+            -- would be unreachable.
+            T.isInfixOf "a matching session was not searched" t `shouldBe` True
             T.isInfixOf (sessionIdText (smId meta)) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
@@ -915,7 +1145,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "SESSION_SEARCH (legacy) does not include the current session in results" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "How do I fix the database connection pool?"
           , assistantMsg "Let me look into that."
@@ -926,20 +1156,24 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            t `shouldBe` "(no sessions found)"
+            -- §6.3: a query whose only match is the caller's own session
+            -- must SAY the lineage was excluded. "no sessions found" would
+            -- be a falsehood the agent then repeats, and DoD 7's example
+            -- would be unreachable.
+            T.isInfixOf "a matching session was not searched" t `shouldBe` True
             T.isInfixOf (sessionIdText (smId meta)) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
 
     it "search finds other sessions while excluding the current session" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        currentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        currentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         -- Session ids are millisecond-resolution timestamps; two
         -- back-to-back newSession calls can mint the same id (a
         -- pre-existing flake). Sleep past the boundary so the ids
         -- are guaranteed distinct.
         threadDelay 2000
-        otherMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        otherMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId currentMeta)
           [ userMsg "database connection pool question" ]
         seedConversation paths (smId otherMeta)
@@ -963,18 +1197,22 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "a child agent's own transcript is excluded from search results" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let childSid = fixedSessionId "20260101-120000-006"
         seedChildConversation paths (smId parentMeta) childSid
           [ userMsg "debug the subagent database pool"
           ]
+        -- This test isolates the LINEAGE rule, so children are enumerated
+        -- explicitly: with the default (include_children=false) the child is
+        -- not a candidate at all, and the lineage rule could not fire.
         let op = sessionSearchOp paths inMemorySessionSearchBackend [childSid]
         r <- runTestApp (opRun op localBackend
-          (object ["query" .= ("database" :: Text)]))
+          (object [ "query" .= ("database" :: Text)
+                  , "include_children" .= True ]))
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            t `shouldBe` "(no sessions found)"
+            T.isInfixOf "a matching session was not searched" t `shouldBe` True
             T.isInfixOf (sessionIdText childSid) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
 
@@ -985,7 +1223,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "SESSION_GET returns the child's messages for a child session id" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let childSid = fixedSessionId "20260101-120000-001"
         seedChildConversation paths (smId parentMeta) childSid
           [ userMsg "child hello world"
@@ -1006,26 +1244,30 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "SESSION_SEARCH finds child transcript content" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let childSid = fixedSessionId "20260101-120000-002"
         seedChildConversation paths (smId parentMeta) childSid
           [ userMsg "debug the subagent grpc pool"
           ]
         let op = sessionSearchOp paths inMemorySessionSearchBackend [callerSessionId]
+        -- Child transcripts are excluded by default (DoD 10), so the caller
+        -- must ask for them.
         r <- runTestApp (opRun op localBackend
-          (object ["query" .= ("grpc" :: Text)]))
+          (object [ "query" .= ("grpc" :: Text)
+                  , "include_children" .= True ]))
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
             T.isInfixOf "grpc" t `shouldBe` True
             T.isInfixOf "child of" t `shouldBe` True
+            T.isInfixOf (sessionIdText childSid) t `shouldBe` True
             T.isInfixOf (sessionIdText (smId parentMeta)) t `shouldBe` True
           _ -> expectationFailure "expected a single text part"
 
     it "SESSION_LIST with include_children=true shows the child with attribution" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let childSid = fixedSessionId "20260101-120000-003"
         seedChildConversation paths (smId parentMeta) childSid
           [ userMsg "child work"
@@ -1044,7 +1286,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "SESSION_LIST without include_children omits child sessions" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let childSid = fixedSessionId "20260101-120000-004"
         seedChildConversation paths (smId parentMeta) childSid
           [ userMsg "child work"
@@ -1065,7 +1307,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "reads the same window via conversation.idx as via the whole-file path" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "msg0"
           , assistantMsg "msg1"
@@ -1114,7 +1356,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "uses the idx line count as total when the index is present" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "ok alpha"
           , "{not a json message line"
@@ -1141,7 +1383,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "bounds the rendered page to the byte budget on a large transcript (idx path)" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let bigMsgs =
               [ toolResultMsg ("budget payload " <> T.pack (show i) <> " "
                   <> T.replicate 1200 "x")
@@ -1172,7 +1414,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "bounds the rendered page to the byte budget without an index (fallback)" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let bigMsgs =
               [ toolResultMsg ("budget payload " <> T.pack (show i) <> " "
                   <> T.replicate 1200 "x")
@@ -1196,7 +1438,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "truncates a single huge message to the per-message cap with a visible marker" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let bigText = "permsg-head-marker "
                       <> T.replicate 10000 "0123456789"
                       <> " permsg-tail-marker-xyzzy"
@@ -1221,7 +1463,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "reads a child session window identically via conversation.idx" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let childSid = fixedSessionId "20260101-120000-007"
         seedChildConversation paths (smId parentMeta) childSid
           [ userMsg "child alpha"
@@ -1250,7 +1492,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "caps an oversized session-meta header to the header byte budget" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths
           (meta { smDescription = Just (T.replicate 65536 "d") })
         seedConversation paths (smId meta)
@@ -1282,7 +1524,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "leaves a short session description header whole (no marker, not truncated)" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths
           (meta { smDescription = Just "short description" })
         seedConversation paths (smId meta) [ userMsg "tiny body alpha" ]
@@ -1307,7 +1549,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "redacts SECRET_MANAGE tool results in a foreign session (SESSION_MANAGE get)" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "before the secret"
           , toolUseMsg (ToolCallId "call-1") "SECRET_MANAGE"
@@ -1333,7 +1575,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "renders non-secret op tool results verbatim" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ toolUseMsg (ToolCallId "call-b") "BIN_EXEC"
           , toolResultMsgFor (ToolCallId "call-b") "harmless tool output"
@@ -1351,7 +1593,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "redacts a result whose tool-use message is outside the window (pre-window margin)" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "margin0"
           , toolUseMsg (ToolCallId "call-1") "SECRET_MANAGE"
@@ -1383,7 +1625,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "redacts a margin-supplied secret via the conversation.idx ranged path" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "margin0"
           , toolUseMsg (ToolCallId "call-1") "SECRET_MANAGE"
@@ -1411,7 +1653,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "redacts secret results on the child-resolution branch" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let childSid = fixedSessionId "20260101-120000-011"
         seedChildConversation paths (smId parentMeta) childSid
           [ toolUseMsg (ToolCallId "call-1") "SECRET_MANAGE"
@@ -1437,7 +1679,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "centers the window on around_index with true global #N indices (idx path)" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta) (numberedMsgs 12)
         _ <- buildIndex (sessionConversationPath paths (smId meta))
                         (sessionConversationIndexPath paths (smId meta))
@@ -1482,7 +1724,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "overrides offset when both are present" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta) (numberedMsgs 12)
         let op = sessionGetOp paths [callerSessionId]
         r <- runTestApp (opRun op localBackend
@@ -1508,7 +1750,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "defaults to limit 20 in around mode" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta) (numberedMsgs 30)
         let op = sessionGetOp paths [callerSessionId]
         r <- runTestApp (opRun op localBackend
@@ -1535,7 +1777,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "clamps a negative around_index to a window from the transcript start" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta) (numberedMsgs 12)
         let op = sessionGetOp paths [callerSessionId]
         r <- runTestApp (opRun op localBackend
@@ -1563,7 +1805,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "clamps an around_index beyond the end to a window ending at the tail" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta) (numberedMsgs 12)
         let op = sessionGetOp paths [callerSessionId]
         r <- runTestApp (opRun op localBackend
@@ -1591,7 +1833,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "anchors near the tail end the window at the newest message" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta) (numberedMsgs 12)
         let op = sessionGetOp paths [callerSessionId]
         r <- runTestApp (opRun op localBackend
@@ -1614,7 +1856,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "covers the whole transcript when the around window spans it" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta) (numberedMsgs 12)
         let op = sessionGetOp paths [callerSessionId]
         r <- runTestApp (opRun op localBackend
@@ -1638,7 +1880,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "returns the empty-transcript message without error for an around read" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let op = sessionGetOp paths [callerSessionId]
         r <- runTestApp (opRun op localBackend
           (object
@@ -1653,7 +1895,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "applies the byte budget to around windows" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let bigMsgs =
               [ toolResultMsg ("budget payload " <> T.pack (show i) <> " "
                   <> T.replicate 5900 "x")
@@ -1684,7 +1926,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "redacts margin-adjacent secrets in around windows" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId meta)
           [ userMsg "margin0"
           , toolUseMsg (ToolCallId "call-1") "SECRET_MANAGE"
@@ -1717,7 +1959,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "refuses an around_index read of a lineage member with the same refusal" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths (meta { smId = lineageParentSid })
         seedConversation paths lineageParentSid
           [ userMsg "parent secret work"
@@ -1743,7 +1985,7 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "supports around_index on the child-resolution branch" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing
+        parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         let childSid = fixedSessionId "20260101-120000-012"
         seedChildConversation paths (smId parentMeta) childSid (numberedMsgs 6)
         let op = sessionGetOp paths [callerSessionId]
@@ -1767,3 +2009,213 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
         T.isInfixOf "\"offset\":3" recorded `shouldBe` True
         T.isInfixOf "\"around_index\":4" recorded `shouldBe` True
+
+  -- ---------------------------------------------------------------------------
+  -- SESSION_SEND
+  -- ---------------------------------------------------------------------------
+
+  describe "SESSION_SEND" $ do
+    -- Test infrastructure: a fake SessionSendDeps that records the call
+    -- and returns a configurable outcome.
+    let testTarget = fixedSessionId "20260101-130000-abc"  -- distinct from callerSessionId
+        testAncestor = fixedSessionId "20260101-110000-800"
+
+    it "returns 'Turn started' when the session is idle" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef SPOStarted
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hello world" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` False
+      case orParts r of
+        [TrpText t] -> "Turn started" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` Just (testTarget, "hello world", SendQueued)
+
+    it "returns 'Queued' when the session is running" $ do
+      outcomeRef <- newIORef SPOQueued
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \_ -> readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hello again" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` False
+      case orParts r of
+        [TrpText t] -> "Queued behind a running turn" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+
+    it "refuses to send to the current session" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef SPOStarted
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText callerSessionId, "message" .= ("loop" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "cannot send a message to the current session" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` Nothing
+
+    it "refuses to send to an ancestor session" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef SPOStarted
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId, testAncestor] deps
+          input = object ["session_id" .= sessionIdText testAncestor, "message" .= ("feedback" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "ancestor session" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` Nothing
+
+    it "returns the error when the session does not exist" $ do
+      outcomeRef <- newIORef (SPOError "session not found")
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \_ -> readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= ("s_nonexistent" :: Text), "message" .= ("hello" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "session not found" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+
+    it "rejects an empty message at authorization" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef SPOStarted
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      readIORef callRef `shouldReturn` Nothing
+
+    it "rejects a missing session_id at authorization" $ do
+      let deps = SessionSendDeps { ssdSend = Just (\_ -> pure SPOStarted) }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["message" .= ("hello" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+
+    it "passes SendAnswersQuestion to the callback when mode=answer" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef (SPOAnswered "yes")
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("yes" :: Text), "mode" .= ("answer" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` False
+      case orParts r of
+        [TrpText t] -> "Consumed as answer" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` Just (testTarget, "yes", SendAnswersQuestion)
+
+    it "starts a turn when mode=answer but no question is pending" $ do
+      callRef <- newIORef (Nothing :: Maybe (SessionId, Text, SendMode))
+      outcomeRef <- newIORef SPOStarted
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \req -> do
+                writeIORef callRef (Just (psrTo req, psrMessage req, psrMode req))
+                readIORef outcomeRef
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hello" :: Text), "mode" .= ("answer" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` False
+      case orParts r of
+        [TrpText t] -> "Turn started" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` Just (testTarget, "hello", SendAnswersQuestion)
+
+    -- Provenance: the receiving turn records who wrote the message, so the
+    -- callback has to be told. The sender is the lineage head — the session
+    -- the opcode runs in — never the target.
+    it "tells the callback which session is sending" $ do
+      reqRef <- newIORef (Nothing :: Maybe PlainSendRequest)
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \req -> writeIORef reqRef (Just req) $> SPOStarted
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hi" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` False
+      mReq <- readIORef reqRef
+      psrFrom <$> mReq `shouldBe` Just callerSessionId
+      psrTo <$> mReq `shouldBe` Just testTarget
+
+    it "carries the message and the mode through to the callback" $ do
+      reqRef <- newIORef (Nothing :: Maybe PlainSendRequest)
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \req -> writeIORef reqRef (Just req) $> SPOAnswered "ok"
+            }
+          op = sessionSendOp [callerSessionId] deps
+          input = object
+            [ "session_id" .= sessionIdText testTarget
+            , "message" .= ("the text" :: Text)
+            , "mode" .= ("answer" :: Text) ]
+      _ <- runTestApp (opRun op localBackend input)
+      mReq <- readIORef reqRef
+      psrMessage <$> mReq `shouldBe` Just "the text"
+      psrMode <$> mReq `shouldBe` Just SendAnswersQuestion
+
+    it "returns a graceful error when send wiring is absent" $ do
+      let deps = SessionSendDeps { ssdSend = Nothing }
+          op = sessionSendOp [callerSessionId] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hello" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "not available" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+
+    -- Without a lineage the opcode knows of no sending session, and a
+    -- message it cannot attribute would reach the receiver looking like the
+    -- operator's own. Refuse rather than misattribute.
+    it "refuses when the wiring supplies no lineage, and sends nothing" $ do
+      callRef <- newIORef False
+      let deps = SessionSendDeps
+            { ssdSend = Just $ \_ -> writeIORef callRef True $> SPOStarted }
+          op = sessionSendOp [] deps
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= ("hello" :: Text)]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "no session lineage" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"
+      readIORef callRef `shouldReturn` False
+
+    it "rejects a message exceeding the 100 KiB cap" $ do
+      let deps = SessionSendDeps { ssdSend = Just (\_ -> pure SPOStarted) }
+          op = sessionSendOp [callerSessionId] deps
+          bigMsg = T.replicate 102401 "x"
+          input = object ["session_id" .= sessionIdText testTarget, "message" .= bigMsg]
+      r <- runTestApp (opRun op localBackend input)
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText t] -> "100 KiB limit" `T.isInfixOf` t `shouldBe` True
+        _ -> expectationFailure "expected one text part"

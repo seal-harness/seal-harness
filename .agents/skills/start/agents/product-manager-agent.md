@@ -372,7 +372,7 @@ Review Questions:
 The Product Manager Agent runs in parallel with:
 
 - Architect Agent (technical architecture)
-- Designer Agent (UX/API design)
+- Designer Agent (visual design, UX/API design)
 - Security Design Agent (security review)
 - CTO Agent (TDD readiness)
 

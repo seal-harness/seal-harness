@@ -61,7 +61,8 @@ import Seal.Config.Security
 import Seal.Gateway.AccessControl
 import Seal.Gateway.Audit (auditLogPath)
 import Seal.Security.EnrollmentGrant
-  ( Grant (..), GrantSource (..), MintedGrant (..), enrollGrant, loadGrantFile )
+  ( Grant (..), GrantSource (..), MintedGrant (..), enrollGrant, loadGrantFile
+  , tokenDigest )
 import Seal.Gateway.Config (GatewayConfig (..), defaultGatewayConfig)
 import Seal.Security.AccessControl (credentialFromFile)
 import Seal.Security.WebAuthn.Types (AccessMode (..), Credential)
@@ -96,13 +97,45 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         st `shouldBe` status401'
 
   -- Design §7.3 / §16.9: a restart must not invalidate a token the operator is
-  -- holding. Boot reads the outstanding grant, keeps it, and the banner reports
-  -- its source and remaining lifetime instead of printing a new token.
-  describe "boot does not clobber an outstanding grant" $ do
-    it "preserves a grant minted by the CLI and mints no second one" $
+  -- holding *when a registered key can still sign in*. With nothing enrolled
+  -- there is no such authority and no way back to a code that scrolled past —
+  -- only the digest is stored, so a preserved grant's token can never be
+  -- printed again. Boot therefore replaces it (issue #417).
+  describe "boot and an outstanding grant" $ do
+    it "replaces it on every boot while nothing is enrolled, and prints the new code" $
       withHome Nothing $ \paths -> do
-        Right minted <- enrollGrant paths CliToken (10 * 60) False
+        -- A grant a previous boot (or the CLI) left behind.
+        Right previous <- enrollGrant paths CliToken (10 * 60) False
         na <- bootHandle paths Nothing Map.empty
+        token <- setupCodeOf na
+        case naGrant na of
+          Nothing -> expectationFailure "boot reported no grant"
+          Just banner -> gbFresh banner `shouldBe` True
+        -- The token printed is the token the store now holds: this is the
+        -- property the whole change exists for, since the plaintext is never
+        -- recoverable from the file.
+        loaded <- loadGrantFile (enrollmentGrantPath paths)
+        (grId <$> loaded) `shouldSatisfy` (/= Just (grId (mgGrant previous)))
+        (grTokenSha <$> loaded) `shouldBe` Just (Just (tokenDigest token))
+
+    it "prints a fresh code again after a restart, at the banner" $
+      withHome Nothing $ \paths -> do
+        first <- bootHandle paths Nothing Map.empty
+        firstToken <- setupCodeOf first
+        -- A second run of `seal serve` against the same SEAL_HOME.
+        second <- bootHandle paths Nothing Map.empty
+        secondToken <- setupCodeOf second
+        secondToken `shouldSatisfy` (/= firstToken)
+        lines' <- captureBanner True paths second
+        T.concat lines' `shouldSatisfy` T.isInfixOf secondToken
+
+    -- The preserved case that remains: credentials exist but none can sign in
+    -- here (rp_mismatch), so a token the operator minted is still the authority
+    -- and must not be invalidated by a restart.
+    it "preserves a grant minted by the CLI once credentials are enrolled" $
+      withHome (Just foreignSection) $ \paths -> do
+        Right minted <- enrollGrant paths CliToken (10 * 60) False
+        na <- bootHandle paths (Just foreignSection) passkeyCreds
         naToken na `shouldBe` Nothing
         case naGrant na of
           Nothing -> expectationFailure "boot reported no grant"
@@ -112,14 +145,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
             gbRemaining banner `shouldSatisfy` (> 0)
         loaded <- loadGrantFile (enrollmentGrantPath paths)
         (grId <$> loaded) `shouldBe` Just (grId (mgGrant minted))
-
-    it "mints a fresh grant when nothing is outstanding" $
-      withHome Nothing $ \paths -> do
-        na <- bootHandle paths Nothing Map.empty
-        naToken na `shouldSatisfy` isNonEmptyString
-        case naGrant na of
-          Nothing -> expectationFailure "boot reported no grant"
-          Just banner -> gbFresh banner `shouldBe` True
 
     it "a healthy passkey boot mints nothing and reports no grant" $
       withHome (Just passkeySection) $ \paths -> do
@@ -164,6 +189,14 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         jsonField body "code" `shouldBe` Just (String "last_credential")
 
   describe "unconfigured" $ do
+    it "refuses the service token on the person-only setup path" $ withHome Nothing $ \paths -> do
+      na <- bootHandle paths Nothing passkeyCreds
+      (st, _, body) <- runApp (gated na)
+        (postReqWith ["api", "setup", "local-execution"]
+           [("Authorization", "Bearer " <> naServiceToken na)])
+      st `shouldBe` status403'
+      jsonField body "code" `shouldBe` Just (String "forbidden")
+
     it "closes the API" $ withHome Nothing $ \paths -> do
       na <- bootHandle paths Nothing Map.empty
       (st, _, _) <- runApp (gated na) (getReq ["api", "sessions"])
@@ -298,6 +331,34 @@ spec = describe "Seal.Gateway.AccessControl" $ do
              [("Authorization", "Bearer " <> naServiceToken na)])
         st `shouldBe` status200'
 
+    it "names who asked from how the request was authenticated" $
+      withHome (Just passkeySection) $ \paths -> do
+        na <- bootHandle paths (Just passkeySection) passkeyCreds
+        let req = postReqWith ["api", "problems", "p", "resolve"]
+        accessControlCaller (naHandle na) (req []) `shouldReturn` CallerUnknown
+        accessControlCaller (naHandle na) (req [("Cookie", "seal_session=made-up")]) `shouldReturn` CallerUnknown
+        accessControlCaller (naHandle na) (req [("Authorization", "Bearer " <> naServiceToken na)])
+          `shouldReturn` CallerService
+        -- A cookie next to the service token does not make it a person.
+        accessControlCaller (naHandle na)
+          (req [("Authorization", "Bearer " <> naServiceToken na), ("Cookie", "seal_session=x")])
+          `shouldReturn` CallerService
+        callerIsPerson CallerService `shouldBe` False
+        callerIsPerson CallerUnknown `shouldBe` False
+
+    it "counts the local app as a person only while access control is off" $
+      withHome Nothing $ \paths -> do
+        let plan = BootPlan
+              { bpMode = AccessOpen, bpOrigin = Just "http://localhost:8787", bpRpId = Nothing
+              , bpCreds = Map.empty, bpMintGrant = Nothing }
+        na <- newAccessControlHandle paths plan
+        let req = postReqWith ["api", "problems", "p", "resolve"]
+        accessControlCaller (naHandle na) (req []) `shouldReturn` CallerLocalOpen
+        accessControlCaller (naHandle na) (req [("Authorization", "Bearer " <> naServiceToken na)])
+          `shouldReturn` CallerService
+        callerIsPerson CallerLocalOpen `shouldBe` True
+        callerIsPerson CallerSignedIn `shouldBe` True
+
     it "refuses the service token on auth paths" $
       withHome (Just passkeySection) $ \paths -> do
         na <- bootHandle paths (Just passkeySection) passkeyCreds
@@ -306,6 +367,17 @@ spec = describe "Seal.Gateway.AccessControl" $ do
              [("Authorization", "Bearer " <> naServiceToken na)])
         st `shouldBe` status403'
         jsonField body "code" `shouldBe` Just (String "grant_required")
+
+    -- The setup wizard's one-time local-execution choice is the operator's
+    -- alone: the per-run service token must not make it (D6).
+    it "refuses the service token on the person-only setup path" $
+      withHome (Just passkeySection) $ \paths -> do
+        na <- bootHandle paths (Just passkeySection) passkeyCreds
+        (st, _, body) <- runApp (gated na)
+          (postReqWith ["api", "setup", "local-execution"]
+             [("Authorization", "Bearer " <> naServiceToken na)])
+        st `shouldBe` status403'
+        jsonField body "code" `shouldBe` Just (String "forbidden")
 
     it "authenticates a full WebAuthn login ceremony" $
       withHome Nothing $ \paths -> do
@@ -356,6 +428,14 @@ spec = describe "Seal.Gateway.AccessControl" $ do
             (stAuth, _, _) <- runApp (gated na)
               (getReqWith ["api", "sessions"] [("Cookie", "seal_session=" <> c)])
             stAuth `shouldBe` status200'
+            -- The browser's cookie is a signed-in person; the same token
+            -- presented as a bearer token is not a browser session.
+            accessControlCaller (naHandle na)
+              (postReqWith ["api", "problems", "p", "resolve"] [("Cookie", "seal_session=" <> c)])
+              `shouldReturn` CallerSignedIn
+            accessControlCaller (naHandle na)
+              (postReqWith ["api", "problems", "p", "resolve"] [("Authorization", "Bearer " <> c)])
+              `shouldReturn` CallerUnknown
 
         -- 6. Signing out clears the cookie and ends the session.
         case mCookie of
@@ -664,6 +744,29 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         st `shouldBe` status403'
         jsonField body "code" `shouldBe` Just (String "grant_required")
 
+    it "removing a passkey signs out every browser that signed in with it" $
+      withHome (Just passkeySection) $ \paths -> do
+        (pubA, privA) <- generate (getCurveByName SEC_p256r1)
+        (pubB, privB) <- generate (getCurveByName SEC_p256r1)
+        let idA = BS.replicate 16 0x11
+            idB = BS.replicate 16 0x22
+            store = Map.fromList
+              [ (b64 idA, credFor idA (pointBytes (public_q pubA)))
+              , (b64 idB, credFor idB (pointBytes (public_q pubB)))
+              ]
+        na <- bootHandle paths (Just passkeySection) store
+        cookieA <- loginSession na idA privA
+        cookieB <- loginSession na idB privB
+        let asA = [("Cookie", "seal_session=" <> cookieA)]
+            asB = [("Cookie", "seal_session=" <> cookieB)]
+        (stDel, _, _) <- runApp (gated na)
+          (deleteReq ["api", "auth", "credentials", b64 idB] asA)
+        stDel `shouldBe` status200'
+        (stB, _, _) <- runApp (gated na) (getReqWith ["api", "sessions"] asB)
+        stB `shouldBe` status401'
+        (stA, _, _) <- runApp (gated na) (getReqWith ["api", "sessions"] asA)
+        stA `shouldBe` status200'
+
   -- The label is the only part of a credential the operator names, and renaming
   -- it is the only credential mutation that cannot lock anyone out — hence no
   -- last-usable guard, but the same write lock, round-trip check and audit.
@@ -769,9 +872,11 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         printed `shouldSatisfy` (not . T.isInfixOf "enroll --force")
 
     it "reports a preserved grant's minted_via and remaining TTL" $
-      withHome Nothing $ \paths -> do
+      -- With credentials enrolled but unusable here (rp_mismatch) the grant is
+      -- preserved, which is the state this banner branch reports on.
+      withHome (Just foreignSection) $ \paths -> do
         Right _ <- enrollGrant paths CliToken (10 * 60) False
-        na <- bootHandle paths Nothing Map.empty
+        na <- bootHandle paths (Just foreignSection) passkeyCreds
         lines' <- captureBanner True paths na
         let printed = T.concat lines'
         printed `shouldSatisfy` T.isInfixOf "cli_token"

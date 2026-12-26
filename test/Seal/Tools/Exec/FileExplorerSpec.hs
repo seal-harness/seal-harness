@@ -25,7 +25,7 @@ import Test.Hspec
 import Seal.Tools.Exec.FileExplorer
 import Seal.Tools.Exec.Remote (RemoteRunner (..))
 import Seal.Tools.Exec.Types
-  ( ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
+  (MachineKey (..),  ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
   )
 
 spec :: Spec
@@ -797,9 +797,9 @@ recordAndPop recRef' qRef cmdText = do
 scriptedRunner recRef canned0 = do
   qRef <- newIORef canned0
   pure RemoteRunner
-    { runRemote = recordAndPop recRef qRef . extractCmd
-    , runRemoteStdin = \argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
-    , runRemoteEnv = \_env argv -> recordAndPop recRef qRef (extractCmd argv)
+    { runRemote = \_sink argv -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteStdin = \_sink argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteEnv = \_sink _env argv -> recordAndPop recRef qRef (extractCmd argv)
     , runRemoteStream = \_argv _action -> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \argv -> do
         modifyIORef' recRef (++ [extractCmd argv])
@@ -815,9 +815,9 @@ scriptedRunnerBytes :: IORef [Text] -> [Either ExecError ByteString] -> IO Remot
 scriptedRunnerBytes recRef canned0 = do
   qRef <- newIORef canned0
   pure RemoteRunner
-    { runRemote = \_argv -> pure (Right "")
-    , runRemoteStdin = \_argv _stdin -> pure (Right "")
-    , runRemoteEnv = \_env _argv -> pure (Right "")
+    { runRemote = \_sink _argv -> pure (Right "")
+    , runRemoteStdin = \_sink _argv _stdin -> pure (Right "")
+    , runRemoteEnv = \_sink _env _argv -> pure (Right "")
     , runRemoteStream = \_argv _action -> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \argv -> do
         modifyIORef' recRef (++ [extractCmd argv])
@@ -846,7 +846,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = rp "/srv/agent-workspace"
   }
@@ -863,9 +863,9 @@ scriptedRunnerStream :: IORef [Text] -> [Either ExecError ByteString] -> IO Remo
 scriptedRunnerStream recRef canned0 = do
   qRef <- newIORef canned0
   pure RemoteRunner
-    { runRemote = \_argv -> pure (Right "")
-    , runRemoteStdin = \_argv _stdin -> pure (Right "")
-    , runRemoteEnv = \_env _argv -> pure (Right "")
+    { runRemote = \_sink _argv -> pure (Right "")
+    , runRemoteStdin = \_sink _argv _stdin -> pure (Right "")
+    , runRemoteEnv = \_sink _env _argv -> pure (Right "")
     , runRemoteStream = \argv action -> do
         modifyIORef' recRef (++ [extractCmd argv])
         result <- atomicModifyIORef' qRef $ \case
@@ -892,9 +892,9 @@ scriptedRunnerStream recRef canned0 = do
 -- buffer size — this is what actually exercises the drain loop.
 streamingPipeRunner :: Int -> IO RemoteRunner
 streamingPipeRunner n = pure RemoteRunner
-  { runRemote = \_argv -> pure (Right "")
-  , runRemoteStdin = \_argv _stdin -> pure (Right "")
-  , runRemoteEnv = \_env _argv -> pure (Right "")
+  { runRemote = \_sink _argv -> pure (Right "")
+  , runRemoteStdin = \_sink _argv _stdin -> pure (Right "")
+  , runRemoteEnv = \_sink _env _argv -> pure (Right "")
   , runRemoteStream = \_argv action -> do
       (_, mOut, _, ph) <-
         createProcess (proc "sh" ["-c", "head -c " <> show n <> " /dev/zero"])

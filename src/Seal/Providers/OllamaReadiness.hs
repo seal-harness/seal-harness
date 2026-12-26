@@ -35,7 +35,6 @@ module Seal.Providers.OllamaReadiness
   , parseMemTotal
   , readinessText
   , readinessWire
-  , readinessUsableCount
   , classifyProbeFailure
   , probeTargetFor
   , hostKindFor
@@ -127,7 +126,7 @@ classifyOllamaReadiness p = case opHostKind p of
   OhCloud -> RdCloud
   _ -> case opTags p of
     Right [] -> RdNoModels
-    Right tags -> classifyTags (opTotalRam p) tags
+    Right tags -> classifyTags (ramFor (opHostKind p) (opTotalRam p)) tags
     Left OpeRefused
       -- A refusal is evidence about *this* machine only when the URL points
       -- at this machine. For a LAN or remote host, our own PATH says nothing.
@@ -137,6 +136,22 @@ classifyOllamaReadiness p = case opHostKind p of
     -- Everything else — blocked, timed out, malformed, an HTTP status, a
     -- reset, TLS, DNS — is "we do not know", never "not running".
     Left _ -> RdUnknown
+
+-- | The RAM figure the fit judgement may use for a given host.
+--
+-- 'OhOtherHost' (a LAN or remote daemon) is not this machine, so this
+-- machine's RAM is not evidence about it: withholding the figure makes
+-- 'classifyTags' take its "no RAM, nothing to judge against" branch, which
+-- reports every model usable. That is requirement Decisions taken 1 — a remote
+-- instance never shows "No model fits".
+--
+-- Recorded consequence (design §5.4): a *built-in* @ollama@ whose base_url
+-- points at another machine also stops claiming "No model fits". That is the
+-- same rationale — the wrong machine's RAM — and the right answer there too.
+-- Loopback behaviour is unchanged.
+ramFor :: OllamaHostKind -> Maybe Word64 -> Maybe Word64
+ramFor OhOtherHost _ = Nothing   -- we cannot measure that machine
+ramFor _           r = r
 
 -- | Count the usable models, or report that none of the /sized/ ones fit.
 --
@@ -220,12 +235,6 @@ parseMemTotal line = do
       [(n, "")] -> Just n
       _         -> Nothing
 
--- | How many models 'RdReady' counts. Exposed so the wire and the label
--- cannot disagree.
-readinessUsableCount :: OllamaReadiness -> Maybe Int
-readinessUsableCount (RdReady n) = Just n
-readinessUsableCount _           = Nothing
-
 -- | The CLI's rendering (@\/provider list@). Total over all eight
 -- constructors; 'RdPending' is the empty string, and the caller omits the
 -- segment when the text is empty rather than printing a stray separator.
@@ -283,8 +292,10 @@ classifyProbeFailure _ = OpeOther
 
 -- | The probe's per-request timeout. Two seconds, deliberately /not/ the
 -- provider's five-minute 'Seal.Providers.Ollama.ollamaResponseTimeoutMicro':
--- the cache caps in-flight probes at one globally, so a probe that never
--- returns would hold that slot forever and starve every later refresh.
+-- each (name, url) has its own in-flight slot (with a global ceiling of
+-- 'Seal.Providers.OllamaReadinessProbe.maxConcurrentProbes'), so a probe that
+-- never returns would hold its slot forever and starve that instance's later
+-- refreshes.
 probeTimeoutMicro :: Int
 probeTimeoutMicro = 2_000_000
 

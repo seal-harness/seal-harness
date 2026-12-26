@@ -2,13 +2,14 @@
 module Seal.ISA.Ops.AgentSpec (spec) where
 
 import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (myThreadId, threadDelay)
 import Control.Concurrent.MVar
   ( MVar, newMVar, modifyMVar, withMVar, newEmptyMVar, takeMVar, putMVar )
 import Control.Exception (bracket)
 import Data.Aeson (encode, object, (.=))
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -20,6 +21,7 @@ import Seal.Agent.Runtime.Delegation qualified as Del
 import Seal.Agent.Runtime.Delegation
   ( ChildExitReason (..), ChildResult (..), ChildStatus (..)
   , ChildWorkerOutcome (..)
+  , SubagentId (..)
   , DelegateInput (..)
   , runDelegate
   , SpawnInfo (..)
@@ -29,7 +31,7 @@ import Seal.Agent.Runtime.Delegation
   )
 import Seal.Agent.Runtime.Registry
 import Seal.Config.Paths (SealPaths (..))
-import Seal.Core.Types (SessionId, mkSystemSessionId, ModelId (..))
+import Seal.Core.Types (SessionId, mkSystemSessionId, ModelId (..), OpName (..))
 import Seal.ISA.Opcode
   ( OpResult (..), localBackend, opAuthorize, opRun )
 import Seal.ISA.Ops.Agent
@@ -163,6 +165,100 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
         Just d  -> adGroup d `shouldBe` Just "core"
         Nothing -> expectationFailure "def not found after update"
 
+  describe "AGENT_DEF_WRITE group names" $ do
+    let defFields g = ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text), "group" .= (g :: Text)]
+        defWith = object . defFields
+        withAction g = object (("action" .= ("write" :: Text)) : defFields g)
+        notPlain = ["..", "../x", "../../x", "/abs", "a/b", "a\\b", ".hidden", T.replicate 65 "a"]
+    it "the write and manage authorize steps refuse a group that is not a plain name" $ do
+      backend <- noneBackend
+      let writeOp = agentDefWriteOp backend sampleSession
+          manageOp = agentDefManageOp backend sampleSession
+      mapM_ (\g -> do
+               case opAuthorize writeOp (defWith g) of
+                 Left msg -> msg `shouldSatisfy` T.isInfixOf "plain name"
+                 Right () -> expectationFailure ("accepted group " <> show g)
+               case opAuthorize manageOp (withAction g) of
+                 Left msg -> msg `shouldSatisfy` T.isInfixOf "plain name"
+                 Right () -> expectationFailure ("manage accepted group " <> show g))
+        notPlain
+
+    it "the authorize steps accept a plain group, an empty group and no group" $ do
+      backend <- noneBackend
+      let writeOp = agentDefWriteOp backend sampleSession
+      opAuthorize writeOp (defWith "core-1") `shouldBe` Right ()
+      opAuthorize writeOp (defWith "") `shouldBe` Right ()
+      opAuthorize writeOp (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]) `shouldBe` Right ()
+
+    it "the write handler refuses such a group and stores nothing" $ do
+      backend <- noneBackend
+      r <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend (defWith "../x"))
+      orIsError r `shouldBe` True
+      adbRead backend sampleDefId `shouldReturn` Nothing
+
+  -- Issue #372: the array form of `tools` must honour the schema's promise
+  -- that "all" means every opcode. Before this, ["all"] became the allow-list
+  -- {"all"}, which matches no opcode — every child call was OpNotFound.
+  describe "AGENT_DEF_WRITE tools shapes (#372)" $ do
+    let writeTools backend ts =
+          runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                            (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("m" :: Text), "tools" .= ts]))
+        storedTools backend = do
+          m <- adbRead backend sampleDefId
+          case m of
+            Nothing -> expectationFailure "def not stored" >> pure AllowAll
+            Just d  -> pure (adTools d)
+
+    it "treats tools: [\"all\"] as AllowAll (not a zero-tool allow-list)" $ do
+      backend <- noneBackend
+      r <- writeTools backend (["all"] :: [Text])
+      orIsError r `shouldBe` False
+      storedTools backend `shouldReturn` AllowAll
+
+    it "treats tools: [\"FILE_READ\",\"all\"] as AllowAll" $ do
+      backend <- noneBackend
+      r <- writeTools backend (["FILE_READ", "all"] :: [Text])
+      orIsError r `shouldBe` False
+      storedTools backend `shouldReturn` AllowAll
+
+    it "treats tools: [\"FILE_READ\",\"SHELL_EXEC\"] as AllowOnly those two" $ do
+      backend <- noneBackend
+      r <- writeTools backend (["FILE_READ", "SHELL_EXEC"] :: [Text])
+      orIsError r `shouldBe` False
+      storedTools backend
+        `shouldReturn` AllowOnly (Set.fromList [OpName "FILE_READ", OpName "SHELL_EXEC"])
+
+    it "leaves the scalar tools: \"all\" as AllowAll" $ do
+      backend <- noneBackend
+      r <- writeTools backend ("all" :: Text)
+      orIsError r `shouldBe` False
+      storedTools backend `shouldReturn` AllowAll
+
+    it "defaults an omitted tools field to AllowAll" $ do
+      backend <- noneBackend
+      r <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                            (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("m" :: Text)]))
+      orIsError r `shouldBe` False
+      storedTools backend `shouldReturn` AllowAll
+
+    -- The acceptance criterion is "no input shape can silently produce a
+    -- zero-tool def". An empty array (or one with no string elements) yields
+    -- AllowOnly {} — the same unusable allow-list as the #372 array bug.
+    it "rejects tools: [] instead of storing an empty allow-list" $ do
+      backend <- noneBackend
+      r <- writeTools backend ([] :: [Text])
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText msg] -> T.isInfixOf "NO opcode" msg `shouldBe` True
+        other -> expectationFailure ("expected one text part, got: " <> show other)
+      adbRead backend sampleDefId `shouldReturn` Nothing
+
+    it "rejects tools: [1,2] (no string elements) instead of storing one" $ do
+      backend <- noneBackend
+      r <- writeTools backend ([1, 2] :: [Int])
+      orIsError r `shouldBe` True
+      adbRead backend sampleDefId `shouldReturn` Nothing
+
   -- W1 (issue #154): role + description fields
   describe "AGENT_DEF_WRITE role/description" $ do
     it "accepts role=orchestrator and role=leaf, storing each" $ do
@@ -208,14 +304,28 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
         Just d -> adDescription d `shouldBe` Just "spawns sub_-agents"
         Nothing -> expectationFailure "def not stored"
 
-    it "records unknown tools names in orRecorded.unknown_tools" $ do
+    -- Issue #372: an unknown tool name now FAILS the write instead of being
+    -- warn-and-saved (a def carrying a name nothing answers is a zero-tool
+    -- agent, discovered only inside the child's wasted session).
+    it "rejects unknown tool names instead of warn-and-saving them" $ do
       backend <- noneBackend
       let op = agentDefWriteOp backend sampleSession
       r <- runTestApp (opRun op localBackend (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("m" :: Text), "tools" .= (["FILE_READ", "TOTALLY_NOT_AN_OP"] :: [Text])]))
-      orIsError r `shouldBe` False
-      let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
-      T.isInfixOf "unknown_tools" recorded `shouldBe` True
-      T.isInfixOf "TOTALLY_NOT_AN_OP" recorded `shouldBe` True
+      orIsError r `shouldBe` True
+      case orParts r of
+        [TrpText msg] -> T.isInfixOf "TOTALLY_NOT_AN_OP" msg `shouldBe` True
+        other -> expectationFailure ("expected one text part, got: " <> show other)
+      -- The broken def was not stored.
+      adbRead backend sampleDefId `shouldReturn` Nothing
+
+    it "rejects unknown tool names at the authorize gate (before any IO)" $ do
+      backend <- noneBackend
+      let op = agentDefWriteOp backend sampleSession
+          input = object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("m" :: Text), "tools" .= (["NO_SUCH_OP"] :: [Text])]
+      case opAuthorize op input of
+        Left why -> T.isInfixOf "NO_SUCH_OP" why `shouldBe` True
+        Right () -> expectationFailure "expected the authorize gate to reject the unknown tool name"
+      adbRead backend sampleDefId `shouldReturn` Nothing
 
     it "updates an existing def and returns 'updated' with was_new=false (preserves provenance)" $ do
       backend <- noneBackend
@@ -348,6 +458,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
@@ -358,6 +470,51 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
         _           -> expectationFailure "expected a single text part"
       -- Wait for the async worker to finish.
       threadDelay 100000  -- 100ms
+      readIORef ran `shouldReturn` 1
+
+    it "calls the spawn and settle callbacks with the CHILD's session id" $ do
+      -- The panel's live frames come from these two callbacks. If the opcode
+      -- never fires them, the panel only updates on a refetch, which the
+      -- requirements forbid (no polling).
+      backend <- noneBackend
+      rt <- newAgentRuntime
+      pauseFlag <- newSpawnPauseFlag
+      ran <- newIORef (0 :: Int)
+      spawned <- newIORef ([] :: [SessionId])
+      settled <- newIORef ([] :: [SessionId])
+      _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                             (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+      let childSid = mkSystemSessionId "kid-cb"
+          wiring = AgentStartWiring
+            { aswDefBackend = backend
+            , aswRuntime = rt
+            , aswConfig = pure defaultDelegationConfig
+            , aswPauseFlag = pauseFlag
+            , aswParentActivity = Nothing
+            , aswMintSession = pure childSid
+            , aswParentDepth = 0
+            , aswWorker = recordingWorker ran
+            , aswGate = gateOpen
+            , aswPaths = samplePaths
+            , aswParentSession = sampleSession
+            , aswRunRecords = Nothing
+            , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Just (\sid -> modifyIORef' spawned (sid :))
+            , aswOnSubagentSettle = Just (\sid -> modifyIORef' settled (sid :))
+            }
+      r <- runTestApp (opRun (agentStartOp wiring) localBackend
+                            (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
+      orIsError r `shouldBe` False
+      threadDelay 200000
+      -- The SPAWN callback gets the id the registry just registered, which is
+      -- the minted child session.
+      readIORef spawned `shouldReturn` [childSid]
+      -- The SETTLE callback gets the child session named by the finished
+      -- 'ChildResult' — the authoritative one, since a worker may report a
+      -- different session than the one minted for it. (This stub worker
+      -- reports a fixed "child".) That is the id the panel re-reads, so it
+      -- must be the result's, not a guess.
+      readIORef settled `shouldReturn` [mkSystemSessionId "child"]
       readIORef ran `shouldReturn` 1
 
     it "AGENT_START does not truncate long summaries (verified via AGENT_STATUS)" $ do
@@ -386,6 +543,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
@@ -420,6 +579,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("nope" :: Text), "goal" .= ("x" :: Text)]))
@@ -454,6 +615,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend (object ["id" .= ("a1" :: Text)]))
       orIsError r `shouldBe` True
@@ -479,6 +642,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["tasks" .= [ object ["id" .= ("a1" :: Text), "goal" .= ("task one" :: Text)]
@@ -509,6 +674,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["tasks" .= [ object ["id" .= ("a1" :: Text), "goal" .= ("t1" :: Text)]
@@ -548,6 +715,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text)]))
@@ -577,6 +746,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text), "isolate_workdir" .= True]))
@@ -608,6 +779,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text)]))
@@ -639,6 +812,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["tasks" .= [ object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text), "isolate_workdir" .= True] ]]))
@@ -650,6 +825,70 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
         Nothing -> expectationFailure "worker did not receive a ChildTask"
 
   describe "AGENT_INSTANCES / STATUS / STOP / INTERRUPT (subagent-id keyed)" $ do
+    it "AGENT_INSTANCES shows a completed child's exit reason (WU-3: truthful status)" $ do
+      rt <- newAgentRuntime
+      let sid = SubagentId "sa-a1-slow-0001"
+      registerRunningAgent rt (AgentDefId "a1") sid (mkSystemSessionId "parent") (mkSystemSessionId "child") 0 =<< myThreadId
+      let result = ChildResult
+            { crTaskIndex = 0
+            , crStatus = CsTimeout
+            , crSummary = Just "done"
+            , crExitReason = CerTimeout
+            , crDurationSeconds = 600.0
+            , crSubagentId = sid
+            , crTokensInput = 0
+            , crTokensOutput = 0
+            , crToolTrace = []
+            , crError = Just "Subagent timed out after 600.0s."
+            , crFilesRead = []
+            , crFilesWritten = []
+            , crChildSession = Just (mkSystemSessionId "child")
+            , crProvider = Nothing
+            }
+      registerCompletedAgentResult rt sid result
+      r <- runTestApp (opRun (agentInstancesOp rt) localBackend (object []))
+      orIsError r `shouldBe` False
+      case orParts r of
+        -- The truthful line: the registry maps CsTimeout to Interrupted
+        -- (not Stopped — that was the defect), and the reason suffix
+        -- names the timeout.
+        [TrpText t] -> do
+          "interrupted" `T.isInfixOf` t `shouldBe` True
+          "(timeout)" `T.isInfixOf` t `shouldBe` True
+          "stopped" `T.isInfixOf` t `shouldBe` False
+        _ -> expectationFailure "expected a single text part"
+    it "AGENT_INSTANCES shows a normally-completed child without a reason suffix" $ do
+      rt <- newAgentRuntime
+      let sid = SubagentId "sa-a1-done-0001"
+      registerRunningAgent rt (AgentDefId "a1") sid (mkSystemSessionId "parent") (mkSystemSessionId "child") 0 =<< myThreadId
+      let result = ChildResult
+            { crTaskIndex = 0
+            , crStatus = CsCompleted
+            , crSummary = Just "done"
+            , crExitReason = CerCompleted
+            , crDurationSeconds = 1.0
+            , crSubagentId = sid
+            , crTokensInput = 0
+            , crTokensOutput = 0
+            , crToolTrace = []
+            , crError = Nothing
+            , crFilesRead = []
+            , crFilesWritten = []
+            , crChildSession = Just (mkSystemSessionId "child")
+            , crProvider = Nothing
+            }
+      registerCompletedAgentResult rt sid result
+      r <- runTestApp (opRun (agentInstancesOp rt) localBackend (object []))
+      orIsError r `shouldBe` False
+      case orParts r of
+        [TrpText t] -> do
+          -- The completed child shows a plain "stopped" line with NO
+          -- non-completion reason suffix (timeout/error/etc.).
+          "stopped" `T.isInfixOf` t `shouldBe` True
+          "timeout" `T.isInfixOf` t `shouldBe` False
+          "error" `T.isInfixOf` t `shouldBe` False
+        _ -> expectationFailure "expected a single text part"
+
     it "AGENT_INSTANCES reports (no agents running) when the synchronous model has finished" $ do
       rt <- newAgentRuntime
       r <- runTestApp (opRun (agentInstancesOp rt) localBackend (object []))
@@ -691,8 +930,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           callback = putMVar resultMVar
           resolver _task = pure (Right ( undefined
                                         , recordingWorker ran))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
-      eResult <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+      eResult <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       case eResult of
         Left err -> expectationFailure ("expected Right but got Left: " <> T.unpack err)
         Right [info] -> do
@@ -713,8 +952,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           callback = putMVar resultMVar
           resolver _task = pure (Right ( undefined
                                         , recordingWorker ran))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
-      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsCompleted
       crSummary result `shouldBe` Just "done"
@@ -726,8 +965,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       let cfg = defaultDelegationConfig
           callback = putMVar resultMVar
           resolver _task = pure (Left "agent def not found: nope")
-          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing)
-      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing Nothing)
+      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsError
       crError result `shouldBe` Just "agent def not found: nope"
@@ -740,8 +979,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           crashingWorker :: Del.AgentWorkerBuilder
           crashingWorker _ _ _ _ = ioError (userError "boom")
           resolver _task = pure (Right (undefined, crashingWorker))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
-      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsError
       crExitReason result `shouldBe` CerError
@@ -758,8 +997,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             threadDelay 31000000  -- 31s, just over the 30s timeout
             pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "child")))
           resolver _task = pure (Right (undefined, slowWorker))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
-      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsTimeout
       crExitReason result `shouldBe` CerTimeout
@@ -772,8 +1011,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           dummyWorker :: Del.AgentWorkerBuilder
           dummyWorker _ _ _ _ = pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "child")))
           resolver _task = pure (Right (undefined, dummyWorker))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
-      eResult <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+      eResult <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       case eResult of
         Left err -> T.isInfixOf "paused" err `shouldBe` True
         Right _  -> expectationFailure "expected Left (paused)"
@@ -785,11 +1024,11 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       concurrencyState <- newMVar (0 :: Int, 0 :: Int)
       let cfg = defaultDelegationConfig { dcChildTimeoutSeconds = Just 30 }
           callback = const (pure ())
-          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing
+          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing Nothing
           tasks = [mkTask i | i <- [1..5 :: Int]]
           input = DiBatch tasks
           resolver _task = pure (Right (undefined, concurrencyTrackingWorker concurrencyState))
-      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child"))
+      _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       -- Wait a bit for all workers to finish
       threadDelay 500000  -- 500ms
       mc <- maxConcurrent concurrencyState
@@ -813,6 +1052,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , crFilesRead = []
             , crFilesWritten = []
             , crChildSession = Just childSid
+            , crProvider = Nothing
             }
       -- First register a running instance (simulates startAgent)
       _ <- startAgent rt sampleDefId sid (mkSystemSessionId "parent") childSid 0 (pure ())
@@ -832,7 +1072,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           resolver _task = pure (Right ( undefined
                                         , recordingWorker' "foreground done"
                                         , mkSystemSessionId "child"))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
       eResult <- runDelegate cfg pauseFlag Nothing 0 input resolver
       case eResult of
         Left err -> expectationFailure ("expected Right but got Left: " <> T.unpack err)
@@ -848,7 +1088,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           crashingWorker :: Del.AgentWorkerBuilder
           crashingWorker _ _ _ _ = pure (ChildWorkerOutcome (Just "fail") CerError 0 0 Nothing)
           resolver _task = pure (Right (undefined, crashingWorker, mkSystemSessionId "child"))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing)
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
       eResult <- runDelegate cfg pauseFlag Nothing 0 input resolver
       case eResult of
         Right [result] -> crStatus result `shouldBe` CsError
@@ -857,7 +1097,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
     it "batch foreground mode returns results for all children" $ do
       pauseFlag <- newSpawnPauseFlag
       let cfg = defaultDelegationConfig { dcChildTimeoutSeconds = Just 30 }
-          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing
+          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing Nothing
           tasks = [mkTask i | i <- [1..3 :: Int]]
           input = DiBatch tasks
           resolver _task = pure (Right ( undefined
@@ -872,7 +1112,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       pauseFlag <- newSpawnPauseFlag
       let cfg = defaultDelegationConfig
           resolver _task = pure (Left "agent def not found: nope")
-          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing)
+          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing Nothing)
       eResult <- runDelegate cfg pauseFlag Nothing 0 input resolver
       case eResult of
         Right [result] -> do
@@ -910,6 +1150,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , crFilesRead = []
             , crFilesWritten = []
             , crChildSession = Just (mkSystemSessionId "child")
+            , crProvider = Nothing
             }
           text = encodeForegroundResults [result]
       T.isInfixOf "sa-a1-00000001" text `shouldBe` True
@@ -938,6 +1179,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           , aswParentSession = sampleSession
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
           }
         validInput = object ["id" .= ("a1" :: Text), "goal" .= ("g" :: Text)]
         auth gate = authorizeStart (mkWiring gate) validInput
@@ -988,6 +1231,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           , crFilesRead = []
           , crFilesWritten = []
           , crChildSession = Just (mkSystemSessionId "child")
+          , crProvider = Nothing
           }
     it "includes the NO_REPLY instruction for late completions" $ do
       let text = completionMessage mkResult

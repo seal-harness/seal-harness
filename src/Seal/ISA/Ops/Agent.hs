@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | The Agent opcode group: three Audited definition opcodes
 -- (@AGENT_DEF_WRITE@, @AGENT_DEF_READ@, @AGENT_DEF_LIST@, @AGENT_DEF_DELETE@)
@@ -48,6 +49,7 @@ module Seal.ISA.Ops.Agent
   , authorizeStart
   , encodeForegroundResults
   , encodeSpawnInfos
+  , toJSONChildResult
   , encodeHandoffSpawnInfos
   , completionMessage
   , killSwitchMsg
@@ -69,6 +71,7 @@ import Data.Time (getCurrentTime)
 import Data.Vector qualified as V
 
 import Seal.Agent.Def.Backend (AgentDefBackend (..), ResolveResult (..), resolveAgentDefEntry)
+import Seal.Agent.Injection (Injection (..), injectionMarker)
 import Seal.Agent.Def.Types
   ( AgentDef (..), AgentDefId (..), mkAgentDefId, agentDefIdText
   , sanitizeAgentDefFields, sanitizeAgentTextField, agentFieldCapSmall
@@ -79,6 +82,9 @@ import Seal.Agent.Runtime.Delegation
   , AgentCompletionCallback
   , SpawnCallback
   , ChildResult (..)
+  , ChildProviderInfo (..)
+  , renderChildProviderInfo
+  , ChildExitReason (..)
   , ChildTask (..)
   , RepoSpec (..)
   , DelegationConfig
@@ -96,10 +102,13 @@ import Seal.Agent.Runtime.Registry
   ( AgentInstance (..), AgentRuntime, AgentStatus (..)
   , agentInstanceBySubagentId
   , interruptAgent, listAgents
-  , registerCompletedAgentResult, registerRunningAgent, stopAgent )
+  , registerCompletedAgentResult, registerRunningAgent, registerRunningPeer, stopAgent )
 import Seal.Agent.Runtime.RunRecord qualified as RunRecord
   ( RunRecordRegistry, shouldDeferDelivery )
-import Seal.Config.Paths (SealPaths)
+import Seal.Agent.Runtime.AgentRecord (settleRunRecord)
+import System.Directory (doesDirectoryExist)
+import Seal.Config.Paths (SealPaths, agentSessionDir, sessionDir)
+import Seal.Core.GroupName (checkOptionalGroup, groupFieldProblem)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, TrustLevel (..), sessionIdText)
 import Seal.Handles.Transcript (appendCompletionToSidecar)
 import Katip (Severity (..), ls)
@@ -143,14 +152,87 @@ textFieldMaybe name v =
 boolField :: Value -> Text -> Maybe Bool
 boolField v key = join (parseMaybe (withObject "in" (.:? fromText key)) v)
 
--- | Decode the @tools@ field: @\"all\"@ (or absent) -> 'AllowAll'; an array of
--- opcode-name strings -> 'AllowOnly'. Malformed -> 'AllowAll' (permissive).
+-- | Decode the @tools@ field. Accepted shapes:
+--
+--   * absent -> 'AllowAll'
+--   * @"all"@ as a scalar string -> 'AllowAll'
+--   * a JSON array -> 'AllowOnly' of the named opcodes, EXCEPT that any
+--     array occurrence of @"all"@ means 'AllowAll'
+--   * any other shape -> 'AllowAll' (permissive)
+--
+-- Issue #372: the array branch used to map every element — including the
+-- literal @"all"@ — straight to an 'OpName', so @tools: ["all"]@ produced
+-- @AllowOnly {"all"}@, an allow-list that matches no opcode. Every tool call
+-- in the spawned child then returned 'OpNotFound' and the child's session was
+-- wasted discovering that. The schema promises @\"all\"@ means every opcode,
+-- so the array form now honours the same promise.
 toolsField :: Value -> AllowList OpName
 toolsField v =
   case parseMaybe (withObject "in" (.:? "tools")) v :: Maybe (Maybe Value) of
     Just (Just (String "all")) -> AllowAll
-    Just (Just (Array xs))     -> AllowOnly (Set.fromList [ OpName t | String t <- V.toList xs ])
-    _                          -> AllowAll
+    Just (Just (Array xs))     ->
+      let names = [ t | String t <- V.toList xs ]
+      in if "all" `elem` names
+           then AllowAll
+           else AllowOnly (Set.fromList (map OpName names))
+    _ -> AllowAll
+
+-- | Why this @tools@ value cannot produce a usable allow-list, if it cannot.
+-- 'Nothing' means the value is acceptable.
+--
+-- Two shapes are refused, and both are the same failure in different clothes:
+-- a def whose allow-list matches no opcode, so every call in the spawned child
+-- returns 'OpNotFound'. That discovery used to happen inside the child's
+-- session, after the session was already spent (#372).
+--
+--   * an array naming an opcode no build knows (a typo, or a wrong-case name);
+--   * an array that yields /no/ names at all — @[]@, or an array of non-string
+--     elements — which would store @AllowOnly {}@.
+--
+-- @"all"@ is never an offender: it is the every-opcode shorthand, and its
+-- presence already makes the whole list 'AllowAll'.
+toolsFieldProblem :: Value -> Maybe Text
+toolsFieldProblem v =
+  case parseMaybe (withObject "in" (.:? "tools")) v :: Maybe (Maybe Value) of
+    Just (Just (Array xs))
+      | null names -> Just emptyToolsMsg
+      | (b : bs) <- [ t | t <- names, t /= "all", Set.notMember t acceptedToolNames ] ->
+          Just (unknownToolsMsg (b : bs))
+      where
+        names = [ t | String t <- V.toList xs ]
+    _ -> Nothing
+
+-- | The rejection for a @tools@ array that yields no opcode names.
+emptyToolsMsg :: Text
+emptyToolsMsg =
+  "the tools array is empty (or has no string elements), so the def would "
+    <> "allow NO opcode at all — every tool call in the spawned child would "
+    <> "fail with OpNotFound. The def was NOT written. Omit the tools field "
+    <> "(or pass \"all\") to allow every opcode, or list explicit opcode names "
+    <> "exactly as OPCODE_LIST reports them."
+
+-- | The rejection message for a def write naming unknown tool(s). It names
+-- every offending entry, states that nothing was written, and points at the
+-- one legitimate shorthand, so the author can fix the def on the next call
+-- instead of debugging an empty tool list inside a child session.
+unknownToolsMsg :: [Text] -> Text
+unknownToolsMsg bad =
+  "unknown tool name(s): " <> T.intercalate ", " bad
+    <> " — no opcode by that name is known to this build, so the def was NOT "
+    <> "written (a def naming an opcode nothing answers spawns a child whose "
+    <> "every tool call fails with OpNotFound). Use opcode names exactly as "
+    <> "OPCODE_LIST reports them, or pass \"all\" (scalar string, or an array "
+    <> "containing \"all\") for every opcode."
+
+-- | The string elements of a @tools@ array, for the audit record of a refused
+-- write. Non-string elements are dropped (they are not opcode names, and
+-- 'toolsFieldProblem' has already rejected the write); a non-array value
+-- yields @[]@.
+toolsArrayNames :: Value -> [Text]
+toolsArrayNames v =
+  case parseMaybe (withObject "in" (.:? "tools")) v :: Maybe (Maybe Value) of
+    Just (Just (Array xs)) -> [ t | String t <- V.toList xs ]
+    _                      -> []
 
 -- | Resolve the @group@ field from the opcode input, preserving the existing
 -- def's group when the input omits it (mirrors the gateway @stampAgentDef@
@@ -197,20 +279,37 @@ authorizeAgentDefManage v =
 -- | Authorize the write action (shared with the legacy AGENT_DEF_WRITE shim).
 authorizeDefWrite :: Value -> Either Text ()
 authorizeDefWrite v =
-  case idField v of
-    Nothing -> Left "AGENT_DEF_WRITE requires {id:string}"
-    Just idTxt -> case checkAgentDefId idTxt of
-      Left e -> Left e
-      Right () -> case T.strip <$> textFieldMaybe "role" v of
-        Nothing -> Right ()
-        Just "" -> Right ()
-        Just r
-          | r == "orchestrator" || r == "leaf" -> Right ()
-          | otherwise ->
-            Left ("AGENT_DEF_WRITE: role must be \"orchestrator\" or \"leaf\" (got: " <> r <> ")")
+  case toolsFieldProblem v of
+    -- #372: reject a tools value that cannot produce a usable allow-list at
+    -- the gate, so a bad def never reaches the handler and the model gets the
+    -- remedy before any IO happens.
+    Just why -> Left why
+    Nothing
+      | Just why <- groupFieldProblem v -> Left ("AGENT_DEF_WRITE: " <> why)
+    Nothing -> case idField v of
+      Nothing -> Left "AGENT_DEF_WRITE requires {id:string}"
+      Just idTxt -> case checkAgentDefId idTxt of
+        Left e -> Left e
+        Right () -> case T.strip <$> textFieldMaybe "role" v of
+          Nothing -> Right ()
+          Just "" -> Right ()
+          Just r
+            | r == "orchestrator" || r == "leaf" -> Right ()
+            | otherwise ->
+              Left ("AGENT_DEF_WRITE: role must be \"orchestrator\" or \"leaf\" (got: " <> r <> ")")
 
 -- | Handle the write action (shared with the legacy AGENT_DEF_WRITE shim).
 handleDefWrite :: AgentDefBackend -> SessionId -> Value -> App OpResult
+-- Issue #372: a tools value that cannot produce a usable allow-list FAILS the
+-- write, and nothing is stored. The old behaviour — save the def, note the bad
+-- names in @orRecorded.unknown_tools@ — moved the discovery into the child's
+-- session, where every call returned 'OpNotFound' and the session was already
+-- spent. The guard is first so no def is read or written on this path.
+handleDefWrite _backend _session v
+  | Just why <- toolsFieldProblem v =
+      pure (OpResult [TrpText why] True (object ["unknown_tools" .= toolsArrayNames v]))
+  | Just why <- groupFieldProblem v =
+      pure (OpResult [TrpText why] True (object []))
 handleDefWrite backend session v = do
   let mId = idField v >>= either (const Nothing) Just . mkAgentDefId
       roleField vv = case T.strip <$> textFieldMaybe "role" vv of
@@ -254,14 +353,16 @@ handleDefWrite backend session v = do
               , True
               )
           def = sanitizeAgentDefFields def0
-          unknownTools =
-            case adTools def of
-              AllowOnly xs ->
-                [ t | OpName t <- Set.toList xs, Set.notMember t knownOpNames ]
-              AllowAll -> []
-      liftIO (adbUpdate backend def)
-      let recorded = encodeDefRecorded def wasNew unknownTools
-      pure (OpResult [TrpText (if wasNew then "defined" else "updated")] False recorded)
+      -- A group kept from the existing def is checked too: it may come from
+      -- a file's frontmatter rather than from a write.
+      case checkOptionalGroup (adGroup def) of
+        Left why -> pure (OpResult [TrpText why] True (object []))
+        Right () -> do
+          liftIO (adbUpdate backend def)
+          -- No unknown_tools list is recorded: the guard above already refused
+          -- every write carrying one (#372), so it would always be empty here.
+          let recorded = encodeDefRecorded def wasNew []
+          pure (OpResult [TrpText (if wasNew then "defined" else "updated")] False recorded)
 
 -- | Handle the read action (shared with the legacy AGENT_DEF_READ shim).
 handleDefRead :: AgentDefBackend -> Value -> App OpResult
@@ -330,10 +431,35 @@ handleDefDelete backend v = do
 -- ---------------------------------------------------------------------------
 
 -- | The universe of opcode names the harness actually exposes. A tools
--- entry outside this set is silently dropped from the child registry
--- (intersection semantics) but recorded here so a def-author typo is
--- discoverable in the audit trail.
+-- entry outside this set is rejected by the write handler (#372).
 knownOpNames :: Set.Set Text
+
+-- | Opcode names that this build /cannot service locally/ because the
+-- @-f remote-only-untrusted@ Cabal flag (hardened build; it adds the
+-- @-DREMOTE_ONLY_UNTRUSTED@ cpp-option and drops
+-- @Seal.Tools.Exec.Local@ from @exposed-modules@) compiled the local
+-- untrusted executor out of the artifact.
+--
+-- __Why this exemption exists (#372).__ The write handler now REJECTS a tools
+-- entry that names no opcode, instead of warn-and-saving a def whose
+-- allow-list silently matches nothing. That rejection must not fire on a name
+-- the *codebase* legitimately exposes — only on names no build has. These four
+-- are known-but-locally-unavailable under the flag, so they stay accepted:
+-- a def authored on a default build stays valid on a hardened node (where the
+-- opcodes fail closed at call time rather than vanishing from the allow-list),
+-- and @make hardened@ keeps its def-writing tests green.
+buildOmittedOpNames :: Set.Set Text
+#if defined(REMOTE_ONLY_UNTRUSTED)
+buildOmittedOpNames = Set.fromList
+  [ "SHELL_EXEC", "BIN_EXEC", "PROCESS_MANAGE", "SETUP_REPO" ]
+#else
+buildOmittedOpNames = Set.empty
+#endif
+
+-- | The tool names a def may legally carry in /this/ build.
+acceptedToolNames :: Set.Set Text
+acceptedToolNames = knownOpNames `Set.union` buildOmittedOpNames
+
 knownOpNames = Set.fromList
   [ "SHOW_HUMAN", "ASK_HUMAN", "SECRET_MANAGE"
   , "MEMORY_WRITE", "MEMORY_READ", "MEMORY_LIST", "MEMORY_SEARCH", "MEMORY_ARCHIVE"
@@ -395,8 +521,9 @@ agentDefManageOp backend session = TrustedOpcode
               , "description" .= ("Optional system prompt (write)." :: Text)
               ]
           , fromText "tools" .= object
-              [ "type" .= ("array" :: Text)
-              , "description" .= ("Allowed opcode names, or \"all\" (write)." :: Text)
+              [ "type" .= (["array", "string"] :: [Text])
+              , "description" .= ("Allowed opcode names (write). Pass \"all\" — as the scalar string \"all\", or as an array containing \"all\" — to allow every opcode; omit for every opcode. An array of explicit opcode names (e.g. [\"FILE_READ\",\"SHELL_EXEC\"]) restricts the child to exactly those; a name no opcode answers (e.g. a typo) is REJECTED and the def is not written. Omit the field for the default (every opcode)." :: Text)
+              , "items" .= object [ "type" .= ("string" :: Text) ]
               ]
           , fromText "group" .= object
               [ "type" .= ("string" :: Text)
@@ -460,8 +587,9 @@ agentDefWriteOp backend session = TrustedOpcode
               , "description" .= ("Optional system prompt." :: Text)
               ]
           , fromText "tools" .= object
-              [ "type" .= ("array" :: Text)
-              , "description" .= ("Allowed opcode names, or \"all\"." :: Text)
+              [ "type" .= (["array", "string"] :: [Text])
+              , "description" .= ("Allowed opcode names. Pass \"all\" — as the scalar string \"all\", or as an array containing \"all\" — to allow every opcode; omit for every opcode. An array of explicit opcode names restricts the child to exactly those; a name no opcode answers is REJECTED and the def is not written." :: Text)
+              , "items" .= object [ "type" .= ("string" :: Text) ]
               ]
           , fromText "group" .= object
               [ "type" .= ("string" :: Text)
@@ -572,6 +700,19 @@ data AgentStartWiring = AgentStartWiring
     -- turn so the sidecar completions are read and processed. 'Nothing' in
     -- test wirings. The action is closed over the parent session id at
     -- wiring time.
+  , aswOnSubagentSpawn :: Maybe (SessionId -> IO ())
+    -- ^ Called with the CHILD's session id once a spawn is registered, so a
+    -- live listener learns a sub-agent started. 'Nothing' in test wirings.
+    --
+    -- A callback rather than a broker field: nothing under @src/Seal/ISA@@
+    -- imports @Seal.Gateway@, and that trust split is the point. The wiring
+    -- site inside the turn engine closes over its own broker, exactly as
+    -- 'aswOnIdleCompletion' already does.
+  , aswOnSubagentSettle :: Maybe (SessionId -> IO ())
+    -- ^ Called with the CHILD's session id when its run ends, however it ends,
+    -- so a live listener learns the state changed. The listener reads the
+    -- child's settled record for what the new state is; passing it here would
+    -- duplicate the projection.
   }
 
 -- | Handoff-specific dependencies for @AGENT_MANAGE action=handoff@.
@@ -635,7 +776,7 @@ parseInput v =
           mGoal  = textFieldMaybe "goal" v
       case (mDefId, mGoal) of
         (Just defId, Just goal) | not (T.null goal) ->
-          pure (Right (DiSingle (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing)))
+          pure (Right (DiSingle (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing Nothing)))
         (Just _, Just _) -> pure (Left "AGENT_START requires a non-empty 'goal'.")
         (Just _, Nothing) -> pure (Left "AGENT_START single-task mode requires a 'goal'.")
         (Nothing, _) -> pure (Left "AGENT_START requires an 'id' (agent def id) in single-task mode, or a 'tasks' array in batch mode.")
@@ -649,7 +790,7 @@ parseTask v =
       case textFieldMaybe "goal" v of
         Nothing -> pure (Left "Each task requires a 'goal'.")
         Just goal | T.null goal -> pure (Left "Each task requires a non-empty 'goal'.")
-                 | otherwise -> pure (Right (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing))
+                 | otherwise -> pure (Right (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing Nothing))
 
 -- | Resolve a task to its def + worker. Returns Left if the def id is
 -- invalid or the def doesn't exist. The role/kill-switch gate is enforced
@@ -689,9 +830,12 @@ leafMsg = "AGENT_START is not available to this agent: its definition is a leaf 
 -- forbids spawning, overriding the role-based default.
 allowSpawnBlockedMsg :: Text
 allowSpawnBlockedMsg =
-  "AGENT_START is not available to this agent: its definition has \
-  \allow_spawn = false. Re-trying will not succeed until the operator \
-  \sets allow_spawn = true on this agent definition."
+  -- Note: written as a concatenation rather than a haskell string gap —
+  -- this module enables CPP (#372), whose line splicing eats the
+  -- backslash-newline a gap depends on.
+  "AGENT_START is not available to this agent: its definition has "
+    <> "allow_spawn = false. Re-trying will not succeed until the operator "
+    <> "sets allow_spawn = true on this agent definition."
 
 -- | Register a finished child in the runtime registry (post-hoc; the worker
 -- ran synchronously to completion). Records the instance with status
@@ -778,6 +922,12 @@ handleInstances runtime = do
         [] -> "(no agents running)"
         _  -> T.intercalate "\n"
                 [ subagentIdText (aiSubagentId i) <> ": " <> agentDefIdText (aiId i) <> " — " <> renderStatus (aiStatus i)
+                    -- WU-3: a completed child shows WHY it ended — the
+                    -- exit reason from the stored aiResult (the same
+                    -- field handleStatus enriches from), so a timed-out
+                    -- child is distinguishable from a normally-stopped
+                    -- one at a glance in AGENT_INSTANCES.
+                    <> maybe "" (\r -> " (" <> exitReasonText (crExitReason r) <> ")") (nonCompletionReason i)
                 | i <- insts ]
       recorded = object
         [ "count" .= length insts
@@ -843,6 +993,12 @@ handleStartBackground wiring _v di = do
           callback :: AgentCompletionCallback
           callback result = do
             registerCompletedAgentResult runtime (crSubagentId result) result
+            -- Tell a live listener the run ended. Fired here rather than at
+            -- the end of the body so it happens on EVERY completion path —
+            -- deferred delivery, a crash, a stop — because every one of them
+            -- registers a completed result first.
+            forM_ (crChildSession result) $ \cs ->
+              forM_ (aswOnSubagentSettle wiring) ($ cs)
             globalLogIO DebugS (ls ("[idle-diag] completion callback fired: subagent=" <> subagentIdText (crSubagentId result)
               <> " parentSid=" <> sessionIdText parentSid))
             -- WU-5: descendant settle — if the child has pending
@@ -880,8 +1036,12 @@ handleStartBackground wiring _v di = do
                 globalLogIO DebugS (ls ("[idle-diag] firing onIdleCompletion hook: subagent=" <> subagentIdText (crSubagentId result)))
                 forM_ (aswOnIdleCompletion wiring) id
           spawnCb :: SpawnCallback
-          spawnCb sid def childSid =
-            registerRunningAgent runtime (adId def) sid parentSid childSid (aswParentDepth wiring + 1)
+          spawnCb sid def childSid tid = do
+            registerRunningAgent runtime (adId def) sid parentSid childSid (aswParentDepth wiring + 1) tid
+            -- Tell a live listener a sub-agent started. Fired AFTER the
+            -- registry gains the entry, so anything reacting can already see
+            -- the child rather than racing its registration.
+            forM_ (aswOnSubagentSpawn wiring) ($ childSid)
       eSpawnInfos <- liftIO (runDelegateAsync
                                cfg
                                (aswPauseFlag wiring)
@@ -895,7 +1055,8 @@ handleStartBackground wiring _v di = do
                                             (aswWorker wiring))
                                callback
                                spawnCb
-                               (aswMintSession wiring))
+                               (aswMintSession wiring)
+                               (settleRecord paths parentSid))
       case eSpawnInfos of
         Left err -> pure (OpResult [TrpText err] True (object []))
         Right spawnInfos ->
@@ -946,17 +1107,40 @@ handleHandoff wiring handoffDeps v = do
           cfg <- liftIO (aswConfig wiring)
           let (_, _, _, orchEnabled) = resolveDelegationConfig cfg
               runtime = aswRuntime wiring
+              -- WU-4: the caller is the parent session — the parent for
+              -- the sidecar append and the lineage registration.
+              parentSid = aswParentSession wiring
               -- Handoff sessions are top-level peers: their own workdir
               -- (ctIsolateWorkdir) and their own repo checkout.
-              task = ChildTask defId goal (textFieldMaybe "context" v) Nothing True effectiveRepo
+              task = ChildTask defId goal (textFieldMaybe "context" v) Nothing True
+                              effectiveRepo (handoffDescription v)
               callback :: AgentCompletionCallback
               callback result = do
                 registerCompletedAgentResult runtime (crSubagentId result) result
+                forM_ (crChildSession result) $ \cs ->
+                  forM_ (aswOnSubagentSettle wiring) ($ cs)
                 globalLogIO DebugS (ls ("[handoff] completion registered: subagent=" <> subagentIdText (crSubagentId result)
                   <> " session=" <> maybe "none" sessionIdText (crChildSession result)))
+                -- WU-4: the handoff's caller is the parent session —
+                -- deliver the completion the same way background
+                -- children do: append to the caller's sidecar (drained
+                -- at the parent's next turn start) and wake an idle
+                -- parent. Pre-WU-4 the result was registered but never
+                -- delivered: the parent never saw the handoff finish.
+                appendCompletionToSidecar (aswPaths wiring) parentSid (completionMessage result)
+                globalLogIO DebugS (ls ("[handoff] completion appended to sidecar: subagent=" <> subagentIdText (crSubagentId result)
+                  <> " parentSid=" <> sessionIdText parentSid
+                  <> " childSession=" <> maybe "none" sessionIdText (crChildSession result)
+                  <> " messageChars=" <> T.pack (show (T.length (completionMessage result)))))
+                globalLogIO DebugS (ls ("[handoff] firing onIdleCompletion hook: subagent=" <> subagentIdText (crSubagentId result)))
+                forM_ (aswOnIdleCompletion wiring) id
               spawnCb :: SpawnCallback
-              spawnCb sid def childSid =
-                registerRunningAgent runtime (adId def) sid childSid childSid 0
+              -- WU-4: register the SPAWNING session as the parent. The
+              -- session is a peer though, so it does not keep the caller
+              -- from going idle ('hasRunningChildren').
+              spawnCb sid def childSid tid = do
+                registerRunningPeer runtime (adId def) sid parentSid childSid 0 tid
+                forM_ (aswOnSubagentSpawn wiring) ($ childSid)
           eSpawnInfos <- liftIO (runDelegateAsync
                                    cfg
                                    (aswPauseFlag wiring)
@@ -970,7 +1154,8 @@ handleHandoff wiring handoffDeps v = do
                                                 (ahdWorker handoffDeps))
                                    callback
                                    spawnCb
-                                   (aswMintSession wiring))
+                                   (aswMintSession wiring)
+                                   (settleRecord (aswPaths wiring) parentSid))
           case eSpawnInfos of
             Left err -> pure (OpResult [TrpText err] True (object []))
             Right spawnInfos -> do
@@ -1009,6 +1194,23 @@ explicitHandoffRepo v = do
           Right bn  -> Right (Just (branchNameText bn))
   pure (mUrl, mBranch)
 
+-- | The optional @description@ field of a handoff: the new session's title.
+--
+-- This is the one piece of information only the caller has — what the session
+-- it is spawning is actually for — so it is an input rather than a config
+-- default. A global default title would name every handoff session the same
+-- thing, which reads worse than the agent's name as soon as there are three.
+--
+-- Blank (or absent) is 'Nothing': the session keeps the previous behaviour and
+-- is named after its agent. The title becomes 'smDescription' in the new
+-- session's @session.json@, which the sidebar, the chat header and @\/tab list@
+-- show ahead of the agent's name.
+handoffDescription :: Value -> Maybe Text
+handoffDescription v =
+  case T.strip <$> textFieldMaybe "description" v of
+    Just t | not (T.null t) -> Just t
+    _                       -> Nothing
+
 -- | Encode handoff 'SpawnInfo' as a text block for the model. Similar to
 -- 'encodeSpawnInfos' but with a handoff-specific message (no completion
 -- notification — the caller should use SESSION_GET to check the result).
@@ -1017,11 +1219,13 @@ explicitHandoffRepo v = do
 encodeHandoffSpawnInfos :: Maybe RepoSpec -> [SpawnInfo] -> Text
 encodeHandoffSpawnInfos _ [] = "(no handoff session spawned)"
 encodeHandoffSpawnInfos mRepo infos = T.intercalate "\n" (map renderOne infos)
-  <> "\n\nHandoff session(s) are running independently in the background.\
-  \ No completion notification will be delivered to you — the new session\
-  \ is a top-level peer, not a child. Use SESSION_GET with the session_id\
-  \ to read its transcript when needed, or AGENT_MANAGE action=status with\
-  \ the subagent_id to check its status."
+  -- Concatenated rather than written as a haskell string gap: this module
+  -- enables CPP (#372) and CPP's line splicing eats a gap's backslash-newline.
+  <> "\n\nHandoff session(s) are running independently in the background."
+  <> " No completion notification will be delivered to you — the new session"
+  <> " is a top-level peer, not a child. Use SESSION_GET with the session_id"
+  <> " to read its transcript when needed, or AGENT_MANAGE action=status with"
+  <> " the subagent_id to check its status."
   where
     renderOne si =
       subagentIdText (siSubagentId si) <> " | " <>
@@ -1139,6 +1343,10 @@ agentManageOp wiring handoffDeps = TrustedOpcode
           , fromText "repo" .= object
               [ "type" .= ("string" :: Text)
               , "description" .= ("Handoff only: git URL for the new session's repo (https://, http://, git://, ssh://, or git@host:path). Cloned into the new session's own workdir via SETUP_REPO before its first turn. Omit to inherit the calling session's repo." :: Text)
+              ]
+          , fromText "description" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("Handoff only: the new session's title — what it is working on, in 3-5 words (e.g. \"Setup repo step\", \"Machine SSH key\"). Becomes the tab title and the sidebar name; do not name the repository, which is already shown. Omit to name the session after its agent." :: Text)
               ]
           , fromText "branch" .= object
               [ "type" .= ("string" :: Text)
@@ -1272,6 +1480,24 @@ renderStatus = \case
   Interrupted  -> "interrupted"
   Crashed m    -> "crashed: " <> m
 
+-- | The stored result of a child that did NOT complete normally, if any —
+-- 'Nothing' for running children and for children whose exit reason was
+-- CerCompleted (no suffix is wanted on those lines).
+nonCompletionReason :: AgentInstance -> Maybe ChildResult
+nonCompletionReason i = case aiResult i of
+  Just r | crExitReason r /= CerCompleted -> Just r
+  _ -> Nothing
+
+-- | A one-word human rendering of a non-completion exit reason for the
+-- AGENT_INSTANCES line suffix.
+exitReasonText :: ChildExitReason -> Text
+exitReasonText = \case
+  CerCompleted     -> "completed"
+  CerError         -> "error"
+  CerMaxIterations -> "max-iterations"
+  CerTimeout       -> "timeout"
+  CerInterrupted   -> "interrupted"
+
 -- | Extract the @subagent_id@ string field from a JSON object.
 subagentIdField :: Value -> Maybe SubagentId
 subagentIdField v = do
@@ -1389,7 +1615,13 @@ encodeForegroundResults results = T.intercalate "\n\n" (map renderOne results)
             Nothing -> case crError r of
               Just e  -> "\nerror: " <> e
               Nothing -> ""
-      in header <> sessionLine <> summaryLine
+          -- #371: name what the child actually ran, on success and failure
+          -- alike, so the parent never has to guess which provider erred.
+          providerLine = case crProvider r of
+            Just cpi | not (T.null (renderChildProviderInfo cpi)) ->
+              " " <> renderChildProviderInfo cpi
+            _ -> ""
+      in header <> providerLine <> sessionLine <> summaryLine
 
 -- | Encode a 'ChildResult' as JSON for the 'orRecorded' payload.
 toJSONChildResult :: ChildResult -> Value
@@ -1400,6 +1632,11 @@ toJSONChildResult r = object
   , "summary"       .= crSummary r
   , "child_session" .= fmap sessionIdText (crChildSession r)
   , "duration_seconds" .= crDurationSeconds r
+    -- #371: name what the child actually ran. Secret-free by construction
+    -- (label, model, endpoint host only) — see 'ChildProviderInfo'.
+  , "provider"      .= (cpiLabel <$> crProvider r)
+  , "model"         .= (cpiModel =<< crProvider r)
+  , "endpoint_host" .= (cpiHost =<< crProvider r)
   ]
 
 -- | Build the user-role harness message appended to the parent's
@@ -1414,7 +1651,8 @@ completionMessage r =
       mSummary = crSummary r
       mChildSession = sessionIdText <$> crChildSession r
       exitReason = T.pack (show (crExitReason r))
-      header = "[subagent " <> sid <> " completed] status=" <> status
+      header = injectionMarker InCompletion <> sid <> " completed] status="
+                 <> status
                  <> " exit=" <> exitReason
       sessionLine = case mChildSession of
         Just cs -> " child_session=" <> cs
@@ -1424,5 +1662,34 @@ completionMessage r =
         Nothing -> case crError r of
           Just e  -> "\nerror: " <> e
           Nothing -> ""
-  in header <> sessionLine <> summaryLine
+      -- #371: identify the provider/model on BOTH paths. Without it a parent
+      -- receiving "provider error: stream timed out" has no idea WHICH
+      -- provider said so — in the incident behind #371 it assumed "Ollama"
+      -- meant a local daemon and started one on the operator's machine.
+      providerLine = case crProvider r of
+        Just cpi | not (T.null (renderChildProviderInfo cpi)) ->
+          " " <> renderChildProviderInfo cpi
+        _ -> ""
+  in header <> providerLine <> sessionLine <> summaryLine
      <> "\n\nIf you have already sent your final answer, reply with NO_REPLY."
+
+-- | Record how one sub-agent run ended, in the child's own durable record.
+--
+-- Called with the finished 'ChildResult' from the delegating fork, which is
+-- the only place that can distinguish a timeout from a kill: the child's own
+-- worker thread sees both as the same async exception. A handoff child is a
+-- top-level session of its own, so its record lives in its own directory; every
+-- other child's lives under the parent that started it.
+settleRecord :: SealPaths -> SessionId -> ChildResult -> IO ()
+settleRecord paths parentSid result =
+  case crChildSession result of
+    Nothing -> pure ()
+    Just childSid -> do
+      dir <- recordDir paths parentSid childSid
+      settleRunRecord dir (crStatus result) (crExitReason result)
+  where
+    -- Match where the worker wrote the spawn record: a nested child under its
+    -- parent, a top-level (handoff) child in its own session directory.
+    recordDir p parent child = do
+      nested <- doesDirectoryExist (agentSessionDir p parent child)
+      pure (if nested then agentSessionDir p parent child else sessionDir p child)

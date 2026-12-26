@@ -1,0 +1,389 @@
+html, body, #root { height: 100%; margin: 0; }
+.seal-app { height: 100%; }
+
+/* In a narrow window the top bar has two lines, as drawn: list button, brand and status on the first,
+   the menu and Jump to on the second. */
+.seal .topbar-line { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* On a phone the brand gives way, so the list button and the connection state stay whole. */
+.seal .topbar-line .brand { min-width: 0; overflow: hidden; white-space: nowrap; flex-shrink: 1; }
+.seal .topbar-line > :not(.brand) { flex-shrink: 0; }
+/* The status may shorten its words before anything runs past the edge; its full text stays in its label. */
+.seal .topbar-line > .push { flex-shrink: 1; min-width: 0; display: flex; justify-content: flex-end; }
+.seal .topbar-line .health { max-width: 100%; }
+
+/* The session page: the conversation column, and the files panel beside it. */
+.seal .session-split { flex: 1; min-height: 0; display: flex; }
+.seal .session-column { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+/* Under 800 px the page scrolls as one, and the files panel goes under the conversation at full width
+   (its own width is an inline style, hence the override). */
+.seal.is-slim .session-split, .seal.is-slim .session-column { flex: none; }
+.seal.is-slim .session-split { flex-direction: column; }
+.seal.is-slim .session-split > aside { width: auto !important; border-left: none !important; border-top: 1px solid var(--line); }
+
+/* List and editor of a settings or automation area. Under 800 px they are two steps; until the list
+   has loaded, the editor's loading or failure card (with Try again) stands under it. */
+.seal .steps { display: contents; }
+.seal.is-slim .steps.is-list > :not(.list) { display: none; }
+.seal.is-slim .steps.is-editor > .list { display: none; }
+.seal.is-slim .steps.is-list:has(> .list[data-loaded="false"]) > .editor { display: flex; }
+
+/* The browser draws a dialog's text in its own system colour (pure white in dark, black in light); the
+   design's dialogs are plain boxes in the theme's text colour. */
+.seal dialog { color: inherit; }
+/* The app's dialogs cover the window and draw the design's scrim themselves; the browser's own backdrop
+   would darken it a second time. */
+.seal dialog::backdrop { background: transparent; }
+
+/* A message box takes dropped files: while files are dragged over it, an outline says where they land. */
+.seal .composer { position: relative; }
+.seal .drop-zone { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center;
+  border: 2px dashed var(--acc); border-radius: 10px; background: var(--acc-soft); color: var(--acc-text); pointer-events: none; }
+/* An attached image in the transcript: a fixed-size thumbnail, so the row's height is known before it loads. */
+.seal .att-thumb { display: block; width: 160px; height: 120px; object-fit: cover; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); }
+/* A step row (tool steps, a decision) is drawn in the text colour; as a button it would take the browser's own. */
+.seal .step { color: var(--text); }
+/* A thumbnail opens the image large; on hover or focus a magnifier in its corner says so. */
+.seal .att-open { position: relative; display: block; border-radius: 8px; }
+.seal .att-zoom { position: absolute; right: 6px; bottom: 6px; display: flex; padding: 4px; border-radius: 4px;
+  background: var(--overlay); color: var(--text); border: 1px solid var(--line); opacity: 0; transition: opacity .12s; }
+.seal .att-open:is(:hover, :focus-visible) .att-zoom { opacity: 1; }
+/* The image viewer covers the window: a bar with the name and actions, the image as large as fits under
+   it. The backdrop is a button behind both, so a click beside the image closes the viewer. */
+.seal dialog.lightbox { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0;
+  padding: 0; border: 0; background: color-mix(in srgb, var(--sunken) 94%, transparent); display: flex; flex-direction: column;
+  overflow: hidden; overscroll-behavior: contain; }
+.seal dialog.lightbox:not([open]) { display: none; }
+html:has(dialog.lightbox[open]) { overflow: hidden; }
+.seal .lightbox-backdrop { position: absolute; inset: 0; border: 0; padding: 0; background: transparent; cursor: default; }
+.seal .lightbox-bar { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; padding: 8px 16px;
+  background: var(--overlay); border-bottom: 1px solid var(--line); }
+.seal .lightbox-stage { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+  gap: 12px; padding: 16px; pointer-events: none; }
+.seal .lightbox-stage > * { pointer-events: auto; }
+.seal .lightbox-image { min-width: 0; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 4px; background: var(--sunken); }
+.seal .lightbox-step { background: var(--overlay); padding: 0 12px; }
+/* The new-session page's one-off agent file: a box that takes a dropped file, or a chosen one. */
+.seal .file-drop { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; padding: 16px;
+  border: 2px dashed var(--line); border-radius: 10px; background: var(--sunken); text-align: center; }
+.seal .file-drop.is-over { border-color: var(--acc); background: var(--acc-soft); }
+
+/* An approval's tool input: as the gateway sent it, laid out, scrolling when long. */
+.seal .ask-input { margin: 0; max-height: 240px; overflow: auto; padding: 8px 12px; border-radius: 6px; background: var(--sunken); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The Files page: the list is wider than a settings list, so a name, its size and its time fit on one row.
+   An image is drawn fitted on a checkerboard, so transparent parts show as such; a click opens it large. */
+.seal .files .list { width: 360px; }
+.seal.is-slim .files .list { width: 100%; }
+.seal .files .lrow { color: var(--text); }
+.seal .files-image { display: flex; align-items: center; justify-content: center; align-self: flex-start; max-width: 100%; padding: 8px;
+  border: 1px solid var(--line); border-radius: 8px; cursor: zoom-in;
+  background: repeating-conic-gradient(var(--sunken) 0 25%, var(--surface) 0 50%) 0 0 / 16px 16px; }
+.seal .files-image img { display: block; max-width: 100%; max-height: calc(100vh - 240px); object-fit: contain; }
+.seal .files-markdown { max-width: 760px; }
+.seal .files-progress { width: 160px; accent-color: var(--acc); }
+.seal .files-warning { display: flex; align-items: flex-start; gap: 8px; padding: 8px 16px; background: var(--warn-soft); color: var(--warn);
+  border-bottom: 1px solid var(--line); font-weight: 600; }
+.seal .files-warning svg { flex-shrink: 0; margin-top: 2px; }
+.seal .files-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.seal .files .files-tree { width: 260px; }
+.seal.is-slim .files .files-tree { width: 100%; }
+.seal .files-tree-list { list-style: none; margin: 0; padding: 0; }
+.seal .files-tree-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; padding: 2px 12px 2px 8px; border: none;
+  background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.seal div.files-tree-row { cursor: default; color: var(--muted); }
+.seal a.files-tree-row:hover { background: var(--sunken); }
+.seal a.files-tree-row:focus-visible { outline-offset: -2px; }
+.seal .files-tree-row.is-active { background: var(--acc-soft); }
+.seal .files-tree-chevron { display: flex; transition: transform 120ms ease; }
+.seal.is-slim .steps:not(.is-tree) > .files-tree { display: none; }
+.seal.is-slim .steps.is-tree > :not(.files-tree) { display: none; }
+
+/* File text colours (core/files/highlight.ts names these variables). Each one reads at 4.5:1 or more on --sunken. */
+.seal-light {
+  --hl-foreground: var(--text); --hl-background: var(--sunken); --hl-token-comment: var(--faint); --hl-token-punctuation: var(--muted);
+  --hl-token-keyword: #B42344; --hl-token-string: #0A6146; --hl-token-constant: #0B5CAD; --hl-token-function: #7339C4;
+  --hl-token-type: var(--warn); --hl-token-parameter: #A3401A; --hl-token-string-expression: #19706F;
+  --hl-token-inserted: var(--ok); --hl-token-deleted: var(--bad); --hl-token-link: var(--acc-text);
+}
+.seal-dark {
+  --hl-foreground: var(--text); --hl-background: var(--sunken); --hl-token-comment: var(--faint); --hl-token-punctuation: var(--muted);
+  --hl-token-keyword: #FF7B8E; --hl-token-string: #7EDBA8; --hl-token-constant: #7CC4FF; --hl-token-function: #C8A6FF;
+  --hl-token-type: var(--warn); --hl-token-parameter: #FFA27A; --hl-token-string-expression: #6FD3D3;
+  --hl-token-inserted: var(--ok); --hl-token-deleted: var(--bad); --hl-token-link: var(--acc-text);
+}
+.seal .hl-i { font-style: italic; }
+.seal .hl-b { font-weight: 600; }
+.seal .hl-u { text-decoration: underline; }
+.seal .hl-s { text-decoration: line-through; }
+.seal .hl-u.hl-s { text-decoration: underline line-through; }
+/* A long file is drawn in blocks the browser lays out only when in sight; each is as wide as its longest line, so
+   paint containment never clips it, and find and select still reach every line. */
+.seal .hl-block { display: block; width: max-content; min-width: 100%; content-visibility: auto; }
+
+/* harness: the Harnesses group header is a button; a dead or stale harness row is dimmed. */
+.seal .harness-group { width: 100%; border: none; background: transparent; cursor: pointer; text-align: left; }
+.seal .harness-group > span:first-of-type { flex: 1; }
+/* A collapsible group heading (On hold) is a button, and .rail-group styles a
+   div: the UA button chrome (its own border, background and padding) has to be
+   cleared or the heading renders as a box apart from every other heading. Same
+   reset as .harness-group, which is the heading that already looked right. No
+   `font` shorthand here on purpose: it would reset the 12px uppercase size that
+   .rail-group sets, and UA button fonts are already beaten by that rule. */
+/* Longhands, not `border: none` + `border-top`: the shorthand sets
+   border-top-style to `none`, and a later `border-top` in the same block loses
+   to it (source order inside a declaration block does not re-enable the style).
+   That is why the heading kept rendering without its rule. */
+.seal button.rail-group { width: 100%; background: transparent; cursor: pointer; text-align: left;
+  border-style: none; border-width: 0; border-top-style: solid; border-top-width: 1px; border-color: var(--line); }
+.seal button.rail-group > span:first-of-type { flex: 1; }
+.seal .srow.harness-dim { opacity: 0.6; }
+
+/* The top bar's health is a link to the health page, styled like the button it was. */
+.seal a.health { text-decoration: none; }
+
+/* Files: rows are links; a file row's own Download sits over its right end; the download line spans the page. */
+.seal a.files-tree-row, .seal .files a.lrow { text-decoration: none; }
+.seal .files-row { position: relative; }
+/* The file list's columns: the name takes what is left; the size and the date are narrow, right-aligned columns. */
+.seal .files-size, .seal .files-date { flex-shrink: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.seal .files-size { width: 4.75em; }
+.seal .files-date { width: 4.75em; }
+.seal .files-row-end { position: absolute; right: 15px; top: 50%; transform: translateY(-50%); display: flex; }
+.seal .files-row-download { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; }
+.seal .files-body { flex: 1; min-height: 0; display: flex; }
+.seal.is-slim .files-body { flex: none; flex-direction: column; }
+.seal .files-download { min-height: 0; padding: 8px 24px; }
+.seal.is-slim .files-download { position: sticky; bottom: 0; padding: 8px 16px; }
+
+/* Shell: the access warning and Sign out in the top bar. */
+.seal .topbar-line > .push { gap: 8px; }
+.seal .topbar-line .access-off { flex-shrink: 1; min-width: 0; }
+.seal .access-off { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); font-size: 14px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; text-decoration: none; }
+.seal .access-off:hover { background: var(--raised); }
+/* Shell: the session list's footer (archived sessions, what each row shows) and a row's unread count. */
+.seal .rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; }
+.seal .row-fields { position: relative; }
+.seal .row-fields-panel { position: absolute; bottom: 100%; left: 0; right: 0; z-index: 5; margin-bottom: 4px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.15); max-height: 320px; overflow-y: auto; }
+.seal .row-field { display: flex; align-items: center; gap: 4px; padding: 0 4px 0 8px; min-height: 32px; font-size: 14px; }
+.seal .row-fields-rule { border: none; border-top: 1px solid var(--line); margin: 2px 8px; }
+.seal .srow-end { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
+
+/* The session-mark control: immediately left of the age, in the age's own line.
+   srow-end is a right-aligned column as wide as its widest mark, so a sibling
+   before it would sit one badge-width from the age on any row carrying a reply
+   count or a tab badge. srow-end-top is the nested row that fixes that.
+   Scoped to a.srow-end so HarnessRow's span.srow-end keeps its column rule. */
+.seal a.srow-end { align-items: flex-end; }
+.seal .srow-end-top { display: flex; align-items: baseline; gap: 8px; }
+.seal .srow-mark { position: relative; display: flex; align-self: stretch; }
+/* A bare glyph: the operator dropped the pill once they saw it sitting directly
+   above the tab badge. The 24 px width and the stretched hit area stay — they are
+   the tap target, and they keep the row's edges inside an anchor (no dead zone).
+   The chevron no longer has treatment to separate it from a group heading's, so
+   the two are told apart by position (inside a row's end column, not a heading). */
+.seal .srow-mark-btn { min-width: 24px; align-self: stretch; display: flex; align-items: center; justify-content: center;
+  padding: 0; border: none; border-radius: 6px; background: transparent; color: var(--faint); }
+.seal .srow:hover .srow-mark-btn, .seal .srow.is-active .srow-mark-btn, .seal .srow-mark-btn[aria-expanded="true"] { color: var(--muted); }
+.seal .srow-mark-btn[aria-disabled="true"] { opacity: 0.6; }
+.seal .srow-mark-panel { position: absolute; right: 0; top: 100%; z-index: 6; display: flex; flex-direction: column;
+  min-width: 132px; padding: 4px; background: var(--surface); border: 1px solid var(--control); border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%); overflow-y: auto; }
+.seal .srow-mark-panel[data-open-up] { top: auto; bottom: 100%; }
+.seal .srow-mark-item { text-align: left; padding: 6px 8px; border: none; border-radius: 6px; background: transparent;
+  color: var(--text); font-size: 13px; }
+.seal .srow-mark-item:hover, .seal .srow-mark-item:focus-visible { background: var(--sunken); }
+/* The Done / Abandoned label on a Recent row. Part of the row's accessible
+   name, not aria-hidden: hiding it would leave screen-reader users hearing
+   "Idle" for a finished session. */
+.seal .srow-mark-pill { font-size: 11px; line-height: 16px; padding: 0 5px; border-radius: 8px;
+  border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.seal .rail-notice { padding: 4px 8px; color: var(--bad, var(--muted)); }
+/* the reply count and the tab's character share the line under the age */
+.seal .srow-marks { display: flex; align-items: center; gap: 4px; }
+.seal .srow-count { min-width: 16px; height: 16px; padding: 0 5px; border-radius: 8px; background: var(--acc); color: var(--on-acc); font-size: 11px; line-height: 16px; font-weight: 600; text-align: center; }
+.seal .brand-version { font-weight: 400; letter-spacing: 0; color: var(--faint); }
+
+/* Transcript: the row a link leads to, a row's own tools, and an entry as recorded. */
+.seal .msg.is-target { outline: 2px solid var(--acc); outline-offset: 6px; border-radius: 4px; }
+/* The top of the session is the first thing in the scrolled content, so it sits above the first
+   message instead of lying over it, and scrolls up out of sight with everything else. It has no
+   background and no fixed height: it is a line of text in the column, not a band across it. */
+.seal .sessionstart { flex-shrink: 0; color: var(--faint); }
+/* A message from the person stands at the right edge of the reading column, as in a conversation
+   window; the agent's stay at the left. Only the block moves: its text still reads left to right,
+   and a note from Seal is not a message either side wrote, so it stays at the left. */
+.seal .msg.is-you { align-self: flex-end; }
+/* Another session's message (SESSION_SEND) stays at the left with the agent's: the
+   right edge is the operator's own. A quiet rule marks where it starts, so the
+   reader sees a different party speaking without the row shouting. */
+.seal .msg.is-session { align-self: flex-start; border-left: 2px solid var(--line); padding-left: 10px; }
+/* A session's message heads with the sender's name, which links to that session; the
+   session id is a tooltip on that link and one small button away, never the heading. */
+.seal .msg-sender { color: var(--muted); text-decoration: none; }
+.seal .msg-sender:hover { color: var(--text); text-decoration: underline; }
+.seal .msg-copy { padding: 0 4px; height: 16px; font-size: 10px; line-height: 16px;
+  color: var(--faint); opacity: .65; }
+.seal .msg:hover .msg-copy, .seal .msg-copy:focus-visible { opacity: 1; }
+/* A question asked in the transcript, and the answer the person gave to it. The answer was
+   written by them, so it stands at the far right of the reading column — the same edge their
+   own messages stand at. It is drawn inside the question's row, so the row reaches that edge;
+   the question's own lines keep the 720 px reading column at the left. */
+.seal .msg.is-asked { max-width: none; }
+.seal .msg.is-asked > :not(.is-mine) { max-width: 720px; }
+/* One part of a row that stands on the reader's own side without being a message:
+   the answer given to a question asked in the transcript. */
+.seal .msg.is-mine { align-self: flex-end; max-width: min(100%, 720px); }
+.seal .card-row.is-target { background: var(--acc-soft); }
+.seal .row-tools { display: inline-flex; align-items: center; gap: 2px; }
+.seal .row-tools .btn { color: var(--faint); }
+.seal dialog.rawjson { width: 960px; height: calc(100% - 64px); padding: 0; color: var(--text); }
+.seal dialog.rawjson:not([open]) { display: none; }
+.seal dialog.rawjson::backdrop { background: var(--scrim); }
+.seal .rawjson-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.seal .rawjson-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px; font-size: 13px; line-height: 20px; }
+.seal .tostart { position: absolute; z-index: 1; top: 16px; right: 32px; }
+.seal .tostart .btn { background: var(--surface); }
+.seal.is-narrow .tostart { top: 16px; right: 16px; }
+.seal.is-slim .tostart { position: sticky; top: 8px; align-self: flex-end; height: 0; overflow: visible; }
+.seal .rawjson-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The detail control: three digits on one scale, in one hairline box. The smallest thing
+   that still reads as a scale, because it shares the page head with the session's own
+   controls. The words that said which way is more detail are not drawn — the group's
+   description and each position's hint carry them — so this is a control, not a sentence.
+   Three 18 px digits on one 22 px line: 24 x 56 px in all — the house's `btn-xs` height, not a
+   height of its own, and the house's 4 px radius, which is what `btn-xs` and `tag` wear. */
+.seal .detail-scale { display: inline-flex; flex-shrink: 0; align-items: stretch; overflow: hidden;
+  height: 24px; border: 1px solid var(--control); border-radius: 4px; background: transparent; }
+.seal .detail-scale-btn { display: inline-flex; align-items: center; justify-content: center; width: 18px;
+  padding: 0; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--muted);
+  font: inherit; font-size: 12px; line-height: 22px; cursor: pointer; }
+/* The first digit wears no seam: the box's own left edge is the seam. */
+.seal .detail-scale-btn:first-of-type { border-left: 0; }
+.seal .detail-scale-btn:not([disabled]):is(:hover, .is-hover) { background: var(--raised); color: var(--text); }
+.seal .detail-scale-btn[aria-pressed='true'] { background: var(--acc-soft); color: var(--acc-text); font-weight: 600; }
+.seal .detail-scale-btn:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.seal .detail-scale-btn[disabled] { color: var(--faint); cursor: default; }
+
+/* session head and composer */
+.seal .title-pencil { all: unset; cursor: pointer; display: inline-flex; flex-shrink: 0; margin-left: 6px; padding: 2px; border-radius: 4px; color: var(--muted); }
+.seal .title-pencil:hover { color: var(--text); }
+.seal .title-pencil:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* New session: the model box's list, and the setup of a session with no messages yet. */
+.seal .model-box-list { z-index: 50; max-height: 320px; overflow-y: auto; padding: 4px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--overlay); box-shadow: 0 8px 24px rgba(15, 26, 46, 0.16); }
+.seal .model-box-heading { padding: 8px 8px 4px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--muted); }
+.seal .model-box-option { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; font-size: 14px; line-height: 20px;
+  color: var(--text); cursor: pointer; }
+.seal .model-box-option[aria-selected='true'] { font-weight: 600; }
+.seal .model-box-option.is-active { background: var(--raised); }
+.seal .empty-setup { width: 100%; max-width: 480px; margin: 0 auto; text-align: left; }
+
+/* Setup: a finished step in the rail opens that step again. */
+.seal .onb-step-link { display: block; padding: 0; border: 0; background: none; font: inherit; color: var(--text); cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+.seal .onb-step-link:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* Settings › Agents and Skills: foldable group headings in the list, and the tool ticks of the agent form. */
+.seal button.list-group { display: flex; align-items: center; gap: 6px; width: 100%; padding: 12px 16px 4px; border: 0;
+  background: none; font: inherit; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--faint); text-align: left; cursor: pointer; }
+.seal button.list-group:hover { color: var(--text); }
+
+/* The Settings menu's group headings (Connections, Security, Sessions, ...) name the
+   items under them, so they are read first: the house heading size (16 px, weight 600)
+   above the 14 px items. `seal.css` draws `.subnav-group` at 12 px, smaller than the
+   items it heads; that file holds the design tokens and is not edited, so the size is
+   corrected here. The colour is the items' own `--muted`, so hierarchy comes from size
+   and weight rather than from shouting. */
+.seal .subnav-group { padding-top: 16px; font-size: 16px; line-height: 24px; font-weight: 600; color: var(--muted); }
+
+.seal .tool-ticks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 16px; max-height: 320px;
+  overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+
+/* Performance panel (Ctrl+Shift+P): fixed at the bottom right, above the page. */
+.seal .perf-panel { position: fixed; right: 12px; bottom: 12px; z-index: 1000; width: min(420px, calc(100vw - 32px)); max-height: 60vh; overflow: auto;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--overlay); color: var(--text);
+  box-shadow: 0 8px 24px rgba(15, 26, 46, 0.16); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 16px; }
+.seal .perf-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.seal .perf-title { font-weight: 600; color: var(--acc-text); }
+.seal .perf-empty { margin: 0; color: var(--muted); }
+.seal .perf-group { margin-bottom: 8px; }
+.seal .perf-group-label { margin: 0 0 2px; padding-bottom: 1px; border-bottom: 1px solid var(--line); font-size: 11px; font-weight: 600; color: var(--acc-text); }
+.seal .perf-group ul { margin: 0; padding: 0; list-style: none; }
+.seal .perf-op { display: flex; flex-direction: column; padding: 2px 0; }
+.seal .perf-name { color: var(--text); overflow-wrap: anywhere; }
+.seal .perf-nums { padding-left: 8px; color: var(--muted); }
+
+/* Shell: a tab's character in the session list, and how a chat channel writes to it. */
+.seal .srow-tab { min-width: 16px; height: 16px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted);
+  font-size: 11px; line-height: 14px; text-align: center; }
+.seal .chat-address { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
+
+/* shell: the session list while live updates are down */
+.seal .rail-asof { padding: 4px 8px 8px; margin: 0; }
+
+/* New session: repository box */
+.seal .repo-box-chevron { display: inline-flex; align-items: center; border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; }
+.seal .repo-box-chevron:disabled { cursor: default; }
+
+/* A steps row is one box in both states: the summary at its top, the steps below
+   it inside the same border, with no second frame and no rounded seam between. */
+.seal .step[data-steps-box] { display: flex; flex-direction: column; align-items: stretch; gap: 0; padding: 0; min-height: 0; overflow: hidden; }
+.seal .step-summary { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.seal .step-summary:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+/* The list is part of the box, not a card of its own: no frame, no rounding. */
+.seal .step[data-steps-box] ul[aria-label="Steps"] { border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; overflow: visible; }
+
+/* A turn's work line: the one control standing in for everything the turn did.
+   `qrow-text` (seal.css) already gives it the faint, borderless, ellipsised one-line
+   treatment and its hover/press states; these are the properties it does not set.
+   `align-self:flex-start` and `width:fit-content` are NOT optional: the row is a
+   stretched item in the transcript's column flex, so without them the hover fill
+   would become a full-width band. One rule, and no font, colour, padding or margin. */
+/* It wears the transcript's own box (`step`, seal.css: bordered, rounded, on the surface)
+   so its chevron sits in the same column as a thinking box's, which is what the bare
+   one-line control it replaced did not do: that one sat at the column edge, a little
+   faint, reading as a stray label rather than as a row. Everything below is only what
+   `step` does not set — never a border, radius or background of its own, and the same 12 px
+   padding, so the chevron sits in the thinking boxes' own column.
+   `align-self:flex-start` and `width:fit-content` are NOT optional: the row is a
+   stretched item in the transcript's column flex, so without them the box would run the
+   full width of the reading column. */
+/* No `min-height` here: `step` sets 32 and this box must be that box. An earlier version set
+   28, so the row wore the frame but not the height — chevrons aligned, edges did not. */
+.seal .turn-work { align-self: flex-start; width: fit-content; max-width: 100%;
+  padding: 0 12px; color: var(--faint); font-size: 12px; line-height: 16px; text-align: left; cursor: pointer; }
+.seal .turn-work:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+
+/* Your own message: the label line it used to wear is gone, so what that line carried ends
+   the message instead — the time, then the row's tools, right-justified after the text.
+   The first child takes the free width, which is what sends them to the far edge; without
+   it the tools would sit against the words. */
+.seal .msg-foot { display: flex; align-items: baseline; gap: 8px; min-height: 16px;
+  font-size: 12px; line-height: 16px; color: var(--faint); }
+.seal .msg-foot > :first-child { margin-left: auto; }
+
+/* The status bar's tool-call counts: one group so the bar's own 16px gap does
+   not fall between the label, the check and the cross. The counts are tight
+   beside their icons, and the group stays together when the bar wraps. */
+.seal .statusbar .tally-group { display: inline-flex; align-items: center; white-space: nowrap; }
+.seal .statusbar .tally { display: inline-flex; align-items: center; gap: 4px; }
+.seal .statusbar .tally-label { color: var(--faint); margin-right: 6px; }
+/* The comma belongs to the count before it, so only the space after it. */
+.seal .statusbar .tally-sep { margin-right: 4px; }
+
+/* The Sub-agents tally: a dot and a number per counter, in a fixed order, with
+   zero-count counters simply not drawn. The dot is decorative — the number and
+   the word are the accessible name, so colour never carries the meaning. */
+.seal .agent-tally { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.seal .agent-tally-count { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
+.seal .agent-tally-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+/* A sub-agent row is a fixed height whatever its state, so the list does not
+   jump as agents start and finish. */
+.seal .agent-row { flex-shrink: 0; }
+.seal .agent-row.is-openable:hover { background: var(--raised); }
+.seal .agent-row .lrow:hover { text-decoration: underline; }
+.seal .agent-row .lrow:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }

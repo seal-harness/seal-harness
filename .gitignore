@@ -1,14 +1,19 @@
+test-results/
+playwright-report/
 result
+result-tests
 result-static
 *.o
 *.hi
 *.swp
 dist-newstyle/
+dist-hardened/
 .superpowers/
 .codegraph/
 # Frontend build artifacts
 node_modules
 frontend/dist/
+frontend/*.tsbuildinfo
 # Docs site build output (site/README.md)
 site/dist/
 # BEADS working state (the plan docs under docs/superpowers/plans/ are tracked)
@@ -21,6 +26,7 @@ site/dist/
 
 # Stray session dirs from test runs (shouldn't be created, but safety net)
 sessions/
+!frontend/src/core/sessions/
 workdirs/
 *.log
 
@@ -31,6 +37,9 @@ currently-running.txt
 # Playwright artifacts
 frontend/test-results/
 frontend/playwright-report/
+
+# Frontend coverage report (npm run coverage)
+frontend/coverage/
 
 # Release tarballs produced by scripts/package-release.sh
 /seal-*.tar.gz

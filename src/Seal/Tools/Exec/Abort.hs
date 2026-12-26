@@ -31,6 +31,9 @@ module Seal.Tools.Exec.Abort
   , isAborted
   , setAbort
   , clearAbort
+  , stopCount
+  , acceptedAfterStops
+  , beginTurn
   , waitForAbort
   , SessionAbortRegistry
   , newSessionAbortRegistry
@@ -42,7 +45,7 @@ module Seal.Tools.Exec.Abort
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM
   ( TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar )
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -52,7 +55,22 @@ import Seal.Core.Types (SessionId)
 -- | A session-scoped abort flag. Set by the channel/user to cancel
 -- in-flight tool calls. Checked by the dispatch wrapper during the
 -- three-way race. The constructor is NOT exported (Blocker Resolution #6).
-newtype AbortFlag = AbortFlag (IORef Bool)
+--
+-- Besides the flag itself it counts how many times it was set, so a turn
+-- can tell whether a Stop arrived after its message was accepted (see
+-- 'acceptedAfterStops' and 'beginTurn').
+data AbortFlag = AbortFlag
+  { afState      :: !(IORef AbortState)
+  , afAcceptedAt :: !(Maybe Int)
+    -- ^ The stop count when this turn's message was accepted; 'Nothing'
+    -- for callers that don't track acceptance.
+  }
+
+-- | The flag and the number of times it has been set.
+data AbortState = AbortState
+  { asSet   :: !Bool
+  , asStops :: !Int
+  }
 
 -- | Per-session abort registry (mirrors 'SessionLocks' at
 -- "Seal.Session.Lock"). Maps each 'SessionId' to its 'AbortFlag', lazily
@@ -64,19 +82,42 @@ newtype SessionAbortRegistry = SessionAbortRegistry (TVar (Map SessionId AbortFl
 
 -- | Build a fresh, non-aborted flag.
 newAbortFlag :: IO AbortFlag
-newAbortFlag = AbortFlag <$> newIORef False
+newAbortFlag = do
+  ref <- newIORef AbortState { asSet = False, asStops = 0 }
+  pure AbortFlag { afState = ref, afAcceptedAt = Nothing }
 
 -- | Check whether the flag has been set.
 isAborted :: AbortFlag -> IO Bool
-isAborted (AbortFlag ref) = readIORef ref
+isAborted flag = asSet <$> readIORef (afState flag)
 
--- | Set the abort flag (idempotent).
+-- | Set the abort flag and count the stop.
 setAbort :: AbortFlag -> IO ()
-setAbort (AbortFlag ref) = writeIORef ref True
+setAbort flag = atomicModifyIORef' (afState flag) $ \s ->
+  (s { asSet = True, asStops = asStops s + 1 }, ())
 
 -- | Clear the abort flag (idempotent; a no-op on a fresh flag).
 clearAbort :: AbortFlag -> IO ()
-clearAbort (AbortFlag ref) = writeIORef ref False
+clearAbort flag = atomicModifyIORef' (afState flag) $ \s -> (s { asSet = False }, ())
+
+-- | How many times the flag has been set so far. Read when a message is
+-- accepted, before its turn waits for the session.
+stopCount :: AbortFlag -> IO Int
+stopCount flag = asStops <$> readIORef (afState flag)
+
+-- | The same flag, seen by a turn whose message was accepted when
+-- 'stopCount' was @n@.
+acceptedAfterStops :: Int -> AbortFlag -> AbortFlag
+acceptedAfterStops n flag = flag { afAcceptedAt = Just n }
+
+-- | Called once when a turn starts. Clears the flag, unless a Stop arrived
+-- after the turn's message was accepted: then the flag is left set, so the
+-- turn ends as stopped instead of running. A turn whose acceptance isn't
+-- tracked always clears it.
+beginTurn :: AbortFlag -> IO ()
+beginTurn flag = atomicModifyIORef' (afState flag) $ \s ->
+  case afAcceptedAt flag of
+    Just n | asStops s > n -> (s { asSet = True }, ())
+    _                      -> (s { asSet = False }, ())
 
 -- | Poll 'isAborted' every @pollMicros@ microseconds. Returns 'True' as
 -- soon as the flag is set. Used as the third participant in the three-way

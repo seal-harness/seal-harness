@@ -26,7 +26,7 @@ makeFakeCaps :: [Text] -> IO (FakeCaps, ChannelCaps)
 makeFakeCaps inputs = do
   sentRef  <- newIORef []
   inputRef <- newIORef inputs
-  let popPrompt (AskPrompt _ _) = popQueue inputRef
+  let popPrompt AskPrompt{} = popQueue inputRef
       popSecret _prompt = popQueue inputRef
       caps = def
         { ccSend         = \t -> modifyIORef sentRef (t :)

@@ -25,7 +25,7 @@ module Seal.Agent.Runtime.Registry
   , newAgentRuntime
   , startAgent
   , registerRunningAgent
-  , registerCompletedAgent
+  , registerRunningPeer
   , registerCompletedAgentResult
   , stopAgent
   , interruptAgent
@@ -33,6 +33,7 @@ module Seal.Agent.Runtime.Registry
   , agentStatus
   , agentInstanceBySubagentId
   , hasRunningChildren
+  , isRunningPeer
   ) where
 
 import Control.Concurrent
@@ -83,6 +84,9 @@ data AgentInstance = AgentInstance
     -- running, 'Just' after completion). Populated by
     -- 'registerCompletedAgentResult'. Allows 'AGENT_STATUS' to return
     -- summary + child_session + exit_reason after the child finishes.
+  , aiPeer       :: Bool
+    -- ^ A handoff session: spawned by 'aiParentSession' but a top-level
+    -- session of its own, so it never keeps that session busy.
   } deriving stock (Eq, Show)
 
 -- | The STM-backed registry of running instances, keyed by 'SubagentId'. No
@@ -102,7 +106,7 @@ hasRunningChildren :: AgentRuntime -> SessionId -> IO Bool
 hasRunningChildren (AgentRuntime tv) parentSid = do
   insts <- readTVarIO tv
   let allInsts = Map.elems insts
-      matching = filter (\i -> aiParentSession i == parentSid) allInsts
+      matching = filter (\i -> aiParentSession i == parentSid && not (aiPeer i)) allInsts
       running = filter (isRunning . aiStatus) matching
       result = not (null running)
   globalLogIO DebugS (ls ("[idle-diag] hasRunningChildren: sid=" <> sessionIdText parentSid
@@ -117,6 +121,12 @@ hasRunningChildren (AgentRuntime tv) parentSid = do
     isRunning Running  = True
     isRunning _        = False
     statusText s = T.pack (show s)
+
+-- | Whether a session is a handoff session whose run has not ended.
+isRunningPeer :: AgentRuntime -> SessionId -> IO Bool
+isRunningPeer (AgentRuntime tv) sid =
+  any (\i -> aiPeer i && aiSession i == sid && aiStatus i `elem` [Starting, Running])
+    . Map.elems <$> readTVarIO tv
 
 -- | Start a new agent instance bound to the given def id + fresh session +
 -- subagent id. The worker action is forked; its 'ThreadId' is recorded.
@@ -142,7 +152,7 @@ startAgent (AgentRuntime tv) aid subagentId parentSession session depth worker =
     if Map.member subagentId insts
       then pure Nothing  -- lost the race; shouldn't happen with random ids
       else do
-        let inst = AgentInstance aid subagentId session Running tid depth parentSession Nothing
+        let inst = AgentInstance aid subagentId session Running tid depth parentSession Nothing False
         writeTVar tv (Map.insert subagentId inst insts)
         pure (Just inst)
   case mInst of
@@ -162,10 +172,19 @@ startAgent (AgentRuntime tv) aid subagentId parentSession session depth worker =
 -- correct thread. Idempotent: re-registering overwrites.
 registerRunningAgent
   :: AgentRuntime -> AgentDefId -> SubagentId -> SessionId -> SessionId -> Int -> ThreadId -> IO ()
-registerRunningAgent (AgentRuntime tv) aid subagentId parentSession session depth tid =
+registerRunningAgent = registerRunning False
+
+-- | 'registerRunningAgent' for a handoff session ('aiPeer').
+registerRunningPeer
+  :: AgentRuntime -> AgentDefId -> SubagentId -> SessionId -> SessionId -> Int -> ThreadId -> IO ()
+registerRunningPeer = registerRunning True
+
+registerRunning
+  :: Bool -> AgentRuntime -> AgentDefId -> SubagentId -> SessionId -> SessionId -> Int -> ThreadId -> IO ()
+registerRunning peer (AgentRuntime tv) aid subagentId parentSession session depth tid =
   do
     atomically $ do
-      let inst = AgentInstance aid subagentId session Running tid depth parentSession Nothing
+      let inst = AgentInstance aid subagentId session Running tid depth parentSession Nothing peer
       modifyTVar' tv (Map.insert subagentId inst)
     -- Log outside STM (globalLogIO is IO). This is the critical registration
     -- point: if the bracket cleanup's hasRunningChildren check runs before
@@ -174,25 +193,6 @@ registerRunningAgent (AgentRuntime tv) aid subagentId parentSession session dept
       <> " parentSid=" <> sessionIdText parentSession
       <> " childSid=" <> sessionIdText session
       <> " depth=" <> T.pack (show depth)))
-
--- | Register a synchronously-completed child in the runtime registry. The
--- synchronous delegation model runs the worker to completion BEFORE this is
--- called (the 'ChildResult' payload IS the post-hoc record), so the instance
--- is recorded with status 'Stopped' (the child has already finished) and the
--- @ThreadId@ of the registering thread (the parent's). This makes the child
--- visible to 'AGENT_INSTANCES' / 'AGENT_STATUS' / 'AGENT_STOP' after the
--- synchronous run completes. 'AGENT_STOP' removes it; 'AGENT_INTERRUPT'
--- flips its status to 'Interrupted' (a no-op for an already-stopped child,
--- but harmless). Idempotent: re-registering the same subagent id overwrites
--- the prior entry (the second registration wins).
-registerCompletedAgent
-  :: AgentRuntime -> AgentDefId -> SubagentId -> SessionId -> SessionId -> Int -> IO ()
-registerCompletedAgent (AgentRuntime tv) aid subagentId parentSession session depth = do
-  tid <- myThreadId
-  atomically $ do
-    insts <- readTVar tv
-    let inst = AgentInstance aid subagentId session Stopped tid depth parentSession Nothing
-    writeTVar tv (Map.insert subagentId inst insts)
 
 -- | Register a completed async child's result in the runtime registry.
 -- Updates the existing entry's status to 'Stopped' (or 'Crashed' if the
@@ -210,16 +210,37 @@ registerCompletedAgentResult (AgentRuntime tv) subagentId result = do
     case Map.lookup subagentId insts of
       Nothing -> pure ()  -- resolve-error child never registered
       Just inst -> do
+        -- Truthful mapping (WU-3): a timed-out or user-interrupted child
+        -- is Interrupted, an errored child is Crashed; completions and
+        -- bounded non-completions are Stopped. Pre-WU-3 every
+        -- non-error outcome — including CsTimeout — collapsed to
+        -- Stopped, hiding the deadline hit from AGENT_INSTANCES and the
+        -- operator log.
         let newStatus = case crStatus result of
-              CsError -> Crashed (fromMaybe "unknown error" (crError result))
-              _       -> Stopped
+              CsError      -> Crashed (fromMaybe "unknown error" (crError result))
+              CsTimeout    -> Interrupted
+              CsInterrupted -> Interrupted
+              CsCompleted  -> Stopped
+              CsFailed     -> Stopped
             inst' = inst { aiStatus = newStatus, aiResult = Just result, aiThreadId = tid }
         writeTVar tv (Map.insert subagentId inst' insts)
   -- Log outside STM. If this fires before registerRunningAgent (the race
   -- the in-fork spawnCallback was meant to fix), this is a no-op and the
   -- log will show the child was never registered.
   globalLogIO DebugS (ls ("[idle-diag] registerCompletedAgentResult: subagent=" <> subagentIdText subagentId
-    <> " newStatus=" <> (case crStatus result of CsError -> "Crashed"; _ -> "Stopped")))
+    <> " status=" <> statusKindText (crStatus result)
+    <> " exit_reason=" <> T.pack (show (crExitReason result))))
+
+-- | The wire-level status name for logging — the real 'ChildStatus', not
+-- a collapsed registry display state. Keeps the operator log truthful:
+-- a timed-out child logs @status=cs_timeout@, not @Stopped@.
+statusKindText :: ChildStatus -> Text
+statusKindText = \case
+  CsCompleted   -> "cs_completed"
+  CsFailed      -> "cs_failed"
+  CsTimeout     -> "cs_timeout"
+  CsInterrupted -> "cs_interrupted"
+  CsError       -> "cs_error"
 
 -- | Run the worker action, transitioning the instance to 'Crashed' on
 -- exception. A normal completion leaves the status as 'Running' until the

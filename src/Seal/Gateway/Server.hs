@@ -7,6 +7,8 @@
 module Seal.Gateway.Server
   ( gatewayApp
   , gatewayAppWithStream
+  , announceAccessChanges
+  , isAccessChange
   , requestTimingMiddleware
   , requestTimingMiddlewareWith
   , runGateway
@@ -21,10 +23,11 @@ import Data.Char (toLower)
 import Data.List (isPrefixOf)
 import Data.Map.Strict qualified as Map
 import Data.String (fromString)
+import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (diffUTCTime, getCurrentTime)
 import Katip (Severity (..), ls)
-import Network.HTTP.Types (status200, status404)
+import Network.HTTP.Types (Method, methodDelete, methodPost, methodPut, status200, status404, statusIsSuccessful)
 import Network.HTTP.Types qualified as HT (statusCode)
 import Network.HTTP.Types.Header (ResponseHeaders)
 import Network.Wai
@@ -39,10 +42,12 @@ import System.FilePath ((</>), takeExtension)
 import Seal.Gateway.AccessControl
   ( AccessControlHandle, accessControlMiddleware )
 import Seal.Gateway.API (apiApp, ApiDeps (..))
+import Seal.Gateway.Broadcast (broadcastChanged)
 import Seal.Gateway.Config (GatewayConfig (..), tlsEnabled)
 import Seal.Gateway.Embedded (embeddedAssets)
 import Seal.Gateway.Stream (StreamGuard, streamMiddleware)
 import Seal.Gateway.StreamBroker (StreamBroker)
+import Seal.Gateway.Types.Stream (ChangedArea (..))
 import Seal.Logging.Logger (SealLogger, logIO)
 import Seal.Security.Path
   ( PathError (..)
@@ -71,7 +76,31 @@ gatewayApp logger mAccess deps mStaticDir =
   where
     gatedApi = case mAccess of
       Nothing     -> apiApp deps
-      Just access -> accessControlMiddleware access (apiApp deps)
+      Just access -> announceAccessChanges (adBroker deps) (accessControlMiddleware access (apiApp deps))
+
+-- | Tell open pages that the passkeys changed after a request that changes
+-- them succeeds. The auth routes live in the access-control middleware,
+-- which has no broker, so the change is read off the response here: only a
+-- 2xx announces, so a refused or unauthenticated request sends nothing.
+announceAccessChanges :: Maybe StreamBroker -> Application -> Application
+announceAccessChanges mBroker inner req respond
+  | isAccessChange (requestMethod req) (pathInfo req) =
+      inner req $ \resp -> do
+        when (statusIsSuccessful (responseStatus resp)) $
+          broadcastChanged mBroker ChangedAccess
+        respond resp
+  | otherwise = inner req respond
+
+-- | The auth requests that change the passkeys or their use: renaming or
+-- removing one, adding one, and confirming with one (which records its use
+-- and can make a link to add another).
+isAccessChange :: Method -> [Text] -> Bool
+isAccessChange m = \case
+  ["api", "auth", "credentials", "verify"] -> m == methodPost
+  ["api", "auth", "credentials", "options"] -> False
+  ["api", "auth", "credentials", _]        -> m == methodPut || m == methodDelete
+  ["api", "auth", "enroll", "verify"]      -> m == methodPost
+  _                                        -> False
 
 -- | The assembled application WITH the WebSocket stream endpoint mounted
 -- on the same port.

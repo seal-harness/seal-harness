@@ -90,7 +90,14 @@ tagFirstText :: Text -> [ContentBlock] -> Maybe [ContentBlock]
 tagFirstText tag = go
   where
     go [] = Nothing
+    go blocks@(CbAttachment{} : _)
+      -- A message of attachments only still names its sender: the tag goes
+      -- after the attachments as its own text.
+      | not (any isText blocks) = Just (blocks <> [CbText tag])
     go (CbText t : rest)
       | tag `T.isPrefixOf` t = Just (CbText t : rest)
       | otherwise            = Just (CbText (tag <> " " <> t) : rest)
     go (b : rest) = (b :) <$> go rest
+    isText = \case
+      CbText _ -> True
+      _ -> False

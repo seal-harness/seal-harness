@@ -1,26 +1,80 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
 module Seal.Tools.Exec.LocalSpec (spec) where
 
+import Test.Hspec
+
+#if !defined(REMOTE_ONLY_UNTRUSTED)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, cancel, waitCatch)
+import Data.ByteString qualified as BS
 import Data.Either (isRight)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text qualified as T
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
 import System.Directory (doesFileExist, removeFile)
 import System.IO.Temp (withSystemTempDirectory)
-import Test.Hspec
 
 import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Tools.Args
   ( mkShellCommand, mkBinName, mkBinArg )
 import Seal.Tools.Exec.Local (mkLocalExecHandle)
 import Seal.Tools.Exec.Types (ExecError (..), LocalExecHandle (..))
+import Seal.Tools.Exec.Capture (ExecOutput (..), noCapture)
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), mkLocalUntrustedIO)
+import Seal.Tools.OutputLog (OutputSink (..))
+#endif
 
+#if defined(REMOTE_ONLY_UNTRUSTED)
+-- The hardened build omits 'Seal.Tools.Exec.Local' from exposed-modules, so
+-- there is no local executor to drive. The specs below assert real subprocess
+-- behaviour and cannot be made vacuous, so they compile out and this suite
+-- reports the omission instead of silently passing nothing.
+spec :: Spec
+spec = describe "Seal.Tools.Exec.Local (omitted from this build)" $
+  it "-f remote-only-untrusted omits the local executor" $
+    pendingWith "local executor absent from the hardened build"
+#else
 spec :: Spec
 spec = describe "Seal.Tools.Exec.Local" $ do
   let wsRoot = WorkspaceRoot "."
       h = mkLocalExecHandle wsRoot
+
+  describe "readBounded with non-UTF-8 process output" $ do
+    -- Regression: a command whose output is not valid UTF-8 (a binary file,
+    -- a Latin-1 log line, a truncated multibyte sequence) used to throw
+    -- out of 'readBounded' via the STRICT 'TE.decodeUtf8'. The throw is
+    -- deferred past the tool dispatch, so it surfaced later — inside the
+    -- transcript writer daemon, which it killed for the rest of the turn
+    -- bracket. The session then failed every subsequent turn with
+    -- "transcript writer daemon died during write" and looked hung.
+    -- 'readBounded' must decode leniently, like the rest of the codebase.
+    it "decodes 0xe8 (a lone continuation byte) instead of throwing" $ do
+      -- \350 is octal for 0xe8 — the exact byte that killed the writer.
+      cmd <- requireRight "fixture" (mkShellCommand "printf 'a\\350b'")
+      res <- lehExecShell h cmd Nothing
+      case res of
+        Right out -> do
+          -- The decodable ASCII around the bad byte survives.
+          out `shouldSatisfy` T.isInfixOf "a"
+          out `shouldSatisfy` T.isInfixOf "b"
+          -- And the bad byte became U+FFFD rather than an exception.
+          out `shouldSatisfy` T.isInfixOf "\xFFFD"
+        Left e -> expectationFailure ("expected lenient decode, got Left " ++ show e)
+
+    it "decodes an embedded NUL byte (raw binary passthrough) without throwing" $ do
+      cmd <- requireRight "fixture" (mkShellCommand "printf 'ftypisom\\000\\350x'")
+      res <- lehExecShell h cmd Nothing
+      case res of
+        Right out -> out `shouldSatisfy` T.isInfixOf "ftypisom"
+        Left e -> expectationFailure ("expected lenient decode, got Left " ++ show e)
+
+    it "still returns valid UTF-8 unchanged (multi-byte sequences intact)" $ do
+      cmd <- requireRight "fixture" (mkShellCommand "printf 'h\\303\\251llo'")
+      res <- lehExecShell h cmd Nothing
+      case res of
+        Right out -> out `shouldSatisfy` T.isInfixOf "h\233llo"
+        Left e -> expectationFailure ("expected Right, got Left " ++ show e)
 
   describe "lehExecShell (real /bin/sh -c)" $ do
     it "returns stdout on exit 0" $ do
@@ -97,7 +151,7 @@ spec = describe "Seal.Tools.Exec.Local" $ do
         -- so `pwd` must return the workdir, not the process cwd.
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
         cmd <- requireRight "fixture" (mkShellCommand "pwd")
-        res <- uioShellExec uio cmd Nothing
+        res <- uioShellExec uio Nothing cmd Nothing
         case res of
           Right out -> T.strip out `shouldBe` T.pack wd
           Left e    -> expectationFailure ("expected Right, got Left " ++ show e)
@@ -106,9 +160,9 @@ spec = describe "Seal.Tools.Exec.Local" $ do
       withSystemTempDirectory "seal-wsroot" $ \wd -> do
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
         bin <- requireRight "fixture" (mkBinName "pwd")
-        res <- uioBinExec uio bin [] Nothing
+        res <- uioBinExec uio Nothing noCapture bin [] Nothing
         case res of
-          Right out -> T.strip out `shouldBe` T.pack wd
+          Right out -> T.strip (eoInline out) `shouldBe` T.pack wd
           Left e    -> expectationFailure ("expected Right, got Left " ++ show e)
 
   describe "withManagedProcess (process-group killing)" $ do
@@ -128,7 +182,7 @@ spec = describe "Seal.Tools.Exec.Local" $ do
         let script = "echo $$ > " ++ marker ++ "; sleep 30"
         cmd <- requireRight "fixture" (mkShellCommand (T.pack script))
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
-        worker <- async (uioShellExec uio cmd Nothing)
+        worker <- async (uioShellExec uio Nothing cmd Nothing)
         -- Wait 200ms for the child to start + write the marker.
         threadDelay' 200_000
         -- Cancel the worker — this triggers the bracket cleanup which
@@ -158,7 +212,7 @@ spec = describe "Seal.Tools.Exec.Local" $ do
       start <- getCurrentTime
       cmd <- requireRight "fixture" (mkShellCommand "sleep 30")
       let uio = mkLocalUntrustedIO (WorkspaceRoot "/tmp")
-      worker <- async (uioShellExec uio cmd Nothing)
+      worker <- async (uioShellExec uio Nothing cmd Nothing)
       threadDelay' 200_000  -- let the sleep start
       cancel worker
       _ <- waitCatch worker
@@ -173,7 +227,7 @@ spec = describe "Seal.Tools.Exec.Local" $ do
       start <- getCurrentTime
       cmd <- requireRight "fixture" (mkShellCommand "true")
       let uio = mkLocalUntrustedIO (WorkspaceRoot "/tmp")
-      res <- uioShellExec uio cmd Nothing
+      res <- uioShellExec uio Nothing cmd Nothing
       end <- getCurrentTime
       res `shouldSatisfy` isRight
       diffUTCTime end start `shouldSatisfy` (< 2)
@@ -183,13 +237,30 @@ spec = describe "Seal.Tools.Exec.Local" $ do
         -- seq 1 100000 produces ~580KB of output — well over the 50KB cap.
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
         cmd <- requireRight "fixture" (mkShellCommand "seq 1 100000")
-        res <- uioShellExec uio cmd Nothing
+        res <- uioShellExec uio Nothing cmd Nothing
         case res of
           Right out -> do
             -- The output must be bounded + contain the truncation marker.
             T.length out `shouldSatisfy` (< 60000)  -- bounded (marker adds a few bytes)
             out `shouldSatisfy` T.isInfixOf "output truncated"
           Left e -> expectationFailure ("expected Right (bounded), got Left " ++ show e)
+
+
+    it "streams the complete 100KB output to the sink and keeps the capped head" $
+      withSystemTempDirectory "seal-sink" $ \wd -> do
+        let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
+        ref <- newIORef BS.empty
+        let sink = OutputSink (\chunk -> modifyIORef' ref (<> chunk))
+        cmd <- requireRight "fixture" (mkShellCommand "yes x | head -c 100000")
+        res <- uioShellExec uio (Just sink) cmd Nothing
+        bytes <- readIORef ref
+        BS.length bytes `shouldBe` 100000
+        BS.take 4 bytes `shouldBe` "x\nx\n"
+        case res of
+          Right out -> do
+            T.length out `shouldSatisfy` (< 51000)
+            out `shouldSatisfy` T.isInfixOf "output truncated"
+          Left e -> expectationFailure ("expected Right (streamed), got Left " ++ show e)
 
 requireRight :: String -> Either a b -> IO b
 requireRight _ (Right x) = pure x
@@ -205,3 +276,5 @@ threadDelay' = threadDelay
 when' :: Bool -> IO () -> IO ()
 when' True a = a
 when' False _ = pure ()
+
+#endif

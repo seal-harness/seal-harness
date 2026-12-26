@@ -5,10 +5,16 @@ import Data.Text (Text)
 import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime (..), fromGregorian, secondsToDiffTime)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
-import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
+import Control.Exception (try, IOException)
+import Data.Either (isLeft)
+import Data.Text qualified as T
+import System.FilePath (isRelative, makeRelative, normalise, splitDirectories, (</>))
 import Test.Hspec
+import Test.Hspec.QuickCheck (prop)
+import Test.QuickCheck (Gen, choose, counterexample, elements, forAll, vectorOf, (===))
 
+import Seal.Core.GroupName (isPlainGroupName)
 import Seal.Core.Types (mkSystemSessionId)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo, gitHasCommits)
 import Seal.Skills.Backend
@@ -36,6 +42,36 @@ mkSkill desc body = Skill
 
 spec :: Spec
 spec = describe "Seal.Skills.Backend" $ do
+  describe "skillPath (skill groups are plain names)" $ do
+    prop "a plain group resolves to a file one level under the root" $
+      forAll genPlainGroup $ \g ->
+        let root = "/store/skills"
+        in case skillPath root ((mkSkill "d" "b") { skGroup = Just g }) of
+             Right p -> underRoot root p === Just [T.unpack g, "s1.md"]
+             Left e -> counterexample (T.unpack e) False
+
+    prop "any group either resolves under the root or is refused" $
+      forAll genAnyGroup $ \g ->
+        let root = "/store/skills"
+            g' = T.strip g
+        in case skillPath root ((mkSkill "d" "b") { skGroup = Just g }) of
+             Right p -> (T.null g' || isPlainGroupName g') && maybe False (not . null) (underRoot root p)
+             Left _ -> not (T.null g') && not (isPlainGroupName g')
+
+    it "refuses groups that are not plain names" $
+      mapM_ (\g -> (g, isLeft (skillPath "/store/skills" ((mkSkill "d" "b") { skGroup = Just g }))) `shouldBe` (g, True))
+        ["..", "../x", "../../x", "/abs", "a/b", "a\\b", ".hidden"]
+
+    it "writing a skill whose group is not a plain name fails and writes nothing" $
+      withSystemTempDirectory "seal-skill-group" $ \root -> do
+        let cfgRoot = root </> "config"
+            skillsDir = cfgRoot </> "skills"
+        ensureConfigRepo cfgRoot
+        backend <- markdownSkillBackend skillsDir (openConfigRepo cfgRoot)
+        r <- try (sbCreate backend ((mkSkill "d" "b") { skGroup = Just "../outside" })) :: IO (Either IOException ())
+        r `shouldSatisfy` isLeft
+        doesFileExist (cfgRoot </> "outside" </> "s1.md") `shouldReturn` False
+
   describe "encodeSkill / decodeSkill" $ do
     it "round-trips a skill" $ do
       let s = mkSkill "greeting skill" "say hello warmly"
@@ -323,6 +359,24 @@ spec = describe "Seal.Skills.Backend" $ do
           Just s -> skDescription s `shouldBe` "design greeting"
           Nothing -> expectationFailure "design/greet not found"
 
+    it "sbDelete removes only the named skill when groups share a name" $
+      withSystemTempDirectory "seal-skill" $ \root -> do
+        let cfgRoot = root </> "config"
+            skillsDir = cfgRoot </> "skills"
+            sidOf t = case mkSkillId t of Right i -> i; Left _ -> sampleSkillId
+            mk grp = (mkSkill "d" "b") { skId = sidOf "greet", skGroup = grp }
+            exists p = doesFileExist (skillsDir </> p)
+        ensureConfigRepo cfgRoot
+        backend <- markdownSkillBackend skillsDir (openConfigRepo cfgRoot)
+        mapM_ (sbCreate backend . mk) [Just "core", Just "design", Nothing]
+        -- A bare name shared by several files deletes nothing.
+        sbDelete backend (sidOf "greet")
+        mapM exists ["core/greet.md", "design/greet.md", "greet.md"] `shouldReturn` [True, True, True]
+        sbDelete backend (sidOf "user/core/greet")
+        mapM exists ["core/greet.md", "design/greet.md", "greet.md"] `shouldReturn` [False, True, True]
+        sbDelete backend (sidOf "user/greet")
+        mapM exists ["core/greet.md", "design/greet.md", "greet.md"] `shouldReturn` [False, True, False]
+
     it "sbRead with a bare id returns Nothing when the id is ambiguous" $
       withSystemTempDirectory "seal-skill" $ \root -> do
         let cfgRoot = root </> "config"
@@ -375,3 +429,24 @@ spec = describe "Seal.Skills.Backend" $ do
       -- Bare id is ambiguous — should return Nothing
       mBare <- sbRead backend (case mkSkillId "greet" of Right i -> i; Left _ -> sampleSkillId)
       mBare `shouldBe` Nothing
+
+-- | Plain group names (bounded): 1..12 characters.
+genPlainGroup :: Gen Text
+genPlainGroup = do
+  n <- choose (0, 11)
+  c <- elements (['a' .. 'z'] <> ['A' .. 'Z'] <> ['0' .. '9'] <> "_")
+  cs <- vectorOf n (elements (['a' .. 'z'] <> ['0' .. '9'] <> "_-"))
+  pure (T.pack (c : cs))
+
+-- | Arbitrary short groups, heavy on separators and dots.
+genAnyGroup :: Gen Text
+genAnyGroup = do
+  n <- choose (0, 8)
+  T.pack <$> vectorOf n (elements "ab-_./\\ ~")
+
+-- | The path's components below @root@, when the normalised path is under it.
+underRoot :: FilePath -> FilePath -> Maybe [FilePath]
+underRoot root p =
+  let rel = makeRelative root (normalise p)
+      parts = splitDirectories rel
+  in if isRelative rel && ".." `notElem` parts && rel /= normalise p then Just parts else Nothing

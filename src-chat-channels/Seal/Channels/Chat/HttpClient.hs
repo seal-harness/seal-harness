@@ -6,7 +6,14 @@
 module Seal.Channels.Chat.HttpClient
   ( -- * Send a message
     httpSend
+  , httpSendWithAttachments
   , sendBodyJson
+  , sendBodyJsonWithAttachments
+    -- * Attachments
+  , httpUploadAttachment
+  , encodeContentType
+  , AttachmentLimitsWire (..)
+  , httpGetAttachmentLimits
   , SendResult (..)
   , parseSendResult
     -- * Tabs
@@ -26,7 +33,6 @@ module Seal.Channels.Chat.HttpClient
   , setupRepoBody
   , httpGetRepos
   , httpGetTranscript
-  , httpStopSession
   , httpGetLists
     -- * Slash-command registry
   , httpGetCommands
@@ -34,7 +40,6 @@ module Seal.Channels.Chat.HttpClient
     -- * Questions (ASK_HUMAN)
   , httpAnswerQuestion
   , answerBodyJson
-  , httpCancelQuestion
   , httpGetQuestions
   , PendingQuestionJson (..)
     -- * Helpers
@@ -42,19 +47,23 @@ module Seal.Channels.Chat.HttpClient
   , parseErrorBody
   ) where
 
-import Control.Exception (try)
+import Control.Exception (handle, try)
 import Data.Aeson (Value, (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Lazy qualified as BL
+import Data.ByteString qualified as BS
 import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Network.HTTP.Client
   (Manager, Request (..), Response, HttpException, httpLbs,
    parseRequest, RequestBody (..), responseBody, responseStatus)
 import Network.HTTP.Types (Method, statusCode, methodPost, methodGet)
+import Network.HTTP.Types.URI (urlEncode)
+import Seal.Channels.Chat.Types (PendingAskKind (..), pendingAskKindFromText)
 import Seal.Gateway.Types.ChannelKind (channelKindToText)
 import Seal.Gateway.Types.Core (SessionId, sessionIdText)
 import Seal.Gateway.Types.MessageSource
@@ -107,9 +116,20 @@ data ListsJson = ListsJson
 httpSend
   :: Manager -> Text -> SessionId -> Maybe MessageSource -> Text
   -> IO (Either Text SendResult)
-httpSend mgr apiBase sid mSrc message = do
+httpSend = httpSendWithAttachments []
+
+-- | @POST /api/sessions/:id/send@ with uploaded attachment ids.
+--
+-- The ids name uploads the gateway already stored for this session; the
+-- gateway marks them sent with the turn. An empty list reproduces
+-- 'httpSend' byte for byte, because the @attachments@ key is then omitted
+-- rather than sent as @null@.
+httpSendWithAttachments
+  :: [Text] -> Manager -> Text -> SessionId -> Maybe MessageSource -> Text
+  -> IO (Either Text SendResult)
+httpSendWithAttachments ids mgr apiBase sid mSrc message = do
   let url = T.unpack apiBase <> "/sessions/" <> T.unpack (sessionIdText sid) <> "/send"
-  doRequest mgr url methodPost (Just (sendBodyJson mSrc message)) >>= \case
+  doRequest mgr url methodPost (Just (sendBodyJsonWithAttachments mSrc message ids)) >>= \case
     Left e -> pure (Left e)
     Right body -> pure (parseSendResult body)
 
@@ -126,6 +146,117 @@ sendBodyJson mSrc message = A.object $
          [ "channel" .= channelKindToText (msChannelKind ms) ]
          <> maybe [] (\u -> ["userId" .= userIdText u]) (msUserId ms)
          <> [ "conversationId" .= conversationIdText (msConversationId ms) ]
+
+-- | 'sendBodyJson' plus the ids of uploads already stored for this session.
+-- The key is omitted — never @null@ — when there are none, so a message
+-- without attachments is byte-identical to 'sendBodyJson'\'s output.
+sendBodyJsonWithAttachments :: Maybe MessageSource -> Text -> [Text] -> Value
+sendBodyJsonWithAttachments mSrc message ids =
+  case (sendBodyJson mSrc message, ids) of
+    (A.Object o, (_:_)) -> A.Object (KeyMap.insert (Key.fromText "attachments")
+                                      (A.toJSON ids) o)
+    (v, _) -> v
+
+-- | @POST /api/sessions/:id/attachments?name=…&uploadId=…@ — store one file in
+-- the session's working copy and return the attachment id.
+--
+-- The bytes are the raw request body. The file name is display data and goes
+-- in the query string (a header cannot carry every name); @contentType@ is
+-- only the DECLARED type — the gateway decides image-ness by sniffing the
+-- bytes, so a wrong claim is inert.
+--
+-- The whole call is wrapped in 'try': an invalid header value makes
+-- @http-client@ throw, and that throw happens inside the request path
+-- 'doRequest' reads, not under its 'try'. An exception here would kill the
+-- chat loop, so it is turned into 'Left' like any other failure.
+httpUploadAttachment
+  :: Manager -> Text -> SessionId -> Text -> Text -> BS.ByteString
+  -> IO (Either Text Text)
+httpUploadAttachment mgr apiBase sid name uploadId bytes =
+  handle (\e -> pure (Left ("upload failed: " <> T.pack (show (e :: HttpException))))) $ do
+    let url = T.unpack apiBase <> "/sessions/" <> T.unpack (sessionIdText sid)
+              <> "/attachments?name=" <> T.unpack (TE.decodeUtf8 (urlEncode True (TE.encodeUtf8 name)))
+              <> "&uploadId=" <> T.unpack (TE.decodeUtf8 (urlEncode True (TE.encodeUtf8 uploadId)))
+    eReq <- try (parseRequest url) :: IO (Either HttpException Request)
+    case eReq of
+      Left _ -> pure (Left "invalid upload URL")
+      Right req0 -> do
+        let req = req0
+              { method = methodPost
+              , requestBody = RequestBodyBS bytes
+              , requestHeaders = [("content-type", TE.encodeUtf8 (encodeContentType name))]
+              }
+        eResp <- try (httpLbs req mgr) :: IO (Either HttpException (Response BL.ByteString))
+        case eResp of
+          Left _ -> pure (Left "upload request failed")
+          Right resp
+            | statusCode (responseStatus resp) >= 200
+            , statusCode (responseStatus resp) <= 299 ->
+                pure (attachmentIdFrom (responseBody resp))
+            | otherwise -> pure (Left (parseErrorBody (statusCode (responseStatus resp))
+                                                      (responseBody resp)))
+
+-- | The header value sent with an upload's declared type.
+--
+-- Deliberately NOT the sender's string. A header value is parser input to
+-- @http-client@, and a CR/LF in it throws @InvalidHeader@ inside the request
+-- path — which is an exception on the chat loop's thread. This filters to
+-- printable ASCII, caps the length, and falls back to the opaque type.
+-- Never decides image-ness: the gateway sniffs the bytes.
+encodeContentType :: Text -> Text
+encodeContentType declared =
+  let base = T.toLower (T.strip (T.takeWhile (/= ';') declared))
+      ok c = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c `elem` (".+-/" :: String)
+      cleaned = T.take 100 (T.filter ok base)
+  in case T.splitOn "/" cleaned of
+       [ty, sub] | not (T.null ty), not (T.null sub) -> cleaned
+       _ -> "application/octet-stream"
+
+-- | The @attachmentId@ of an upload response.
+attachmentIdFrom :: BL.ByteString -> Either Text Text
+attachmentIdFrom body = case A.decode body :: Maybe Value of
+  Just (A.Object o) -> case asText =<< KeyMap.lookup (Key.fromText "attachmentId") o of
+    Just aid | not (T.null aid) -> Right aid
+    _ -> Left "upload response has no attachmentId"
+  _ -> Left "upload response is not a JSON object"
+
+-- | The attachment limits as the settings route reports them. 'alwMaxFileMb'
+-- is whole megabytes, so it is LOSSY: usable as an early pre-check, never as
+-- the enforcement point (the gateway enforces the real byte limit).
+data AttachmentLimitsWire = AttachmentLimitsWire
+  { alwMaxFileMb             :: !Int
+  , alwMaxFilesPerMessage    :: !Int
+  , alwMaxUnsentMbPerSession :: !Int
+  } deriving stock (Eq, Show)
+
+-- | @GET /api/settings/attachments@ — the operator's limits.
+--
+-- A failure is not fatal at the call site: without them the channel falls back
+-- to the built-in defaults and the gateway still refuses anything over the
+-- real limit. It only means an early refusal may be off by the operator's
+-- setting.
+httpGetAttachmentLimits :: Manager -> Text -> IO (Either Text AttachmentLimitsWire)
+httpGetAttachmentLimits mgr apiBase = do
+  let url = T.unpack apiBase <> "/settings/attachments"
+  doRequest mgr url methodGet Nothing >>= \case
+    Left e -> pure (Left e)
+    Right body -> pure (parseAttachmentLimits body)
+
+-- | Decode the settings response. Missing or non-numeric fields fall back to
+-- the built-in default for that field, so a settings route that one day grows
+-- a field does not break the channel.
+parseAttachmentLimits :: BL.ByteString -> Either Text AttachmentLimitsWire
+parseAttachmentLimits body = case A.decode body :: Maybe Value of
+  Just (A.Object o) -> Right AttachmentLimitsWire
+    { alwMaxFileMb = intOr 20 "maxFileMb" o
+    , alwMaxFilesPerMessage = intOr 10 "maxFilesPerMessage" o
+    , alwMaxUnsentMbPerSession = intOr 200 "maxUnsentMbPerSession" o
+    }
+  _ -> Left "failed to parse attachment limits"
+  where
+    intOr d k o = case KeyMap.lookup (Key.fromText k) o of
+      Just (A.Number n) | n >= 0 -> round n
+      _ -> d
 
 -- | @GET /api/tabs@ — list all tabs.
 httpGetTabs :: Manager -> Text -> IO (Either Text [TabJson])
@@ -220,21 +351,23 @@ httpRebindNew mgr apiBase sid body = do
 
 -- | The request body for @POST \/api\/sessions\/:id\/new@. Absent overrides
 -- are omitted entirely — never sent as JSON @null@.
-rebindBody :: Maybe Text -> Maybe Text -> Maybe Text -> Value
-rebindBody mProvider mModel mChannel = A.object (catMaybes
+rebindBody :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Value
+rebindBody mProvider mModel mChannel mMachine = A.object (catMaybes
   [ ("provider" .=) <$> mProvider
   , ("model" .=) <$> mModel
   , ("channel" .=) <$> mChannel
+  , ("machine" .=) <$> nonBlank mMachine
   ])
 
 -- | The request body for @POST \/api\/sessions\/new@ on the @\/new@ path
--- (no prior session): provider\/model overrides only. The gateway labels
--- such a session @"web"@.
-mintBody :: Maybe Text -> Maybe Text -> Maybe Text -> Value
-mintBody mProvider mModel mChannel = A.object (catMaybes
+-- (no prior session): provider\/model\/machine overrides only. The gateway
+-- labels such a session @"web"@.
+mintBody :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Value
+mintBody mProvider mModel mChannel mMachine = A.object (catMaybes
   [ ("provider" .=) <$> mProvider
   , ("model" .=) <$> mModel
   , ("channel" .=) <$> mChannel
+  , ("machine" .=) <$> nonBlank mMachine
   ])
 
 -- | The request body of @POST \/api\/sessions\/:id\/setup-repo@:
@@ -316,22 +449,15 @@ httpGetTranscript mgr apiBase sid = do
         Just vs -> pure (Right vs)
         Nothing -> pure (Left "failed to parse transcript JSON array")
 
--- | @POST /api/sessions/:id/stop@ — abort the session's in-flight turn.
-httpStopSession :: Manager -> Text -> SessionId -> IO (Either Text ())
-httpStopSession mgr apiBase sid = do
-  let url = T.unpack apiBase <> "/sessions/" <> T.unpack (sessionIdText sid) <> "/stop"
-  doRequest mgr url methodPost Nothing >>= \case
-    Left e -> pure (Left e)
-    Right _ -> pure (Right ())
-
 -- | @POST /api/sessions/:id/questions/:qid/answer@ — answer a pending
 -- ASK_HUMAN question (or the confirmation gate) with free text.
 --
 -- The body carries an @answer@ and nothing else: the server's parser rejects
 -- a body that carries both @answer@ and @scope@ with 400 ("ambiguous: send
 -- either {scope} or {answer}, not both", 'parseAnswerBody'). The
--- confirmation gate parses the text itself — @y@/@yes@ approve once,
--- anything else rejects — so one shape serves both ask kinds.
+-- confirmation gate accepts only explicit approval scope words ("allow
+-- once", "for session", "always", "reject") — other text is rejected with
+-- 400 so the caller can route it as a normal message.
 --
 -- The endpoint answers @200 {ok:true, accepted:<bool>}@; @accepted:false@
 -- means the question was already answered, cancelled, or unknown, which is
@@ -349,6 +475,10 @@ httpAnswerQuestion mgr apiBase sid qid answer = do
 -- to answer it later by plain text.
 data PendingQuestionJson = PendingQuestionJson
   { pqjId       :: !Text
+  , pqjKind     :: !PendingAskKind
+    -- ^ 'PakGate' for the confirmation gate (@kind: "gate"@); defaults to
+    -- 'PakAskHuman' when the server does not send the field (old
+    -- gateways) — see 'pendingAskKindFromText'.
   , pqjQuestion :: !Text
   , pqjOptions  :: ![Value]
     -- ^ The raw @options@ objects (@{label, description}@); kept as 'Value'
@@ -379,10 +509,11 @@ questionsFrom body =
     parseOne (A.Object o) = do
       qid <- lookupText "id" o
       let question = fromMaybe "" (lookupText "question" o)
+          kind = maybe PakAskHuman pendingAskKindFromText (lookupText "kind" o)
           opts = case KeyMap.lookup (Key.fromText "options") o of
             Just (A.Array os) -> foldr (:) [] os
             _                 -> []
-      pure (PendingQuestionJson qid question opts)
+      pure (PendingQuestionJson qid kind question opts)
     parseOne _ = Nothing
 
     lookupText k o = case KeyMap.lookup (Key.fromText k) o of
@@ -403,16 +534,6 @@ acceptedFrom body =
 -- Pure and exported so the wire shape is pinned by a test.
 answerBodyJson :: Text -> Value
 answerBodyJson answer = A.object ["answer" .= answer]
-
--- | @POST /api/sessions/:id/questions/:qid/cancel@ — cancel a pending
--- ASK_HUMAN question.
-httpCancelQuestion :: Manager -> Text -> SessionId -> Text -> IO (Either Text ())
-httpCancelQuestion mgr apiBase sid qid = do
-  let url = T.unpack apiBase <> "/sessions/" <> T.unpack (sessionIdText sid)
-            <> "/questions/" <> T.unpack qid <> "/cancel"
-  doRequest mgr url methodPost Nothing >>= \case
-    Left e -> pure (Left e)
-    Right _ -> pure (Right ())
 
 -- ---------------------------------------------------------------------------
 -- Helpers

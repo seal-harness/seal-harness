@@ -57,7 +57,7 @@ After writing a design document, you can request a review:
 | `@researcher-agent` | Codebase exploration and prior art research |
 | `@code-review-agent` | Internal code review before PR creation |
 | `@cto-agent` | Plan review and architectural guidance |
-| `@designer-agent` | UX, API design, and developer experience review |
+| `@designer-agent` | Visual design, UX, API design, and developer experience review |
 | `@product-manager-agent` | Use case validation and user benefit review |
 | `@security-auditor-agent` | Security vulnerability detection and OWASP compliance |
 | `@security-design-agent` | Security review of designs before implementation |

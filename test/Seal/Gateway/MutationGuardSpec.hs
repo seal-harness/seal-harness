@@ -69,6 +69,7 @@ stubCronStore = CronStore
   , csRecordRun = \_ _ -> error "cron store stub: csRecordRun"
   , csListRuns  = \_ _ -> error "cron store stub: csListRuns"
   , csUpdateRun = \_ _ -> error "cron store stub: csUpdateRun"
+  , csModify = \_ _ -> error "cron store stub: csModify"
   , csLock = error "cron store stub: csLock"
   }
 spec :: Spec
@@ -246,7 +247,7 @@ mkApp canonicalOrigin = do
     , adCanonicalOrigin = canonicalOrigin
     , adSetup = stubSetupDeps
     , adWsHealth = pure (StreamHealth "up" 8081)
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
     , adAbortReg = testAbortReg
     , adCronStore = stubCronStore
@@ -257,6 +258,8 @@ mkApp canonicalOrigin = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     }
 
 testAbortReg :: SessionAbortRegistry
@@ -272,5 +275,6 @@ fakeMeta =
         Right s -> s
         Left e  -> error ("test session id: " <> show e)
   in SessionMeta sid' "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True
-       Nothing Nothing
-       (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0)
+       Nothing Nothing Nothing
+       Nothing
+       (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False

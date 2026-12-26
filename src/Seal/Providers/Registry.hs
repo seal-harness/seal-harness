@@ -14,7 +14,10 @@ module Seal.Providers.Registry
   , parseProvider
   , validateProviderName
   , isProviderName
-  , providerTypeForName
+  , instanceKind
+  , instanceKindError
+  , resolvedKind
+  , kindLabel
   , vaultKeyName
   , vaultKeyNameForName
   , defaultModelFor
@@ -44,7 +47,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Network.HTTP.Client (Manager)
 
-import Seal.Config.File (RuntimeConfig (..), providerBaseUrl, providerDefaultModel)
+import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), providerBaseUrl, providerDefaultModel)
 import Seal.Core.Types (ModelId (..), ProviderId (..))
 import Seal.Providers.Anthropic
   ( OAuthSession (..), ensureFresh, mkAnthropic, mkAnthropicOAuth )
@@ -53,8 +56,10 @@ import Seal.Providers.Anthropic.OAuth
 import Seal.Providers.Class
   ( CompletionRequest, CompletionResponse, Provider (..), SomeProvider (..) )
 import Seal.Providers.Ollama (defaultOllamaBaseUrl, mkOllama, ollamaNeedsKey)
+import Seal.Providers.OllamaReadiness (OllamaHostKind (..), hostKindFor)
 import Seal.Providers.OpenRouter
-  ( defaultOpenRouterBaseUrl, mkOpenAICompatible, mkOpenRouter )
+  ( OpenRouter, defaultOpenRouterBaseUrl, mkOpenAICompatible, mkOpenRouter
+  , ollamaCloudKeyCheck, openRouterKeyCheck, withKeyCheck )
 import Seal.Security.Secrets (mkApiKey)
 import Seal.Security.Vault (VaultHandle (..))
 import Seal.Security.Vault.Age (VaultError (..))
@@ -143,11 +148,46 @@ isProviderName name =
   isJust (parseProvider name)
     || either (const False) (const True) (validateProviderName name)
 
--- | The implementation a name resolves to. An unknown (custom) name is an
--- OpenAI-compatible endpoint: that is the only provider type whose endpoint
--- and name are operator-supplied.
-providerTypeForName :: Text -> KnownProvider
-providerTypeForName name = fromMaybe OpenAICompatibleProvider (parseProvider name)
+-- | The implementation a provider name resolves to, or why it cannot be
+-- resolved.
+--
+-- A built-in name fixes its own kind, whatever its section says. A named
+-- (custom) instance reads @provider_type@ from its own section; absent means
+-- @openai-compatible@, which is the pre-existing meaning of a custom name.
+--
+-- A section key that fails 'validateProviderName' is refused rather than
+-- resolved: the grammar is what makes 'vaultKeyNameForName' injective
+-- (@my-endpoint@ and @my_endpoint@ would collide), so a hand-written
+-- @[providers.my_endpoint]@ must not reach it.
+instanceKind :: RuntimeConfig -> Text -> Either Text KnownProvider
+instanceKind cfg name = case parseProvider name of
+  Just kp -> Right kp
+  Nothing -> case validateProviderName name of
+    Left e -> Left e
+    Right () -> case T.strip <$> (pcProviderType =<< Map.lookup name (rcProviders cfg)) of
+      Nothing                     -> Right OpenAICompatibleProvider
+      Just t | t == "ollama"            -> Right OllamaProvider
+             | t == "openai-compatible" -> Right OpenAICompatibleProvider
+             | otherwise -> Left (instanceKindError name t)
+
+-- | The refusal a bad @provider_type@ produces: the key, the value, and the
+-- two values that work.
+instanceKindError :: Text -> Text -> Text
+instanceKindError name t =
+  "unknown provider_type \"" <> t <> "\" for provider \"" <> name
+    <> "\" — expected \"ollama\" or \"openai-compatible\""
+
+-- | The kind a Bool site should treat a name as. An unresolvable kind is
+-- @Nothing@: callers decide what that means, and none of them may turn it
+-- into a usable provider.
+resolvedKind :: RuntimeConfig -> Text -> Maybe KnownProvider
+resolvedKind cfg name = either (const Nothing) Just (instanceKind cfg name)
+
+-- | The kind's display label. An unresolvable kind is @\"unknown\"@ — never
+-- @openai-compatible@, which would make the frontend treat the row as a
+-- configured custom instance.
+kindLabel :: RuntimeConfig -> Text -> Text
+kindLabel cfg name = either (const "unknown") providerLabel (instanceKind cfg name)
 
 -- | The vault secret name under which this provider's API key is stored.
 vaultKeyName :: KnownProvider -> Text
@@ -192,13 +232,16 @@ resolveDefaultModel Nothing  lbl =
   maybe (defaultModelFor AnthropicProvider) defaultModelFor (parseProvider lbl)
 
 -- | The default model for a provider *name*: the configured value if given,
--- else the implementation's hardcoded default. Custom names are
--- OpenAI-compatible instances.
+-- else the implementation's hardcoded default for that name's kind
+-- ('instanceKind'). The configured default wins first, so the kind only
+-- decides an absent field.
 resolveDefaultModelForName :: RuntimeConfig -> Text -> ModelId
 resolveDefaultModelForName cfg name =
   case providerDefaultModel cfg name of
     Just m  -> ModelId m
-    Nothing -> defaultModelFor (providerTypeForName name)
+    Nothing -> case instanceKind cfg name of
+      Right kp -> defaultModelFor kp
+      Left _   -> defaultModelFor OpenAICompatibleProvider
 
 -- | Build a live provider. For Anthropic, stored OAuth tokens take precedence
 -- over an API key; a present-but-corrupt OAuth blob fails loudly (the user must
@@ -256,17 +299,24 @@ resolveProvider mvh mgr cfg OpenRouterProvider model _ =
       case eKey of
         Left e -> pure (Left (credErr OpenRouterProvider e))
         Right kb ->
-          pure (Right (SomeProvider (mkOpenRouter mgr (Just (mkApiKey kb)) baseUrl model)))
+          -- OpenRouter's model list answers without a key; its key
+          -- endpoint is what a test can trust.
+          pure (Right (SomeProvider (withKeyCheck (openRouterKeyCheck baseUrl)
+            (mkOpenRouter mgr (Just (mkApiKey kb)) baseUrl model))))
   where
     baseUrl = providerBaseUrlFor cfg OpenRouterProvider
 
 resolveProvider mvh mgr cfg OllamaCloudProvider model _ =
   -- Remote HTTPS endpoint, key required: no keyless mode (D5, D6). Reuses the
   -- shared OpenAI-compatible client. No readiness probe.
-  resolveOpenAICompatible mvh mgr
-    (providerLabel OllamaCloudProvider)
-    (providerBaseUrlFor cfg OllamaCloudProvider)
-    (vaultKeyName OllamaCloudProvider) model
+  -- Its model list answers without a key, so a test checks the key with
+  -- @POST /api/me@ as well.
+  fmap (SomeProvider . withKeyCheck (ollamaCloudKeyCheck baseUrl))
+    <$> resolveOpenAICompatibleClient mvh mgr
+      (providerLabel OllamaCloudProvider) baseUrl
+      (vaultKeyName OllamaCloudProvider) model
+  where
+    baseUrl = providerBaseUrlFor cfg OllamaCloudProvider
 
 resolveProvider mvh mgr cfg OpenAIProvider model _ =
   -- Built-in endpoint, key required. A [providers.openai] base_url still wins
@@ -293,9 +343,42 @@ resolveProviderByName
 resolveProviderByName mvh mgr cfg name model counter =
   case parseProvider name of
     Just kp -> resolveProvider mvh mgr cfg kp model counter
-    Nothing -> resolveOpenAICompatible mvh mgr name
-      (fromMaybe "" (providerBaseUrl cfg name))
-      (vaultKeyNameForName name) model
+    Nothing -> case instanceKind cfg name of
+      Left e                -> pure (Left e)
+      Right OllamaProvider  -> resolveOllamaInstance mvh mgr cfg name model counter
+      Right _               -> resolveOpenAICompatible mvh mgr name
+        (fromMaybe "" (providerBaseUrl cfg name))
+        (vaultKeyNameForName name) model
+
+-- | A named Ollama instance: its own section, its own vault key.
+--
+-- The vault is probed FIRST and a stored key is sent on ANY host
+-- ('withHeaders' puts it on the wire) — requirement Constraint 1: a key typed
+-- in the form is stored AND sent. Only with no key does the host decide: a
+-- cloud host is a Left, anything else is a keyless client. The cloud test is
+-- 'hostKindFor' (exact host), never 'ollamaNeedsKey' (a substring over the
+-- whole URL, which would treat http://ollama.com.attacker.tld as cloud and
+-- send it a vault key).
+resolveOllamaInstance
+  :: Maybe VaultHandle -> Manager -> RuntimeConfig -> Text -> ModelId
+  -> IORef Int -> IO (Either Text SomeProvider)
+resolveOllamaInstance mvh mgr cfg name model counter =
+  case providerBaseUrl cfg name of
+    Nothing -> pure (Left ("the Ollama provider \"" <> name
+                   <> "\" needs an address — set [providers." <> name
+                   <> "] base_url"))
+    Just baseUrl -> do
+      eKey <- case mvh of
+        Nothing -> pure (Left (VaultKeyNotFound (vaultKeyNameForName name)))
+        Just vh -> vhGet vh (vaultKeyNameForName name)
+      case (hostKindFor baseUrl == OhCloud, eKey) of
+        (True, Left _) ->
+          pure (Left ("Ollama Cloud needs an API key — run /vault setup then "
+                      <> "/provider add " <> name))
+        (_, Right kb) ->
+          Right . SomeProvider <$> mkOllama mgr baseUrl (Just (mkApiKey kb)) model counter
+        (False, Left _) ->
+          Right . SomeProvider <$> mkOllama mgr baseUrl Nothing model counter
 
 -- | The shared OpenAI-compatible resolution. No built-in endpoint: the
 -- operator names it. Fail closed rather than silently reaching out to
@@ -304,7 +387,14 @@ resolveProviderByName mvh mgr cfg name model counter =
 resolveOpenAICompatible
   :: Maybe VaultHandle -> Manager -> Text -> Text -> Text -> ModelId
   -> IO (Either Text SomeProvider)
-resolveOpenAICompatible mvh mgr name baseUrl keyName model
+resolveOpenAICompatible mvh mgr name baseUrl keyName model =
+  fmap SomeProvider <$> resolveOpenAICompatibleClient mvh mgr name baseUrl keyName model
+
+-- | 'resolveOpenAICompatible' before it is wrapped, so a caller can add to it.
+resolveOpenAICompatibleClient
+  :: Maybe VaultHandle -> Manager -> Text -> Text -> Text -> ModelId
+  -> IO (Either Text OpenRouter)
+resolveOpenAICompatibleClient mvh mgr name baseUrl keyName model
   | T.null baseUrl =
       pure (Left ("the OpenAI-compatible provider \"" <> name
         <> "\" needs a base URL — set [providers." <> name
@@ -321,8 +411,7 @@ resolveOpenAICompatible mvh mgr name baseUrl keyName model
           Right kb ->
             -- The same client OpenRouter uses: that protocol is the whole
             -- point of the generic option.
-            pure (Right (SomeProvider
-              (mkOpenAICompatible mgr (Just (mkApiKey kb)) baseUrl model)))
+            pure (Right (mkOpenAICompatible mgr (Just (mkApiKey kb)) baseUrl model))
 
 -- | The effective base URL for a provider: the configured
 -- @[providers.&lt;label&gt;] base_url@ when set, else that provider's own
@@ -456,10 +545,16 @@ configuredCustomProviderNames :: Maybe VaultHandle -> RuntimeConfig -> IO [Text]
 configuredCustomProviderNames mvh cfg =
   filterM isConfigured (customProviderNames cfg)
   where
-    isConfigured name = do
-      keyed <- hasVaultKey mvh (vaultKeyNameForName name)
-      pure (keyed && not (T.null
-        (fromMaybe "" (providerBaseUrl cfg name))))
+    isConfigured name = case instanceKind cfg name of
+      Left _ -> pure False
+      Right OllamaProvider ->
+        -- an Ollama instance needs an address and no key
+        pure (not (T.null (fromMaybe "" (providerBaseUrl cfg name))))
+      Right _ -> do
+        -- a generic instance needs BOTH halves
+        keyed <- hasVaultKey mvh (vaultKeyNameForName name)
+        pure (keyed && not (T.null
+          (fromMaybe "" (providerBaseUrl cfg name))))
 
 -- | Every configured provider, built-in and custom, as instance names.
 configuredProviderNames :: Maybe VaultHandle -> RuntimeConfig -> IO [Text]

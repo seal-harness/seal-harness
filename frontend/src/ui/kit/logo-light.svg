@@ -1,0 +1,51 @@
+<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none" role="img" aria-labelledby="sealPolarTitle">
+  <title id="sealPolarTitle">Seal Harness logo, Polar</title>
+  <defs>
+    <linearGradient id="plRing" x1="60" y1="60" x2="452" y2="452" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#A6D6F9"></stop>
+      <stop offset="1" stop-color="#4F8EF7"></stop>
+    </linearGradient>
+    <linearGradient id="plSky" x1="90" y1="70" x2="420" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#CBE6F8"></stop>
+      <stop offset="1" stop-color="#9CCBEA"></stop>
+    </linearGradient>
+    <linearGradient id="plBody" x1="150" y1="110" x2="330" y2="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"></stop>
+      <stop offset="1" stop-color="#EDF3FA"></stop>
+    </linearGradient>
+    <clipPath id="plClip">
+      <circle cx="256" cy="256" r="200"></circle>
+    </clipPath>
+  </defs>
+
+  <circle cx="256" cy="256" r="206" fill="url(#plSky)"></circle>
+
+  <g clip-path="url(#plClip)">
+    <path d="M56 304 L70 270 L96 238 L124 232 L150 264 L178 270 L196 304 Z" fill="#EAF4FC" stroke="#2F6FC4" stroke-opacity="0.6" stroke-width="3" stroke-linejoin="round"></path>
+    <path d="M96 238 L108 262 L150 264" stroke="#2F6FC4" stroke-opacity="0.45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
+    <path d="M388 304 L404 264 L432 246 L458 238 L474 254 L470 304 Z" fill="#EAF4FC" stroke="#2F6FC4" stroke-opacity="0.6" stroke-width="3" stroke-linejoin="round"></path>
+    <rect x="40" y="304" width="432" height="50" fill="#F4F9FD"></rect>
+    <rect x="40" y="354" width="432" height="28" fill="#D3E6F6"></rect>
+    <path d="M40 304 H472" stroke="#2F6FC4" stroke-opacity="0.7" stroke-width="3"></path>
+    <path d="M40 354 H472 M40 382 H472" stroke="#2F6FC4" stroke-opacity="0.6" stroke-width="3"></path>
+    <path d="M126 354 V382 M214 354 V382 M306 354 V382 M392 354 V382" stroke="#2F6FC4" stroke-opacity="0.5" stroke-width="3"></path>
+    <path d="M150 406 H206 M240 414 H322 M352 404 H384" stroke="#2F6FC4" stroke-opacity="0.5" stroke-width="3" stroke-linecap="round"></path>
+  </g>
+
+  <circle cx="256" cy="256" r="206" stroke="url(#plRing)" stroke-width="12"></circle>
+
+  <path d="M366 284 C392 298 412 316 420 332 C404 337 382 332 362 322 Z" fill="#E1EAF4" stroke="#1B2A4A" stroke-width="6" stroke-linejoin="round"></path>
+  <path d="M284 112 C300 90 350 82 378 104 C406 126 408 168 396 200 C404 240 400 290 372 314 C350 332 312 336 280 336 C240 338 190 332 150 322 C110 318 76 328 46 320 C36 314 46 302 64 298 C96 292 130 276 152 256 C190 222 236 208 258 172 C268 150 270 130 284 112 Z" fill="url(#plBody)" stroke="#1B2A4A" stroke-width="6" stroke-linejoin="round"></path>
+  <path d="M396 204 C402 240 398 288 372 312 C356 326 330 332 306 333 C330 300 330 250 356 226 C370 214 386 208 396 204 Z" fill="#CFDFF0"></path>
+  <path d="M70 318 C80 314 88 306 92 300 M58 314 C66 310 72 304 76 300" stroke="#1B2A4A" stroke-opacity="0.5" stroke-width="4" stroke-linecap="round"></path>
+  <path d="M258 296 C256 322 236 338 216 346 C208 351 214 360 228 360 C264 360 296 348 302 318 Z" fill="#F7FAFD"></path>
+  <path d="M258 296 C256 322 236 338 216 346 C208 351 214 360 228 360 C264 360 296 348 302 318" stroke="#1B2A4A" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"></path>
+
+  <circle cx="304" cy="148" r="11" fill="#0B1220"></circle>
+  <circle cx="364" cy="148" r="11" fill="#0B1220"></circle>
+  <circle cx="307.5" cy="144.5" r="3.5" fill="#FFFFFF"></circle>
+  <circle cx="367.5" cy="144.5" r="3.5" fill="#FFFFFF"></circle>
+  <path d="M323 163 C327 159 341 159 345 163 C343 171 337 175 334 175 C331 175 325 171 323 163 Z" fill="#0B1220"></path>
+  <path d="M334 175 V183 M334 183 C330 191 320 192 315 186 M334 183 C338 191 348 192 353 186" stroke="#0B1220" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"></path>
+  <path d="M308 176 L272 168 M308 183 L270 186 M310 190 L278 204 M360 176 L396 168 M360 183 L398 186 M358 190 L390 204" stroke="#5A6C88" stroke-width="2.5" stroke-linecap="round"></path>
+</svg>

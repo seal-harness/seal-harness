@@ -16,11 +16,94 @@ This skill automatically activates after a design document is created (typically
 
 1. **Product Manager Agent** - Use case validation and user benefit review
 2. **Architect Agent** - Technical architecture review
-3. **Designer Agent** - UX/API design quality review
+3. **Designer Agent** - Visual design, UX/API design quality review
 4. **Security Design Agent** - Security threat modeling and protection review
 5. **CTO Agent** - Codebase alignment and TDD readiness review
 
 All five must approve before proceeding to implementation.
+
+---
+
+## Requirements are the baseline (READ THIS FIRST)
+
+This gate validates a design **against a frozen requirements document**
+(`docs/superpowers/requirements/*-requirements.md`). Without that baseline the
+gate cannot distinguish "the design is wrong" from "that is someone else's bug"
+or "that is a feature nobody asked for", so every finding becomes a requirement
+by default. That failure mode is observed and expensive: a chat command reached
+11 revisions and a 1200-line spec for a ~200-line change, because ~9 of every 10
+findings were implementation detail or pre-existing defects and nothing could
+say so.
+
+**If no requirements document exists, stop and write one first** (load
+`requirements-capture`). Reviewing a design with no baseline is the defect this
+section exists to prevent.
+
+**This applies to Complex tasks.** A Simple task does not run this gate at all,
+so it needs no baseline: bug fixes, single-file changes and copy edits go
+through the normal PR flow. The complexity assessment from `start-task` decides
+which path applies — and the gate only ever sees work that already qualified as
+Complex, so a missing requirements doc here is a real omission, not a
+Simple-task byproduct.
+
+### Give reviewers the requirements as FIXED PREMISES
+
+Every reviewer prompt MUST include the requirements document and this
+instruction:
+
+> The requirements document is the frozen baseline. Do not reopen it. A finding
+> that contradicts a stated constraint or an out-of-scope item is a
+> **CONSTRAINT CORRECTION** — report it as such, not as a blocker. A finding that
+> would change user-facing behaviour is a **NEW REQUIREMENT** — report it for
+> human decision, not as a blocker.
+
+### Triage every finding into exactly one bucket
+
+The orchestrator — not the reviewer — assigns the bucket. A reviewer finding may
+**never** add scope on its own authority.
+
+| Bucket | Meaning | Action |
+| --- | --- | --- |
+| **IN SCOPE** | Violates a requirement, or fails to meet one | Fix the design |
+| **CONSTRAINT CORRECTION** | Reviewer lacked a premise the requirements state | Fix the reviewer prompt; design unchanged |
+| **PRE-EXISTING** | A real defect, but not this feature's | File an issue; one line in the design pointing at it |
+| **NEW REQUIREMENT** | Would change user-facing behaviour | **Human sign-off required. Default: decline.** |
+
+Report the triage as a table before revising:
+
+```markdown
+| # | Finding | Reviewer | Bucket | Action |
+|---|---------|----------|--------|--------|
+| 1 | /last 3 is ambiguous | PM | IN SCOPE | grammar note |
+| 2 | No rate limiting | Security | PRE-EXISTING | issue #NNN |
+| 3 | Cross-tab read | Security | CONSTRAINT CORRECTION | single-user premise |
+| 4 | Add a --json flag | Designer | NEW REQUIREMENT | declined (not requested) |
+```
+
+### Visual findings land in the same four buckets
+
+A visual finding is triaged exactly like any other. One example per bucket, so
+the orchestrator sees where each kind goes:
+
+| # | Finding | Reviewer | Bucket | Action |
+| --- | --- | --- | --- | --- |
+| 1 | Row subtitle and age use different leading | Designer | IN SCOPE | fix the design |
+| 2 | Reviewer called the token set undefined; the requirements fix the token set | Designer | CONSTRAINT CORRECTION | add the house table to the prompt |
+| 3 | Existing files view has a 3px row misalignment, unrelated to this feature | Designer | PRE-EXISTING | file an issue |
+| 4 | Redesign the settings screen while we are here | Designer | NEW REQUIREMENT | declined (not requested) |
+
+A **visual** finding may never add scope: a redesign of an unrelated shipped
+screen is bucket 4, default declined.
+
+Counts go in the gate summary. A round where most findings are NOT "IN SCOPE"
+means the prompt was wrong, not the design.
+
+### Proportionality check
+
+Before opening round N+1, ask: **is the design growing without the feature
+growing?** If a round produces only copy, ordering, or stale-reference fixes,
+the design is done — stop reviewing and implement. Three consecutive rounds of
+non-substantive findings is the signal; continuing past it is the failure.
 
 ---
 
@@ -249,12 +332,50 @@ Return JSON:
 You are the DESIGNER AGENT reviewing a design document.
 
 ## Your Task
-Review this design for UX, API design, and developer experience.
+Review this design for **visual design**, UX, API design, and developer
+experience. You own the visual review; no other reviewer does.
 
 ## Design Document
 <path>: {designDocPath}
 
+## Before you begin
+
+0. **The orchestrator captures first.** If the surface can be rendered, the
+   orchestrator invokes `visual-review` for the routes under review, subject to
+   that skill's capture allowlist (path-free app routes only; no `/files`, no
+   `/settings/secrets`, no `/settings/repositories`), with **no interaction and
+   no scripting**, writing to a per-session temp directory. It passes you image
+   paths. If no allowlisted route covers the surface, you are given prose only.
+1. Load `.agents/skills/start/rubrics/visual-design-rubric.md` — it carries the
+   criteria C0–C10, the severity rules, the evidence format and the silence rule.
+2. Run the eight passes from `.agents/agents/designer-agent/agent.md`. Each pass
+   produces an output line; a pass that finds nothing records
+   `PASS: <what was checked>`. Permitted outputs are `PASS`, `FINDING`, and
+   `not-checkable (basis: prose)`.
+3. Record a **`Basis:`** line — `prose` or `rendering`. It is mandatory.
+
 ## Review Criteria
+
+### 0. Visual Design (run first when a person looks at it)
+
+Ask: **does a person look at this?** If not, record `visual: does-not-apply` and
+review only the sections below.
+
+If yes, every visual finding must carry the rubric's four fields — Criterion,
+Element, Evidence (with a `file:line` citation), Problem — plus a Fix. A finding
+without an element and a citation is invalid.
+
+- [ ] C0–C10 met, or each failure filed under **exactly one** criterion
+- [ ] A surface described only behaviourally is reported as **silence**, not as
+      a wrong choice
+- [ ] All eleven C9 states enumerated: empty, loading, error, partial, disabled,
+      long-content, narrow-width, light, dark, focused, selected
+- [ ] House drift diffed against the Designer agent's house-language table
+- [ ] No more than 6 BLOCKING findings — past six, say "stop and redesign"
+
+**A visual violation is BLOCKING and returns NEEDS_REVISION on its own.** Do not
+defer appearance to a later "style pass": state whether the C0–C10 criteria are
+met at the point the work is called done.
 
 ### 1. API/Interface Design
 - [ ] APIs are intuitive and consistent with existing patterns

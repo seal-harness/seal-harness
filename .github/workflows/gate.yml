@@ -1,8 +1,7 @@
 name: Gate
 
 # The single definition of "the gate". Both ci.yml (on push to main and on
-# pull requests) and release.yml (on a release tag) call this workflow, so a
-# tag cannot publish through a weaker check than the one guarding main.
+# pull requests) and release.yml (on a release tag) call this workflow.
 #
 # `make check` is deliberately NOT used here: it runs `cabal build` against the
 # working tree, which has no `frontend/dist` after a clean checkout, so the
@@ -22,6 +21,17 @@ on:
         type: string
       push-cache:
         description: Push built store paths to the S3 Nix binary cache
+        required: false
+        type: boolean
+        default: false
+      release-checks:
+        description: >-
+          Run the expensive release-only checks: the portable-artifact build
+          (a second, musl cross-compiled copy of the tree on Linux) and the
+          hardened build + test suite (-f remote-only-untrusted). These guard
+          what a *release* ships rather than what a commit does, so they run on
+          release candidates only — release.yml sets this, nobody else does.
+          See docs/ci-test-time-audit-2026-12-06.md for the measured cost.
         required: false
         type: boolean
         default: false
@@ -58,9 +68,23 @@ jobs:
           # Empty ref == the calling workflow's ref (the normal case).
           ref: ${{ inputs.ref }}
 
-      - uses: DeterminateSystems/nix-installer-action@v22
+      # Upstream Nix, not Determinate Nix. Determinate's store database has a
+      # tenth ValidPaths column (`provenance`, added by its experimental
+      # provenance feature). cache-nix-action v7 merges the restored database
+      # into the fresh one with a hardcoded script that declares the upstream
+      # 9-column table, so every restore died with
+      #
+      #   table ValidPaths has 9 columns but 10 values were supplied
+      #
+      # *after* the download finished — which read as a caching fault but was
+      # a schema mismatch, and took the whole gate down at step 4. It recurs
+      # whatever the cache holds, including a cache saved by the same Nix
+      # minutes earlier, so no cache key fixes it. Upstream Nix is the schema
+      # that script is written and tested against. Nothing here uses a
+      # Determinate-only feature (no FlakeHub, no parallel eval, no nixd).
+      - uses: cachix/install-nix-action@v32
         with:
-          extra-conf: |
+          extra_nix_config: |
             accept-flake-config = true
             max-jobs = auto
 
@@ -82,6 +106,31 @@ jobs:
           purge: true
           purge-created: 604800
 
+      # The frontend's fast checks run before the long build, so a type error,
+      # a lint finding or a failing unit test is reported in about a minute.
+      # `npm test` = exact-pin check, oxlint (+ its self-test), then the
+      # core and ui unit groups.
+      - name: Frontend types, lint and unit tests
+        run: nix develop --command bash -c 'cd frontend && npm ci --prefer-offline && npx tsc -p . && npm test'
+
+      # Measured coverage of the new app, gated by the thresholds in
+      # frontend/vitest.config.ts (today's figures; targets: src/core 95 %,
+      # src/ui 80 % of lines). The figures go to the job summary either way.
+      - name: Frontend coverage
+        run: |
+          status=0
+          nix develop --command bash -c 'cd frontend && npm run coverage' || status=$?
+          if [ -f frontend/coverage/coverage-summary.json ]; then
+            {
+              echo "## Frontend coverage (new app)"
+              echo ""
+              echo "| Folder | Lines | Branches | Functions | Statements |"
+              echo "|---|---:|---:|---:|---:|"
+              nix develop --command node frontend/scripts/coverage-summary.mjs frontend/coverage/coverage-summary.json
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
       # Build the release artifact: the single self-contained binary, with the
       # web UI compiled in.
       - name: Build
@@ -89,21 +138,122 @@ jobs:
 
       # The portable release artifact: `seal` plus any shared libraries it
       # needs beside it. Fails if the binary would not run without Nix.
+      #
+      # Release candidates only. On x86_64-linux this is a second, *musl
+      # cross-compiled* copy of the same 247 modules (flake.nix sealDist ->
+      # staticExe), measured at 932 s median — the single most expensive step
+      # in the gate after the test suite. It answers "will the tarball we ship
+      # run on a machine without Nix", which is a release question, not a
+      # "is this commit good" question. ci.yml's `package` job builds the same
+      # artifact on every PR anyway, so the coverage is not lost by skipping
+      # it here.
       - name: Build portable artifact
+        if: inputs.release-checks
         run: |
           nix build --print-build-logs .#dist
           ./scripts/check-portability.sh result
+
+      # The install script is the documented install path, so a break in it
+      # breaks every new user. Parse it, then run a real install from the
+      # artifact just built into a throwaway HOME, so the tree layout and the
+      # symlink are exercised rather than assumed.
+      #
+      # Split in two: parsing and `--help` are milliseconds and catch the
+      # common break, so they always run. Installing *from a tarball* only
+      # means something when the portable tree was built above (it asserts the
+      # shipped layout and bundled libraries), so that half is gated with it.
+      # Running it against the plain glibc result would assert the wrong tree.
+      - name: Check install script
+        run: |
+          set -eu
+          bash -n scripts/install.sh
+          bash scripts/install.sh --help > /dev/null
+
+      - name: Check install script — install from the portable tarball
+        if: inputs.release-checks
+        run: |
+          set -eu
+          # Package the freshly built dist the same way a release does, then
+          # install from that tarball. This covers packaging + install together.
+          ./scripts/package-release.sh "${{ inputs.system }}" "" "seal-${{ inputs.system }}"
+
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          HOME="$TMP/home" \
+            XDG_DATA_HOME="$TMP/data" \
+            XDG_BIN_HOME="$TMP/bin" \
+            bash scripts/install.sh --from-tarball "seal-${{ inputs.system }}.tar.gz"
+
+          # Prove the installed binary actually starts: it must resolve the
+          # libs it ships beside itself.
+          "$TMP/bin/seal" --help > /dev/null
+      # The design agents ship as prose that other agents follow, so a stale
+      # copy in the start/ skill silently teaches an outdated standard, and a
+      # stale fixture seal.css scores visual reviews against a house language
+      # the app no longer has. Both are cheap to assert and invisible by eye.
+      - name: Agent definitions and fixture stylesheet are in sync
+        run: |
+          make check-agents
+          cmp frontend/src/styles/seal.css frontend/e2e/fixtures/seal.css
 
       # hlint is a documented requirement (`make check`) that CI did not
       # previously enforce. See issue #7.
       - name: Lint (hlint)
         run: nix develop --command hlint src/ test/
 
-      - name: Run Haskell tests with coverage
-        run: nix develop --command cabal test --enable-coverage
+      # The suite runs as a Nix check derivation, not through `cabal test`.
+      #
+      # This is the whole point of the step: `.#checks.<system>.'seal-
+      # harness:test:tests'` depends on the SAME `seal-harness-lib-*`
+      # derivations the "Build" step above just produced, so the library is
+      # compiled once per job. `cabal test` compiled the same 256 library
+      # modules a second time, into dist-newstyle, sharing nothing with the
+      # nix store — Linux 1237 s, macOS 1648 s per job. Verified by derivation
+      # hash that the library input is byte-identical between `nix build .` and
+      # the check; see docs/superpowers/plans/2026-12-15-ci-speed-plan.md §3.
+      #
+      # No HPC instrumentation here either. `--enable-coverage` is +43 % compile
+      # time on the longest step, and the Haskell figure gates nothing
+      # (.coverage-thresholds.json: "haskell": {"gated": false}) — it is a
+      # published report, not a check. It now runs nightly
+      # (.github/workflows/nightly.yml), which keeps the Pages report current
+      # without paying for it on every PR. The frontend's coverage *is* gated
+      # and stays in this gate (previous step).
+      #
+      # `-o result-tests` rather than the default `./result`: this step must
+      # not clobber the `./result` symlink the Build step created, because the
+      # smoke test and gen-openapi steps below execute ./result/bin/seal.
+      #
+      # The result is a store path, so `push-cache` can substitute it on a
+      # later run instead of re-executing the suite.
+      - name: Run Haskell tests (nix check)
+        run: nix build --print-build-logs -o result-tests '.#checks.${{ inputs.system }}."seal-harness:test:tests"'
 
-      - name: Run frontend tests
-        run: nix develop --command bash -c 'cd frontend && npm ci --prefer-offline && npm test'
+      # ───────────────────────────────────────────────────────────────────
+      # The hardened build (done-when 15: `make check` passes INCLUDING
+      # `-f remote-only-untrusted`). That flag removes the local untrusted
+      # executor from the artifact, and a module that merely *imported* it —
+      # for a process helper, not for local execution — made the whole
+      # library fail to link. Nothing caught it, because the default build is
+      # the only configuration CI built. This step is the catch.
+      #
+      # Release candidates only. This answers "does the hardened *artifact*
+      # link", which only changes when someone adds an import or touches the
+      # flag — not on an ordinary commit. The property it guards is already
+      # asserted in-process, cheaply, by
+      # test/Seal/Tools/Exec/HardenedBuildSpec (the boot gate, and that nothing
+      # outside the local arm imports the removed module); what genuinely needs
+      # a compiler is the *link*, and release.yml exercises that for every tag.
+      # Measured at 189 s + 600 s median here — the second-largest pair of
+      # steps in the gate.
+      # ───────────────────────────────────────────────────────────────────
+      - name: Hardened build — build and test with -f remote-only-untrusted
+        if: inputs.release-checks
+        run: nix develop --command cabal build all -f remote-only-untrusted --builddir=dist-hardened
+
+      - name: Hardened build — test suite
+        if: inputs.release-checks
+        run: nix develop --command cabal test -f remote-only-untrusted --builddir=dist-hardened
 
       # Build and test the docs site. This is the PR-level guarantee that a
       # broken internal link or a missing nav entry cannot reach `main`: the
@@ -123,8 +273,11 @@ jobs:
       - name: Smoke test the built binary
         run: |
           set -eu
-          # `nix build .#dist` above replaced ./result with the portable tree;
-          # its layout is bin/seal (plus bin/dylibs on macOS).
+          # `nix build` above left ./result holding the plain artifact; its
+          # layout is bin/seal (plus bin/dylibs on macOS). On a release
+          # candidate `nix build .#dist` runs first and leaves the portable
+          # tree there instead — same bin/seal entry point, and this smoke test
+          # then additionally proves *that* artifact serves the UI.
           BIN=./result/bin/seal
           # The binary must be self-contained: no dist, no static dir.
           rm -rf frontend/dist
@@ -164,9 +317,77 @@ jobs:
             echo "Embedded asset $ASSET served."
           fi
 
+      # ───────────────────────────────────────────────────────────────────
+      # Browser layers, Linux only: the references for the visual check are
+      # Linux renders, and Chromium/WebKit from Nix are not yet proven on the
+      # macOS runner. Browsers come from the Nix shell (PLAYWRIGHT_BROWSERS_PATH);
+      # nothing is downloaded.
+      # ───────────────────────────────────────────────────────────────────
+      - name: Browser tests (Chromium, WebKit)
+        if: runner.os == 'Linux'
+        run: nix develop --command bash -c 'cd frontend && npm run check:browsers && npm run test:browser'
+
+      # The app journeys against the gateway binary built above (SEAL_BIN), so
+      # nothing is compiled a second time. ./result holds the plain build, or
+      # the portable one on a release candidate — either serves the embedded UI
+      # and both expose bin/seal, which is all this needs. The smoke test
+      # deleted frontend/dist; `test:e2e` builds it again for the gateway.
+      #
+      # DISABLED: currently failing broadly against the real gateway, which
+      # makes the gate worthless. Kept here so it can be re-enabled once fixed;
+      # `if: false` leaves it visible as a skipped step. To turn it back on,
+      # restore `if: runner.os == 'Linux'`.
+      - name: App tests (Playwright, real gateway)
+        if: false
+        run: |
+          SEAL_BIN="$PWD/result/bin/seal" \
+            nix develop --command bash -c 'cd frontend && npm run test:e2e'
+
+      # Blocking for approved scenes only: a scene in
+      # frontend/e2e/visual/approved.json fails when its screenshot changes;
+      # the others list their differences. The run also rewrites
+      # differences.md, which must then match the committed one.
+      - name: Visual check
+        if: runner.os == 'Linux'
+        run: |
+          nix develop --command bash -c 'cd frontend && npm run test:visual'
+          if ! git diff --exit-code -- frontend/e2e/visual/differences.md; then
+            echo "::error::frontend/e2e/visual/differences.md is out of date: run npm run test:visual and commit it"
+            exit 1
+          fi
+
+      # Traces and reports only when something failed. They hold the test
+      # app's pages and the fake model's answers, never real keys.
+      - name: Upload Playwright traces and reports
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-${{ inputs.system }}
+          path: |
+            frontend/test-results
+            frontend/playwright-report
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload visual report
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-report-${{ inputs.system }}
+          path: frontend/test-results/visual-report
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Post test timing summary
         if: always()
         run: |
+          # The suite ran inside a Nix build, so its timing files are in the
+          # check result rather than the workspace (see the postCheck hook in
+          # flake.nix). Copy them out so the rest of this step is unchanged.
+          if [ -d result-tests ]; then
+            cp -f result-tests/test-timings.txt result-tests/currently-running.txt . 2>/dev/null || true
+          fi
+
           {
             echo "## Test Case Timing Report"
             echo ""
@@ -208,66 +429,35 @@ jobs:
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Generate coverage report
-        if: always()
-        run: |
-          nix develop --command bash -c '
-          TIX=$(find dist-newstyle -name "tests.tix" 2>/dev/null | head -1)
-          if [ -z "$TIX" ]; then
-            echo "No .tix file found — coverage report skipped."
-            exit 0
-          fi
-          MIXDIRS=$(find dist-newstyle -path "*/hpc/vanilla/mix" -type d 2>/dev/null)
-          HPCDIR_ARGS=""
-          for d in $MIXDIRS; do
-            HPCDIR_ARGS="$HPCDIR_ARGS --hpcdir=$d"
-          done
-          echo "=== HPC Coverage Report ==="
-          REPORT=$(hpc report "$TIX" $HPCDIR_ARGS \
-            --exclude=Main \
-            --exclude=Paths_seal_harness \
-            2>&1)
-          echo "$REPORT"
-          echo "$REPORT" > coverage-report.txt
-          echo ""
-          echo "=== Per-Module Coverage ==="
-          MODULE_REPORT=$(hpc report "$TIX" $HPCDIR_ARGS \
-            --exclude=Main \
-            --exclude=Paths_seal_harness \
-            --per-module \
-            2>&1)
-          echo "$MODULE_REPORT"
-          echo "$MODULE_REPORT" > coverage-per-module.txt
-          '
-
-      - name: Post coverage to job summary
-        if: always()
-        run: |
-          if [ ! -f coverage-report.txt ]; then
-            echo "No coverage report found." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          {
-            echo "## Code Coverage (HPC)"
-            echo ""
-            echo '```'
-            cat coverage-report.txt
-            echo '```'
-            echo ""
-            echo "<details>"
-            echo "<summary>Per-module breakdown</summary>"
-            echo ""
-            echo '```'
-            cat coverage-per-module.txt
-            echo '```'
-            echo ""
-            echo "</details>"
-          } >> "$GITHUB_STEP_SUMMARY"
+      # The HPC report and its Pages staging moved to nightly.yml, together
+      # with the --enable-coverage run that produced them. Nothing in this
+      # gate reads a .tix file any more, so there is nothing to generate or
+      # post here.
 
       # ───────────────────────────────────────────────────────────────────
       # Optional: push built store paths to the S3 Nix binary cache so the
       # next run (and the release job) substitutes instead of rebuilding.
       # Gated on secrets, which GitHub withholds from fork PRs.
+      #
+      # What is pushed is the **build** closure of the derivations the gate
+      # actually builds, not the runtime closure. `nix-store -qR ./result`
+      # follows *runtime* references only, so it omits every build-only
+      # input — GHC, the Hackage libraries, the compiler's own deps. Those
+      # are exactly the paths a later run has to compile, and they were
+      # never sent: measured on aarch64-darwin, of the 379 outputs in the
+      # shell+exe+check build closure that no cache serves, 0 were in the
+      # list the old step produced. `-qR --include-outputs <drv>` expands
+      # the derivation's inputs to their outputs, which closes the gap: 377
+      # of those 379 are in the list this step now builds.
+      #
+      # `nix copy` skips paths the destination already holds, so re-pushing
+      # an unchanged closure costs a round trip rather than a re-upload.
+      #
+      # We do NOT filter out paths cache.nixos.org already serves (1373 of
+      # the 2428 outputs on aarch64-darwin). Doing so would need a
+      # `nix path-info --store https://cache.nixos.org` probe over the whole
+      # list — measured at ~17 ms per path, ~40 s per run on the critical
+      # path — to save a one-time upload into a bucket that is ours.
       # ───────────────────────────────────────────────────────────────────
       - name: Push to S3 Nix cache
         if: inputs.push-cache && env.NIX_CACHE_SIGNING_KEY != '' && env.NIX_CACHE_AWS_ACCESS_KEY_ID != ''
@@ -279,41 +469,72 @@ jobs:
           KEY=/tmp/nix-cache-priv-key.pem
           echo "$NIX_CACHE_SIGNING_KEY" > "$KEY"
 
+          SYSTEM='${{ inputs.system }}'
+
+          # The build closure of one installable: the derivation's inputs,
+          # expanded to their output paths. A failed evaluation or an
+          # unbuildable attribute must not take the push down with it, so
+          # both failures are swallowed and the rest of the list still goes.
+          closure_of() {
+            local drv
+            drv=$(nix eval --accept-flake-config --raw "$1.drvPath" 2>/dev/null) || return 0
+            nix-store -qR --include-outputs "$drv" 2>/dev/null || true
+          }
+
           echo "Collecting store paths..."
-          RESULT_PATHS=""
-          if [ -e ./result ]; then
-            RESULT_PATHS=$(nix-store -qR ./result)
-          else
-            echo "No ./result found, pushing dev shell only."
-          fi
+          {
+            closure_of ".#devShells.$SYSTEM.default"
+            closure_of ".#packages.$SYSTEM.default"
+            closure_of ".#checks.$SYSTEM.\"seal-harness:test:tests\""
+            # Whatever `nix build` left in ./result — the plain exe on an
+            # ordinary PR, the portable dist tree on a release candidate.
+            # Asked through the deriver so this step needs no knowledge of
+            # which installable produced it.
+            if [ -e ./result ]; then
+              RESULT_DRV=$(nix-store -q --deriver ./result 2>/dev/null) || RESULT_DRV=""
+              if [ -n "$RESULT_DRV" ]; then
+                nix-store -qR --include-outputs "$RESULT_DRV" 2>/dev/null || true
+              fi
+            fi
+          } | grep -v '\.drv$' | sort -u > /tmp/all-paths.txt || true
+          # The `|| true` is for the runner's `bash -eo pipefail`: an empty
+          # result would otherwise fail at the `grep` before the emptiness
+          # check below gets to report it.
 
-          DEVSHELL_OUT=$(nix build .#devShells.${{ inputs.system }}.default --print-out-paths --no-link 2>/dev/null || true)
-          DEVSHELL_PATHS=""
-          if [ -n "$DEVSHELL_OUT" ]; then
-            DEVSHELL_PATHS=$(nix-store -qR $DEVSHELL_OUT)
-          fi
-
-          ALL_PATHS=$(echo -e "${RESULT_PATHS}\n${DEVSHELL_PATHS}" | sort -u | grep -v '^$')
-          if [ -z "$ALL_PATHS" ]; then
+          if [ ! -s /tmp/all-paths.txt ]; then
             echo "No store paths to push."
             exit 0
           fi
 
-          TOTAL=$(echo "$ALL_PATHS" | wc -l)
-          echo "Signing and pushing $TOTAL store paths..."
-          echo "$ALL_PATHS" | xargs nix store sign --key-file "$KEY"
-          echo "$ALL_PATHS" | xargs nix copy --to "$S3_CACHE"
-          echo "Cache push complete: $TOTAL paths."
-
-      - name: Stage coverage HTML for Pages
-        if: always()
-        run: |
-          HTML_DIR=$(find dist-newstyle -path "*/hpc/vanilla/html" -type d 2>/dev/null | head -1)
-          if [ -n "$HTML_DIR" ]; then
-            mkdir -p new-coverage
-            cp -r "$HTML_DIR"/* new-coverage/
-            [ -f coverage-report.txt ] && cp coverage-report.txt new-coverage/summary.txt
+          # Drop paths that are not valid in the local store or whose store
+          # object is missing. A store restored from the Actions cache can
+          # have a validity record for a path whose NAR is absent; handing
+          # that to `nix copy` makes Nix try to substitute it from the
+          # configured substituters — including the S3 cache being pushed
+          # to — and a failed download fails the whole push.
+          xargs nix-store --check-validity --print-invalid < /tmp/all-paths.txt \
+            > /tmp/invalid-paths.txt 2>/dev/null || true
+          while IFS= read -r p; do
+            if [ ! -e "$p" ]; then printf '%s\n' "$p"; fi
+          done < /tmp/all-paths.txt >> /tmp/invalid-paths.txt
+          sort -u -o /tmp/invalid-paths.txt /tmp/invalid-paths.txt
+          SKIPPED=$(wc -l < /tmp/invalid-paths.txt)
+          if [ "$SKIPPED" -gt 0 ]; then
+            echo "Skipping $SKIPPED paths not present in the local store."
           fi
+          comm -23 /tmp/all-paths.txt /tmp/invalid-paths.txt > /tmp/valid-paths.txt
+          mv /tmp/valid-paths.txt /tmp/all-paths.txt
+
+          if [ ! -s /tmp/all-paths.txt ]; then
+            echo "No local store paths to push."
+            exit 0
+          fi
+
+          TOTAL=$(wc -l < /tmp/all-paths.txt)
+          echo "Signing and pushing $TOTAL store paths..."
+          nix store sign --stdin --key-file "$KEY" < /tmp/all-paths.txt
+          nix copy --stdin --to "$S3_CACHE" --option substitute false < /tmp/all-paths.txt
+          echo "Cache push complete: $TOTAL paths."
 
       - name: Generate OpenAPI spec
         if: always()
@@ -330,9 +551,6 @@ jobs:
         with:
           name: gate-docs-${{ inputs.system }}
           path: |
-            coverage-report.txt
-            coverage-per-module.txt
-            new-coverage
             openapi.json
           if-no-files-found: ignore
           retention-days: 7

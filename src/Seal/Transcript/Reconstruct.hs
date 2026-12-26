@@ -32,7 +32,10 @@ module Seal.Transcript.Reconstruct
   , reconstructStreamingPage
   ) where
 
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson (Value (..), object, (.=))
+import Data.Aeson qualified as A
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -142,7 +145,7 @@ reconstruct conv = go 0 Nothing
           in entry : go end mEnv es
         EKCompaction ->
           let end = erConvLen e
-              entry = toEntry end e Request Nothing Null
+              entry = toEntry end e Request Nothing (compactionPayload e)
           in entry : go end mEnv es
 
 -- | The effective envelope at a request entry. The first request has no
@@ -217,6 +220,29 @@ responsePayload mEnv msgs e = object
   , "durationMs" .= erDurationMs e
   ]
 
+-- | A compaction entry's payload: the rendered checkpoint summary, how many
+-- messages this checkpoint folded, and the conversation index where the
+-- verbatim tail starts. An entry with no valid @checkpoint.*@ metadata (an
+-- older build's entry) stays @Null@.
+compactionPayload :: EntryRecord -> Value
+compactionPayload e =
+  case (summary, folded, keptFrom) of
+    (Just s, Just f, Just k) ->
+      object ["compaction" .= object
+        [ "summary" .= s, "folded" .= f, "keptFrom" .= k ]]
+    _ -> Null
+  where
+    summary = case Map.lookup "checkpoint.summary" (erMeta e) of
+      Just (String t) | not (T.null (T.strip t)) -> Just t
+      _ -> Nothing
+    folded = readInt "checkpoint.folded"
+    keptFrom = readInt "checkpoint.keptFrom"
+    readInt key = case Map.lookup key (erMeta e) of
+      Just v -> case A.fromJSON v of
+        A.Success n -> Just (n :: Int)
+        A.Error _ -> Nothing
+      Nothing -> Nothing
+
 -- | A harness turn's payload: the conversation lines added since the prior
 -- turn (the harness's input/output as messages), plus the harness name and
 -- the opcode metadata. The @op@ field is always included in the base
@@ -232,6 +258,12 @@ responsePayload mEnv msgs e = object
 -- info so the frontend can render the confirmation decision.
 harnessPayload :: [Message] -> EntryRecord -> Value
 harnessPayload msgs e =
+  -- Only EMIT the key when a failure entry actually carries one. Writing
+  -- @"failure" .= Nothing@ would still put @"failure": null@ on the wire,
+  -- and the gateway filter (Gateway/Transcript.hs) keys on the key's
+  -- PRESENCE -- so every harness entry would have looked like a failure and
+  -- surfaced in the transcript. (Caught by ApiSpec's per-entry-timestamps
+  -- test, which asserts a MEMORY_READ harness entry is filtered out.)
   let base = object
         [ "messages" .= msgs
         , "harness"  .= erHarness e
@@ -239,10 +271,41 @@ harnessPayload msgs e =
         , "input"    .= (Map.lookup "input" (erMeta e) :: Maybe Value)
         , "result"   .= (Map.lookup "result" (erMeta e) :: Maybe Value)
         , "channel"  .= (Map.lookup "channel" (erMeta e) :: Maybe Value)
+        -- A @\/model use@ note: the provider and model the session now uses.
+        , "modelChange" .= (Map.lookup "modelChange" (erMeta e) :: Maybe Value)
+        -- A @\/stop@ note: what the stop cancelled.
+        , "stopNote" .= (Map.lookup "stopNote" (erMeta e) :: Maybe Value)
+        -- GATE 1 of 4 for turn-failure entries (design §3.2). Without this
+        -- projection the entry reaches the frontend with no data and renders
+        -- nothing -- the filter alone would let it through and still show a
+        -- blank row. @failure@ is a distinct key, not an overload of
+        -- @harness@: 'Seal.Gateway.Transcript.reconEntryToFrontend' hardcodes
+        -- @harness@ to null, and the frontend uses @harness@ as an
+        -- agent-label fallback.
         ]
+      -- Attach @failure@ ONLY when erMeta carries one. Writing
+      -- @"failure" .= Nothing@ would emit @"failure": null@, and the
+      -- gateway filter keys on the key's PRESENCE -- so every harness entry
+      -- would have looked like a failure. (Caught by ApiSpec's
+      -- per-entry-timestamps test, which asserts a MEMORY_READ harness entry
+      -- is filtered out.)
+      withFailure = attachMeta "failure" base
+      -- Issue #477: the machine and the tool-call id, each attached ONLY when
+      -- erMeta carries one. aeson's @.@ to a @Maybe@ emits @null@, and the
+      -- gateway filter keys on key PRESENCE -- so an unconditional
+      -- @"machine" .= Nothing@ would make every harness entry look like it
+      -- named a machine (and a failure entry already shows the pattern).
+      attachMeta key v = case Map.lookup key (erMeta e) of
+        Nothing -> v
+        Just x  -> case v of
+          Object o -> Object (KeyMap.insert (Key.fromText key) x o)
+          other    -> other
+      attachBoth = attachMeta "machine" . attachMeta "callId"
+      withSessionNotice = attachMeta "sessionNotice"
+      withMachineAndCallId = withSessionNotice (attachBoth withFailure)
   in case Map.lookup "approval" (erMeta e) of
-       Nothing -> base
-       Just approvalVal -> object
+       Nothing -> withMachineAndCallId
+       Just approvalVal -> withSessionNotice $ attachBoth $ object
          [ "messages" .= msgs
          , "harness"  .= erHarness e
          , "op"       .= (Map.lookup "op" (erMeta e) :: Maybe Value)
@@ -331,7 +394,7 @@ reconstructStreaming convPath idxPath entries = do
           pure (entry : rest)
         EKCompaction -> do
           let end = erConvLen e
-              entry = toEntry end e Request Nothing Null
+              entry = toEntry end e Request Nothing (compactionPayload e)
           rest <- go hs lc end mEnv es
           pure (entry : rest)
 
@@ -434,7 +497,7 @@ reconstructStreamingPage convPath idxPath entries startEntry limit = do
           pure (entry : rest)
         EKCompaction -> do
           let end = erConvLen e
-              entry = toEntry end e Request Nothing Null
+              entry = toEntry end e Request Nothing (compactionPayload e)
           rest <- go hs lc end mEnv es
           pure (entry : rest)
 

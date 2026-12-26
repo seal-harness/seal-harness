@@ -27,6 +27,11 @@ module Seal.Channels.Chat.Loop
   , bgOwnsSession
     -- * Pure helpers (for testing)
   , extractEntryText
+  , extractNoticeText
+  , extractFailureHeadline
+  , isUserRequestEntry
+  , latestTurnOutcome
+  , extractTurnText
   , extractActivityKind
   , extractDirection
   , extractActivityStatus
@@ -64,6 +69,8 @@ import Data.Aeson (Value, (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Crypto.Hash (Digest, SHA256 (..), hashWith)
+import Data.ByteString qualified as BS
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -72,7 +79,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Vector qualified as V
-import Data.Char (isDigit)
+import Data.Char (isControl, isDigit)
 import Data.Text qualified as T
 import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
 import System.IO (hPutStrLn, stderr)
@@ -80,7 +87,8 @@ import Network.HTTP.Client (Manager)
 
 import Seal.Channels.Chat.Class (ChatChannel (..), QuestionOption (..), ProgressStyle (..))
 import Seal.Channels.Chat.HttpClient
-  (httpSend, httpGetTabs, httpGetSessions, httpNewSession, httpGetTranscript, httpAnswerQuestion,
+  (httpSendWithAttachments, httpGetTabs, httpUploadAttachment,
+   httpGetAttachmentLimits, AttachmentLimitsWire (..), httpGetSessions, httpNewSession, httpGetTranscript, httpAnswerQuestion,
    httpGetLists, httpRebindNew, httpSetupRepo, httpGetRepos, httpGetQuestions,
    rebindBody, mintBody, setupRepoBody,
    SendResult (..), TabJson (..), ListsJson (..), NewSessionResult (..),
@@ -93,10 +101,30 @@ import Seal.Channels.Chat.RateLimit
 import Seal.Channels.Chat.Route
   (ChatRoute (..), route, parseTabFocus)
 import Seal.Channels.Chat.Types
-  (InboundMessage (..), ConversationKey (..),
+  (InboundMessage (..), ReceivedAttachment (..), ConversationKey (..), PendingAskKind (..),
    convKeyFromSource, SessionMap, newSessionMap, sessionLookup,
    sessionInsert, GatewayConfig (..), StreamingState (..),
-   newStreamingState, resetStreamingState)
+   newStreamingState, pendingAskKindFromText, resetStreamingState)
+import Seal.Channels.Chat.LastRender
+  ( LastArgs (..)
+  , LastError (..)
+  , LastView (..)
+  , PendingQuestion (..)
+  , ResolveInput (..)
+  , TabHeading (..)
+  , assistantItems
+  , mostRecentToolLine
+  , isLastHelpArg
+  , isLegacyPayload
+  , lastHelp
+  , parseLastArgs
+  , renderLast
+  , renderLastError
+  , resolveLast
+  , singleLine
+  , viewTag
+  )
+import Seal.Channels.Chat.TabRender (nameOf)
 import Seal.Channels.Chat.ToolRender
   (formatToolLine)
 import Seal.Channels.Chat.WsClient
@@ -106,7 +134,7 @@ import Seal.Gateway.Types.Core
   (SessionId, mkSessionId, sessionIdText)
 import Seal.Gateway.Types.Stream (ServerEvent (..))
 import Seal.Gateway.Types.MessageSource (MessageSource)
-import Seal.Gateway.Types.Tab (TabIndex, mkTabIndex, tabIndexToInt, tabIndexToChar)
+import Seal.Gateway.Types.Tab (TabIndex, mkTabIndex, tabIndexToInt, tabIndexToText)
 import Seal.Gateway.Types.NewArgs
   (NewArgs (..), parseNewArgs, renderNewSessionConfirmation)
 
@@ -115,6 +143,11 @@ import Seal.Gateway.Types.NewArgs
 -- to the option label). Keyed by session id + ask id prefix.
 data PendingAsk = PendingAsk
   { paAskId :: !Text
+  , paKind :: !PendingAskKind
+    -- ^ 'PakGate' for the confirmation gate; 'PakAskHuman' otherwise. A
+    -- gate accepts only explicit approval scope words — anything else must
+    -- route as a normal message, never as an approval decision. Old
+    -- servers without the kind field decode as 'PakAskHuman'.
   , paOptions :: ![QuestionOption]
   , paWatched :: !Bool
     -- ^ Registered by the @\/watch@ path for a NON-focused session, rather
@@ -346,6 +379,11 @@ data ChatChannelConfig = ChatChannelConfig
     -- ^ The clock the edit gate reads. Default 'getCurrentTime'. Tests
     -- override it with an advanceable clock so "once the interval elapses" is
     -- assertable without a real delay.
+  , cccGetTranscript :: Manager -> Text -> SessionId -> IO (Either Text [Value])
+    -- ^ @GET …\/transcript@. The seam @\/last@ and the focus block use, so
+    -- both are testable against a stub; the default is 'httpGetTranscript'.
+    -- Deliberately takes NO limit: /last reuses the same unbounded read
+    -- 'sendLastReply' already performed on every /b, so it adds no new cost.
   , cccGetLists :: Manager -> Text -> IO (Either Text ListsJson)
     -- ^ @GET /api/lists@. The seam @/tab list@ uses to render rows; the
     -- default is 'httpGetLists'.
@@ -362,7 +400,7 @@ data ChatChannelConfig = ChatChannelConfig
   , cccGetRepos :: Manager -> Text -> IO (Either Text [Value])
     -- ^ @GET /api/repos@. The seam @/new -r@ uses to resolve a registered
     -- repo id to its URL; the default is 'httpGetRepos'.
-  , cccSendMessage :: Manager -> Text -> SessionId -> Maybe MessageSource -> Text -> IO (Either Text SendResult)
+  , cccSendMessage :: Manager -> Text -> SessionId -> Maybe MessageSource -> [Text] -> Text -> IO (Either Text SendResult)
     -- ^ @POST /api/sessions/:id/send@. The seam the @/bg@ handler uses to
     -- deliver the prompt; the default is 'httpSend'.
   , cccStartWs :: Text -> Int -> WsEventCallback -> IO (Either Text WsClient)
@@ -373,6 +411,17 @@ data ChatChannelConfig = ChatChannelConfig
     -- a session that is waiting for input apart from one that merely
     -- finished: both surface as a @harness-status idle@ activity event. The
     -- default is 'httpGetQuestions'.
+  , cccGetAttachmentLimits :: Manager -> Text -> IO (Either Text AttachmentLimitsWire)
+    -- ^ @GET /api/settings/attachments@. The seam the attachment pre-check
+    -- uses; the default is 'httpGetAttachmentLimits'. A failure is not fatal
+    -- (the built-in defaults apply and the gateway still enforces the real
+    -- ones), which is why this is 'Either' rather than a queue that must be
+    -- primed.
+  , cccUploadAttachment :: Manager -> Text -> SessionId -> Text -> Text -> BS.ByteString
+      -> IO (Either Text Text)
+    -- ^ @POST /api/sessions/:id/attachments@. The seam that stores one file in
+    -- the session's working copy and returns its id; the default is
+    -- 'httpUploadAttachment'.
   , cccAnswerQuestion :: Manager -> Text -> SessionId -> Text -> Text -> IO (Either Text Bool)
     -- ^ @POST /api/sessions/:id/questions/:qid/answer@. The seam used to
     -- answer a pending ask (text answer or button tap); the default is
@@ -391,10 +440,14 @@ defaultChatChannelConfig mgr gw = ChatChannelConfig
   , cccRebindNew = httpRebindNew
   , cccSetupRepo = httpSetupRepo
   , cccGetRepos = httpGetRepos
-  , cccSendMessage = httpSend
+  , cccSendMessage = \m base sid mSrc ids body ->
+      httpSendWithAttachments ids m base sid mSrc body
   , cccStartWs = startWsClient (gcWsSecure gw) (gcTlsCert gw) Nothing
+  , cccGetAttachmentLimits = httpGetAttachmentLimits
+  , cccUploadAttachment = httpUploadAttachment
   , cccAnswerQuestion = httpAnswerQuestion
   , cccGetQuestions = httpGetQuestions
+  , cccGetTranscript = httpGetTranscript
   , cccGetLists = httpGetLists
   , cccNow = getCurrentTime
   }
@@ -421,7 +474,7 @@ runChatChannel cfg chan watchState = do
       mMsg <- ccReceive chan
       case mMsg of
         Nothing -> pure ()  -- EOF
-        Just (InboundMessage src body mCbData) -> do
+        Just im@(InboundMessage src body mCbData _atts _replyTo) -> do
           dbg ("received: " <> body)
           let key = convKeyFromSource src
           case mCbData of
@@ -431,7 +484,8 @@ runChatChannel cfg chan watchState = do
               handleCallback cfg chan sessions pendingAsks bgSessions key src cbData
             Nothing ->
               -- Regular text message: route normally.
-              handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker ws tt key (Just src) body
+              handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker ws tt
+                                      key (imReplyTo im) (Just src) (imAttachments im) body
           loop sessions wsConns pendingAsks bgSessions tabTracker ws tt
 
 -- | 'handleInbound' with no channel provenance (for the tests and any caller
@@ -449,7 +503,8 @@ handleInbound
   -> ConversationKey -> Text
   -> IO ()
 handleInbound cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key =
-  handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key Nothing
+  handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs
+                          key "" Nothing []
 
 -- | Handle one inbound message with its authenticated channel provenance:
 -- resolve the session, route, and dispatch. The source (when present) rides
@@ -464,9 +519,10 @@ handleInboundWithSource
   -> TVar (Map ConversationKey (SessionId, [TabJson]))
   -> WatchState
   -> ThinkingTabs
-  -> ConversationKey -> Maybe MessageSource -> Text
+  -> ConversationKey -> Text -> Maybe MessageSource -> [ReceivedAttachment] -> Text
   -> IO ()
-handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body = do
+handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs
+                        key replyTo mSrc attachments body = do
   let apiBase = gcApiBase (cccGateway cfg)
       mgr = cccHttpManager cfg
   -- Intercept /watch (and /watch on|off) before normal routing — it
@@ -483,51 +539,84 @@ handleInboundWithSource cfg chan sessions wsConns pendingAsks bgSessions tabTrac
       dbg ("[watch] watchOn=" <> (if watchOn then "true" else "false") <> ", ensuring WS conn")
       when watchOn $
         void (resolveSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key)
-    else case parseTabFocus body of
-    Just idx -> do
-      handleFocus cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key idx
-    Nothing -> case route body of
-      Right (ChatFocus idx) ->
-        handleFocus cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key idx
-      Right (ChatInject idx payload) -> do
-        -- Send the payload to the target tab's session WITHOUT changing
-        -- the focused tab (no FocusOp, no "focused tab N" confirmation).
-        handleInject cfg chan mSrc idx payload
-      Right ChatCurrentTab -> do
-        -- Send the current tab info via HTTP (the gateway routes /tab).
-        mSid <- sessionLookup sessions key
-        case mSid of
-          Just sid -> do
-            eResult <- cccSendMessage cfg mgr apiBase sid Nothing "/tab"
-            case eResult of
-              Right sr -> ccSend chan (srResponse sr)
-              Left e -> ccSend chan ("error: " <> e)
-          Nothing -> ccSend chan "no current tab"
-      Right (ChatNewSession args) -> do
-        -- Create a new session via HTTP, update the session map.
-        handleNewSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key args
-      Right (ChatBackground prompt) -> do
-        -- Run the prompt in a freshly minted headless session. The
-        -- conversation's focused session and tab list are untouched.
-        handleBackground cfg chan pendingAsks bgSessions key mSrc prompt
-      Right (ChatSlash _cmd) ->
-        sendSlash cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body
-      Right (ChatTabCommand _) ->
-        -- Tab commands go through the HTTP API (the gateway routes them).
-        sendSlash cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body
-      Right ChatTabList -> handleTabList cfg chan
-      Right (ChatPlain text) -> do
-        -- A plain message answers a pending ask from one of this
-        -- conversation's background sessions, if there is one. Checked
-        -- here (not before routing) so a /command is never consumed as an
-        -- answer.
-        -- (A plain message for the conversation's own session is forwarded
-        -- to the gateway, which answers that session's pending ask itself —
-        -- see 'answerPendingBgAsk'.)
-        consumed <- answerPendingBgAsk cfg chan pendingAsks bgSessions key text
-        unless consumed $
-          sendPlain cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc text
-      Left _ -> ccSend chan "error: invalid command"
+    else do
+      -- Exactly one route can carry files: a plain message, which 'sendPlain'
+      -- handles. Every other route — a focus, an inject, a slash or tab
+      -- command, /new, /bg, /last, an unparseable command — runs unchanged
+      -- and says it ignored the files, because silence is not an acceptable
+      -- outcome on any path (requirement 6). The /watch interceptor above
+      -- reports its own, since it returns before reaching here.
+      let noticeIfIgnored = unless (null attachments) $
+            ccSendTo chan replyTo (notAttachedText (length attachments))
+      case parseTabFocus body of
+        Just idx -> do
+          noticeIfIgnored
+          handleFocus cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key idx
+        Nothing -> case route body of
+          Right (ChatFocus idx) -> do
+            noticeIfIgnored
+            handleFocus cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key idx
+          Right (ChatInject idx payload) -> do
+            noticeIfIgnored
+            -- Send the payload to the target tab's session WITHOUT changing
+            -- the focused tab (no FocusOp, no "focused tab N" confirmation).
+            handleInject cfg chan mSrc idx payload
+          Right ChatCurrentTab -> do
+            noticeIfIgnored
+            -- Send the current tab info via HTTP (the gateway routes /tab).
+            mSid <- sessionLookup sessions key
+            case mSid of
+              Just sid -> do
+                eResult <- cccSendMessage cfg mgr apiBase sid Nothing [] "/tab"
+                case eResult of
+                  Right sr -> ccSend chan (srResponse sr)
+                  Left e -> ccSend chan ("error: " <> e)
+              Nothing -> ccSend chan "no current tab"
+          Right (ChatNewSession args) -> do
+            noticeIfIgnored
+            -- Create a new session via HTTP, update the session map.
+            handleNewSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key args
+          Right (ChatBackground prompt) -> do
+            noticeIfIgnored
+            -- Run the prompt in a freshly minted headless session. The
+            -- conversation's focused session and tab list are untouched.
+            handleBackground cfg chan pendingAsks bgSessions key mSrc prompt
+          Right (ChatSlash _cmd) -> do
+            noticeIfIgnored
+            sendSlash cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body
+          Right (ChatTabCommand _) -> do
+            noticeIfIgnored
+            -- Tab commands go through the HTTP API (the gateway routes them).
+            sendSlash cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body
+          Right ChatTabList -> do
+            noticeIfIgnored
+            handleTabList cfg chan
+          Right (ChatLast args) -> do
+            noticeIfIgnored
+            mSid <- sessionLookup sessions key
+            handleLast cfg chan mSid key args
+          Right (ChatPlain text) -> do
+            -- A plain message answers a pending ask from one of this
+            -- conversation's background sessions, if there is one. Checked
+            -- here (not before routing) so a /command is never consumed as an
+            -- answer.
+            -- (A plain message for the conversation's own session is forwarded
+            -- to the gateway, which answers that session's pending ask itself —
+            -- see 'answerPendingBgAsk'.)
+            -- A message carrying files is never an answer to a pending
+            -- question: a caption-less photo has an empty body, and handing ""
+            -- to the answer path would resolve that question with a blank
+            -- answer and drop the photo. The turn starts; the question stays
+            -- open for the human's next text.
+            consumed <- if null attachments
+                          then answerPendingBgAsk cfg chan pendingAsks bgSessions key text
+                          else pure False
+            unless consumed $
+              sendPlain cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs
+                        key replyTo mSrc attachments text
+          Left _ -> do
+            noticeIfIgnored
+            ccSend chan "error: invalid command"
 
 -- | Handle a focus command: resolve the tab index to a session id via
 -- @GET /api/tabs@, send a @FocusOp@ over WS, send "focused tab N" to the
@@ -565,9 +654,12 @@ handleFocus cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchSta
                 -- Ensure a WS connection exists for this conversation.
                 ensureWsConn cfg chan wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key sid
                 -- Send "focused tab N" confirmation.
-                ccSend chan ("focused tab " <> T.singleton (tabIndexToChar idx))
-                -- Fetch and send the last assistant reply for context.
-                sendLastReply cfg chan sid
+                ccSend chan ("focused tab " <> tabIndexToText idx)
+                -- Then the same block /last would give for this tab, so the
+                -- user lands knowing what state it is in. LastEmpty and a
+                -- fetch failure stay silent: the focus succeeded, and a
+                -- trailing "last failed:" would read as a failed focus.
+                sendFocusBlock cfg chan idx sid
 
 -- | Handle an inject command (@\/N payload@): resolve the tab index to a
 -- session id via @GET /api/tabs@, then send the payload to that session
@@ -599,12 +691,31 @@ handleInject cfg chan mSrc idx payload = do
                 -- Do NOT update the session map, send a FocusOp, or
                 -- send a focus confirmation — the current focused tab
                 -- is unchanged.
-                eResult <- cccSendMessage cfg mgr apiBase sid mSrc payload
+                eResult <- cccSendMessage cfg mgr apiBase sid mSrc [] payload
                 case eResult of
                   Right sr | srKind sr == "error" -> ccSend chan (fromMaybe "error" (srError sr))
                   Right sr | not (T.null (srResponse sr)) -> ccSend chan (srResponse sr)
+                  -- An answer-shaped payload that produced an empty reply
+                  -- means no question was waiting: the text was taken as a
+                  -- fresh prompt instead. Staying silent here (the old
+                  -- behaviour) leaves the user believing they answered a
+                  -- question that has since expired.
+                  Right sr | srKind sr == "assistant"
+                          , isAnswerShaped payload ->
+                      ccSend chan ("/last " <> tabIndexToText idx
+                                   <> " has no question waiting \8212 that message started a new turn")
                   Right _ -> pure ()  -- assistant response comes via WS
                   Left e -> ccSend chan ("error: " <> e)
+
+-- | Could this injected payload plausibly be an answer to a question?
+--
+-- Narrow on purpose: a short, whitespace-free token (a number, @yes@, @no@). A
+-- real prompt with no reply yet is also an empty @assistant@ response, and must
+-- stay silent as it always has.
+isAnswerShaped :: Text -> Bool
+isAnswerShaped t =
+  let s = T.strip t
+  in not (T.null s) && T.length s <= 16 && not (T.any (== ' ') s)
 
 -- | The usage line for a bare (or blank-prompt) @/bg@.
 bgUsage :: Text
@@ -670,7 +781,7 @@ handleBackground cfg chan pendingAsks bgSessions key mSrc prompt
         Right bgSid -> do
           -- (c) per-session streaming state + delivery flag.
           ss <- newStreamingState
-          delivered <- newIORef False
+          delivered <- newIORef (False, False)
           let callback =
                 handleBgServerEvent cfg chan key pendingAsks bgSessions bgSid ss delivered
           -- (d) the dedicated connection for the bg session.
@@ -686,7 +797,7 @@ handleBackground cfg chan pendingAsks bgSessions key mSrc prompt
               bgInsert bgSessions key BgSession { bgSid = bgSid, bgWs = ws }
               -- (f) run the prompt on the bg session (never on the
               -- conversation's session) and confirm.
-              eSent <- cccSendMessage cfg mgr apiBase bgSid mSrc prompt
+              eSent <- cccSendMessage cfg mgr apiBase bgSid mSrc [] prompt
               case eSent of
                 Right sr | srKind sr /= "error" ->
                   ccSend chan ("bg session " <> shortSessionId bgSid <> " started")
@@ -737,21 +848,37 @@ retireBgSession pendingAsks bgSessions key sid = do
 handleBgServerEvent
   :: ChatChannel c
   => ChatChannelConfig -> c -> ConversationKey -> PendingAsks -> BgSessions
-  -> SessionId -> StreamingState -> IORef Bool -> ServerEvent -> IO ()
+  -> SessionId -> StreamingState -> IORef (Bool, Bool) -> ServerEvent -> IO ()
 handleBgServerEvent cfg chan key pendingAsks bgSessions bgSid ss delivered ev =
   case ev of
     SeEntry sid val
-      | sid == bgSid
-      , extractDirection val == "response"
-      , not (T.null (extractEntryText val)) -> do
-          handleEntry cfg chan ss val
-          writeIORef delivered True
+      | sid == bgSid -> case extractNoticeText val of
+          Just notice -> do
+            ccSend chan notice
+            writeIORef delivered (True, True)
+          Nothing -> case extractFailureHeadline val of
+            Just headline -> do
+              (_d, failed) <- readIORef delivered
+              unless failed $
+                ccSend chan ("bg session " <> shortSessionId bgSid <> " failed: " <> headline)
+              writeIORef delivered (True, True)
+            Nothing
+              | extractDirection val == "response"
+              , not (T.null (extractEntryText val)) -> do
+                  handleEntry cfg chan ss val
+                  modifyIORef' delivered (\(_, f) -> (True, f))
+              | otherwise -> pure ()
     SeAsk sid val
       | sid == bgSid -> handleAsk cfg chan key pendingAsks sid val
     SeAskResolved _ val -> forgetAskByPrefix pendingAsks (extractAskId val)
     SeActivity sid val
       | sid == bgSid -> case extractActivityKind val of
           "tool-call" -> handleToolCallActivity cfg chan ss val
+          "turn-error" -> do
+            (_d, failed) <- readIORef delivered
+            unless failed $ for_ (extractActivityHeadline val) $ \headline ->
+              ccSend chan ("bg session " <> shortSessionId bgSid <> " failed: " <> headline)
+            writeIORef delivered (True, True)
           "harness-status"
             | extractActivityStatus val == "idle" -> do
                 -- The close trigger is harness-status idle only (not
@@ -759,9 +886,9 @@ handleBgServerEvent cfg chan key pendingAsks bgSessions bgSid ss delivered ev =
                 -- sub-agent children keep the session thinking).
                 wasTracked <- retireBgSession pendingAsks bgSessions key bgSid
                 when wasTracked $ do
-                  wasDelivered <- readIORef delivered
+                  (wasDelivered, wasFailed) <- readIORef delivered
                   if wasDelivered
-                    then do
+                    then unless wasFailed $ do
                       -- The reply was accumulated by 'handleEntry' but bg
                       -- idle retires the session WITHOUT going through
                       -- 'handleHarnessStatus', so nothing else would deliver
@@ -1081,6 +1208,7 @@ registerWatchedAsk pendingAsks sid q = do
     pure n
   let entry = PendingAsk
         { paAskId = pqjId q
+        , paKind = pqjKind q
         , paOptions = decodeOptions q
         , paWatched = True
         , paSeq = seqNo
@@ -1105,7 +1233,7 @@ watchHeader cfg sid suffix = do
     pure $ case eTabs of
       Right tabs -> case [ t | t <- tabs, tjSessionId t == Just sidText ] of
         (t : _) -> case mkTabIndex (tjIndex t) of
-          Right idx -> T.singleton (tabIndexToChar idx)
+          Right idx -> tabIndexToText idx
           Left _    -> T.pack (show (tjIndex t))
         [] -> "?"
       Left _ -> "?"
@@ -1142,7 +1270,7 @@ sendWatchNotification cfg chan sid = do
       Right tabs ->
         case [ t | t <- tabs, tjSessionId t == Just sidText ] of
           (t : _) -> pure (case mkTabIndex (tjIndex t) of
-            Right idx -> T.singleton (tabIndexToChar idx)
+            Right idx -> tabIndexToText idx
             Left _    -> T.pack (show (tjIndex t)))
           []      -> pure "?"
       Left _ -> pure "?"
@@ -1154,16 +1282,26 @@ sendWatchNotification cfg chan sid = do
           (s : _) -> pure (sessionDisplayTitle s)
           []      -> pure sidText
       Left _ -> pure sidText
-  mReply <- do
-    eEntries <- httpGetTranscript mgr apiBase sid
-    case eEntries of
-      Right entries -> pure (lastAssistantText entries)
-      Left _        -> pure Nothing
+  -- One fetch serves both the reply and the tool line. The reply is still
+  -- rendered by 'lastAssistantText' (T.concat), unchanged, so the pre-existing
+  -- watch assertions hold byte for byte; the tool line is only consulted when
+  -- there is no text.
+  eEntries <- cccGetTranscript cfg mgr apiBase sid
+  let entries = either (const []) id eEntries
+      (notices, mReply, mFailure, turnEntries) = latestTurnOutcome entries
+      mTool = mostRecentToolLine (assistantItems turnEntries)
   dbg ("[watch] notification tabIdx=" <> tabIdx <> " sessionTitle=" <> sessionTitle <> " hasReply=" <> (case mReply of Just _ -> "true"; Nothing -> "false"))
   let header = "\x1F4D4 Tab " <> tabIdx <> " (" <> sessionTitle <> ") finished thinking"
-  case mReply of
-    Just reply | not (T.null reply) -> ccSend chan (header <> ":\n" <> reply)
-    _ -> ccSend chan header
+      noticeLine = T.intercalate "\n"
+  case (notices, mReply, mFailure) of
+    (ns@(_:_), Just reply, _) | not (T.null reply) ->
+      ccSend chan (header <> ":\n" <> noticeLine ns <> "\n\n" <> reply)
+    (ns@(_:_), _, _) -> ccSend chan (header <> ":\n" <> noticeLine ns)
+    ([], Just reply, _) | not (T.null reply) -> ccSend chan (header <> ":\n" <> reply)
+    ([], Nothing, Just headline) -> ccSend chan (header <> ":\nTurn failed \8212 " <> headline)
+    _ -> case mTool of
+      Just line -> ccSend chan (header <> ":\n" <> line)
+      Nothing -> ccSend chan (header <> ":\nno reply and no tool ran \8212 /last " <> tabIdx)
 
 -- | Extract the @id@ field from a session info JSON object (from
 -- @GET /api/sessions@). Returns 'Nothing' when the field is missing or
@@ -1205,6 +1343,7 @@ handleEntryUpdate
 handleEntryUpdate cfg chan ss val = do
   let streamCfg = cccStreamCfg cfg
       text = extractEntryText val
+      turnText = extractTurnText val
   unless (T.null text) $ do
     -- Post-finalize guard (issue #198 follow-up): a late
     -- entry-update can arrive AFTER the turn's recorded entry
@@ -1222,9 +1361,8 @@ handleEntryUpdate cfg chan ss val = do
       when (ccProgressStyle chan == PsSeparateMessages) $
         writeIORef (ssAccumulated ss) text
       -- Single-edited-bubble style: one message per turn, edited in place.
-      -- The frame text is the whole turn so far (the gateway's accumulator
-      -- is turn-scoped), so it is the sole body; tool lines are spliced into
-      -- it at their recorded offsets.
+      -- The frame's turn text is the whole turn so far, so it is the sole
+      -- body; tool lines are spliced into it at their recorded offsets.
       -- Live-edit only an existing progress bubble. Creating one here would
       -- put the answer text in a bubble that is then edited rather than
       -- sent, which does not notify - and a plain answer must notify. A
@@ -1239,7 +1377,7 @@ handleEntryUpdate cfg chan ss val = do
           open <- editGateOpen cfg chan ss
           when open $ do
             edited <- updateBubble cfg chan ss
-              (spliceContent ss (Just (if T.null text then "" else addCursor (cccStreamCfg cfg) text)))
+              (spliceContent ss (Just (if T.null turnText then "" else addCursor (cccStreamCfg cfg) turnText)))
             -- This branch only runs when a bubble exists, so it is always an
             -- edit, never a create.
             when edited (markBubbleEdited cfg ss)
@@ -1484,38 +1622,41 @@ handleEntry
   :: ChatChannel c
   => ChatChannelConfig -> c -> StreamingState -> Value -> IO ()
 handleEntry cfg chan ss val = do
-  -- Only process response entries (skip request entries which would
-  -- incorrectly finalize the streaming bubble with the user's text).
+  -- A broker notice (no direction, our id prefix) is a plain line for the
+  -- person and must not touch the streaming state. Response entries keep
+  -- their existing finalization path; request entries are skipped.
   let direction = extractDirection val
-  when (direction == "response") $ do
-    let text = extractEntryText val
-    unless (T.null text) $ do
-      -- The recorded entry is the definitive delivery: mark the turn
-      -- finalized so late entry-updates are ignored. For non-streaming
-      -- channels, the recorded entry's text is the authoritative full
-      -- response — send it even if we already sent the accumulated text
-      -- via idle (the recorded entry is the canonical source). Skip if
-      -- we already delivered via finalizeBubble (mMsgId was set and
-      -- finalized).
-      alreadyDelivered <- readIORef (ssFinalized ss)
-      unless alreadyDelivered $
-        case ccProgressStyle chan of
-          -- Single bubble: the recorded entry is the authoritative text. It
-          -- arrives before the tool dispatch, so committing it here means the
-          -- bubble always shows exact text rather than a throttled prefix.
-          -- No finalization latch: later segment frames must still be able to
-          -- extend the bubble.
-          -- The answer is accumulated, not written into the progress
-          -- bubble: the bubble is a separate message that gets edited (no
-          -- notification), while the answer must arrive as a NEW message so
-          -- the human is notified. Response entries are appended because a
-          -- turn can record several (a StopMaxTokens continuation).
-          PsSingleBubble -> do
-            accum <- readIORef (ssAccumulated ss)
-            prev <- readIORef (ssLastEntry ss)
-            writeIORef (ssLastEntry ss) text
-            writeIORef (ssAccumulated ss) (mergeAnswer accum prev text)
-          PsSeparateMessages -> finalizeBubble cfg chan ss text True
+  case extractNoticeText val of
+    Just notice -> ccSend chan notice
+    Nothing -> when (direction == "response") $ do
+      let text = extractEntryText val
+      unless (T.null text) $ do
+        -- The recorded entry is the definitive delivery: mark the turn
+        -- finalized so late entry-updates are ignored. For non-streaming
+        -- channels, the recorded entry's text is the authoritative full
+        -- response — send it even if we already sent the accumulated text
+        -- via idle (the recorded entry is the canonical source). Skip if
+        -- we already delivered via finalizeBubble (mMsgId was set and
+        -- finalized).
+        alreadyDelivered <- readIORef (ssFinalized ss)
+        unless alreadyDelivered $
+          case ccProgressStyle chan of
+            -- Single bubble: the recorded entry is the authoritative text. It
+            -- arrives before the tool dispatch, so committing it here means the
+            -- bubble always shows exact text rather than a throttled prefix.
+            -- No finalization latch: later segment frames must still be able to
+            -- extend the bubble.
+            -- The answer is accumulated, not written into the progress
+            -- bubble: the bubble is a separate message that gets edited (no
+            -- notification), while the answer must arrive as a NEW message so
+            -- the human is notified. Response entries are appended because a
+            -- turn can record several (a StopMaxTokens continuation).
+            PsSingleBubble -> do
+              accum <- readIORef (ssAccumulated ss)
+              prev <- readIORef (ssLastEntry ss)
+              writeIORef (ssLastEntry ss) text
+              writeIORef (ssAccumulated ss) (mergeAnswer accum prev text)
+            PsSeparateMessages -> finalizeBubble cfg chan ss text True
 
 -- | Handle an @activity@ event: if harness-status is idle, finalize any
 -- in-progress streaming bubble.
@@ -1634,16 +1775,22 @@ handleAsk _cfg chan _key pendingAsks sid val = do
   let question = extractAskQuestion val
       askId = extractAskId val
       opts = extractAskOptions val
+      kind = extractAskKind val
+      -- Gates accept only explicit scope words on this button-less
+      -- surface; the hint makes that discoverable.
+      gateHint = if kind == PakGate
+                   then "\nReply: allow once / allow for session / allow always / reject"
+                   else ""
   -- One renderer for both shapes, so an open-ended ask carries a
   -- "Reply with your answer." hint instead of arriving as a bare question
   -- the human cannot tell is waiting on them. A channel with inline
   -- keyboards renders the buttons instead; its body carries the same
   -- question + option descriptions.
   if null opts
-    then ccSend chan (formatAsk question [])
+    then ccSend chan (formatAsk question [] <> gateHint)
     else do
       let prefix = T.take 8 askId
-      mMsgId <- ccSendWithOptions chan question opts prefix
+      mMsgId <- ccSendWithOptions chan (formatAsk question opts) opts prefix
       case mMsgId of
         Just _  -> pure ()
         Nothing -> ccSend chan (formatAsk question opts)
@@ -1655,28 +1802,183 @@ handleAsk _cfg chan _key pendingAsks sid val = do
       n <- readTVar (paNext pendingAsks)
       writeTVar (paNext pendingAsks) (n + 1)
       pure n
-    let entry = PendingAsk { paAskId = askId, paOptions = opts, paWatched = False, paSeq = seqNo }
+    let entry = PendingAsk { paAskId = askId, paKind = kind, paOptions = opts, paWatched = False, paSeq = seqNo }
     atomically (modifyTVar' (paStore pendingAsks) (Map.insertWith (++) sid [entry]))
 
 -- | Send a plain text message via the HTTP API. Resolves the conversation's
--- session (creating one if it doesn't exist yet).
+-- session (creating one if it doesn't exist yet), stores any attached files in
+-- its working copy, and sends the text with their ids.
+--
+-- The reply target travels with the message (see 'prepareAttachments'): a
+-- fetch can take seconds, and a refusal must reach the sender of THIS message,
+-- not whoever was admitted most recently.
 sendPlain
   :: ChatChannel c
   => ChatChannelConfig -> c -> SessionMap -> TVar (Map ConversationKey WsConn)
   -> PendingAsks -> BgSessions -> TVar (Map ConversationKey (SessionId, [TabJson]))
   -> WatchState -> ThinkingTabs
-  -> ConversationKey -> Maybe MessageSource -> Text
+  -> ConversationKey -> Text -> Maybe MessageSource -> [ReceivedAttachment] -> Text
   -> IO ()
-sendPlain cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc text = do
+sendPlain cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs
+           key replyTo mSrc attachments text = do
   sid <- resolveSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key
   let apiBase = gcApiBase (cccGateway cfg)
       mgr = cccHttpManager cfg
-  eResult <- cccSendMessage cfg mgr apiBase sid mSrc text
-  case eResult of
-    Right sr | srKind sr == "error" -> ccSend chan (fromMaybe "error" (srError sr))
-    Right sr | not (T.null (srResponse sr)) -> ccSend chan (srResponse sr)
-    Right _ -> pure ()  -- assistant response comes via WS
-    Left e -> ccSend chan ("error: " <> e)
+      sendTo = ccSendTo chan replyTo
+  plan <- prepareAttachments cfg chan mgr apiBase sid replyTo attachments
+  case plan of
+    -- The whole message is refused: no turn runs, and the human is told why.
+    -- Nothing was sent, so there is nothing to attach to.
+    Left refusal -> sendTo refusal
+    Right (ids, notes) -> do
+      mapM_ sendTo notes
+      eResult <- cccSendMessage cfg mgr apiBase sid mSrc ids text
+      case eResult of
+        Right sr | srKind sr == "error" -> sendTo (fromMaybe "error" (srError sr))
+        Right sr | not (T.null (srResponse sr)) -> sendTo (srResponse sr)
+        Right _ -> pure ()  -- assistant response comes via WS
+        -- A gateway refusal (over the limit, already sent, store failed)
+        -- arrives here: 'attachmentErrorStatus' is never 2xx, so the upload's
+        -- error body is what @doRequest@ returned.
+        Left e -> sendTo ("error: " <> e)
+
+-- | Store every attachment in the session's working copy, one at a time, and
+-- return the upload ids to send with the message plus any notes the sender
+-- needs to read.
+--
+-- Sequential and interleaved on purpose: declared-size check, fetch,
+-- decoded-size check, upload, then drop the bytes before starting the next
+-- file. Holding them all would be unbounded — the settings allow 50 files a
+-- message, and 50 x a decoded 24 MiB on the loop's thread is over a gigabyte.
+-- The cost of not holding them is that a message refused at file 3 leaves
+-- files 1 and 2 stored as unsent uploads; the session's unsent budget accounts
+-- for them, and a restart clears the in-memory store.
+--
+-- Every refusal returns the exact line the human sees, already addressed to
+-- this message's sender by the caller.
+prepareAttachments
+  :: ChatChannel c
+  => ChatChannelConfig -> c -> Manager -> Text -> SessionId -> Text
+  -> [ReceivedAttachment]
+  -> IO (Either Text ([Text], [Text]))
+prepareAttachments _ _ _ _ _ _ [] = pure (Right ([], []))
+prepareAttachments cfg chan mgr apiBase sid replyTo attachments = do
+  eLimits <- cccGetAttachmentLimits cfg mgr apiBase
+  let limits = either (const defaultWireLimits) id eLimits
+      maxFiles = alwMaxFilesPerMessage limits
+      maxBytes = alwMaxFileMb limits * 1024 * 1024
+  if length attachments > maxFiles
+    then pure (Left (tooManyText (length attachments) maxFiles))
+    else go limits maxBytes [] [] attachments
+  where
+    -- ids and notes are accumulated newest-first for cheap prepending and
+    -- reversed once at the end.
+    go _ _ ids notes [] = pure (Right (reverse ids, reverse notes))
+    go limits maxBytes ids notes (a : rest) = case raSize a of
+      Just n | n > maxBytes ->
+        pure (Left (tooLargeText (attachmentName a) (alwMaxFileMb limits)))
+      _ -> do
+        eBytes <- ccFetchAttachment chan replyTo a
+        case eBytes of
+          -- The transport's own words are appended. Without them every
+          -- failure reads "could not retrieve", and the actual reason (a
+          -- stale attachment id, an account mismatch, a malformed reply) is
+          -- unavailable to whoever has to fix it.
+          Left e -> pure (Left (fetchFailedText (ccPlatformName chan)
+                                                (attachmentName a) e))
+          Right bytes
+            | BS.length bytes > maxBytes ->
+                pure (Left (tooLargeText (attachmentName a) (alwMaxFileMb limits)))
+            -- A repeated photo is one file, not two. Sending the same upload
+            -- id twice makes the gateway refuse the whole message, and sending
+            -- one photo twice is ordinary, so the second copy is reported and
+            -- dropped.
+            | otherwise -> do
+                eUploaded <- uploadOne a bytes
+                case eUploaded of
+                  Left e -> pure (Left (uploadFailedText (attachmentName a) e))
+                  Right aid
+                    | aid `elem` ids ->
+                        go limits maxBytes ids (duplicateText : notes) rest
+                    | otherwise ->
+                        go limits maxBytes (aid : ids) notes rest
+
+    -- The upload id is the content hash: 64 lowercase hex is exactly
+    -- @mkUploadId@'s limit, so it goes bare. Same bytes, same id, one stored
+    -- file — a retry after a failed send stores nothing twice.
+    uploadOne a bytes = do
+      let digest = sha256Hex bytes
+          name = fromMaybe "file" (raFileName a)
+      cccUploadAttachment cfg mgr apiBase sid name digest bytes
+
+-- | The lowercase hex SHA-256 of @bytes@.
+--
+-- The upload id is the content hash, and that is what makes an upload
+-- idempotent: the same bytes in the same session hit the gateway's
+-- already-stored path, which returns the first attachment id and stores
+-- nothing twice. @mkUploadId@ accepts 64 characters, and hex SHA-256 is
+-- exactly 64, so the digest goes as-is — no prefix, no truncation.
+sha256Hex :: BS.ByteString -> Text
+-- crypton's 'Show' instance for a 'Digest' is the lowercase hex digest, which
+-- is exactly the 64 characters 'mkUploadId' accepts.
+sha256Hex bytes = T.pack (show (hashWith SHA256 bytes :: Digest SHA256))
+
+-- | The file name as it may appear in a message to the human: one line, no
+-- control characters (an ESC from a peer filename must not reach a Signal
+-- client), capped by the house helper.
+attachmentName :: ReceivedAttachment -> Text
+attachmentName a = fromMaybe "the attachment" (singleLine <$> raFileName a)
+
+tooManyText :: Int -> Int -> Text
+tooManyText got limit = "not delivered: this message carries " <> tshow got
+  <> " files and the limit is " <> tshow limit <> " per message."
+
+tooLargeText :: Text -> Int -> Text
+tooLargeText name mb = "not delivered: " <> name <> " is larger than the "
+  <> tshow mb <> " MB limit."
+
+-- | The refusal for a fetch that failed: the platform, the file, and the
+-- transport's reason.
+--
+-- The platform is a PARAMETER because this helper serves every channel. It
+-- said "from Signal" unconditionally, so a Telegram user was told a Signal
+-- server had refused their photo — which is not the channel saying so in the
+-- conversation (requirement 6), it is the channel saying something false.
+fetchFailedText :: Text -> Text -> Text -> Text
+fetchFailedText platform name reason =
+  "not delivered: could not retrieve " <> name
+    <> " from " <> platform <> " (" <> boundedReason reason <> ")."
+
+-- | A transport error, made safe to put in a chat message.
+--
+-- The text comes from a subprocess (signal-cli's own error message), so it is
+-- remote-controlled: control characters are dropped so it cannot carry an
+-- escape sequence to a client, whitespace is collapsed to one line, and it is
+-- capped so a pathological reply cannot flood the conversation.
+boundedReason :: Text -> Text
+boundedReason t =
+  let flat = T.unwords (T.words (T.filter (not . isControl) t))
+  in if T.null flat then "no reason given"
+     else if T.length flat > 200 then T.take 200 flat <> "\8230" else flat
+
+uploadFailedText :: Text -> Text -> Text
+uploadFailedText name e = "not delivered: the gateway refused " <> name <> ": " <> e
+
+duplicateText :: Text
+duplicateText = "the same file was sent twice; it is attached once."
+
+-- | What a non-plain route says about the files it could not carry.
+notAttachedText :: Int -> Text
+notAttachedText n = tshow n <> " attachment" <> (if n == 1 then "" else "s")
+  <> " not attached: only a plain message can carry files."
+
+tshow :: Show a => a -> Text
+tshow = T.pack . show
+
+defaultWireLimits :: AttachmentLimitsWire
+defaultWireLimits = AttachmentLimitsWire
+  { alwMaxFileMb = 20, alwMaxFilesPerMessage = 10, alwMaxUnsentMbPerSession = 200 }
+
 
 -- | Send a slash command via the HTTP API.
 sendSlash
@@ -1686,7 +1988,12 @@ sendSlash
   -> WatchState -> ThinkingTabs
   -> ConversationKey -> Maybe MessageSource -> Text
   -> IO ()
-sendSlash = sendPlain  -- same mechanism; the gateway routes slash commands
+-- Same mechanism as 'sendPlain' (the gateway routes slash commands), but a
+-- command never carries attachments: the routing grammar consumes the body,
+-- and a command's reply is not a message that could hold a file.
+sendSlash cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs key mSrc body =
+  sendPlain cfg chan sessions wsConns pendingAsks bgSessions tabTracker watchState thinkingTabs
+            key "" mSrc [] body
 
 -- | What a successful @/new@ produced, in the shape the reply needs.
 data NewOutcome = NewOutcome
@@ -1732,7 +2039,7 @@ handleNewSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker wat
       -- that); the channel is this channel's label, so the new session stays
       -- attributable to the medium it was created from.
       eRes <- cccRebindNew cfg mgr apiBase oldSid
-        (rebindBody (naProvider na) (naModel na) (Just (ccLabel chan)))
+        (rebindBody (naProvider na) (naModel na) (Just (ccLabel chan)) (naMachine na))
       pure $ fmap (\res -> NewOutcome
         { noSid         = nsrSessionId res
         , noRebindError = nsrRebindError res
@@ -1741,7 +2048,7 @@ handleNewSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker wat
         , noModel       = Just (nsrModel res)
         }) eRes
     Nothing -> do
-      eSid <- cccNewSession cfg mgr apiBase (mintBody (naProvider na) (naModel na) (Just (ccLabel chan)))
+      eSid <- cccNewSession cfg mgr apiBase (mintBody (naProvider na) (naModel na) (Just (ccLabel chan)) (naMachine na))
       pure $ fmap (\sidText -> NewOutcome
         { noSid         = sidText
         , noRebindError = Nothing
@@ -1835,17 +2142,41 @@ resolveSession cfg chan sessions wsConns pendingAsks bgSessions tabTracker watch
   where
     fallbackSid = pure (case mkSessionId "default" of Right s -> s; Left _ -> error "unreachable")
 
--- | Fetch and send the last assistant reply from the session's transcript.
-sendLastReply
+-- | Send the @\/last@-style block for a tab that was just focused.
+--
+-- Renders 'LastMessages', 'LastWorking' and 'LastQuestion'; stays silent for
+-- 'LastEmpty' and for any fetch failure. The focus itself already succeeded, so
+-- a follow-up error line would read as a failed focus, and an empty tab should
+-- not cost a notification.
+sendFocusBlock
   :: ChatChannel c
-  => ChatChannelConfig -> c -> SessionId -> IO ()
-sendLastReply cfg chan sid = do
+  => ChatChannelConfig -> c -> TabIndex -> SessionId -> IO ()
+sendFocusBlock cfg chan idx sid = do
   let apiBase = gcApiBase (cccGateway cfg)
       mgr = cccHttpManager cfg
-  eEntries <- httpGetTranscript mgr apiBase sid
-  case eEntries of
-    Left _ -> pure ()
-    Right entries -> for_ (lastAssistantText entries) (ccSend chan)
+  eLists <- cccGetLists cfg mgr apiBase
+  eEntries <- cccGetTranscript cfg mgr apiBase sid
+  eQs <- cccGetQuestions cfg mgr apiBase sid
+  case (eLists, eEntries, eQs) of
+    (Right lj, Right entries, Right qs) -> do
+      let heading = TabHeading idx (findTabName lj idx)
+          view = resolveLast ResolveInput
+            { lriHeading = heading
+            , lriItems = assistantItems entries
+            , lriThinking = sessionIdText sid `elem` ljThinkingSessionIds lj
+            , lriQuestion = case qs of
+                (q : _) -> Just (PendingQuestion (pqjQuestion q) (decodeOptions q))
+                [] -> Nothing
+            , lriCount = 1
+            , lriLegacy = any isLegacyPayload entries
+            }
+      -- LastEmpty is suppressed here (see the doc comment).
+      when (viewTag view /= "empty") $ ccSend chan (renderLast view)
+    _ -> pure ()
+  where
+    findTabName lj i = case [ t | t <- ljTabs lj, tjIndex t == tabIndexToInt i ] of
+      (t : _) -> nameOf lj t
+      [] -> Nothing
 
 -- | Handle a callback query (button tap) from the platform. The callback_data
 -- is @"<8hex>:<index>"@. Resolves the 8-hex prefix to a pending ask, resolves
@@ -1879,7 +2210,7 @@ handleCallback cfg chan sessions pendingAsks bgSessions key _src cbData = do
         ((sid, ask) : _) ->
           case atIndex (paOptions ask) idx of
             Nothing -> pure ()
-            Just opt -> answerAsk cfg chan pendingAsks sid (paAskId ask) (qoLabel opt)
+            Just opt -> void (answerAsk cfg chan pendingAsks sid (paAskId ask) (qoLabel opt))
 
 -- | The sessions whose pending asks a conversation may answer: its focused
 -- session (when it has one) plus its own background sessions.
@@ -1897,21 +2228,47 @@ answerableSids sessions bgSessions key = do
 -- A @200 {"accepted": false}@ response means the question was already
 -- answered, cancelled, or unknown: it is resolved either way, so the ask is
 -- dequeued, but the answer is not claimed as accepted.
+--
+-- Returns 'True' when the text was delivered as the answer. 'False' when the
+-- ask had already been resolved on the gateway: the ask is dequeued, but the
+-- text was NOT delivered, and the caller must route it as a normal message.
+-- Swallowing it there is how the operator gets stuck in an answer state they
+-- cannot escape — every message they send is consumed by a question that no
+-- longer exists.
 answerAsk
   :: ChatChannel c
-  => ChatChannelConfig -> c -> PendingAsks -> SessionId -> Text -> Text -> IO ()
+  => ChatChannelConfig -> c -> PendingAsks -> SessionId -> Text -> Text -> IO Bool
 answerAsk cfg chan pendingAsks sid askId answer = do
-  let apiBase = gcApiBase (cccGateway cfg)
-      mgr = cccHttpManager cfg
-  eRes <- cccAnswerQuestion cfg mgr apiBase sid askId answer
-  case eRes of
-    Left e -> ccSend chan ("answer failed: " <> e)
-    Right accepted -> do
-      forgetAsk pendingAsks sid askId
+  r <- answerAskRaw cfg pendingAsks sid askId answer
+  case r of
+    Left e -> do
+      -- The ask stays pending, so the operator can retry. The text was not
+      -- delivered, but running it as a turn would start a turn queued behind
+      -- a question that is still open. Report and consume.
+      ccSend chan ("answer failed: " <> e)
+      pure True
+    Right accepted ->
       ccSend chan
         (if accepted
            then "✓ " <> answer
            else "question was already resolved; answer not accepted")
+        >> pure accepted
+
+-- | Deliver an answer via the qid REST route without any channel
+-- messaging. 'Left' on a transport/HTTP failure or a server-side rejection
+-- (a gate ask accepts only explicit scope words). Does NOT dequeue the ask
+-- on 'Left'.
+answerAskRaw
+  :: ChatChannelConfig -> PendingAsks -> SessionId -> Text -> Text -> IO (Either Text Bool)
+answerAskRaw cfg pendingAsks sid askId answer = do
+  let apiBase = gcApiBase (cccGateway cfg)
+      mgr = cccHttpManager cfg
+  eRes <- cccAnswerQuestion cfg mgr apiBase sid askId answer
+  case eRes of
+    Left e -> pure (Left e)
+    Right accepted -> do
+      forgetAsk pendingAsks sid askId
+      pure (Right accepted)
 
 -- | Remove one pending ask (by id) from a session's list.
 forgetAsk :: PendingAsks -> SessionId -> Text -> IO ()
@@ -1952,9 +2309,12 @@ forgetAskByPrefix pendingAsks prefix
 -- blocked turn holds.
 --
 -- A numeric body (1-based) selects the corresponding option label; any other
--- body is delivered verbatim -- which is what the confirmation gate needs
--- (@y@/@yes@ approve once, anything else rejects). The oldest pending ask
--- wins: bg sessions are scanned in creation order, and each session's list
+-- body is delivered verbatim to an ASK_HUMAN ask. A confirmation-gate ask
+-- accepts only explicit approval scope words (the server's answer route
+-- enforces the grammar); any other body leaves the gate pending and routes
+-- as a normal message — never silently consumed as an approval decision.
+-- The oldest pending ask wins: bg sessions are scanned in creation order,
+-- and each session's list
 -- is newest-first ('handleAsk' prepends), so the oldest ask for a session is
 -- its last element.
 answerPendingBgAsk
@@ -1986,9 +2346,43 @@ answerPendingBgAsk cfg chan pendingAsks bgSessions key body = do
         ] <> watched
   case oldestAcross candidates of
     Nothing -> pure False
-    Just (sid, ask) -> do
-      answerAsk cfg chan pendingAsks sid (paAskId ask) (resolveAnswer (paOptions ask) body)
-      pure True
+    Just (sid, ask)
+      | paKind ask == PakGate -> do
+          -- A gate accepts only explicit approval scope words; the server
+          -- enforces the grammar. Non-grammar text (or a transport failure)
+          -- leaves the gate pending and the message routes as a normal
+          -- message — never silently consumed as an approval decision.
+          r <- answerAskRaw cfg pendingAsks sid (paAskId ask) body
+          case r of
+            Right accepted -> do
+              ccSend chan
+                (if accepted
+                   then "✓ " <> body
+                   else "question was already resolved; answer not accepted")
+              -- A stale gate (registered here, already resolved on the
+              -- gateway) was never delivered to. The text must route as a
+              -- normal message, exactly like the non-grammar case: consuming
+              -- it would trap the operator in an answer state they cannot
+              -- escape. An accepted gate is a real decision, so it is
+              -- consumed.
+              pure accepted
+            Left e
+              -- The server rejects non-grammar text for gates with a
+              -- stable message: fall through so the message routes as a
+              -- normal message (the gate stays pending).
+              | gateGrammarRejectionMsg `T.isInfixOf` e -> pure False
+              -- A transport failure is NOT a routing decision: surface it
+              -- (the gate stays pending) and still let the message route
+              -- as a turn so the human's text is never silently dropped.
+              | otherwise -> do
+                  ccSend chan ("answer failed: " <> e)
+                  pure False
+      | otherwise -> do
+          -- A stale ask (registered here, already resolved on the gateway)
+          -- comes back accepted:False and is dequeued. The text was never
+          -- delivered, so it must route as a normal turn — consuming it
+          -- would trap the operator in an answer state they cannot escape.
+          answerAsk cfg chan pendingAsks sid (paAskId ask) (resolveAnswer (paOptions ask) body)
 
 -- | The earliest-registered ask of all candidates (ties keep list order).
 oldestAcross :: [(SessionId, PendingAsk)] -> Maybe (SessionId, PendingAsk)
@@ -2133,6 +2527,23 @@ extractAskId val =
     A.Object o -> fromMaybe "" (asText =<< KeyMap.lookup (Key.fromText "id") o)
     _ -> ""
 
+-- | Extract the ask's kind from an @ask@ event payload. Old servers
+-- without the field decode as 'PakAskHuman' (additive wire change — the
+-- default keeps new clients compatible with old gateways).
+extractAskKind :: Value -> PendingAskKind
+extractAskKind val =
+  case val of
+    A.Object o -> case KeyMap.lookup (Key.fromText "kind") o of
+      Just (A.String t) -> pendingAskKindFromText t
+      _ -> PakAskHuman
+    _ -> PakAskHuman
+
+-- | The server's stable rejection message for non-grammar gate answers
+-- ('Seal.Gateway.Send' must keep its text in sync with this marker — the
+-- client routes around it).
+gateGrammarRejectionMsg :: Text
+gateGrammarRejectionMsg = "gate questions accept only approval scope words"
+
 -- | Extract the @options@ array from an @ask@ event payload. Each option
 -- is a JSON object with @label@ and @description@ fields.
 extractAskOptions :: Value -> [QuestionOption]
@@ -2160,6 +2571,15 @@ formatQuestionWithOptions = formatAsk-- ----------------------------------------
 -- | Extract the accumulated text from an @entry-update@ or @entry@ event's
 -- @entry@ payload. The payload is a JSON object with a @payload@ field
 -- containing the message content.
+-- | The whole turn's text from a streaming @entry-update@ frame
+-- (@turnText@). Frames without it (older gateways) carry the turn's text as
+-- their content, so that is the fallback.
+extractTurnText :: Value -> Text
+extractTurnText val =
+  case val of
+    A.Object o | Just (A.String t) <- KeyMap.lookup (Key.fromText "turnText") o -> t
+    _ -> extractEntryText val
+
 extractEntryText :: Value -> Text
 extractEntryText val =
   case val of
@@ -2186,6 +2606,86 @@ extractActivityKind val =
   case val of
     A.Object o -> fromMaybe "" (asText =<< KeyMap.lookup (Key.fromText "kind") o)
     _ -> ""
+
+-- | Extract the durable session-notice text from a transcript entry's
+-- payload (top-level @payload.sessionNotice@). Direction is irrelevant: the
+-- reconstructed durable entry is a request-direction harness entry.
+extractNoticeText :: Value -> Maybe Text
+extractNoticeText val = do
+  p <- payloadObject val
+  case KeyMap.lookup (Key.fromText "sessionNotice") p of
+    Just (A.String t) | not (T.null t) -> Just t
+    _ -> Nothing
+
+-- | The headline of a durable turn-failure entry's payload, if any.
+extractFailureHeadline :: Value -> Maybe Text
+extractFailureHeadline val = do
+  p <- payloadObject val
+  failure <- KeyMap.lookup (Key.fromText "failure") p
+  case failure of
+    A.Object fo -> asText =<< KeyMap.lookup (Key.fromText "headline") fo
+    _           -> Nothing
+
+-- | The headline field of a @turn-error@ activity payload, if any.
+extractActivityHeadline :: Value -> Maybe Text
+extractActivityHeadline val =
+  case val of
+    A.Object o
+      | extractActivityKind val == "turn-error" -> asText =<< KeyMap.lookup (Key.fromText "headline") o
+    _ -> Nothing
+
+-- | The payload object of a frontend transcript-entry value.
+payloadObject :: Value -> Maybe (KeyMap.KeyMap Value)
+payloadObject val =
+  case val of
+    A.Object o -> case KeyMap.lookup (Key.fromText "payload") o of
+      Just (A.Object p) -> Just p
+      _                 -> Nothing
+    _ -> Nothing
+
+-- | Whether an entry is the human message that opened a turn (a request whose
+-- last message is a user text/attachment, not a tool result or harness entry).
+isUserRequestEntry :: Value -> Bool
+isUserRequestEntry val =
+  case val of
+    A.Object _
+      | extractDirection val == "request" -> case payloadObject val of
+          Just p -> case KeyMap.lookup (Key.fromText "messages") p of
+            Just (A.Array msgs) -> any humanMessage (V.toList msgs)
+            _                   -> False
+          Nothing -> False
+    _ -> False
+  where
+    humanMessage m = case m of
+      A.Object mo
+        | Just (A.String "user") <- KeyMap.lookup (Key.fromText "role") mo ->
+            case KeyMap.lookup (Key.fromText "content") mo of
+              Just (A.Array blocks) -> any humanBlock (V.toList blocks)
+              _ -> False
+      _ -> False
+    humanBlock b = case b of
+      A.Object bo -> case KeyMap.lookup (Key.fromText "type") bo of
+        Just (A.String t) -> t == "text" || t == "image" || t == "file"
+        _ -> False
+      _ -> False
+
+-- | The outcome lines and reply for the just-finished turn in a transcript
+-- value list: entries from the last human request onward. A session notice or
+-- failure headline older than that turn is ignored (no stale repeats).
+latestTurnOutcome :: [Value] -> ([Text], Maybe Text, Maybe Text, [Value])
+latestTurnOutcome entries =
+  let startIdx = case [ i | (i, v) <- zip [0 :: Int ..] entries, isUserRequestEntry v ] of
+        [] -> 0
+        is -> last is
+      turnEntries = drop startIdx entries
+      notices = mapMaybe extractNoticeText turnEntries
+      failure = case mapMaybe extractFailureHeadline turnEntries of
+        (h : _) -> Just h
+        []      -> firstActivityFailure turnEntries
+      mReply = lastAssistantText turnEntries
+  in (notices, mReply, failure, turnEntries)
+  where
+    firstActivityFailure = foldr (\v acc -> maybe acc Just (extractActivityHeadline v)) Nothing
 
 -- | Extract the @direction@ field from an entry event payload.
 -- Returns @""@ when absent. Used to filter request entries (direction
@@ -2265,3 +2765,96 @@ handleTabList cfg chan = do
       case tabListRows lj of
         []   -> ccSend chan "no tabs"
         rows -> mapM_ (ccSend chan . renderTabListRow) rows
+
+-- | Handle @\/last [tab] [n]@: render another tab's last assistant
+-- message(s) without changing which tab this conversation is focused on.
+--
+-- == Why the signature carries no 'SessionMap'
+--
+-- The focused tab is resolved by the CALLER ('handleInboundWithSource', which
+-- already holds the session map) and passed in as @Maybe SessionId@. That makes
+-- the "this is a read" guarantee structural rather than a matter of
+-- discipline: 'handleLast' has no handle it could write through, so
+-- 'sessionInsert', 'ensureWsConn' and 'registerWatchedAsk' are impossible by
+-- type. DoD 4 of the requirements says @\/last@ never changes the focused tab;
+-- this signature is how that is enforced.
+--
+handleLast
+  :: ChatChannel c
+  => ChatChannelConfig -> c -> Maybe SessionId
+  -> ConversationKey -> Text -> IO ()
+handleLast cfg chan mFocusedSid _key args
+  | isLastHelpArg args = ccSend chan lastHelp
+  | otherwise = case parseLastArgs args of
+      Left e -> ccSend chan (renderLastError e)
+      Right parsed -> do
+        eLists <- cccGetLists cfg mgr apiBase
+        case eLists of
+          Left _ -> ccSend chan (renderLastError LETabs)
+          Right lj -> case resolveTarget lj parsed mFocusedSid of
+            Left e -> ccSend chan (renderLastError e)
+            Right (idx, sid) -> do
+              let tabChar = tabIndexToText idx
+              eEntries <- cccGetTranscript cfg mgr apiBase sid
+              case eEntries of
+                Left _ -> ccSend chan (renderLastError (LETranscript tabChar))
+                Right entries -> do
+                  eQs <- cccGetQuestions cfg mgr apiBase sid
+                  case eQs of
+                    Left _ -> ccSend chan (renderLastError (LEQuestions tabChar))
+                    Right qs -> do
+                      let heading = TabHeading idx (headingTitle lj idx)
+                          items = assistantItems entries
+                          legacy = any isLegacyPayload entries
+                          question = case qs of
+                            (q : _) -> Just PendingQuestion
+                              { lqText = pqjQuestion q
+                              , lqOptions = decodeOptions q
+                              }
+                            [] -> Nothing
+                          thinking = sessionIdText sid `elem` ljThinkingSessionIds lj
+                          view = resolveLast ResolveInput
+                            { lriHeading = heading
+                            , lriItems = items
+                            , lriThinking = thinking
+                            , lriQuestion = question
+                            , lriCount = laCount parsed
+                            , lriLegacy = legacy
+                            }
+                      traceLast idx view
+                      ccSend chan (renderLast view)
+  where
+    mgr = cccHttpManager cfg
+    apiBase = gcApiBase (cccGateway cfg)
+
+    -- The tab the user named, or the focused tab's. A named tab must exist and
+    -- have a session; the focused tab's session is already known, so we only
+    -- need to find which tab points at it.
+    resolveTarget lj parsed mSid = case laTab parsed of
+      Just idx -> case findTab lj idx of
+        Nothing -> Left (LENoSuchTab (tabIndexToText idx))
+        Just t -> case tjSessionId t of
+          Nothing -> Left (LENoSession (tabIndexToText idx))
+          Just sidText -> case mkSessionId sidText of
+            Left _ -> Left (LENoSession (tabIndexToText idx))
+            Right sid -> Right (idx, sid)
+      Nothing -> case mSid of
+        Nothing -> Left LENoCurrentTab
+        Just sid -> case [ t | t <- ljTabs lj, tjSessionId t == Just (sessionIdText sid) ] of
+          [] -> Left LENoCurrentTab
+          (t : _) -> case mkTabIndex (tjIndex t) of
+            Left _ -> Left LENoCurrentTab
+            Right idx -> Right (idx, sid)
+
+    findTab lj idx = case [ t | t <- ljTabs lj, tjIndex t == tabIndexToInt idx ] of
+      (t : _) -> Just t
+      [] -> Nothing
+
+    headingTitle lj idx = findTab lj idx >>= nameOf lj
+
+    -- One structured line per invocation: tab char, view, and whether a
+    -- question was shown. NEVER item text, question text, or the title.
+    traceLast idx view =
+      hPutStrLn stderr ("[last] tab=" <> T.unpack (tabIndexToText idx)
+        <> " view=" <> T.unpack (viewTag view)
+        <> " question=" <> (case view of LastQuestion {} -> "true"; _ -> "false"))

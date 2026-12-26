@@ -360,6 +360,8 @@ renderRepoTestError = \case
     "git ls-remote failed (exit " <> T.pack (show n) <> ")"
   CloneAgentError msg ->
     "ssh-agent error: " <> msg
+  CloneTimedOut ->
+    "git ls-remote did not finish within 15 seconds"
 
 ----------------------------------------------------------------------------
 -- Renderers

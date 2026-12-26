@@ -5,8 +5,7 @@
 -- | The declarative route spec for the Seal Harness REST API (design §4.2).
 --
 -- One 'SealRoute' constructor per route. The 'routeMeta' table maps each
--- constructor to its path shape + HTTP method + capture/body codecs. The
--- 'sealRouter' is the 'Trasa.Core.Router' built from 'allRoutes'.
+-- constructor to its path shape + HTTP method + capture/body codecs.
 --
 -- This module is pure: no 'IO', no 'ApiDeps'. The handler functions live in
 -- 'Seal.Gateway.API' and are dispatched by the wrapper there.
@@ -16,7 +15,6 @@ module Seal.Gateway.Types.Route
   ( SealRoute (..)
   , routeMeta
   , allRoutes
-  , sealRouter
   , Resp
   , Req
   , AnswerReq (..)
@@ -52,10 +50,10 @@ import Data.OpenApi
 import Data.Text (Text)
 import Trasa.Codec (BodyCodec (..), jsonBodyCodec)
 import Trasa.Core
-  ( Router, Meta (..), MetaCodec, CaptureCodec (..)
+  ( Meta (..), MetaCodec, CaptureCodec (..)
   , Bodiedness (..), Param
   , match, end, capture, qend, bodyless, body, one, (./), resp
-  , routerWith, mapMeta, Constructed (..), captureCodecToCaptureDecoding )
+  , Constructed (..) )
 import qualified Trasa.Method as M
 
 -- | The response type for all JSON routes. The handler builds the full
@@ -83,6 +81,7 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteHealth        :: SealRoute '[] '[] Bodyless Text
   -- Commands
   RouteCommands      :: SealRoute '[] '[] Bodyless Resp
+  RouteMachines      :: SealRoute '[] '[] Bodyless Resp
   -- Tabs
   RouteTabsList       :: SealRoute '[] '[] Bodyless Resp
   RouteTabsNew       :: SealRoute '[] '[] (Body Req) Resp
@@ -98,6 +97,7 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteSessionsList  :: SealRoute '[] '[] Bodyless Resp
   RouteSessionsArchived :: SealRoute '[] '[] Bodyless Resp
   RouteSessionTranscript :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
+  RouteSessionToolResult :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
   RouteSessionSend   :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionStop   :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
   RouteSessionSetupRepo :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
@@ -107,6 +107,7 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteSessionPrompt :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionAgent  :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionQuestions :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
+  RouteSessionState :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
   RouteSessionAnswer :: SealRoute '[SessionIdOrErr, AskIdOrErr] '[] (Body AnswerReq) Resp
   RouteSessionAskCancel :: SealRoute '[SessionIdOrErr, AskIdOrErr] '[] Bodyless Resp
   RouteSessionNew    :: SealRoute '[] '[] (Body Req) Resp
@@ -136,6 +137,8 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteRepoDelete    :: SealRoute '[RepoIdOrErr] '[] Bodyless Resp
   RouteRepoDeployKey :: SealRoute '[RepoIdOrErr] '[] Bodyless Resp
   RouteRepoDeployKeyGenerate :: SealRoute '[RepoIdOrErr] '[] (Body Req) Resp
+  RouteRepoCheck :: SealRoute '[RepoIdOrErr] '[] (Body Req) Resp
+  RouteRepoBranches :: SealRoute '[RepoIdOrErr] '[] Bodyless Resp
   -- Providers
   RouteProvidersList :: SealRoute '[] '[] Bodyless Resp
   RouteProviderModels :: SealRoute '[Text] '[] Bodyless Resp
@@ -170,6 +173,7 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteSetupState    :: SealRoute '[] '[] Bodyless Resp
   RouteSetupVault    :: SealRoute '[] '[] (Body Req) Resp
   RouteSetupVaultReopen :: SealRoute '[] '[] (Body Req) Resp
+  RouteSetupLocalExecution :: SealRoute '[] '[] (Body Req) Resp
   RouteProviderTest  :: SealRoute '[Text] '[] (Body Req) Resp
   -- Cron
   RouteCronList      :: SealRoute '[] '[] Bodyless Resp
@@ -177,6 +181,17 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteCronGet       :: SealRoute '[CronJobIdOrErr] '[] Bodyless Resp
   RouteCronUpdate    :: SealRoute '[CronJobIdOrErr] '[] (Body Req) Resp
   RouteCronDelete    :: SealRoute '[CronJobIdOrErr] '[] Bodyless Resp
+  RouteVersion       :: SealRoute '[] '[] Bodyless Resp
+  RouteHealthChecks  :: SealRoute '[] '[] Bodyless Resp
+  -- Machine CRUD (web UI only — no opcode)
+  RouteMachineGet     :: SealRoute '[Text] '[] Bodyless Resp
+  RouteMachineCreate  :: SealRoute '[] '[] (Body Req) Resp
+  RouteMachineDefault :: SealRoute '[] '[] (Body Req) Resp
+  RouteMachineUpdate  :: SealRoute '[Text] '[] (Body Req) Resp
+  RouteMachineDelete  :: SealRoute '[Text] '[] Bodyless Resp
+  RouteMachineKeyCreate  :: SealRoute '[Text] '[] Bodyless Resp
+  RouteMachineKeyDiscard :: SealRoute '[Text, Text] '[] Bodyless Resp
+  RouteMachineKeyClassify :: SealRoute '[] '[] (Body Req) Resp
 
 -- | The 'Meta' table — one arm per 'SealRoute' constructor. Uses @./@ for
 -- path building, @end@ for path termination, @capture@ for path captures.
@@ -191,6 +206,7 @@ routeMeta :: SealRoute caps qrys req resp -> MetaCodec caps qrys req resp
 routeMeta = \case
   RouteHealth -> Meta (match "health" ./ end) qend bodyless (resp (one jsonBodyCodec)) M.get
   RouteCommands -> Meta (match "commands" ./ end) qend bodyless (resp (one respCodec)) M.get
+  RouteMachines -> Meta (match "machines" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteTabsList -> Meta (match "tabs" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteTabsNew -> Meta (match "tabs" ./ match "new" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteTabsClose -> Meta (match "tabs" ./ capture tabIndexCapture ./ match "close" ./ end) qend bodyless (resp (one respCodec)) M.post
@@ -203,6 +219,7 @@ routeMeta = \case
   RouteSessionsList -> Meta (match "sessions" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionsArchived -> Meta (match "sessions" ./ match "archived" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionTranscript -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "transcript" ./ end) qend bodyless (resp (one respCodec)) M.get
+  RouteSessionToolResult -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "transcript" ./ match "tool-result" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionSend -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "send" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteSessionStop -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "stop" ./ end) qend bodyless (resp (one respCodec)) M.post
   RouteSessionSetupRepo -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "setup-repo" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
@@ -212,6 +229,7 @@ routeMeta = \case
   RouteSessionPrompt -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "prompt" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteSessionAgent -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "agent" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteSessionQuestions -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "questions" ./ end) qend bodyless (resp (one respCodec)) M.get
+  RouteSessionState -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "state" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionAnswer -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "questions" ./ capture askIdCapture ./ match "answer" ./ end) qend (body (one answerReqCodec)) (resp (one respCodec)) M.post
   RouteSessionAskCancel -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "questions" ./ capture askIdCapture ./ match "cancel" ./ end) qend bodyless (resp (one respCodec)) M.post
   RouteSessionNew -> Meta (match "sessions" ./ match "new" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
@@ -237,6 +255,8 @@ routeMeta = \case
   RouteRepoDelete -> Meta (match "repos" ./ capture repoIdCapture ./ end) qend bodyless (resp (one respCodec)) M.delete
   RouteRepoDeployKey -> Meta (match "repos" ./ capture repoIdCapture ./ match "deploy-key" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteRepoDeployKeyGenerate -> Meta (match "repos" ./ capture repoIdCapture ./ match "deploy-key" ./ match "generate" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
+  RouteRepoCheck -> Meta (match "repos" ./ capture repoIdCapture ./ match "check" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
+  RouteRepoBranches -> Meta (match "repos" ./ capture repoIdCapture ./ match "branches" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteProvidersList -> Meta (match "providers" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteProviderModels -> Meta (match "providers" ./ capture textCapture ./ match "models" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteProviderModelContext -> Meta (match "providers" ./ capture textCapture ./ match "models" ./ capture textCapture ./ match "context" ./ end) qend bodyless (resp (one respCodec)) M.get
@@ -264,12 +284,23 @@ routeMeta = \case
   RouteSetupState -> Meta (match "setup" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSetupVault -> Meta (match "setup" ./ match "vault" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteSetupVaultReopen -> Meta (match "setup" ./ match "vault" ./ match "reopen" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
+  RouteSetupLocalExecution -> Meta (match "setup" ./ match "local-execution" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteProviderTest -> Meta (match "providers" ./ capture textCapture ./ match "test" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteCronList -> Meta (match "cron" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteCronCreate -> Meta (match "cron" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteCronGet -> Meta (match "cron" ./ capture cronJobIdCapture ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteCronUpdate -> Meta (match "cron" ./ capture cronJobIdCapture ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteCronDelete -> Meta (match "cron" ./ capture cronJobIdCapture ./ end) qend bodyless (resp (one respCodec)) M.delete
+  RouteVersion -> Meta (match "version" ./ end) qend bodyless (resp (one respCodec)) M.get
+  RouteHealthChecks -> Meta (match "health" ./ match "checks" ./ end) qend bodyless (resp (one respCodec)) M.get
+  RouteMachineGet -> Meta (match "machines" ./ capture textCapture ./ end) qend bodyless (resp (one respCodec)) M.get
+  RouteMachineCreate -> Meta (match "machines" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
+  RouteMachineDefault -> Meta (match "machines" ./ match "default" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
+  RouteMachineUpdate -> Meta (match "machines" ./ capture textCapture ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
+  RouteMachineDelete -> Meta (match "machines" ./ capture textCapture ./ end) qend bodyless (resp (one respCodec)) M.delete
+  RouteMachineKeyCreate -> Meta (match "machines" ./ capture textCapture ./ match "key" ./ end) qend bodyless (resp (one respCodec)) M.post
+  RouteMachineKeyDiscard -> Meta (match "machines" ./ capture textCapture ./ match "key" ./ capture textCapture ./ end) qend bodyless (resp (one respCodec)) M.delete
+  RouteMachineKeyClassify -> Meta (match "machines" ./ match "key" ./ match "classify" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
 
 -- | All routes, listed as 'Constructed' values (existential 'SealRoute').
 -- The order controls literal-vs-capture matching at the FIRST segment only
@@ -278,6 +309,7 @@ allRoutes :: [Constructed SealRoute]
 allRoutes =
   [ Constructed RouteHealth
   , Constructed RouteCommands
+  , Constructed RouteMachines
   , Constructed RouteTabsList
   , Constructed RouteTabsNew
   , Constructed RouteTabsClose
@@ -290,6 +322,7 @@ allRoutes =
   , Constructed RouteSessionsList
   , Constructed RouteSessionsArchived
   , Constructed RouteSessionTranscript
+  , Constructed RouteSessionToolResult
   , Constructed RouteSessionSend
   , Constructed RouteSessionStop
   , Constructed RouteSessionSetupRepo
@@ -299,6 +332,7 @@ allRoutes =
   , Constructed RouteSessionPrompt
   , Constructed RouteSessionAgent
   , Constructed RouteSessionQuestions
+  , Constructed RouteSessionState
   , Constructed RouteSessionAnswer
   , Constructed RouteSessionAskCancel
   , Constructed RouteSessionNew
@@ -324,6 +358,8 @@ allRoutes =
   , Constructed RouteRepoDelete
   , Constructed RouteRepoDeployKey
   , Constructed RouteRepoDeployKeyGenerate
+  , Constructed RouteRepoCheck
+  , Constructed RouteRepoBranches
   , Constructed RouteProvidersList
   , Constructed RouteProviderModels
   , Constructed RouteProviderModelContext
@@ -351,17 +387,24 @@ allRoutes =
   , Constructed RouteSetupState
   , Constructed RouteSetupVault
   , Constructed RouteSetupVaultReopen
+  , Constructed RouteSetupLocalExecution
   , Constructed RouteProviderTest
   , Constructed RouteCronList
   , Constructed RouteCronCreate
   , Constructed RouteCronGet
   , Constructed RouteCronUpdate
   , Constructed RouteCronDelete
+  , Constructed RouteVersion
+  , Constructed RouteHealthChecks
+  , Constructed RouteMachineCreate
+  , Constructed RouteMachineDefault
+  , Constructed RouteMachineKeyClassify
+  , Constructed RouteMachineKeyCreate
+  , Constructed RouteMachineGet
+  , Constructed RouteMachineUpdate
+  , Constructed RouteMachineDelete
+  , Constructed RouteMachineKeyDiscard
   ]
-
--- | The 'Router' for 'SealRoute', built from 'allRoutes' + 'routeMeta'.
-sealRouter :: Router SealRoute
-sealRouter = routerWith (mapMeta captureCodecToCaptureDecoding captureCodecToCaptureDecoding id id . routeMeta) allRoutes
 
 -- ---------------------------------------------------------------------------
 -- Capture codecs (design §4.3 — the always-succeed pattern)

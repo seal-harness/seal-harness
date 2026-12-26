@@ -8,6 +8,9 @@ import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (CloneDeps, stubCloneDeps)
 import Data.Aeson (Value (..), object, (.=))
 import Data.ByteString qualified as BS
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -38,7 +41,7 @@ spec = describe "FILE_PATCH" $ do
   it "applies a simple unified diff to an existing file" $
     withSystemTempDirectory "seal-ws" $ \root -> do
       BS.writeFile (root </> "a.txt") "hello\nworld\n"
-      let op = filePatchOp (WorkspaceRoot root)
+      let op = filePatchOp (WorkspaceRoot root) []
           diff = "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n hello\n-world\n+world!\n"
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
         [ "path" .= ("a.txt" :: String)
@@ -56,7 +59,7 @@ spec = describe "FILE_PATCH" $ do
   it "accepts the short hunk header form @@ -1 +1 @@ (length 1 implied)" $
     withSystemTempDirectory "seal-ws" $ \root -> do
       BS.writeFile (root </> "a.txt") "hello\nworld\n"
-      let op = filePatchOp (WorkspaceRoot root)
+      let op = filePatchOp (WorkspaceRoot root) []
           diff = "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-hello\n+hi\n"
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
         [ "path" .= ("a.txt" :: String)
@@ -69,7 +72,7 @@ spec = describe "FILE_PATCH" $ do
   it "accepts the short hunk header form for the new-side only (@@ -1,2 +1 @@)" $
     withSystemTempDirectory "seal-ws" $ \root -> do
       BS.writeFile (root </> "a.txt") "hello\nworld\n"
-      let op = filePatchOp (WorkspaceRoot root)
+      let op = filePatchOp (WorkspaceRoot root) []
           diff = "--- a.txt\n+++ a.txt\n@@ -1,2 +1 @@\n-hello\n-world\n+hi\n"
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
         [ "path" .= ("a.txt" :: String)
@@ -82,7 +85,7 @@ spec = describe "FILE_PATCH" $ do
   it "accepts the short hunk header form for the old-side only (@@ -1 +1,2 @@)" $
     withSystemTempDirectory "seal-ws" $ \root -> do
       BS.writeFile (root </> "a.txt") "hello\n"
-      let op = filePatchOp (WorkspaceRoot root)
+      let op = filePatchOp (WorkspaceRoot root) []
           diff = "--- a.txt\n+++ a.txt\n@@ -1 +1,2 @@\n-hello\n+hi\n+world\n"
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
         [ "path" .= ("a.txt" :: String)
@@ -95,7 +98,7 @@ spec = describe "FILE_PATCH" $ do
   it "orRecorded captures path + patch hash + line counts (not the patch body)" $
     withSystemTempDirectory "seal-ws" $ \root -> do
       BS.writeFile (root </> "a.txt") "line1\nline2\n"
-      let op = filePatchOp (WorkspaceRoot root)
+      let op = filePatchOp (WorkspaceRoot root) []
           diff = "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n line1\n-line2\n+line2!\n"
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
         [ "path" .= ("a.txt" :: String)
@@ -107,7 +110,7 @@ spec = describe "FILE_PATCH" $ do
 
   it "rejects a path traversal escape (no write)" $
     withSystemTempDirectory "seal-ws" $ \root -> do
-      let op = filePatchOp (WorkspaceRoot root)
+      let op = filePatchOp (WorkspaceRoot root) []
           diff = "--- ../escape.txt\n+++ ../escape.txt\n@@ -1 +1 @@\n-a\n+b\n"
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
         [ "path" .= ("../escape.txt" :: String)
@@ -117,7 +120,7 @@ spec = describe "FILE_PATCH" $ do
 
   it "rejects a nonexistent file" $
     withSystemTempDirectory "seal-ws" $ \root -> do
-      let op = filePatchOp (WorkspaceRoot root)
+      let op = filePatchOp (WorkspaceRoot root) []
           diff = "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-a\n+b\n"
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
         [ "path" .= ("nonexistent.txt" :: String)
@@ -127,7 +130,7 @@ spec = describe "FILE_PATCH" $ do
 
   it "missing path field -> error" $
     withSystemTempDirectory "seal-ws" $ \root -> do
-      let op = filePatchOp (WorkspaceRoot root)
+      let op = filePatchOp (WorkspaceRoot root) []
           diff = "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-a\n+b\n"
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
         [ "patch" .= (diff :: String)
@@ -137,7 +140,7 @@ spec = describe "FILE_PATCH" $ do
   it "'diff' field is accepted as an alias for 'patch' (permissive parsing)" $
     withSystemTempDirectory "seal-ws" $ \root -> do
       BS.writeFile (root </> "a.txt") "hello\nworld\n"
-      let op = filePatchOp (WorkspaceRoot root)
+      let op = filePatchOp (WorkspaceRoot root) []
           -- Model used the common-but-wrong key 'diff' instead of 'patch';
           -- patchField accepts 'diff' as a fallback alias so the model's first
           -- attempt succeeds without a round-trip through OPCODE_DESCRIBE.
@@ -153,7 +156,7 @@ spec = describe "FILE_PATCH" $ do
   it "missing both 'patch' and 'diff' fields -> error, not silent no-op success" $
     withSystemTempDirectory "seal-ws" $ \root -> do
       BS.writeFile (root </> "a.txt") "hello\nworld\n"
-      let op = filePatchOp (WorkspaceRoot root)
+      let op = filePatchOp (WorkspaceRoot root) []
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
         [ "path" .= ("a.txt" :: String)
         ]))
@@ -164,7 +167,7 @@ spec = describe "FILE_PATCH" $ do
   it "empty patch string -> error, not silent no-op success" $
     withSystemTempDirectory "seal-ws" $ \root -> do
       BS.writeFile (root </> "a.txt") "hello\nworld\n"
-      let op = filePatchOp (WorkspaceRoot root)
+      let op = filePatchOp (WorkspaceRoot root) []
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
         [ "path" .= ("a.txt" :: String)
         , "patch" .= ("" :: String)
@@ -190,7 +193,7 @@ spec = describe "FILE_PATCH" $ do
         -- applier, hunk 2's @@ -8 +8 @@ would land at index 7 of the
         -- already-extended file (which is now "l5"), corrupting the file.
         BS.writeFile (root </> "a.txt") "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"
-        let op = filePatchOp (WorkspaceRoot root)
+        let op = filePatchOp (WorkspaceRoot root) []
             diff = unlines
               [ "--- a.txt"
               , "+++ a.txt"
@@ -216,7 +219,7 @@ spec = describe "FILE_PATCH" $ do
         -- hunk 2 edits l8 -> l8!. Position-based applier would land hunk 2
         -- 2 lines too early.
         BS.writeFile (root </> "a.txt") "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"
-        let op = filePatchOp (WorkspaceRoot root)
+        let op = filePatchOp (WorkspaceRoot root) []
             diff = unlines
               [ "--- a.txt"
               , "+++ a.txt"
@@ -249,7 +252,7 @@ spec = describe "FILE_PATCH" $ do
         -- line was inserted above). A content-based applier finds "world"
         -- regardless; a position-based one corrupts line 3.
         BS.writeFile (root </> "a.txt") "hello\nworld\nfoo\n"
-        let op = filePatchOp (WorkspaceRoot root)
+        let op = filePatchOp (WorkspaceRoot root) []
             diff = unlines
               [ "--- a.txt"
               , "+++ a.txt"
@@ -268,7 +271,7 @@ spec = describe "FILE_PATCH" $ do
     it "fails loudly (not silently corrupts) when context lines don't match anywhere" $
       withSystemTempDirectory "seal-ws" $ \root -> do
         BS.writeFile (root </> "a.txt") "hello\nworld\n"
-        let op = filePatchOp (WorkspaceRoot root)
+        let op = filePatchOp (WorkspaceRoot root) []
             diff = unlines
               [ "--- a.txt"
               , "+++ a.txt"
@@ -297,7 +300,7 @@ spec = describe "FILE_PATCH" $ do
     it "applies when the patch context has trailing whitespace the file lacks" $
       withSystemTempDirectory "seal-ws" $ \root -> do
         BS.writeFile (root </> "a.txt") "hello\nworld\n"
-        let op = filePatchOp (WorkspaceRoot root)
+        let op = filePatchOp (WorkspaceRoot root) []
             -- context line " hello " (trailing space) vs file "hello"
             diff = unlines
               [ "--- a.txt"
@@ -324,7 +327,7 @@ spec = describe "FILE_PATCH" $ do
     it "appends new lines after the last existing line" $
       withSystemTempDirectory "seal-ws" $ \root -> do
         BS.writeFile (root </> "a.txt") "l1\nl2\nl3\n"
-        let op = filePatchOp (WorkspaceRoot root)
+        let op = filePatchOp (WorkspaceRoot root) []
             -- old length 0 means "insert after line 3"; only + lines.
             diff = unlines
               [ "--- a.txt"
@@ -344,7 +347,7 @@ spec = describe "FILE_PATCH" $ do
     it "appends to an empty file" $
       withSystemTempDirectory "seal-ws" $ \root -> do
         BS.writeFile (root </> "a.txt") ""
-        let op = filePatchOp (WorkspaceRoot root)
+        let op = filePatchOp (WorkspaceRoot root) []
             diff = unlines
               [ "--- a.txt"
               , "+++ a.txt"
@@ -377,7 +380,7 @@ spec = describe "FILE_PATCH" $ do
         -- (corrupting the file); a content-based applier searches for
         -- "marker2\ntarget" and lands at line 5.
         BS.writeFile (root </> "a.txt") "target\nmarker1\ntarget\nmarker2\ntarget\n"
-        let op = filePatchOp (WorkspaceRoot root)
+        let op = filePatchOp (WorkspaceRoot root) []
             diff = unlines
               [ "--- a.txt"
               , "+++ a.txt"
@@ -393,3 +396,74 @@ spec = describe "FILE_PATCH" $ do
         orIsError r `shouldBe` False
         bs <- BS.readFile (root </> "a.txt")
         bs `shouldBe` "target\nmarker1\ntarget\nmarker2\nCHANGED\n"
+
+  -- ── Regressions for the in-process applier this replaced ────────────────
+  --
+  -- FILE_PATCH used to read the whole file into this process, splice lines
+  -- with a hand-written applier, and write the result back. Three sessions
+  -- were damaged by that: 20261213-182639-900 (README), 20261213-183559-525
+  -- (gha.rs) and 20261213-155444-239 (scan.rs). These tests pin the behaviour
+  -- that replaced it.
+
+  it "patches a file far larger than the 50 kB transport cap" $
+    withSystemTempDirectory "seal-ws" $ \root -> do
+      -- The old remote path read through a 50 kB-capped pipe, so any file
+      -- above that size was patched from truncated text and written back
+      -- corrupt. 3,000 filler lines puts this well past the cap.
+      let filler = unlines [ "line " <> show n | n <- [1 :: Int .. 3000] ]
+          original = filler <> "target\n"
+          patched  = filler <> "changed\n"
+      BS.writeFile (root </> "big.txt") (TE.encodeUtf8 (T.pack original))
+      let op = filePatchOp (WorkspaceRoot root) []
+          diff = "--- big.txt\n+++ big.txt\n@@ -3000,1 +3000,1 @@\n-target\n+changed\n"
+      r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
+        [ "path" .= ("big.txt" :: String)
+        , "patch" .= (diff :: String)
+        ]))
+      orIsError r `shouldBe` False
+      bs <- BS.readFile (root </> "big.txt")
+      TE.decodeUtf8 bs `shouldBe` T.pack patched
+
+  it "leaves the file untouched when a hunk's context does not match" $
+    withSystemTempDirectory "seal-ws" $ \root -> do
+      -- The failure mode that mattered most: a mismatch must not corrupt.
+      -- GNU patch's default fuzz factor of 2 will apply a hunk with wrong
+      -- context and exit 0, so this also pins --fuzz=0.
+      BS.writeFile (root </> "a.txt") "alpha\nbeta\n"
+      let op = filePatchOp (WorkspaceRoot root) []
+          diff = "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n completely-different\n-beta\n+BETA\n"
+      r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
+        [ "path" .= ("a.txt" :: String)
+        , "patch" .= (diff :: String)
+        ]))
+      orIsError r `shouldBe` True
+      bs <- BS.readFile (root </> "a.txt")
+      bs `shouldBe` "alpha\nbeta\n"
+
+  it "leaves no .orig or .rej files behind after a failed patch" $
+    withSystemTempDirectory "seal-ws" $ \root -> do
+      BS.writeFile (root </> "a.txt") "alpha\nbeta\n"
+      let op = filePatchOp (WorkspaceRoot root) []
+          diff = "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n nope\n-beta\n+BETA\n"
+      _ <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
+        [ "path" .= ("a.txt" :: String)
+        , "patch" .= (diff :: String)
+        ]))
+      names <- listDirectory root
+      names `shouldBe` ["a.txt"]
+
+  it "rejects a patch that touches more than one file" $
+    withSystemTempDirectory "seal-ws" $ \root -> do
+      BS.writeFile (root </> "a.txt") "hello\n"
+      BS.writeFile (root </> "b.txt") "world\n"
+      let op = filePatchOp (WorkspaceRoot root) []
+          diff = "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-hello\n+HELLO\n--- b.txt\n+++ b.txt\n@@ -1 +1 @@\n-world\n+WORLD\n"
+      r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
+        [ "path" .= ("a.txt" :: String)
+        , "patch" .= (diff :: String)
+        ]))
+      orIsError r `shouldBe` True
+      a <- BS.readFile (root </> "a.txt")
+      b <- BS.readFile (root </> "b.txt")
+      a `shouldBe` "hello\n"
+      b `shouldBe` "world\n"

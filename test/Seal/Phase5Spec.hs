@@ -19,6 +19,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
 import Seal.Agent.Def.Backend qualified as Def
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.Loop (runTurn)
 import Seal.Agent.Runtime.Delegation
@@ -41,6 +42,7 @@ import Seal.Tools.Exec.Abort (AbortFlag, newAbortFlag)
 import Seal.ISA.RepeatDetect (RepeatTrack, newRepeatTrack)
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.ISA.Ops.Agent
   ( agentDefWriteOp, agentDefReadOp, agentInstancesOp
   , agentStartOp, agentStatusOp, agentStopOp, agentInterruptOp
@@ -156,6 +158,8 @@ buildRegistry cfgRoot workerRan sid = do
         , aswParentSession = sid
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
         }
   pure $ ISA.mkRegistry
     [ memoryWriteOp memBackend nullEmbeddingBackend
@@ -194,7 +198,7 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
       let env = AgentEnv
                   { aeProvider = SomeProvider (ScriptProvider ref)
                   , aeProviderLabel = "ollama"
-                  , aeModel = ModelId "llama3"
+                  , aeModel = ModelId "test-model"
                   , aeSystem = Nothing
                   , aeRegistry = reg
                   , aeTranscript = tHandle
@@ -221,6 +225,9 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
                   , aeToolTimeout = defaultToolTimeoutConfig
+                  , aeOutputLogDir = Nothing
+                  , aeOutputTransform = defaultTransform
+                  , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "run the capstone")
       -- 1. Each mutation landed as a Markdown file under config/.
@@ -269,6 +276,8 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
             , aswParentSession = sid
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
           reg = ISA.mkRegistry
             [ agentDefWriteOp defBackend sid
@@ -279,7 +288,7 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
             ]
       (tHandle, _) <- fakeIndexedTranscript
       -- Define the agent via dispatch (writes the file + auto-commits).
-      _ <- runTestApp (dispatch reg tHandle localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag (OpName "AGENT_DEF_WRITE")
+      _ <- runTestApp (dispatch reg tHandle localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "AGENT_DEF_WRITE")
                          (object
                            [ "id" .= ("worker" :: Text)
                            , "name" .= ("worker" :: Text)
@@ -289,7 +298,7 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
       -- The def file landed on disk.
       doesFileExist (cfgRoot </> "agents" </> "worker.md") `shouldReturn` True
       -- Start it via dispatch (async — returns SpawnInfo immediately).
-      rStart <- runTestApp (dispatch reg tHandle localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag (OpName "AGENT_START")
+      rStart <- runTestApp (dispatch reg tHandle localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "AGENT_START")
                             (object ["id" .= ("worker" :: Text), "goal" .= ("do work" :: Text)]))
       rStart `shouldSatisfy` isRight
       -- Async: the worker runs in a forked thread. Wait for it.

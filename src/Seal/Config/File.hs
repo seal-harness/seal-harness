@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE PatternSynonyms #-}
 -- | Load and save @config\/config.toml@ — the agent/operator-tunable runtime
 -- configuration ('RuntimeConfig'). Absent file decodes as
@@ -20,15 +21,25 @@ module Seal.Config.File
   , WorkdirConfig (..)
   , SkillsConfig (..)
   , AgentConfig (..)
+  , StreamTimeoutFileConfig (..)
   , ToolTimeoutFileConfig (..)
+  , AttachmentsFileConfig (..)
+  , emptyAttachmentsFileConfig
+  , ContextFileConfig (..)
+  , defaultWarnAtPercent
+  , warnAtPercentBounds
+  , resolveContextThreshold
+  , contextSectionMalformed
+  , LimitBounds (..)
+  , unsentMbBounds
+  , fileMbBounds
+  , filesPerMessageBounds
+  , resolveAttachmentLimits
   , defaultRuntimeConfig
-  , defaultRetrievalConfig
   , defaultRetrievalMaxScanBytes
   , defaultMaxTurns
   , defaultMaxModelRetries
   , defaultModelRetryBaseDelayMs
-  , defaultDelegationConfig
-  , defaultWebConfig
   , emptyProviderConfig
   , runtimeConfigCodec
   , loadRuntimeConfig
@@ -41,10 +52,6 @@ module Seal.Config.File
   , defaultAutoloadSkill
   , resolvedAutoloadSkill
   , resolvedAvailableSkills
-  , resolvedParallelToolGuidance
-  , resolvedToolUseEnforcement
-  , resolvedTaskCompletionGuidance
-  , resolvedCredentialToolGuidance
   , resolvedAvailableAgents
   , saveRuntimeConfig
   , updateRuntimeConfig
@@ -55,13 +62,17 @@ module Seal.Config.File
   , deleteChannel
   , toolTimeoutConfig
   , toolTimeoutConfigCodec
+  , outputTransform
+  , streamTimeoutConfig
+  , streamTimeoutConfigCodec
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Data.List.NonEmpty qualified as NonEmpty
+import Data.Maybe (fromMaybe)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
@@ -73,6 +84,8 @@ import Toml ((.=))
 import Toml qualified
 import Toml.Type.Key (pattern (:||))
 
+import Seal.Attachment
+  ( AttachmentLimits (..), maxAttachmentBytes, maxAttachmentsPerMessage, maxUnsentBytesPerSession )
 import Seal.Signal.Config (SignalConfig (..), signalConfigCodec)
 import Seal.Telegram.Config (TelegramConfig (..), telegramConfigCodec)
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..), channelConfigCodec, keyChannelIdBiMap, fromSignalConfig, fromTelegramConfig)
@@ -81,6 +94,12 @@ import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Gateway.Config (loadLegacyGatewayTable)
 import Seal.Tools.Timeout
   ( ToolTimeoutConfig (..), defaultToolTimeoutConfig )
+import Seal.Tools.OutputTransform
+  ( TransformConfig (..), defaultTransform, transformConfigCodec
+  , preprocessToolOutputToml, restoreToolOutputToml )
+
+import Seal.Agent.StreamTimeout
+  ( StreamTimeoutConfig (..), defaultStreamTimeoutConfig )
 
 -- | The agent/operator-tunable runtime configuration persisted in
 -- @config\/config.toml@. Every field is optional; a missing key decodes as
@@ -161,11 +180,18 @@ data RuntimeConfig = RuntimeConfig
     -- tool-use iterations per turn before the loop stops. Absent →
     -- 'defaultMaxTurns' (200). Values < 1 are clamped to 1 at resolution
     -- time. Mirrors Hermes' default.
+  , rcToolOutput :: Maybe TransformConfig
   , rcToolTimeout :: Maybe ToolTimeoutFileConfig
     -- ^ Optional @[tool_timeout]@ section (per-call timeout/abort/retry
     -- behavior for opcode dispatch). Absent means
     -- 'Seal.Tools.Timeout.defaultToolTimeoutConfig' applies at resolution
     -- time. Each field inside is optional too; the resolver fills defaults.
+  , rcStreamTimeout :: Maybe StreamTimeoutFileConfig
+    -- ^ Optional @[stream_timeout]@ section (the agent loop's
+    -- provider-stream watchdog: idle stall detection + total-cap
+    -- backstop). Absent means 'defaultStreamTimeoutConfig' applies at
+    -- resolution time ('streamTimeoutConfig'). Each field inside is
+    -- optional too; the resolver fills defaults.
   , rcEmbedding :: Maybe EmbeddingConfig
     -- ^ Optional @[embedding]@ section (semantic search backend for
     -- memory). Absent means the null backend is used (substring search
@@ -174,7 +200,164 @@ data RuntimeConfig = RuntimeConfig
     -- ^ Per-channel config sections (@[channels.\<id\>]@). Multi-instance
     -- chat channel management (design §3.1). Legacy @[signal]@\/@[telegram]@
     -- sections are migrated into this map at load time ('migrateLegacyChannels').
+  , rcAttachments :: Maybe AttachmentsFileConfig
+    -- ^ Optional @[attachments]@ section: limits on files people attach
+    -- to messages. Absent means the built-in limits apply. Changed only by
+    -- a person (the settings route or the file), never by an opcode.
+  , rcContext :: Maybe ContextFileConfig
+    -- ^ Optional @[context]@ section: when to warn that a session's context
+    -- is nearly full. Absent means the built-in threshold applies. Changed
+    -- only by a person (the settings route or the file), never by an opcode.
   } deriving stock (Eq, Show)
+
+-- | The @[attachments]@ section. Every key is optional; an absent or
+-- out-of-range value means the built-in default ('resolveAttachmentLimits').
+data AttachmentsFileConfig = AttachmentsFileConfig
+  { afcMaxUnsentMbPerSession :: Maybe Int
+    -- ^ The most MB of uploaded-but-unsent files one session may hold.
+  , afcMaxFileMb :: Maybe Int
+    -- ^ The largest file, in MB.
+  , afcMaxFilesPerMessage :: Maybe Int
+    -- ^ The most files one message may carry.
+  } deriving stock (Eq, Show)
+
+emptyAttachmentsFileConfig :: AttachmentsFileConfig
+emptyAttachmentsFileConfig = AttachmentsFileConfig
+  { afcMaxUnsentMbPerSession = Nothing
+  , afcMaxFileMb = Nothing
+  , afcMaxFilesPerMessage = Nothing
+  }
+
+-- | The @[context]@ section: when to warn that a session's context is nearly
+-- full. Every key is optional; an absent or out-of-range value means the
+-- built-in default ('resolveContextThreshold'). Changed only by a person (the
+-- settings route or the file), never by an opcode.
+data ContextFileConfig = ContextFileConfig
+  { cfcWarnAtPercent :: Maybe Int
+    -- ^ The percentage of the model's context window at or above which the
+    -- person is warned, once per session.
+  , cfcMalformed :: Bool
+    -- ^ The file held a @warn_at_percent@ that is not a whole number.
+    -- 'Toml.dioptional' demotes such a value to \"absent\", so
+    -- 'contextSectionMalformed' detects it and this records it, letting the
+    -- resolver warn without refusing the whole file.
+  } deriving stock (Eq, Show)
+
+-- | The built-in threshold: 80 percent of the context window.
+defaultWarnAtPercent :: Int
+defaultWarnAtPercent = 80
+
+-- | @warn_at_percent@: 1 to 100 percent.
+warnAtPercentBounds :: LimitBounds
+warnAtPercentBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 100 }
+
+-- | The allowed range of one setting, both ends included.
+data LimitBounds = LimitBounds
+  { _limitBounds_min :: !Int
+  , _limitBounds_max :: !Int
+  } deriving stock (Eq, Show)
+
+-- | @max_unsent_mb_per_session@: 1 to 2048 MB.
+unsentMbBounds :: LimitBounds
+unsentMbBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 2048 }
+
+-- | @max_file_mb@: 1 to 200 MB (the storage ceiling).
+fileMbBounds :: LimitBounds
+fileMbBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 200 }
+
+-- | @max_files_per_message@: 1 to 50.
+filesPerMessageBounds :: LimitBounds
+filesPerMessageBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 50 }
+
+-- | The attachment limits in effect, and a warning for each configured
+-- value that is out of range (that value falls back to its default).
+resolveAttachmentLimits :: RuntimeConfig -> (AttachmentLimits, [Text])
+resolveAttachmentLimits cfg =
+  ( AttachmentLimits
+      { _attachmentLimits_maxFileBytes = mb fileMb
+      , _attachmentLimits_maxFilesPerMessage = files
+      , _attachmentLimits_maxUnsentBytesPerSession = mb unsentMb
+      }
+  , concat [fileWarn, filesWarn, unsentWarn] )
+  where
+    sec = fromMaybe emptyAttachmentsFileConfig (rcAttachments cfg)
+    mb n = n * 1024 * 1024
+    pick key bounds dflt = \case
+      Nothing -> (dflt, [])
+      Just n
+        | n >= _limitBounds_min bounds && n <= _limitBounds_max bounds -> (n, [])
+        | otherwise ->
+            ( dflt
+            , [ "[attachments] " <> key <> " = " <> T.pack (show n) <> " is outside "
+                <> T.pack (show (_limitBounds_min bounds)) <> ".." <> T.pack (show (_limitBounds_max bounds))
+                <> "; using the default " <> T.pack (show dflt) ] )
+    (fileMb, fileWarn) = pick "max_file_mb" fileMbBounds (maxAttachmentBytes `div` (1024 * 1024)) (afcMaxFileMb sec)
+    (files, filesWarn) = pick "max_files_per_message" filesPerMessageBounds maxAttachmentsPerMessage (afcMaxFilesPerMessage sec)
+    (unsentMb, unsentWarn) = pick "max_unsent_mb_per_session" unsentMbBounds (maxUnsentBytesPerSession `div` (1024 * 1024)) (afcMaxUnsentMbPerSession sec)
+
+-- | The context-window warning threshold in effect, and a warning for a
+-- configured value that is out of range (that value falls back to the
+-- default). The same contract as 'resolveAttachmentLimits'.
+resolveContextThreshold :: RuntimeConfig -> (Int, [Text])
+resolveContextThreshold cfg =
+  case cfcWarnAtPercent sec of
+    _ | cfcMalformed sec ->
+          ( defaultWarnAtPercent
+          , [ "[context] warn_at_percent is not a whole number; using the default "
+              <> T.pack (show defaultWarnAtPercent) ] )
+    Nothing -> (defaultWarnAtPercent, [])
+    Just n
+      | n >= _limitBounds_min warnAtPercentBounds
+      , n <= _limitBounds_max warnAtPercentBounds -> (n, [])
+      | otherwise ->
+          ( defaultWarnAtPercent
+          , [ "[context] warn_at_percent = " <> T.pack (show n) <> " is outside "
+              <> T.pack (show (_limitBounds_min warnAtPercentBounds)) <> ".."
+              <> T.pack (show (_limitBounds_max warnAtPercentBounds))
+              <> "; using the default " <> T.pack (show defaultWarnAtPercent) ] )
+  where
+    sec = fromMaybe (ContextFileConfig Nothing False) (rcContext cfg)
+
+-- | 'True' when @[context]@ is present in the document but does not decode —
+-- a @warn_at_percent@ that is not a whole number.
+--
+-- 'Toml.dioptional' demotes exactly this case to \"absent\" (see
+-- 'Seal.Config.Migrate'), so presence has to be asked at the AST level, the
+-- same way that module does. An absent table, or one without the key, is NOT
+-- malformed: both are legitimate ways to say \"use the default\".
+contextSectionMalformed :: Toml.TOML -> Bool
+contextSectionMalformed toml
+  | not present = False   -- absent, or no warn_at_percent: use the default
+  | otherwise   = not (all isWhole values) || subTable
+  where
+    isWhole (Toml.AnyValue v) = case v of
+      Toml.Integer _ -> True
+      _              -> False
+    -- Every spelling tomland accepts for this key must be a whole number:
+    --
+    --   [context] warn_at_percent = 60   -> a pair inside the "context" table
+    --   context.warn_at_percent = 60     -> a two-piece key in 'tomlPairs'
+    --   [context.warn_at_percent] ...    -> the key became a sub-table
+    --
+    -- 'Seal.Config.Security' has the same multi-spelling problem for its own
+    -- sections, and asks it at the AST level for the same reason:
+    -- 'Toml.dioptional' would demote all of these to "absent".
+    pieces key = map Toml.unPiece (NonEmpty.toList (Toml.unKey key))
+    dotted   = [ pv | (key, pv) <- HashMap.toList (Toml.tomlPairs toml)
+                    , pieces key == ["context", "warn_at_percent"] ]
+    inTable  = [ pv | (piece, node) <- HashMap.toList (Toml.tomlTables toml)
+                    , Toml.unPiece piece == "context"
+                    , Toml.Leaf _ value <- [node]
+                    , (key, pv) <- HashMap.toList (Toml.tomlPairs value)
+                    , pieces key == ["warn_at_percent"] ]
+    -- @[context.warn_at_percent]@ makes the key a table where a number belongs.
+    -- In 'tomlTables' the map key is a 'Toml.Piece' and the node carries the
+    -- whole 'Toml.Key' as its prefix.
+    subTable = not (null [ () | (piece, Toml.Leaf prefix _) <- HashMap.toList (Toml.tomlTables toml)
+                              , Toml.unPiece piece == "context"
+                              , pieces prefix == ["context", "warn_at_percent"] ])
+    values  = dotted <> inTable
+    present = not (null values) || subTable
 
 -- | One @[providers.<label>]@ section: per-provider overrides.
 data ProviderConfig = ProviderConfig
@@ -184,6 +367,11 @@ data ProviderConfig = ProviderConfig
     -- ^ Models the operator frequently uses with this provider. Surfaced as
     -- suggestions in the "new tab" model combobox; a free-form model id is
     -- still accepted. Absent means no suggestions.
+  , pcProviderType :: Maybe Text
+    -- ^ The implementation a named instance runs: @"ollama"@ or
+    -- @"openai-compatible"@. Absent means @"openai-compatible"@ — the
+    -- pre-existing meaning of a custom name. Ignored for a built-in name,
+    -- whose kind its name already fixes.
   } deriving stock (Eq, Show)
 
 -- | The @[retrieval]@ section: Dynamic Retrieval tuning. Every field is
@@ -247,6 +435,23 @@ data ToolTimeoutFileConfig = ToolTimeoutFileConfig
     -- ^ Abort-poll interval in microseconds (default 100_000).
   } deriving stock (Eq, Show)
 
+-- | The @[stream_timeout]@ section: the agent loop's provider-stream
+-- watchdog windows. Every field is optional at the TOML layer; a missing
+-- key decodes as 'Nothing' and the resolver ('streamTimeoutConfig') fills
+-- the compiled-in default at resolution time. Mirrors the @[tool_timeout]@
+-- pattern. Seconds are plain integers here (the way an operator writes
+-- them); the resolver converts to the runtime 'Double' form.
+data StreamTimeoutFileConfig = StreamTimeoutFileConfig
+  { stfcIdleSeconds  :: Maybe Int
+    -- ^ Kill a stream that has received no chunk for this long
+    -- (default 300 — unchanged stall detection).
+  , stfcTotalSeconds :: Maybe Int
+    -- ^ Backstop: kill a stream that has run this long, however actively
+    -- it is receiving. Default 1800 — raised from the old flat 5-minute
+    -- total cap, which killed every legitimately-long generation
+    -- (#369).
+  } deriving stock (Eq, Show)
+
 -- | The @[embedding]@ section: semantic search backend for the memory
 -- system. Every field is optional; a missing key decodes as 'Nothing' and
 -- the null backend is used (substring search only). Set @backend = "engram"@
@@ -263,7 +468,7 @@ data EmbeddingConfig = EmbeddingConfig
   } deriving stock (Eq, Show)
 
 emptyProviderConfig :: ProviderConfig
-emptyProviderConfig = ProviderConfig Nothing Nothing Nothing
+emptyProviderConfig = ProviderConfig Nothing Nothing Nothing Nothing
 
 -- | The @[web]@ section: web tool configuration. Every field is optional;
 -- a missing key decodes as 'Nothing' and the resolved default applies at
@@ -315,22 +520,13 @@ defaultRuntimeConfig = RuntimeConfig
   , rcSkills           = Nothing
   , rcAgent            = Nothing
   , rcMaxTurns         = Nothing
+  , rcToolOutput       = Nothing
   , rcToolTimeout      = Nothing
+  , rcStreamTimeout    = Nothing
   , rcEmbedding        = Nothing
   , rcChannels         = Map.empty
-  }
-
--- | 'WebConfig' with all fields absent (operator did not set them).
-defaultWebConfig :: WebConfig
-defaultWebConfig = WebConfig
-  { wcSearchEndpoint  = Nothing
-  , wcSearchAllowList = Nothing
-  , wcFetchAllowList  = Nothing
-  , wcMaxFetchBytes   = Nothing
-  , wcSearchProvider = Nothing
-  , wcSearchMaxResults = Nothing
-  , wcSearXngUrl = Nothing
-  , wcSearchAuthKey = Nothing
+  , rcAttachments      = Nothing
+  , rcContext          = Nothing
   }
 
 -- | The @[workdir]@ section: per-session workdir lifecycle. Every field
@@ -358,55 +554,20 @@ data SkillsConfig = SkillsConfig
     -- Set @available_skills = false@ to disable.
   } deriving stock (Eq, Show)
 
--- | The @[agent]@ section: static behavioral guidance blocks injected
--- into the system prompt. Every field is optional; a missing key decodes
--- as 'Nothing' and the resolved default (the block is injected) applies.
--- Each block is a few sentences of operational guidance; setting a flag
--- to @false@ disables that block.
-data AgentConfig = AgentConfig
-  { acParallelToolGuidance :: Maybe Bool
-    -- ^ Whether to inject the parallel tool-call guidance ("batch
-    -- independent tool calls into one turn"). Absent (the default) →
-    -- @true@ (injected).
-  , acToolUseEnforcement :: Maybe Bool
-    -- ^ Whether to inject the tool-use enforcement guidance ("call the
-    -- tool; don't describe calling it"). Absent → @true@.
-  , acTaskCompletionGuidance :: Maybe Bool
-    -- ^ Whether to inject the task-completion / anti-fabrication guidance
-    -- ("don't stop after a stub; don't fabricate output when blocked").
-    -- Absent → @true@.
-  , acCredentialToolGuidance :: Maybe Bool
-    -- ^ Whether to inject the credential-bearing-tool guidance ("use
-    -- BIN_EXEC for git/gh — credentials are injected only via BIN_EXEC").
-    -- Absent → @true@.
-  , acAvailableAgents :: Maybe Bool
+-- | The @[agent]@ section. The general working guidance that used to be
+-- toggled here now lives in the auto-loaded @seal-usage@ skill (one copy,
+-- editable as text), so the section is down to the agent catalog switch.
+-- Keys that are no longer read (@parallel_tool_guidance@ and friends)
+-- decode harmlessly: the codec ignores them, so an existing @config.toml@
+-- still boots.
+newtype AgentConfig = AgentConfig
+  { acAvailableAgents :: Maybe Bool
     -- ^ Whether to inject the @\<available_agents\>@ catalog (a grouped
     -- listing of all agent-def ids + roles + descriptions) into the
     -- system prompt so the model discovers and delegates to agents.
     -- Absent (the default) → @true@. Set @available_agents = false@ to
     -- disable (issue #154 §3.4).
   } deriving stock (Eq, Show)
-
--- | 'RetrievalConfig' with all fields absent (operator did not set them).
-defaultRetrievalConfig :: RetrievalConfig
-defaultRetrievalConfig = RetrievalConfig { rcMaxScanBytes = Nothing }
-
--- | 'DelegationFileConfig' with all fields absent (operator did not set them).
--- The resolver ('Seal.Agent.Runtime.Delegation.resolveDelegationConfig')
--- fills in the compiled-in defaults.
-defaultDelegationConfig :: DelegationFileConfig
-defaultDelegationConfig = DelegationFileConfig
-  { dfcMaxConcurrentChildren = Nothing
-  , dfcChildTimeoutSeconds   = Nothing
-  , dfcMaxSpawnDepth          = Nothing
-  , dfcOrchestratorEnabled    = Nothing
-  , dfcProvider               = Nothing
-  , dfcModel                  = Nothing
-  , dfcBaseUrl                 = Nothing
-  , dfcApiKey                  = Nothing
-  , dfcApiMode                 = Nothing
-  , dfcSubagentAutoApprove    = Nothing
-  }
 
 -- | The compiled-in default for the operator ceiling on bytes scanned per
 -- retrieval (≥ the prior 'FILE_READ' 65536 bound). Used when the
@@ -457,6 +618,28 @@ toolTimeoutConfig cfg = case rcToolTimeout cfg of
     , ttcMaxOutputBytes  = fromMaybe (ttcMaxOutputBytes  defaultToolTimeoutConfig) (ttfcMaxOutputBytes  ttfc)
     , ttcAbortPollMicros = fromMaybe (ttcAbortPollMicros defaultToolTimeoutConfig) (ttfcAbortPollMicros ttfc)
     }
+
+-- | Resolve the effective output transform chain.
+outputTransform :: RuntimeConfig -> TransformConfig
+outputTransform cfg = fromMaybe defaultTransform (rcToolOutput cfg)
+
+-- | Resolve the effective 'StreamTimeoutConfig': the config-file section
+-- if present (with defaults filling absent fields), else
+-- 'defaultStreamTimeoutConfig'. Values below 1 clamp to 1 — a
+-- non-positive window would kill every stream instantly, which is never
+-- what an operator meant to configure.
+streamTimeoutConfig :: RuntimeConfig -> StreamTimeoutConfig
+streamTimeoutConfig cfg = case rcStreamTimeout cfg of
+  Nothing   -> defaultStreamTimeoutConfig
+  Just stfc -> StreamTimeoutConfig
+    { stcIdleSeconds  = fromIntegral (clampMin (fromMaybe idleDefault  (stfcIdleSeconds  stfc)))
+    , stcTotalSeconds = fromIntegral (clampMin (fromMaybe totalDefault (stfcTotalSeconds stfc)))
+    }
+  where
+    idleDefault = truncate (stcIdleSeconds  defaultStreamTimeoutConfig) :: Int
+    totalDefault = truncate (stcTotalSeconds defaultStreamTimeoutConfig) :: Int
+    clampMin n = max n 1
+
 -- ---------------------------------------------------------------------------
 -- Codec
 -- ---------------------------------------------------------------------------
@@ -484,9 +667,28 @@ runtimeConfigCodec = RuntimeConfig
   <*> Toml.dioptional (Toml.table skillsConfigCodec "skills")   .= rcSkills
   <*> Toml.dioptional (Toml.table agentConfigCodec "agent")     .= rcAgent
   <*> Toml.dioptional (Toml.int "max_turns")                    .= rcMaxTurns
+  <*> Toml.dioptional (Toml.table transformConfigCodec "tool_output") .= rcToolOutput
   <*> Toml.dioptional (Toml.table toolTimeoutConfigCodec "tool_timeout") .= rcToolTimeout
+  <*> Toml.dioptional (Toml.table streamTimeoutConfigCodec "stream_timeout") .= rcStreamTimeout
   <*> Toml.dioptional (Toml.table embeddingConfigCodec "embedding")       .= rcEmbedding
   <*> Toml.tableMap keyChannelIdBiMap (Toml.table channelConfigCodec) "channels" .= rcChannels
+  <*> Toml.dioptional (Toml.table attachmentsConfigCodec "attachments") .= rcAttachments
+  <*> Toml.dioptional (Toml.table contextConfigCodec "context") .= rcContext
+
+-- | Bidirectional tomland codec for the @[context]@ section.
+contextConfigCodec :: Toml.TomlCodec ContextFileConfig
+contextConfigCodec = ContextFileConfig
+  <$> Toml.dioptional (Toml.int "warn_at_percent") .= cfcWarnAtPercent
+  -- Not a key in the file: it records a value the codec could not read, and
+  -- 'noteMalformedContext' sets it. Always False from the file itself.
+  <*> pure False
+
+-- | Bidirectional tomland codec for the @[attachments]@ section.
+attachmentsConfigCodec :: Toml.TomlCodec AttachmentsFileConfig
+attachmentsConfigCodec = AttachmentsFileConfig
+  <$> Toml.dioptional (Toml.int "max_unsent_mb_per_session") .= afcMaxUnsentMbPerSession
+  <*> Toml.dioptional (Toml.int "max_file_mb") .= afcMaxFileMb
+  <*> Toml.dioptional (Toml.int "max_files_per_message") .= afcMaxFilesPerMessage
 
 -- | Bidirectional tomland codec for one @[providers.<label>]@ section.
 providerConfigCodec :: Toml.TomlCodec ProviderConfig
@@ -494,6 +696,7 @@ providerConfigCodec = ProviderConfig
   <$> Toml.dioptional (Toml.text "default_model") .= pcDefaultModel
   <*> Toml.dioptional (Toml.text "base_url")      .= pcBaseUrl
   <*> Toml.dioptional (arrayOfText "models")      .= pcModels
+  <*> Toml.dioptional (Toml.text "provider_type") .= pcProviderType
 
 -- | Bidirectional tomland codec for the @[tool_timeout]@ section. Every
 -- field is optional at the TOML layer; a missing key decodes as 'Nothing'
@@ -510,6 +713,16 @@ toolTimeoutConfigCodec = ToolTimeoutFileConfig
   <*> Toml.dioptional (Toml.int    "kill_grace_micros") .= ttfcKillGraceMicros
   <*> Toml.dioptional (Toml.int    "max_output_bytes")  .= ttfcMaxOutputBytes
   <*> Toml.dioptional (Toml.int    "abort_poll_micros") .= ttfcAbortPollMicros
+
+-- | Bidirectional tomland codec for the @[stream_timeout]@ section. Every
+-- field is optional at the TOML layer; a missing key decodes as 'Nothing'
+-- and the resolver ('streamTimeoutConfig') fills the default at
+-- resolution time. This means an operator can set only the knob they care
+-- about (e.g. @[stream_timeout] total_seconds = 3600@) and inherit the rest.
+streamTimeoutConfigCodec :: Toml.TomlCodec StreamTimeoutFileConfig
+streamTimeoutConfigCodec = StreamTimeoutFileConfig
+  <$> Toml.dioptional (Toml.int "idle_seconds")  .= stfcIdleSeconds
+  <*> Toml.dioptional (Toml.int "total_seconds") .= stfcTotalSeconds
 
 -- | Bidirectional tomland codec for the @[retrieval]@ section.
 retrievalConfigCodec :: Toml.TomlCodec RetrievalConfig
@@ -571,11 +784,7 @@ skillsConfigCodec = SkillsConfig
 -- | Bidirectional tomland codec for the @[agent]@ section.
 agentConfigCodec :: Toml.TomlCodec AgentConfig
 agentConfigCodec = AgentConfig
-  <$> Toml.dioptional (Toml.bool "parallel_tool_guidance") .= acParallelToolGuidance
-  <*> Toml.dioptional (Toml.bool "tool_use_enforcement") .= acToolUseEnforcement
-  <*> Toml.dioptional (Toml.bool "task_completion_guidance") .= acTaskCompletionGuidance
-  <*> Toml.dioptional (Toml.bool "credential_tool_guidance") .= acCredentialToolGuidance
-  <*> Toml.dioptional (Toml.bool "available_agents") .= acAvailableAgents
+  <$> Toml.dioptional (Toml.bool "available_agents") .= acAvailableAgents
 
 -- ---------------------------------------------------------------------------
 -- @providers@ table normalization
@@ -675,18 +884,32 @@ loadRuntimeConfig path = do
     then pure (Right defaultRuntimeConfig)
     else do
       contents <- TIO.readFile path
-      pure $ case Toml.parse contents of
+      pure $ case Toml.parse (preprocessToolOutputToml contents) of
         Left err   -> Left (Toml.unTomlParseError err)
-        Right toml -> case Toml.runTomlCodec runtimeConfigCodec (normalizeChannelsTable (normalizeProvidersTable toml)) of
-          Success cfg  -> Right (migrateLegacyChannels cfg)
-          Failure errs -> Left (Toml.prettyTomlDecodeErrors errs)
+        Right toml
+          | otherwise ->
+              case Toml.runTomlCodec runtimeConfigCodec (normalizeChannelsTable (normalizeProvidersTable toml)) of
+                Success cfg  -> Right (migrateLegacyChannels (noteMalformedContext toml cfg))
+                Failure errs -> Left (Toml.prettyTomlDecodeErrors errs)
+
+-- | Record in the resolved config that @[context]@ held a value that is not a
+-- whole number, so the resolver can warn about it.
+--
+-- Deliberately NOT a refusal: 'Toml.dioptional' demotes a mistyped value to
+-- \"absent\", which would make it look like no threshold was set at all — but
+-- rejecting the file would discard every other setting too. The
+-- @[attachments]@ precedent is to keep loading and warn, and this matches it.
+noteMalformedContext :: Toml.TOML -> RuntimeConfig -> RuntimeConfig
+noteMalformedContext toml cfg
+  | contextSectionMalformed toml = cfg { rcContext = Just (ContextFileConfig Nothing True) }
+  | otherwise = cfg
 
 -- | Save @cfg@ to @path@ atomically: write @path.tmp@, rename over @path@.
 -- The file is not chmod-restricted (config.toml is not secret material;
 -- unlike vault.age / security.toml which are handled with 0600).
 saveRuntimeConfig :: FilePath -> RuntimeConfig -> IO ()
 saveRuntimeConfig path cfg = do
-  let encoded = Toml.encode runtimeConfigCodec cfg
+  let encoded = restoreToolOutputToml (Toml.encode runtimeConfigCodec cfg)
       tmp     = path <> ".tmp"
   TIO.writeFile tmp encoded
   renameFile tmp path
@@ -787,34 +1010,6 @@ resolvedAutoloadSkill cfg =
 resolvedAvailableSkills :: RuntimeConfig -> Bool
 resolvedAvailableSkills cfg =
   fromMaybe True (rcSkills cfg >>= scAvailableSkills)
-
--- | Resolve whether the parallel tool-call guidance block is injected.
--- Absent @[agent]@ section or @parallel_tool_guidance@ key → @True@
--- (injected); an explicit @false@ disables.
-resolvedParallelToolGuidance :: RuntimeConfig -> Bool
-resolvedParallelToolGuidance cfg =
-  fromMaybe True (rcAgent cfg >>= acParallelToolGuidance)
-
--- | Resolve whether the tool-use enforcement guidance block is injected.
--- Absent @[agent]@ section or @tool_use_enforcement@ key → @True@
--- (injected); an explicit @false@ disables.
-resolvedToolUseEnforcement :: RuntimeConfig -> Bool
-resolvedToolUseEnforcement cfg =
-  fromMaybe True (rcAgent cfg >>= acToolUseEnforcement)
-
--- | Resolve whether the task-completion / anti-fabrication guidance block
--- is injected. Absent @[agent]@ section or @task_completion_guidance@ key
--- → @True@ (injected); an explicit @false@ disables.
-resolvedTaskCompletionGuidance :: RuntimeConfig -> Bool
-resolvedTaskCompletionGuidance cfg =
-  fromMaybe True (rcAgent cfg >>= acTaskCompletionGuidance)
-
--- | Resolve whether the credential-bearing-tool guidance block is
--- injected. Absent @[agent]@ section or @credential_tool_guidance@ key
--- → @True@ (injected); an explicit @false@ disables.
-resolvedCredentialToolGuidance :: RuntimeConfig -> Bool
-resolvedCredentialToolGuidance cfg =
-  fromMaybe True (rcAgent cfg >>= acCredentialToolGuidance)
 
 -- | Resolve whether the @\<available_agents\>@ catalog is injected (issue
 -- #154 §3.4). Absent @[agent]@ section or @available_agents@ key →

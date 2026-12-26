@@ -100,7 +100,7 @@ I'll run it through our 5-agent review panel.
 Spawning reviews:
 - Product Manager Agent (use case/requirements validation)
 - Architect Agent (technical architecture)
-- Designer Agent (UX/API design)
+- Designer Agent (visual design, UX/API design)
 - Security Design Agent (threat modeling/security review)
 - CTO Agent (TDD readiness)
 

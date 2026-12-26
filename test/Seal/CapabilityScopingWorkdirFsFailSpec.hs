@@ -18,12 +18,14 @@
 module Seal.CapabilityScopingWorkdirFsFailSpec (spec) where
 
 import Control.Exception (IOException, catch)
+import Data.Either (isLeft)
+import System.FilePath ((</>))
+import Seal.Security.Path (WorkspaceRoot (..), mkSafePath)
 import Data.List (isSuffixOf)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
-import System.FilePath ((</>))
 import Test.Hspec
 
 spec :: Spec
@@ -55,6 +57,16 @@ spec = describe "Capability scoping — WorkdirFs/UIOEnv grep guard (W6 DoD)" $ 
     bad <- filterM (moduleImports "Seal.Tools.Exec.UIO.Internal") offenders
     bad `shouldBe` []
 
+  it "no module under src/Seal/ISA/Ops/ imports Seal.Tools.Exec.HostKeyAdoption" $ do
+    offenders <- collectOpModules
+    bad <- filterM (moduleImports "Seal.Tools.Exec.HostKeyAdoption") offenders
+    bad `shouldBe` []
+
+  it "no module under src/Seal/ISA/Ops/ imports Seal.Tools.Exec.HostKeyAdoption.Internal" $ do
+    offenders <- collectOpModules
+    bad <- filterM (moduleImports "Seal.Tools.Exec.HostKeyAdoption.Internal") offenders
+    bad `shouldBe` []
+
   it "no module under src/Seal/ISA/Ops/ declares a WorkdirFs field" $ do
     offenders <- collectOpModules
     bad <- filterM (\f -> hasFieldType <$> readSrc f <*> pure "WorkdirFs") offenders
@@ -64,6 +76,36 @@ spec = describe "Capability scoping — WorkdirFs/UIOEnv grep guard (W6 DoD)" $ 
     offenders <- collectOpModules
     bad <- filterM (\f -> hasFieldType <$> readSrc f <*> pure "UIOEnv") offenders
     bad `shouldBe` []
+
+  -- -----------------------------------------------------------------------
+  -- WU-14: the ~/.seal agent-immutability guard, extended to the machines
+  -- feature's files. Rule 3: ~/.seal holds security-critical, agent-immutable
+  -- state. 'blockedNames' already covers ".seal", so mkSafePath refuses these
+  -- paths — these assertions pin that the NEW files inherit that refusal, and
+  -- that no opcode module can reach the config machinery that reads them.
+  -- -----------------------------------------------------------------------
+
+  it "mkSafePath refuses ~/.seal/machines.toml" $ do
+    -- A relative path whose segment list contains .seal is blocked before any
+    -- filesystem access, so this is deterministic and needs no fixture file.
+    res <- mkSafePath (WorkspaceRoot "/tmp/ws") ".seal/machines.toml"
+    res `shouldSatisfy` isLeft
+
+  it "mkSafePath refuses ~/.seal/exec-known-hosts" $ do
+    res <- mkSafePath (WorkspaceRoot "/tmp/ws") ".seal/exec-known-hosts"
+    res `shouldSatisfy` isLeft
+
+  it "mkSafePath refuses an ABSOLUTE path into ~/.seal" $ do
+    -- The AllowAbs variants canonicalise; the blocked-name check runs on the
+    -- requested segments first, so an absolute spelling is refused too.
+    res <- mkSafePath (WorkspaceRoot "/tmp/ws") "/home/someone/.seal/machines.toml"
+    res `shouldSatisfy` isLeft
+
+  -- NOTE: machine-selectable opcodes legitimately import `Selectable` from
+  -- Seal.Config.Machines for their tool schemas, so a blanket "no opcode
+  -- imports Config.Machines" guard is not a valid invariant (it was vacuous
+  -- when the suite ran outside the package root). The capability boundary is
+  -- the WorkdirFs/UIOEnv/HostKeyAdoption guard above.
 
 -- | Read a source file as Text. Fail-soft to @""@ when the file is absent
 -- (mirroring 'Seal.Agent.Def.BackendNoDirectFsFailSpec.readWorkdirSource'):

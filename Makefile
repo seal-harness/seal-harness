@@ -4,14 +4,15 @@
 # you do NOT need cabal, ghc, hlint, or age installed on your host — only Nix.
 # Run `make` (or `make help`) to list the available targets.
 
-# Run a command inside the project's Nix dev shell.
-NIX := nix develop --command
+# Run a command inside the project's Nix dev shell, unless make already runs
+# in it (entering the shell again costs seconds after every source edit).
+NIX := $(if $(IN_NIX_SHELL),,nix develop --command)
 
 # Extra arguments for `make run`, e.g. `make run ARGS="--help"`.
 ARGS ?=
 
 .DEFAULT_GOAL := help
-.PHONY: help build test lint check run tui ghci clean shell frontend-install frontend-test dist package static
+.PHONY: help build test lint check run tui ghci clean shell frontend-install frontend-test hardened coverage dev-backend dev-frontend e2e dist package static
 
 help: ## List the available targets
 	@echo "seal-harness — make targets:"
@@ -21,31 +22,89 @@ help: ## List the available targets
 build: frontend-build ## Build the library and executable (-Werror)
 	$(NIX) cabal build all
  
-frontend-build: frontend-install ## Build the web UI + stamp sentinel manifest
-	@cd frontend && npm run build
-	@# sha256sum (not shasum) to match the nix-side frontend build in flake.nix,
-	@# so the sentinel has one format regardless of who built it. shasum is
-	@# SHA-1 and silently produces a different digest to the same file.
-	@# (macOS has no sha256sum coreutils binary; use `shasum -a 256`.)
-	@cd frontend/dist && (find . -type f ! -name '.seal-manifest' \
-	    | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256) > .seal-manifest
+frontend-build: frontend-install ## Build the web UI (the build also writes its sentinel manifest)
+	$(NIX) npm --prefix frontend run build
 
 test: ## Run the test suite
 	$(NIX) cabal test
 
-lint: ## Run hlint over src/ and test/ (must report: No hints)
-	$(NIX) hlint src/ test/
+lint: ## Run hlint over src/, test/ and src-test-harness/ (must report: No hints)
+	$(NIX) hlint src/ test/ src-test-harness/
 
-check: build test lint frontend-test ## Build, test, lint, and run the frontend suite — the full local gate
+check-agents: ## Verify start/agents copies match their canonical agent.md (ignoring frontmatter)
+	@baseline=.agents/agent-drift-baseline; \
+	fail=0; \
+	for f in .agents/agents/*/agent.md; do \
+	  n=$$(basename $$(dirname $$f)); \
+	  t=$$(mktemp); \
+	  sed -e '1{/^---$$/!b' -e '}' -e '1,/^---$$/d' $$f | sed -e '/./,$$!d' > $$t; \
+	  if [ ! -f .agents/skills/start/agents/$$n.md ]; then \
+	    if grep -qx "$$n" $$baseline 2>/dev/null; then \
+	      echo "known missing: $$n"; \
+	    else \
+	      echo "NO COPY: $$n  (not in $$baseline - new omission)"; fail=1; \
+	    fi; \
+	  elif ! diff -q $$t .agents/skills/start/agents/$$n.md >/dev/null; then \
+	    if grep -qx "$$n" $$baseline 2>/dev/null; then \
+	      echo "known drift: $$n"; \
+	    else \
+	      echo "DRIFT: $$n  (not in $$baseline - new drift)"; fail=1; \
+	    fi; \
+	  fi; \
+	  rm -f $$t; \
+	done; \
+	if ! cmp -s frontend/src/styles/seal.css frontend/e2e/fixtures/seal.css; then \
+	  echo "DRIFT: frontend/e2e/fixtures/seal.css is not a copy of frontend/src/styles/seal.css"; \
+	  echo "       the fixture would score reviews against a stale house language"; \
+	  fail=1; \
+	fi; \
+	exit $$fail
+
+check: build test lint frontend-test check-agents ## Build, test, lint, frontend suite, agent-copy drift — the full local gate
 
 run: ## Run the seal executable; pass flags via ARGS="..." (e.g. make run ARGS="--help")
 	$(NIX) cabal run -v0 seal -- $(ARGS)
 
-frontend-test: ## Run the frontend unit tests (vitest)
-	@cd frontend && npm test
+frontend-test: frontend-install ## Run the frontend unit tests (vitest)
+	$(NIX) npm --prefix frontend test
 
-frontend-install: ## Install frontend npm dependencies if missing
-	@cd frontend && [ -d node_modules ] || npm install
+# The hardened build: no local untrusted executor in the artifact, and
+# allow_localhost = true is refused at boot. Done-when 15 says `make check`
+# passes INCLUDING this configuration. CI runs it on release candidates only
+# (gate.yml's `release-checks` input): it answers "does the hardened artifact
+# link", which changes only when an import or the flag does — the *property* is
+# asserted in-process by Seal.Tools.Exec.HardenedBuildSpec. The order matters —
+# a build that links is the precondition for a test that runs.
+#
+# Uses its own builddir: GHC's recompilation checker would otherwise
+# invalidate every module each time the flag alternates.
+hardened: ## Build and test with -f remote-only-untrusted (the hardened gate)
+	$(NIX) cabal build all -f remote-only-untrusted --builddir=dist-hardened
+	$(NIX) cabal test     -f remote-only-untrusted --builddir=dist-hardened
+
+coverage: frontend-install ## Measure coverage: the frontend's is gated (vitest.config.ts), Haskell's HPC is reported only
+	$(NIX) npm --prefix frontend run coverage
+	$(NIX) cabal test --enable-coverage
+
+frontend-install: frontend/node_modules/.package-lock.json ## Install frontend npm dependencies from the lock file
+
+frontend/node_modules/.package-lock.json: frontend/package-lock.json
+	$(NIX) npm --prefix frontend ci --ignore-scripts
+
+e2e: frontend-install ## Run the browser tests: fresh gateway home, passkey setup, then the app
+	$(NIX) npm --prefix frontend run test:e2e
+
+# The dev gateway gets a fresh home, apart from your real ~/.seal, so setup
+# runs from scratch. It survives restarts and is removed when make exits.
+dev-backend: ## Run the gateway from GHCi with a fresh home; it reloads and restarts on every save
+	@home=$$(mktemp -d -t seal-dev-XXXXXX); \
+	trap 'rm -rf "$$home"' EXIT INT TERM; \
+	echo "dev gateway home: $$home"; \
+	$(NIX) ghcid --command "cabal repl lib:seal-harness" \
+	  --test "System.Environment.setEnv \"HOME\" \"$$home\" >> System.Environment.withArgs [\"serve\"] Seal.AppMain.appMain"
+
+dev-frontend: frontend-install ## Run the web UI with hot reload, forwarding /api to the gateway (SEAL_ORIGIN=<your gateway address>)
+	$(NIX) npm --prefix frontend run dev -- --port 5173 --strictPort
 
 serve: frontend-build ## Rebuild the frontend, then launch the seal gateway and web server (pass flags via ARGS, e.g. make serve ARGS="--yolo")
 	$(NIX) cabal run -v0 seal -- serve --static-dir frontend/dist $(ARGS)
@@ -82,6 +141,5 @@ static: ## Build and verify the fully static x86_64-linux binary at ./result-sta
 		exit 1; \
 	}
 	@echo "ok: $$(file -b result-static/bin/seal)"
-
 codegraph-sigs: ## Print all the type signatures in the project
 	codegraph query "" --kind function --limit 10000 --json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));d.filter(x=>x.node.language==='haskell'&&x.node.signature).forEach(x=>console.log(x.node.qualifiedName+' :: '+x.node.signature))"

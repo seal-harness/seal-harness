@@ -25,6 +25,7 @@ import System.Info (os)
 import System.Process (callProcess)
 
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+import Seal.Handles.AskReply (AskKind (..))
 import Seal.Providers.Anthropic.OAuth
   ( buildAuthorizeUrl, exchangeCode, newPkce, parsePastedCode, serializeTokens )
 import Seal.Command.Spec
@@ -85,11 +86,11 @@ data ProviderRuntime = ProviderRuntime
   , prVault       :: VaultRuntime
   , prManager     :: Manager
   , prCallCounter :: IORef Int
-  , prOllamaReadiness :: IO OllamaReadiness
-    -- ^ The observed Ollama readiness for @\/provider list@. The TUI runs in a
-    -- separate process and cannot share the gateway's cache, so the TUI builds
-    -- its own inline probes here (design D6.3); tests substitute
-    -- @pure RdPending@ so no spec touches the network or the real PATH.
+  , prOllamaReadiness :: Text -> IO OllamaReadiness
+    -- ^ The observed Ollama readiness for @\/provider list@, BY NAME. The TUI
+    -- runs in a separate process and cannot share the gateway's cache, so the
+    -- TUI builds its own inline probes here (design D6.3); tests substitute
+    -- @\_ -> pure RdPending@ so no spec touches the network or the real PATH.
   }
 
 providerCommandSpec :: ProviderRuntime -> CommandSpec
@@ -191,7 +192,7 @@ addCmd pr lbl = commandAction $ \caps ->
 addOllama :: ProviderRuntime -> ChannelCaps -> VaultHandle -> KnownProvider -> IO ()
 addOllama pr caps vh kp = do
   urlIn <- ccPrompt caps
-             (AskPrompt ("Ollama base URL [" <> defaultOllamaBaseUrl <> "] (blank = default): ") [])
+             (AskPrompt ("Ollama base URL [" <> defaultOllamaBaseUrl <> "] (blank = default): ") [] AkAskHuman)
   let mUrl = if T.null (T.strip urlIn) then Nothing else Just (T.strip urlIn)
   keyIn <- ccPromptSecret caps "Ollama API key (blank for local): "
   keyRes <-
@@ -278,7 +279,7 @@ providerReadinessSegment :: ProviderRuntime -> KnownProvider -> IO Text
 providerReadinessSegment pr kp
   | providerLabel kp /= "ollama" = pure ""
   | otherwise = do
-      st <- prOllamaReadiness pr
+      st <- prOllamaReadiness pr (providerLabel kp)
       let txt = readinessText st
       pure (if T.null txt then "" else " — " <> txt)
 
@@ -297,7 +298,7 @@ loginCmd pr lbl = commandAction $ \caps ->
         ccSend caps "Open this URL, approve access, then paste the code shown:"
         ccSend caps url
         openBrowser url
-        pasted <- ccPrompt caps (AskPrompt "code: " [])
+        pasted <- ccPrompt caps (AskPrompt "code: " [] AkAskHuman)
         let (code, state) = parsePastedCode pasted
         eTokens <- exchangeCode (prManager pr) pkce code state
         case eTokens of

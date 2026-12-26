@@ -22,7 +22,7 @@ import Seal.Command.Spec (CommandAction(..), mkRegistry)
 import Seal.Command.Tab (tabCommandSpec, noTabCloseNotifier, terseGrammarSpec, TabCloseNotifier)
 import Seal.Config.Paths (SealPaths (..), sessionMetaPath)
 import Seal.Core.Types (mkSessionId, SessionId)
-import Seal.Handles.Tab (tabIndexToChar, TabKind(..), mkTabIndex, TabIndex)
+import Seal.Handles.Tab (tabIndexToText, TabKind(..), mkTabIndex, maxTabCount, TabIndex)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (saveSessionMeta)
 import Seal.Tabs (insertTabH, newTabsHandle, snapshotTabs)
@@ -45,7 +45,9 @@ stubMeta = SessionMeta
   , smDescription = Nothing
   , smSealFrontMatter = True
   , smRepoUrl = Nothing
+  ,smMachine    = Nothing
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smCreatedAt = UTCTime (fromGregorian 2026 1 1) 0
   , smLastActive = UTCTime (fromGregorian 2026 1 1) 0
   }
@@ -113,7 +115,7 @@ spec = describe "Seal.Command.Tab" $ do
       sent <- readIORef ref
       snap <- snapshotTabs h
       case tlTabs snap of
-        (t:_) -> sent `shouldSatisfy` any (T.singleton (tabIndexToChar (tIndex t)) `T.isInfixOf`)
+        (t:_) -> sent `shouldSatisfy` any (tabIndexToText (tIndex t) `T.isInfixOf`)
         []    -> expectationFailure "expected at least one tab"
 
   it "/tab close 0 closes the first tab" $
@@ -211,7 +213,7 @@ spec = describe "Seal.Command.Tab" $ do
       sent <- readIORef ref
       -- No description and no transcript: the tab line should still show
       -- the session ref but no display name.
-      sent `shouldSatisfy` any (T.isInfixOf (T.singleton (tabIndexToChar (mkIdx 0))))
+      sent `shouldSatisfy` any (T.isInfixOf (tabIndexToText (mkIdx 0)))
 
   it "/tab list: tab label takes priority over session description" $
     withSystemTempDirectory "seal-tab" $ \tmp -> do
@@ -243,7 +245,7 @@ spec = describe "Seal.Command.Tab" $ do
       withSystemTempDirectory "seal-mint" $ \tmp -> do
         let paths = dummyPaths tmp
         backend <- Def.staticAgentDefBackend []
-        meta <- mintTabSession paths (pure (Right defaultRuntimeConfig)) backend
+        meta <- mintTabSession paths (pure (Right defaultRuntimeConfig)) backend Nothing
         smChannel meta `shouldBe` "web"
         -- The mint must not write session.json: the caller persists only
         -- after the tab insert succeeds.
@@ -277,7 +279,7 @@ spec = describe "Seal.Command.Tab" $ do
             reg = mkRegistry [tabCommandSpec paths h noTabCloseNotifier stubMint]
             pad3 n = let s = show (n :: Int)
                      in T.pack (replicate (3 - length s) '0' <> s)
-            sids = [ mkSid (T.pack "20260719-120000-" <> pad3 n) | n <- [1 .. 36] ]
+            sids = [ mkSid (T.pack "20260719-120000-" <> pad3 n) | n <- [1 .. maxTabCount] ]
         mapM_ (\s -> insertTabH h (BoundSession s) KindAi Nothing) sids
         (ref, caps) <- recordingCaps
         case parseSlash reg "/tab new" of
@@ -390,7 +392,9 @@ metaWithDescription sid mDesc = SessionMeta
   , smDescription = mDesc
   , smSealFrontMatter = True
   , smRepoUrl = Nothing
+  ,smMachine    = Nothing
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smCreatedAt = testTime, smLastActive = testTime
   }
   where

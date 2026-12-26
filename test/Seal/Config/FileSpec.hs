@@ -2,8 +2,10 @@
 module Seal.Config.FileSpec (spec) where
 
 import Data.Map.Strict qualified as Map
+import Data.Either (isRight)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
+import Toml qualified
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -20,10 +22,16 @@ import Seal.Config.File
   , providerDefaultModel, retrievalMaxScanBytes, saveRuntimeConfig
   , updateRuntimeConfig, upsertProvider, migrateLegacyChannels, upsertChannel, deleteChannel
   , defaultAutoloadSkill, resolvedAutoloadSkill, resolvedAvailableSkills
-  , resolvedParallelToolGuidance, resolvedToolUseEnforcement, resolvedTaskCompletionGuidance
-  , resolvedCredentialToolGuidance
-  , maxTurnsConfig )
+  , maxTurnsConfig
+  , defaultMaxTurns, defaultMaxModelRetries, defaultModelRetryBaseDelayMs
+  , AttachmentsFileConfig (..), emptyAttachmentsFileConfig, resolveAttachmentLimits
+  , ContextFileConfig (..), defaultWarnAtPercent, resolveContextThreshold
+  , contextSectionMalformed
+  , streamTimeoutConfig )
+import Seal.Attachment (AttachmentLimits (..), defaultAttachmentLimits)
+import Seal.Core.TurnEngine (LoopLimits (..), loopLimits)
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..))
+import Seal.Agent.StreamTimeout (StreamTimeoutConfig (..), defaultStreamTimeoutConfig)
 import Seal.Core.AllowList (AllowList (..))
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Signal.Config (SignalConfig (..), defaultSignalConfig)
@@ -53,9 +61,13 @@ spec = describe "Seal.Config.File" $ do
         , rcSkills           = Nothing
         , rcAgent            = Nothing
         , rcMaxTurns         = Nothing
+        , rcToolOutput       = Nothing
         , rcToolTimeout      = Nothing
+        , rcStreamTimeout    = Nothing
         , rcEmbedding        = Nothing
         , rcChannels         = Map.empty
+        , rcAttachments      = Nothing
+        , rcContext          = Nothing
         }
 
   describe "loadRuntimeConfig" $ do
@@ -88,6 +100,37 @@ spec = describe "Seal.Config.File" $ do
           Left _  -> pure ()
           Right _ -> expectationFailure "expected Left for malformed TOML but got Right"
 
+  describe "streamTimeoutConfig" $ do
+    it "resolves the defaults when the section is absent" $
+      streamTimeoutConfig defaultRuntimeConfig `shouldBe` defaultStreamTimeoutConfig
+
+    it "parses and resolves the [stream_timeout] section" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path $ T.unlines
+          [ "[stream_timeout]"
+          , "idle_seconds = 30"
+          , "total_seconds = 3600"
+          ]
+        result <- loadRuntimeConfig path
+        case result of
+          Left err  -> expectationFailure ("parse failed: " <> T.unpack err)
+          Right cfg -> streamTimeoutConfig cfg `shouldBe`
+            StreamTimeoutConfig { stcIdleSeconds = 30, stcTotalSeconds = 3600 }
+
+    it "fills absent fields with defaults and clamps non-positive values to 1" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path $ T.unlines
+          [ "[stream_timeout]"
+          , "idle_seconds = 0"
+          ]
+        result <- loadRuntimeConfig path
+        case result of
+          Left err  -> expectationFailure ("parse failed: " <> T.unpack err)
+          Right cfg -> streamTimeoutConfig cfg `shouldBe`
+            StreamTimeoutConfig { stcIdleSeconds = 1, stcTotalSeconds = 1800 }
+
   describe "saveRuntimeConfig / loadRuntimeConfig round-trip" $ do
     it "round-trips a fully-populated RuntimeConfig" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
@@ -111,7 +154,9 @@ spec = describe "Seal.Config.File" $ do
               , rcSkills          = Nothing
               , rcAgent           = Nothing
               , rcMaxTurns        = Nothing
+              , rcToolOutput      = Nothing
               , rcToolTimeout     = Nothing
+              , rcStreamTimeout    = Nothing
              , rcEmbedding       = Nothing
               , rcChannels       = Map.fromList
                   [ (ChannelId "test-signal", ChannelConfig
@@ -122,6 +167,8 @@ spec = describe "Seal.Config.File" $ do
                       , ccTextChunkLimit = Just 1998
                       , ccAllowFrom = AllowAll
                       } ) ]
+              , rcAttachments = Just (AttachmentsFileConfig (Just 300) Nothing (Just 5))
+              , rcContext     = Nothing
               }
         saveRuntimeConfig path cfg
         result <- loadRuntimeConfig path
@@ -173,6 +220,43 @@ spec = describe "Seal.Config.File" $ do
         result <- loadRuntimeConfig path
         result `shouldBe` Right cfg
 
+  describe "loopLimits (the one resolution both turn and delegation use, #160)" $ do
+    -- The bug this guards: the top-level turn resolved max_turns /
+    -- max_model_retries / model_retry_base_delay_ms from config.toml, while
+    -- the delegation worker hard-coded 90 / 3 / 1000. One function now feeds
+    -- both, so these assert the resolution those two share.
+
+    it "reads all three keys from a real config.toml" $
+      withSystemTempDirectory "seal-limits" $ \dir -> do
+        let path = dir </> "config.toml"
+        saveRuntimeConfig path defaultRuntimeConfig
+          { rcMaxTurns = Just 5
+          , rcMaxModelRetries = Just 1
+          , rcRetryBaseDelayMs = Just 25
+          }
+        eCfg <- loadRuntimeConfig path
+        loopLimits eCfg `shouldBe` LoopLimits 5 1 25
+
+    it "falls back to the compiled-in defaults when the keys are absent" $
+      withSystemTempDirectory "seal-limits-absent" $ \dir -> do
+        let path = dir </> "config.toml"
+        saveRuntimeConfig path defaultRuntimeConfig
+        eCfg <- loadRuntimeConfig path
+        loopLimits eCfg `shouldBe`
+          LoopLimits defaultMaxTurns defaultMaxModelRetries defaultModelRetryBaseDelayMs
+
+    it "falls back to the compiled-in defaults when the file does not load" $ do
+      -- A parse error is a Left; the limits must still be usable, exactly as
+      -- the turn engine treats an unreadable config.
+      let eCfg = Left ("parse error" :: T.Text)
+      loopLimits eCfg `shouldBe`
+        LoopLimits defaultMaxTurns defaultMaxModelRetries defaultModelRetryBaseDelayMs
+
+    it "clamps a max_turns below 1 the way the turn does" $ do
+      -- maxTurnsConfig clamps to 1; loopLimits must not sidestep that.
+      loopLimits (Right defaultRuntimeConfig { rcMaxTurns = Just 0 })
+        `shouldBe` LoopLimits 1 defaultMaxModelRetries defaultModelRetryBaseDelayMs
+
   describe "maxTurnsConfig" $ do
     it "defaults to 200 when max_turns is absent" $
       maxTurnsConfig defaultRuntimeConfig `shouldBe` 200
@@ -218,36 +302,22 @@ spec = describe "Seal.Config.File" $ do
         resolvedAvailableSkills (defaultRuntimeConfig { rcSkills = Just SkillsConfig { scAutoload = Nothing, scAvailableSkills = Just True } })
           `shouldBe` True
 
-    describe "resolvedParallelToolGuidance / resolvedToolUseEnforcement / resolvedTaskCompletionGuidance" $ do
-      let allNothing = AgentConfig { acParallelToolGuidance = Nothing
-                                    , acToolUseEnforcement = Nothing
-                                    , acTaskCompletionGuidance = Nothing
-                                    , acCredentialToolGuidance = Nothing
-                                    , acAvailableAgents = Nothing
-                                    }
-
-      it "default to True when [agent] is absent" $ do
-        resolvedParallelToolGuidance defaultRuntimeConfig `shouldBe` True
-        resolvedToolUseEnforcement defaultRuntimeConfig `shouldBe` True
-        resolvedTaskCompletionGuidance defaultRuntimeConfig `shouldBe` True
-        resolvedCredentialToolGuidance defaultRuntimeConfig `shouldBe` True
-
-      it "default to True when the keys are absent" $ do
-        let cfg = defaultRuntimeConfig { rcAgent = Just allNothing }
-        resolvedParallelToolGuidance cfg `shouldBe` True
-        resolvedToolUseEnforcement cfg `shouldBe` True
-        resolvedTaskCompletionGuidance cfg `shouldBe` True
-        resolvedCredentialToolGuidance cfg `shouldBe` True
-
-      it "return False when a flag is explicitly False" $ do
-        let cfg = defaultRuntimeConfig { rcAgent = Just allNothing { acParallelToolGuidance = Just False } }
-        resolvedParallelToolGuidance cfg `shouldBe` False
-        let cfg2 = defaultRuntimeConfig { rcAgent = Just allNothing { acToolUseEnforcement = Just False } }
-        resolvedToolUseEnforcement cfg2 `shouldBe` False
-        let cfg3 = defaultRuntimeConfig { rcAgent = Just allNothing { acTaskCompletionGuidance = Just False } }
-        resolvedTaskCompletionGuidance cfg3 `shouldBe` False
-        let cfg4 = defaultRuntimeConfig { rcAgent = Just allNothing { acCredentialToolGuidance = Just False } }
-        resolvedCredentialToolGuidance cfg4 `shouldBe` False
+    describe "[agent] keys that are no longer read" $ do
+      -- The guidance blocks moved into the seal-usage skill, so these keys
+      -- are inert. A config still carrying them must keep booting.
+      it "tolerates parallel_tool_guidance and friends in a saved config" $
+        withSystemTempDirectory "seal-config-test" $ \dir -> do
+          let path = dir </> "config.toml"
+          TIO.writeFile path $ T.unlines
+            [ "[agent]"
+            , "parallel_tool_guidance = false"
+            , "tool_use_enforcement = false"
+            , "task_completion_guidance = false"
+            , "credential_tool_guidance = false"
+            , "available_agents = true"
+            ]
+          result <- loadRuntimeConfig path
+          (rcAgent <$> result) `shouldBe` Right (Just AgentConfig { acAvailableAgents = Just True })
 
     it "round-trips defaultRuntimeConfig (all Nothing)" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
@@ -355,10 +425,36 @@ spec = describe "Seal.Config.File" $ do
     it "round-trips provider sections through save/load" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
         let path = dir </> "config.toml"
-            cfg  = upsertProvider "ollama" (const (ProviderConfig (Just "glm-5.2:cloud") (Just "http://localhost:11434") Nothing)) defaultRuntimeConfig
+            cfg  = upsertProvider "ollama" (const (ProviderConfig (Just "glm-5.2:cloud") (Just "http://localhost:11434") Nothing Nothing)) defaultRuntimeConfig
         saveRuntimeConfig path cfg
         Right back <- loadRuntimeConfig path
         rcProviders back `shouldBe` rcProviders cfg
+
+    -- Design test 20 (WU0). A hand-written section names its kind for a named
+    -- instance; the field must survive the round trip.
+    it "round-trips provider_type through save/load (design 20)" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+            cfg  = upsertProvider "arrakis-ollama"
+                     (\p -> p { pcProviderType = Just "ollama"
+                              , pcBaseUrl = Just "http://arrakis.local:11434" })
+                     defaultRuntimeConfig
+        saveRuntimeConfig path cfg
+        Right back <- loadRuntimeConfig path
+        (pcProviderType =<< Map.lookup "arrakis-ollama" (rcProviders back))
+          `shouldBe` Just "ollama"
+
+    -- Design test 20, the WRITE side: Constraint 7 (no config migration) and
+    -- rollback. A section that has no kind must not gain a provider_type line.
+    it "writes no provider_type line for a section that has none (design 20)" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+            cfg  = upsertProvider "local-vllm"
+                     (\p -> p { pcBaseUrl = Just "http://localhost:8000/v1" })
+                     defaultRuntimeConfig
+        saveRuntimeConfig path cfg
+        out <- TIO.readFile path
+        out `shouldNotSatisfy` ("provider_type" `T.isInfixOf`)
 
   describe "retrieval section" $ do
     it "parses a [retrieval] table with max_scan_bytes" $
@@ -396,6 +492,140 @@ spec = describe "Seal.Config.File" $ do
     it "retrievalMaxScanBytes returns the configured value when present" $ do
       let cfg = defaultRuntimeConfig { rcRetrieval = Just (RetrievalConfig (Just 65536)) }
       retrievalMaxScanBytes cfg `shouldBe` 65536
+
+  describe "[attachments] section" $ do
+    it "parses the three limits" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path $ T.unlines
+          [ "[attachments]"
+          , "max_unsent_mb_per_session = 300"
+          , "max_file_mb = 50"
+          , "max_files_per_message = 20"
+          ]
+        Right cfg <- loadRuntimeConfig path
+        rcAttachments cfg `shouldBe` Just AttachmentsFileConfig
+          { afcMaxUnsentMbPerSession = Just 300, afcMaxFileMb = Just 50, afcMaxFilesPerMessage = Just 20 }
+        fst (resolveAttachmentLimits cfg) `shouldBe` AttachmentLimits
+          { _attachmentLimits_maxFileBytes = 50 * 1024 * 1024
+          , _attachmentLimits_maxFilesPerMessage = 20
+          , _attachmentLimits_maxUnsentBytesPerSession = 300 * 1024 * 1024 }
+
+    it "uses the built-in limits when the section is absent" $
+      resolveAttachmentLimits defaultRuntimeConfig `shouldBe` (defaultAttachmentLimits, [])
+
+    it "falls back to the default for each out-of-range value, with a warning" $ do
+      let cfg = defaultRuntimeConfig { rcAttachments = Just emptyAttachmentsFileConfig
+                  { afcMaxUnsentMbPerSession = Just 4096, afcMaxFileMb = Just 0, afcMaxFilesPerMessage = Just 5 } }
+          (limits, warnings) = resolveAttachmentLimits cfg
+      limits `shouldBe` defaultAttachmentLimits { _attachmentLimits_maxFilesPerMessage = 5 }
+      length warnings `shouldBe` 2
+
+  describe "[context] warn_at_percent" $ do
+    it "reads the configured threshold" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path "[context]\nwarn_at_percent = 60\n"
+        Right cfg <- loadRuntimeConfig path
+        resolveContextThreshold cfg `shouldBe` (60, [])
+
+    it "uses the built-in threshold when the section is absent" $
+      resolveContextThreshold defaultRuntimeConfig `shouldBe` (defaultWarnAtPercent, [])
+
+    it "uses the built-in threshold for an empty section" $
+      resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig Nothing False) })
+        `shouldBe` (defaultWarnAtPercent, [])
+
+    it "falls back to the default, warning for a value outside 1..100" $ do
+      let (zeroValue, zeroWarn) = resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 0) False) })
+          (_, highWarn) = resolveContextThreshold (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 101) False) })
+          msg = T.concat zeroWarn
+      zeroValue `shouldBe` defaultWarnAtPercent
+      length zeroWarn `shouldBe` 1
+      length highWarn `shouldBe` 1
+      msg `shouldSatisfy` T.isInfixOf "warn_at_percent"
+      msg `shouldSatisfy` T.isInfixOf "1..100"
+
+    it "round-trips through the codec, with and without the section" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        saveRuntimeConfig path (defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 60) False) })
+        Right back <- loadRuntimeConfig path
+        rcContext back `shouldBe` Just (ContextFileConfig (Just 60) False)
+        saveRuntimeConfig path defaultRuntimeConfig
+        Right none <- loadRuntimeConfig path
+        rcContext none `shouldBe` Nothing
+
+    it "does not discard the whole file for a value that is not a whole number" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        -- The rest of the file must survive: refusing the file would take the
+        -- operator's providers and channels with it.
+        TIO.writeFile path "[context]\nwarn_at_percent = 60.5\nmax_turns = 7\n"
+        Right cfg <- loadRuntimeConfig path
+        -- The mistyped value does NOT silently look like "no threshold set".
+        rcContext cfg `shouldSatisfy` maybe False cfcMalformed
+        -- And it is reported, naming the key.
+        let (threshold, warns) = resolveContextThreshold cfg
+        threshold `shouldBe` defaultWarnAtPercent
+        T.concat warns `shouldSatisfy` T.isInfixOf "not a whole number"
+        TIO.writeFile path "[context]\nwarn_at_percent = \"60\"\n"
+        Right cfg2 <- loadRuntimeConfig path
+        rcContext cfg2 `shouldSatisfy` maybe False cfcMalformed
+
+    it "does not reject a good file or an absent section" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path "[context]\nwarn_at_percent = 40\n"
+        Right cfg <- loadRuntimeConfig path
+        rcContext cfg `shouldBe` Just (ContextFileConfig (Just 40) False)
+        TIO.writeFile path "log-level = \"Info\"\n"
+        Right cfg2 <- loadRuntimeConfig path
+        rcContext cfg2 `shouldBe` Nothing
+
+    it "leaves a malformed other section alone" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path "[attachments]\nmax_file_mb = 1.5\n"
+        -- The pre-existing dioptional hole: still loads, still Right, and the
+        -- bad value is silently dropped (the section decodes as an empty one).
+        Right cfg <- loadRuntimeConfig path
+        rcAttachments cfg `shouldBe` Just emptyAttachmentsFileConfig
+
+  describe "contextSectionMalformed" $ do
+    let parseOk s = case Toml.parse (T.pack s) of
+          Right t -> t
+          Left e  -> error (T.unpack (Toml.unTomlParseError e))
+    it "is False for an absent section" $
+      contextSectionMalformed (parseOk "log-level = \"Info\"\n") `shouldBe` False
+    it "is False for a valid integer" $
+      contextSectionMalformed (parseOk "[context]\nwarn_at_percent = 60\n") `shouldBe` False
+    it "is False for an empty table (use the default)" $
+      contextSectionMalformed (parseOk "[context]\n") `shouldBe` False
+    it "is True for a float, in table and dotted spelling" $ do
+      contextSectionMalformed (parseOk "[context]\nwarn_at_percent = 60.5\n") `shouldBe` True
+      contextSectionMalformed (parseOk "context.warn_at_percent = 60.5\n") `shouldBe` True
+    it "is True for a string" $
+      contextSectionMalformed (parseOk "[context]\nwarn_at_percent = \"60\"\n") `shouldBe` True
+    it "is False for a valid dotted key" $
+      contextSectionMalformed (parseOk "context.warn_at_percent = 60\n") `shouldBe` False
+    it "is True when the key became a sub-table" $
+      contextSectionMalformed (parseOk "[context.warn_at_percent]\nfoo = 1\n") `shouldBe` True
+    it "is False when [context] holds only other keys" $
+      contextSectionMalformed (parseOk "[context]\nfoo = 1\n") `shouldBe` False
+    it "is False for a malformed other section" $
+      contextSectionMalformed (parseOk "[attachments]\nmax_file_mb = 1.5\n") `shouldBe` False
+    -- The key the probe actually looks at, in a table it must NOT look at.
+    -- Without the table-name check in the inTable branch this would be True
+    -- and would refuse the whole config over an unrelated section.
+    it "is False for warn_at_percent in another table" $
+      contextSectionMalformed (parseOk "[attachments]\nwarn_at_percent = 60.5\n") `shouldBe` False
+    it "does not refuse a whole config over warn_at_percent in another table" $
+      withSystemTempDirectory "seal-config-test" $ \dir -> do
+        let path = dir </> "config.toml"
+        TIO.writeFile path "[attachments]\nwarn_at_percent = 60.5\n"
+        res <- loadRuntimeConfig path
+        res `shouldSatisfy` isRight
 
   describe "debug_session_transcript flag" $ do
     it "absent key decodes to Nothing" $

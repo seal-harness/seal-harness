@@ -13,6 +13,8 @@ module Seal.Gateway.StreamBroker
   , StreamBroker (..)
   , newStreamBroker
   , subscribe
+  , subscribeSeq
+  , withSessionSendLock
   , unsubscribe
   , updateSubscriberSession
   , broadcast
@@ -22,16 +24,42 @@ module Seal.Gateway.StreamBroker
   , broadcastAgentDefsChanged
   , broadcastSkillsChanged
   , broadcastReposChanged
+  , broadcastChanged
+  , broadcastMachinesChanged
   , subscriberCount
   , thinkingSessions
+  , workingSessions
   , setThinking
   , touchThinking
+  , markContextWarned
   , reconcileStaleThinking
+  , LiveTurn (..)
+  , TurnPhase (..)
+  , TurnEnd (..)
+  , turnPhaseText
+  , turnEndText
+  , liveTurns
+  , addLiveTurn
+  , setLiveTurnPhase
+  , stopLiveTurns
+  , removeLiveTurn
+  , LiveReply (..)
+  , setLiveReply
+  , clearLiveReply
+  , readLiveReply
+  , setNeedsYou
+  , needsYouSessions
+  , setLeftAsking
+  , setFailedSessions
+  , setSessionFailed
+  , failedSessions
   ) where
 
+import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, stateTVar, writeTVar)
 import Control.Exception (SomeException, catch)
 import Control.Monad (when, unless, filterM, forM_)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Aeson (Value, object, (.=))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -46,7 +74,8 @@ import Katip (Severity (..), ls)
 
 import Seal.Core.Types (sessionIdText)
 import Seal.Gateway.Types.Core (SessionId)
-import Seal.Gateway.Types.Stream (BrokerEvent (..))
+import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea)
+import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.Logging.Global (globalLogIO)
 
 -- | The per-subscriber state: the focused session (via an 'TVar' so the
@@ -58,8 +87,26 @@ import Seal.Logging.Global (globalLogIO)
 -- event but also never detects the failure.
 data Subscriber = Subscriber
   { subSessionRef :: TVar SessionId
-  , subSend       :: BrokerEvent -> IO ()
+  , subSend       :: Maybe Int -> BrokerEvent -> IO ()
+    -- ^ Send one event, with its session's event number when it belongs
+    -- to a session.
   , subClose      :: IO ()
+    -- ^ Close the peer's socket. Idempotent: the first call closes, later
+    -- ones do nothing — a second close frame on a socket already closed is
+    -- the browser's "Close received after close".
+  , subStrikes    :: IORef Int
+    -- ^ Consecutive sends that missed 'sendTimeoutMicros'. A single miss is
+    -- a slow peer, not a dead one (see 'deliverTo'); only this many in a
+    -- row is taken as death.
+  , subShut       :: IORef Bool
+    -- ^ Set once the socket has been closed. 'subSend' becomes a no-op, so
+    -- a fan-out racing the close cannot emit a data frame afterwards —
+    -- the browser's "Data frame received after close".
+  , subLock       :: MVar ()
+    -- ^ Serializes this subscriber's sends against its close. The
+    -- check-then-write in 'subSend' and the close in 'subClose' are atomic
+    -- under it, so a frame can never be written to a socket after its close
+    -- frame, however many fan-outs are in flight.
   }
 
 -- | The in-process broker. STM-backed: a 'TVar' of subscribers + a global
@@ -77,12 +124,219 @@ data StreamBroker = StreamBroker
   , sbCap :: Int
   , sbThinking :: TVar (Map.Map SessionId UTCTime)
   , sbEntryCursors :: TVar (Map.Map SessionId Int)
+  , sbTurns :: TVar (Map.Map SessionId [LiveTurn])
+    -- ^ The turns accepted for each session that haven't ended, oldest
+    -- first. The first one is the session's current turn.
+  , sbBootId :: Text
+    -- ^ Made once per broker (one per gateway process), so a client can
+    -- tell that the server restarted.
+  , sbLive :: TVar (Map.Map SessionId LiveReply)
+    -- ^ The reply each session's turn is streaming right now, as its last
+    -- frame showed it.
+  , sbNeedsYou :: TVar (Map.Map SessionId (Int, Int))
+    -- ^ The sessions waiting for a person: their open questions and open
+    -- approvals, counted. A session with neither is absent.
+  , sbLeftAsking :: TVar (Set SessionId)
+    -- ^ The sessions whose question outlived a restart: no turn waits on it
+    -- any more, the person's next message answers it.
+  , sbFailed :: TVar (Set SessionId)
+    -- ^ The sessions whose most recent turn failed, as their transcripts
+    -- say ('Seal.Transcript.LastTurn').
+  , sbSeqs :: TVar (Map.Map SessionId (MVar Int))
+    -- ^ Each session's event number: the number of the last event sent
+    -- for it. The 'MVar' is also the session's send lock, held while an
+    -- event is numbered and sent, so a connection gets a session's events
+    -- in number order.
+  , sbContextWarned :: TVar (Set SessionId)
+    -- ^ The sessions already told that their context is nearly full. The
+    -- warning is once per session by requirement; a later turn never
+    -- repeats it.
   }
 
 -- | Build a new broker with the given subscriber cap.
 newStreamBroker :: Int -> IO StreamBroker
 newStreamBroker cap =
-  StreamBroker <$> newTVarIO [] <*> pure cap <*> newTVarIO Map.empty <*> newTVarIO Map.empty
+  StreamBroker
+    <$> newTVarIO []
+    <*> pure cap
+    <*> newTVarIO Map.empty
+    <*> newTVarIO Map.empty
+    <*> newTVarIO Map.empty
+    <*> (("b_" <>) . harnessIdToText <$> newHarnessId)
+    <*> newTVarIO Map.empty
+    <*> newTVarIO Map.empty
+    <*> newTVarIO Set.empty
+    <*> newTVarIO Set.empty
+    <*> newTVarIO Map.empty
+    <*> newTVarIO Set.empty
+
+-- | Claim the once-per-session context warning. 'True' only for the caller
+-- that claimed it: the check and the insert are ONE STM transaction, which is
+-- what makes two cleanups for one session harmless. (The bracket's release
+-- action is not under 'withSessionLock' — only its body is — so overlapping
+-- cleanups genuinely happen.)
+markContextWarned :: StreamBroker -> SessionId -> IO Bool
+markContextWarned broker sid = atomically $ do
+  seen <- readTVar (sbContextWarned broker)
+  if Set.member sid seen
+    then pure False
+    else writeTVar (sbContextWarned broker) (Set.insert sid seen) >> pure True
+
+-- | Record how many questions and approvals a session is waiting on.
+setNeedsYou :: StreamBroker -> SessionId -> Int -> Int -> IO ()
+setNeedsYou broker sid questions approvals = atomically $ modifyTVar' (sbNeedsYou broker) $
+  if questions + approvals > 0 then Map.insert sid (questions, approvals) else Map.delete sid
+
+-- | The sessions waiting for a person.
+needsYouSessions :: StreamBroker -> IO (Set SessionId)
+needsYouSessions broker =
+  Set.union . Map.keysSet <$> readTVarIO (sbNeedsYou broker) <*> readTVarIO (sbLeftAsking broker)
+
+-- | Record the sessions whose question outlived a restart. Each one's next
+-- turn clears its mark ('addLiveTurn').
+setLeftAsking :: StreamBroker -> Set SessionId -> IO ()
+setLeftAsking broker = atomically . writeTVar (sbLeftAsking broker)
+
+-- | Record the sessions whose most recent turn failed.
+setFailedSessions :: StreamBroker -> Set SessionId -> IO ()
+setFailedSessions broker = atomically . writeTVar (sbFailed broker)
+
+-- | Record whether one session's most recent turn failed.
+setSessionFailed :: StreamBroker -> SessionId -> Bool -> IO ()
+setSessionFailed broker sid failed =
+  atomically $ modifyTVar' (sbFailed broker) (if failed then Set.insert sid else Set.delete sid)
+
+-- | The sessions whose most recent turn failed.
+failedSessions :: StreamBroker -> IO (Set SessionId)
+failedSessions broker = readTVarIO (sbFailed broker)
+
+-- | A reply being streamed: its response id, its turn, the update number
+-- and the full text of its last frame.
+data LiveReply = LiveReply
+  { _liveReply_responseId :: !Text
+  , _liveReply_turnId :: !(Maybe Text)
+  , _liveReply_rev :: !Int
+  , _liveReply_text :: !Text
+  }
+  deriving stock (Eq, Show)
+
+-- | Record the reply a session is streaming, as its newest frame shows it.
+setLiveReply :: StreamBroker -> SessionId -> LiveReply -> IO ()
+setLiveReply broker sid r = atomically $ modifyTVar' (sbLive broker) (Map.insert sid r)
+
+-- | Forget the reply a session was streaming.
+clearLiveReply :: StreamBroker -> SessionId -> IO ()
+clearLiveReply broker sid = atomically $ modifyTVar' (sbLive broker) (Map.delete sid)
+
+-- | The reply a session is streaming, if any.
+readLiveReply :: StreamBroker -> SessionId -> IO (Maybe LiveReply)
+readLiveReply broker sid = Map.lookup sid <$> readTVarIO (sbLive broker)
+
+-- | The session's event counter and send lock, made on first use.
+sessionSeqVar :: StreamBroker -> SessionId -> IO (MVar Int)
+sessionSeqVar broker sid = do
+  m <- readTVarIO (sbSeqs broker)
+  case Map.lookup sid m of
+    Just v -> pure v
+    Nothing -> do
+      v <- newMVar 0
+      atomically $ do
+        m' <- readTVar (sbSeqs broker)
+        case Map.lookup sid m' of
+          Just existing -> pure existing
+          Nothing -> do
+            writeTVar (sbSeqs broker) (Map.insert sid v m')
+            pure v
+
+-- | Run an action with the session's send lock held, given the number of
+-- the last event sent for the session (0 before the first). No event for
+-- the session is sent while it runs, so what it reads is the state right
+-- after that event. The action must not broadcast for the same session.
+withSessionSendLock :: StreamBroker -> SessionId -> (Int -> IO a) -> IO a
+withSessionSendLock broker sid act = do
+  v <- sessionSeqVar broker sid
+  withMVar v act
+
+-- | Where an accepted turn is. A turn moves from starting (waiting for the
+-- session) to running, and to stopping once a Stop reaches it; it never
+-- leaves stopping.
+data TurnPhase = TurnStarting | TurnRunning | TurnStopping
+  deriving stock (Eq, Show)
+
+-- | How a turn ended.
+data TurnEnd = TurnCompleted | TurnFailed | TurnStopped
+  deriving stock (Eq, Show)
+
+-- | The wire word for a 'TurnPhase'.
+turnPhaseText :: TurnPhase -> Text
+turnPhaseText = \case
+  TurnStarting -> "starting"
+  TurnRunning -> "running"
+  TurnStopping -> "stopping"
+
+-- | The wire word for a 'TurnEnd'.
+turnEndText :: TurnEnd -> Text
+turnEndText = \case
+  TurnCompleted -> "completed"
+  TurnFailed -> "failed"
+  TurnStopped -> "stopped"
+
+-- | A turn the gateway accepted that hasn't ended yet.
+data LiveTurn = LiveTurn
+  { _liveTurn_id :: !Text
+  , _liveTurn_phase :: !TurnPhase
+  , _liveTurn_startedAt :: !UTCTime
+  }
+  deriving stock (Eq, Show)
+
+-- | The session's live turns, oldest first.
+liveTurns :: StreamBroker -> SessionId -> IO [LiveTurn]
+liveTurns broker sid = fromMaybe [] . Map.lookup sid <$> readTVarIO (sbTurns broker)
+
+-- | Record a newly accepted turn as starting.
+addLiveTurn :: StreamBroker -> SessionId -> Text -> IO LiveTurn
+addLiveTurn broker sid tid = do
+  now <- getCurrentTime
+  let turn = LiveTurn { _liveTurn_id = tid, _liveTurn_phase = TurnStarting, _liveTurn_startedAt = now }
+  atomically $ do
+    modifyTVar' (sbTurns broker) (Map.insertWith (flip (<>)) sid [turn])
+    modifyTVar' (sbLeftAsking broker) (Set.delete sid)
+  pure turn
+
+-- | Move a live turn to a new phase. Returns the updated turn, or 'Nothing'
+-- when the turn isn't live or is already stopping (a stopping turn stays
+-- stopping until it ends).
+setLiveTurnPhase :: StreamBroker -> SessionId -> Text -> TurnPhase -> IO (Maybe LiveTurn)
+setLiveTurnPhase broker sid tid phase = atomically $ stateTVar (sbTurns broker) $ \m ->
+  let turns = fromMaybe [] (Map.lookup sid m)
+      change t
+        | _liveTurn_id t == tid && _liveTurn_phase t /= TurnStopping && _liveTurn_phase t /= phase =
+            t { _liveTurn_phase = phase }
+        | otherwise = t
+      turns' = map change turns
+      changed = [ t' | (t, t') <- zip turns turns', t /= t' ]
+  in case changed of
+       (t' : _) -> (Just t', Map.insert sid turns' m)
+       []       -> (Nothing, m)
+
+-- | Mark every live turn of the session as stopping (a Stop ends all of
+-- them). Returns the turns that changed.
+stopLiveTurns :: StreamBroker -> SessionId -> IO [LiveTurn]
+stopLiveTurns broker sid = atomically $ stateTVar (sbTurns broker) $ \m ->
+  let turns = fromMaybe [] (Map.lookup sid m)
+      turns' = map (\t -> t { _liveTurn_phase = TurnStopping }) turns
+      changed = [ t' | (t, t') <- zip turns turns', t /= t' ]
+  in (changed, if null turns then m else Map.insert sid turns' m)
+
+-- | Forget a turn that ended. Returns it as it was last recorded.
+removeLiveTurn :: StreamBroker -> SessionId -> Text -> IO (Maybe LiveTurn)
+removeLiveTurn broker sid tid = atomically $ stateTVar (sbTurns broker) $ \m ->
+  let turns = fromMaybe [] (Map.lookup sid m)
+      (gone, kept) = (filter ((== tid) . _liveTurn_id) turns, filter ((/= tid) . _liveTurn_id) turns)
+      m' = if null kept then Map.delete sid m else Map.insert sid kept m
+  in case gone of
+       (t : _) -> (Just t, m')
+       []      -> (Nothing, m)
 
 -- | Read the per-session entry broadcast cursor: the number of entries
 -- already fanned out for this session. Zero for a never-broadcast session.
@@ -130,12 +384,42 @@ takeNewEntries broker sid entries = do
 -- and the client reconnects. Pass @pure ()@ when no cleanup is needed
 -- (tests).
 subscribe :: StreamBroker -> SessionId -> (BrokerEvent -> IO ()) -> IO () -> IO (TVar SessionId)
-subscribe broker session sendfn closefn = do
+subscribe broker session sendfn = subscribeSeq broker session (const sendfn)
+
+-- | 'subscribe' for a connection that also wants each session event's
+-- number (the WebSocket stream puts it on the frame as @seq@).
+subscribeSeq :: StreamBroker -> SessionId -> (Maybe Int -> BrokerEvent -> IO ()) -> IO () -> IO (TVar SessionId)
+subscribeSeq broker session sendfn closefn = do
   ref <- newTVarIO session
+  strikes <- newIORef 0
+  shut <- newIORef False
+  sendLock <- newMVar ()
+  -- Close exactly once, and make every later send a no-op. 'fanOut' can run
+  -- from several threads at once (turn threads, HTTP request threads, a new
+  -- connection's handler), so two of them can decide the same subscriber is
+  -- dead in the same window. Without this guard both would call 'subClose'
+  -- (two close frames -> "Close received after close") and a third fan-out
+  -- that started earlier could still write a data frame onto the closed
+  -- socket ("Data frame received after close"). 'sendLock' makes the
+  -- check-then-write atomic, so the check cannot go stale between deciding
+  -- to send and writing.
+  let closeOnce = withMVar sendLock $ \_ -> do
+        alreadyShut <- atomicModifyIORef' shut (True,)
+        unless alreadyShut closefn
+      guardedSend mSeq ev = do
+        -- The write happens under the lock, so the "not shut" decision cannot
+        -- go stale before the frame is written. A blocking write therefore
+        -- delays a concurrent close, but only by one send timeout: 'fanOut'
+        -- bounds 'subSend' with 'timeout', and 'withMVar' releases the lock
+        -- when that exception lands. 'closefn' never calls back into
+        -- 'subSend', so there is no reentrancy to deadlock on.
+        withMVar sendLock $ \_ -> do
+          isShut <- readIORef shut
+          unless isShut (sendfn mSeq ev)
   atomically $ do
     subs <- readTVar (sbSubs broker)
     when (length subs < sbCap broker) $
-      writeTVar (sbSubs broker) (subs <> [Subscriber ref sendfn closefn])
+      writeTVar (sbSubs broker) (subs <> [Subscriber ref guardedSend closeOnce strikes shut sendLock])
   pure ref
 
 -- | Remove a subscriber by identity (the 'TVar SessionId' that 'subscribe'
@@ -185,9 +469,23 @@ broadcastSlowThresholdUs = 100_000
 -- turn: it refreshes the session's last-activity stamp (see
 -- 'touchThinking') so the stale-thinking sweep measures /silence/, not
 -- turn duration.
+--
+-- A session event gets the session's next event number, and is numbered
+-- and sent while the session's send lock is held ('withSessionSendLock'),
+-- so every connection receives a session's events in number order.
 broadcast :: StreamBroker -> BrokerEvent -> IO ()
-broadcast broker event = do
-  forM_ (eventSession event) (touchThinking broker)
+broadcast broker event = case eventSession event of
+  Nothing -> fanOut broker Nothing event
+  Just sid -> do
+    touchThinking broker sid
+    v <- sessionSeqVar broker sid
+    modifyMVar_ v $ \n -> do
+      fanOut broker (Just (n + 1)) event
+      pure (n + 1)
+
+-- | Send one event to every matching subscriber, pruning dead ones.
+fanOut :: StreamBroker -> Maybe Int -> BrokerEvent -> IO ()
+fanOut broker mSeq event = do
   subs <- readTVarIO (sbSubs broker)
   startedAt <- getCurrentTime
   live <- filterM (deliverTo event) subs
@@ -239,18 +537,54 @@ broadcast broker event = do
              -- Without this timeout the *caller* blocks — and callers include
              -- HTTP request handlers that broadcast synchronously (e.g.
              -- handleTabNew -> triggerBroadcast), so a stuck WS would hang
-             -- POST /api/tabs/new forever. A timed-out send is treated as a
-             -- dead subscriber (pruned + closed, so the client reconnects).
-             sent <- timeout sendTimeoutMicros (subSend s ev)
-             pure (case sent of
-                     Just () -> True
-                     Nothing -> False)
+             -- POST /api/tabs/new forever.
+             --
+             -- A timed-out send is NOT proof the peer is gone. It means the
+             -- peer (or the socket's write lock) took longer than
+             -- 'sendTimeoutMicros' this once — a busy tab, a large frame, a
+             -- lock convoy with the ping thread. Treating a single miss as
+             -- death and closing the socket is what made a healthy browser
+             -- reconnect every ~3s: the client cannot tell "slow" from
+             -- "evicted", so it reconnects, the new connection broadcasts a
+             -- lists snapshot, that fan-out times out too, and the socket is
+             -- closed again. Only 'maxSendStrikes' consecutive misses count.
+             --
+             -- A send that RAISES is different: the socket is genuinely gone,
+             -- so that still prunes and closes (the 'catch' below). An
+             -- abandoned tab is also reaped client-side by the silence
+             -- watchdog, so nothing waits on the server to notice.
+             sendStartedAt <- getCurrentTime
+             sent <- timeout sendTimeoutMicros (subSend s mSeq ev)
+             sendFinishedAt <- getCurrentTime
+             let waitedUs = round
+                   (realToFrac (diffUTCTime sendFinishedAt sendStartedAt) * 1e6 :: Double) :: Int
+                 tag = eventTag ev
+             case sent of
+               Just () -> do
+                 writeIORef (subStrikes s) 0
+                 pure True
+               Nothing -> do
+                 globalLogIO WarningS (ls ("[broadcast] send TIMED OUT after "
+                   <> T.pack (show waitedUs) <> "us: event=" <> tag
+                   <> " seq=" <> maybe "none" (T.pack . show) mSeq))
+                 n <- atomicModifyIORef' (subStrikes s) (\n -> (n + 1, n + 1))
+                 pure (n < maxSendStrikes)
            else pure True)
-        `catch` \(_e :: SomeException) -> pure False
+        `catch` \(e :: SomeException) -> do
+          globalLogIO InfoS (ls ("[broadcast] send failed: event=" <> eventTag ev
+            <> ": " <> T.pack (show e)))
+          pure False
     -- 2 seconds: generous for a healthy client, short enough that a single
     -- stuck subscriber cannot stall a request thread for long.
     sendTimeoutMicros :: Int
     sendTimeoutMicros = 2_000_000
+    -- How many sends in a row may time out before the subscriber is treated
+    -- as dead. Three is ~6s of the peer refusing to accept a frame: long
+    -- enough that a burst of concurrent fan-outs cannot evict a slow-but-
+    -- healthy tab, short enough that a truly wedged socket does not keep a
+    -- slot forever.
+    maxSendStrikes :: Int
+    maxSendStrikes = 3
     -- All-subscriber events vs session-filtered events.
     -- BeActivity is ALL-subscriber: the sidebar renders tab status for
     -- EVERY open tab, so a turn on a channel-originated session (e.g.
@@ -265,6 +599,9 @@ broadcast broker event = do
       BeAgentDefsChanged  -> pure True
       BeSkillsChanged     -> pure True
       BeReposChanged      -> pure True
+      BeChanged _         -> pure True
+      BeHealth _          -> pure True
+      BeMachinesChanged   -> pure True
       BeEntryRecorded sid _ -> matchSession s sid
       BeEntryUpdate sid _   -> matchSession s sid
       BeAsk sid _          -> matchSession s sid
@@ -272,6 +609,23 @@ broadcast broker event = do
     matchSession s sid = do
       subSid <- readTVarIO (subSessionRef s)
       pure (subSid == sid)
+
+-- | The event's wire name, for the send diagnostics.
+eventTag :: BrokerEvent -> Text
+eventTag = \case
+  BeEntryRecorded _ _ -> "entry"
+  BeEntryUpdate _ _   -> "entry-update"
+  BeAsk _ _           -> "ask"
+  BeAskResolved _ _   -> "ask_resolved"
+  BeActivity _ _      -> "activity"
+  BeHarnessStatus _   -> "harness-status"
+  BeListsSnapshot _   -> "lists"
+  BeAgentDefsChanged  -> "agent-defs-changed"
+  BeSkillsChanged     -> "skills-changed"
+  BeReposChanged      -> "repos-changed"
+  BeChanged _         -> "changed"
+  BeHealth _          -> "health"
+  BeMachinesChanged   -> "machines-changed"
 
 -- | The session a broker event pertains to, if any. Used by 'broadcast'
 -- to refresh the session's last-activity stamp. 'BeListsSnapshot' and the
@@ -290,6 +644,9 @@ eventSession = \case
   BeAgentDefsChanged    -> Nothing
   BeSkillsChanged       -> Nothing
   BeReposChanged        -> Nothing
+  BeChanged _           -> Nothing
+  BeHealth _            -> Nothing
+  BeMachinesChanged     -> Nothing
 
 -- | Push a refreshed tab/session snapshot to every connection.
 broadcastLists :: StreamBroker -> Value -> IO ()
@@ -309,6 +666,17 @@ broadcastSkillsChanged broker = broadcast broker BeSkillsChanged
 broadcastReposChanged :: StreamBroker -> IO ()
 broadcastReposChanged broker = broadcast broker BeReposChanged
 
+-- | Tell every connection that a settings area was saved. All subscribers
+-- receive it: the WS handshake passes the same access check as the API, and
+-- the frame names the area only.
+broadcastChanged :: StreamBroker -> ChangedArea -> IO ()
+broadcastChanged broker = broadcast broker . BeChanged
+
+-- | Push a @machines-changed@ invalidation signal to every connection.
+-- All subscribers receive it (the machine registry is not session-scoped).
+broadcastMachinesChanged :: StreamBroker -> IO ()
+broadcastMachinesChanged broker = broadcast broker BeMachinesChanged
+
 -- | The current subscriber count (for diagnostics / the global cap check).
 subscriberCount :: StreamBroker -> IO Int
 subscriberCount broker = length <$> readTVarIO (sbSubs broker)
@@ -319,6 +687,17 @@ subscriberCount broker = length <$> readTVarIO (sbSubs broker)
 thinkingSessions :: StreamBroker -> IO (Set SessionId)
 thinkingSessions broker =
   Map.keysSet <$> readTVarIO (sbThinking broker)
+
+-- | The sessions with a turn under way, as the session list shows them: a
+-- turn the gateway accepted that has not ended ('liveTurns', what the
+-- session page follows), or a session in the thinking set (a turn started
+-- elsewhere, e.g. a wake-up). Unlike 'thinkingSessions' it keeps a session
+-- whose turn waits for a person, which the thinking set drops for the ask.
+workingSessions :: StreamBroker -> IO (Set SessionId)
+workingSessions broker = atomically $ do
+  thinking <- readTVar (sbThinking broker)
+  turns <- readTVar (sbTurns broker)
+  pure (Map.keysSet thinking `Set.union` Map.keysSet (Map.filter (not . null) turns))
 
 -- | Add ('True') or remove ('False') a session from the thinking set.
 -- Idempotent. Called by 'broadcastHarnessStatus' so the broker's

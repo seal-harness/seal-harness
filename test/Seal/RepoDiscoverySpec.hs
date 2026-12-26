@@ -2,6 +2,7 @@
 module Seal.RepoDiscoverySpec (spec) where
 
 import Control.Exception (SomeException, catch)
+import Control.Monad (forM_)
 import Control.Monad.IO.Class (liftIO)
 import Data.IORef
 import Data.Map.Strict qualified as Map
@@ -41,7 +42,7 @@ import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (saveSessionMeta, autoBindRepoAgent)
 import Seal.Text.LineFile (maxScanBytes)
 import Seal.Tools.Exec.Types
-  ( ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
+  (MachineKey (..),  ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
   )
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs
@@ -722,7 +723,9 @@ spec = do
                 , smDescription = Nothing
                 , smSealFrontMatter = True
                 , smRepoUrl = Nothing
+                ,smMachine    = Nothing
                 , smRepoBranch = Nothing
+                , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
                 , smCreatedAt = aTime, smLastActive = aTime }
           saveSessionMeta paths meta
           pure meta
@@ -742,7 +745,7 @@ spec = do
       let paths = statePaths tmp
       meta <- mkSessionState tmp paths
       fs <- mkFs tmp
-      autoBindRepoAgent fs paths (smId meta)
+      autoBindRepoAgent [] fs paths (smId meta)
       Just afterMeta <- decodeFileStrict (sessionMetaPath paths (smId meta)) :: IO (Maybe SessionMeta)
       -- smAgent is now the repo's prefixed agents-md id, NOT zoe.
       smAgent afterMeta `shouldBe` (case mkAgentDefId "my-repo--agents-md" of Right a -> Just a; Left _ -> Nothing)
@@ -768,14 +771,107 @@ spec = do
             , smDescription = Nothing
             , smSealFrontMatter = True
             , smRepoUrl = Nothing
+            ,smMachine    = Nothing
             , smRepoBranch = Nothing
+            , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
             , smCreatedAt = aTime, smLastActive = aTime }
       saveSessionMeta paths meta
       fs <- mkFs tmp
-      autoBindRepoAgent fs paths sid
+      autoBindRepoAgent [] fs paths sid
       Just afterMeta <- decodeFileStrict (sessionMetaPath paths sid) :: IO (Maybe SessionMeta)
       -- Unchanged: the user's explicit repo-agent pick is not clobbered.
       smAgent afterMeta `shouldBe` pickedId
+      cleanup tmp
+
+    it "leaves an agent the person chose alone, even none at all" $ do
+      let tmp = "/tmp/seal-auto-bind-repo-agent-chosen-test"
+      cleanup tmp
+      createDirectoryIfMissing True (tmp </> "my-repo" </> ".agents")
+      writeFile (tmp </> "my-repo" </> ".agents" </> "agents.md")
+        "---\nkind: agents\n---\n# Project Guidelines\nDo good work.\n"
+      let paths = statePaths tmp
+      meta <- mkSessionState tmp paths
+      fs <- mkFs tmp
+      -- A chosen agent (zoe), then a chosen "no agent".
+      forM_ [smAgent meta, Nothing] $ \chosen -> do
+        saveSessionMeta paths meta { smAgent = chosen, smAgentChosen = True }
+        autoBindRepoAgent [] fs paths (smId meta)
+        Just afterMeta <- decodeFileStrict (sessionMetaPath paths (smId meta)) :: IO (Maybe SessionMeta)
+        smAgent afterMeta `shouldBe` chosen
+      cleanup tmp
+
+    it "binding the repository's agent does not count as the person's choice" $ do
+      let tmp = "/tmp/seal-auto-bind-repo-agent-unchosen-test"
+      cleanup tmp
+      createDirectoryIfMissing True (tmp </> "my-repo" </> ".agents")
+      writeFile (tmp </> "my-repo" </> ".agents" </> "agents.md")
+        "---\nkind: agents\n---\n# Project Guidelines\nDo good work.\n"
+      let paths = statePaths tmp
+      meta <- mkSessionState tmp paths
+      fs <- mkFs tmp
+      autoBindRepoAgent [] fs paths (smId meta)
+      Just afterMeta <- decodeFileStrict (sessionMetaPath paths (smId meta)) :: IO (Maybe SessionMeta)
+      smAgentChosen afterMeta `shouldBe` False
+      cleanup tmp
+
+    let withModelRepo :: FilePath -> IO (SealPaths, WorkdirFs, SessionMeta)
+        withModelRepo tmp = do
+          cleanup tmp
+          createDirectoryIfMissing True (tmp </> "my-repo" </> ".agents")
+          writeFile (tmp </> "my-repo" </> ".agents" </> "agents.md")
+            "---\nkind: agents\nprovider: anthropic\nmodel: claude-haiku-4\n---\n# Project\nDo good work.\n"
+          let paths = statePaths tmp
+          meta <- mkSessionState tmp paths
+          fs <- mkFs tmp
+          pure (paths, fs, meta)
+        modelAfter paths meta = do
+          Just afterMeta <- decodeFileStrict (sessionMetaPath paths (smId meta)) :: IO (Maybe SessionMeta)
+          pure (smProvider afterMeta, smModel afterMeta)
+
+    it "runs on the provider and model the repository's agent names when nobody chose a model" $ do
+      let tmp = "/tmp/seal-auto-bind-repo-agent-model-test"
+      (paths, fs, meta) <- withModelRepo tmp
+      autoBindRepoAgent ["ollama", "anthropic"] fs paths (smId meta)
+      modelAfter paths meta `shouldReturn` ("anthropic", "claude-haiku-4")
+      cleanup tmp
+
+    it "keeps a model the person chose when the repository's agent names another" $ do
+      let tmp = "/tmp/seal-auto-bind-repo-agent-model-chosen-test"
+      (paths, fs, meta) <- withModelRepo tmp
+      saveSessionMeta paths meta { smModelChosen = True }
+      autoBindRepoAgent ["ollama", "anthropic"] fs paths (smId meta)
+      modelAfter paths meta `shouldReturn` ("ollama", "glm-5.2:cloud")
+      cleanup tmp
+
+    it "keeps the session's model when the repository's agent names a provider that isn't set up" $ do
+      let tmp = "/tmp/seal-auto-bind-repo-agent-model-unset-test"
+      (paths, fs, meta) <- withModelRepo tmp
+      autoBindRepoAgent ["ollama"] fs paths (smId meta)
+      modelAfter paths meta `shouldReturn` ("ollama", "glm-5.2:cloud")
+      -- The agent itself is still the repository's.
+      Just afterMeta <- decodeFileStrict (sessionMetaPath paths (smId meta)) :: IO (Maybe SessionMeta)
+      (agentDefIdText <$> smAgent afterMeta) `shouldBe` Just "my-repo--agents-md"
+      cleanup tmp
+
+    it "keeps the session's model when the repository's agent names no model" $ do
+      let tmp = "/tmp/seal-auto-bind-repo-agent-model-none-test"
+      cleanup tmp
+      createDirectoryIfMissing True (tmp </> "my-repo" </> ".agents")
+      writeFile (tmp </> "my-repo" </> ".agents" </> "agents.md")
+        "---\nkind: agents\nprovider: anthropic\n---\n# Project\nDo good work.\n"
+      let paths = statePaths tmp
+      meta <- mkSessionState tmp paths
+      fs <- mkFs tmp
+      autoBindRepoAgent ["ollama", "anthropic"] fs paths (smId meta)
+      modelAfter paths meta `shouldReturn` ("ollama", "glm-5.2:cloud")
+      cleanup tmp
+
+    it "keeps the session's model when the person chose the agent" $ do
+      let tmp = "/tmp/seal-auto-bind-repo-agent-model-agent-chosen-test"
+      (paths, fs, meta) <- withModelRepo tmp
+      saveSessionMeta paths meta { smAgentChosen = True }
+      autoBindRepoAgent ["ollama", "anthropic"] fs paths (smId meta)
+      modelAfter paths meta `shouldReturn` ("ollama", "glm-5.2:cloud")
       cleanup tmp
 
     it "is a no-op when the workdir has no .agents/agents.md (no repo default)" $ do
@@ -786,7 +882,7 @@ spec = do
       let paths = statePaths tmp
       meta <- mkSessionState tmp paths
       fs <- mkFs tmp
-      autoBindRepoAgent fs paths (smId meta)
+      autoBindRepoAgent [] fs paths (smId meta)
       Just afterMeta <- decodeFileStrict (sessionMetaPath paths (smId meta)) :: IO (Maybe SessionMeta)
       -- Unchanged: still zoe.
       smAgent afterMeta `shouldBe` (case mkAgentDefId "zoe" of Right a -> Just a; Left _ -> Nothing)
@@ -812,7 +908,7 @@ spec = do
           fs = mkInMemWorkdirFs seed
       let paths = statePaths tmp
       meta <- mkSessionState tmp paths
-      autoBindRepoAgent fs paths (smId meta)
+      autoBindRepoAgent [] fs paths (smId meta)
       Just afterMeta <- decodeFileStrict (sessionMetaPath paths (smId meta)) :: IO (Maybe SessionMeta)
       -- Same prefixed id as the local-arm test → parity holds.
       smAgent afterMeta `shouldBe` (case mkAgentDefId "my-repo--agents-md" of Right a -> Just a; Left _ -> Nothing)
@@ -891,7 +987,7 @@ runDispatch reg opName input = do
     deps <- liftIO stubCloneDeps
     (h, _) <- liftIO fakeIndexedTranscript
     abortFlag <- liftIO newAbortFlag
-    dispatch reg h localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub deps) defaultToolTimeoutConfig abortFlag opName input
+    dispatch reg h localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub deps) defaultToolTimeoutConfig abortFlag Nothing opName input
 
 cleanup :: FilePath -> IO ()
 cleanup path =
@@ -909,7 +1005,7 @@ scanSshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = rp "/srv/agent-workspace"
   }
@@ -930,9 +1026,9 @@ scriptedScanRunner :: IORef [T.Text] -> [Either ExecError T.Text] -> IO RemoteRu
 scriptedScanRunner recRef canned0 = do
   qRef <- newIORef canned0
   pure RemoteRunner
-    { runRemote      = recordAndPop recRef qRef . extractCmd
-    , runRemoteStdin = \argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
-    , runRemoteEnv   = \_env argv -> recordAndPop recRef qRef (extractCmd argv)
+    { runRemote      = \_sink argv -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteStdin = \_sink argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteEnv   = \_sink _env argv -> recordAndPop recRef qRef (extractCmd argv)
     , runRemoteStream = \_ _action -> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \_ -> pure (Right ("", False))
     }

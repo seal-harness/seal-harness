@@ -11,6 +11,7 @@ module Seal.Command.RepoSpec (spec) where
 
 import Control.Monad (void)
 import Data.ByteString (ByteString)
+import Data.Default (def)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -101,12 +102,14 @@ noOpSeam = RepoTestSeam
 
 -- | Build ChannelCaps from a FakeCaps (mirrors SkillSpec's inline caps).
 capsFrom :: FakeCaps -> ChannelCaps
-capsFrom fc = ChannelCaps
+capsFrom fc = def
   { ccSend         = \t -> modifyIORef' (fcSent fc) (t :)
   , ccShowHuman    = \_ -> pure ()
   , ccPrompt       = \_ -> pure ""
   , ccPromptSecret = \_ -> pure ""
   , ccStreaming    = False
+  , ccResponseStart = pure mempty
+  , ccResponseRestart = pure ()
   }
 
 -- | Parse argv against the /repo command and run the resulting action.
@@ -452,6 +455,14 @@ spec = describe "Seal.Command.Repo" $ do
       -- The W3 renderCloneError wording "git failed (exit N)" is NOT what
       -- /repo test emits — W5 reconciles it to "git ls-remote failed".
       out `shouldNotSatisfy` ("git failed (exit" `T.isInfixOf`)
+
+    it "reports a git that did not finish in time" $ do
+      (fc, _) <- makeFakeCaps []
+      (h, _) <- mkFakeHandle [repoPat]
+      let seam = noOpSeam { rtsLsRemote = \_ -> pure (Left CloneTimedOut) }
+      runRepo h seam ["test", "myrepo"] fc
+      sent <- getSent fc
+      T.unlines sent `shouldSatisfy` ("did not finish within 15 seconds" `T.isInfixOf`)
 
     it "reports an unsupported host" $ do
       (fc, _) <- makeFakeCaps []

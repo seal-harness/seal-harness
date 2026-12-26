@@ -2,10 +2,17 @@
 module Seal.TabsSpec (spec) where
 
 import Data.Either (isLeft, isRight)
+import Control.Monad (forM_)
 import Data.Text (Text)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
+import Seal.Config.Paths
+  ( SealPaths (..), sessionArchivedMarkerPath, sessionDir, sessionMarkPath )
 import Seal.Core.Types (mkSessionId, SessionId)
+import Seal.Session.Mark (SessionMark (..), writeSessionMark)
 import Seal.Handles.Tab
 import Seal.Tabs
 import Seal.Tabs.Types
@@ -20,8 +27,74 @@ sid t = case mkSessionId t of
   Right s -> s
   Left _  -> error ("invalid session id: " <> show t)
 
+tmpPaths :: FilePath -> SealPaths
+tmpPaths root = SealPaths
+  { spHome = root, spConfig = root </> "config"
+  , spState = root </> "state", spKeys = root </> "keys", spCache = "" }
+
 spec :: Spec
 spec = describe "Seal.Tabs.TabsHandle" $ do
+  describe "ensureTabUnlessClosed" $ do
+    it "opens a tab for a session that is neither archived nor marked" $
+      withSystemTempDirectory "seal-tabs" $ \root -> do
+        let paths = tmpPaths root
+        createDirectoryIfMissing True (sessionDir paths (sid "a"))
+        h <- newTabsHandle
+        ensureTabUnlessClosed paths h KindAi (sid "a")
+        snap <- snapshotTabs h
+        map tRef (tlTabs snap) `shouldBe` [BoundSession (sid "a")]
+
+    it "opens no tab for an archived session" $
+      withSystemTempDirectory "seal-tabs" $ \root -> do
+        let paths = tmpPaths root
+        createDirectoryIfMissing True (sessionDir paths (sid "a"))
+        writeFile (sessionArchivedMarkerPath paths (sid "a")) ""
+        h <- newTabsHandle
+        ensureTabUnlessClosed paths h KindAi (sid "a")
+        snap <- snapshotTabs h
+        tabCount snap `shouldBe` 0
+
+    -- The requirement's "the tab slot is freed": without this, a background
+    -- turn ending would re-open a tab the mark just closed.
+    it "opens no tab for a session marked on hold, done or abandoned" $
+      forM_ [MarkOnHold, MarkDone, MarkAbandoned] $ \mark ->
+        withSystemTempDirectory "seal-tabs" $ \root -> do
+          let paths = tmpPaths root
+          createDirectoryIfMissing True (sessionDir paths (sid "a"))
+          writeSessionMark paths (sid "a") mark
+          h <- newTabsHandle
+          ensureTabUnlessClosed paths h KindAi (sid "a")
+          snap <- snapshotTabs h
+          tabCount snap `shouldBe` 0
+
+    -- An absent mark file means no mark to respect.
+    it "opens a tab when the mark file is absent" $
+      withSystemTempDirectory "seal-tabs" $ \root -> do
+        let paths = tmpPaths root
+        createDirectoryIfMissing True (sessionDir paths (sid "a"))
+        exists <- doesFileExist (sessionMarkPath paths (sid "a"))
+        exists `shouldBe` False
+        h <- newTabsHandle
+        ensureTabUnlessClosed paths h KindAi (sid "a")
+        snap <- snapshotTabs h
+        map tRef (tlTabs snap) `shouldBe` [BoundSession (sid "a")]
+
+  describe "closeTabForSession" $ do
+    it "closes only the tab bound to that session" $ do
+      h <- newTabsHandle
+      _ <- insertTabH h (BoundSession (sid "a")) KindAi Nothing
+      _ <- insertTabH h (BoundSession (sid "b")) KindAi Nothing
+      _ <- closeTabForSession h (sid "a")
+      snap <- snapshotTabs h
+      map tRef (tlTabs snap) `shouldBe` [BoundSession (sid "b")]
+
+    it "is a no-op when no tab binds the session" $ do
+      h <- newTabsHandle
+      _ <- insertTabH h (BoundSession (sid "b")) KindAi Nothing
+      _ <- closeTabForSession h (sid "a")
+      snap <- snapshotTabs h
+      tabCount snap `shouldBe` 1
+
   it "newTabsHandle is empty" $ do
     h <- newTabsHandle
     snap <- snapshotTabs h

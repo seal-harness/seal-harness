@@ -1,25 +1,30 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | The @seal serve@ startup wiring: build the gateway + broker + API from
 -- the existing startup (paths → config → vault → session → backends →
 -- tabsHandle → broker → gateway). Parallel to @seal tui@ and @seal signal@.
 module Seal.Command.Serve
   ( runServeMain
+  , gatewayManager
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (withMVar)
 import Control.Exception (SomeException, catch, try)
 import Control.Monad (when, filterM, void, forever)
 import Data.Foldable (for_, forM_)
 import Data.Either (fromRight)
 import Data.ByteString qualified as BS
 import Data.Map.Strict qualified as Map
+import GHC.Clock (getMonotonicTimeNSec)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Time (getCurrentTime)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.X509.CertificateStore
   (CertificateStore, listCertificates, makeCertificateStore, readCertificateStore)
+import Data.Set qualified as Set
 import Network.Connection (TLSSettings (..))
 import Network.HTTP.Client
   ( Manager, ManagerSettings (..), Request (..), defaultManagerSettings
@@ -29,6 +34,7 @@ import Network.HTTP.Client.TLS
 import Network.TLS (ClientParams (..), Shared (..), defaultParamsClient)
 import System.Directory (doesFileExist)
 import System.IO (hIsTerminalDevice, stderr)
+import System.Posix.Process (getParentProcessID, getProcessGroupID, getProcessID)
 import System.Posix.Unistd (getSystemID, nodeName)
 import System.X509 (getSystemCertificateStore)
 
@@ -44,16 +50,17 @@ import Seal.Channels.Chat.Types qualified as ChatTypes
   (GatewayConfig (..), mkGatewayConfig)
 import Seal.Channels.Chat.WsClient qualified as ChatWs (startWsClient)
 import Seal.Channels.Chat.Signal as ChatSignal
-  (withSignalChatChannel, mkRealSignalChatTransport)
+  (withSignalChatChannel, mkRealSignalChatTransportWith, signalCliDefault)
 import Seal.Channels.Chat.Telegram as ChatTelegram
-  (withTelegramChatChannel, mkRealTelegramChatTransport, tgSetCommandsViaApi)
+  (withTelegramChatChannel, mkRealTelegramChatTransport, tgSetCommandsViaApi,
+   telegramApiOrigin)
 import Seal.Channels.Chat.TelegramCommands (registerWithRetry)
 import Seal.Channels.Chat.HttpClient qualified as ChatHttp
 import Seal.Channels.Chat.WatchPersist (saveWatchMap, loadWatchMap)
 import Seal.Channels.Config
 import Seal.Core.ChannelKind (ChannelKind (..))
 
-import Seal.Agent.Runtime.Registry (AgentRuntime, hasRunningChildren)
+import Seal.Agent.Runtime.Registry (AgentRuntime, hasRunningChildren, isRunningPeer)
 import Seal.Channel.Cli (Backends (..), newBackends, resolveSessionProvider)
 import Seal.Session.Lock (sessionTurnInFlight)
 import Seal.Channels.Cursor
@@ -62,54 +69,74 @@ import Seal.Channels.Cursor.Persist (loadCursorMap)
 import Seal.Channels.Loop (ChannelDeps (..), newChannelDeps, mkTabCloseNotifier)
 import Seal.Command.Call (callCommandSpec)
 import Seal.Command.Skill (skillCommandSpec)
-import Seal.Core.Types (OpName (..), sessionIdText)
+import Seal.Core.Types (OpName (..), mkSessionId, sessionIdText)
 import Seal.ISA.Dispatch (DispatchError (OpNotFound))
 import Seal.Command.New (NewDeps (..), newCommandSpec)
 import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Command.Model (mkModelTranscriptWriter)
 import Seal.Command.Registry (CoreCommandDeps (..), coreCommandSpecs)
 import Seal.Command.Repo (RepoTestSeam (..))
-import Seal.Command.Shutdown (handleServeInterrupt)
+import Seal.Command.Shutdown (handleServeInterrupt, installSigtermReporter)
 import Seal.Command.Stop (mkStopTranscriptWriter)
 import Seal.Command.Spec (mkRegistry)
-import Seal.Gateway.Send (SendDeps (..), handleSend, handleSetupRepo, newSessionWakeMutex)
+import Seal.Gateway.Attachments (newAttachmentStore)
+import Seal.Gateway.Send
+  ( SendDeps (..), handleSend, handleSetupRepo, mkHostKeyAdoptionWeb
+  , newSessionWakeMutex )
+import Seal.Tools.Exec.HostKeyAdoption.Internal (newAdoptionState)
 import Seal.Logging.Logger (SealLogger, logIO)
-import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig)
+import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig, resolveContextThreshold)
 import Seal.Config.Migrate (migrateSecurityConfig)
 import Seal.Config.Templates (ensureConfigTemplates)
 import Seal.Config.BootPlan
   ( BindCoordinates (..), BootPlan (bpOrigin, bpMintGrant), bootPlan, bootRefusalMessage, preflight )
 import Seal.Security.EnrollmentGrant (GrantSource (..))
 import Seal.Config.Security
-  ( AccessControlFileConfig (..), SecurityConfig (..), loadSecurityConfig
-  , gatewayConfigFromSecurity, untrustedExecConfigFromSecurity )
-import Seal.Tools.Exec.Untrusted (UntrustedExecConfig (..), UntrustedExecMode (..))
-import Seal.Config.Paths (SealPaths (..), auditDir, configFilePath, cursorMapPath, ensureSealDirs, getSealPaths, repoKeysDir, reposFilePath, securityFilePath, serveLockPath, sessionMetaPath, sshAgentsDir, tabListPath, tlsCertPath, tlsKeyPath, vaultFilePath, watchMapPath)
+  ( AccessControlFileConfig (..), SecurityConfig (..), UntrustedExecFileConfig (..)
+  , LocalExecutionRefusal (..), allowLocalhostFromSecurity, gatewayConfigFromSecurity
+  , loadSecurityConfig, updateAllowLocalhostSection )
+#if defined(REMOTE_ONLY_UNTRUSTED)
+-- Only the hardened boot path runs the check (see its call site), so these are
+-- unused — and unused imports are errors under -Werror — in a default build.
+import Seal.Config.Security (untrustedExecConfigFromSecurity)
+import Seal.Tools.Exec.Untrusted (enforceRemoteOnly)
+#endif
+import Seal.Config.Machines
+  ( MachineTarget (..), resolveRegistryForSecurity )
+import Seal.Tools.Exec.Machine (resolveRegistryTarget)
+import Seal.Config.Paths (SealPaths (..), auditDir, configFilePath, cursorMapPath, ensureSealDirs, getSealPaths, repoKeysDir, reposFilePath, securityFilePath, serveLockPath, sessionMetaPath, sessionsRoot, sshAgentsDir, tabListPath, tlsCertPath, tlsKeyPath, vaultFilePath, watchMapPath)
 import Seal.Security.DaemonLock (ServeLock, acquireServeLock)
 import Seal.Gateway.AccessControl
-  ( NewAccess (..), newAccessControlHandle, printAccessControlBannerTo )
+  ( NewAccess (..), accessControlCredentialCount, accessControlMode
+  , newAccessControlHandle, printAccessControlBannerTo )
 import Seal.Gateway.API (ApiDeps (..))
+import Seal.Gateway.MachineKeys
+  ( machineKeysLock, recoverPendingMachineKeyPromotions, sweepPendingMachineKeys )
 import Seal.Gateway.ProviderIcon (newIconCache)
+import Seal.Gateway.ToolResultPreview (newPartCache)
 import Seal.Gateway.Config
   ( GatewayConfig (..), gatewayHostError
   , gatewayHostResolutionError, hostResolves, tlsConfigError, tlsEnabled, tlsOriginError
   , effectiveTlsPaths )
-import Seal.Tools.Exec.FileExplorer (mkLocalFileExplorer, mkRemoteFileExplorer, mkFailClosedFileExplorer)
+import Seal.Tools.Exec.FileExplorer (mkLocalFileExplorer, mkRemoteFileExplorer)
 import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
 import Seal.Gateway.Server (runGateway)
 import Seal.Providers.OllamaReadinessProbe
-  ( mkOllamaProbes, defaultProbesConfig, oprReadiness, oprRefresh )
+  ( ProbesConfig (..), mkOllamaProbes, defaultProbesConfig, defaultTtlMicro, oprReadiness, oprRefresh )
 import Seal.Gateway.Setup (SetupDeps (..))
 
+import Seal.Gateway.Broadcast (announceAgentWrites, announceAudited, announceCronWrites, broadcastChanged, restoreFailedLastTurns, restoreOpenQuestions)
 import Seal.Gateway.Stream (StreamGuard (..), StreamHealth (..))
-import Seal.Gateway.StreamBroker (newStreamBroker, reconcileStaleThinking)
-import Seal.Audit.Log (fileAuditSinkWithGit, setAuditLogger)
+import Seal.Gateway.StreamBroker (newStreamBroker, reconcileStaleThinking, subscriberCount)
+import Seal.Gateway.Types.Stream (ChangedArea (..))
+import Seal.Audit.Log (AuditSink (..), fileAuditSinkWithGit, setAuditLogger)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo, gitShortHead)
 import Seal.Harness.Registry (newHarnessRegistry)
 import Seal.Harness.Tmux (mkRealTmuxRunner)
 import Seal.Handles.AskReply (newApprovalCache, newAskReplyStore)
 import Seal.Handles.Tab (mkTabIndex, TabKind(..))
 import Seal.Ingest (emptyChain)
+import Seal.Providers.ListedModels (newListedModels)
 import Seal.Providers.Registry (configuredProviders, resolveProviderByName)
 import Seal.Security.Adoption (ConsentChannel (..))
 import Seal.Security.Policy (AutonomyLevel)
@@ -122,6 +149,10 @@ import Seal.Security.TlsCert
 import Seal.Security.Vault (VaultConfig (..), VaultHandle (..), openVault)
 import qualified Seal.SourceControl.Clone as Clone
 import Seal.SourceControl.Clone (lsRemoteRepo)
+import Seal.SourceControl.AccessCheck
+  ( AccessCheckDeps (..), accessLogLine, branchesLogLine, checkRepoAccess, httpProbeSend, listRepoBranches
+  , newSingleFlight, singleFlight )
+import Seal.SourceControl.Repo (SourceRepo (srId))
 import Seal.SourceControl.GithubKeys (pinnedGithubKnownHosts)
 import Seal.Session.AgentMetaCache
   ( agentMetaCacheDir, gcAgentMetaCache, agentMetaCacheKeepN )
@@ -129,7 +160,9 @@ import Seal.SourceControl.AgentRegistry (AgentRegistryHandle, mkAgentRegistryHan
 import Seal.SourceControl.Registry (RepoRegistryHandle, mkRepoRegistryHandle)
 import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
 import Seal.Session.Store (SessionRuntime (..), initSessionMeta, newSession, resolveDefaultAgent, defaultSessionSelection)
-import Seal.Tabs (newPersistingTabsHandle, insertTabH, seedTabsHandle)
+import Seal.Tabs (newPersistingTabsHandle, insertTabH, seedTabsHandle, ensureTabUnlessClosed)
+import Seal.Transcript.LastTurn (sessionsWithFailedLastTurn)
+import Seal.Transcript.OpenQuestion (sessionsWaitingForAnswer)
 import Seal.Tabs.Persist (loadTabList)
 import Seal.Text.LineFile (maxScanBytes)
 import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (..))
@@ -140,11 +173,17 @@ import Seal.Vault.Provision (defaultProvisionDeps)
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickInterval, defaultMaxConcurrent, applyRunOutcome, checkAutoDisable, reconcileStaleRuns)
-import Seal.Cron.Types (CronJob (..))
+import Seal.Cron.Types (CronJob (..), computeNextFire)
 import Seal.Cron.Store (CronStore (..))
+import Seal.Transcript.InFlight (repairInterruptedTurns)
+import Seal.Gateway.Health
+  ( HealthDeps (..), HealthSources (..), ProviderOutcome (..), announceHealthIfChanged, newHealthNotifier
+  , providerOutcomeOf, vaultHeld )
+import Seal.Transcript.TurnFailure (TurnFailure (..))
+import Seal.Core.TurnEngine (TurnFailureNotice (..))
 import Seal.ISA.Ops.Cron (CronFireDelegate)
 import Seal.Agent.Def.Types (mkAgentDefId)
-import Control.Concurrent.STM (newTVarIO)
+import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
 
 -- | Full @seal serve@ startup wiring. Mirrors 'Seal.Tui.runTui': paths →
 -- config → vault → session → backends → tabsH → broker → gateway + WS
@@ -159,6 +198,14 @@ runServeMain autonomy mCliStaticDir noEnrollToken logger = do
   -- Filled in once the backends exist; 'Nothing' means an interrupt landed
   -- during startup, before there was a runtime to report on.
   runtimeRef <- newIORef Nothing
+  pid <- getProcessID
+  pgid <- getProcessGroupID
+  ppid <- getParentProcessID
+  logIO logger DebugS
+    (ls ("[serve] pid=" <> T.pack (show (fromIntegral pid :: Int))
+         <> " pgid=" <> T.pack (show (fromIntegral pgid :: Int))
+         <> " ppid=" <> T.pack (show (fromIntegral ppid :: Int))))
+  installSigtermReporter logger runtimeRef
   runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef
     `catch` handleServeInterrupt logger runtimeRef
 
@@ -196,6 +243,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       logIO logger WarningS ("could not load config: " <> ls err)
       pure defaultRuntimeConfig
     Right c  -> pure c
+  -- An out-of-range [context] threshold falls back to the default, and the
+  -- operator is told so once, here, before any turn runs. A range problem is
+  -- not a reason to refuse to start; a mistyped value is, and
+  -- 'loadRuntimeConfig' has already reported that above.
+  forM_ (snd (resolveContextThreshold cfg)) (logIO logger WarningS . ls)
   secCfg <- loadSecurityConfig (securityFilePath paths) >>= \case
     Left err -> do
       -- Fail closed. Degrading an unparseable security.toml to the defaults
@@ -205,6 +257,27 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       ioError (userError ("security.toml could not be parsed; refusing to start. "
                           <> T.unpack err))
     Right c  -> pure c
+  -- The setup wizard records allow_localhost ONCE, through
+  -- sdRecordLocalExecution; this ref is the running gateway's view of the
+  -- file, so the new-machine picker stops offering `local` without a restart.
+  -- Only that one route writes it; a hand edit still needs a restart.
+  secRef <- newIORef (Right secCfg)
+  -- The @-f remote-only-untrusted@ startup check (design §8 step 3, WU-16).
+  --
+  -- __CPP-gated on the flag, and it MUST be.__ A DEFAULT build has the local
+  -- executor and therefore honours @allow_localhost = true@ — applying this
+  -- check there refuses to start on every fresh install, because the shipped
+  -- @security.toml@ leaves @[untrusted_execution]@ absent and the absent
+  -- section defaults to @true@. The check exists because a HARDENED binary
+  -- cannot honour @true@, so only that build runs it.
+#if defined(REMOTE_ONLY_UNTRUSTED)
+  case enforceRemoteOnly (untrustedExecConfigFromSecurity secCfg) of
+    Left err -> do
+      logIO logger ErrorS ("untrusted execution: " <> ls err)
+      ioError (userError (T.unpack err))
+    Right () -> pure ()
+#endif
+
   -- Access control is resolved ONCE here, before any channel is forked or any
   -- port is bound, so the refuse-to-start matrix (design §10) runs first.
   let gwCfgForAccess = gatewayConfigFromSecurity secCfg
@@ -310,6 +383,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   printAccessControlBanner paths access
   mHandle <- tryOpenVault paths secCfg logger
   ref     <- newIORef mHandle
+  -- Finish or undo any promotion a crash interrupted before serving requests.
+  withMVar machineKeysLock $ \_ -> do
+    recoverPendingMachineKeyPromotions paths mHandle
+    sweepPendingMachineKeys paths mHandle
   let rt = VaultRuntime
             { vrPaths      = paths
             , vrConfigPath = cfgPath
@@ -331,11 +408,22 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- the @adProviders@ seam, so an edited @base_url@ takes effect without a
   -- restart.
   let loadProbeCfg = fromRight defaultRuntimeConfig <$> loadRuntimeConfig cfgPath
+  -- Created here, before the probes, so a change in what Ollama answers can
+  -- tell open pages.
+  broker <- newStreamBroker 1024
   probes <- mkOllamaProbes (defaultProbesConfig mgr loadProbeCfg)
+    { pcOnChange = broadcastChanged (Just broker) ChangedProviders }
   -- Warm the cache at startup, non-blocking: 'oprRefresh' forks and returns, so
   -- the first @\/api\/providers@ is not blank and the HTTP bind is never
   -- delayed.
   oprRefresh probes
+  -- Ollama cannot tell Seal when it starts, stops or gains a model, so while a
+  -- page is open Seal asks it again once the cached answer is due; a changed
+  -- answer is announced (above), and the pages read it again.
+  void (forkIO (forever (do
+    threadDelay defaultTtlMicro
+    watching <- (> 0) <$> subscriberCount broker
+    when watching (oprRefresh probes))))
   let pr = ProviderRuntime
             { prConfigPath  = cfgPath
             , prVault       = rt
@@ -350,10 +438,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       cfgRoot = spConfig paths
   ensureConfigRepo cfgRoot
   let repo = openConfigRepo cfgRoot
-  -- Cross-session audit log: set up the process-global audit logger.
-  -- Writes monthly-rotated files under @~\/.seal\/audit\/@, capturing the
-  -- config repo's git HEAD hash on each write.
-  setAuditLogger (fileAuditSinkWithGit (auditDir paths) (gitShortHead repo))
   embedding <- resolveEmbeddingBackend (rcEmbedding cfg) (spHome paths)
   backends0 <- newBackends paths repo embedding
   -- Publish the sub-agent runtime so an interrupt during the gateway run can
@@ -368,6 +452,49 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- (the scheduler records a Failed run, same as the old stub, but only
   -- for the brief window before sendDeps exists).
   cronSendDepsRef <- newIORef (Nothing :: Maybe SendDeps)
+  -- The schedule store the scheduler and its run updates write through: each
+  -- saved change (last run, run count, switching off) tells open pages.
+  let cronStore = announceCronWrites (Just broker) (bCronStore backends0)
+  -- Cross-session audit log: set up the process-global audit logger.
+  -- Writes monthly-rotated files under @~\/.seal\/audit\/@, capturing the
+  -- config repo's git HEAD hash on each write, and tells open pages when an
+  -- audited agent write changed what they show.
+  setAuditLogger ((fileAuditSinkWithGit (auditDir paths) (gitShortHead repo))
+    { asOnWrite = announceAudited (Just broker) })
+  -- The last real provider call's outcome, from finished turns and
+  -- provider tests, for the health check. Nothing calls a provider to fill it.
+  providerOutcomeVar <- newTVarIO Nothing
+  -- When the scheduler last ticked, for the health check.
+  lastTickVar <- newTVarIO Nothing
+  -- What the health checks read: memory and local settings only.
+  let healthSources = HealthSources
+        { _healthSources_now = getCurrentTime
+        , _healthSources_access = do
+            mode <- accessControlMode (naHandle access)
+            count <- accessControlCredentialCount (naHandle access)
+            pure (Just (mode, count))
+        , _healthSources_vault = vaultHeld ref (vaultFilePath paths)
+        , _healthSources_provider = readTVarIO providerOutcomeVar
+        , _healthSources_scheduler = do
+            lastTick <- readTVarIO lastTickVar
+            on <- csList (bCronStore backends0) True
+            nexts <- mapM (\j -> computeNextFire (cjSchedule j) (cjTimezone j)
+                             (fromMaybe (cjCreatedAt j) (cjLastFire j))) on
+            pure ( lastTick, fromIntegral defaultTickInterval, length on
+                 , foldr (\x -> Just . maybe x (min x)) Nothing (catMaybes nexts) )
+        , _healthSources_channels =
+            either (const Nothing) (Just . Map.size . rcChannels) <$> loadRuntimeConfig cfgPath
+        }
+  healthNotifier <- newHealthNotifier healthSources broker
+  -- Something a health check reads changed: send the summary if it differs.
+  let healthChanged = announceHealthIfChanged healthNotifier
+        `catch` \(_ :: SomeException) -> pure ()
+  -- A failed turn that says something about the provider updates its
+  -- health check.
+  let noteTurnFailure notice =
+        for_ (providerOutcomeOf (tfCause (_turnFailureNotice_failure notice)) (_turnFailureNotice_at notice)) $ \o -> do
+          atomically (writeTVar providerOutcomeVar (Just o))
+          healthChanged
   -- Per-fire completion handlers, keyed by the session id the fire minted.
   -- Keyed rather than a single slot because up to csMaxConcurrent fires can be
   -- in flight at once. An entry is inserted before the turn is forked and
@@ -381,6 +508,12 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       registerCronHandler sid h =
         modifyIORef' cronRunHandlers (Map.insert sid h)
       turnComplete sid outcome = do
+        case outcome of
+          Right () -> do
+            now <- getCurrentTime
+            atomically (writeTVar providerOutcomeVar (Just (ProviderAnswered now)))
+            healthChanged
+          Left _ -> pure ()
         mH <- lookupCronHandler (sessionIdText sid)
         case mH of
           Nothing -> pure ()
@@ -421,7 +554,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                 -- resolution chain is unchanged for every other caller.
                 provider = fromMaybe (fromMaybe cfgProv mProv) (cjProvider job)
                 model = fromMaybe (fromMaybe cfgModel mModel) (cjModel job)
-            meta <- newSession paths provider model "cron" mJobAgent
+            meta <- newSession paths provider model "cron" mJobAgent Nothing
             let sid = smId meta
             -- Register the completion handler BEFORE forking the turn: the turn
             -- can finish (or fail) as soon as it starts, and a completion with
@@ -429,11 +562,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             -- in-flight forever — the bug this all exists to fix.
             registerCronHandler (sessionIdText sid) $ \outcome -> do
               now <- getCurrentTime
-              csUpdateRun (bCronStore backends0) (cjId job)
+              csUpdateRun cronStore (cjId job)
                 (applyRunOutcome now outcome)
               case outcome of
                 Left _ ->
-                  checkAutoDisable (bCronStore backends0) (\_ -> pure ()) now job
+                  checkAutoDisable cronStore (\_ -> pure ()) now job
                 Right _ -> pure ()
               unregisterCronHandler (sessionIdText sid)
             void (forkIO (void (handleSend sendDeps sid Nothing (cjPrompt job))))
@@ -444,15 +577,40 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- binding so all downstream consumers (chanDeps, sendDeps, ApiDeps) see
   -- the wired delegate.
   let backends = backends0 { bCronFire = Just cronFireDelegate }
+      -- What agent turns write through: the same stores, each telling open
+      -- settings pages when a write is saved. The API keeps 'backends', as
+      -- its routes announce their own saves.
+      agentBackends = announceAgentWrites (Just broker) backends
   -- Repair run rows left in flight by a previous process, BEFORE the scheduler
   -- forks. A row still Pending/Running at process start cannot belong to this
   -- process, so no turn is in flight for it: without this, a store wedged by the
   -- missing-completion bug stays wedged (its stale rows keep counting against
   -- the concurrency budget) even after the fix ships. Best-effort: a failure
   -- here must not prevent the gateway from starting.
+  -- Record each turn the last process died in the middle of: a session still
+  -- marked in flight gets one failure entry saying the turn was cut off.
+  -- Before any turn can start. Best-effort: a failure here must not stop the
+  -- gateway.
+  (do
+      repaired <- repairInterruptedTurns (sessionsRoot paths)
+      for_ repaired $ \(sid, failureRef) ->
+        logIO logger WarningS (ls ("turn in session " <> sid
+          <> " was cut off when Seal stopped; recorded it (ref " <> failureRef <> ")")))
+    `catch` (\e -> logIO logger WarningS
+                 (ls ("interrupted turns: startup repair failed: " <> T.pack (show (e :: SomeException)))))
+  -- Mark the sessions whose last turn failed, the cut-off turns recorded
+  -- above included.
+  restoreFailedLastTurns broker (sessionsRoot paths)
+    `catch` (\e -> logIO logger WarningS
+                 (ls ("failed sessions: startup scan failed: " <> T.pack (show (e :: SomeException)))))
+  -- Mark the sessions still waiting for an answer to a question the last
+  -- process had open.
+  restoreOpenQuestions broker (sessionsRoot paths)
+    `catch` (\e -> logIO logger WarningS
+                 (ls ("open questions: startup scan failed: " <> T.pack (show (e :: SomeException)))))
   _ <- (do
           now <- getCurrentTime
-          n <- reconcileStaleRuns (bCronStore backends) now
+          n <- reconcileStaleRuns cronStore now
           when (n > 0) $
             logIO logger InfoS (ls ("cron: reconciled " <> T.pack (show n)
                                     <> " stale run row(s) at startup"))
@@ -465,9 +623,14 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- Start the cron scheduler (background thread).
   cronStopSignal <- newTVarIO False
   let cronScheduler = CronScheduler
-        { csStore = bCronStore backends
+        { csStore = cronStore
         , csFireDelegate = cronFireDelegate
-        , csClock = getCurrentTime
+        , csClock = do
+            -- Read once per tick, so it also tells the health check the
+            -- scheduler is alive.
+            now <- getCurrentTime
+            atomically (writeTVar lastTickVar (Just now))
+            pure now
         , csTickInterval = defaultTickInterval
         , csStopSignal = cronStopSignal
         , csMaxConcurrent = defaultMaxConcurrent
@@ -486,6 +649,29 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- 'Nothing' if the vault is not configured — in that case /repo test
   -- surfaces 'vault locked' (fail-closed) and /repo info skips the advisory.
   repoSeam <- mkRepoTestSeam rt repoRegH agentRegH paths
+  -- The repository access check (POST /api/repos/:id/check). It runs here,
+  -- on the control plane, where the vault is: the token never travels to an
+  -- execution machine for a check. The probe uses the PROVIDER manager
+  -- @mgr@, never 'gatewayManager' (which adds Seal's service token to every
+  -- request). One check per repository at a time.
+  repoCheckGate <- newSingleFlight
+  let repoCheckDeps = AccessCheckDeps
+        { _accessCheck_send = httpProbeSend mgr
+        , _accessCheck_vault = readIORef (vrHandleRef rt)
+        , _accessCheck_lsRemote = rtsLsRemote repoSeam
+        , _accessCheck_clockMs = (`div` 1000000) <$> getMonotonicTimeNSec
+        , _accessCheck_timeoutMicros = 15000000
+        }
+      checkRepo sr = singleFlight repoCheckGate (srId sr) $ do
+        res <- checkRepoAccess repoCheckDeps sr
+        forM_ res (logIO logger InfoS . ls . accessLogLine sr)
+        pure res
+  -- The branches New session offers: the same probe, reading further.
+  repoBranchesGate <- newSingleFlight
+  let repoBranches sr = singleFlight repoBranchesGate (srId sr) $ do
+        res <- listRepoBranches repoCheckDeps sr
+        forM_ res (logIO logger InfoS . ls . branchesLogLine sr)
+        pure res
   -- W5: persisting tab handle. Load the persisted tab list, drop tabs whose
   -- session.json is missing on disk (stale), and seed the TVar. Harness tabs
   -- (BoundHarness) are kept as-is; the periodic reconcile sweep (run later)
@@ -500,6 +686,23 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
     Just tl -> do
       kept <- filterM (sessionTabExists paths) (tlTabs tl)
       seedTabsHandle tabsH (renumberTabs kept)
+  -- Give a tab back to the sessions a person is looking at that have none: a
+  -- session waiting on an answer (or whose last turn failed) shows in Active
+  -- tabs whether or not it holds a tab, so without one its row has no id (no
+  -- chat address) and its /watch notifications read "Tab ?". The turn-start
+  -- and turn-end auto-tab calls prevent this going forward; this repairs what
+  -- was already open when the last process stopped (a question that outlived
+  -- a restart, a turn cut off mid-ask). Best-effort: a failure must not stop
+  -- the gateway.
+  (do
+      openQ <- sessionsWaitingForAnswer (sessionsRoot paths)
+      failed <- sessionsWithFailedLastTurn (sessionsRoot paths)
+      for_ (Set.toList (Set.union openQ failed)) $ \sidTxt ->
+        case mkSessionId sidTxt of
+          Left _ -> pure ()
+          Right sid -> ensureTabUnlessClosed paths tabsH KindAi sid)
+    `catch` (\e -> logIO logger WarningS
+                 (ls ("active tabs: startup repair failed: " <> T.pack (show (e :: SomeException)))))
   -- Persisting cursor store: load + seed so existing Telegram/Signal
   -- conversations re-resolve to their prior sessions (carrying the user's
   -- /model use choice) after a seal serve restart. A cursor pointing at a
@@ -522,25 +725,27 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   askReply <- newAskReplyStore 0  -- 0 = block indefinitely (no timeout); a
                                  -- future phase may surface a configurable
                                  -- per-session timeout.
+  adoptionState <- newAdoptionState
   approvals <- newApprovalCache
   -- Build an in-memory active session (NOT persisted to disk) so the
   -- active-session ref has valid provider/model fallbacks. The session
   -- only lands on disk when the user sends the first message (the web send
   -- handler writes the transcript to the session dir). This avoids
   -- polluting the sessions list with an empty session on every `seal serve`.
-  sessionMeta <- initSessionMeta paths cfg (bAgentDefs backends)
+  sessionMeta <- initSessionMeta paths cfg (bAgentDefs backends) Nothing
   activeRef   <- newIORef sessionMeta
-  broker <- newStreamBroker 1024
   -- Build the shared ChannelDeps early so the reply registry + write locks
   -- can be shared with the web send handler (SendDeps). The cursor store,
   -- reply registry, and write locks are created inside newChannelDeps.
   let loadCfg = fromRight defaultRuntimeConfig <$> loadRuntimeConfig cfgPath
-      isRemoteExec = case untrustedExecConfigFromSecurity secCfg of
-        Just uec -> uecMode uec == UemRemote
-        Nothing  -> False
+      -- The channel CloneDeps need "is the untrusted plane another machine"
+      -- for the deploy-key clone path. allow_localhost = false is exactly that
+      -- state: no local executor, so every call must reach a named machine.
+      isRemoteExec = not (allowLocalhostFromSecurity secCfg)
   chanDeps <- newChannelDeps
-        paths rt repoRegH agentRegH pr backends autonomy (Just broker)
+        paths rt repoRegH agentRegH pr agentBackends autonomy (Just broker)
         reg tmuxR (Just mgr) approvals loadCfg isRemoteExec tabsH logger cursorsH
+  attachmentStore <- newAttachmentStore
   let sr = SessionRuntime
              { srPaths      = paths
              , srConfigPath = cfgPath
@@ -564,6 +769,8 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             pure oldSid
         , ndSetupRepo = Just (handleSetupRepo sendDeps)
         , ndRepoReg = Just repoRegH
+        , ndMachines =
+            resolveRegistryForSecurity paths secCfg
         }
       -- The slash-command registry is built from the shared
       -- 'coreCommandSpecs' (the channel-agnostic core: vault, provider,
@@ -585,8 +792,8 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , ccdTabCloseNotifier = mkTabCloseNotifier (cdCursors chanDeps) (cdReplies chanDeps)
         , ccdAbortReg    = cdAbortReg chanDeps
         , ccdRunRecords  = bRunRecords backends
-        , ccdStopWriter  = mkStopTranscriptWriter paths (Just broker)
-        , ccdModelWriter = mkModelTranscriptWriter paths (Just broker)
+        , ccdStopWriter  = mkStopTranscriptWriter paths (cdLocks chanDeps) (Just broker)
+        , ccdModelWriter = mkModelTranscriptWriter paths (cdLocks chanDeps) (Just broker)
         , ccdRepoReg     = repoRegH
         , ccdRepoSeam    = Just repoSeam
         }
@@ -604,7 +811,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdAgentReg   = agentRegH
         , sdProvider   = pr
         , sdSession    = sr
-        , sdBackends   = backends
+        , sdBackends   = agentBackends
         , sdConfigRepo = repo
         , sdPreprocess = emptyChain
         , sdRegistry   = registry
@@ -628,12 +835,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdRemoteRunner = Nothing
           -- ^ ONE shared instance: turns (web + channels), /call dispatches,
           -- and GET /api/sessions/:id/agents all hit the same cache.
-        , sdHostKeyAdoption = Nothing
-          -- ^ TOFU host-key adoption for the web channel. Not wired here
-          -- (the web's ASK_HUMAN is session-scoped, but host-key adoption
-          -- happens at session-exec build time, before a session turn
-          -- starts). The CLI wires it via @ccPrompt@; the web falls back
-          -- to the descriptive error message with manual instructions.
+        , sdAttachments = attachmentStore
+        , sdHostKeyAdoption = Just (mkHostKeyAdoptionWeb adoptionState (Just broker) askReply)
+          -- ^ Per-session TOFU adoption over one process-wide state; the
+          -- question is delivered through the session's ask store.
         , sdMkWorker    = Nothing
           -- ^ Production: always use the real 'buildWorker' →
           -- 'mkDelegateWorker' path. The 'sdMkWorker' seam is for gateway
@@ -647,6 +852,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdEnableIdleWake = True
           -- ^ Irrelevant in production ('sdMkWorker' is 'Nothing'); the
           -- default keeps the depth-conditional stub semantics coherent.
+        , sdOnTurnFailure = Just noteTurnFailure
+        , sdOnProviderAnswered = Just $ do
+            now <- getCurrentTime
+            atomically (writeTVar providerOutcomeVar (Just (ProviderAnswered now)))
+            healthChanged
         }
   -- Publish the fully-constructed sendDeps to the cron fire delegate so
   -- the scheduler can start spawning sessions for due jobs.
@@ -674,14 +884,25 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       -- camera and phone photos while bounding gateway memory and the
       -- per-file remote transport.
       mediaPreviewBytes = 33554432
-  fileExplorer <- case untrustedExecConfigFromSecurity secCfg of
+  -- The explorer follows the session machine, whose coordinates now live in
+  -- machines.toml. WU-6b makes this per-session rather than once-at-boot; until
+  -- then it is built from the registry's session machine at boot, which is the
+  -- same machine every session starts on.
+  mExplorerSsh <- do
+    eReg <- resolveRegistryForSecurity paths secCfg
+    pure $ case eReg of
+      Left _ -> Left ()
+      Right machReg -> case resolveRegistryTarget machReg Nothing of
+        Right (_, MtSsh sshCfg) -> Right sshCfg
+        _                       -> Left ()
+  fileExplorer <- case mExplorerSsh of
     -- WU-1: split ceilings — viewer reads stay at maxScanBytes (128 KiB),
     -- downloads use a 4 MiB chunk size (full config wiring comes in WU-2).
-    Nothing -> pure (mkLocalFileExplorer maxScanBytes downloadChunkBytes)
-    Just uec -> case uecRemote uec of
-      Nothing -> pure mkFailClosedFileExplorer
-      Just sshCfg -> mkRemoteFileExplorer sshCfg mkRealRemoteRunner maxScanBytes downloadChunkBytes
+    Left () -> pure (mkLocalFileExplorer maxScanBytes downloadChunkBytes)
+    Right sshCfg -> mkRemoteFileExplorer sshCfg mkRealRemoteRunner maxScanBytes downloadChunkBytes
   iconCache <- newIconCache
+  partCache <- newPartCache
+  listedModels <- newListedModels
   let deps = ApiDeps
         { adSessionRuntime  = sr
         , adTabsHandle      = tabsH
@@ -716,16 +937,35 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         -- Test-connection ping actually reaches).
         , adSetup = SetupDeps
             { sdProvision = defaultProvisionDeps paths
+            , sdRecordLocalExecution = \allow -> do
+                let decide secCfg0 = case scUntrustedExec secCfg0 of
+                      Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
+                      _ -> Right allow
+                written <- updateAllowLocalhostSection (securityFilePath paths) decide
+                case written of
+                  Left err -> pure (Left err)
+                  Right (Left refusal) -> pure (Right (Left refusal))
+                  Right (Right value) -> do
+                    -- The running gateway's view, so the new-machine picker
+                    -- stops offering `local` without a restart.
+                    loaded <- loadSecurityConfig (securityFilePath paths)
+                    case loaded of
+                      Right fresh -> writeIORef secRef (Right fresh)
+                      Left _ -> pure ()
+                    pure (Right (Right value))
             , sdResolveProvider = \name model -> do
                 mh' <- readIORef (vrHandleRef rt)
                 cfg' <- loadRuntimeConfig cfgPath
                 case cfg' of
                   Left err -> pure (Left err)
                   Right rc' -> resolveProviderByName mh' mgr rc' name model callCounter
+            , sdListedModels = listedModels
+            , sdCheckRepo = checkRepo
+            , sdRepoBranches = repoBranches
             }
         , adPaths            = paths
         , adWsHealth         = readIORef wsHealthRef
-        , adSecurityConfig   = secCfg
+        , adSecurityConfig   = readIORef secRef
         , adMkSessionExec    = Nothing
         , adAbortReg         = cdAbortReg chanDeps
         , adCronStore        = bCronStore backends
@@ -737,6 +977,14 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adMediaPreviewBytes   = mediaPreviewBytes
         , adHttpManager = Just mgr
         , adIconCache = Just iconCache
+        , adHealth = Just HealthDeps
+            { _healthDeps_sources = healthSources
+            , _healthDeps_changed = healthChanged
+            , _healthDeps_providerTested = \o -> do
+                atomically (writeTVar providerOutcomeVar (Just o))
+                healthChanged
+            }
+        , adPartCache = Just partCache
         , adOllamaReadiness = oprReadiness probes
         }
   -- The WS stream server is MOUNTED in the HTTP application (same port),
@@ -784,8 +1032,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   _ <- forkIO $ forever $ do
     threadDelay (5 * 60 * 1_000_000)
     void (reconcileStaleThinking broker
-            (\sid -> (||) <$> sessionTurnInFlight (sdLocks sendDeps) sid
-                          <*> hasRunningChildren (bRuntime backends) sid)
+            (\sid -> or <$> sequence
+              [ sessionTurnInFlight (sdLocks sendDeps) sid
+              , hasRunningChildren (bRuntime backends) sid
+              , isRunningPeer (bRuntime backends) sid ])
             (30 * 60))
   -- Fork channel listeners for any configured channel. Each channel gets
   -- its own askReply store; the tab list is shared (passed by the
@@ -981,7 +1231,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
   case resolved of
     ResolvedSignal account chunkLimit allow -> do
       let accountText = Seal.Signal.Config.signalAccountText account
-      eTransport <- ChatSignal.mkRealSignalChatTransport accountText
+      eTransport <- ChatSignal.mkRealSignalChatTransportWith ChatSignal.signalCliDefault accountText
       case eTransport of
         Left err -> logIO logger WarningS
                       ("channel " <> ls cid <> ": signal chat channel: " <> ls err)
@@ -994,7 +1244,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
                           (\chan -> runChatChannel chanCfg chan watchState)))
     ResolvedTelegram token chunkLimit allow -> do
       let tokenText = Seal.Telegram.Config.telegramTokenText token
-      transport <- ChatTelegram.mkRealTelegramChatTransport tokenText mgr
+      transport <- ChatTelegram.mkRealTelegramChatTransport ChatTelegram.telegramApiOrigin tokenText mgr
       -- Register the bot's command menu (/help on Telegram shows it) from
       -- the gateway's slash-command registry. Forked: the chat listeners are
       -- started before 'runGateway' binds the HTTP port, so an immediate
@@ -1003,7 +1253,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
       void (forkIO (do
         eRes <- registerWithRetry 10 1000000
                   (ChatHttp.httpGetCommands gwMgr (ChatTypes.gcApiBase chatGwCfg))
-                  (tgSetCommandsViaApi mgr tokenText)
+                  (tgSetCommandsViaApi mgr ChatTelegram.telegramApiOrigin tokenText)
         case eRes of
           Right () -> pure ()
           Left e   -> logIO logger WarningS

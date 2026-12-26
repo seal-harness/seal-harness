@@ -21,6 +21,9 @@ module Seal.Gateway.Types.Core
   , mkSystemSessionId
   , sessionIdText
   , isValidSessionId
+  , SendMode (..)
+  , SendPlainOutcome (..)
+  , PlainSendRequest (..)
   ) where
 
 import Data.Aeson (FromJSON, ToJSON)
@@ -79,3 +82,42 @@ mkSystemSessionId t
 
 sessionIdText :: SessionId -> Text
 sessionIdText (SessionId t) = t
+
+-- | Whether a plain message may answer the session's open question.
+-- @SendAnswersQuestion@ (the web default) offers the text as the answer
+-- to a pending 'ASK_HUMAN' first; @SendQueued@ always starts a turn.
+data SendMode
+  = SendAnswersQuestion
+  | SendQueued
+  deriving stock (Eq, Show)
+
+-- | The outcome of a plain-text send (no slash commands, no attachments).
+-- Used by the @SESSION_SEND@ opcode's callback. The full web-path
+-- 'SendOutcome' (in 'Seal.Gateway.Send') is a superset that also covers
+-- slash-command output and attachment errors; this slim type avoids
+-- pulling gateway types into the ISA layer.
+data SendPlainOutcome
+  = SPOStarted        -- ^ turn started immediately (session was idle)
+  | SPOQueued         -- ^ message queued behind a running turn
+  | SPOAnswered Text  -- ^ consumed as answer to a pending question
+  | SPOError Text     -- ^ send failed (e.g. session not found)
+  deriving stock (Eq, Show)
+
+-- | A plain-text send requested by an opcode: who is sending, who receives,
+-- the text, and how it may be delivered.
+--
+-- The sender is a field of its own rather than inferred from the process, so
+-- the gateway can record provenance — which session wrote this message — for
+-- a message no person wrote. It is attribution only: the opcode has already
+-- decided whether the send is allowed, and nothing about the receiver's
+-- behaviour depends on it.
+--
+-- A record rather than another positional argument: 'psrFrom' and 'psrTo' are
+-- both 'SessionId', so a positional pair lets a caller silently swap them, and
+-- a swap here would attribute a message to the wrong session.
+data PlainSendRequest = PlainSendRequest
+  { psrFrom    :: SessionId
+  , psrTo      :: SessionId
+  , psrMessage :: Text
+  , psrMode    :: SendMode
+  } deriving stock (Eq, Show)

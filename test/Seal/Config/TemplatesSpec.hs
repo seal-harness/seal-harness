@@ -27,10 +27,9 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
-import Language.Haskell.TH (litE, stringL)
-import Language.Haskell.TH qualified as TH (runIO)
+import Seal.TestHelpers.SourceTree qualified as SourceTree
 import System.Directory
-  ( createDirectoryIfMissing, doesFileExist, getCurrentDirectory, getFileSize )
+  ( createDirectoryIfMissing, doesFileExist, getFileSize )
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (fileMode, getFileStatus, intersectFileModes)
@@ -38,27 +37,27 @@ import Test.Hspec
 import Toml qualified
 
 import Seal.Config.File
-  ( AgentConfig (..), DelegationFileConfig (..), EmbeddingConfig (..)
+  ( AgentConfig (..), AttachmentsFileConfig (..), DelegationFileConfig (..), EmbeddingConfig (..), StreamTimeoutFileConfig (..)
   , ProviderConfig (..), RetrievalConfig (..), RuntimeConfig (..)
   , SkillsConfig (..), ToolTimeoutFileConfig (..), WebConfig (..)
   , WorkdirConfig (..), defaultMaxModelRetries, defaultMaxTurns
   , defaultModelRetryBaseDelayMs, defaultRetrievalMaxScanBytes
   , defaultRuntimeConfig
-  , loadRuntimeConfig, maxTurnsConfig, onDemandSchemas
+  , loadRuntimeConfig, maxTurnsConfig, onDemandSchemas, outputTransform
   , resolvedAutoloadSkill, resolvedAvailableAgents
-  , resolvedAvailableSkills, resolvedCredentialToolGuidance
-  , resolvedParallelToolGuidance, resolvedTaskCompletionGuidance
-  , resolvedToolUseEnforcement, retrievalMaxScanBytes, runtimeConfigCodec
+  , resolvedAvailableSkills
+  , retrievalMaxScanBytes, runtimeConfigCodec
   , toolTimeoutConfig )
 import Seal.Agent.Runtime.Delegation (fromFileConfig, resolveDelegationConfig)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Tools.OutputTransform (Processor (..), TransformConfig (..), defaultTransform)
 import Seal.Config.Migrate
   ( configHasLegacySecurityFields, migrateSecurityConfig )
 import Seal.Config.Paths
-  ( SealPaths (..), configFilePath, securityFilePath )
+  ( SealPaths (..), configFilePath, machinesFilePath, securityFilePath )
 import Seal.Config.Security
   ( AccessControlFileConfig (..), SecurityConfig (..)
-  , UntrustedExecFileConfig (..), UntrustedExecRemoteFileConfig (..)
+  , UntrustedExecFileConfig (..)
   , decodeSecurityConfig, gatewayConfigFromSecurity, scUntrustedExec
   , scVaultKeyType, scVaultUnlock, securityConfigCodec, tomlKeyPaths )
 import Seal.Config.Templates
@@ -98,7 +97,8 @@ spec = describe "Seal.Config.Templates" $ do
       $ \(label, path, embedded) ->
           it ("matches " <> path) $
             withSystemTempDirectory "seal-templates" $ \_ -> do
-              onDisk <- TIO.readFile (buildRoot </> path)
+              root <- SourceTree.sourceRootFor "Seal.Config.Templates"
+              onDisk <- TIO.readFile (root </> path)
               if onDisk == embedded
                 then pure ()
                 else expectationFailure
@@ -151,16 +151,15 @@ spec = describe "Seal.Config.Templates" $ do
     it "commented-out tables carry a copy-pasteable header" $ do
       -- tomlKeyPaths omits table nodes, so a key name in prose would satisfy
       -- the two tests above while leaving no block to copy.
-      forM_ ["# [providers.<label>]", "# [signal]", "# [telegram]", "# [workdir]"]
+      forM_ ["# [providers.<label>]", "# [signal]", "# [telegram]", "# [workdir]", "# [attachments]"]
         $ \header -> (header `T.isInfixOf` configTomlTemplate) `shouldBe` True
-      forM_ [ "# [untrusted_execution]", "# [untrusted_execution.remote]"
-            , "# [access_control]" ]
+      forM_ [ "# [untrusted_execution]", "# [access_control]" ]
         $ \header -> (header `T.isInfixOf` securityTomlTemplate) `shouldBe` True
-      -- The remote block's six keys must be inside the block, not just anywhere.
-      let remoteBlock = snd (T.breakOn "# [untrusted_execution.remote]"
-                                    securityTomlTemplate)
-      forM_ ["host", "user", "port", "identity", "known_hosts", "workspace"]
-        $ \key -> (key `T.isInfixOf` remoteBlock) `shouldBe` True
+      -- The [untrusted_execution] block's key must be inside the block, not just
+      -- mentioned anywhere. It carries exactly one setting now, and the SSH
+      -- coordinates it used to hold are a machines.toml concern.
+      let execBlock = snd (T.breakOn "# [untrusted_execution]" securityTomlTemplate)
+      ("allow_localhost" `T.isInfixOf` execBlock) `shouldBe` True
 
   describe "written values resolve like absent keys" $ do
     it "keeps the loopback gateway default" $
@@ -176,14 +175,11 @@ spec = describe "Seal.Config.Templates" $ do
       maxTurnsConfig tpl `shouldBe` maxTurnsConfig absent
       maxTurnsConfig tpl `shouldBe` defaultMaxTurns
       toolTimeoutConfig tpl `shouldBe` defaultToolTimeoutConfig
+      outputTransform tpl `shouldBe` defaultTransform
       retrievalMaxScanBytes tpl `shouldBe` defaultRetrievalMaxScanBytes
       onDemandSchemas tpl `shouldBe` onDemandSchemas absent
       resolvedAutoloadSkill tpl `shouldBe` resolvedAutoloadSkill absent
       resolvedAvailableSkills tpl `shouldBe` resolvedAvailableSkills absent
-      resolvedParallelToolGuidance tpl `shouldBe` resolvedParallelToolGuidance absent
-      resolvedToolUseEnforcement tpl `shouldBe` resolvedToolUseEnforcement absent
-      resolvedTaskCompletionGuidance tpl `shouldBe` resolvedTaskCompletionGuidance absent
-      resolvedCredentialToolGuidance tpl `shouldBe` resolvedCredentialToolGuidance absent
       resolvedAvailableAgents tpl `shouldBe` resolvedAvailableAgents absent
 
     it "agrees on the delegation tuple" $ withDecodedTemplate $ \tpl ->
@@ -234,7 +230,7 @@ spec = describe "Seal.Config.Templates" $ do
       withSealHome $ \paths -> do
         (created, warnings) <- ensureConfigTemplates paths
         warnings `shouldBe` []
-        created `shouldBe` [configFilePath paths, securityFilePath paths]
+        created `shouldBe` [configFilePath paths, securityFilePath paths, machinesFilePath paths]
         TIO.readFile (configFilePath paths) `shouldReturn` configTomlTemplate
         TIO.readFile (securityFilePath paths) `shouldReturn` securityTomlTemplate
         (createdAgain, warningsAgain) <- ensureConfigTemplates paths
@@ -254,7 +250,7 @@ spec = describe "Seal.Config.Templates" $ do
         let mine = "# my own config\nmax_turns = 5\n"
         TIO.writeFile (configFilePath paths) mine
         (created, _) <- ensureConfigTemplates paths
-        created `shouldBe` [securityFilePath paths]
+        created `shouldBe` [securityFilePath paths, machinesFilePath paths]
         TIO.readFile (configFilePath paths) `shouldReturn` mine
 
     it "reports a failure instead of throwing, and still writes the other file" $
@@ -264,7 +260,7 @@ spec = describe "Seal.Config.Templates" $ do
         TIO.writeFile (spConfig paths) "not a directory"
         (created, warnings) <- ensureConfigTemplates paths
         length warnings `shouldBe` 1
-        created `shouldBe` [securityFilePath paths]
+        created `shouldBe` [securityFilePath paths, machinesFilePath paths]
         doesFileExist (configFilePath paths) `shouldReturn` False
 
     it "defers to the security migration while config.toml is pre-split" $
@@ -275,7 +271,9 @@ spec = describe "Seal.Config.Templates" $ do
         createDirectoryIfMissing True (spConfig paths)
         TIO.writeFile (configFilePath paths) "vault_unlock = \"startup\"\n"
         (created, warnings) <- ensureConfigTemplates paths
-        created `shouldBe` []
+        -- machines.toml is unrelated to the security migration, so it is
+        -- still seeded; only security.toml defers.
+        created `shouldBe` [machinesFilePath paths]
         warnings `shouldBe` []
         doesFileExist (securityFilePath paths) `shouldReturn` False
 
@@ -333,13 +331,15 @@ sampleRuntimeConfig = RuntimeConfig
   , rcDefaultModel    = Just "claude-opus-4-8"
   , rcDefaultAgent    = Just "sample-agent"
   , rcProviders       = Map.fromList
-      [("sample", ProviderConfig (Just "sample-model") (Just "https://example.com") (Just ["sample-model", "sample-model-2"]))]
+      [("sample", ProviderConfig (Just "sample-model") (Just "https://example.com") (Just ["sample-model", "sample-model-2"]) Nothing)]
   , rcRetrieval       = Just (RetrievalConfig (Just 1024))
   , rcSignal          = Just (SignalConfig (Just "+15551230000") (Just 1998)
                                (AllowOnly (Set.singleton "+15551230001")))
   , rcTelegram        = Just (TelegramConfig (Just "sample-token") (Just 3900)
                                (AllowOnly (Set.singleton "12345")))
   , rcChannels        = Map.empty
+  , rcAttachments     = Just (AttachmentsFileConfig (Just 200) (Just 20) (Just 10))
+  , rcContext         = Nothing
   , rcDebugSessionTranscript = Just True
   , rcDebugModelResponses    = Just True
   , rcMaxModelRetries        = Just 3
@@ -355,12 +355,13 @@ sampleRuntimeConfig = RuntimeConfig
                                (Just "http://localhost:8888") (Just "sample-key"))
   , rcWorkdir         = Just (WorkdirConfig (Just True))
   , rcSkills          = Just (SkillsConfig (Just "seal-usage") (Just True))
-  , rcAgent           = Just (AgentConfig (Just True) (Just True) (Just True)
-                               (Just True) (Just True))
+  , rcAgent           = Just (AgentConfig (Just True))
   , rcMaxTurns        = Just 90
+  , rcToolOutput      = Just (TransformConfig [PCommand ["sample-cmd"]])
   , rcToolTimeout     = Just (ToolTimeoutFileConfig (Just 120) (Just 600) (Just 3)
                                (Just 2000000) (Just 2.0) (Just 5000000)
                                (Just 50000) (Just 100000))
+  , rcStreamTimeout     = Just (StreamTimeoutFileConfig (Just 300) (Just 1800))
   , rcEmbedding       = Just (EmbeddingConfig (Just "engram") (Just "/bin/engram")
                                (Just "/idx"))
   }
@@ -372,9 +373,7 @@ sampleSecurityConfig = SecurityConfig
   , scVaultIdentity  = Just "/identity.txt"
   , scVaultUnlock    = Just "startup"
   , scVaultKeyType   = Just "x25519"
-  , scUntrustedExec  = Just (UntrustedExecFileConfig "remote" (Just
-      (UntrustedExecRemoteFileConfig (Just "builder.example.com") (Just "seal")
-        (Just 22) (Just "/id_ed25519") (Just "/known_hosts") (Just "/workspace"))))
+  , scUntrustedExec  = Just (UntrustedExecFileConfig False False)
   , scAccessControl  = Just (AccessControlFileConfig (Just "passkey")
                                (Just "https://seal.example.com")
                                (Just "seal.example.com"))
@@ -407,11 +406,6 @@ serveSource, tuiSource, accessControlSource :: Text
 serveSource = TE.decodeUtf8 $(embedFile "src/Seal/Command/Serve.hs")
 tuiSource = TE.decodeUtf8 $(embedFile "src/Seal/Tui.hs")
 accessControlSource = TE.decodeUtf8 $(embedFile "src/Seal/Command/AccessControl.hs")
-
--- | The package root at compile time. Embedding it keeps the staleness checks
--- independent of the test process's working directory (other specs move it).
-buildRoot :: FilePath
-buildRoot = $((litE . stringL) =<< TH.runIO getCurrentDirectory)
 
 -- | Key names of the template's /active/ assignment lines: not a comment, not
 -- a table header.

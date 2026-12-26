@@ -74,6 +74,8 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
+import Seal.Config.Machines (Selectable)
+import Seal.ISA.Ops.Machine (machinePropertySchema)
 import Seal.Core.Types (OpName (..))
 import Seal.ISA.Opcode
 import Seal.Providers.Class (ToolResultPart (..))
@@ -86,11 +88,13 @@ import Seal.SourceControl.Registry (RepoRegistryHandle (..))
 import Seal.Tools.Args
   ( BranchName, branchNameText, mkBranchName, mkShellCommand, ShellCommand )
 import Seal.Tools.Exec.UIO
-  ( UIO, renderUntrustedErr, uioLiftIO, uioUntrustedIO )
+  ( UIO, renderUntrustedErr, uioLiftIO, uioOutputSink, uioUntrustedIO )
+import Seal.Tools.Exec.UIOGit (uioCdCloneDeps)
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO)
 import Seal.Tools.Exec.UntrustedIO qualified as UIORec
   (UntrustedIO (uioShellExec, uioShellExecEnv, uioShellExecGitEnv))
 import Seal.Tools.Exec.Types (RemotePath, mkRemotePath)
+import Seal.Tools.OutputLog (OutputSink)
 
 -- | SETUP_REPO opcode. Input: @{url: Text, branch?: Text}@. Authorize:
 -- autonomy must not be 'Deny' and the input must parse + validate
@@ -104,11 +108,11 @@ import Seal.Tools.Exec.Types (RemotePath, mkRemotePath)
 -- one — and the delegation worker (which has no workspace root in scope but
 -- does have the child's 'UIOEnv') can build this op for a handoff session's
 -- pre-turn checkout.
-setupRepoOp :: CloneDeps -> AutonomyLevel -> Opcode
-setupRepoOp deps autonomy = UntrustedOpcode
+setupRepoOp :: CloneDeps -> AutonomyLevel -> [Selectable] -> Opcode
+setupRepoOp deps autonomy selectable = UntrustedOpcode
   { uoName = OpName "SETUP_REPO"
   , uoDesc = "Clone a remote repository into the session workspace (shallow, idempotent; an optional branch or tag is checked out). Discover any skills it ships via the available-skills catalog on the next turn."
-  , uoInSchema = setupRepoSchema
+  , uoInSchema = setupRepoSchema selectable
   , uoOutSchema = object []
   , uoAuthorize = \v ->
       case parseSetupRepoInput v of
@@ -123,8 +127,8 @@ setupRepoOp deps autonomy = UntrustedOpcode
            Right (url, mBranch) -> runSetupRepo deps url mBranch recorded
   }
 
-setupRepoSchema :: Value
-setupRepoSchema =
+setupRepoSchema :: [Selectable] -> Value
+setupRepoSchema selectable =
   object
     [ "type" .= ("object" :: Text)
     , "properties" .= object
@@ -136,6 +140,7 @@ setupRepoSchema =
             [ "type" .= ("string" :: Text)
             , "description" .= ("The branch or tag to check out. Omit to use the remote's default branch." :: Text)
             ]
+        , "machine" .= machinePropertySchema selectable
         ]
     , "required" .= (["url"] :: [Text])
     ]
@@ -323,7 +328,10 @@ firstLine t = case T.lines t of
 -- existing clone of the same repo is switched when the branch differs
 -- ('switchBranch'), and a no-op when it already matches.
 cloneRepoIO :: CloneDeps -> UntrustedIO -> Text -> Maybe BranchName -> IO CloneResult
-cloneRepoIO deps uio url mBranch = do
+cloneRepoIO = cloneRepoIOWithSink Nothing
+
+cloneRepoIOWithSink :: Maybe OutputSink -> CloneDeps -> UntrustedIO -> Text -> Maybe BranchName -> IO CloneResult
+cloneRepoIOWithSink mSink deps uio url mBranch = do
   let repoName = sanitizeRepoName url
       cleanUrl = T.strip url
       mCwdPath = case mkRemotePath "." of
@@ -345,9 +353,9 @@ cloneRepoIO deps uio url mBranch = do
                                (RepoRegistry (Map.fromList [(srId r, r) | r <- repos]))
               Left _      -> Nothing
         case mRepo of
-          Just repo -> cloneWithCredential deps uio repo repoName mBranch mCwdPath
-          Nothing   -> cloneBareUrl uio cleanUrl repoName mBranch mCwdPath
-  checkRes <- UIORec.uioShellExec uio (shellCmd checkCmd) mCwdPath
+          Just repo -> cloneWithCredential mSink deps uio repo repoName mBranch mCwdPath
+          Nothing   -> cloneBareUrl mSink uio cleanUrl repoName mBranch mCwdPath
+  checkRes <- UIORec.uioShellExec uio mSink (shellCmd checkCmd) mCwdPath
   case checkRes of
     Left err -> pure (CloneFailed ("idempotency check failed: " <> renderUntrustedErr err))
     Right out -> case parseRepoProbe out of
@@ -362,7 +370,7 @@ cloneRepoIO deps uio url mBranch = do
             -- unknown, or detached ("HEAD") current branch ⇒ switch.
             Just b
               | mCurrent == Just (branchNameText b) -> pure (CloneNoop repoName)
-              | otherwise -> switchBranch deps uio cleanUrl repoName b mCwdPath
+              | otherwise -> switchBranch mSink deps uio cleanUrl repoName b mCwdPath
 
 -- | Clone a registered repo via the no-disk seam. Resolves the credential
 -- via 'resolveCloneTarget', then branches on the credential kind:
@@ -378,9 +386,9 @@ cloneRepoIO deps uio url mBranch = do
 --     @git clone@ with the agent-forwarding env (@SSH_AUTH_SOCK@ /
 --     @GIT_SSH_COMMAND@) — @gh@ cannot use an SSH agent.
 cloneWithCredential
-  :: CloneDeps -> UntrustedIO -> SourceRepo -> Text -> Maybe BranchName
+  :: Maybe OutputSink -> CloneDeps -> UntrustedIO -> SourceRepo -> Text -> Maybe BranchName
   -> Maybe RemotePath -> IO CloneResult
-cloneWithCredential deps uio repo repoName mBranch mCwdPath = do
+cloneWithCredential mSink deps uio repo repoName mBranch mCwdPath = do
   eTarget <- resolveCloneTarget deps repo
   case eTarget of
     Left err -> pure (CloneFailed ("credential resolution failed: " <> renderCloneError err))
@@ -391,31 +399,31 @@ cloneWithCredential deps uio repo repoName mBranch mCwdPath = do
               envExtras = ("GH_TOKEN", token) : ceEnvExtras env
               ghCmd = "gh repo clone " <> shellQ (ceUrl env) <> " "
                       <> shellQ repoName <> " -- --depth 1" <> branchFlag mBranch
-          cloneRes <- UIORec.uioShellExecEnv uio envExtras (shellCmd ghCmd) mCwdPath
+          cloneRes <- UIORec.uioShellExecEnv uio mSink envExtras (shellCmd ghCmd) mCwdPath
           case cloneRes of
             Left err -> pure (CloneFailed ("clone failed (transport): " <> renderUntrustedErr err))
-            Right _out -> verifyClone uio repoName _out mCwdPath
+            Right _out -> verifyClone mSink uio repoName _out mCwdPath
         Nothing -> do
           let gitConfigArgs = map T.unpack (ceGitConfigArgs env)
               cloneCmd = "git " <> T.unwords (map T.pack gitConfigArgs)
                          <> " clone --depth 1" <> branchFlag mBranch
                          <> " -- " <> shellQ (ceUrl env) <> " " <> shellQ repoName
-          cloneRes <- UIORec.uioShellExecGitEnv uio (ceEnvExtras env) (ceKnownHostsContent env) (shellCmd cloneCmd) mCwdPath
+          cloneRes <- UIORec.uioShellExecGitEnv uio mSink (ceEnvExtras env) (ceKnownHostsContent env) (shellCmd cloneCmd) mCwdPath
           case cloneRes of
             Left err -> pure (CloneFailed ("clone failed (transport): " <> renderUntrustedErr err))
-            Right _out -> verifyClone uio repoName _out mCwdPath
+            Right _out -> verifyClone mSink uio repoName _out mCwdPath
 
 -- | Clone a bare URL (no credential — public repo, backward-compat).
 cloneBareUrl
-  :: UntrustedIO -> Text -> Text -> Maybe BranchName -> Maybe RemotePath
+  :: Maybe OutputSink -> UntrustedIO -> Text -> Text -> Maybe BranchName -> Maybe RemotePath
   -> IO CloneResult
-cloneBareUrl uio cleanUrl repoName mBranch mCwdPath = do
+cloneBareUrl mSink uio cleanUrl repoName mBranch mCwdPath = do
   let cloneCmd = "git clone --depth 1" <> branchFlag mBranch
                  <> " -- " <> shellQ cleanUrl <> " " <> shellQ repoName
-  cloneRes <- UIORec.uioShellExec uio (shellCmd cloneCmd) mCwdPath
+  cloneRes <- UIORec.uioShellExec uio mSink (shellCmd cloneCmd) mCwdPath
   case cloneRes of
     Left err -> pure (CloneFailed ("clone failed (transport): " <> renderUntrustedErr err))
-    Right _out -> verifyClone uio repoName _out mCwdPath
+    Right _out -> verifyClone mSink uio repoName _out mCwdPath
 
 -- | Verify a clone actually landed by checking for @<repoName>/.git@.
 -- 'uioShellExec' returns 'Right' even on non-zero exit (it surfaces
@@ -423,15 +431,15 @@ cloneBareUrl uio cleanUrl repoName mBranch mCwdPath = do
 -- for distinguishing success from failure. The filesystem is the source
 -- of truth. Returns 'CloneCloned' on success, 'CloneFailed' (with the
 -- clone's output text so the user sees /why/) on failure.
-verifyClone :: UntrustedIO -> Text -> Text -> Maybe RemotePath -> IO CloneResult
-verifyClone uio repoName cloneOut mCwdPath = do
+verifyClone :: Maybe OutputSink -> UntrustedIO -> Text -> Text -> Maybe RemotePath -> IO CloneResult
+verifyClone mSink uio repoName cloneOut mCwdPath = do
   let verifyCmd = "test -d " <> shellQ repoName <> "/.git && echo __OK__ || echo __MISSING__"
-  vRes <- UIORec.uioShellExec uio (shellCmd verifyCmd) mCwdPath
+  vRes <- UIORec.uioShellExec uio mSink (shellCmd verifyCmd) mCwdPath
   case vRes of
     Left err -> pure (CloneFailed ("clone verify failed: " <> renderUntrustedErr err))
     Right vOut
       | "__OK__" `T.isInfixOf` vOut -> do
-          _ <- tryCodegraphInit uio repoName mCwdPath
+          _ <- tryCodegraphInitWithSink mSink uio repoName mCwdPath
           pure (CloneCloned repoName)
       | otherwise -> pure (CloneFailed
                             ("clone did not land — git output:\n"
@@ -449,9 +457,9 @@ verifyClone uio repoName cloneOut mCwdPath = do
 -- never deleted. On success 'tryCodegraphInit' re-runs (the graph would
 -- otherwise describe the old branch) and the result is 'CloneSwitched'.
 switchBranch
-  :: CloneDeps -> UntrustedIO -> Text -> Text -> BranchName -> Maybe RemotePath
+  :: Maybe OutputSink -> CloneDeps -> UntrustedIO -> Text -> Text -> BranchName -> Maybe RemotePath
   -> IO CloneResult
-switchBranch deps uio cleanUrl repoName branch mCwdPath = do
+switchBranch mSink deps uio cleanUrl repoName branch mCwdPath = do
   eRepos <- rrhList (cdRepoReg deps)
   let mRepo = case eRepos of
         Right repos -> lookupRepoByUrl cleanUrl
@@ -459,7 +467,7 @@ switchBranch deps uio cleanUrl repoName branch mCwdPath = do
         Left _      -> Nothing
   case mRepo of
     -- Unregistered (public) repo: no credential to resolve.
-    Nothing -> runSwitch (UIORec.uioShellExec uio) (shellCmd (switchCmd repoName b))
+    Nothing -> runSwitch (UIORec.uioShellExec uio mSink) (shellCmd (switchCmd repoName b))
     Just repo -> do
       eTarget <- resolveCloneTarget deps repo
       case eTarget of
@@ -471,9 +479,9 @@ switchBranch deps uio cleanUrl repoName branch mCwdPath = do
     -- Dispatch on the credential kind (see 'SwitchTransport'): a PAT must
     -- ride 'uioShellExecEnv' (secret extras over stdin on the remote arm).
     switchExec env = case switchTransport (ceRawToken env) of
-      SwitchViaShellEnv -> UIORec.uioShellExecEnv uio (ceEnvExtras env)
+      SwitchViaShellEnv -> UIORec.uioShellExecEnv uio mSink (ceEnvExtras env)
       SwitchViaGitEnv ->
-        UIORec.uioShellExecGitEnv uio (ceEnvExtras env) (ceKnownHostsContent env)
+        UIORec.uioShellExecGitEnv uio mSink (ceEnvExtras env) (ceKnownHostsContent env)
     runSwitch exec cmd = do
       res <- exec cmd mCwdPath
       case res of
@@ -486,7 +494,7 @@ switchBranch deps uio cleanUrl repoName branch mCwdPath = do
         Left err -> pure (CloneFailed ("switch verify failed: " <> renderUntrustedErr err))
         Right vOut
           | firstLine vOut == b -> do
-              _ <- tryCodegraphInit uio repoName mCwdPath
+              _ <- tryCodegraphInitWithSink mSink uio repoName mCwdPath
               pure (CloneSwitched repoName b)
           | otherwise -> pure (CloneFailed
               ("switch to " <> b <> " did not take — git output:\n"
@@ -531,10 +539,26 @@ renderCloneResult url mBranch res = case res of
 -- path; wraps 'cloneRepoIO' with the audit 'orRecorded' payload). A
 -- 'CloneSwitched' is a NON-error result (the clone is usable on the
 -- requested branch — the turn engine's post-repo hooks must still run).
+--
+-- __The fallback argument is a default, not the source.__ 'setupRepoOp' is
+-- constructed once with the session's 'CloneDeps' baked in, and the dispatcher
+-- routes a call to another machine by swapping @uieCloneDeps@ in the per-call
+-- environment. For every other opcode that swap is what selects the transport;
+-- for this one, closing over the constructor's value made it inert — a clone
+-- routed to machine B ran over A's transport, silently, because the clone
+-- still succeeded. 'CloneDeps' is transport-bound (@cdIsRemote@,
+-- @cdPinnedKnownHosts@), so it has to follow the call. Design §6.2.2.
+--
+-- __The parameter is now vestigial.__ 'uioCdCloneDeps' always yields a value
+-- ('UIOEnv' cannot lack one), so the env is the only source. It is kept rather
+-- than removed because ~40 call sites pass it and 'setupRepoOp''s signature
+-- would otherwise change for no behavioural reason; a later unit can drop it.
 runSetupRepo :: CloneDeps -> Text -> Maybe BranchName -> Value -> UIO OpResult
-runSetupRepo deps url mBranch recorded = do
+runSetupRepo _fallbackDeps url mBranch recorded = do
+  deps <- uioCdCloneDeps
   uio <- uioUntrustedIO
-  res <- uioLiftIO (cloneRepoIO deps uio url mBranch)
+  mSink <- uioOutputSink
+  res <- uioLiftIO (cloneRepoIOWithSink mSink deps uio url mBranch)
   let (target, status, isErr) = case res of
         CloneCloned name      -> (name, "cloned", False)
         CloneNoop name        -> (name, "noop", False)
@@ -576,10 +600,13 @@ shellQ t = "'" <> T.concatMap (\c -> if c == '\'' then "'\\''" else T.singleton 
 -- correct — @codegraph init@ parses untrusted repo content (tree-sitter on
 -- upstream code). No new attack surface is introduced.
 tryCodegraphInit :: UntrustedIO -> Text -> Maybe RemotePath -> IO ()
-tryCodegraphInit uio repoName mCwdPath = do
+tryCodegraphInit = tryCodegraphInitWithSink Nothing
+
+tryCodegraphInitWithSink :: Maybe OutputSink -> UntrustedIO -> Text -> Maybe RemotePath -> IO ()
+tryCodegraphInitWithSink mSink uio repoName mCwdPath = do
   -- Check if codegraph is installed (command -v returns 0 if found).
   let checkCmd = "command -v codegraph >/dev/null 2>&1"
-  checkRes <- UIORec.uioShellExec uio (shellCmd checkCmd) mCwdPath
+  checkRes <- UIORec.uioShellExec uio mSink (shellCmd checkCmd) mCwdPath
   case checkRes of
     Left _ -> pure ()   -- uioShellExec failed entirely — skip
     Right _ -> do
@@ -591,5 +618,5 @@ tryCodegraphInit uio repoName mCwdPath = do
             Right rp -> Just rp
             Left _   -> Nothing
       let initCmd = "codegraph init 2>&1 || true"
-      _ <- UIORec.uioShellExec uio (shellCmd initCmd) repoPath
+      _ <- UIORec.uioShellExec uio mSink (shellCmd initCmd) repoPath
       pure ()

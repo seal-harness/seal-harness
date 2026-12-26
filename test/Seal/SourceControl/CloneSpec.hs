@@ -16,6 +16,7 @@
 --    argv contains no @-A@; git-credential ops' argv contains @-A@.
 module Seal.SourceControl.CloneSpec (spec) where
 
+import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, throwIO, try)
 import Control.Monad (forM, unless)
 import Data.ByteString (ByteString)
@@ -146,6 +147,21 @@ spec = describe "Seal.SourceControl.Clone" $ do
     it "CloneAgentError msg → agent error message" $ do
       let msg = renderCloneError (CloneAgentError "ssh-agent: boom")
       "ssh-agent" `T.isInfixOf` msg `shouldBe` True
+
+    it "CloneTimedOut → a fixed message" $
+      renderCloneError CloneTimedOut `shouldBe` "git did not finish in time"
+
+  describe "cloneWithin" $ do
+    it "a git step that runs too long is stopped and reported as timed out" $
+      cloneWithin 20000 (threadDelay 5000000 >> pure (Right ()))
+        `shouldReturn` (Left CloneTimedOut :: Either CloneError ())
+
+    it "a git step that finishes in time keeps its result" $
+      cloneWithin 1000000 (pure (Left (CloneGitFailed 128)))
+        `shouldReturn` (Left (CloneGitFailed 128) :: Either CloneError ())
+
+    it "ls-remote gives git 15 seconds" $
+      lsRemoteTimeoutMicros `shouldBe` 15000000
 
   --------------------------------------------------------------------------
   -- W2 security test 1: no-disk snapshot

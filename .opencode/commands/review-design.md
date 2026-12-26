@@ -27,7 +27,7 @@ Run the design review gate on a design document to get feedback from Product Man
 2. **Spawns five review agents in parallel**:
    - **Product Manager Agent** - Validates use cases and user benefits
    - **Architect Agent** - Reviews technical architecture
-   - **Designer Agent** - Reviews UX, API design, developer experience
+   - **Designer Agent** - Reviews visual design, UX, API design, developer experience
    - **Security Design Agent** - Reviews security threats and mitigations
    - **CTO Agent** - Reviews TDD readiness, codebase alignment
 3. **Aggregates results** from all five agents
@@ -113,6 +113,7 @@ Focuses on:
 
 Focuses on:
 
+- Visual design quality (hierarchy, grouping, alignment, erasure, density, emphasis, states, motion)
 - API/interface design quality
 - User experience (if applicable)
 - Developer experience

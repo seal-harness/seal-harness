@@ -12,29 +12,89 @@
 -- cycles.
 module Seal.Session.Meta
   ( SessionMeta (..)
+  , MetaLookup (..)
   , readSessionMeta
+  , readSessionMetaDetailed
   ) where
 
 import Data.Aeson
   ( FromJSON (..), ToJSON (..), object, withObject, (.:), (.:?), (.!=), (.=) )
+import Data.Aeson.Types (Parser)
 import Data.Text (Text)
 import Data.Time (UTCTime)
 import System.Directory (doesFileExist)
+import System.FilePath ((</>))
 
 import Seal.Agent.Def.Types (AgentDefId (..))
-import Seal.Config.Paths (SealPaths, sessionMetaPath)
+import Seal.Config.Machines (MachineName, localMachineName, machineNameText, mkMachineName)
+
+import Data.Text qualified as T
+
+import Seal.Config.Paths
+  ( SealPaths, SessionLocation (..), locateSession, sessionDir, sessionMetaPath )
 import Seal.Core.Types (SessionId)
 import Seal.Util.StrictIO (decodeFileStrict)
 
--- | Load a session's 'SessionMeta' from
--- @\<state\>\/sessions\/\<sid\>\/session.json@. Returns 'Nothing' when the
--- file is missing or undecodable. The existence check is required:
--- 'decodeFileStrict' reads with @sourceFile@, which throws on a missing path.
+-- | The outcome of looking up a session's metadata.
+--
+-- 'MetaUnreadable' is distinct from 'MetaMissing' because the operator action
+-- differs: a missing session means the spawn cannot be placed, whereas an
+-- unreadable one means the file is corrupt and wants fixing. Collapsing both
+-- into 'Nothing' is what made a corrupt @session.json@ indistinguishable from a
+-- nonexistent session.
+data MetaLookup
+  = MetaFound SessionMeta
+  | MetaMissing
+    -- ^ No readable directory for this id, or one without a @session.json@
+    -- (a phantom: a @mkdir@'d directory holding no session).
+  | MetaUnreadable Text
+    -- ^ A @session.json@ exists and did not decode.
+  deriving stock (Eq, Show)
+
+-- | Load a session's 'SessionMeta', locating its directory first.
+--
+-- 'sessionDir' is correct only for a top-level session; a nested child lives
+-- under an ancestor's @agents/@ tree, so the meta is resolved with
+-- 'locateSession'. Without this, @TurnEngine.resolveChild@ read @Nothing@ for
+-- every nested parent and provider inheritance failed — the defect behind
+-- session 20261213-194258-599.
+--
+-- The existence check is required: 'decodeFileStrict' reads with @sourceFile@,
+-- which throws on a missing path.
+readSessionMetaDetailed :: SealPaths -> SessionId -> IO MetaLookup
+readSessionMetaDetailed paths sid = do
+  let top = sessionMetaPath paths sid
+  topExists <- doesFileExist top
+  mDir <- if topExists
+            then pure (Just (sessionDir paths sid))
+            else do
+              loc <- locateSession paths sid
+              pure $ case loc of
+                Located d      -> Just d
+                NotFound       -> Nothing
+                LookupFailed _ -> Nothing
+  case mDir of
+    Nothing -> pure MetaMissing
+    Just d  -> do
+      let mp = d </> "session.json"
+      exists <- doesFileExist mp
+      if not exists
+        then pure MetaMissing              -- a directory, but no session in it
+        else do
+          m <- decodeFileStrict mp
+          pure $ case m of
+            Just meta -> MetaFound meta
+            Nothing   -> MetaUnreadable (T.pack ("could not decode " <> mp))
+
+-- | Load a session's 'SessionMeta'. 'Nothing' when the session does not exist
+-- or its meta will not decode; use 'readSessionMetaDetailed' where the
+-- distinction matters. Signature unchanged, so every existing caller works.
 readSessionMeta :: SealPaths -> SessionId -> IO (Maybe SessionMeta)
 readSessionMeta paths sid = do
-  let mp = sessionMetaPath paths sid
-  exists <- doesFileExist mp
-  if exists then decodeFileStrict mp else pure Nothing
+  r <- readSessionMetaDetailed paths sid
+  pure $ case r of
+    MetaFound m -> Just m
+    _           -> Nothing
 
 data SessionMeta = SessionMeta
   { smId         :: SessionId
@@ -81,6 +141,13 @@ data SessionMeta = SessionMeta
     -- @SETUP_REPO@ (either agent-invoked or the web setup-repo endpoint).
     -- 'Nothing' when no repo has been cloned. Persisted to @session.json@
     -- so the sidebar can show the repo name without scanning the workdir.
+  , smMachine :: Maybe MachineName
+    -- ^ The execution machine this session runs on. 'Nothing' for a session
+    -- created before this field existed, and for one that never chose — both
+    -- resolve through @machines.toml@'s default at call time, which is why the
+    -- decode is tolerant. Recorded so a resumed session keeps running where its
+    -- work already is: a session whose machine has been deleted fails rather than
+    -- silently moving (design §5.1).
   , smRepoBranch :: Maybe Text
     -- ^ The branch or tag requested for 'smRepoUrl' through @SETUP_REPO@'s
     -- optional @branch@ argument. 'Nothing' means the remote's default
@@ -88,8 +155,24 @@ data SessionMeta = SessionMeta
     -- Recorded so a later clone can repeat the same checkout: an
     -- @AGENT_MANAGE action=handoff@ session inherits both the repo and
     -- this branch from the session that handed off.
+  , smBranchedFrom :: Maybe SessionId
+    -- ^ The session this one was forked from: it started with a copy of
+    -- that session's first messages. 'Nothing' for a session that was not
+    -- forked. Only a link back; the original is never changed.
   , smCreatedAt  :: UTCTime
   , smLastActive :: UTCTime
+  , smAgentChosen :: Bool
+    -- ^ Whether the person chose this session's agent themselves: an agent,
+    -- none at all, or a one-off agent file. A chosen agent is never replaced
+    -- by a cloned repository's own @.agents\/agents.md@. 'False' for a session
+    -- that still runs the agent it was given at creation (and for sessions
+    -- written before this field existed).
+  , smModelChosen :: Bool
+    -- ^ Whether the person chose this session's provider and model
+    -- themselves (when starting it, or later with @/model@). A model nobody
+    -- chose follows the agent a cloned repository brings, when that agent
+    -- names one Seal can use. 'False' for sessions written before this
+    -- field existed.
   } deriving stock (Eq, Show)
 
 instance ToJSON SessionMeta where
@@ -105,9 +188,13 @@ instance ToJSON SessionMeta where
     , "description" .= smDescription m
     , "seal_front_matter" .= smSealFrontMatter m
     , "repo_url"    .= smRepoUrl m
+    , "machine"     .= (machineNameText <$> smMachine m)
     , "repo_branch" .= smRepoBranch m
+    , "branched_from" .= smBranchedFrom m
     , "created_at"  .= smCreatedAt m
     , "last_active" .= smLastActive m
+    , "agent_chosen" .= smAgentChosen m
+    , "model_chosen" .= smModelChosen m
     ]
 
 instance FromJSON SessionMeta where
@@ -123,6 +210,19 @@ instance FromJSON SessionMeta where
     <*> o .:? "description"
     <*> o .:? "seal_front_matter" .!= True
     <*> o .:? "repo_url"
+    -- Tolerant: pre-existing sessions have no machine, and unknown keys are
+    -- ignored in both directions, so this is a pure addition to the format.
+    -- `local` is reserved, so 'mkMachineName' refuses it; it is the
+    -- registry's own constant instead, or a session recorded on local would
+    -- read back as having no machine and follow the default.
+    <*> fmap (>>= machineOf) (o .:? "machine" :: Parser (Maybe Text))
     <*> o .:? "repo_branch"
+    <*> o .:? "branched_from"
     <*> o .:  "created_at"
     <*> o .:  "last_active"
+    <*> o .:? "agent_chosen" .!= False
+    <*> o .:? "model_chosen" .!= False
+    where
+      machineOf t
+        | t == machineNameText localMachineName = Just localMachineName
+        | otherwise = either (const Nothing) Just (mkMachineName t)

@@ -192,6 +192,11 @@ single-action opcodes (e.g. `MEMORY_WRITE`, `SKILL_LOAD`) still exist for
 backward-compatibility transcript replay but are hidden from the model's
 tool catalog, superseded by the consolidated `*_MANAGE` opcodes.
 
+Three opcodes are registered but withheld from this catalog: `HARNESS_LIST`,
+`HARNESS_START` and `HARNESS_STOP`. They remain dispatchable (a transcript
+that calls one still replays) but are not advertised, because the harness
+backend they drive is not wired yet — see the roadmap's Phase 6.
+
 | Group | Visible Opcodes | Trust |
 |---|---|---|
 | **Memory** | `MEMORY_MANAGE` | Trusted |
@@ -201,7 +206,6 @@ tool catalog, superseded by the consolidated `*_MANAGE` opcodes.
 | **Sessions** | `SESSION_MANAGE`, `SESSION_NEW` | Trusted |
 | **Secrets** | `SECRET_MANAGE` | Trusted |
 | **Human Interaction** | `ASK_HUMAN`, `SHOW_HUMAN` | Trusted |
-| **Harnesses** | `HARNESS_LIST`, `HARNESS_START`, `HARNESS_STOP` | Trusted |
 | **Execution** | `SHELL_EXEC`, `BIN_EXEC`, `PROCESS_MANAGE`, `SETUP_REPO` | Untrusted |
 | **Files** | `FILE_READ`, `FILE_WRITE`, `FILE_PATCH`, `SEARCH_FILES` | Untrusted |
 | **Web** | `WEB_FETCH`, `WEB_SEARCH` | Untrusted |
@@ -223,6 +227,34 @@ You can either download a pre-built binary or build from source:
 
 #### Download a pre-built binary (no Nix required)
 
+**Recommended — the install script.** It detects your platform, verifies the
+download against the published SHA256, installs the whole `bin/` tree, and
+puts `seal` on your `PATH`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/seal-harness/seal-harness/main/scripts/install.sh | bash
+```
+
+The install lands in `~/.local/share/seal/` with a symlink at
+`~/.local/bin/seal`. Options:
+
+```bash
+... | bash -s -- --version 0.1.0     # a specific release instead of the newest
+... | bash -s -- --no-modify-path    # don't touch shell config; print the line
+```
+
+Override locations with `XDG_DATA_HOME` / `XDG_BIN_HOME` (or
+`SEAL_INSTALL_ROOT` for the tree alone).
+
+**Why `curl` and not a browser download?** `curl` does not set the
+`com.apple.quarantine` attribute, so on macOS the installed binary runs
+without a Gatekeeper prompt even though it is not yet signed with an Apple
+Developer ID. A browser download *is* quarantined — see the Gatekeeper note
+below for that case.
+
+**Manual install.** If you would rather manage it yourself, the tarball is
+the same artifact the script installs:
+
 Pre-built binaries are available on the
 [Releases page](https://github.com/seal-harness/seal-harness/releases).
 
@@ -238,13 +270,18 @@ Pre-releases (tags like `beta-0`, `alpha-1`, `rc-0.1.0`) are published on the
 same page and are flagged as pre-releases. Their tarball name uses the tag
 without the leading keyword, e.g. `seal-0-x86_64-linux.tar.gz` for `beta-0`.
 
-**Bleeding edge** (rolling `latest` tag, rebuilt on every push to main):
+**There is no rolling/nightly build channel.** Releases are cut by pushing a
+tag (see `CONTRIBUTING.md`); nothing is published automatically from `main`.
+If you want to run unreleased code from `main`, build it yourself:
 
 ```bash
-# Linux (x86_64)
-curl -L https://github.com/seal-harness/seal-harness/releases/download/latest/seal-x86_64-linux.tar.gz | tar xz
-./bin/seal --help
+git clone https://github.com/seal-harness/seal-harness.git
+cd seal-harness
+make build      # or: make serve
 ```
+
+The Nix flake provides the whole toolchain, so `nix develop` is all the setup
+there is — no separate GHC or cabal install.
 
 Verify download integrity with the SHA256 checksums provided alongside
 each release asset.
@@ -260,9 +297,13 @@ embeds no `/nix/store` paths, so it runs on any recent x86_64 Linux without Nix.
 `scripts/check-portability.sh` enforces this in CI: a dynamically linked Linux
 artifact, or one carrying an embedded store path, fails the build.
 
-**macOS Gatekeeper.** Release binaries are not yet signed with an Apple
-Developer ID, so a freshly downloaded `seal` is quarantined and macOS reports
-"Apple could not verify…". Clear the flag once:
+**macOS Gatekeeper.** Release binaries are not signed with an Apple Developer
+ID yet. That only matters for a **browser** download: browsers set the
+`com.apple.quarantine` attribute, and macOS then reports "Apple could not
+verify…". Installs done with `curl` (both the script above and the manual
+`tar` commands) never get that attribute and run immediately.
+
+If you did download through a browser, clear the flag once:
 
 ```bash
 xattr -dr com.apple.quarantine bin/
@@ -328,9 +369,18 @@ cabal, or hlint yourself. Use the Makefile wrappers (all run inside
 make build    # cabal build all (-Werror clean)
 make test     # cabal test
 make lint     # hlint src/ test/ — must report: No hints
-make check    # build + test + lint — the full local gate; what CI runs
+make check    # build + test + lint + frontend unit tests and lint — the local gate
 make serve    # rebuild frontend + launch gateway
+make e2e      # browser tests against real gateways (Playwright)
+make coverage # coverage: the frontend's is gated, Haskell's is reported
+make dev-backend   # gateway from GHCi with a fresh home, restarts on save
+make dev-frontend  # web UI with hot reload (SEAL_ORIGIN=<gateway address>)
 ```
+
+CI runs more than `make check`; on Linux also the in-browser component tests
+(`npm run test:browser`), the browser tests (`make e2e`) and the screenshot
+check (`npm run test:visual`, approve changes with `npm run visual:approve`);
+see `.github/workflows/gate.yml`.
 
 **SIGPIPE pitfall:** never pipe Haskell binaries (`cabal`, `hlint`,
 `ghcid`) through `head`/`tail`. The RTS sets `SIGPIPE` to `SIG_IGN`, so
@@ -344,7 +394,7 @@ nix develop --command cabal test >test.log 2>&1; head -80 test.log
 
 (`make`, `rg`, `git` are unaffected — they use the default SIGPIPE handler.)
 
-**Frontend:** React 18 + TS + Vite + Tailwind, embedded into the binary,
+**Frontend:** React 19 + TS + Vite, embedded into the binary,
 so `frontend/dist` must exist when `cabal build` runs
 (the Makefile gates this).
 

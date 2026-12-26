@@ -33,22 +33,23 @@
 -- connection. The socket directory is private (mode 0700) under @~/.seal/@.
 module Seal.Tools.Exec.Remote
   ( sshExecArgv
+  , classifySshFailure
+  , sanitiseSshReason
   , sshExecArgvForwarding
   , runRemoteShell
-  , runRemoteShellForwarding
-  , runRemoteWithStdin
-  , runRemoteWithStdinForwarding
   , RemoteRunner (..)
   , mkRealRemoteRunner
   , mkFakeRemoteRunner
   , mkFakeRemoteRunnerRecording
   ) where
 
-import Control.Exception (try)
+import Control.Exception (throwIO, try)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IORef
+import Data.List (find)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -64,9 +65,12 @@ import System.Process
   )
 
 import Seal.Tools.Args (ShellCommand, textShellCommand)
-import Seal.Tools.Exec.Local (readBounded, readBoundedBytes, withManagedProcess)
+import Seal.Tools.Exec.Proc
+  ( readBoundedMaybe, readToSink, readBoundedBytesMaybe, withManagedProcess )
+import Seal.Tools.OutputLog (OutputSink)
 import Seal.Tools.Exec.Types
 import Seal.Logging.Global (globalLogIO)
+import Seal.Security.Scrub (scrubDetail, scrubbedText)
 
 import Katip qualified as K (ls)
 import Katip (Severity (..))
@@ -94,9 +98,9 @@ sshExecArgv :: SshConfig -> Text -> [String]
 sshExecArgv cfg cmd =
   [ "ssh"
   , "-o", "StrictHostKeyChecking=yes"
-  , "-o", "BatchMode=yes"
   , "-o", "UserKnownHostsFile=" <> scKnownHosts cfg
   ]
+  <> authArgs
   <> muxArgs "m"
   <> portArg
   <> identityArg
@@ -110,9 +114,26 @@ sshExecArgv cfg cmd =
     portArg = case scPort cfg of
       22 -> []
       p  -> ["-p", show p]
-    identityArg = case scIdentity cfg of
+    -- Naming a key must make it the ONLY identity offered. Without these two
+    -- options ssh keeps the agent and all five default identity files in play,
+    -- and the named key competes inside MaxAuthTries=6 — the most likely cause
+    -- of #424. Verified via @ssh -G@: @-i <p> -o IdentitiesOnly=yes -o
+    -- IdentityAgent=none@ yields exactly one @identityfile@ and @identityagent
+    -- none@.
+    --
+    -- Conditional on the key being configured, never unconditional:
+    -- @IdentitiesOnly=yes@ with NO @-i@ suppresses the agent keys you want on
+    -- macOS's bundled ssh (the trap documented at SourceControl/Clone.hs:479).
+    identityArg = case keyFilePath (scKey cfg) of
       Nothing -> []
-      Just f  -> ["-i", f]
+      Just f  -> ["-i", f, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
+    authArgs = renderAuthOptions (scKey cfg)
+
+-- | Render the mode-owned options as ssh argv. 'authOptions' is the single
+-- owner of @BatchMode@; see its note.
+renderAuthOptions :: MachineKey -> [String]
+renderAuthOptions key =
+  concatMap (\(k, v) -> ["-o", k <> "=" <> v]) (authOptions key)
 
 -- | Variant of 'sshExecArgv' that adds @-A@ (forward the agent). Used by
 -- git-credential ops (clone/fetch/pull/push with a deploy key) so the
@@ -120,8 +141,8 @@ sshExecArgv cfg cmd =
 -- opt-in per git-op — non-credential remote ops use 'sshExecArgv' (no
 -- @-A@) to keep the signing-oracle surface minimal (design §5.6).
 --
--- The remote arm of 'uioShellExecGitEnv' (UntrustedIO.hs) uses this via
--- 'runRemoteShellForwarding' for deploy-key ops. The @SSH_AUTH_SOCK@ /
+-- The remote arm of 'uioShellExecGitEnv' (UntrustedIO.hs) uses this for
+-- deploy-key ops. The @SSH_AUTH_SOCK@ /
 -- @SSH_AGENT_PID@ are stripped from the env prefix (the forwarded socket
 -- replaces them) and the @known_hosts@ content is written to a remote
 -- temp file so @GIT_SSH_COMMAND@'s @UserKnownHostsFile=@ resolves on the
@@ -129,11 +150,12 @@ sshExecArgv cfg cmd =
 -- agent).
 sshExecArgvForwarding :: SshConfig -> Text -> [String]
 sshExecArgvForwarding cfg cmd =
-  [ "ssh", "-A"
-  , "-o", "StrictHostKeyChecking=yes"
-  , "-o", "BatchMode=yes"
-  , "-o", "UserKnownHostsFile=" <> scKnownHosts cfg
-  ]
+  [ "ssh" ]
+  <> ["-A" | not (isPasswordKey (scKey cfg))]
+  <> [ "-o", "StrictHostKeyChecking=yes"
+     , "-o", "UserKnownHostsFile=" <> scKnownHosts cfg
+     ]
+  <> renderAuthOptions (scKey cfg)
   <> muxArgs "a"
   <> portArg
   <> identityArg
@@ -147,9 +169,16 @@ sshExecArgvForwarding cfg cmd =
     portArg = case scPort cfg of
       22 -> []
       p  -> ["-p", show p]
-    identityArg = case scIdentity cfg of
+    -- Same exclusivity as 'sshExecArgv'; see the note there.
+    identityArg = case keyFilePath (scKey cfg) of
       Nothing -> []
-      Just f  -> ["-i", f]
+      Just f  -> ["-i", f, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
+
+-- | Password machines have no agent identity to forward.
+isPasswordKey :: MachineKey -> Bool
+isPasswordKey = \case
+  MkPassword _ -> True
+  _            -> False
 
 -- | The multiplexing options for one master pool. @pool@ is @\"m\"@ (plain)
 -- or @\"a\"@ (agent-forwarding); the ControlPath suffix keeps the pools
@@ -194,9 +223,9 @@ ensureMuxDirAt d = do
 -- host-key-mismatch / canned-stdout, and records the argv + stdin for
 -- assertions.
 data RemoteRunner = RemoteRunner
-  { runRemote      :: [String] -> IO (Either ExecError Text)
-  , runRemoteStdin :: [String] -> ByteString -> IO (Either ExecError Text)
-  , runRemoteEnv   :: [(String, String)] -> [String] -> IO (Either ExecError Text)
+  { runRemote      :: Maybe OutputSink -> [String] -> IO (Either ExecError Text)
+  , runRemoteStdin :: Maybe OutputSink -> [String] -> ByteString -> IO (Either ExecError Text)
+  , runRemoteEnv   :: Maybe OutputSink -> [(String, String)] -> [String] -> IO (Either ExecError Text)
     -- ^ Run an argv with local env overrides MERGED over the inherited
     -- environment. Used by the deploy-key remote clone path: the local
     -- @ssh -A@ process needs the SEAL agent's @SSH_AUTH_SOCK@ (not the
@@ -216,15 +245,15 @@ data RemoteRunner = RemoteRunner
 -- failure, never bypassed).
 mkRealRemoteRunner :: RemoteRunner
 mkRealRemoteRunner = RemoteRunner
-  { runRemote      = runReal Nothing []
-  , runRemoteStdin = \argv stdinBytes -> runReal (Just stdinBytes) [] argv
+  { runRemote      = \mSink -> runReal mSink Nothing []
+  , runRemoteStdin = \mSink argv stdinBytes -> runReal mSink (Just stdinBytes) [] argv
   , runRemoteStream = runRealStream Nothing []
-  , runRemoteEnv   = runReal Nothing
+  , runRemoteEnv   = (`runReal` Nothing)
   , runRemoteBytes = runRealBytes Nothing []
   }
   where
-    runReal :: Maybe ByteString -> [(String, String)] -> [String] -> IO (Either ExecError Text)
-    runReal mStdin envExtras argv = do
+    runReal :: Maybe OutputSink -> Maybe ByteString -> [(String, String)] -> [String] -> IO (Either ExecError Text)
+    runReal mSink mStdin envExtras argv = do
       -- Re-ensure the mux socket dir before every spawn (guards against a
       -- mid-run deletion; ssh fatals if ControlPath is uncreatable).
       ensureMuxDirAt sshMuxBaseDir
@@ -250,7 +279,7 @@ mkRealRemoteRunner = RemoteRunner
       let cp = cp1 { env = mEnv }
           maxOutput = 50_000  -- bounded output cap (Task 4)
       res <- try @IOError
-             (withManagedProcess cp $ \ph mIn hOut hErr -> do
+             (withManagedProcess cp $ \ph mIn mOut mErr -> do
                 -- Pipe the stdin payload (if any) to the process and close
                 -- the write end so the remote @cat@/@tee@ sees EOF.
                 case (mIn, mStdin) of
@@ -258,30 +287,24 @@ mkRealRemoteRunner = RemoteRunner
                     BS.hPut hIn bs
                     hClose hIn
                   _ -> pure ()
-                out <- readBounded hOut maxOutput
-                err <- readBounded hErr maxOutput
+                (out, _) <- readToSink mSink mOut maxOutput
+                (err, _) <- readToSink mSink mErr maxOutput
                 ec  <- waitForProcess ph
                 pure (ec, out, err))
       case res of
-        Left _ioErr -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
+        Left ioErr -> do
+          logSshLaunchFailure argv ioErr
           pure (Left ExecRemoteUnreachable)  -- launch fail = unreachable
         Right (ExitSuccess, out, _) -> pure (Right out)
-        Right (ExitFailure 255, _, err)
-          | "REMOTE HOST IDENTIFICATION HAS CHANGED" `T.isInfixOf` err
-            -> do logRemoteResult (Left ExecHostKeyMismatch)
-                  pure (Left ExecHostKeyMismatch)
-          | "has changed and you have requested strict checking" `T.isInfixOf` err
-            -> do logRemoteResult (Left ExecHostKeyMismatch)
-                  pure (Left ExecHostKeyMismatch)
-          | "Host key verification failed" `T.isInfixOf` err
-            -> do logRemoteResult (Left ExecHostKeyUnknown)
-                  pure (Left ExecHostKeyUnknown)
-          | otherwise
-            -> do logRemoteResult (Left ExecRemoteUnreachable)
-                  pure (Left ExecRemoteUnreachable)  -- 255 + not host-key = transport/auth failure
-        Right (ExitFailure 127, _, _) -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
+        Right (ExitFailure 255, _, err) -> do
+          -- 255 is ssh itself failing, for any reason. Classify it rather than
+          -- collapsing every case to "unreachable"; the old behaviour is why a
+          -- rejected key looked identical to a dead network.
+          let classified = classifySshFailure err
+          logSshFailure argv "exit=255" err classified
+          pure (Left classified)
+        Right (ExitFailure 127, _, err) -> do
+          logSshFailure argv "exit=127" err ExecRemoteUnreachable
           pure (Left ExecRemoteUnreachable)  -- ssh not on PATH
         Right (ExitFailure n, out, err) -> do
           let formatted = formatExitResult n out err
@@ -313,25 +336,28 @@ mkRealRemoteRunner = RemoteRunner
       let cp = cp1 { env = mEnv }
           maxOutput = 50_000
       res <- try @IOError
-             (withManagedProcess cp $ \ph mIn hOut hErr -> do
+             (withManagedProcess cp $ \ph mIn mOut mErr -> do
                 case (mIn, mStdin) of
                   (Just hIn, Just bs) -> do
                     BS.hPut hIn bs
                     hClose hIn
                   _ -> pure ()
-                (outBytes, outTruncated) <- readBoundedBytes hOut maxOutput
-                _errText <- readBounded hErr maxOutput
+                (outBytes, outTruncated) <-
+                  readBoundedBytesMaybe mOut maxOutput
+                _errText <- readBoundedMaybe mErr maxOutput
                 ec <- waitForProcess ph
                 pure (ec, outBytes, outTruncated, _errText))
       case res of
-        Left _ioErr -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
+        Left ioErr -> do
+          logSshLaunchFailure argv ioErr
           pure (Left ExecRemoteUnreachable)
         Right (ExitSuccess, out, trunc, _) -> pure (Right (out, trunc))
-        Right (ExitFailure 255, _, _, _) -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
-          pure (Left ExecRemoteUnreachable)
-        Right (ExitFailure _, _, _, _) ->
+        Right (ExitFailure 255, _, _, err) -> do
+          let classified = classifySshFailure err
+          logSshFailure argv "exit=255" err classified
+          pure (Left classified)
+        Right (ExitFailure n, _, _, err) -> do
+          logSshFailure argv ("exit=" <> T.pack (show n)) err ExecRemoteUnreachable
           pure (Left ExecRemoteUnreachable)
 
     -- | Run an argv and hand the stdout 'Handle' to a callback that decides
@@ -360,34 +386,140 @@ mkRealRemoteRunner = RemoteRunner
         xs -> Just <$> mergeEnvReal xs
       let cp = cp1 { env = mEnv }
       res <- try @IOError
-             (withManagedProcess cp $ \ph mIn hOut hErr -> do
+             (withManagedProcess cp $ \ph mIn mOut mErr -> do
                 case (mIn, mStdin) of
                   (Just hIn, Just bs) -> do
                     BS.hPut hIn bs
                     hClose hIn
                   _ -> pure ()
-                r <- action hOut
-                _errText <- readBounded hErr 50_000
+                -- This runner always sets std_out = CreatePipe, so the handle
+                -- is present; the Maybe shape is for capture's caller-supplied
+                -- combined stream. Absence is reported as a transport failure
+                -- rather than silently returning no bytes.
+                r <- case mOut of
+                       Just hOut -> action hOut
+                       Nothing   -> throwIO (userError "runRealStream: stdout not piped")
+                _errText <- readBoundedMaybe mErr 50_000
                 ec <- waitForProcess ph
                 pure (ec, r, _errText))
       case res of
-        Left _ioErr -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
+        Left ioErr -> do
+          logSshLaunchFailure argv ioErr
           pure (Left ExecRemoteUnreachable)
         Right (ExitSuccess, r, _) -> pure (Right r)
-        Right (ExitFailure 255, _, _) -> do
-          logRemoteResult (Left ExecRemoteUnreachable)
-          pure (Left ExecRemoteUnreachable)
-        Right (ExitFailure _, _, _) ->
+        Right (ExitFailure n, _, err) -> do
+          logSshFailure argv ("exit=" <> T.pack (show n)) err ExecRemoteUnreachable
           pure (Left ExecRemoteUnreachable)
 
+-- | Classify a failed @ssh@ (exit 255) into an 'ExecError' that names what
+-- actually went wrong, keeping ssh's own sentence.
+--
+-- Why this exists: @ssh@ uses 255 for *every* failure of its own — DNS, refused
+-- connection, timeout, unknown host key, and a rejected key. Collapsing them to
+-- "unreachable" told the operator to check the network when the machine was
+-- fine and the key was not in its @authorized_keys@. That is precisely the
+-- confusion #424 was filed about, reproduced in the error message itself.
+--
+-- The returned 'Text' is ssh's reason, sanitised by 'sanitiseSshReason': first
+-- line only, bounded, and with anything shaped like a secret removed. It is for
+-- a log and for the operator; it never reaches the model (see
+-- 'Seal.ISA.Ops.Machine.execErrorToMachineError').
+classifySshFailure :: Text -> ExecError
+classifySshFailure err
+  -- ORDER MATTERS, and this guard must stay first.
+  --
+  -- When a host key has *changed*, ssh prints BOTH the "REMOTE HOST
+  -- IDENTIFICATION HAS CHANGED" banner and, on the final line, "Host key
+  -- verification failed." Both guards below match that one stderr. Testing the
+  -- unknown-key sentinel first therefore classified a real mismatch as
+  -- 'ExecHostKeyUnknown' — and 'ExecHostKeyUnknown' is the TOFU adoption
+  -- candidate, so a possible man-in-the-middle would have been handed the
+  -- add-this-key prompt. The two cases are indistinguishable by substring
+  -- alone; only the order separates them.
+  --
+  -- The regression was invisible to a unit test built from a one-line string,
+  -- which cannot express that real ssh emits both lines. See
+  -- @realStderrHostKeyChanged@ in MachineProbeSpec for the captured fixture.
+  | any (`T.isInfixOf` err)
+      [ "REMOTE HOST IDENTIFICATION HAS CHANGED"
+      , "has changed and you have requested strict checking" ] = ExecHostKeyMismatch
+  | "Host key verification failed" `T.isInfixOf` err = ExecHostKeyUnknown
+  -- A rejected key. ssh says "Permission denied (publickey)" or, when it tried
+  -- too many, "Too many authentication failures" — the latter being the exact
+  -- symptom of offering a named key alongside the agent and five defaults.
+  | any (`T.isInfixOf` err)
+      [ "Permission denied"
+      , "Too many authentication failures"
+      , "no mutual signature algorithm"
+      ] = ExecAuthFailed (sanitiseSshReason err)
+  -- Everything else really is a transport problem.
+  | otherwise = ExecRemoteUnreachable
+
+-- | Reduce ssh's stderr to one bounded, safe line.
+--
+-- ssh's stderr can echo the @-i@ path, the user, and (with a misconfigured
+-- helper) a passphrase. What is wanted for diagnosis is the reason, not the
+-- material, so this keeps the first meaningful line and redacts any token that
+-- could be a secret.
+sanitiseSshReason :: Text -> Text
+sanitiseSshReason raw = redactLikelySecrets (T.take 300 (lineOfInterest ls))
+  where
+    ls = [ T.strip l | l <- T.lines raw, not (T.null (T.strip l)) ]
+
+    -- Pick the line that explains the failure, not the first line printed.
+    -- ssh is chatty: a warning about ~/.ssh/config, a note about pseudo-terminals
+    -- and a known-hosts notice all precede the actual reason, and reporting the
+    -- first of them told an operator about an unrelated option while their key
+    -- was being refused.
+    lineOfInterest = fromMaybe fallback . find isReason
+
+    -- The phrases ssh uses when it is explaining a failure to authenticate or
+    -- connect. Order does not matter: the first match in the output wins.
+    isReason l = any (`T.isInfixOf` l)
+      [ "Permission denied"
+      , "Too many authentication failures"
+      , "Host key verification failed"
+      , "REMOTE HOST IDENTIFICATION HAS CHANGED"
+      , "has changed and you have requested strict checking"
+      , "no mutual signature algorithm"
+      , "Could not resolve hostname"
+      , "Connection refused"
+      , "Connection timed out"
+      , "Operation timed out"
+      , "Network is unreachable"
+      , "Connection closed"
+      , "Broken pipe"
+      , "No route to host"
+      ]
+
+    -- Nothing recognised: keep the last line, which is where ssh puts a
+    -- one-line summary, rather than the first, which is usually a warning.
+    fallback = fromMaybe "ssh failed without a message"
+                 (listToMaybe (reverse (filter (not . isChrome) ls)))
+
+    -- Banner art and warnings that never explain anything.
+    isChrome l = T.all (== '@') l || "WARNING:" `T.isPrefixOf` l
+
+-- | Last-ditch redaction of anything that looks like secret material in a log
+-- line. 'redactEnv' handles known variable NAMES; this handles a value that
+-- arrived inside a message.
+redactLikelySecrets :: Text -> Text
+redactLikelySecrets =
+  T.unwords . map redactOne . T.words
+  where
+    redactOne w
+      | "PRIVATE KEY" `T.isInfixOf` w = "<redacted>"
+      | T.length w >= 32 && T.any (`elem` ("+/=" :: String)) w && T.any (`elem` ['A'..'Z']) w
+          = "<redacted>"
+      | otherwise = w
+
 -- | Emit a katip log line for the result of a remote SSH exec. Transport
--- failures (launch fail, exit 255, exit 127) log at 'WarningS' so
--- operators see SSH connectivity issues in the server console. A
--- non-zero remote-command exit logs at 'DebugS' (the command ran but
--- failed — the formatted output with the exit code is logged for
--- diagnosis). Success (exit 0) is NOT logged (the common case; logging
--- every successful exec would be noise).
+-- failures (launch fail, exit 255, exit 127) log at 'WarningS' with the
+-- ssh argv, exit status, and redacted stderr so an operator can see what
+-- ssh itself reported. A non-zero remote-command exit logs at 'DebugS'
+-- (the command ran but failed — the formatted output with the exit code
+-- is logged for diagnosis). Success (exit 0) is NOT logged (the common
+-- case; logging every successful exec would be noise).
 logRemoteResult :: Either ExecError Text -> IO ()
 logRemoteResult result =
   case result of
@@ -398,56 +530,64 @@ logRemoteResult result =
           globalLogIO DebugS (K.ls ("[remote ssh] remote command failed: " <> T.strip formatted))
       | otherwise -> pure ()  -- success (exit 0) — no log
 
+-- | Warning line for a transport failure, carrying enough detail to tell what
+-- ssh itself saw. The command after @--@ is replaced by a placeholder: it can
+-- carry token-bearing material (for example a git URL), and it is not what
+-- failed when ssh exits before running it.
+logSshFailure :: [String] -> Text -> Text -> ExecError -> IO ()
+logSshFailure argv status err classified =
+  globalLogIO WarningS (K.ls
+    ( "[remote ssh] transport failure: " <> T.pack (show classified)
+      <> "; " <> status
+      <> "; ssh=" <> describeSshArgv argv
+      <> "; stderr=" <> detailOrNone (sanitiseSshDetail err)))
+
+-- | Warning line for a failure to spawn the local child at all (missing ssh,
+-- permission error). Without the exception text the operator only saw
+-- "unreachable".
+logSshLaunchFailure :: [String] -> IOError -> IO ()
+logSshLaunchFailure argv ioErr =
+  globalLogIO WarningS (K.ls
+    ( "[remote ssh] transport failure: " <> T.pack (show ExecRemoteUnreachable)
+      <> "; could not launch: " <> sanitiseSshDetail (T.pack (show ioErr))
+      <> "; ssh=" <> describeSshArgv argv))
+
+describeSshArgv :: [String] -> Text
+describeSshArgv argv =
+  case break (== "--") argv of
+    (opts, _ : _) -> sanitiseSshDetail (T.pack (show opts)) <> " -- <command omitted>"
+    (opts, [])    -> sanitiseSshDetail (T.pack (show opts))
+
+detailOrNone :: Text -> Text
+detailOrNone t = if T.null (T.strip t) then "(none)" else t
+
+-- | Bounded, secret-redacted ssh output for a diagnostic log line. Unlike
+-- 'sanitiseSshReason', which keeps one line for an operator sentence, this
+-- keeps the whole message (up to the scrubber's cap) so a warning about
+-- ~/.ssh/config or a multiplexing failure is not lost behind the final line.
+sanitiseSshDetail :: Text -> Text
+sanitiseSshDetail =
+  scrubbedText . scrubDetail (Just [])
+    . T.unlines . map redactLikelySecrets . T.lines
+
 -- | Run a shell command via the remote SSH executor. The command is a
 -- validated 'ShellCommand' (NUL rejected). Returns the stdout or a
--- structured 'ExecError'. Agent forwarding is OFF (no @-A@) — use
--- 'runRemoteShellForwarding' for git-credential ops.
-runRemoteShell :: RemoteRunner -> SshConfig -> ShellCommand -> IO (Either ExecError Text)
-runRemoteShell runner cfg cmd =
+-- structured 'ExecError'. Agent forwarding is OFF (no @-A@); the
+-- git-credential path uses the forwarding exec variants instead.
+runRemoteShell :: Maybe OutputSink -> RemoteRunner -> SshConfig -> ShellCommand -> IO (Either ExecError Text)
+runRemoteShell mSink runner cfg cmd =
   let argv = sshExecArgv cfg (textShellCommand cmd)
-  in runRemote runner argv
-
--- | Variant of 'runRemoteShell' that forwards the agent (@-A@). Used by
--- git-credential ops (clone/fetch/pull/push with a deploy key).
-runRemoteShellForwarding
-  :: RemoteRunner -> SshConfig -> ShellCommand -> IO (Either ExecError Text)
-runRemoteShellForwarding runner cfg cmd =
-  let argv = sshExecArgvForwarding cfg (textShellCommand cmd)
-  in runRemote runner argv
-
--- | Run a shell command via the remote SSH executor WITH a stdin payload.
--- The bytes are piped to the remote process's stdin — used by the remote
--- 'UntrustedIO' arm for file writes (the file content goes over the SSH
--- channel, never interpolated into the command string, so content with
--- quotes/backticks/@$()@ is safe). The argv is the same fixed
--- 'sshExecArgv' shape; the stdin is a runtime parameter. Agent forwarding
--- is OFF — use 'runRemoteWithStdinForwarding' for git-credential ops.
-runRemoteWithStdin
-  :: RemoteRunner -> SshConfig -> ShellCommand -> ByteString
-  -> IO (Either ExecError Text)
-runRemoteWithStdin runner cfg cmd stdinBytes =
-  let argv = sshExecArgv cfg (textShellCommand cmd)
-  in runRemoteStdin runner argv stdinBytes
-
--- | Variant of 'runRemoteWithStdin' that forwards the agent (@-A@). Used
--- by git-credential ops that pipe stdin (e.g. writing @known_hosts@ over
--- SSH before a clone with a deploy key).
-runRemoteWithStdinForwarding
-  :: RemoteRunner -> SshConfig -> ShellCommand -> ByteString
-  -> IO (Either ExecError Text)
-runRemoteWithStdinForwarding runner cfg cmd stdinBytes =
-  let argv = sshExecArgvForwarding cfg (textShellCommand cmd)
-  in runRemoteStdin runner argv stdinBytes
+  in runRemote runner mSink argv
 
 -- | A fake 'RemoteRunner' that always returns a canned result (the
 -- 'Either' is supplied by the caller). The argv + stdin are ignored.
 -- Useful for the unreachable / host-key-mismatch tests.
 mkFakeRemoteRunner :: Either ExecError Text -> RemoteRunner
 mkFakeRemoteRunner canned = RemoteRunner
-  { runRemote      = \_argv -> pure canned
-  , runRemoteStdin = \_argv _stdin -> pure canned
+  { runRemote      = \_sink _argv -> pure canned
+  , runRemoteStdin = \_sink _argv _stdin -> pure canned
   , runRemoteStream = \_argv _action -> pure (Left ExecRemoteUnreachable)
-  , runRemoteEnv   = \_env _argv -> pure canned
+  , runRemoteEnv   = \_sink _env _argv -> pure canned
   , runRemoteBytes = \_argv -> pure $ case canned of
       Left e  -> Left e
       Right t -> Right (TE.encodeUtf8 t, False)
@@ -464,16 +604,16 @@ mkFakeRemoteRunnerRecording
   -> Either ExecError Text
   -> RemoteRunner
 mkFakeRemoteRunnerRecording ref canned = RemoteRunner
-  { runRemote      = \argv -> do
+  { runRemote      = \_sink argv -> do
       modifyIORef' ref (++ [(argv, Nothing)])
       pure canned
-  , runRemoteStdin = \argv stdin -> do
+  , runRemoteStdin = \_sink argv stdin -> do
       modifyIORef' ref (++ [(argv, Just stdin)])
       pure canned
   , runRemoteStream = \argv _action -> do
       modifyIORef' ref (++ [(argv, Nothing)])
       pure (Left ExecRemoteUnreachable)
-  , runRemoteEnv = \_env argv -> do
+  , runRemoteEnv = \_sink _env argv -> do
       modifyIORef' ref (++ [(argv, Nothing)])
       pure canned
   , runRemoteBytes = \argv -> do

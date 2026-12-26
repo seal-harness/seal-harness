@@ -2,7 +2,8 @@
 module Seal.ISA.Ops.AgentHandoffSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Data.Aeson (object, (.=))
+import Data.Aeson (Value (..), object, (.=))
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.IORef
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -23,8 +24,12 @@ import Seal.Agent.Runtime.Registry
   ( AgentRuntime
   , newAgentRuntime
   , listAgents
+  , aiParentSession
+  , aiStatus
+  , hasRunningChildren
+  , AgentStatus (Running)
   )
-import Seal.Config.Paths (SealPaths (..))
+import Seal.Config.Paths (SealPaths (..), sessionDir)
 import Seal.Core.Types (SessionId, mkSystemSessionId)
 import Seal.ISA.Opcode
   ( OpResult (..), localBackend, opAuthorize, opRun, toDesc, toInSchema )
@@ -84,6 +89,8 @@ mkWiring backend rt pauseFlag = AgentStartWiring
   , aswParentSession = sampleSession
   , aswRunRecords = Nothing
   , aswOnIdleCompletion = Nothing
+  , aswOnSubagentSpawn = Nothing
+  , aswOnSubagentSettle = Nothing
   }
 
 -- | Handoff deps with a stub worker and no tab callback (tests).
@@ -246,6 +253,7 @@ spec = describe "Seal.ISA.Ops.AgentHandoff" $ do
                                     , "active_tab" .= False]))
       readIORef tabCalled `shouldReturn` False
 
+  specHandoffTitle
   specHandoffRepo
 -- ---------------------------------------------------------------------------
 -- Handoff repo propagation (AGENT_MANAGE action=handoff, `repo` input)
@@ -279,12 +287,91 @@ callerMetaWithRepo mRepo = SessionMeta
   , smDescription = Nothing
   , smSealFrontMatter = True
   , smRepoUrl = mRepo
+  ,smMachine    = Nothing
   , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smCreatedAt = t
   , smLastActive = t
   }
   where
     t = read "1970-01-01 00:00:00 UTC"
+
+-- ---------------------------------------------------------------------------
+-- The handoff session's title (`description` input) (#160)
+-- ---------------------------------------------------------------------------
+
+specHandoffTitle :: Spec
+specHandoffTitle = describe "AGENT_MANAGE action=handoff (title)" $ do
+  it "passes `description` through as the task's title" $
+    withSystemTempDirectory "seal-handoff-title-op" $ \tmp -> do
+      let paths = samplePathsAt tmp
+      backend <- noneBackend
+      rt <- newAgentRuntime
+      pauseFlag <- newSpawnPauseFlag
+      _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                             (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                     , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+      taskRef <- newIORef Nothing
+      let wiring = mkWiringAt paths backend rt pauseFlag
+      r <- runTestApp (opRun (agentManageOp wiring (stubDeps (taskRecordingWorker taskRef))) localBackend
+                            (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                    , "goal" .= ("go" :: Text)
+                                    , "description" .= ("Setup repo step" :: Text)]))
+      orIsError r `shouldBe` False
+      threadDelay 100000
+      mTask <- readIORef taskRef
+      fmap Del.ctDescription mTask `shouldBe` Just (Just "Setup repo step")
+
+  it "omits the title when `description` is absent (today's behaviour)" $
+    withSystemTempDirectory "seal-handoff-title-absent" $ \tmp -> do
+      let paths = samplePathsAt tmp
+      backend <- noneBackend
+      rt <- newAgentRuntime
+      pauseFlag <- newSpawnPauseFlag
+      _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                             (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                     , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+      taskRef <- newIORef Nothing
+      let wiring = mkWiringAt paths backend rt pauseFlag
+      r <- runTestApp (opRun (agentManageOp wiring (stubDeps (taskRecordingWorker taskRef))) localBackend
+                            (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                    , "goal" .= ("go" :: Text)]))
+      orIsError r `shouldBe` False
+      threadDelay 100000
+      mTask <- readIORef taskRef
+      fmap Del.ctDescription mTask `shouldBe` Just Nothing
+
+  it "treats a blank `description` as absent (whitespace is not a title)" $
+    withSystemTempDirectory "seal-handoff-title-blank" $ \tmp -> do
+      let paths = samplePathsAt tmp
+      backend <- noneBackend
+      rt <- newAgentRuntime
+      pauseFlag <- newSpawnPauseFlag
+      _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                             (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                     , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+      taskRef <- newIORef Nothing
+      let wiring = mkWiringAt paths backend rt pauseFlag
+      r <- runTestApp (opRun (agentManageOp wiring (stubDeps (taskRecordingWorker taskRef))) localBackend
+                            (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                    , "goal" .= ("go" :: Text)
+                                    , "description" .= ("   " :: Text)]))
+      orIsError r `shouldBe` False
+      threadDelay 100000
+      mTask <- readIORef taskRef
+      fmap Del.ctDescription mTask `shouldBe` Just Nothing
+
+  it "offers `description` in the tool schema (the model can only pass what it is told about)" $ do
+    backend <- noneBackend
+    rt <- newAgentRuntime
+    pauseFlag <- newSpawnPauseFlag
+    let wiring = mkWiring backend rt pauseFlag
+        schema = toInSchema (agentManageOp wiring (stubDeps stubWorker))
+    case schema of
+      Object o -> case KeyMap.lookup "properties" o of
+        Just (Object props) -> KeyMap.member "description" props `shouldBe` True
+        _ -> expectationFailure "AGENT_MANAGE schema has no properties object"
+      _ -> expectationFailure "AGENT_MANAGE schema is not an object"
 
 specHandoffRepo :: Spec
 specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do
@@ -420,6 +507,98 @@ specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do
       threadDelay 100000
       readIORef ran `shouldReturn` 0
 
+  describe "AGENT_MANAGE action=handoff (WU-4: parent linkage)" $ do
+    -- Three defects fixed by WU-4 (plan §4): the handoff callback
+    -- registered the child as its own parent, never appended the
+    -- completion to the caller's sidecar, and never woke an idle parent.
+    -- The fix mirrors handleStartBackground's callback shape.
+    it "registers the handoff child with the SPAWNING session as parent (not itself)" $ do
+      withSystemTempDirectory "seal-handoff-parent" $ \tmp -> do
+        let paths = samplePathsAt tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        ran <- newIORef (0 :: Int)
+        let wiring = mkWiringAt paths backend rt pauseFlag
+        r <- runTestApp (opRun (agentManageOp wiring (stubDeps (recordingWorker ran))) localBackend
+                              (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                      , "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 150000
+        insts <- listAgents rt
+        case insts of
+          [i] -> aiParentSession i `shouldBe` sampleSession
+          _   -> expectationFailure "expected exactly one registered instance"
+    it "a running handoff does not keep the caller busy: it is a peer, not a child" $ do
+      withSystemTempDirectory "seal-handoff-idle" $ \tmp -> do
+        let paths = samplePathsAt tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        ran <- newIORef (0 :: Int)
+        let wiring = mkWiringAt paths backend rt pauseFlag
+            slowWorker d s t h = threadDelay 2000000 >> recordingWorker ran d s t h
+        r <- runTestApp (opRun (agentManageOp wiring (stubDeps slowWorker)) localBackend
+                              (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                      , "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 150000
+        insts <- listAgents rt
+        map aiStatus insts `shouldBe` [Running]
+        hasRunningChildren rt sampleSession `shouldReturn` False
+
+    it "appends the handoff completion to the CALLER's sidecar (visible in the parent transcript)" $ do
+      withSystemTempDirectory "seal-handoff-sidecar" $ \tmp -> do
+        let paths = samplePathsAt tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        -- Production invariant: the CALLER session always has a state
+        -- dir (its transcript lives there). The sidecar append targets
+        -- <state>/sessions/<caller>/agent-completions.jsonl; create the
+        -- caller's dir by persisting its meta, as the real gateway does.
+        saveSessionMeta paths (callerMetaWithRepo Nothing)
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        ran <- newIORef (0 :: Int)
+        let wiring = mkWiringAt paths backend rt pauseFlag
+        r <- runTestApp (opRun (agentManageOp wiring (stubDeps (recordingWorker ran))) localBackend
+                              (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                      , "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 150000
+        -- The sidecar file lives at <state>/sessions/<parent>/agent-completions.jsonl
+        sidecar <- liftIOReadFile (sessionDir paths sampleSession </> "agent-completions.jsonl")
+        -- ^ the sidecar the turn engine drains at the next turn start
+        --   (Handles.Transcript.completionSidecarPath)
+        T.isInfixOf "done" sidecar `shouldBe` True
+    it "fires the idle-completion hook so an idle parent wakes" $ do
+      withSystemTempDirectory "seal-handoff-wake" $ \tmp -> do
+        let paths = samplePathsAt tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        ran <- newIORef (0 :: Int)
+        wokeRef <- newIORef (0 :: Int)
+        let wiring' = (mkWiringAt paths backend rt pauseFlag)
+                        { aswOnIdleCompletion = Just (modifyIORef' wokeRef (+1)) }
+        r <- runTestApp (opRun (agentManageOp wiring' (stubDeps (recordingWorker ran))) localBackend
+                              (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                      , "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 150000
+        readIORef wokeRef `shouldReturn` 1
+
   it "exposes `repo` and `branch` in the AGENT_MANAGE input schema and names them in toDesc" $ do
     backend <- noneBackend
     rt <- newAgentRuntime
@@ -430,6 +609,12 @@ specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do
     T.isInfixOf "branch" schema `shouldBe` True
     T.isInfixOf "repo" (toDesc op) `shouldBe` True
     T.isInfixOf "branch" (toDesc op) `shouldBe` True
+
+liftIOReadFile :: FilePath -> IO Text
+liftIOReadFile p = do
+  s <- readFile p
+  pure (T.pack s)
+
 
 -- | A 'SealPaths' fixture rooted at @tmp@.
 samplePathsAt :: FilePath -> SealPaths

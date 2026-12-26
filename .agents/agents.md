@@ -46,6 +46,9 @@ for the full 4-phase loop: IMPLEMENT → VALIDATE → ADVERSARIAL REVIEW → COM
   drafted. Spawns 3 independent reviewers (Feasibility, Completeness, Scope
   & Alignment) — ALL must PASS before the plan is presented to the user.
   Load `plan-review-gate`.
+- **Requirements Baseline**: Written before design, reviewed by the human
+  (~2 min), then frozen. User-facing behaviour only. It is the baseline both
+  review gates measure scope against. Load `requirements-capture`.
 - **Coverage Gate**: Reads `.coverage-thresholds.json` and runs the
   enforcement command — BLOCKING gate before PR creation.
 
@@ -54,6 +57,30 @@ for the full 4-phase loop: IMPLEMENT → VALIDATE → ADVERSARIAL REVIEW → COM
 These rules override any conflicting instructions. They ensure the full
 orchestration pipeline is followed regardless of which skill initiated the work.
 
+**The pipeline, in order:**
+```
+[complex tasks only] requirements capture -> HUMAN APPROVES (the only doc
+  they read) -> freeze -> brainstorm? -> design -> Design Review Gate
+  -> plan -> Plan Review Gate -> execution -> self-reflect -> PR
+```
+
+- **Complex tasks only — before design**: WRITE the requirements document
+  (`docs/superpowers/requirements/<date>-<slug>-requirements.md`) —
+  user-facing behaviour only, no implementation detail. Present flagged issues
+  CONCISELY (one line each, every one with a default) and get human approval,
+  or record an explicit auto-approval and list the defaults taken in the PR.
+  Then FREEZE it. Load `requirements-capture`.
+
+  Skip it for Simple tasks (bug fixes, single-file changes, copy edits, config
+  tweaks). A requirements doc for a one-line fix is the same over-process this
+  phase exists to prevent, pointed the other way. Use the `start-task`
+  complexity assessment as the gate; if the assessment is genuinely ambiguous,
+  ask the operator rather than defaulting to Complex.
+- **Scope is frozen after approval**: A reviewer finding may NEVER add scope on
+  its own authority. Triage every finding into exactly one bucket — IN SCOPE
+  (fix the design), CONSTRAINT CORRECTION (fix the prompt), PRE-EXISTING (file
+  an issue; one line in the design), or NEW REQUIREMENT (needs human sign-off;
+  default is decline).
 - **After brainstorming**: STOP — do NOT proceed to planning or
   implementation. RUN the Design Review Gate. WAIT for all 5 reviewers to
   approve. ONLY THEN proceed.
@@ -118,10 +145,19 @@ cabal, or hlint yourself. Use the Makefile wrappers (all run inside
 make build    # cabal build all (-Werror clean)
 make test     # cabal test
 make lint     # hlint src/ test/ — must report: No hints
-make check    # build + test + lint — the full local gate; what CI runs
+make check    # build + test + lint + frontend unit tests and lint — the local gate
 make serve    # rebuild frontend + launch gateway
 make tui      # interactive TUI
+make e2e      # browser tests against real gateways (Playwright)
+make coverage # coverage: the frontend's is gated, Haskell's is reported
+make dev-backend   # gateway from GHCi with a fresh home, restarts on save
+make dev-frontend  # web UI with hot reload (SEAL_ORIGIN=<gateway address>)
 ```
+
+CI runs more than `make check`; on Linux also the in-browser component tests
+(`npm run test:browser`), the browser tests (`make e2e`) and the screenshot
+check (`npm run test:visual`, approve changes with `npm run visual:approve`);
+see `.github/workflows/gate.yml`.
 
 **SIGPIPE pitfall:** never pipe Haskell binaries (`cabal`, `hlint`, `ghcid`)
 through `head`/`tail`. The RTS sets `SIGPIPE` to `SIG_IGN`, so the writer
@@ -134,9 +170,10 @@ nix develop --command cabal test >test.log 2>&1; head -80 test.log
 
 (`make`, `rg`, `git` are unaffected — they use the default SIGPIPE handler.)
 
-**Frontend:** React 18 + TS + Vite + Tailwind, embedded into the binary via
+**Frontend:** React 19 + TS + Vite, embedded into the binary via
 `file-embed`, so `frontend/dist` must exist when `cabal build` runs (the
-Makefile gates this).
+Makefile gates this). The app is `frontend/src/core` (logic),
+`frontend/src/ui` (views) and `frontend/src/app` (boot).
 
 ## Architecture
 
@@ -227,6 +264,33 @@ function typed by trust level (`UntrustedIO` for Untrusted,
 - Naming: user-facing terms are descriptive words, not metaphors — a user
   should know what an opcode does from its name alone.
 
+## Web app
+
+The web app lives in `frontend/src/core` (logic), `frontend/src/ui` (views)
+and `frontend/src/app` (boot).
+
+- **Logic in the core, views thin.** `core/` is plain TypeScript: no React,
+  nothing from `ui/` or `app/`, and no browser globals — it
+  reaches the browser, the clock and the network only through the Ports in
+  `core/ports.ts`. `ui/` renders what the core decides.
+- **One way to the server.** Requests go through `core/api`; only
+  `core/connection` opens the WebSocket.
+- **No polling.** Live data arrives over the WebSocket. When the page needs
+  to know something changed, the server announces it; never re-read on a
+  timer (`setInterval` is a lint error).
+- **Styles.** `src/styles/seal.css` holds the design tokens and is not
+  edited; additions go in `src/styles/app.css`.
+- **No HTML strings.** Render elements; never `innerHTML` or
+  `dangerouslySetInnerHTML`.
+- **Exact versions.** Dependencies in `package.json` are pinned to an exact
+  version, so the lock file and the Nix hash only change on purpose.
+- **Tests are not weakened.** Never delete, skip or loosen a test to make a
+  change pass; fix the cause. Browser tests wait for what the page shows,
+  never for a fixed time.
+
+Most of these are enforced by `frontend/oxlint.config.ts` (run by
+`npm test`); the `seal.css` and test rules are not.
+
 ## Recipes
 
 ### Adding a new opcode
@@ -266,9 +330,25 @@ token are guarded with `pendingWith`.
 1. Claim the issue: `gh issue edit <NN> --add-assignee @me`.
 2. Branch from `main`: `git switch main && git pull && git switch -c
    <area>/<desc>-<NN>`.
-3. Open a **draft PR immediately** (`gh pr create --draft --fill --body
-   "Closes #<NN>"`), push as you go.
+3. Open a **draft PR immediately**, push as you go:
+   `gh pr create --draft --body-file .github/pull_request_template.md
+   --title "<type>(<area>): <summary>"`. **Never `--fill`**: it builds the body
+   from commit messages and the template never reaches the PR.
 4. Keep `make check` green; rebase on `main`, then `gh pr ready`.
+
+Write the **User impact** section first and write it for a reviewer who has
+not read your diff: what does a person experience differently, in behaviour
+rather than mechanism? That section decides whether the change is wanted at
+all, and every other section is wasted if the answer is no. If the change is
+invisible to users, say so in one line rather than leaving the section vague.
+
+**A human must have run the change before the PR is marked ready for review.**
+Not read it — run it, and seen it do what *User impact* claims. You can run it
+yourself, but "the tests pass" is not the same claim and does not satisfy this;
+the whole codebase is AI-written, so a diff that compiles and a suite that
+goes green are exactly what a plausible-looking wrong change also produces.
+If you cannot run a part of it, say which part in *How this was verified*
+rather than implying you did.
 
 PR requirements: one logical change, `Closes #NN` in the body, tests for new
 behavior, `hlint` clean, never skip CI gates or use `--no-verify`. CI runs

@@ -273,6 +273,20 @@ authorizeManage v =
 -- Consolidated opcode: MEMORY_MANAGE
 -- ---------------------------------------------------------------------------
 
+-- | The @path@ field description shared by every memory opcode's input
+-- schema. States the convention the validator enforces, so an author sees it
+-- where they look rather than only in 'Seal.Memory.Path' (issue #373): the
+-- charset, the '/' hierarchy, and the fact that the @.md@ extension is
+-- appended by the store (a single trailing @.md@ is accepted and stripped, so
+-- both forms work).
+memoryPathSchemaDesc :: Text
+memoryPathSchemaDesc =
+  "Memory path relative to active/, '/'-separated (e.g. \"projects/architecture\")."
+    <> " Each segment uses only letters, digits, underscore or hyphen"
+    <> " (charset: A-Z a-z 0-9 _ -). Do not include the \".md\" extension — the"
+    <> " store appends it. A single trailing \".md\" is accepted and stripped,"
+    <> " so \"notes/bar.md\" and \"notes/bar\" are the same memory."
+
 -- | MEMORY_MANAGE: action-based entry point for all memory operations.
 -- The @action@ field discriminates between @write@, @read@, @list@,
 -- @search@, and @archive@. Per-action required-field validation happens
@@ -292,7 +306,7 @@ memoryManageOp store embedding = TrustedOpcode
               ]
           , fromText "path" .= object
               [ "type" .= ("string" :: Text)
-              , "description" .= ("Memory path relative to active/ (write, read, archive)." :: Text)
+              , "description" .= (memoryPathSchemaDesc <> " (write, read, archive)." :: Text)
               ]
           , fromText "content" .= object
               [ "type" .= ("string" :: Text)
@@ -346,7 +360,7 @@ memoryWriteOp store embedding = TrustedOpcode
       , "properties" .= object
           [ fromText "path" .= object
               [ "type" .= ("string" :: Text)
-              , "description" .= ("Memory path relative to active/ (e.g. \"projects/architecture\")." :: Text)
+              , "description" .= (memoryPathSchemaDesc <> " (e.g. \"projects/architecture\")." :: Text)
               ]
           , fromText "content" .= object
               [ "type" .= ("string" :: Text)
@@ -372,7 +386,7 @@ memoryReadOp store = TrustedOpcode
       , "properties" .= object
           [ fromText "path" .= object
               [ "type" .= ("string" :: Text)
-              , "description" .= ("Memory path relative to active/." :: Text)
+              , "description" .= memoryPathSchemaDesc
               ]
           ]
       , "required" .= (["path"] :: [Text])

@@ -16,6 +16,9 @@ module Seal.Core.Types
   , mkSystemSessionId
   , sessionIdText
   , isValidSessionId
+  , SendMode (..)
+  , SendPlainOutcome (..)
+  , PlainSendRequest (..)
   ) where
 
 import Seal.Gateway.Types.Core

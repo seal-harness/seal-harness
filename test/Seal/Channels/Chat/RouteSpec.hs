@@ -5,6 +5,7 @@
 module Seal.Channels.Chat.RouteSpec (spec) where
 
 import Control.Monad (when)
+import Data.Text qualified as T
 import Test.Hspec (Spec, describe, it, shouldBe)
 
 import Seal.Channels.Chat.Route
@@ -12,17 +13,23 @@ import Seal.Channels.Chat.Route
   , route
   , parseTabFocus
   )
-import Seal.Gateway.Types.Tab (TabIndex, tabIndexFromChar)
+import Seal.Gateway.Types.Tab (TabIndex, tabIndexFromText)
 
 -- | Helper: make a 'TabIndex' from a char, crashing on invalid (test-only).
 mkIdxC :: Char -> TabIndex
-mkIdxC c = case tabIndexFromChar c of
+mkIdxC c = case tabIndexFromText (T.singleton c) of
   Right i -> i
   Left e  -> error ("test mkIdxC: " <> show e)
 
 -- | Helper: make a 'TabIndex' from a digit 0-9 (test-only).
 mkIdxD :: Int -> TabIndex
 mkIdxD n = mkIdxC (toEnum (fromEnum '0' + n))
+
+-- | Helper: make a 'TabIndex' from a tab id token (test-only).
+mkIdxFrom :: T.Text -> TabIndex
+mkIdxFrom t = case tabIndexFromText t of
+  Right i -> i
+  Left e  -> error ("test mkIdxFrom: " <> show e)
 
 spec :: Spec
 spec = do
@@ -39,6 +46,12 @@ spec = do
     it "routes /z to ChatFocus 35" $
       route "/z" `shouldBe` Right (ChatFocus (mkIdxC 'z'))
 
+    it "routes /36 to ChatFocus 36 (a two-char id with a digit)" $
+      route "/36" `shouldBe` Right (ChatFocus (mkIdxFrom "36"))
+
+    it "a two-letter word is never a tab id: /bg still routes as the bg command" $
+      route "/bg" `shouldBe` Right (ChatBackground "")
+
     it "routes /0 payload to ChatInject 0 payload" $
       route "/0 hello world" `shouldBe` Right (ChatInject (mkIdxD 0) "hello world")
 
@@ -53,6 +66,27 @@ spec = do
 
     it "routes /new -p anthropic to ChatNewSession with args" $
       route "/new -p anthropic" `shouldBe` Right (ChatNewSession "-p anthropic")
+
+    it "routes /last to ChatLast with empty args" $
+      route "/last" `shouldBe` Right (ChatLast "")
+
+    it "routes /last b to ChatLast \"b\"" $
+      route "/last b" `shouldBe` Right (ChatLast "b")
+
+    it "routes /last b 3 to ChatLast \"b 3\"" $
+      route "/last b 3" `shouldBe` Right (ChatLast "b 3")
+
+    it "routes /last b 2 junk to ChatLast verbatim (extra tokens ignored later)" $
+      route "/last b 2 junk" `shouldBe` Right (ChatLast "b 2 junk")
+
+    it "matches /last case-insensitively (command word only)" $
+      route "/LAST b" `shouldBe` Right (ChatLast "b")
+
+    it "does NOT treat /lasty as /last" $
+      route "/lasty" `shouldBe` Right (ChatSlash "lasty")
+
+    it "still routes /l to ChatFocus (no collision with /last)" $
+      route "/l" `shouldBe` Right (ChatFocus (mkIdxC 'l'))
 
     it "routes /vault to ChatSlash" $
       route "/vault" `shouldBe` Right (ChatSlash "vault")

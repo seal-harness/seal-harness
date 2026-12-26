@@ -6,14 +6,18 @@
 -- between the /session and /model commands and the chat handler.
 module Seal.Session.Store
   ( formatSessionId
+  , writeJsonFileAtomic
   , newSession
   , newSessionMeta
   , saveSessionMeta
+  , saveSessionMetaAt
   , saveChildSessionMeta
   , listSessions
   , listArchivedSessions
   , listChildSessions
   , updateSessionArchived
+  , updateSessionMark
+  , reactivateForMessage
   , defaultSessionSelection
   , resolveDefaultAgent
   , initSession
@@ -21,7 +25,6 @@ module Seal.Session.Store
   , updateSessionAgent
   , updateSessionSystemOverride
   , updateSessionDescription
-  , updateSessionRepoUrl
   , updateSessionRepo
   , updateSessionSealFrontMatter
   , autoBindRepoAgent
@@ -29,8 +32,8 @@ module Seal.Session.Store
   , SessionRuntime (..)
   ) where
 
-import Control.Monad (filterM, forM, unless, void, when)
-import Data.Aeson (encode)
+import Control.Monad (filterM, forM, forM_, unless, when)
+import Data.Aeson (ToJSON, encode)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef)
 import Data.List (sortOn)
@@ -53,10 +56,13 @@ import Seal.Agent.Def.Backend (AgentDefBackend (..), workdirAgentDefBackend)
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText, mkAgentDefId)
 import Seal.Config.File (RuntimeConfig (..))
 import Seal.Config.Paths
-  ( SealPaths, agentSessionDir, sessionArchivedMarkerPath
-  , sessionMetaPath, sessionsRoot )
-import Seal.Core.Types (ModelId (..), SessionId, mkSessionId)
+  ( SealPaths, SessionLocation (..)
+  , locateSession, sessionArchivedMarkerPath, sessionDir, sessionMetaPath
+  , sessionsRoot )
+import Seal.Session.Mark (SessionMark (..), readSessionMark, writeSessionMark)
+import Seal.Core.Types (ModelId (..), SessionId, mkSessionId, sessionIdText)
 import Seal.Providers.Registry (resolveDefaultModelForName)
+import Seal.Config.Machines (MachineName)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Store.Markdown (decodeDoc, fmLookup)
 import Seal.Tools.Exec.WorkdirFs (WorkdirFs)
@@ -83,8 +89,18 @@ formatSessionId t =
 -- without writing anything to disk. Used by channels that want an
 -- in-memory active session without polluting the sessions list — the
 -- session is only persisted when the user actually sends a message.
-newSessionMeta :: SealPaths -> Text -> Text -> Text -> Maybe AgentDefId -> IO SessionMeta
-newSessionMeta _paths provider model channel mAgent = do
+-- | Create a fresh 'SessionMeta'.
+--
+-- @mMachine@ is the execution machine chosen at session start, recorded here so
+-- a resumed session keeps running where its work already is (design §5.1). It is
+-- 'Nothing' when the caller has no opinion — in which case @machines.toml@'s
+-- default decides at call time, and a session started on a machine whose config
+-- later changes is not silently moved: 'Seal.Session.Machine.machineForSession'
+-- reports the machine as gone instead.
+newSessionMeta
+  :: SealPaths -> Text -> Text -> Text -> Maybe AgentDefId -> Maybe MachineName
+  -> IO SessionMeta
+newSessionMeta _paths provider model channel mAgent mMachine = do
   now <- getCurrentTime
   sid <- case mkSessionId (formatSessionId now) of
     Right s -> pure s
@@ -96,13 +112,17 @@ newSessionMeta _paths provider model channel mAgent = do
     , smDescription = Nothing
     , smSealFrontMatter = True
     , smRepoUrl = Nothing
+    , smMachine = mMachine
     , smRepoBranch = Nothing
+    , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
     , smCreatedAt = now, smLastActive = now }
 
 -- | Create a fresh session directory + session.json for the given selection.
-newSession :: SealPaths -> Text -> Text -> Text -> Maybe AgentDefId -> IO SessionMeta
-newSession paths provider model channel mAgent = do
-  meta <- newSessionMeta paths provider model channel mAgent
+newSession
+  :: SealPaths -> Text -> Text -> Text -> Maybe AgentDefId -> Maybe MachineName
+  -> IO SessionMeta
+newSession paths provider model channel mAgent mMachine = do
+  meta <- newSessionMeta paths provider model channel mAgent mMachine
   saveSessionMeta paths meta
   pure meta
 
@@ -111,8 +131,30 @@ newSession paths provider model channel mAgent = do
 -- so concurrent saves from multiple threads (channel loop + gateway API +
 -- /model command) don't collide on a shared @.tmp@ path ("resource busy"
 -- / "does not exist" rename race). The rename is atomic on POSIX.
+-- | Persist a session's @session.json@ to a directory the CALLER resolved.
+--
+-- Use this when the directory is already known (e.g. a nested session's real
+-- home, from 'locateSession'). 'writeMetaFileAtomic' does
+-- @createDirectoryIfMissing True dir@ on whatever path it is handed, so passing
+-- a path derived from a bare 'SessionId' creates a phantom directory — which is
+-- exactly how @state/sessions/<nested-sid>/@ came to exist behind session
+-- 20261213-194258-599.
+saveSessionMetaAt :: FilePath -> SessionMeta -> IO ()
+saveSessionMetaAt dir = writeMetaFileAtomic (dir </> "session.json")
+
+-- | Persist a session's @session.json@, LOCATING its directory first.
+--
+-- 'sessionDir' is correct only for a top-level session; a nested one lives
+-- under an ancestor's @agents/@ tree. This resolves the real directory, so the
+-- ~20 existing call sites become correct without changing.
 saveSessionMeta :: SealPaths -> SessionMeta -> IO ()
-saveSessionMeta paths meta = writeMetaFileAtomic (sessionMetaPath paths (smId meta)) meta
+saveSessionMeta paths meta = do
+  loc <- locateSession paths (smId meta)
+  let dir = case loc of
+        Located d -> d
+        -- A brand-new session has no directory yet: the formula is right.
+        _         -> sessionDir paths (smId meta)
+  saveSessionMetaAt dir meta
 
 -- | Persist a child (sub-agent) session's @session.json@ under
 -- @sessions\/\<parent\>\/agents\/\<child\>@ atomically. The same
@@ -120,9 +162,18 @@ saveSessionMeta paths meta = writeMetaFileAtomic (sessionMetaPath paths (smId me
 -- file, chmod 0600, rename). The child meta is nested one level below
 -- the top-level dirs that 'listSessions' scans, so it never appears in
 -- the SESSION_MANAGE list.
-saveChildSessionMeta :: SealPaths -> SessionId -> SessionId -> SessionMeta -> IO ()
-saveChildSessionMeta paths parentSid childSid =
-  writeMetaFileAtomic (agentSessionDir paths parentSid childSid </> "session.json")
+-- | Persist a child session's @session.json@ given its PARENT's real
+-- directory, at @<parentDir>/agents/<child>/session.json@.
+--
+-- Takes the parent's directory rather than its id deliberately: a
+-- 'SessionId' does not determine a session's directory (a nested parent lives
+-- under ITS parent's @agents/@ tree, not at @sessions/<parent-sid>/@), so the
+-- caller must supply the located path. Passing an id here is what created the
+-- phantom directories behind session 20261213-194258-599.
+saveChildSessionMeta :: SealPaths -> FilePath -> SessionId -> SessionMeta -> IO ()
+saveChildSessionMeta _paths parentDir childSid =
+  writeMetaFileAtomic (parentDir </> "agents" </> T.unpack (sessionIdText childSid)
+                        </> "session.json")
 
 -- | The shared temp-write-chmod-rename body of 'saveSessionMeta' and
 -- 'saveChildSessionMeta': create the containing dir (0700), write a
@@ -130,12 +181,22 @@ saveChildSessionMeta paths parentSid childSid =
 -- file is unique per call (via 'openBinaryTempFile') so concurrent
 -- saves don't collide; the rename is atomic on POSIX.
 writeMetaFileAtomic :: FilePath -> SessionMeta -> IO ()
-writeMetaFileAtomic path meta = do
+writeMetaFileAtomic = writeJsonFileAtomic
+
+-- | Write any JSON value to @path@ with the durability @session.json@ gets:
+-- the containing directory created 0700, a unique temp file (never a fixed
+-- @path.tmp@, which a hostile writer could pre-plant as a symlink), chmod 0600
+-- before the rename, then an atomic rename over the destination.
+--
+-- Parameterised rather than copied so a new record cannot silently lose one of
+-- those three guarantees, which are not visible in the shape of the code.
+writeJsonFileAtomic :: ToJSON a => FilePath -> a -> IO ()
+writeJsonFileAtomic path value = do
   let dir = takeDirectory path
   createDirectoryIfMissing True dir
   setFileMode dir 0o700
   (tmp, h) <- openBinaryTempFile dir (takeBaseName path <> ".tmp")
-  BL.hPut h (encode meta)
+  BL.hPut h (encode value)
   hClose h
   setFileMode tmp 0o600
   renameFile tmp path
@@ -236,6 +297,41 @@ updateSessionArchived paths sid archived = do
         else when markerExists (removeFile marker)
       pure True
 
+-- | Set or clear a session's mark by writing/removing the @mark@ marker file
+-- (see 'Seal.Session.Mark'). Returns 'False' when the session's
+-- @session.json@ is not on disk (the caller surfaces a 404); 'True' on
+-- success.
+--
+-- /The meta is never decoded/, so a corrupt @session.json@ cannot block a
+-- mark change — the same property 'updateSessionArchived' has. The transcript
+-- and @session.json@ are never touched: the mark is a filing hint.
+--
+-- No lock, and none is needed: this is the only writer of the marker file, so
+-- there is no snapshot that could carry a stale value.
+updateSessionMark :: SealPaths -> SessionId -> SessionMark -> IO Bool
+updateSessionMark paths sid mark = do
+  exists <- doesFileExist (sessionMetaPath paths sid)
+  if not exists
+    then pure False
+    else do
+      writeSessionMark paths sid mark
+      pure True
+
+-- | Bring a session back to @active@ because a person sent it a message.
+-- Returns whether anything changed ('True' only when a non-active mark was
+-- cleared), so the caller knows whether to open a tab and broadcast.
+--
+-- The gateway owns the tab and the broadcast: this stays a leaf in the store,
+-- with no dependency on 'Seal.Tabs' or the stream broker.
+reactivateForMessage :: SealPaths -> SessionId -> IO Bool
+reactivateForMessage paths sid = do
+  mark <- readSessionMark paths sid
+  case mark of
+    MarkActive -> pure False
+    _ -> do
+      writeSessionMark paths sid MarkActive
+      pure True
+
 -- | The provider label + model a new session should start with: the configured
 -- defaults, falling back to the configured provider's own default model (or
 -- Anthropic when no provider is configured).
@@ -277,26 +373,30 @@ resolveDefaultAgent backend cfg =
 -- If @default_agent@ is set and the def exists, its id is persisted in
 -- 'smAgent' and its non-empty provider/model override the config defaults
 -- (PureClaw @resolveOverride@ precedence: frontmatter > config > default).
-initSession :: SealPaths -> RuntimeConfig -> AgentDefBackend -> IO SessionMeta
-initSession paths cfg backend = do
+initSession
+  :: SealPaths -> RuntimeConfig -> AgentDefBackend -> Maybe MachineName
+  -> IO SessionMeta
+initSession paths cfg backend mMachine = do
   (mAgent, mProv, mModel) <- resolveDefaultAgent backend cfg
   let (cfgProv, cfgModel) = defaultSessionSelection cfg
       provider = fromMaybe cfgProv mProv
       model    = fromMaybe cfgModel mModel
-  newSession paths provider model "cli" mAgent
+  newSession paths provider model "cli" mAgent mMachine
 
 -- | Build an in-memory 'SessionMeta' from the config defaults, on the @web@
 -- channel, WITHOUT persisting to disk. The web gateway uses this so the
 -- active-session ref has a valid meta (provider/model fallbacks) without
 -- polluting the sessions list. The session is persisted only when the user
 -- actually sends the first message (which writes the transcript).
-initSessionMeta :: SealPaths -> RuntimeConfig -> AgentDefBackend -> IO SessionMeta
-initSessionMeta paths cfg backend = do
+initSessionMeta
+  :: SealPaths -> RuntimeConfig -> AgentDefBackend -> Maybe MachineName
+  -> IO SessionMeta
+initSessionMeta paths cfg backend mMachine = do
   (mAgent, mProv, mModel) <- resolveDefaultAgent backend cfg
   let (cfgProv, cfgModel) = defaultSessionSelection cfg
       provider = fromMaybe cfgProv mProv
       model    = fromMaybe cfgModel mModel
-  newSessionMeta paths provider model "web" mAgent
+  newSessionMeta paths provider model "web" mAgent mMachine
 
 -- | Update the bound agent for an existing session. Loads the current
 -- 'SessionMeta' from disk, replaces 'smAgent' (Nothing when the supplied id
@@ -311,8 +411,17 @@ initSessionMeta paths cfg backend = do
 -- driving the prompt. The frontend only needs to fire this single PUT.
 -- 'smAgentName' is set to the agent's id so the sidebar has a stable
 -- display label.
+--
+-- This is the person's choice, so it marks 'smAgentChosen': a repository
+-- cloned later keeps out of it.
 updateSessionAgent :: SealPaths -> SessionId -> Maybe AgentDefId -> IO Bool
-updateSessionAgent paths sid mAgent = do
+updateSessionAgent = bindSessionAgent True
+
+-- | Bind (or clear) the session's agent. The flag says whether this is the
+-- person's own choice ('smAgentChosen'); a binding Seal makes by itself
+-- (the cloned repository's agent) leaves the session's mark as it was.
+bindSessionAgent :: Bool -> SealPaths -> SessionId -> Maybe AgentDefId -> IO Bool
+bindSessionAgent chosen paths sid mAgent = do
   let mp = sessionMetaPath paths sid
   exists <- doesFileExist mp
   if not exists
@@ -324,11 +433,12 @@ updateSessionAgent paths sid mAgent = do
         Just meta -> do
           -- Clear the override + set the display name when binding an
           -- agent; clear both when clearing the agent.
-          let next = case mAgent of
+          let bound = case mAgent of
                 Just aid -> meta { smAgent = mAgent
                                  , smSystemOverride = Nothing
                                  , smAgentName = Just (agentDefIdText aid) }
                 Nothing  -> meta { smAgent = Nothing, smAgentName = Nothing }
+              next = bound { smAgentChosen = chosen || smAgentChosen meta }
           saveSessionMeta paths next
           pure True
 
@@ -369,7 +479,8 @@ updateSessionSystemOverride paths sid mOverride mFallbackName = do
                   let label = parseAgentFileId content <|> mFallbackName
                   in meta { smSystemOverride = Just content
                           , smAgent = Nothing
-                          , smAgentName = label }
+                          , smAgentName = label
+                          , smAgentChosen = True }
                 Nothing ->
                   -- Clearing: leave smAgentName untouched (the follow-up
                   -- updateSessionAgent from the Remove button will reset
@@ -428,6 +539,7 @@ updateSessionRepo paths sid mUrl mBranch = do
         Nothing  -> pure False
         Just meta -> do
           let next = meta { smRepoUrl = normalized mUrl
+                          ,smMachine    = Nothing
                           , smRepoBranch = normalized mBranch }
           saveSessionMeta paths next
           pure True
@@ -437,12 +549,6 @@ updateSessionRepo paths sid mUrl mBranch = do
         | not (T.null (T.strip t)) -> Just t
         | otherwise                -> Nothing
       Nothing                      -> Nothing
-
--- | Record only the repo URL (see 'updateSessionRepo'). Kept for callers
--- that have no branch to record; equivalent to passing 'Nothing' as the
--- branch.
-updateSessionRepoUrl :: SealPaths -> SessionId -> Maybe Text -> IO Bool
-updateSessionRepoUrl paths sid mUrl = updateSessionRepo paths sid mUrl Nothing
 
 -- | Set (or clear) whether the harness injects its own front matter into
 -- the session's system prompt. 'True' injects the static guidance blocks,
@@ -487,6 +593,10 @@ parseAgentFileId content =
 -- for @mode=local@ and @mode=remote@ — the workdir is scanned through the
 -- same handle in both arms, never via direct filesystem access.
 --
+-- /The person's choice wins/: a session whose agent the person chose
+-- ('smAgentChosen' — an agent, none at all, or a one-off agent file) is
+-- never rebound. The bind itself does not count as a choice.
+--
 -- /Idempotence / non-clobber/: the bind is skipped when the session's
 -- current 'smAgent' is already a repo-prefixed def (its id text contains
 -- the @"--"@ repo-prefix separator). So a user who has explicitly picked a
@@ -496,25 +606,41 @@ parseAgentFileId content =
 -- repo's @agents-md@; a session with no bound agent ('Nothing') is also
 -- rebound. Missing @session.json@, no @.agents\/agents.md@ in the workdir,
 -- or a discovery error → no-op (fail-closed, never throws).
-autoBindRepoAgent :: WorkdirFs -> SealPaths -> SessionId -> IO ()
-autoBindRepoAgent wfs paths sid = do
+--
+-- /The model follows the agent/: when the bind happens and the person did
+-- not choose the session's model ('smModelChosen'), the session takes the
+-- provider and model the agents.md names, provided it names both and the
+-- provider is one of @usable@ (set up now). Otherwise the session keeps the
+-- model it was started on.
+autoBindRepoAgent :: [Text] -> WorkdirFs -> SealPaths -> SessionId -> IO ()
+autoBindRepoAgent usable wfs paths sid = do
   backend <- workdirAgentDefBackend wfs
   defs <- adbList backend
-  autoBindRepoAgentWith defs paths sid
+  autoBindRepoAgentWith usable defs paths sid
 
 -- | 'autoBindRepoAgent' over PRE-COMPUTED defs — the turn engine calls this
 -- with the discovery cache's scan result so no extra scan is issued.
-autoBindRepoAgentWith :: [AgentDef] -> SealPaths -> SessionId -> IO ()
-autoBindRepoAgentWith defs paths sid =
+-- @usable@ names the providers that are set up.
+autoBindRepoAgentWith :: [Text] -> [AgentDef] -> SealPaths -> SessionId -> IO ()
+autoBindRepoAgentWith usable defs paths sid =
   case agentsMdDef defs of
     Nothing      -> pure ()
-    Just agentsMdAid -> do
+    Just agentsMd -> do
       mMeta <- decodeFileStrict (sessionMetaPath paths sid) :: IO (Maybe SessionMeta)
       case mMeta of
         Nothing -> pure ()
         Just meta
+          | smAgentChosen meta -> pure ()
           | alreadyRepoBound (smAgent meta) -> pure ()
-          | otherwise -> void (updateSessionAgent paths sid (Just agentsMdAid))
+          | otherwise -> do
+              bound <- bindSessionAgent False paths sid (Just (adId agentsMd))
+              when (bound && not (smModelChosen meta)) $
+                case agentModel agentsMd of
+                  Nothing -> pure ()
+                  Just (prov, model) -> do
+                    mAfter <- decodeFileStrict (sessionMetaPath paths sid) :: IO (Maybe SessionMeta)
+                    forM_ mAfter $ \m ->
+                      saveSessionMeta paths m { smProvider = prov, smModel = model }
   where
     -- The repo default is the prefixed agents-md def (e.g.
     -- @my-repo--agents-md@). The prefix varies per repo, so match by the
@@ -522,9 +648,17 @@ autoBindRepoAgentWith defs paths sid =
     -- gateway). Returns the first match (alphabetical repo order, matching
     -- 'listWorkdirAgentDefs' determinism).
     agentsMdDef ds =
-      case [ adId d | d <- ds, "--agents-md" `T.isSuffixOf` agentDefIdText (adId d) ] of
-        (aid:_) -> Just aid
-        []      -> Nothing
+      case [ d | d <- ds, "--agents-md" `T.isSuffixOf` agentDefIdText (adId d) ] of
+        (d:_) -> Just d
+        []    -> Nothing
+    -- The provider and model the agent names, when it names both and the
+    -- provider is set up.
+    agentModel d =
+      let prov = T.strip (adProvider d)
+          ModelId model = adModel d
+      in if T.null prov || T.null (T.strip model) || prov `notElem` usable
+           then Nothing
+           else Just (prov, T.strip model)
     -- A def is repo-prefixed when its id text contains the @"--"@ separator
     -- ('prefixWorkdirDef' uses @"--"@ between the repo dir name and the
     -- def id). User-store ids never contain @"--"@ (they're single-segment

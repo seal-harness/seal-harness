@@ -7,8 +7,8 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Options.Applicative (ParserResult (..), defaultPrefs, execParserPure)
-import System.Directory (getTemporaryDirectory)
 import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Seal.Channel.Caps (ChannelCaps (..))
@@ -16,12 +16,17 @@ import Seal.Command.Help (renderHelpIndex)
 import Seal.Command.New
   ( NewDeps (..), newCommandSpec, renderNewConfirmation
   , NewArgs (..), parseNewArgs, emptyNewArgs, resolveRepoUrl )
+import Data.Map.Strict qualified as Map
+import Seal.Config.Machines
+  ( MachineName, MachineRegistry (..), MachineTarget (..), localMachineName
+  , mkMachineName )
 import Seal.Config.Paths (SealPaths (..))
 import Seal.Gateway.Types.NewArgs (renderNewSessionConfirmation)
 import Seal.Command.Parse (ParseOutcome (..), parseSlash)
 import Seal.Command.Spec (CommandSpec (csParserInfo), mkRegistry, runCommandAction)
 import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Store (listSessions)
 import Seal.SourceControl.Repo
   ( SourceRepo (..), RepoCredential (CredPat), VcsKind (VcsGitHub)
   , mkRepoId )
@@ -64,16 +69,24 @@ stubDeps =
     , ndInsertTab = \_caps _newMeta -> pure (mkSid "20260701-000000-000")
     , ndSetupRepo = Nothing
     , ndRepoReg = Nothing
+    , ndMachines = error "ndMachines: unused by parse/render tests"
     }
 
 -- | A throwaway 'SealPaths' under the system temp dir. The @\/new@ happy path
 -- persists the freshly-minted session's @session.json@ (via 'newSession'), so
 -- the end-to-end tests need a real, writable state tree.
-tempSealPaths :: IO SealPaths
-tempSealPaths = do
-  tmp <- getTemporaryDirectory
-  let root = tmp </> "seal-new-spec"
-  pure SealPaths
+--
+-- The directory must be unique *per call across processes*, not merely per
+-- call within one process. A process-local counter (which this used to be)
+-- restarts at zero in every run, so a second run in the same @TMPDIR@ reused
+-- the previous run's directory — and because nothing deleted it, the leftover
+-- @state/sessions@ entries made 'listSessions' report another run's sessions.
+-- 'withSystemTempDirectory' picks a fresh random name itself and removes the
+-- tree afterwards, so neither a stale run nor a concurrent suite process can
+-- be seen by these assertions.
+withTempSealPaths :: (SealPaths -> IO a) -> IO a
+withTempSealPaths body = withSystemTempDirectory "seal-new-spec" $ \root ->
+  body SealPaths
     { spHome   = root
     , spConfig = root </> "config"
     , spState  = root </> "state"
@@ -119,7 +132,9 @@ spec = describe "Seal.Command.New" $ do
         , smDescription = Nothing
         , smSealFrontMatter = True
         , smRepoUrl = Nothing
+        ,smMachine    = Nothing
         , smRepoBranch = Nothing
+        , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
         , smCreatedAt = error "unused"
         , smLastActive = error "unused"
         }
@@ -173,6 +188,7 @@ spec = describe "Seal.Command.New" $ do
           { naProvider = Just "anthropic"
           , naModel = Just "claude-sonnet-4"
           , naRepo = Just "https://github.com/foo/bar.git"
+          , naMachine = Nothing
           , naBranch = Nothing
           }
     it "parses long-form all three" $
@@ -181,6 +197,7 @@ spec = describe "Seal.Command.New" $ do
           { naProvider = Just "anthropic"
           , naModel = Just "claude-sonnet-4"
           , naRepo = Just "https://github.com/foo/bar.git"
+          , naMachine = Nothing
           , naBranch = Nothing
           }
     it "parses -b branch alongside -r repo" $
@@ -198,11 +215,82 @@ spec = describe "Seal.Command.New" $ do
           { naProvider = Just "anthropic"
           , naModel = Just "claude-sonnet-4"
           , naRepo = Just "seal"
+          , naMachine = Nothing
           , naBranch = Just "dev"
           }
     it "ignores unknown flags" $
       parseNewArgs "--unknown foo -p anthropic" `shouldBe`
         emptyNewArgs { naProvider = Just "anthropic" }
+    it "parses -x machine" $
+      parseNewArgs "-x mac-mini" `shouldBe` emptyNewArgs { naMachine = Just "mac-mini" }
+    it "parses --machine machine" $
+      parseNewArgs "--machine builder" `shouldBe` emptyNewArgs { naMachine = Just "builder" }
+
+  -- ── WU-10: /new -x — the machine override.
+  --
+  -- Two failure modes matter and neither is a crash: an unknown name must fail
+  -- AT /new TIME with the valid choices (not mint a session that cannot run
+  -- anything), and a session started without -x must record NOTHING so the
+  -- configured default keeps deciding — which is what makes an operator's later
+  -- change of `default` move sessions that never pinned one.
+  describe "WU-10 /new -x machine override" $ do
+
+    it "-x <selectable> persists that machine into session.json" $
+      withTempSealPaths $ \paths -> do
+        sentRef <- newIORef ([] :: [Text])
+        let deps = (seamDeps paths newMeta Nothing)
+              { ndMachines = pure (Right twoMachineRegistry) }
+        runNewAction deps (recordingCaps sentRef) ["-x", "alpha"]
+        -- The id is minted from the clock, so read whatever landed rather
+        -- than guessing: the assertion is about the RECORDED machine, not
+        -- the id.
+        metas <- listSessions paths
+        map smMachine metas `shouldBe` [Just (machineName "alpha")]
+
+    it "-x <unknown> fails before minting, listing the choices" $
+      withTempSealPaths $ \paths -> do
+        sentRef <- newIORef ([] :: [Text])
+        let deps = (seamDeps paths newMeta Nothing)
+              { ndMachines = pure (Right twoMachineRegistry) }
+        runNewAction deps (recordingCaps sentRef) ["-x", "nope"]
+        sent <- readIORef sentRef
+        sent `shouldSatisfy` any (\t ->
+          "unknown execution machine \"nope\"" `T.isInfixOf` t
+            && "alpha" `T.isInfixOf` t)
+        -- Nothing minted: no confirmation line, and no session.json.
+        sent `shouldNotSatisfy` any (T.isPrefixOf "new session ")
+
+    it "-x local fails when allow_localhost is false" $
+      -- `local` is absent from regMachines in that state, so the same check
+      -- refuses it. Asserted separately because `local` is not constructible
+      -- via mkMachineName — it needs its own branch in the resolver, and
+      -- that branch is easy to get wrong.
+      withTempSealPaths $ \paths -> do
+        sentRef <- newIORef ([] :: [Text])
+        let deps = (seamDeps paths newMeta Nothing)
+              { ndMachines = pure (Right noLocalRegistry) }
+        runNewAction deps (recordingCaps sentRef) ["-x", "local"]
+        sent <- readIORef sentRef
+        sent `shouldSatisfy` any (\t -> "unknown execution machine \"local\"" `T.isInfixOf` t)
+        sent `shouldNotSatisfy` any (T.isPrefixOf "new session ")
+
+    it "-x local succeeds when allow_localhost is true" $
+      withTempSealPaths $ \paths -> do
+        sentRef <- newIORef ([] :: [Text])
+        let deps = (seamDeps paths newMeta Nothing)
+              { ndMachines = pure (Right twoMachineRegistry) }
+        runNewAction deps (recordingCaps sentRef) ["-x", "local"]
+        sent <- readIORef sentRef
+        sent `shouldSatisfy` any (T.isPrefixOf "new session ")
+
+    it "omitting -x records NO machine, so the default keeps deciding" $
+      withTempSealPaths $ \paths -> do
+        sentRef <- newIORef ([] :: [Text])
+        let deps = (seamDeps paths newMeta Nothing)
+              { ndMachines = pure (Right twoMachineRegistry) }
+        runNewAction deps (recordingCaps sentRef) []
+        metas <- listSessions paths
+        map smMachine metas `shouldBe` [Nothing]
 
   describe "resolveRepoUrl" $ do
     let repos =
@@ -292,40 +380,61 @@ spec = describe "Seal.Command.New" $ do
           modifyIORef' ref ((url, mBranch) :)
           pure (Right "cloned")
 
-    it "passes Just \"dev\" to the seam for -r <url> -b dev" $ do
-      paths <- tempSealPaths
-      callsRef <- newIORef ([] :: [(Text, Maybe Text)])
-      sentRef  <- newIORef ([] :: [Text])
-      let deps = seamDeps paths newMeta (Just (recordingSeam callsRef))
-      runNewAction deps (recordingCaps sentRef)
-        ["-r", "https://github.com/foo/bar.git", "-b", "dev"]
-      calls <- readIORef callsRef
-      calls `shouldBe` [("https://github.com/foo/bar.git", Just "dev")]
-      sent <- readIORef sentRef
-      sent `shouldSatisfy` any (T.isPrefixOf "new session ")
+    it "passes Just \"dev\" to the seam for -r <url> -b dev" $
+      withTempSealPaths $ \paths -> do
+        callsRef <- newIORef ([] :: [(Text, Maybe Text)])
+        sentRef  <- newIORef ([] :: [Text])
+        let deps = seamDeps paths newMeta (Just (recordingSeam callsRef))
+        runNewAction deps (recordingCaps sentRef)
+          ["-r", "https://github.com/foo/bar.git", "-b", "dev"]
+        calls <- readIORef callsRef
+        calls `shouldBe` [("https://github.com/foo/bar.git", Just "dev")]
+        sent <- readIORef sentRef
+        sent `shouldSatisfy` any (T.isPrefixOf "new session ")
 
-    it "passes Nothing to the seam for -r <url> with no -b (default branch)" $ do
-      paths <- tempSealPaths
-      callsRef <- newIORef ([] :: [(Text, Maybe Text)])
-      sentRef  <- newIORef ([] :: [Text])
-      let deps = seamDeps paths newMeta (Just (recordingSeam callsRef))
-      runNewAction deps (recordingCaps sentRef) ["-r", "seal"]
-      calls <- readIORef callsRef
-      calls `shouldBe` [("seal", Nothing)]
+    it "passes Nothing to the seam for -r <url> with no -b (default branch)" $
+      withTempSealPaths $ \paths -> do
+        callsRef <- newIORef ([] :: [(Text, Maybe Text)])
+        sentRef  <- newIORef ([] :: [Text])
+        let deps = seamDeps paths newMeta (Just (recordingSeam callsRef))
+        runNewAction deps (recordingCaps sentRef) ["-r", "seal"]
+        calls <- readIORef callsRef
+        calls `shouldBe` [("seal", Nothing)]
 
-    it "does not call the seam for -b dev without -r" $ do
-      paths <- tempSealPaths
-      callsRef <- newIORef ([] :: [(Text, Maybe Text)])
-      sentRef  <- newIORef ([] :: [Text])
-      let deps = seamDeps paths newMeta (Just (recordingSeam callsRef))
-      runNewAction deps (recordingCaps sentRef) ["-b", "dev"]
-      calls <- readIORef callsRef
-      calls `shouldBe` []
-      sent <- readIORef sentRef
-      sent `shouldSatisfy` any (T.isPrefixOf "new session ")
+    it "does not call the seam for -b dev without -r" $
+      withTempSealPaths $ \paths -> do
+        callsRef <- newIORef ([] :: [(Text, Maybe Text)])
+        sentRef  <- newIORef ([] :: [Text])
+        let deps = seamDeps paths newMeta (Just (recordingSeam callsRef))
+        runNewAction deps (recordingCaps sentRef) ["-b", "dev"]
+        calls <- readIORef callsRef
+        calls `shouldBe` []
+        sent <- readIORef sentRef
+        sent `shouldSatisfy` any (T.isPrefixOf "new session ")
 
 showPO :: ParseOutcome -> String
 showPO (ParsedAction _)   = "ParsedAction"
 showPO (ParseHelp Nothing) = "ParseHelp nothing"
 showPO (ParseHelp (Just _)) = "ParseHelp just"
 showPO (ParseFailure _)   = "ParseFailure"
+
+-- | Two selectable machines plus the implicit `local` — the shape an install
+-- with @allow_localhost = true@ resolves to.
+twoMachineRegistry :: MachineRegistry
+twoMachineRegistry = MachineRegistry
+  { regMachines = Map.fromList
+      [ (machineName "alpha", MtLocal), (localMachineName, MtLocal) ]
+  , regRejected = Map.empty
+  , regDefault  = Just (machineName "alpha")
+  , regWarnings = []
+  }
+
+-- | The same machines with @allow_localhost = false@: no `local` entry.
+noLocalRegistry :: MachineRegistry
+noLocalRegistry = twoMachineRegistry
+  { regMachines = Map.fromList [ (machineName "alpha", MtLocal) ] }
+
+machineName :: Text -> MachineName
+machineName t = case mkMachineName t of
+  Right n -> n
+  Left e  -> error ("fixture: mkMachineName " <> T.unpack t <> ": " <> T.unpack e)

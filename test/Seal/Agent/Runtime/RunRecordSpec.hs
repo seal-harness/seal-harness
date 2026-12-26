@@ -44,6 +44,7 @@ mkSampleResult sid = ChildResult
   , crFilesRead = []
   , crFilesWritten = []
   , crChildSession = Just sampleChildSid
+  , crProvider = Nothing
   }
 
 spec :: Spec

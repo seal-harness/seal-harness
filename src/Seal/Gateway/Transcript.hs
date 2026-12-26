@@ -19,11 +19,12 @@ module Seal.Gateway.Transcript
   , renderServerTiming
   , setEncodeMs
   , firstUserMessageSnippet
-  , lastUserMessageAt
   , firstUserMessageSnippetFast
-  , lastUserMessageAtFast
+  , sessionEntryFactsFast
+  , SessionEntryFacts (..)
   , showIso
   , reconEntryToFrontend
+  , reconEntriesToFrontend
   , teLineToFrontend
   , convLineToFrontend
   , trailingConvEntries
@@ -37,7 +38,7 @@ import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Debug.Trace (trace)
@@ -50,14 +51,18 @@ import System.Directory (doesFileExist)
 import System.Posix.Process (getProcessID)
 import System.Process (readProcess)
 
+import Katip (Severity (DebugS), ls)
+import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
-  (SealPaths, sessionConversationPath, sessionConversationIndexPath
-  , sessionEntriesPath, sessionTranscriptPath)
+  (SealPaths, sessionConversationPath
+  , sessionEntriesPath, sessionTranscriptPath
+  , SessionTranscriptFiles (..), sessionTranscriptDir)
 import Seal.Core.Types (SessionId)
-import Seal.Providers.Class (ContentBlock (..), Message (..), Role (..))
+import Seal.Providers.Class (ContentBlock (..), Message (..), Role (..), Usage (..))
 import Seal.Transcript.ConvIndex
   (convLineCount, ensureIndex, readConvLinesRaw)
 import Seal.Transcript.Entries (EntryRecord (..), EntryKind (..))
+import Seal.Transcript.ToolTally (ToolTally (..), sumTallies, tallyFromMeta)
 import Seal.Transcript.Reconstruct (reconstructStreaming, reconstructStreamingPage)
 import Seal.Transcript.Types (Direction (..), TranscriptEntry (..))
 import Seal.Util.StrictIO (readFileTextStrict, streamFirstMatch)
@@ -164,16 +169,6 @@ renderServerTiming t =
 setEncodeMs :: Integer -> Integer -> TranscriptTimings -> TranscriptTimings
 setEncodeMs encodeMs totalMs tt = tt { ttEncodeMs = encodeMs, ttTotalMs = totalMs }
 
--- | 'zipWith' + 'mapMaybe': apply a partial function across two lists
--- in lockstep, dropping the elements for which the function returns
--- 'Nothing'.
-zipWithMaybe :: (a -> b -> Maybe c) -> [a] -> [b] -> [c]
-zipWithMaybe _ [] _ = []
-zipWithMaybe _ _ [] = []
-zipWithMaybe f (a : as) (b : bs) = case f a b of
-  Just c  -> c : zipWithMaybe f as bs
-  Nothing -> zipWithMaybe f as bs
-
 -- | Read a session's transcript as the frontend's TranscriptEntry JSON shape.
 -- Returns @[]@ for a missing/invalid session. Discards timing information;
 -- see 'readTranscriptEntriesTimed' for the instrumented variant.
@@ -204,8 +199,13 @@ readTranscriptEntriesTimed
   :: SealPaths -> Text -> String -> SessionId -> ReadLimit -> IO ([Value], TranscriptTimings)
 readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
   tStart <- getCurrentTime
-  let legacyPath = sessionTranscriptPath paths sid
-      convPath   = sessionConversationPath paths sid
+  -- Every path below comes from ONE resolved directory, so a sub-agent's
+  -- transcript is read where it actually lives (under the parent that started
+  -- it) and its conversation index cannot point somewhere else. Resolving
+  -- once also means the fallback scan runs at most once per read.
+  SessionTranscriptFiles{ stfLegacy = legacyPath, stfConversation = convPath
+                        , stfEntries = entriesPath, stfIndex = idxPath
+                        } <- sessionTranscriptDir paths sid
   legacyExists <- doesFileExist legacyPath
   convExists   <- doesFileExist convPath
   if legacyExists
@@ -238,26 +238,26 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
       pure (limited, tt)
     else if convExists
       then do
-        entriesExist <- doesFileExist (sessionEntriesPath paths sid)
+        entriesExist <- doesFileExist entriesPath
         if entriesExist
           then do
             -- Indexed path: read entries.jsonl fully (small file), then
             -- read conversation lines on demand via the index.
             tFr2 <- getCurrentTime
-            eraw <- readFileTextStrict (sessionEntriesPath paths sid)
+            eraw <- readFileTextStrict entriesPath
             tFr3 <- getCurrentTime
             tPr2 <- getCurrentTime
             let evs = mapMaybe (A.decode . BL.fromStrict . TE.encodeUtf8)
                                (filter (not . T.null) (T.lines eraw)) :: [EntryRecord]
             tPr3 <- getCurrentTime
-            -- Ensure the conversation index exists and is current
-            let idxPath = sessionConversationIndexPath paths sid
+            -- Ensure the conversation index exists and is current. The
+            -- index lives beside the transcript, in the same resolved dir.
             rssIdx0 <- vmRSS
             tIdx0 <- getCurrentTime
             idxResult <- ensureIndex convPath idxPath
             tIdx1 <- getCurrentTime
             rssIdx1 <- vmRSS
-            putStrLn $ "[transcript] ensureIndex " <> show idxResult
+            globalLogIO DebugS $ ls $ "[transcript] ensureIndex " <> show idxResult
                      <> " (" <> show (ms tIdx0 tIdx1 :: Integer) <> "ms) rss=" <> T.unpack rssIdx0 <> " -> " <> T.unpack rssIdx1
             -- Trailing conv entries: read lines [maxConvLen..totalLines) via index
             totalLines <- convLineCount idxPath
@@ -297,7 +297,7 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
                 let start = if fromBeginning then 0 else length evs - n
                 in (, start) <$> reconstructStreamingPage convPath idxPath evs start n
               _ -> (, 0) <$> reconstructStreaming convPath idxPath evs
-            let reconFrontend = zipWithMaybe reconEntryToFrontend [reconStartIdx..] reconstructed
+            let reconFrontend = reconEntriesToFrontend reconStartIdx reconstructed
             -- Read trailing conv lines. For ReadLastN, read the LAST
             -- trailingLimit lines (most recent). For ReadFirstN, read the
             -- FIRST trailingLimit lines (earliest, right after the entries).
@@ -308,21 +308,21 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
               then do
                 let readStart = maxConvLen + trailingStart
                     readEnd = maxConvLen + min trailingCount (trailingStart + trailingLimit)
-                putStrLn $ "[transcript] trailing-read readStart=" <> show readStart <> " readEnd=" <> show readEnd <> " (convLines " <> show readStart <> ".." <> show (readEnd - 1) <> ")"
+                globalLogIO DebugS $ ls $ "[transcript] trailing-read readStart=" <> show readStart <> " readEnd=" <> show readEnd <> " (convLines " <> show readStart <> ".." <> show (readEnd - 1) <> ")"
                 eTrailingVals <- readConvLinesRaw convPath idxPath readStart readEnd
                 let trailingVals = case eTrailingVals of
                       Right vs -> vs
                       Left err -> trace ("[transcript] trailing-read ERROR: " <> T.unpack err) []
-                putStrLn $ "[transcript] trailing-read got " <> show (length trailingVals) <> " values"
+                globalLogIO DebugS $ ls $ "[transcript] trailing-read got " <> show (length trailingVals) <> " values"
                 pure (trailingConvEntries model fallbackTs (maxConvLen + trailingStart) trailingVals)
               else do
-                putStrLn $ "[transcript] trailing-read SKIPPED trailingCount=" <> show trailingCount <> " trailingLimit=" <> show trailingLimit
+                globalLogIO DebugS $ ls $ "[transcript] trailing-read SKIPPED trailingCount=" <> show trailingCount <> " trailingLimit=" <> show trailingLimit
                 pure []
             let frontend = reconFrontend <> trailing
             rssRecon1 <- vmRSS
             tRc1 <- getCurrentTime
             tEnd <- getCurrentTime
-            putStrLn $ "[transcript] conv+entries sid=" <> show sid
+            globalLogIO DebugS $ ls $ "[transcript] conv+entries sid=" <> show sid
                      <> " evs=" <> show (length evs)
                      <> " totalLines=" <> show totalLines
                      <> " maxConvLen=" <> show maxConvLen
@@ -349,7 +349,6 @@ readTranscriptEntriesTimed paths model fallbackTs sid rlim = do
           else do
             -- Conv-only path: no entries.jsonl. Use the index to read
             -- conversation lines in batches instead of the full file.
-            let idxPath = sessionConversationIndexPath paths sid
             _ <- ensureIndex convPath idxPath
             totalLines <- convLineCount idxPath
             -- Apply limit: read only the needed lines.
@@ -627,6 +626,18 @@ cbToFrontend blk =
          , "content"     .= toolResultPartsToFrontend (KeyMap.lookup (k "parts") bo)
          , "is_error"    .= fromMaybe False (lookupB "isError" bo)
          ]
+       -- An attachment shows as its kind (@image@ or @file@) with what the
+       -- app needs to show or fetch it; never its bytes.
+       Just "CbAttachment" -> case KeyMap.lookup (k "attachment") bo of
+         Just (A.Object ao) -> object
+           [ "type"         .= fromMaybe "file" (lookupT "kind" ao)
+           , "attachmentId" .= fromMaybe "" (lookupT "attachmentId" ao)
+           , "name"         .= fromMaybe "" (lookupT "name" ao)
+           , "mediaType"    .= fromMaybe "" (lookupT "mediaType" ao)
+           , "path"         .= fromMaybe "" (lookupT "path" ao)
+           , "size"         .= fromMaybe A.Null (KeyMap.lookup (k "size") ao)
+           ]
+         _ -> fallback
        _ -> fallback
   where
      fallback = object ["type" .= ("text" :: Text), "text" .= TE.decodeUtf8 (BL.toStrict (A.encode blk))]
@@ -699,6 +710,16 @@ isUserSurfacingOp o =
         _               -> False
     _ -> False
 
+-- | Predicate: does a harness payload carry a command note — a @\/model
+-- use@ change (@modelChange@) or a @\/stop@ (@stopNote@), as a non-null
+-- object?
+isCommandNote :: KeyMap.KeyMap Value -> Bool
+isCommandNote o = any isObjectAt ["modelChange", "stopNote"]
+  where
+    isObjectAt key = case KeyMap.lookup (Key.fromText key) o of
+      Just (Object _) -> True
+      _               -> False
+
 -- | Predicate: does a harness payload's @input.action@ equal @"load"@?
 -- Used to distinguish the user-surfacing skill-load action of
 -- @SKILL_MANAGE@ from its other actions (write/list/delete).
@@ -727,7 +748,15 @@ reconEntryToFrontend idx te =
     -- surrounding user/assistant bubbles).
     A.Object o
       | KeyMap.member (Key.fromText "harness") o,
+        -- GATE 2 of 4: turn-failure entries always surface. They carry no
+        -- @op@ key, so 'isUserSurfacingOp' would drop them before the UI
+        -- ever sees them. Keyed on @failure@ (the payload field) rather than
+        -- @harness@, because gate 3 hardcodes @harness@ to null below.
+        not (KeyMap.member (Key.fromText "failure") o),
+        not (KeyMap.member (Key.fromText "sessionNotice") o),
         not (KeyMap.member (Key.fromText "approval") o),
+        -- A @\/model use@ or @\/stop@ note always surfaces as its own small row.
+        not (isCommandNote o),
         not (isUserSurfacingOp o) -> Nothing
     payloadVal -> Just $
       let dirStr = case teDirection te of
@@ -756,6 +785,13 @@ reconEntryToFrontend idx te =
           mInternal = case Map.lookup "internal" (teMeta te) of
             Just (A.Bool b) -> Just b
             _               -> Nothing
+          -- The model call a response came from, and its turn: the same
+          -- ids the live stream's frames carried, so a client replaces
+          -- its preview with this entry; and how a response ended.
+          -- Absent on older entries.
+          metaText key = case Map.lookup key (teMeta te) of
+            Just (A.String t) -> Just t
+            _                 -> Nothing
       in object
          [ "id"        .= entryId
          , "timestamp" .= T.pack (showIso (teTimestamp te))
@@ -787,12 +823,115 @@ reconEntryToFrontend idx te =
          , "channel"   .= mChannel
          , "userId"    .= mUserId
         , "internal"  .= mInternal
+         , "responseId" .= metaText "responseId"
+         , "turnId"    .= metaText "turnId"
+         , "outcome"   .= metaText "outcome"
          -- The `raw` field carries the full rewritten payload with tool
          -- input_schemas preserved, so the frontend's "View raw JSON"
          -- modal shows the verbatim schemas the LLM was sent. The legacy
          -- path (teLineToFrontend) still ships the verbatim on-disk line.
          , "raw"       .= TE.decodeUtf8 (BL.toStrict (A.encode rawJson))
          ]
+
+-- | 'reconEntryToFrontend' over a whole list, folding the machine each
+-- untrusted call ran on onto the REQUEST entry that follows it (issue #477).
+--
+-- The gateway records the machine on an EKHarness entry (see
+-- 'Seal.Transcript.Reconstruct.harnessPayload'), but those entries are dropped
+-- before the browser sees them unless they are user-surfacing. The machine is
+-- therefore attached to the request entry that carries the tool_results, keyed
+-- by the tool-call id — so the frontend can pair each with the tool_use block
+-- that asked for it, regardless of transcript order.
+--
+-- The map is CLEARED after each attach: tool-call ids are synthesised per
+-- response ('call_xml_N') and repeat across turns, so a stale entry would
+-- name the wrong machine for a later call.
+reconEntriesToFrontend :: Int -> [TranscriptEntry] -> [A.Value]
+reconEntriesToFrontend startIdx tes = go Map.empty (zip [startIdx ..] tes)
+  where
+    go _ [] = []
+    go pending ((idx, te) : rest) =
+      let pending1 = case machineOfHarness te of
+            Just (cid, name, ran) ->
+              Map.insert cid (A.object [ "name" .= name, "ran" .= ran ]) pending
+            Nothing -> pending
+      in case reconEntryToFrontend idx te of
+           Nothing -> go pending1 rest
+           Just v
+             -- A harness invocation CONTRIBUTES but never RECEIVES: a
+             -- user-surfacing harness row (SETUP_REPO, SKILL_LOAD) is itself a
+             -- Request entry, and must not be handed a machine map meant for
+             -- the transcript entry that follows it.
+             | isHarnessPayload te -> v : go pending1 rest
+             -- The machine rides on the request entry that carries the
+             -- tool_results, and the map is then CLEARED: tool-call ids are
+             -- synthesised per response and repeat across turns.
+             | teDirection te == Request,
+               let mine = Map.filterWithKey (\cid _ -> cid `Set.member` resultIds te) pending1,
+               not (Map.null mine) ->
+                 withMachines mine v : go Map.empty rest
+             -- A request that answers none of the pending calls (a turn cut
+             -- short after its response: Loop writes no following request)
+             -- still clears them, so a machine can never ride onto a later
+             -- turn's request that happens to reuse a call id.
+             | teDirection te == Request, not (Map.null pending1) ->
+                 v : go Map.empty rest
+             | otherwise -> v : go pending1 rest
+
+    isHarnessPayload te = case tePayload te of
+      A.Object o -> KeyMap.member (Key.fromText "harness") o
+      _          -> False
+
+    -- The tool_use ids this request entry carries a tool_result for. The
+    -- machines map is filtered to these, so a pending entry can only ride on
+    -- the request that actually answers it.
+    --
+    -- NOTE the shape: @tePayload@ is the ON-DISK encoding (aeson's generic
+    -- tagged form, @{"tag":"CbToolResult","forId":"c1"}@). The anthropic
+    -- @tool_result@/@tool_use_id@ shape is produced later, inside
+    -- 'reconEntryToFrontend' by 'cbToFrontend', so it must not be matched here.
+    resultIds te = case tePayload te of
+      A.Object o ->
+        case KeyMap.lookup (Key.fromText "messages") o of
+          Just (A.Array msgs) -> Set.fromList (concatMap blockIds (V.toList msgs))
+          _                   -> Set.empty
+      _ -> Set.empty
+
+    blockIds (A.Object m) =
+      case KeyMap.lookup (Key.fromText "content") m of
+        Just (A.Array bs) -> concatMap resultId (V.toList bs)
+        _                 -> []
+    blockIds _ = []
+
+    resultId (A.Object b)
+      | KeyMap.lookup (Key.fromText "tag") b == Just (A.String "CbToolResult"),
+        Just (A.String i) <- KeyMap.lookup (Key.fromText "forId") b = [i]
+    resultId _ = []
+
+    withMachines m v = case v of
+      A.Object o ->
+        let km = KeyMap.fromList [ (Key.fromText cid, fate) | (cid, fate) <- Map.toList m ]
+        in A.Object (KeyMap.insert (Key.fromText "machines") (A.Object km) o)
+      other -> other
+
+-- | The machine a harness entry records, if it carries a call id and a
+-- machine name. @ran@ is False when the dispatcher recorded a resolution
+-- failure (meta.error == "machine"), in which case the name is the one the
+-- model ASKED for rather than one it ran on.
+machineOfHarness :: TranscriptEntry -> Maybe (Text, Text, Bool)
+machineOfHarness te =
+  case tePayload te of
+    A.Object o
+      | KeyMap.member (Key.fromText "harness") o,
+        Just (A.String cid) <- KeyMap.lookup (Key.fromText "callId") o,
+        Just (A.String nm)  <- KeyMap.lookup (Key.fromText "machine") o ->
+          -- @error@ is written into erMeta by the dispatcher and reaches us
+          -- as teMeta; harnessPayload does not project it into the payload.
+          let ran = case Map.lookup "error" (teMeta te) of
+                      Just (A.String "machine") -> False
+                      _                         -> True
+          in Just (cid, nm, ran)
+    _ -> Nothing
 
 -- | Rewrite a reconstructed payload 'Value' from GHC-Generics
 -- 'TaggedObject' encoding to the Anthropic-style JSON the frontend parses.
@@ -859,6 +998,14 @@ rewritePayload preserveSchemas val dir =
                <> passthrough (k "toolChoice")
                <> passthrough (k "maxTokens")
                <> passthrough (k "approval")
+               <> passthrough (k "compaction")
+               -- GATE 4 of 4: pass the failure payload through. Without
+               -- this the entry survives the filter and arrives with an
+               -- empty payload -- the row renders, but blank.
+               <> passthrough (k "failure")
+               <> passthrough (k "sessionNotice")
+               <> passthrough (k "modelChange")
+               <> passthrough (k "stopNote")
                <> passthrough (k "op")
                -- Harness/opcode-invocation entries (EKHarness) carry the
                -- opcode's input + result under these keys (see
@@ -942,47 +1089,10 @@ showIso = formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%S%3QZ"
 
 -- | The ISO timestamp of the most recent @request@-direction entry in a
 -- session's transcript (the last time the USER sent a message), or 'Nothing'
--- when the session has no transcript or no user message. Used by the sidebar
--- to sort tabs by last-user-message time (oldest first within each status
--- bucket). Reads the same transcript paths as 'firstUserMessageSnippet';
--- returns the timestamp as an ISO string (matching the frontend's
--- TranscriptEntry.timestamp shape).
-lastUserMessageAt :: SealPaths -> SessionId -> IO (Maybe Text)
-lastUserMessageAt paths sid = do
-  -- model + fallbackTs are only used for synthesized conversation.jsonl
-  -- entries that lack an entries.jsonl sidecar; the empty model + a
-  -- neutral fallback keep that path consistent without affecting the
-  -- entries.jsonl path (which carries real timestamps).
-  entries <- readTranscriptEntries paths "" "" sid
-  pure (lastRequestTimestamp entries)
-  where
-    -- Walk the frontend-shaped entries in reverse, return the first
-    -- (i.e. most recent) @request@-direction entry's timestamp.
-    lastRequestTimestamp :: [A.Value] -> Maybe Text
-    lastRequestTimestamp vals =
-      case reverse vals of
-        [] -> Nothing
-        xs -> go xs
-      where
-        k = Key.fromText
-        isBlank (A.String t) = T.null t
-        isBlank _ = True
-        go [] = Nothing
-        go (v : rest) =
-          case v of
-            A.Object o ->
-              case ( KeyMap.lookup (k "direction") o
-                   , KeyMap.lookup (k "timestamp") o ) of
-                (Just (A.String d), Just (A.String t))
-                  | d == "request" && not (isBlank (A.String t)) -> Just t
-                _ -> go rest
-            _ -> go rest
-
-
 -- ── Fast variants for buildListsSnapshot ───────────────────────────────
 --
 -- These functions avoid the full transcript read + parse + reconstruction
--- that 'firstUserMessageSnippet' and 'lastUserMessageAt' perform. They are
+-- that 'firstUserMessageSnippet' performs. They are
 -- used by 'buildListsSnapshot' which calls them for EVERY session (704+
 -- sessions × 2.7MB avg transcript = ~2GB of I/O on every call with the
 -- slow versions). 'firstUserMessageSnippetFast' goes further: it streams
@@ -1022,21 +1132,109 @@ firstUserMessageSnippetFast paths sid = do
             _ -> Nothing
         _ -> Nothing
 
--- | Fast variant of 'lastUserMessageAt': reads only 'entries.jsonl' (avg
--- ~128KB, vs 2.7MB for conversation.jsonl) and finds the last
--- 'EKRequest' entry's timestamp. Returns 'Nothing' when 'entries.jsonl'
--- doesn't exist (the frontend falls back to @smLastActive@ for sorting).
--- This avoids the full 'readTranscriptEntries' call which reads BOTH
--- files, parses everything, and reconstructs entries.
-lastUserMessageAtFast :: SealPaths -> SessionId -> IO (Maybe Text)
-lastUserMessageAtFast paths sid = do
+-- | The per-session facts derived from @entries.jsonl@ in ONE parse. Kept as
+-- one type so adding a fact never costs another read of the file (see
+-- 'sessionEntryFactsFast').
+data SessionEntryFacts = SessionEntryFacts
+  { sefLastUserMessageAt :: Maybe Text
+    -- ^ Timestamp of the last 'EKRequest' (sidebar sort order).
+  , sefTokensUsed        :: Maybe Int
+    -- ^ Context occupancy of the most recent completed response:
+    -- @input + output@ of the last 'EKResponse' that reported non-zero usage.
+    -- 'Nothing' when no response ever reported usage.
+  , sefLastEntryAt       :: Maybe UTCTime
+    -- ^ Time of the newest entry of any kind: when the session last did
+    -- something.
+  , sefNewestEntry       :: Maybe (Text, UTCTime)
+    -- ^ The newest message entry, by the id the transcript gives it and its
+    -- time: a request, a response or a turn failure. Tool steps don't count,
+    -- since most of them are not shown.
+  , sefTokensTotal       :: Maybe Int
+    -- ^ The session's total: @input + output@ summed over every response
+    -- that reported usage. 'Nothing' when none did.
+  , sefToolCalls         :: Maybe ToolTally
+    -- ^ The session's tool calls: every entry's recorded tally summed, over
+    -- the whole session. 'Nothing' when no entry carries one (a session from
+    -- before the tally existed, or one that has run no tool).
+  } deriving stock (Eq, Show)
+
+-- | Read the session's @entries.jsonl@ ONCE and derive both per-session facts.
+--
+-- This file is payload-free by design (avg ~128KB, vs 2.7MB for
+-- @conversation.jsonl@) and its 'EntryRecord.erUsage' carries the provider's
+-- reported token counts for each response. Deriving the token count here — from
+-- the whole session rather than from whatever chunk window a client happens to
+-- have loaded — is what makes the status-bar count independent of scrolling.
+--
+-- 'Nothing' fields when @entries.jsonl@ is absent (a brand-new session, or a
+-- legacy @transcript.jsonl@-only one).
+sessionEntryFactsFast :: SealPaths -> SessionId -> IO SessionEntryFacts
+sessionEntryFactsFast paths sid = do
   let entriesPath = sessionEntriesPath paths sid
   entriesExist <- doesFileExist entriesPath
   if not entriesExist
-    then pure Nothing
+    then pure (SessionEntryFacts Nothing Nothing Nothing Nothing Nothing Nothing)
     else do
       raw <- readFileTextStrict entriesPath
-      pure (lastRequestTs (parseEntryRecordsLazy raw))
+      let es = parseEntryRecordsLazy raw
+      pure SessionEntryFacts
+        { sefLastUserMessageAt = lastRequestTs es
+        , sefTokensUsed        = lastNonZeroUsageTokens es
+        , sefLastEntryAt       = erTimestamp <$> listToMaybe (reverse es)
+        , sefNewestEntry       = newestMessageEntry es
+        , sefTokensTotal       = totalUsageTokens es
+        , sefToolCalls         = sessionToolCalls es
+        }
+
+-- | The session's tool-call tally: every entry's recorded tally summed.
+-- 'Nothing' when no entry carries one. A malformed value on one entry simply
+-- contributes nothing (see 'tallyFromMeta'), so one damaged line cannot fail
+-- the whole session listing.
+sessionToolCalls :: [EntryRecord] -> Maybe ToolTally
+sessionToolCalls es =
+  sumTallies [ t | e <- es, Just t <- [tallyFromMeta (erMeta e)] ]
+
+-- | @input + output@ summed over every response that reported usage;
+-- 'Nothing' when the sum is zero (no response reported a measurement).
+totalUsageTokens :: [EntryRecord] -> Maybe Int
+totalUsageTokens es =
+  let total = sum [ uIn + uOut | e <- es, erKind e == EKResponse, Just (Usage uIn uOut) <- [erUsage e] ]
+  in if total > 0 then Just total else Nothing
+
+-- | The id and time of the newest request, response or turn-failure entry.
+-- An entry with an empty id is named by its position, as
+-- 'reconEntryToFrontend' names it.
+newestMessageEntry :: [EntryRecord] -> Maybe (Text, UTCTime)
+newestMessageEntry es =
+  listToMaybe
+    [ (if T.null (erId e) then T.pack (show i) else erId e, erTimestamp e)
+    | (i, e) <- reverse (zip [0 :: Int ..] es)
+    , isMessage e
+    ]
+  where
+    isMessage e = case erKind e of
+      EKRequest -> True
+      EKResponse -> True
+      EKHarness -> Map.member "failure" (erMeta e)
+      EKCompaction -> False
+
+-- | Walk the entry list and return @input + output@ for the most recent
+-- 'EKResponse' whose usage was non-zero.
+--
+-- Zero usage is NOT a measurement: the local Ollama path emits @Usage 0 0@ when
+-- a stream ends without a usage frame ('Seal.Providers.Ollama'), so a zero must
+-- fall through to the previous real measurement rather than reporting that the
+-- session's context is empty.
+lastNonZeroUsageTokens :: [EntryRecord] -> Maybe Int
+lastNonZeroUsageTokens = go Nothing
+  where
+    go acc [] = acc
+    go acc (e : es) = case erKind e of
+      EKResponse -> case erUsage e of
+        Just (Usage uIn uOut)
+          | uIn + uOut > 0 -> go (Just (uIn + uOut)) es
+        _ -> go acc es
+      _ -> go acc es
 
 -- ── internals ──────────────────────────────────────────────────────────
 

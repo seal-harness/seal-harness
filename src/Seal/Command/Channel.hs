@@ -55,6 +55,7 @@ import System.Process
     withCreateProcess )
 
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
+import Seal.Handles.AskReply (AskKind (..))
 import Seal.Command.Spec
   ( Availability (..), CommandAction (..), CommandGroup (..), commandAction
   , CommandName (..), CommandSpec (..) )
@@ -246,7 +247,7 @@ signalSetupCmd rt = commandAction $ \caps -> do
         , ""
         , "Note: Option 2 will take over the number from any existing Signal registration."
         ]
-      choice <- T.strip <$> ccPrompt caps (AskPrompt "Choice [1]: " [])
+      choice <- T.strip <$> ccPrompt caps (AskPrompt "Choice [1]: " [] AkAskHuman)
       let effectiveChoice = if T.null choice then "1" else choice
       case effectiveChoice of
         "1" -> signalLinkFlow rt caps
@@ -297,7 +298,7 @@ signalLinkFlow rt caps = linkAttempt (3 :: Int)
 -- required), then @verify@.
 signalRegisterFlow :: ChannelRuntime -> ChannelCaps -> IO ()
 signalRegisterFlow rt caps = do
-  phoneNumber <- T.strip <$> ccPrompt caps (AskPrompt "Phone number (E.164 format, e.g. +15555550123): " [])
+  phoneNumber <- T.strip <$> ccPrompt caps (AskPrompt "Phone number (E.164 format, e.g. +15555550123): " [] AkAskHuman)
   if T.null phoneNumber || not ("+" `T.isPrefixOf` phoneNumber)
     then ccSend caps "Invalid phone number. Must start with + (E.164 format)."
     else signalRegister rt caps phoneNumber Nothing
@@ -321,7 +322,7 @@ signalRegister rt caps phoneNumber mCaptcha = do
         , "4. Click \"Open Signal\" \x2014 find the signalcaptcha:// URL in the Network tab"
         , "5. Copy and paste the full URL here (starts with signalcaptcha://)"
         ]
-      captchaInput <- T.strip <$> ccPrompt caps (AskPrompt "Captcha token: " [])
+      captchaInput <- T.strip <$> ccPrompt caps (AskPrompt "Captcha token: " [] AkAskHuman)
       let token = T.strip (T.replace "signalcaptcha://" "" captchaInput)
       if T.null token
         then ccSend caps "No captcha provided. Setup cancelled."
@@ -332,7 +333,7 @@ signalRegister rt caps phoneNumber mCaptcha = do
 signalVerify :: ChannelRuntime -> ChannelCaps -> Text -> IO ()
 signalVerify rt caps phoneNumber = do
   ccSend caps "Verification code sent! Check your SMS."
-  code <- T.strip <$> ccPrompt caps (AskPrompt "Verification code: " [])
+  code <- T.strip <$> ccPrompt caps (AskPrompt "Verification code: " [] AkAskHuman)
   result <- scVerify (crSignalCli rt) phoneNumber code
   case result of
     VerifyOk -> do
@@ -347,13 +348,13 @@ detectAndWriteSignalConfig rt caps = do
   result <- scListAccounts (crSignalCli rt)
   case result of
     AccountsFailed _ -> do
-      phoneNumber <- T.strip <$> ccPrompt caps (AskPrompt "What phone number was linked? (E.164 format): " [])
+      phoneNumber <- T.strip <$> ccPrompt caps (AskPrompt "What phone number was linked? (E.164 format): " [] AkAskHuman)
       writeSignalConfig rt caps phoneNumber
     AccountsFound (phone : _) -> do
       ccSend caps ("Detected account: " <> phone)
       writeSignalConfig rt caps phone
     AccountsFound [] -> do
-      phoneNumber <- T.strip <$> ccPrompt caps (AskPrompt "Could not detect account. Phone number (E.164 format): " [])
+      phoneNumber <- T.strip <$> ccPrompt caps (AskPrompt "Could not detect account. Phone number (E.164 format): " [] AkAskHuman)
       writeSignalConfig rt caps phoneNumber
 
 -- | Write the @[signal]@ section into @config.toml@ and confirm. Preserves
@@ -461,7 +462,7 @@ telegramSetupCmd rt = commandAction $ \caps -> do
     , "  2. Send /newbot and follow the prompts"
     , "  3. Copy the token it gives you (looks like 123456:ABC-DEF...)"
     ]
-  tokenInput <- T.strip <$> ccPrompt caps (AskPrompt "Bot token: " [])
+  tokenInput <- T.strip <$> ccPrompt caps (AskPrompt "Bot token: " [] AkAskHuman)
   case mkTelegramToken tokenInput of
     Left err -> ccSend caps ("Invalid token: " <> err)
     Right token -> do

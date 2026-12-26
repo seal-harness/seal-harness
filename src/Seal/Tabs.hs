@@ -14,15 +14,20 @@ module Seal.Tabs
   , rebindTabH
   , focusTabH
   , ensureTabForSession
+  , ensureTabUnlessClosed
+  , closeTabForSession
   ) where
 
 import Control.Concurrent.STM (TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Exception (SomeException, catch)
 import Data.Text (Text)
 import Data.Text qualified as T
+import System.Directory (doesFileExist)
 
 import Katip (Severity (..), ls)
+import Seal.Config.Paths (SealPaths, sessionArchivedMarkerPath)
 import Seal.Core.Types (SessionId, sessionIdText)
+import Seal.Session.Mark (markAllowsTab, readSessionMark)
 import Seal.Handles.Tab (TabIndex, TabKind)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Tabs.Persist (saveTabList)
@@ -147,7 +152,7 @@ persistIf h r = do
 -- the given kind at the lowest free slot. Sources the 'SessionId' only from
 -- server-validated contexts (the caller passes @smId meta@ from a
 -- 'SessionMeta' loaded by 'loadSessionMeta' / minted by 'newSession' — never
--- a raw client string). Failure (@Left "tab list full (36 slots)"@ or
+-- a raw client string). Failure (@Left "tab list full (… slots)"@ or
 -- @Left "tab ref already bound"@ from a concurrent insert) is logged to
 -- stderr (ids + error only — no session content) and does NOT propagate;
 -- the tab is a UI affordance, not a correctness requirement. Shared by the
@@ -163,3 +168,34 @@ ensureTabForSession tabsH kind sid = do
       case r of
         Left e -> globalLogIO WarningS ("[auto-tab] could not insert tab for " <> ls (sessionIdText sid) <> ": " <> ls e)
         Right _ -> pure ()
+-- | 'ensureTabForSession', except that a closed session gets no tab: archived,
+-- or marked @on_hold@ / @done@ / @abandoned@. Both markers are read now, not
+-- taken from a meta loaded when the turn began, so a session archived or
+-- filed while its turn ran stays closed when the turn ends.
+--
+-- Choosing a mark closes the session's tab; this is what keeps it closed when
+-- something later tries to grant the tab back (a background turn finishing).
+-- An absent or unreadable mark file allows the tab: no mark means nothing to
+-- respect, and an odd file must never silently stop every auto-tab.
+ensureTabUnlessClosed :: SealPaths -> TabsHandle -> TabKind -> SessionId -> IO ()
+ensureTabUnlessClosed paths tabsH kind sid = do
+  archived <- doesFileExist (sessionArchivedMarkerPath paths sid)
+  mark <- readSessionMark paths sid
+  if archived || not (markAllowsTab mark)
+    then pure ()
+    else ensureTabForSession tabsH kind sid
+
+-- | Close the tab bound to @sid@, if there is one (compacts; I1). 'True'
+-- when a tab was closed. Persists on success.
+closeTabForSession :: TabsHandle -> SessionId -> IO Bool
+closeTabForSession h sid = do
+  r <- atomically $ do
+    let tv = thVar h
+    tl <- readTVar tv
+    case [ tIndex t | t <- tlTabs tl, tRef t == BoundSession sid ] of
+      [] -> pure (Left ())
+      (idx : _) -> case removeTab tl idx of
+        Left _ -> pure (Left ())
+        Right tl' -> writeTVar tv tl' >> pure (Right ())
+  _ <- persistIf h r
+  pure (either (const False) (const True) r)

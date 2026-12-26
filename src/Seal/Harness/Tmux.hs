@@ -34,12 +34,8 @@ module Seal.Harness.Tmux
   , sendToWindowNamed
   , captureWindowNamed
   , stopHarnessWindowNamed
-  , renameWindowNamed
   , readMarkers
   , setWindowMarker
-  , clearWindowMarker
-  , setRemainOnExit
-  , checkTmuxCapabilities
   ) where
 
 import Control.Exception (IOException, try)
@@ -244,11 +240,6 @@ stopHarnessWindowNamed :: TmuxRunner -> TmuxIdent -> IO (Either HarnessError ())
 stopHarnessWindowNamed runner target =
   runVoid runner (killWindowNamedArgs target)
 
--- | Rename a window.
-renameWindowNamed :: TmuxRunner -> TmuxIdent -> TmuxIdent -> IO (Either HarnessError ())
-renameWindowNamed runner target newName =
-  runVoid runner (renameWindowNamedArgs target newName)
-
 -- | Read the tmux user options (markers) for a window.
 -- @show-options -t <target>@ → parse @@"key" "value"@ lines into a map.
 readMarkers :: TmuxRunner -> TmuxIdent -> IO (Either HarnessError (Map Text Text))
@@ -275,25 +266,6 @@ parseMarkers = Map.fromList . mapMaybe parseLine . T.lines
 setWindowMarker :: TmuxRunner -> TmuxIdent -> Text -> Text -> IO (Either HarnessError ())
 setWindowMarker runner target marker value =
   runVoid runner (setWindowMarkerArgs target marker value)
-
--- | Clear a tmux user option.
-clearWindowMarker :: TmuxRunner -> TmuxIdent -> Text -> IO (Either HarnessError ())
-clearWindowMarker runner target marker =
-  runVoid runner (clearWindowMarkerArgs target marker)
-
--- | Set remain-on-exit on a window.
-setRemainOnExit :: TmuxRunner -> TmuxIdent -> IO (Either HarnessError ())
-setRemainOnExit runner target =
-  runVoid runner (setRemainOnExitArgs target)
-
--- | Probe tmux capabilities: @seal_id marker support + pane_dead. Returns
--- 'False' if tmux is too old (the show-options call fails).
-checkTmuxCapabilities :: TmuxRunner -> IO Bool
-checkTmuxCapabilities runner = do
-  r <- runTmux runner ["show-options", "-g"]
-  case r of
-    Right _ -> pure True
-    Left _  -> pure False
 
 -- | A fromMaybe that's imported here to avoid an extra import line.
 fromMaybe :: a -> Maybe a -> a

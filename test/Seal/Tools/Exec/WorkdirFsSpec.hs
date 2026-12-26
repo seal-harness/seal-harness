@@ -21,7 +21,7 @@ import Seal.Security.Path (WorkspaceRoot (..), mkSafePathRemote, getSafePath)
 import Seal.TestHelpers.FixtureRepo (stubCloneDeps)
 import Seal.Tools.Exec.Remote (RemoteRunner (..))
 import Seal.Tools.Exec.Types
-  ( ExecError (..), RemotePath, SshConfig (..), getRemotePath, mkRemotePath
+  (MachineKey (..),  ExecError (..), RemotePath, SshConfig (..), getRemotePath, mkRemotePath
   , mkSshHost, mkSshUser
   )
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
@@ -659,7 +659,7 @@ sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = rp "/srv/agent-workspace"
   }
@@ -677,9 +677,9 @@ scriptedRunner :: IORef [Text] -> [Either ExecError Text] -> IO RemoteRunner
 scriptedRunner recRef canned0 = do
   qRef <- newIORef canned0
   pure RemoteRunner
-    { runRemote = recordAndPop recRef qRef . extractCmd
-    , runRemoteStdin = \argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
-    , runRemoteEnv = \_env argv -> recordAndPop recRef qRef (extractCmd argv)
+    { runRemote = \_sink argv -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteStdin = \_sink argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteEnv = \_sink _env argv -> recordAndPop recRef qRef (extractCmd argv)
     , runRemoteStream = \_ _action -> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \_ -> pure (Right ("", False))
     }

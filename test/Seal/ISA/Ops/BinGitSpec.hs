@@ -33,6 +33,7 @@ import Seal.SourceControl.AgentRegistry (mkAgentRegistryHandle)
 import Seal.TestHelpers.FakeVault (makeFakeVaultRuntime)
 import Seal.Tools.Args (textBinArg, textBinName)
 import Seal.Tools.Exec.Types (getRemotePath)
+import Seal.Tools.Exec.Capture (ExecOutput (..), emptyCaptureResult)
 import Seal.Tools.Exec.UIO (runUIOWithEnv)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), mkRemoteUntrustedIOStub)
@@ -66,24 +67,24 @@ data RecordedExec = RecordedExec
 fakeUio :: IORef [RecordedExec] -> Text -> Text -> UntrustedIO
 fakeUio seen remoteUrl finalOutput =
   mkRemoteUntrustedIOStub
-    { uioBinExec = \bin args mCwd -> do
+    { uioBinExec = \_sink _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
             output = if binText == "git" && "config" `elem` argTexts
                         then remoteUrl
                         else finalOutput
         modifyIORef' seen (++ [RecordedExec binText argTexts (fmap getRemotePath mCwd) [] False False True])
-        pure (Right output)
-    , uioBinExecEnv = \extras bin args mCwd -> do
+        pure (Right (ExecOutput output emptyCaptureResult 0))
+    , uioBinExecEnv = \_sink extras _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [RecordedExec binText argTexts (fmap getRemotePath mCwd) extras False True False])
-        pure (Right finalOutput)
-    , uioBinExecGitEnv = \extras _mKnownHosts bin args mCwd -> do
+        pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
+    , uioBinExecGitEnv = \_sink extras _mKnownHosts _cs bin args mCwd -> do
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [RecordedExec binText argTexts (fmap getRemotePath mCwd) extras True True False])
-        pure (Right finalOutput)
+        pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
     }
 
 -- | Build a fake 'RepoRegistryHandle' that returns the given repos.
@@ -159,7 +160,7 @@ patRepo =
 
 -- | The standard op used in all tests.
 testOp :: Opcode
-testOp = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing
+testOp = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
 
 -- | The standard git fetch input.
 gitFetchInput :: Value

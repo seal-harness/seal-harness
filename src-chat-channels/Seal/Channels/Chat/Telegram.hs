@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | The Telegram chat-channel adapter. Implements 'ChatChannel' for
 -- 'TelegramChatChannel', wrapping the transport + inbox + allow-list.
--- Mirrors the Signal adapter in structure.
+-- Mirrors the Signal adapter in structure, including the inbound admission
+-- check in 'Seal.Channels.Chat.Admit'.
 module Seal.Channels.Chat.Telegram
   ( TelegramChatChannel (..)
   , withTelegramChatChannel
@@ -11,13 +12,24 @@ module Seal.Channels.Chat.Telegram
   , mkRealTelegramChatTransport
   , tgSetCommandsViaApi
   , chunkMessage
+    -- * Parsing (exported so the update shapes are testable without a bot)
+  , parseTelegramUpdate
+    -- * Attachment download (exported for the transport-level tests)
+  , tgFetchAttachment
+  , tgDownloadCapped
+  , tgDownloadCeiling
+  , TelegramOrigin
+  , mkTelegramOrigin
+  , telegramApiOrigin
+  , redactToken
   ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.STM
   (TQueue, atomically, newTQueueIO, tryReadTQueue, writeTQueue)
-import Control.Exception (bracket, SomeException, try)
+import Control.Exception (fromException, bracket, SomeException, try)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as TE
 import Data.Text qualified as T
@@ -29,23 +41,29 @@ import Seal.Channels.Chat.Class
   (ChunkUnit (..), ChatChannel (..), ProgressStyle (..), QuestionOption (..))
 import Seal.Channels.Chat.TelegramCommands
   (BotCommand, commandsPayload)
+import Seal.Channels.Chat.Admit (Admission (..), admission, describeRejection)
 import Seal.Channels.Chat.Types
-  (InboundMessage (..), ChatMessageId (..), ReceivedMessage (..))
+  (InboundMessage (..), ChatMessageId (..), ReceivedMessage (..), ReceivedAttachment (..))
 import Seal.Gateway.Types.AllowList (AllowList (..))
 import Seal.Gateway.Types.ChannelKind (ChannelKind (..))
 import Seal.Gateway.Types.MessageSource
-  (UserId, mkMessageSource, mkConversationId, mkUserId)
+  (UserId, MessageSource (..), mkMessageSource, mkConversationId, mkUserId)
 
 import Data.Aeson (Value, (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Vector qualified as V
 import Network.HTTP.Client
-  ( Manager, Request (..), httpLbs, parseRequest, requestBody, responseBody
-  , responseStatus, responseTimeoutMicro, RequestBody (RequestBodyLBS) )
+  ( HttpException (..), HttpExceptionContent (..), Manager
+  , Request (..), brReadSome, httpLbs, parseRequest, requestBody
+  , responseBody, responseStatus, responseTimeoutMicro, withResponse
+  , RequestBody (RequestBodyLBS) )
 import Network.HTTP.Types (statusCode, methodPost)
+import Network.HTTP.Types.URI (urlEncode)
 
 -- | The testability seam over the Telegram Bot API. Mirrors the existing
 -- 'Seal.Channels.Telegram.Transport.TelegramTransport' but in the
@@ -71,6 +89,13 @@ data TelegramChatTransport = TelegramChatTransport
     -- ^ Remove the inline keyboard from a message: chat id, message_id.
   , tctEditMessage :: Text -> Text -> Text -> IO Bool
     -- ^ Edit a previously sent message: chat id, message_id, new content.
+  , tctGetAttachment :: Text -> IO (Either Text BS.ByteString)
+    -- ^ Fetch one attachment's bytes by Telegram @file_id@.
+    --
+    -- The two-step @getFile@ + download lives behind this seam, so the
+    -- channel instance is a one-liner and the loop cannot observe a
+    -- half-completed fetch. The download URL embeds the bot token; see
+    -- 'tgFetchAttachment' for why nothing on this path is ever shown.
   , tctClose   :: IO ()
   }
 
@@ -141,6 +166,7 @@ mkMockTelegramChatTransport scripted = do
         , tctEditMessage = \_c mid content -> do
             modifyIORef' editRef ((mid, content) :)
             pure True
+        , tctGetAttachment = \_ -> pure (Left "no attachment transport in this mock")
         , tctClose = pure ()
         }
       getCaptured = reverse <$> readIORef capRef
@@ -151,28 +177,76 @@ mkMockTelegramChatTransport scripted = do
 -- Real transport — Telegram Bot API over HTTPS
 -- ---------------------------------------------------------------------------
 
--- | The Telegram Bot API base URL.
-telegramApiBase :: Text
-telegramApiBase = "https://api.telegram.org/bot"
+-- | A validated Telegram Bot API origin, without a trailing slash.
+--
+-- The constructor is NOT exported: a hand-built origin could smuggle a path,
+-- a query or userinfo into a URL that also carries the bot token. Use
+-- 'mkTelegramOrigin', or the production 'telegramApiOrigin'.
+newtype TelegramOrigin = TelegramOrigin Text
+  deriving stock (Eq, Show)
+
+-- | Validate an origin. Scheme-first: @http://@ or @https://@, then a
+-- non-empty @host[:port]@, and nothing else — no path, query, fragment,
+-- userinfo or trailing slash. A leading dash therefore cannot be accepted,
+-- which forecloses option injection.
+mkTelegramOrigin :: Text -> Either Text TelegramOrigin
+mkTelegramOrigin t
+  | Just rest <- T.stripPrefix "https://" t = body "https://" rest
+  | Just rest <- T.stripPrefix "http://" t = body "http://" rest
+  | otherwise = Left "telegram origin must start with http:// or https://"
+  where
+    body scheme rest
+      | T.null rest = Left ("telegram origin has no host after " <> scheme)
+      | T.any badChar rest = Left "telegram origin must be host[:port] only (no path, query, fragment or userinfo)"
+      | otherwise = case T.splitOn ":" rest of
+          [host]
+            | T.null host -> Left "telegram origin has an empty host"
+            | otherwise -> Right (TelegramOrigin (scheme <> rest))
+          [host, port]
+            | T.null host -> Left "telegram origin has an empty host"
+            | T.null port || not (T.all (\c -> c >= '0' && c <= '9') port) ->
+                Left "telegram origin port must be digits"
+            | otherwise -> Right (TelegramOrigin (scheme <> rest))
+          _ -> Left "telegram origin must be host[:port] only"
+    badChar c = c == '/' || c == '?' || c == '#' || c == '@' || c == '\\' || c <= ' '
+
+-- | The origin as text — for the one call that still takes a @Text@
+-- ('tgFetchAttachment', whose signature the existing spec pins).
+telegramOriginText :: TelegramOrigin -> Text
+telegramOriginText (TelegramOrigin t) = t
+
+-- | The Telegram Bot API origin, without a trailing slash.
+--
+-- Split out from 'telegramApiBase' so every Bot API call can take the origin
+-- as a PARAMETER: a test must be able to point that at 127.0.0.1 without a
+-- live bot. Production passes this constant.
+telegramApiOrigin :: TelegramOrigin
+telegramApiOrigin = TelegramOrigin "https://api.telegram.org"
+
+-- | The Telegram Bot API base URL for a method call.
+telegramApiBase :: TelegramOrigin -> Text
+telegramApiBase (TelegramOrigin t) = t <> "/bot"
 
 -- | Spawn the real Telegram transport: long-polls @getUpdates@ and sends
 -- via @sendMessage@. The 'Manager' is the shared TLS-configured HTTP
 -- manager from the server. The token is the validated 'TelegramToken'
 -- text. Returns 'Left' with a diagnostic if the initial @getUpdates@
 -- call fails (the bot still works on retry — this is not fatal).
-mkRealTelegramChatTransport :: Text -> Network.HTTP.Client.Manager -> IO TelegramChatTransport
-mkRealTelegramChatTransport token mgr = do
+mkRealTelegramChatTransport
+  :: TelegramOrigin -> Text -> Network.HTTP.Client.Manager -> IO TelegramChatTransport
+mkRealTelegramChatTransport origin token mgr = do
   buffer <- newTQueueIO
   offsetRef <- newIORef (0 :: Int)
   pure TelegramChatTransport
     { tctReceive = fillAndReceive buffer offsetRef
-    , tctSend = sendViaApi mgr token
-    , tctSendWithId = tgSendWithIdViaApi mgr token
-    , tctSendWithIdSilently = tgSendWithIdSilentlyViaApi mgr token
-    , tctSendWithKeyboard = tgSendWithKeyboardViaApi mgr token
-    , tctAnswerCallback = answerCallbackQueryViaApi mgr token
-    , tctEditReplyMarkup = editReplyMarkupViaApi mgr token
-    , tctEditMessage = tgEditMessageViaApi mgr token
+    , tctSend = sendViaApi mgr origin token
+    , tctSendWithId = tgSendWithIdViaApi mgr origin token
+    , tctSendWithIdSilently = tgSendWithIdSilentlyViaApi mgr origin token
+    , tctSendWithKeyboard = tgSendWithKeyboardViaApi mgr origin token
+    , tctAnswerCallback = answerCallbackQueryViaApi mgr origin token
+    , tctEditReplyMarkup = editReplyMarkupViaApi mgr origin token
+    , tctEditMessage = tgEditMessageViaApi mgr origin token
+    , tctGetAttachment = tgFetchAttachment mgr (telegramOriginText origin) token
     , tctClose = pure ()
     }
   where
@@ -182,7 +256,7 @@ mkRealTelegramChatTransport token mgr = do
         Just msg -> pure (Right msg)
         Nothing -> do
           offset <- readIORef offsetRef
-          eResult <- getUpdates mgr token offset
+          eResult <- getUpdates mgr origin token offset
           case eResult of
             Left err -> pure (Left err)
             Right (updates, rawIds) ->
@@ -253,6 +327,28 @@ instance ChatChannel TelegramChatChannel where
 
   ccLabel _ = "telegram"
 
+  -- Telegram's getFile is keyed on the file_id alone: the reply target is not
+  -- a parameter, which is why it is unused here. (Signal needs the target to
+  -- choose recipient vs groupId.) The target is still what ccSendTo uses.
+  --
+  -- This override is the whole of DoD 7. PR #446 shipped the equivalent for
+  -- Signal with the transport method implemented and the instance missing, so
+  -- the class default answered every fetch.
+  ccFetchAttachment ch _replyTo a =
+    tctGetAttachment (tccTransport ch) (raId a)
+
+  -- A channel-authored line goes to its own message's target, NOT to
+  -- 'tccLastChat'. That field is one global IORef read at send time, and an
+  -- attachment fetch takes seconds, so a sender admitted meanwhile would
+  -- receive this message's refusal (the H5 defect from #446, now reachable on
+  -- this channel because a fetch is the first slow thing between admission
+  -- and reply).
+  ccPlatformName _ = "Telegram"
+
+  ccSendTo ch target t =
+    mapM_ (tctSend (tccTransport ch) target)
+          (chunkMessage (tccChunkLimit ch) t)
+
   ccSendWithOptions ch body opts askIdPrefix = do
     mChat <- readIORef (tccLastChat ch)
     case mChat of
@@ -307,8 +403,10 @@ buildKeyboard prefix opts =
   ]
 
 -- | Run the reader thread with cleanup. Spawns a background thread that
--- loops 'tctReceive', allow-lists the sender, and pushes 'InboundMessage's
--- to 'tccInbox'. On transport close or exception, the thread exits.
+-- loops 'tctReceive', decides admission for the sender, and pushes the
+-- admitted 'InboundMessage's to 'tccInbox'. A rejected sender's message is
+-- dropped and logged, and never reaches the inbox or the reply target. On
+-- transport close or exception, the thread exits.
 -- The initial backoff (microseconds) is used for retry delays on
 -- transient errors; it doubles on each consecutive error (capped at 30s)
 -- and resets on a successful receive.
@@ -342,8 +440,11 @@ withTelegramChatChannel allow chunkLimit initialBackoff transport action =
       tctClose transport
 
 -- | The background reader: loop 'tctReceive', construct a 'MessageSource'
--- from the received conversation id + sender, update the last chat id,
--- and push to the inbox. Exits when 'tctReceive' returns 'Left'.
+-- from the received conversation id + sender, decide admission, and — only
+-- when admitted — update the last chat id and push to the inbox. The check
+-- precedes the reply-target write on purpose: a non-allow-listed sender must
+-- not be able to retarget the channel. Exits when 'tctReceive' returns
+-- 'Left'.
 -- Retries with exponential backoff on transient errors instead of dying.
 readerLoop :: TelegramChatChannel -> Int -> IO ()
 readerLoop ch initialBackoff = go initialBackoff
@@ -360,16 +461,32 @@ readerLoop ch initialBackoff = go initialBackoff
           logErr ("receive error: " <> err)
           threadDelay backoff
           go (min (backoff * 2) maxBackoff)
-        Right (Right (ReceivedMessage cid mSender replyTo body mCbData _mCbId _mCbMsgId))
-          | not (T.null body) -> do
+        Right (Right (ReceivedMessage cid mSender replyTo body mCbData _mCbId _mCbMsgId atts))
+          -- A message carrying a file is a complete message even with an
+          -- empty body: a caption-less photo is not malformed. Without the
+          -- attachment half of this guard the message is discarded before
+          -- admission, before the inbox and before the loop, and no reply is
+          -- ever sent.
+          | not (T.null body) || not (null atts) -> do
               case mkMessageSource cid Telegram (mkSender <$> mSender) mempty of
                 Right ms -> do
-                  writeIORef (tccLastChat ch) (Just replyTo)
-                  atomically (writeTQueue (tccInbox ch) (InboundMessage ms body mCbData))
+                  -- Admission control runs BEFORE the reply-target write.
+                  -- Checking after would still let a non-allow-listed sender
+                  -- win the retarget, since every send and edit reads
+                  -- 'tccLastChat' (issue #332).
+                  case admission (tccAllowList ch) (msUserId ms) of
+                    Admitted ->
+                      writeIORef (tccLastChat ch) (Just replyTo)
+                        >> atomically (writeTQueue (tccInbox ch)
+                                        (InboundMessage ms body mCbData atts replyTo))
+                    rejected ->
+                      mapM_ logRejected (describeRejection "telegram" (msUserId ms) rejected)
                 Left _ -> pure ()
               go initialBackoff
           | otherwise -> go initialBackoff
     logErr msg = hPutStrLn stderr ("[telegram] " <> T.unpack msg)
+    -- One line per rejection; the body is never logged.
+    logRejected msg = hPutStrLn stderr ("[telegram] " <> T.unpack msg)
 
 -- | Construct a 'UserId' from a sender text, best-effort.
 mkSender :: Text -> UserId
@@ -385,9 +502,9 @@ mkSender t = case mkUserId t of
 -- updates as @(update_id, ReceivedMessage)@ pairs + all raw update ids
 -- (so the caller can advance the offset even when some updates fail to
 -- parse).
-getUpdates :: Manager -> Text -> Int -> IO (Either Text ([(Int, ReceivedMessage)], [Int]))
-getUpdates mgr token offset = do
-  let url = T.unpack (telegramApiBase <> token <> "/getUpdates")
+getUpdates :: Manager -> TelegramOrigin -> Text -> Int -> IO (Either Text ([(Int, ReceivedMessage)], [Int]))
+getUpdates mgr origin token offset = do
+  let url = T.unpack (telegramApiBase origin <> token <> "/getUpdates")
              <> "?offset=" <> show offset <> "&timeout=30&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D"
   eReq <- try @SomeException (parseRequest url)
   case eReq of
@@ -466,6 +583,7 @@ parseTelegramUpdate v =
             Left err -> Left ("conversation id construction failed: " <> err)
           let mSender = extractSenderId mo
               body = extractText mo
+              atts = extractAttachments mo
           Right ReceivedMessage
             { rmConversationId = cid
             , rmSender = mSender
@@ -474,6 +592,7 @@ parseTelegramUpdate v =
             , rmCallbackData = Nothing
             , rmCallbackId = Nothing
             , rmCallbackMessageId = Nothing
+            , rmAttachments = atts
             }
         _ -> Left "message not an object"
     parseCallbackQuery cq =
@@ -507,6 +626,7 @@ parseTelegramUpdate v =
                 , rmCallbackData = Just callbackData
                 , rmCallbackId = Just callbackId
                 , rmCallbackMessageId = mMsgId
+                , rmAttachments = []
                 }
             _ -> Left "callback_query.message not an object"
         _ -> Left "callback_query not an object"
@@ -529,18 +649,143 @@ extractSenderId mo =
       _ -> Nothing
     _ -> Nothing
 
--- | Extract @text@ from a message object.
+-- | The message body: @caption@ when present, else @text@, else @""@.
+--
+-- Telegram puts a photo's caption in @message.caption@ — a SEPARATE top-level
+-- field, not in @text@. Reading only @text@ is why a captioned photo used to
+-- be dropped as an empty message: worse than the Signal equivalent, where the
+-- caption at least arrived as the body.
+--
+-- The order is requirement 5's own wording ("caption when present; otherwise
+-- text"). The two fields are mutually exclusive in the API — @caption@ only on
+-- media, @text@ only on text messages — so no real update is reordered, and a
+-- plain text message is byte-identical to before.
 extractText :: A.Object -> Text
 extractText mo =
-  case KeyMap.lookup (Key.fromString "text") mo of
-    Just (A.String t) -> t
-    _ -> ""
+  case fieldString "caption" mo of
+    Just c | not (T.null c) -> c
+    _ -> fromMaybe "" (fieldString "text" mo)
+
+-- | A top-level string field.
+fieldString :: Text -> A.Object -> Maybe Text
+fieldString k mo = case KeyMap.lookup (Key.fromText k) mo of
+  Just (A.String v) -> Just v
+  _ -> Nothing
+
+-- | A top-level integral field, as an 'Int'. Anything else is 'Nothing': these
+-- values are hints, never checks.
+fieldInt :: Text -> A.Object -> Maybe Int
+fieldInt k mo = case KeyMap.lookup (Key.fromText k) mo of
+  Just (A.Number n) -> Just (round n)
+  _ -> Nothing
+
+-- | The files a message carries, in a fixed order: the photo (if any), then
+-- the document (if any).
+--
+-- At most TWO entries, and both are objects in the update rather than open
+-- ended arrays, so — unlike Signal — nothing here needs a parsed-count cap.
+-- @message.photo@ is an ARRAY, but it is folded to a single winner rather than
+-- turned into records, so a hostile 100k-element array costs linear time and
+-- constant space.
+extractAttachments :: A.Object -> [ReceivedAttachment]
+extractAttachments mo = photoSize mo ++ documentSize mo
+
+-- | The one size kept from @message.photo@: the largest by pixel area.
+--
+-- Telegram sends the same image at several resolutions. Taking every one would
+-- put the same picture in the model's context several times; taking the first
+-- or the last is an assumption about ordering the API does not make. Area is a
+-- property of the data, so area it is, tie-broken by the larger declared size
+-- and then by first-seen.
+--
+-- A 'PhotoSize' has no file_name and no mime_type, so both are 'Nothing'; the
+-- gateway names the stored file from its content hash and the extension of its
+-- sniffed format.
+photoSize :: A.Object -> [ReceivedAttachment]
+photoSize mo =
+  case KeyMap.lookup (Key.fromText "photo") mo of
+    Just (A.Array arr) ->
+      -- Folded, not materialised: only the running winner is ever held, so a
+      -- hostile array costs linear time and constant space. The dimensions
+      -- travel beside the candidate because 'ReceivedAttachment' (a shared
+      -- type) has no field for them, and they are needed only to compare.
+      case V.foldl' better Nothing arr of
+        Nothing -> []
+        Just cand -> [pcAttachment cand]
+    _ -> []
+
+-- | One parsed @PhotoSize@: its metadata plus the pixel area used to rank it.
+data PhotoCandidate = PhotoCandidate
+  { pcAttachment :: !ReceivedAttachment
+  , pcArea       :: !Int
+  , pcDeclared   :: !Int
+  }
+
+-- | Keep the larger of two candidates: by pixel area, then by declared size.
+--
+-- Area is a property of the data, so it decides; "the last element" would be
+-- an assumption about array ordering that the API does not make. The declared
+-- size only breaks a genuine tie, and it is a hint — never a check.
+better :: Maybe PhotoCandidate -> Value -> Maybe PhotoCandidate
+better Nothing v = photoCandidate v
+better (Just best) v = case photoCandidate v of
+  Nothing -> Just best
+  Just a
+    | pcArea a > pcArea best -> Just a
+    | pcArea a < pcArea best -> Just best
+    | pcDeclared a > pcDeclared best -> Just a
+    | otherwise -> Just best
+
+photoCandidate :: Value -> Maybe PhotoCandidate
+photoCandidate v = case v of
+  A.Object o -> case fieldString "file_id" o of
+    Just fid | not (T.null (T.strip fid)) ->
+      let w = max 1 (fromMaybe 0 (fieldInt "width" o))
+          h = max 1 (fromMaybe 0 (fieldInt "height" o))
+          declared = fromMaybe 0 (fieldInt "file_size" o)
+      in Just PhotoCandidate
+        { pcAttachment = ReceivedAttachment
+            { raId = fid
+            -- A PhotoSize carries neither a name nor a mime type; the gateway
+            -- names the stored file from its content hash and sniffed format.
+            , raFileName = Nothing
+            , raContentType = Nothing
+            , raSize = fieldInt "file_size" o
+            , raCaption = Nothing
+            }
+        , pcArea = w * h
+        , pcDeclared = declared
+        }
+    _ -> Nothing
+  _ -> Nothing
+
+-- | The document carried by @message.document@, if it has a @file_id@.
+--
+-- An entry with no id is dropped: it can never be fetched, and keeping it
+-- would make the count check see a file that cannot be delivered.
+--
+-- Note that Telegram also sets @document@ for an @animation@ (documented, for
+-- backward compatibility), so such an update arrives here as an ordinary file.
+-- Animated media is out of scope; this reads @document@ and nothing else.
+documentSize :: A.Object -> [ReceivedAttachment]
+documentSize mo =
+  case KeyMap.lookup (Key.fromText "document") mo of
+    Just (A.Object o) -> case fieldString "file_id" o of
+      Just fid | not (T.null (T.strip fid)) -> [ReceivedAttachment
+        { raId = fid
+        , raFileName = fieldString "file_name" o
+        , raContentType = fieldString "mime_type" o
+        , raSize = fieldInt "file_size" o
+        , raCaption = Nothing
+        }]
+      _ -> []
+    _ -> []
 
 -- | Send a message via the Bot API @sendMessage@.
-sendViaApi :: Manager -> Text -> Text -> Text -> IO ()
-sendViaApi mgr token chatId body = do
+sendViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> IO ()
+sendViaApi mgr origin token chatId body = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/sendMessage")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/sendMessage")))
   case eReq of
     Left _ -> logSendFailure "invalid-request"
     Right req0 -> do
@@ -568,6 +813,220 @@ logSendFailure :: Text -> IO ()
 logSendFailure reason =
   hPutStrLn stderr ("[telegram] sendMessage failed: " <> T.unpack reason)
 
+-- ---------------------------------------------------------------------------
+-- Attachment download — the two-step fetch
+-- ---------------------------------------------------------------------------
+
+-- | Telegram's own maximum for a file a bot may download: 20 MB.
+--
+-- This is the TRANSPORT ceiling, not the operator's policy limit. The two are
+-- different numbers on purpose: an operator may lower @maxFileMb@ through the
+-- settings route, and Telegram's 20 MB is not configurable at all. The loop
+-- enforces the policy limit (and names it in a refusal); this enforces the
+-- platform's, because a download over it cannot succeed.
+tgDownloadCeiling :: Int
+tgDownloadCeiling = 20 * 1024 * 1024
+
+-- | Fetch one attachment's bytes: @getFile@ for a @file_path@, then an HTTPS
+-- GET of the file itself.
+--
+-- @origin@ is a parameter so a test can point the fetch at a scripted local
+-- server; production passes 'telegramApiOrigin'.
+--
+-- === The token is in the download URL
+--
+-- The download URL is @<origin>/file/bot<token>/<file_path>@, so the bot
+-- token is part of a request this function makes, and must never reach a log
+-- line, an exception message, a refusal text, the transcript or the model.
+-- Verified in http-client 0.7.19 that this is not merely a matter of care:
+-- @Show Request@ renders the request's @path@
+-- (Network/HTTP/Client/Types.hs:670) and that path IS the token, while
+-- @InvalidUrlException@ carries the raw URL string (Request.hs:141). So any
+-- @show@ of any exception on this path leaks it. Therefore:
+--
+--   * every exception is pattern-matched by constructor
+--     ('classifyHttpFailure') and never rendered;
+--   * no response body and no URL appears in a 'Left';
+--   * 'redactToken' runs over every 'Left' as a backstop, so even a future
+--     mistake cannot put the token into a refusal;
+--   * the log line ('logFetchFailure') carries a fixed classifier only.
+tgFetchAttachment :: Manager -> Text -> Text -> Text -> IO (Either Text ByteString)
+tgFetchAttachment mgr origin token fid = case mkTelegramOrigin origin of
+  Left e -> pure (Left e)
+  Right o -> withOrigin o
+  where
+    withOrigin o = do
+      r <- step (telegramOriginText o)
+      case r of
+        -- The log line carries the classifier only. It is emitted here, once, so
+        -- every failure on the path is diagnosable without any caller having to
+        -- remember to log it.
+        Left e -> logFetchFailure e
+        Right _ -> pure ()
+      pure (either (Left . redactToken token) Right r)
+    step originText = do
+      ePath <- tgGetFilePath mgr originText token fid
+      case ePath of
+        Left e -> pure (Left e)
+        Right fp -> tgDownloadCapped tgDownloadCeiling mgr originText token fp
+
+-- | @getFile@: resolve a @file_id@ to a @file_path@, refusing early when
+-- Telegram already reports a size no bot can download.
+tgGetFilePath :: Manager -> Text -> Text -> Text -> IO (Either Text Text)
+tgGetFilePath mgr origin token fid = do
+  let url = T.unpack origin <> "/bot" <> T.unpack token <> "/getFile?file_id="
+              <> T.unpack (TE.decodeUtf8 (urlEncode True (TE.encodeUtf8 fid)))
+  eReq <- try @SomeException (parseRequest url)
+  case eReq of
+    Left _ -> pure (Left "Telegram getFile failed: request error")
+    Right req0 -> do
+      let req = req0 { responseTimeout = responseTimeoutMicro 30000000 }
+      eResp <- try @SomeException (httpLbs req mgr)
+      case eResp of
+        Left ex -> pure (Left ("Telegram getFile failed: " <> classifyHttpFailure ex))
+        Right resp ->
+          let code = statusCode (responseStatus resp)
+              body = responseBody resp
+          in if code >= 200 && code <= 299
+               then pure (extractFilePath body)
+               else pure (Left ("Telegram getFile failed: "
+                                <> telegramErrorText code body))
+
+-- | The @result.file_path@ of a @getFile@ answer, plus the declared-size
+-- pre-check.
+--
+-- @file_size@ is optional, and its absence causes no refusal: the streamed
+-- ceiling in 'tgDownloadCapped' is authoritative either way.
+extractFilePath :: BL.ByteString -> Either Text Text
+extractFilePath body =
+  case A.decode body of
+    Nothing -> Left "Telegram getFile failed: the response was not JSON"
+    Just (A.Object o) -> case KeyMap.lookup (Key.fromText "result") o of
+      Just (A.Object ro) -> do
+        case KeyMap.lookup (Key.fromText "file_size") ro of
+          Just (A.Number n) | n > fromIntegral tgDownloadCeiling ->
+            Left "Telegram reports this file is larger than the 20 MB a bot can download"
+          _ -> pure ()
+        case KeyMap.lookup (Key.fromText "file_path") ro of
+          Just (A.String p) | not (T.null (T.strip p)) -> Right p
+          _ -> Left "Telegram getFile failed: the response had no file_path"
+      _ -> Left "Telegram getFile failed: the response had no result"
+    Just _ -> Left "Telegram getFile failed: the response was not an object"
+
+-- | Download the file at @file_path@, reading at most @cap@ bytes.
+--
+-- @cap@ is a parameter for the same reason @origin@ is: a test proves the
+-- discard-and-refuse behaviour with a tiny cap instead of moving 20 MiB
+-- through a socket, and asserts 'tgDownloadCeiling' separately.
+--
+-- 'httpLbs' is deliberately unused: it reads the whole body, so a hostile or
+-- broken response allocates without bound. 'withResponse' plus a manual
+-- 'brReadSome' loop is what makes the cap enforceable — the same shape as
+-- 'Seal.Providers.OllamaReadinessProbe.readCapped'.
+tgDownloadCapped :: Int -> Manager -> Text -> Text -> Text -> IO (Either Text ByteString)
+tgDownloadCapped cap mgr origin token filePath =
+  case filePathUrl origin token filePath of
+    Left e -> pure (Left e)
+    Right url -> do
+      eReq <- try @SomeException (parseRequest (T.unpack url))
+      case eReq of
+        Left _ -> pure (Left "Telegram download failed: request error")
+        Right req0 -> do
+          let req = req0 { responseTimeout = responseTimeoutMicro 60000000 }
+          eResp <- try @SomeException (readCapped cap req mgr)
+          case eResp of
+            Left ex -> pure (Left ("Telegram download failed: " <> classifyHttpFailure ex))
+            Right (code, bytes)
+              | code < 200 || code > 299 -> pure (Left ("Telegram download failed: HTTP "
+                                                        <> T.pack (show code)))
+              -- The reader stops one chunk past the cap so the excess is
+              -- PROVABLE, and the refusal happens here. A body at or under the
+              -- cap is returned whole.
+              | BS.length bytes > cap ->
+                  pure (Left ("Telegram stopped the download at the "
+                              <> capText cap <> " limit"))
+              | otherwise -> pure (Right bytes)
+
+-- | A byte cap as the human-readable limit it enforces: whole megabytes when
+-- it divides evenly (20 MB), otherwise the byte count. The refusal names the
+-- limit that actually applied, so a lowered setting reads correctly.
+capText :: Int -> Text
+capText cap
+  | cap <= 0 = "0 MB"
+  | cap `mod` (1024 * 1024) == 0 = T.pack (show (cap `div` (1024 * 1024))) <> " MB"
+  | otherwise = T.pack (show cap) <> " bytes"
+
+-- | The download URL for a @file_path@, with every path segment encoded.
+--
+-- @file_path@ is Telegram's value but still remote input: a segment that is
+-- empty, @.@ or @..@ is refused rather than spliced, and an unencoded @?@ or
+-- @#@ would truncate the request.
+filePathUrl :: Text -> Text -> Text -> Either Text Text
+filePathUrl origin token filePath = do
+  let segs = T.splitOn "/" filePath
+  if null segs || any unusable segs
+    then Left "Telegram getFile failed: the response had an unusable file_path"
+    else do
+      let encoded = T.intercalate "/"
+            (map (TE.decodeUtf8 . urlEncode True . TE.encodeUtf8) segs)
+      Right (origin <> "/file/bot" <> token <> "/" <> encoded)
+  where
+    unusable s = T.null s || s == "." || s == ".."
+
+-- | Read a response body up to @cap@ bytes. One chunk past the cap is
+-- enough to know the body is over it.
+readCapped :: Int -> Request -> Manager -> IO (Int, ByteString)
+readCapped cap req mgr = withResponse req mgr $ \resp -> do
+  let code = statusCode (responseStatus resp)
+  if code < 200 || code > 299
+    then pure (code, BS.empty)
+    else do
+      -- 'brReadSome' yields a LAZY chunk; accumulate lazily and convert once,
+      -- so the conversion cannot re-copy each chunk.
+      lazyBytes <- drain (responseBody resp) BL.empty
+      pure (code, BL.toStrict lazyBytes)
+  where
+    drain br acc
+      | BL.length acc > fromIntegral cap = pure acc
+      | otherwise = do
+          chunk <- brReadSome br 65536
+          if BL.null chunk then pure acc else drain br (acc <> chunk)
+
+-- | Classify a request failure by CONSTRUCTOR, so no exception is ever shown.
+-- The resulting text reaches a chat, and every exception on the download path
+-- carries the token-bearing URL (see 'tgFetchAttachment').
+--
+-- Mirrors 'Seal.SourceControl.AccessCheck.classifyHttpException', which binds
+-- the 'Request' away for the same reason.
+classifyHttpFailure :: SomeException -> Text
+classifyHttpFailure ex = case fromException ex of
+  Just (InvalidUrlException _ _) -> "request error"
+  Just (HttpExceptionRequest _ content) -> case content of
+    ResponseTimeout -> "request timed out"
+    ConnectionTimeout -> "request timed out"
+    ConnectionFailure _ -> "network error"
+    ConnectionClosed -> "network error"
+    NoResponseDataReceived -> "network error"
+    _ -> "request error"
+  Nothing -> "request error"
+
+-- | Replace every occurrence of the token in @t@ with @[redacted]@.
+--
+-- The backstop for the whole download path: even if a category, a fallback or
+-- a future edit were wrong, the token cannot appear in what the human reads.
+redactToken :: Text -> Text -> Text
+redactToken token t
+  | T.null token = t
+  | otherwise = T.replace token "[redacted]" t
+
+-- | Report a failed attachment fetch. Carries ONLY a fixed classifier, for the
+-- same reason 'logSendFailure' does: the exception text and the URL both
+-- render the bot token.
+logFetchFailure :: Text -> IO ()
+logFetchFailure reason =
+  hPutStrLn stderr ("[telegram] attachment fetch failed: " <> T.unpack reason)
+
+
 -- | Register the bot's command menu (@setMyCommands@). This is what the
 -- Telegram client renders after the user types @\/@; registering the same
 -- list twice is harmless (the last call wins).
@@ -575,10 +1034,10 @@ logSendFailure reason =
 -- Errors carry the Bot API's @description@ when it sent one (Telegram
 -- returns @{\"ok\":false,\"description\":\"…\"}@), otherwise
 -- @HTTP \<code\>@.
-tgSetCommandsViaApi :: Manager -> Text -> [BotCommand] -> IO (Either Text ())
-tgSetCommandsViaApi mgr token cmds = do
+tgSetCommandsViaApi :: Manager -> TelegramOrigin -> Text -> [BotCommand] -> IO (Either Text ())
+tgSetCommandsViaApi mgr origin token cmds = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/setMyCommands")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/setMyCommands")))
   case eReq of
     Left _ -> pure (Left "invalid Telegram API URL")
     Right req0 -> do
@@ -609,24 +1068,24 @@ telegramErrorText code body =
     fallback = "HTTP " <> T.pack (show code)
 
 -- | Send a message and return the @message_id@.
-tgSendWithIdViaApi :: Manager -> Text -> Text -> Text -> IO (Maybe Text)
-tgSendWithIdViaApi mgr token chatId body =
-  tgSendMessageViaApi mgr token chatId body False
+tgSendWithIdViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> IO (Maybe Text)
+tgSendWithIdViaApi mgr origin token chatId body =
+  tgSendMessageViaApi mgr origin token chatId body False
 
 -- | Send a message with @disable_notification: true@ and return its
 -- @message_id@. Used for progress bubbles: the turn's progress should be
 -- visible without pinging the human.
-tgSendWithIdSilentlyViaApi :: Manager -> Text -> Text -> Text -> IO (Maybe Text)
-tgSendWithIdSilentlyViaApi mgr token chatId body =
-  tgSendMessageViaApi mgr token chatId body True
+tgSendWithIdSilentlyViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> IO (Maybe Text)
+tgSendWithIdSilentlyViaApi mgr origin token chatId body =
+  tgSendMessageViaApi mgr origin token chatId body True
 
 -- | The one @sendMessage@ call both variants use. @silent@ adds
 -- @disable_notification: true@ so the platform stores the message without
 -- raising a push notification.
-tgSendMessageViaApi :: Manager -> Text -> Text -> Text -> Bool -> IO (Maybe Text)
-tgSendMessageViaApi mgr token chatId body silent = do
+tgSendMessageViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> Bool -> IO (Maybe Text)
+tgSendMessageViaApi mgr origin token chatId body silent = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/sendMessage")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/sendMessage")))
   case eReq of
     Left _ -> do
       logSendFailure "invalid-request"
@@ -653,10 +1112,10 @@ tgSendMessageViaApi mgr token chatId body silent = do
               pure Nothing
 
 -- | Edit a previously sent message via @editMessageText@.
-tgEditMessageViaApi :: Manager -> Text -> Text -> Text -> Text -> IO Bool
-tgEditMessageViaApi mgr token chatId messageId content = do
+tgEditMessageViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> Text -> IO Bool
+tgEditMessageViaApi mgr origin token chatId messageId content = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/editMessageText")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/editMessageText")))
   case eReq of
     Left _ -> pure False
     Right req0 -> do
@@ -709,10 +1168,10 @@ parseOk bs =
 -- includes @reply_markup: {inline_keyboard: ...}@. MUST NOT set
 -- @parse_mode@ (plain text — no markdown/HTML interpretation). Returns the
 -- @message_id@ so the caller can remove the keyboard later.
-tgSendWithKeyboardViaApi :: Manager -> Text -> Text -> Text -> [[TelegramButton]] -> IO (Maybe Text)
-tgSendWithKeyboardViaApi mgr token chatId body keyboard = do
+tgSendWithKeyboardViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> [[TelegramButton]] -> IO (Maybe Text)
+tgSendWithKeyboardViaApi mgr origin token chatId body keyboard = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/sendMessage")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/sendMessage")))
   case eReq of
     Left _ -> pure Nothing
     Right req0 -> do
@@ -737,10 +1196,10 @@ tgSendWithKeyboardViaApi mgr token chatId body keyboard = do
 
 -- | Acknowledge a @callback_query@ via @answerCallbackQuery@. Stops the
 -- button's loading spinner. Best-effort: never throws.
-answerCallbackQueryViaApi :: Manager -> Text -> Text -> IO ()
-answerCallbackQueryViaApi mgr token callbackQueryId = do
+answerCallbackQueryViaApi :: Manager -> TelegramOrigin -> Text -> Text -> IO ()
+answerCallbackQueryViaApi mgr origin token callbackQueryId = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/answerCallbackQuery")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/answerCallbackQuery")))
   case eReq of
     Left _ -> pure ()
     Right req0 -> do
@@ -755,10 +1214,10 @@ answerCallbackQueryViaApi mgr token callbackQueryId = do
 -- | Remove the inline keyboard from a message via
 -- @editMessageReplyMarkup@ with an empty @reply_markup@. Disables buttons
 -- after a tap. Best-effort: never throws.
-editReplyMarkupViaApi :: Manager -> Text -> Text -> Text -> IO ()
-editReplyMarkupViaApi mgr token chatId messageId = do
+editReplyMarkupViaApi :: Manager -> TelegramOrigin -> Text -> Text -> Text -> IO ()
+editReplyMarkupViaApi mgr origin token chatId messageId = do
   eReq <- try @SomeException
-    (parseRequest (T.unpack (telegramApiBase <> token <> "/editMessageReplyMarkup")))
+    (parseRequest (T.unpack (telegramApiBase origin <> token <> "/editMessageReplyMarkup")))
   case eReq of
     Left _ -> pure ()
     Right req0 -> do

@@ -127,28 +127,32 @@ spec = do
   -- ── /new wire shapes (WU-7) ────────────────────────────────────────────
   describe "rebindBody" $ do
     it "sends every present override and omits absent ones (never null)" $
-      rebindBody (Just "anthropic") (Just "claude") (Just "telegram")
+      rebindBody (Just "anthropic") (Just "claude") (Just "telegram") (Just "tokyo")
         `shouldBe` A.object
           [ "provider" .= ("anthropic" :: Text)
           , "model" .= ("claude" :: Text)
-          , "channel" .= ("telegram" :: Text) ]
-    it "omits all three keys when there are no overrides" $
-      rebindBody Nothing Nothing Nothing `shouldBe` A.object []
+          , "channel" .= ("telegram" :: Text)
+          , "machine" .= ("tokyo" :: Text) ]
+    it "omits all four keys when there are no overrides" $
+      rebindBody Nothing Nothing Nothing Nothing `shouldBe` A.object []
+    it "omits a blank machine rather than sending an empty name" $
+      rebindBody Nothing Nothing Nothing (Just "  ") `shouldBe` A.object []
 
   describe "mintBody" $ do
-    it "carries provider/model/channel" $
-      mintBody (Just "anthropic") (Just "claude") (Just "telegram")
+    it "carries provider/model/channel/machine" $
+      mintBody (Just "anthropic") (Just "claude") (Just "telegram") (Just "tokyo")
         `shouldBe` A.object
           [ "provider" .= ("anthropic" :: Text)
           , "model" .= ("claude" :: Text)
-          , "channel" .= ("telegram" :: Text) ]
-    it "omits the channel when not provided" $
-      mintBody (Just "anthropic") (Just "claude") Nothing
+          , "channel" .= ("telegram" :: Text)
+          , "machine" .= ("tokyo" :: Text) ]
+    it "omits the channel and machine when not provided" $
+      mintBody (Just "anthropic") (Just "claude") Nothing Nothing
         `shouldBe` A.object
           [ "provider" .= ("anthropic" :: Text)
           , "model" .= ("claude" :: Text) ]
     it "is the empty object without overrides" $
-      mintBody Nothing Nothing Nothing `shouldBe` A.object []
+      mintBody Nothing Nothing Nothing Nothing `shouldBe` A.object []
 
   describe "setupRepoBody" $ do
     it "is {url} with no branch — the body chat sent before -b existed" $

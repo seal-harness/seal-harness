@@ -79,11 +79,11 @@ import Seal.Logging.Global (globalLogIO)
 import Seal.Security.Crypto (sha256Hash)
 import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Tools.Args (mkShellCommand)
-import Seal.Tools.Exec.Local (readBounded, withManagedProcess)
+import Seal.Tools.Exec.Proc (readBoundedMaybe, withManagedProcess)
 import Seal.Tools.Exec.Remote (RemoteRunner (..), runRemoteShell)
 import Seal.Tools.Exec.Types
-  ( ExecError (..), RemotePath, SshConfig (..), getRemotePath, getSshHost
-  , getSshUser, mkRemotePath
+  ( ExecError (..), RemotePath, SshConfig (..), authOptions, getRemotePath
+  , getSshHost, getSshUser, keyFilePath, mkRemotePath
   )
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), WorkdirFsErr (..), mkLocalWorkdirFs
@@ -187,9 +187,9 @@ rsyncRshString cfg =
   unwords
     ( [ "ssh"
       , "-o", shq "StrictHostKeyChecking=yes"
-      , "-o", shq "BatchMode=yes"
       , "-o", shq ("UserKnownHostsFile=" <> scKnownHosts cfg)
       ]
+        <> authArgs
         <> portArgs
         <> identityArgs
     )
@@ -202,9 +202,23 @@ rsyncRshString cfg =
     portArgs = case scPort cfg of
       22 -> []
       p  -> ["-p", show p]
-    identityArgs = case scIdentity cfg of
+    -- 'authOptions' is the single owner of BatchMode; rsync renders each
+    -- option single-quoted because the local shell parses the -e string.
+    authArgs = concatMap (\(k, v) -> ["-o", shq (k <> "=" <> v)])
+                         (authOptions (scKey cfg))
+    -- Same exclusivity as 'sshExecArgv' (see the note there), plus one hazard
+    -- unique to this builder: every value here is single-quoted because rsync
+    -- runs the rsh program through the LOCAL shell, so a @~@ in the key path
+    -- would NOT be expanded by ssh — it would reach the remote shell as a
+    -- literal and fail. Resolution guarantees an absolute, expanded path
+    -- ('normalizeKeyPath'); quoting it is still correct and still needed for
+    -- spaces and quotes.
+    identityArgs = case keyFilePath (scKey cfg) of
       Nothing -> []
-      Just f  -> ["-i", shq f]
+      Just f  -> [ "-i", shq f
+                 , "-o", shq "IdentitiesOnly=yes"
+                 , "-o", shq "IdentityAgent=none"
+                 ]
 
 -- | The fixed rsync argv pulling a remote directory tree into one local
 -- dir. Element 0 is the PROGRAM NAME — 'rsyncTransferIO' splits it off
@@ -279,7 +293,7 @@ ensureAgentMetaSnapshot runner cfg cacheRoot normalizedUrl repoDir runTransfer =
     runProbe = case mkShellCommand (agentMetaProbeCmd repoDir) of
       Left _    -> pure Nothing   -- unreachable: internally-built, no NULs
       Right cmd -> do
-        eRes <- runRemoteShell runner cfg cmd
+        eRes <- runRemoteShell Nothing runner cfg cmd
         let mh = either (const Nothing) parseProbeHash eRes
         when (isNothing mh) $
           amcLog ("snapshot: content-hash probe failed for " <> T.pack repoDir
@@ -427,7 +441,7 @@ buildRoutingWorkdirFs env underlying wsRootAbs topDirs = do
     probeUrl rd = case mkShellCommand (probeRepoUrlCmd rd) of
       Left _    -> pure Nothing   -- unreachable: internally built, no NULs
       Right cmd -> do
-        eRes <- runRemoteShell (mceRunner env) (mceSshCfg env) cmd
+        eRes <- runRemoteShell Nothing (mceRunner env) (mceSshCfg env) cmd
         pure $ either (const Nothing) parseGitConfigUrl eRes
 
 -- | Apply prefix→localRoot routing over a WorkdirFs record. Matching reads
@@ -526,9 +540,9 @@ rsyncTransferIO cfg argv _destTmp = case argv of
 runManagedRsync :: SshConfig -> CreateProcess -> IO (Either ExecError ())
 runManagedRsync cfg cp = do
   res <- try @IOException $
-    withManagedProcess cp $ \ph _mIn hOut hErr -> do
-      out <- readBounded hOut agentMetaMaxFileSize
-      err <- readBounded hErr agentMetaMaxFileSize
+    withManagedProcess cp $ \ph _mIn mOut mErr -> do
+      out <- readBoundedMaybe mOut agentMetaMaxFileSize
+      err <- readBoundedMaybe mErr agentMetaMaxFileSize
       ec  <- waitForProcess ph
       pure (ec, out, err)
   case res of

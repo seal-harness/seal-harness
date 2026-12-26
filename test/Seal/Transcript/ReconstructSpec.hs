@@ -106,6 +106,39 @@ skillLoadHarnessEntry convLen = (harnessEntry convLen)
       ]
   }
 
+-- | A 'EKHarness' entry carrying the machine and call id the dispatcher
+-- writes (issue #477), so 'harnessPayload' can be shown to surface both.
+machineHarnessEntry :: Int -> EntryRecord
+machineHarnessEntry convLen = (harnessEntry convLen)
+  { erMeta = Map.fromList
+      [ ("op", object ["name" .= String "SHELL_EXEC"])
+      , ("machine", String "local")
+      , ("callId", String "c1")
+      ]
+  }
+
+-- | The same, but with an @approval@ key — the second construction site in
+-- 'harnessPayload'. The machine must ride there too: an approved call ran
+-- somewhere like any other.
+approvalHarnessEntry :: Int -> EntryRecord
+approvalHarnessEntry convLen = (harnessEntry convLen)
+  { erMeta = Map.fromList
+      [ ("op", object ["name" .= String "SHELL_EXEC"])
+      , ("machine", String "local")
+      , ("callId", String "c2")
+      , ("approval", object ["scope" .= String "session"])
+      ]
+  }
+
+-- | Whether the payload actually CARRIES the key. A @null@ value is not a
+-- pass: the gateway filter keys on key presence, so an emitted
+-- @"machine": null@ would look like a machine to the filter.
+hasPayloadKey :: String -> TranscriptEntry -> Bool
+hasPayloadKey k te = case payloadField k te of
+  Nothing       -> False
+  Just Null     -> False
+  Just _        -> True
+
 -- | Pull a field out of a 'TranscriptEntry' payload (assumed to be an object).
 payloadField :: String -> TranscriptEntry -> Maybe Value
 payloadField k te =
@@ -283,6 +316,32 @@ spec = describe "Seal.Transcript.Reconstruct" $ do
           Just (A.Array arr) -> length arr `shouldBe` 2
           other -> expectationFailure ("expected a 2-element content array, got " ++ show other)
       other -> expectationFailure ("expected 6 entries, got " ++ show (length other))
+
+  it "a model-change note carries the new model and leaves the conversation cursor put" $ do
+    let conv = [ Message User [CbText "hi"], Message Assistant [CbText "hello"] ]
+        change = object ["provider" .= String "ollama", "model" .= String "fake:latest"]
+        note = (harnessEntry 0)
+          { erHarness = Just "model-change", erMeta = Map.fromList [("modelChange", change)] }
+    case reconstruct conv [ reqEntry emptyEnvelopeDelta 1, note, respEntry 2 ] of
+      [_, te, resp] -> do
+        payloadField "modelChange" te `shouldBe` Just change
+        payloadField "content" resp `shouldSatisfy` \case
+          Just (A.Array arr) -> length arr == 1
+          _ -> False
+      other -> expectationFailure ("expected 3 entries, got " ++ show (length other))
+
+  it "a stop note carries what was stopped and leaves the conversation cursor put" $ do
+    let conv = [ Message User [CbText "hi"], Message Assistant [CbText "hello"] ]
+        stopped = object ["cancelledRuns" .= (0 :: Int)]
+        note = (harnessEntry 0)
+          { erHarness = Just "stop", erMeta = Map.fromList [("stopNote", stopped)] }
+    case reconstruct conv [ reqEntry emptyEnvelopeDelta 1, note, respEntry 2 ] of
+      [_, te, resp] -> do
+        payloadField "stopNote" te `shouldBe` Just stopped
+        payloadField "content" resp `shouldSatisfy` \case
+          Just (A.Array arr) -> length arr == 1
+          _ -> False
+      other -> expectationFailure ("expected 3 entries, got " ++ show (length other))
 
   -- v1 /skill load: a SKILL_LOAD EKHarness entry has no approval key.
   -- harnessPayload must still include "op" in the base payload so the
@@ -475,6 +534,51 @@ spec = describe "Seal.Transcript.Reconstruct" $ do
         -- The harness row must carry the anchor just after its own line.
         fmap teConvLen (listToMaybe actual)
           `shouldBe` Just (Just 1)
+
+  -- ------------------------------------------------------------------
+  -- Issue #477: the machine and the tool-call id ride on the harness
+  -- payload, so the gateway can pair each with its tool call.
+  -- ------------------------------------------------------------------
+  describe "harnessPayload carries machine and callId" $ do
+
+    it "emits both when erMeta has them" $ do
+      let conv = [ Message User [CbText "run it"] ]
+          entries = [ machineHarnessEntry 0 ]
+      case reconstruct conv entries of
+        [te] -> do
+          payloadField "machine" te `shouldBe` Just (String "local")
+          payloadField "callId" te `shouldBe` Just (String "c1")
+        other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
+
+    it "omits BOTH keys entirely when erMeta has neither" $ do
+      let conv = [ Message User [CbText "run it"] ]
+          entries = [ harnessEntry 0 ]
+      case reconstruct conv entries of
+        [te] -> do
+          -- The KEY must be absent, not merely null: the gateway filter keys
+          -- on key presence, so an emitted "machine": null would look like a
+          -- machine (and a "failure": null would look like a failure).
+          hasPayloadKey "machine" te `shouldBe` False
+          hasPayloadKey "callId" te `shouldBe` False
+          -- and prove the key really is absent, not present-as-null
+          case decode (encode (tePayload te)) :: Maybe Value of
+            Just (Object o) -> do
+              KeyMap.member (Key.fromString "machine") o `shouldBe` False
+              KeyMap.member (Key.fromString "callId") o `shouldBe` False
+            other -> expectationFailure ("expected object payload, got " ++ show other)
+        other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
+
+    it "emits both on the APPROVAL branch too" $ do
+      -- harnessPayload has two construction sites; the approval one lists its
+      -- fields separately, so a machine added to only the base site would be
+      -- dropped for every approved call.
+      let conv = [ Message User [CbText "run it"] ]
+          entries = [ approvalHarnessEntry 0 ]
+      case reconstruct conv entries of
+        [te] -> do
+          payloadField "machine" te `shouldBe` Just (String "local")
+          payloadField "callId" te `shouldBe` Just (String "c2")
+        other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
 
 isJustArray :: Maybe Value -> Bool
 isJustArray (Just (Array _)) = True

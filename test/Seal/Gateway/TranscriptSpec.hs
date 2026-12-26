@@ -21,7 +21,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.Map.Strict qualified as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
@@ -32,13 +32,14 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Seal.Config.Paths (SealPaths (..), sessionDir)
-import Seal.Core.Types (ModelId (..), mkSessionId)
+import Seal.Core.Types (ModelId (..), SessionId, ToolCallId (..), mkSessionId)
 import Seal.Gateway.Transcript
   ( TranscriptSource (..)
   , TranscriptTimings (..)
   , readTranscriptEntries, readTranscriptEntriesTimed, ReadLimit (..)
   , ttEntryCount
   , reconEntryToFrontend
+  , reconEntriesToFrontend
   , teLineToFrontend
   , convLineToFrontend
   , renderServerTiming
@@ -46,15 +47,19 @@ import Seal.Gateway.Transcript
   , firstUserMessageSnippetFast
  , readTranscriptEntriesLimited
  , setEncodeMs
+ , sessionEntryFactsFast
+ , SessionEntryFacts (..)
   )
 import Seal.Transcript.Conv (ConvLine (..), encodeConvLine)
 import Seal.Transcript.ConvIndex (buildIndex)
 import Seal.Transcript.Entries qualified as Entries
+import Seal.Transcript.ToolTally (ToolTally (..), withTally)
 import Seal.Transcript.Types (Direction (..), TranscriptEntry (..))
+import Seal.Transcript.Reconstruct (reconstruct)
 import Seal.Transcript.Entries
   (EntryRecord (..), EntryKind (..), encodeEntryRecordRaw)
 
-import Seal.Providers.Class (ContentBlock (..), Message, pattern Message, Role (..))
+import Seal.Providers.Class (ContentBlock (..), Message, ToolResultPart (..), pattern Message, Role (..), Usage (..))
 import Seal.Providers.Class qualified as PC (pattern Message, Role (..))
 
 sampleTime :: UTCTime
@@ -105,6 +110,22 @@ setupRepoPayload = object
   , "result"   .= object ["status" .= String "cloned", "target" .= String "/path/to/workdir"]
   ]
 
+-- | The payload 'Seal.Transcript.Reconstruct.harnessPayload' produces for a
+-- turn-failure entry: a @failure@ object, with @harness@ = Just "turn-failure"
+-- and no @op@ key. Deliberately has no @op@ and no @approval@, because those
+-- are the two keys the filter normally lets through.
+turnFailurePayload :: Value
+turnFailurePayload = object
+  [ "messages" .= ([] :: [Value])
+  , "harness"  .= String "turn-failure"
+  , "op"       .= Null
+  , "failure"  .= object
+      [ "headline" .= String "invalid UTF-8 in tool output"
+      , "cause"    .= String "unicode"
+      , "ref"      .= String "1a2b3c4d"
+      ]
+  ]
+
 -- | A SHELL_EXEC harness payload (no approval key, op not whitelisted).
 -- Should be dropped by reconEntryToFrontend.
 shellExecPayload :: Value
@@ -138,6 +159,60 @@ approvalPayload = object
   , "approval"  .= object [ "scope" .= String "once" ]
   ]
 
+-- | A harness invocation payload carrying the machine and call id that
+-- U2's harnessPayload now emits (issue #477).
+shellExecMachinePayload :: Text -> Text -> Value
+shellExecMachinePayload machine callId = object
+  [ "messages" .= ([] :: [Value])
+  , "harness"  .= Null
+  , "op"       .= object [ "name" .= String "SHELL_EXEC" ]
+  , "machine"  .= String machine
+  , "callId"   .= String callId
+  ]
+
+-- | A request entry payload that answers the given tool-call ids (the
+-- tool_results live here, and the machines map is filtered to exactly these).
+requestPayloadFor :: [Text] -> Value
+requestPayloadFor ids = object
+  [ "messages" .= [ object
+      [ "role"    .= String "User"
+      , "content" .= [ object
+          -- The ON-DISK generic tagged shape that tePayload actually holds;
+          -- the anthropic tool_result/tool_use_id shape is produced later by
+          -- cbToFrontend inside reconEntryToFrontend.
+          [ "tag"   .= String "CbToolResult"
+          , "forId" .= String i
+          , "parts" .= [ object [ "tag" .= String "TrpText"
+                                , "contents" .= String "ok" ] ]
+          , "isError" .= False
+          ]
+        | i <- ids ] ] ]
+  , "tools" .= ([] :: [Value])
+  ]
+
+-- | A 'TranscriptEntry' with the given direction and payload, ids cleared.
+mkTe :: Direction -> Value -> TranscriptEntry
+mkTe dir payload = (mkHarnessTe payload) { teDirection = dir }
+
+-- | The @machines@ map of a frontend entry, if it carries one.
+machinesOf :: A.Value -> Maybe Value
+machinesOf = getTopField "machines"
+
+-- | One machine's fate in the @machines@ map: (name, ran).
+fateOf :: Text -> A.Value -> Maybe (Text, Bool)
+fateOf cid v = case machinesOf v of
+  Just (A.Object m) -> case KeyMap.lookup (Key.fromText cid) m of
+    Just (A.Object f) -> do
+      n <- case KeyMap.lookup (Key.fromText "name") f of
+        Just (String t) -> Just t
+        _               -> Nothing
+      r <- case KeyMap.lookup (Key.fromText "ran") f of
+        Just (Bool b) -> Just b
+        _             -> Nothing
+      pure (n, r)
+    _ -> Nothing
+  _ -> Nothing
+
 -- | Extract the @direction@ field from a frontend TranscriptEntry JSON value.
 getDir :: A.Value -> Maybe Value
 getDir (A.Object o) = KeyMap.lookup (Key.fromText "direction") o
@@ -164,6 +239,80 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
   -- serialize TranscriptEntry), so adding the field to the record alone
   -- leaves it off the wire: the branch button then renders nowhere, and
   -- the failure is invisible to tests that only inspect TranscriptEntry.
+  -- Turn-failure entries must survive FOUR gates before they reach the UI
+  -- (design §3.2). This test exists because each gate can silently swallow
+  -- the entry, and a test that only checks one of them passes while the row
+  -- renders blank:
+  --   1. 'harnessPayload' must project @failure@ out of erMeta
+  --   2. 'reconEntryToFrontend' must not filter it out (no @op@ key)
+  --   3. the frontend keys on @payload.failure@, NOT on @harness@ (which
+  --      'reconEntryToFrontend' hardcodes to null)
+  --   4. 'rewritePayload' must pass @failure@ through
+  describe "turn-failure entry survives all four wire gates" $ do
+    it "surfaces with its failure payload intact" $ do
+      let te = mkHarnessTe turnFailurePayload
+      case reconEntryToFrontend 0 te of
+        Nothing -> expectationFailure
+          "turn-failure entry was dropped -- gate 2 (the harness filter) is closed"
+        Just v -> do
+          -- gate 4: the payload must still carry `failure` after rewriting
+          let payload = getTopField "payload" v
+          payload `shouldSatisfy` \case
+            Just (Object o) -> KeyMap.member (Key.fromText "failure") o
+            _               -> False
+          -- gate 3: recognition must not depend on `harness`, which is null
+          getTopField "harness" v `shouldBe` Just Null
+
+    it "is NOT dropped even though it has no op key and no approval" $ do
+      -- the exact shape that the filter used to drop
+      let te = mkHarnessTe turnFailurePayload
+      reconEntryToFrontend 0 te `shouldSatisfy` isJust
+
+  describe "session-notice entry survives all four wire gates" $ do
+    it "surfaces with its sessionNotice payload and raw intact" $ do
+      let notice = String "Request not sent: dropping older messages was not approved."
+          te = mkHarnessTe (object
+            [ "messages" .= ([] :: [Value])
+            , "harness" .= String "session-notice"
+            , "op" .= Null
+            , "sessionNotice" .= notice
+            ])
+      case reconEntryToFrontend 0 te of
+        Nothing -> expectationFailure "session-notice entry was dropped"
+        Just v -> do
+          getPayloadField "sessionNotice" v `shouldBe` Just notice
+          -- raw rewrite also preserves it
+          let rawVal = getTopField "raw" v
+          rawVal `shouldSatisfy` \case
+            Just (String raw) -> "sessionNotice" `T.isInfixOf` raw
+            _ -> False
+
+  describe "model-change note" $
+    it "surfaces with the new provider and model" $ do
+      let change = object ["provider" .= String "ollama", "model" .= String "fake:latest"]
+          te = mkHarnessTe (object
+            [ "messages" .= ([] :: [Value])
+            , "harness" .= String "model-change"
+            , "op" .= Null
+            , "modelChange" .= change
+            ])
+      case reconEntryToFrontend 0 te of
+        Nothing -> expectationFailure "the model-change note was dropped"
+        Just v -> getPayloadField "modelChange" v `shouldBe` Just change
+
+  describe "stop note" $
+    it "surfaces with what was stopped" $ do
+      let stopped = object ["cancelledRuns" .= (2 :: Int)]
+          te = mkHarnessTe (object
+            [ "messages" .= ([] :: [Value])
+            , "harness" .= String "stop"
+            , "op" .= Null
+            , "stopNote" .= stopped
+            ])
+      case reconEntryToFrontend 0 te of
+        Nothing -> expectationFailure "the stop note was dropped"
+        Just v -> getPayloadField "stopNote" v `shouldBe` Just stopped
+
   describe "branch anchor (convLen) on the wire" $ do
     it "reconEntryToFrontend emits convLen from teConvLen" $ do
       let te = (mkHarnessTe skillLoadPayload) { teConvLen = Just 7 }
@@ -203,6 +352,17 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
       case reconEntryToFrontend 0 te of
         Nothing -> expectationFailure "expected Just"
         Just v  -> getTopField "userId" v `shouldBe` Just Null
+
+    it "a tool-call tally in erMeta is not surfaced on the frontend payload" $ do
+      -- The tally is a session fact from entries.jsonl; the transcript
+      -- viewer's payload must not grow a toolCalls field for it.
+      let te = (mkHarnessTe skillLoadPayload)
+            { teMeta = withTally (ToolTally 3 1) Map.empty }
+      case reconEntryToFrontend 0 te of
+        Nothing -> expectationFailure "expected Just"
+        Just v  -> do
+          getTopField "toolCalls" v `shouldBe` Nothing
+          T.pack (show v) `shouldSatisfy` (not . T.isInfixOf "toolCalls")
 
     it "teLineToFrontend reads meta.userId from a legacy line" $ do
       let raw = A.object
@@ -942,3 +1102,397 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         result <- readTranscriptEntriesLimited (ReadLastN 2) paths "model-x" "2026-01-01T00:00:00.000Z" testSid
         -- Should return 2 entries (the last 2 conversation lines)
         length result `shouldBe` 2
+
+  -- ── sessionEntryFactsFast (session token count) ─────────────────────
+  --
+  -- Regression coverage for the reported bug: the status-bar token count must
+  -- be a property of the SESSION (derived from entries.jsonl), never of the
+  -- chunk window the transcript view happens to have loaded.
+  describe "Seal.Gateway.Transcript.sessionEntryFactsFast" $ do
+    let fakePaths stateDir =
+          SealPaths { spHome = "", spState = stateDir, spConfig = ""
+                    , spKeys = "", spCache = "" }
+        testSid = case mkSessionId "20260701-120000-042" of
+          Right s -> s
+          Left e  -> error ("invalid sid: " ++ show e)
+        -- | Build an EntryRecord with an explicit usage (Nothing = no usage).
+        mkE :: EntryKind -> Int -> Maybe Usage -> EntryRecord
+        mkE kind convLen mUsage = EntryRecord
+          { erId = ""
+          , erTimestamp = sampleTime
+          , erKind = kind
+          , erConvLen = convLen
+          , erEnvelope = Nothing
+          , erUsage = mUsage
+          , erStop = Nothing
+          , erDurationMs = Nothing
+          , erHarness = Nothing
+          , erCorrelation = Nothing
+          , erMeta = Map.empty
+          }
+        writeEntries :: SealPaths -> SessionId -> [EntryRecord] -> IO ()
+        writeEntries paths sid es = do
+          let sdir = sessionDir paths sid
+          createDirectoryIfMissing True sdir
+          BC.writeFile (sdir </> "entries.jsonl")
+            (BL.toStrict (mconcat (map (\e -> BL.fromStrict (encodeEntryRecordRaw e) <> "\n") es)))
+
+    it "reports the LAST response's input+output, not a cumulative sum" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid
+          [ mkE EKRequest 1 Nothing
+          , mkE EKResponse 2 (Just (Usage 100 20))
+          , mkE EKRequest 3 Nothing
+          , mkE EKResponse 4 (Just (Usage 150 30))
+          , mkE EKRequest 5 Nothing
+          , mkE EKResponse 6 (Just (Usage 400 50))
+          ]
+        f <- sessionEntryFactsFast paths testSid
+        sefTokensUsed f `shouldBe` Just 450
+        sefLastUserMessageAt f `shouldSatisfy` (/= Nothing)
+
+    it "skips a zero-usage response and uses the previous non-zero one" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid
+          [ mkE EKRequest 1 Nothing
+          , mkE EKResponse 2 (Just (Usage 120 40))
+          , mkE EKRequest 3 Nothing
+          -- Ollama's abnormal stream-end path reports 0/0: not a measurement.
+          , mkE EKResponse 4 (Just (Usage 0 0))
+          ]
+        f <- sessionEntryFactsFast paths testSid
+        sefTokensUsed f `shouldBe` Just 160
+
+    it "returns Nothing for both fields when there is no entries.jsonl" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+            sdir = sessionDir paths testSid
+        createDirectoryIfMissing True sdir
+        f <- sessionEntryFactsFast paths testSid
+        sefTokensUsed f `shouldBe` Nothing
+        sefLastUserMessageAt f `shouldBe` Nothing
+
+    it "returns Nothing for tokens when every response reports zero usage" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid
+          [ mkE EKRequest 1 Nothing
+          , mkE EKResponse 2 (Just (Usage 0 0))
+          ]
+        f <- sessionEntryFactsFast paths testSid
+        sefTokensUsed f `shouldBe` Nothing
+        sefLastUserMessageAt f `shouldSatisfy` (/= Nothing)
+
+    it "names the newest message entry, skipping tool steps but not a turn failure" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+            named i k = (mkE k 1 Nothing) { erId = i }
+            failure = (named "f1" EKHarness)
+              { erHarness = Just "turn-failure", erMeta = Map.fromList [("failure", A.Null)] }
+        writeEntries paths testSid
+          [ named "r1" EKRequest, named "a1" EKResponse, named "h1" EKHarness ]
+        f <- sessionEntryFactsFast paths testSid
+        fmap fst (sefNewestEntry f) `shouldBe` Just "a1"
+        writeEntries paths testSid
+          [ named "r1" EKRequest, failure, named "h1" EKHarness ]
+        g <- sessionEntryFactsFast paths testSid
+        fmap fst (sefNewestEntry g) `shouldBe` Just "f1"
+
+    it "names an entry without an id by its position, as the transcript does" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid [ mkE EKRequest 1 Nothing, mkE EKResponse 2 Nothing ]
+        f <- sessionEntryFactsFast paths testSid
+        fmap fst (sefNewestEntry f) `shouldBe` Just "1"
+
+    it "totals every response's input+output for the session" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid
+          [ mkE EKRequest 1 Nothing
+          , mkE EKResponse 2 (Just (Usage 100 20))
+          , mkE EKRequest 3 Nothing
+          , mkE EKResponse 4 (Just (Usage 0 0))
+          , mkE EKRequest 5 Nothing
+          , mkE EKResponse 6 (Just (Usage 400 50))
+          ]
+        f <- sessionEntryFactsFast paths testSid
+        sefTokensTotal f `shouldBe` Just 570
+
+    it "has no token total when no response reported usage" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid [ mkE EKRequest 1 Nothing, mkE EKResponse 2 (Just (Usage 0 0)) ]
+        f <- sessionEntryFactsFast paths testSid
+        sefTokensTotal f `shouldBe` Nothing
+
+    it "is unchanged by a later in-progress request (no completed response yet)" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid
+          [ mkE EKRequest 1 Nothing
+          , mkE EKResponse 2 (Just (Usage 200 50))
+          , mkE EKRequest 3 Nothing
+          ]
+        f <- sessionEntryFactsFast paths testSid
+        sefTokensUsed f `shouldBe` Just 250
+
+    it "sums the tool-call tallies recorded across the session's entries" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+            withCounts ok failed e = e { erMeta = withTally (ToolTally ok failed) Map.empty }
+        writeEntries paths testSid
+          [ (mkE EKRequest 1 Nothing) { erMeta = Map.empty }
+          , withCounts 2 1 (mkE EKRequest 2 Nothing)
+          , withCounts 3 0 (mkE EKRequest 3 Nothing)
+          ]
+        f <- sessionEntryFactsFast paths testSid
+        sefToolCalls f `shouldBe` Just (ToolTally 5 1)
+
+    it "has no tool-call tally when no entry records one" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+        writeEntries paths testSid [ mkE EKRequest 1 Nothing, mkE EKResponse 2 (Just (Usage 1 1)) ]
+        f <- sessionEntryFactsFast paths testSid
+        sefToolCalls f `shouldBe` Nothing
+
+    it "has no tool-call tally when there is no entries.jsonl" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+            sdir = sessionDir paths testSid
+        createDirectoryIfMissing True sdir
+        f <- sessionEntryFactsFast paths testSid
+        sefToolCalls f `shouldBe` Nothing
+
+    it "ignores a malformed toolCalls value in one entry, and still sums the rest" $
+      withSystemTempDirectory "seal-facts" $ \stateDir -> do
+        let paths = fakePaths stateDir
+            withCounts ok failed e = e { erMeta = withTally (ToolTally ok failed) Map.empty }
+        writeEntries paths testSid
+          [ (mkE EKRequest 1 Nothing) { erMeta = Map.singleton "toolCalls" (String "nonsense") }
+          , withCounts 4 2 (mkE EKRequest 2 Nothing)
+          ]
+        f <- sessionEntryFactsFast paths testSid
+        sefToolCalls f `shouldBe` Just (ToolTally 4 2)
+
+  -- ------------------------------------------------------------------
+  -- Issue #477: the machine rides on the REQUEST entry that follows the
+  -- harness invocations, keyed by the tool-call id.
+  -- ------------------------------------------------------------------
+  describe "machines on the request entry (issue #477)" $ do
+
+    it "attaches a ran machine to the request entry that follows it" $ do
+      let teHarness = mkTe Request (shellExecMachinePayload "local" "c1")
+          teRequest = mkTe Request (requestPayloadFor ["c1"])
+          out = reconEntriesToFrontend 0 [teHarness, teRequest]
+      -- the harness entry itself is dropped (it is not user-surfacing)
+      length out `shouldBe` 1
+      case out of
+        [v] -> fateOf "c1" v `shouldBe` Just ("local", True)
+        _   -> expectationFailure ("expected 1 entry, got " ++ show (length out))
+
+    it "accumulates TWO harness entries into one map (c1 runs, c2 fails)" $ do
+      -- The pending map must ACCUMULATE across a run of harness entries, not
+      -- keep only the last one: a Map.singleton-of-last regression passes
+      -- every single-entry test.
+      let te1 = mkTe Request (shellExecMachinePayload "local" "c1")
+          te2 = (mkTe Request $ object
+                  [ "messages" .= ([] :: [Value])
+                  , "harness"  .= Null
+                  , "op"       .= object [ "name" .= String "BIN_EXEC" ]
+                  , "machine"  .= String "alpha"
+                  , "callId"   .= String "c2"
+                  ])
+                  { teMeta = Map.fromList [("error", String "machine")] }
+          teRequest = mkTe Request (requestPayloadFor ["c1", "c2"])
+          out = reconEntriesToFrontend 0 [te1, te2, teRequest]
+      case out of
+        [v] -> do
+          fateOf "c1" v `shouldBe` Just ("local", True)
+          fateOf "c2" v `shouldBe` Just ("alpha", False)
+        other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
+
+    it "records ran=False for a resolution failure (error: machine)" $ do
+      -- The dispatcher writes @error@ into erMeta (it reaches us as teMeta);
+      -- harnessPayload does not project it into the payload.
+      let teHarness = (mkTe Request $ object
+            [ "messages" .= ([] :: [Value])
+            , "harness"  .= Null
+            , "op"       .= object [ "name" .= String "SHELL_EXEC" ]
+            , "machine"  .= String "forbidden"
+            , "callId"   .= String "c2"
+            ])
+            { teMeta = Map.fromList [("error", String "machine")] }
+          teRequest = mkTe Request (requestPayloadFor ["c2"])
+          out = reconEntriesToFrontend 0 [teHarness, teRequest]
+      case out of
+        [v] -> fateOf "c2" v `shouldBe` Just ("forbidden", False)
+        _   -> expectationFailure ("expected 1 entry, got " ++ show (length out))
+
+    it "drops a harness entry that carries no callId (channel/CLI dispatch)" $ do
+      let payload = object
+            [ "messages" .= ([] :: [Value])
+            , "harness"  .= Null
+            , "op"       .= object [ "name" .= String "SHELL_EXEC" ]
+            , "machine"  .= String "local"
+            ]
+          out = reconEntriesToFrontend 0
+                  [ mkTe Request payload, mkTe Request (requestPayloadFor ["c9"]) ]
+      case out of
+        [v] -> machinesOf v `shouldBe` Nothing
+        _   -> expectationFailure "expected 1 entry"
+
+    it "CLEARS the map after attaching: a later request carries no machines" $ do
+      let teHarness = mkTe Request (shellExecMachinePayload "local" "c1")
+          teRequest = mkTe Request (requestPayloadFor ["c1"])
+          out = reconEntriesToFrontend 0
+                  [teHarness, teRequest, teRequest]
+      length out `shouldBe` 2
+      case out of
+        [v1, v2] -> do
+          fateOf "c1" v1 `shouldBe` Just ("local", True)
+          -- a repeated call id in a later turn must not inherit this machine
+          machinesOf v2 `shouldBe` Nothing
+        other -> expectationFailure ("expected 2 entries, got " ++ show (length other))
+
+    it "does NOT ride onto a request that answers none of the pending calls" $ do
+      -- A turn cut short after its response (Loop writes no following
+      -- request) leaves a pending machine. The next request — an ordinary
+      -- user message with no tool_results — must not carry it, even if it
+      -- happens to reuse the same call id.
+      let teHarness = mkTe Request (shellExecMachinePayload "local" "c1")
+          nextRequest = mkTe Request (requestPayloadFor [])
+          out = reconEntriesToFrontend 0 [teHarness, nextRequest]
+      case out of
+        [v] -> machinesOf v `shouldBe` Nothing
+        other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
+
+    it "attaches ONLY the ids this request answers (partial intersection)" $ do
+      -- pending has two machines; the request answers only one. The map must
+      -- be FILTERED, not attached wholesale — otherwise a reader sees a
+      -- machine for a call this request never answered.
+      let teHarness = mkTe Request (shellExecMachinePayload "local" "c1")
+          teHarness2 = mkTe Request (shellExecMachinePayload "alpha" "c2")
+          teRequest = mkTe Request (requestPayloadFor ["c1"])
+          out = reconEntriesToFrontend 0 [teHarness, teHarness2, teRequest]
+      case out of
+        [v] -> do
+          fateOf "c1" v `shouldBe` Just ("local", True)
+          fateOf "c2" v `shouldBe` Nothing
+        other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
+
+    it "clears on a request that answers none, so a LATER request reusing the id gets nothing" $ do
+      -- A turn cut short after its response leaves a pending machine; the next
+      -- request answers nothing (a plain user message). If the map were not
+      -- cleared there, a later request reusing call id "c1" would inherit the
+      -- machine from an earlier turn.
+      let teHarness = mkTe Request (shellExecMachinePayload "local" "c1")
+          bareRequest = mkTe Request (requestPayloadFor [])
+          laterRequest = mkTe Request (requestPayloadFor ["c1"])
+          out = reconEntriesToFrontend 0 [teHarness, bareRequest, laterRequest]
+      case out of
+        [v1, v2] -> do
+          machinesOf v1 `shouldBe` Nothing
+          machinesOf v2 `shouldBe` Nothing
+        other -> expectationFailure ("expected 2 entries, got " ++ show (length other))
+
+    it "a user-surfacing harness entry with NO machine must not steal the map" $ do
+      -- A SKILL_LOAD result entry (recordSkillLoadResult) carries neither
+      -- machine nor callId, yet is direction Request and user-surfacing. It
+      -- must not receive the pending map, nor clear it: the real request
+      -- entry that follows is the carrier.
+      let teHarness = mkTe Request (shellExecMachinePayload "local" "c4")
+          teSkill = mkTe Request $ object
+            [ "messages" .= ([] :: [Value])
+            , "harness"  .= Null
+            , "op"       .= object [ "name" .= String "SKILL_LOAD" ]
+            ]
+          teRequest = mkTe Request (requestPayloadFor ["c4"])
+          out = reconEntriesToFrontend 0 [teHarness, teSkill, teRequest]
+      length out `shouldBe` 2
+      case out of
+        [skillRow, req] -> do
+          machinesOf skillRow `shouldBe` Nothing
+          fateOf "c4" req `shouldBe` Just ("local", True)
+        other -> expectationFailure ("expected 2 entries, got " ++ show (length other))
+
+    it "a harness entry with a machine never RECEIVES a map of its own" $ do
+      let teSkill = mkTe Request $ object
+            [ "messages" .= ([] :: [Value])
+            , "harness"  .= Null
+            , "op"       .= object [ "name" .= String "SKILL_LOAD" ]
+            , "machine"  .= String "local"
+            , "callId"   .= String "c5"
+            ]
+          teRequest = mkTe Request (requestPayloadFor ["c5"])
+          out = reconEntriesToFrontend 0 [teSkill, teRequest]
+      length out `shouldBe` 2
+      case out of
+        [skillRow, req] -> do
+          machinesOf skillRow `shouldBe` Nothing
+          fateOf "c5" req `shouldBe` Just ("local", True)
+        other -> expectationFailure ("expected 2 entries, got " ++ show (length other))
+
+    it "a user-surfacing harness entry still surfaces AND contributes its machine" $ do
+      let teHarness = mkTe Request $ object
+            [ "messages" .= ([] :: [Value])
+            , "harness"  .= Null
+            , "op"       .= object [ "name" .= String "SETUP_REPO" ]
+            , "machine"  .= String "local"
+            , "callId"   .= String "c3"
+            ]
+          teRequest = mkTe Request (requestPayloadFor ["c3"])
+          out = reconEntriesToFrontend 0 [teHarness, teRequest]
+      -- both survive: the SETUP_REPO row, and the request entry with the map
+      length out `shouldBe` 2
+      case out of
+        [setupRow, req] -> do
+          fateOf "c3" setupRow `shouldBe` Nothing
+          fateOf "c3" req `shouldBe` Just ("local", True)
+        other -> expectationFailure ("expected 2 entries, got " ++ show (length other))
+
+  -- ------------------------------------------------------------------
+  -- Issue #477, CROSS-UNIT: real EntryRecords through reconstruct (which
+  -- runs harnessPayload) and then reconEntriesToFrontend. Every other test
+  -- hand-builds its payload, so a key rename between U2 and U3 would leave
+  -- the suite green and the feature silently dead.
+  -- ------------------------------------------------------------------
+  describe "end to end: dispatcher erMeta -> reconstruct -> machines on the request (issue #477)" $ do
+
+    let ts = UTCTime (fromGregorian 2026 12 19) (secondsToDiffTime 0)
+        harnessEntry' machine cid mErr = EntryRecord
+          { erId = "h1", erTimestamp = ts, erKind = EKHarness, erConvLen = 0
+          , erEnvelope = Nothing, erUsage = Nothing, erStop = Nothing
+          , erDurationMs = Nothing, erHarness = Nothing, erCorrelation = Nothing
+          , erMeta = Map.fromList
+              ([ ("op", object ["name" .= String "SHELL_EXEC"])
+               , ("machine", String machine)
+               , ("callId", String cid)
+               ] <> maybe [] (\e -> [("error", String e)]) mErr)
+          }
+        toolCall = ToolCallId "c1"
+        -- The request's messages come from the CONVERSATION (reconstruct
+        -- slices erConvLen lines from `conv`), not from erMeta.
+        requestEntry = EntryRecord
+          { erId = "r1", erTimestamp = ts, erKind = EKRequest, erConvLen = 1
+          , erEnvelope = Nothing, erUsage = Nothing, erStop = Nothing
+          , erDurationMs = Nothing, erHarness = Nothing, erCorrelation = Nothing
+          , erMeta = Map.empty
+          }
+        conv = [ Message User [CbToolResult toolCall [TrpText "ok"] False] ]
+
+    it "carries a machine from an invocation entry to the request entry's map" $ do
+      let out = reconEntriesToFrontend 0
+                  (reconstruct conv [ harnessEntry' "local" "c1" Nothing, requestEntry ])
+      case out of
+        [v] -> fateOf "c1" v `shouldBe` Just ("local", True)
+        other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
+
+    it "a resolution failure keeps ran=False across the same path" $ do
+      let out = reconEntriesToFrontend 0
+                  (reconstruct conv [ harnessEntry' "forbidden" "c1" (Just "machine"), requestEntry ])
+      case out of
+        [v] -> fateOf "c1" v `shouldBe` Just ("forbidden", False)
+        other -> expectationFailure ("expected 1 entry, got " ++ show (length other))

@@ -4,13 +4,13 @@ module Seal.Gateway.ServerSpec (spec) where
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.CaseInsensitive (mk)
 import Data.List (isInfixOf)
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Time (UTCTime(..), fromGregorian)
 import Control.Monad (when)
-import Network.HTTP.Types (methodGet, methodPost, status200, statusCode)
+import Network.HTTP.Types (methodDelete, methodGet, methodPost, methodPut, status200, status401, statusCode)
 import Network.Wai
   ( Application, Request, Response, defaultRequest, pathInfo, requestMethod
-  , responseLBS, responseHeaders, responseStatus )
+  , responseLBS, responseHeaders, responseStatus, setRequestBodyChunks )
 import Network.Wai.Handler.Warp (getHost, getPort)
 import Network.Wai.Internal (ResponseReceived (..))
 import Data.String (fromString)
@@ -26,7 +26,9 @@ import Seal.Agent.Def.Backend (noneBackend)
 import Seal.Config.Paths (SealPaths (..), sshAgentsDir)
 import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Core.Types (mkSessionId)
-import Seal.Gateway.Server (gatewayApp, isExposedBind, requestTimingMiddlewareWith, warpSettingsFor)
+import Seal.Gateway.Server (announceAccessChanges, gatewayApp, isExposedBind, requestTimingMiddlewareWith, warpSettingsFor)
+import Seal.Gateway.StreamBroker (newStreamBroker, subscribe)
+import Seal.Gateway.Types.Stream (BrokerEvent (..), ChangedArea (..))
 import Seal.Gateway.Embedded (embeddedAssetCount)
 import Seal.Harness.Registry (newHarnessRegistry)
 import Seal.Providers.Registry (knownProviders)
@@ -66,7 +68,7 @@ fakePaths = SealPaths { spHome = "", spState = "", spConfig = "", spKeys = "", s
 fakeMeta :: SessionMeta
 fakeMeta =
   let sid = case mkSessionId "test" of Right s -> s; Left _ -> error "sid"
-  in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0)
+  in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False
 
 runAppStatus :: Application -> Request -> IO Int
 runAppStatus app req = do
@@ -121,7 +123,7 @@ mkDeps = do
     , adPaths = fakePaths
     
     , adWsHealth = pure (StreamHealth "up" 8081)
-    , adSecurityConfig = defaultSecurityConfig
+    , adSecurityConfig = pure (Right defaultSecurityConfig)
     , adMkSessionExec = Nothing
     , adAbortReg = testAbortReg
     , adCronStore = stubCronStore
@@ -132,6 +134,8 @@ mkDeps = do
 , adDownloadAllowBlocked = False
 , adHttpManager = Nothing
 , adIconCache = Nothing
+, adHealth = Nothing
+, adPartCache = Nothing
     })
 
 -- | A pure 'CronStore' stub for ApiDeps literals that don't exercise cron.
@@ -145,6 +149,7 @@ stubCronStore = CronStore
   , csRecordRun = \_ _ -> error "cron store stub: csRecordRun"
   , csListRuns  = \_ _ -> error "cron store stub: csListRuns"
   , csUpdateRun = \_ _ -> error "cron store stub: csUpdateRun"
+  , csModify = \_ _ -> error "cron store stub: csModify"
   , csLock = error "cron store stub: csLock"
   }
 spec :: Spec
@@ -154,6 +159,19 @@ spec = describe "Seal.Gateway.Server" $ do
     let app = gatewayApp testLogger Nothing deps Nothing
     status <- runAppStatus app (defaultRequest { pathInfo = ["api", "health"] })
     status `shouldBe` 200
+
+  it "POST /api/client-log accepts a browser log line" $ do
+    deps <- mkDeps
+    remaining <- newIORef (Just (BC.pack "{\"level\":\"info\",\"msg\":\"unit test line\"}"))
+    let readBody = do
+          m <- readIORef remaining
+          case m of
+            Nothing -> pure (BC.pack "")
+            Just chunk -> writeIORef remaining Nothing >> pure chunk
+        req = setRequestBodyChunks readBody defaultRequest
+          { requestMethod = methodPost, pathInfo = ["api", "client-log"] }
+    status <- runAppStatus (gatewayApp testLogger Nothing deps Nothing) req
+    status `shouldBe` 204
 
   it "gatewayApp returns 404 for a non-api path with no static dir" $ do
     deps <- mkDeps
@@ -252,6 +270,37 @@ spec = describe "Seal.Gateway.Server" $ do
     status `shouldBe` 200
 
   -- ── requestTimingMiddleware ─────────────────────────────────────────
+
+  describe "announceAccessChanges" $ do
+    let capture = do
+          broker <- newStreamBroker 10
+          seen <- newIORef []
+          let sid = either (error . show) id (mkSessionId "changes")
+          _ <- subscribe broker sid (\case BeChanged a -> modifyIORef' seen (a :); _ -> pure ()) (pure ())
+          pure (Just broker, readIORef seen)
+        okApp _ respond = respond (responseLBS status200 [] "{}")
+        refusedApp _ respond = respond (responseLBS status401 [] "{}")
+        call app m path = runAppStatus app (defaultRequest { pathInfo = path, requestMethod = m })
+
+    it "announces access after a passkey is renamed, removed, added or confirmed with" $ do
+      (mBroker, seen) <- capture
+      let app = announceAccessChanges mBroker okApp
+      _ <- call app methodPut ["api", "auth", "credentials", "abc"]
+      _ <- call app methodDelete ["api", "auth", "credentials", "abc"]
+      _ <- call app methodPost ["api", "auth", "credentials", "verify"]
+      _ <- call app methodPost ["api", "auth", "enroll", "verify"]
+      seen `shouldReturn` replicate 4 ChangedAccess
+
+    it "announces nothing for a refused request or one that changes no passkey" $ do
+      (mBroker, seen) <- capture
+      _ <- call (announceAccessChanges mBroker refusedApp) methodDelete ["api", "auth", "credentials", "abc"]
+      _ <- call (announceAccessChanges mBroker refusedApp) methodPost ["api", "auth", "enroll", "verify"]
+      let app = announceAccessChanges mBroker okApp
+      _ <- call app methodGet ["api", "auth", "credentials"]
+      _ <- call app methodPost ["api", "auth", "credentials", "options"]
+      _ <- call app methodPost ["api", "auth", "enroll", "options"]
+      _ <- call app methodPost ["api", "auth", "login", "verify"]
+      seen `shouldReturn` []
 
   describe "Seal.Gateway.Server.requestTimingMiddlewareWith" $ do
     let okApp _ respond = respond (responseLBS status200 [] "ok")

@@ -2,18 +2,20 @@ module Seal.AppMain
   ( appMain
   , reorderGlobalArgs
   , withDefaultArgs
+  , raisedOpenFileLimits
   ) where
 
+import Control.Exception (IOException, catch)
 import Control.Monad.IO.Class (liftIO)
 import Control.Lens (view)
 import System.Environment (getArgs, withArgs)
 import qualified Configuration.Utils as CUtils
 import System.Exit (exitWith)
 import System.Posix.Resource
-  ( ResourceLimits (..), ResourceLimit (..), Resource (ResourceOpenFiles)
+  ( ResourceLimits (..), Resource (ResourceOpenFiles)
   , getResourceLimit, setResourceLimit )
 
-import Seal.Logging.Logger (withSealLogger)
+import Seal.Logging.Logger (withSealLogger, logIO)
 import Seal.Logging.Global (setGlobalLogger)
 import Seal.Types.Config
 import Seal.Types.Command
@@ -21,10 +23,13 @@ import Seal.Types.Env
 import Seal.Types.App
 import qualified Seal.Tui
 import qualified Seal.Command.AccessControl
+import qualified Seal.Command.Analyze
 import qualified Seal.Command.Serve
 import qualified Seal.Gateway.OpenApi
 
 import Data.ByteString.Lazy qualified as BL
+import Data.Text qualified as T
+import Katip (Severity (..), ls)
 import System.IO (stdout)
 
 -- | Program information for 'runWithConfiguration'. Provides @--config-file@,
@@ -41,6 +46,9 @@ dispatch :: Config -> IO ()
 dispatch cfg =
   withSealLogger (view config_logLevel cfg) (Just "seal.log") $ \logger -> do
     setGlobalLogger logger
+    limits <- getResourceLimit ResourceOpenFiles
+    logIO logger DebugS
+      (ls (T.pack ("open-file limit: " <> show limits)))
     env <- mkEnv logger cfg
     runApp env $ case _config_command cfg of
       CommandNoOp   -> pure ()
@@ -52,6 +60,11 @@ dispatch cfg =
         code <- liftIO (Seal.Command.AccessControl.runAccessControl action)
         liftIO (exitWith code)
       CommandGenOpenApi -> liftIO (BL.hPutStr stdout Seal.Gateway.OpenApi.encodeOpenApi)
+      CommandAnalyze opts -> do
+        -- The command returns its code; exiting stays here so every code is
+        -- assertable in-process (same contract as access-control).
+        code <- liftIO (Seal.Command.Analyze.runAnalyze opts)
+        liftIO (exitWith code)
 
 -- | Map the process arguments so that an empty argument list behaves as if
 -- @--help@ was passed. Running @seal@ with no arguments should print usage
@@ -60,6 +73,19 @@ dispatch cfg =
 withDefaultArgs :: [String] -> [String]
 withDefaultArgs [] = ["--help"]
 withDefaultArgs as = as
+
+-- | The limits to install to raise the open-file soft limit to its hard
+-- ceiling, or 'Nothing' when the soft limit is already at the ceiling.
+--
+-- 'ResourceLimitInfinity' is a separate constructor from @ResourceLimit@, so
+-- a pattern match that only handles a finite hard limit silently does
+-- nothing on macOS, where the hard limit is unlimited while the soft limit is
+-- 256. That left @seal serve@ at 256 FDs and caused @EMFILE@ on active
+-- sessions. Match the hard limit value itself, not one constructor.
+raisedOpenFileLimits :: ResourceLimits -> Maybe ResourceLimits
+raisedOpenFileLimits limits
+  | softLimit limits == hardLimit limits = Nothing
+  | otherwise = Just limits { softLimit = hardLimit limits }
 
 -- | Raise the soft FD limit to the hard limit. The default macOS soft limit
 -- is 256, which the gateway's @buildListsSnapshot@ hot path blows through
@@ -71,10 +97,11 @@ withDefaultArgs as = as
 raiseFdLimit :: IO ()
 raiseFdLimit = do
   limits <- getResourceLimit ResourceOpenFiles
-  case hardLimit limits of
-    ResourceLimit _hard | softLimit limits /= hardLimit limits ->
-      setResourceLimit ResourceOpenFiles limits { softLimit = hardLimit limits }
-    _ -> pure ()
+  case raisedOpenFileLimits limits of
+    Nothing -> pure ()
+    Just raised ->
+      setResourceLimit ResourceOpenFiles raised
+        `catch` \(_ :: IOException) -> pure ()
 
 -- | Entry point: parse defaults + config file + CLI flags, then dispatch.
 -- With no arguments, fall back to @--help@.
@@ -102,7 +129,7 @@ reorderGlobalArgs args =
     (_, []) -> args
     (pre, cmd : post) -> pre ++ hoistGlobals post ++ [cmd] ++ stripGlobals post
   where
-    subcommands = ["serve", "tui", "access-control", "gen-openapi"]
+    subcommands = ["serve", "tui", "access-control", "gen-openapi", "analyze"]
     isSubcommand s = s `elem` subcommands
 
     -- Global option names (defined in pConfig, outside any hsubparser). Each

@@ -12,15 +12,17 @@ import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
 import Seal.Agent.Env (AgentEnv (..))
+import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Channel.Caps (ChannelCaps (..))
 import Data.Default (def)
-import Seal.Channel.Cli (interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
+import Seal.Channel.Cli (cliTurnError, interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
 import Seal.Tools.Exec.Abort (AbortFlag, newAbortFlag)
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
 import Seal.ISA.RepeatDetect (RepeatTrack, newRepeatTrack)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Command.Spec (commandAction)
 import Seal.Config.Paths (SealPaths (..))
@@ -61,7 +63,7 @@ metaWith p m =
   let sid = fromRight (error "unreachable: literal session id")
               (mkSessionId "20260701-120000-002")
       t   = UTCTime (fromGregorian 2026 7 1) (secondsToDiffTime 43200)
-  in SessionMeta sid p m "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing t t
+  in SessionMeta sid p m "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing t t False False
 
 -- | A 'ChannelCaps' that records every 'ccSend' call into @ref@ (prepended;
 -- reverse for chronological order).  Prompt functions return the empty string.
@@ -181,7 +183,10 @@ spec = do
                   , teOnTextDelta   = Nothing
                   , teAbortFlag     = testAbortFlag
                   , teRepeatTrack   = testRepeatTrack
+                  , teOutputLogDir  = Nothing
+                  , teOutputTransform = defaultTransform
                   , teToolTimeout   = defaultToolTimeoutConfig
+                  , teStreamTimeout   = defaultStreamTimeoutConfig
                   }
       aeModel env   `shouldBe` ModelId "claude-haiku-4-5"
       aeSession env `shouldBe` sid
@@ -189,6 +194,13 @@ spec = do
       aeMaxTurns env `shouldBe` 90
       -- The untrusted-execution environment is threaded into the env.
       aeUIOEnv env `seq` pure ()  -- type-level check: the field exists
+
+  describe "cliTurnError" $ do
+    it "does not double-prefix a TurnFailure report" $ do
+      cliTurnError "Turn failed — boom\n\nCause: x\nReference: r"
+        `shouldBe` "Turn failed — boom\n\nCause: x\nReference: r"
+    it "prefixes an ordinary error" $
+      cliTurnError "boom" `shouldBe` "turn failed: boom"
 
   describe "seal tui smoke (interactive — manual)" $
     it "seal tui launches and shows the > prompt" $

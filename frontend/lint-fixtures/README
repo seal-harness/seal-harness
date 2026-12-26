@@ -1,0 +1,4 @@
+Deliberately broken files for scripts/lint/selftest.mjs. Each line that must
+fail ends in `// expect: <rule>[, <rule>]`; every other line must pass. The
+folders mirror the app's (src/core, src/ui, ...) so the globs in
+oxlint.config.ts match them. Not part of the main lint run, tsc or vitest.
