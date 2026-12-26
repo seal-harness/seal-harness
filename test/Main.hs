@@ -126,10 +126,11 @@ import qualified Seal.Command.RepoSpec
 import qualified Seal.Command.AgentSpec
 import qualified Seal.Command.BackgroundSpec
 import qualified Seal.Command.MachineSpec
-import qualified Seal.Profile.AnalyseSpec
-import qualified Seal.Command.ProfileSpec
-import qualified Seal.CapabilityScopingProfileSpec
-import qualified Seal.Profile.RenderSpec
+import qualified Seal.Analyze.AnalyseSpec
+import qualified Seal.Analyze.ContextSpec
+import qualified Seal.Command.AnalyzeSpec
+import qualified Seal.CapabilityScopingAnalyzeSpec
+import qualified Seal.Analyze.RenderSpec
 import qualified Seal.Command.CallSpec
 import qualified Seal.Command.ChannelSpec
 import qualified Seal.Command.SpecSpec
@@ -280,7 +281,8 @@ import qualified Seal.Transcript.ConvIndexReadSpec
 import qualified Seal.Agent.ImagesSpec
 import qualified Seal.Agent.StreamTimeoutSpec
 
-import qualified Seal.Agent.ContextTruncationSpec
+import qualified Seal.Agent.ContextUsageSpec
+import qualified Seal.Agent.ContextCompactionSpec
 import qualified Seal.Agent.ContextWarningSpec
 import qualified Seal.ISA.DispatchSpec
 import qualified Seal.RepoDiscoverySpec
@@ -313,7 +315,7 @@ main = do
   -- Force the profile guards' package root before any spec body runs: several
   -- specs move (or delete) the process CWD, after which a lazy resolution
   -- would read the wrong place and the guards would pass vacuously.
-  Seal.CapabilityScopingProfileSpec.prime
+  Seal.CapabilityScopingAnalyzeSpec.prime
   withNoLeakedSshAgents $
     hspecWith defaultConfig
       { configFormat = Just fmt
@@ -465,10 +467,11 @@ specs = do
   Seal.Command.AgentSpec.spec
   Seal.Command.BackgroundSpec.spec
   Seal.Command.MachineSpec.spec
-  Seal.Profile.AnalyseSpec.spec
-  Seal.Command.ProfileSpec.spec
-  Seal.CapabilityScopingProfileSpec.spec
-  Seal.Profile.RenderSpec.spec
+  Seal.Analyze.AnalyseSpec.spec
+  Seal.Analyze.ContextSpec.spec
+  Seal.Command.AnalyzeSpec.spec
+  Seal.CapabilityScopingAnalyzeSpec.spec
+  Seal.Analyze.RenderSpec.spec
   Seal.Command.CallSpec.spec
   Seal.Command.ChannelSpec.spec
   Seal.Command.SpecSpec.spec
@@ -619,7 +622,8 @@ specs = do
   Seal.Agent.ImagesSpec.spec
   Seal.Agent.StreamTimeoutSpec.spec
 
-  Seal.Agent.ContextTruncationSpec.spec
+  Seal.Agent.ContextUsageSpec.spec
+  Seal.Agent.ContextCompactionSpec.spec
   Seal.Agent.ContextWarningSpec.spec
   Seal.ISA.DispatchSpec.spec
   Seal.ISA.IntegrationSpec.spec

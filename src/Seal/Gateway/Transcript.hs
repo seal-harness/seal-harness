@@ -753,6 +753,7 @@ reconEntryToFrontend idx te =
         -- ever sees them. Keyed on @failure@ (the payload field) rather than
         -- @harness@, because gate 3 hardcodes @harness@ to null below.
         not (KeyMap.member (Key.fromText "failure") o),
+        not (KeyMap.member (Key.fromText "sessionNotice") o),
         not (KeyMap.member (Key.fromText "approval") o),
         -- A @\/model use@ or @\/stop@ note always surfaces as its own small row.
         not (isCommandNote o),
@@ -997,10 +998,12 @@ rewritePayload preserveSchemas val dir =
                <> passthrough (k "toolChoice")
                <> passthrough (k "maxTokens")
                <> passthrough (k "approval")
+               <> passthrough (k "compaction")
                -- GATE 4 of 4: pass the failure payload through. Without
                -- this the entry survives the filter and arrives with an
                -- empty payload -- the row renders, but blank.
                <> passthrough (k "failure")
+               <> passthrough (k "sessionNotice")
                <> passthrough (k "modelChange")
                <> passthrough (k "stopNote")
                <> passthrough (k "op")

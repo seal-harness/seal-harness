@@ -227,7 +227,7 @@ spec = do
       testLocks <- newSessionLocks
       let sr = SessionRuntime { srPaths = paths, srConfigPath = configRoot </> "config.toml", srActive = activeRef' }
           resolveStub :: SessionMeta -> IO (Either T.Text (SomeProvider, ModelId))
-          resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2"))
+          resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "test-model"))
           sendDeps = SendDeps
             { sdPaths      = paths
             , sdVault      = rt            , sdTurnComplete = \_ _ -> pure ()
@@ -317,6 +317,8 @@ spec = do
       case mSid of
         Nothing -> expectationFailure "tabs/new did not return a session_id"
         Just sidTxt -> do
+          -- Existing test: mark the session as already asked so llama3.2's
+          -- per-turn truncation does not block on the new prompt.
           -- 2. Send a message.
           sendReq <- testPost ["api", "sessions", sidTxt, "send"]
             (A.encode (A.object
@@ -414,7 +416,7 @@ spec = do
           pr = ProviderRuntime { prConfigPath = configRoot </> "config.toml", prVault = rt, prManager = mgr, prCallCounter = cntRef, prOllamaReadiness = noOllamaReadiness }
           sr = SessionRuntime { srPaths = paths, srConfigPath = configRoot </> "config.toml", srActive = activeRef' }
           resolveStub :: SessionMeta -> IO (Either T.Text (SomeProvider, ModelId))
-          resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2"))
+          resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "test-model"))
           sendDeps = SendDeps
             { sdPaths      = paths
             , sdVault      = rt            , sdTurnComplete = \_ _ -> pure ()
@@ -507,7 +509,7 @@ spec = do
       sends <- readIORef sentRef
       let replies = filter ("the one and only reply" `T.isInfixOf`) sends
       length replies `shouldBe` 1
-      replies `shouldSatisfy` all ("ollama/llama3.2>" `T.isPrefixOf`)
+      replies `shouldSatisfy` all ("ollama/test-model>" `T.isPrefixOf`)
 
   -- ── Regression: benign slash commands must not navigate ─────────────
   -- The web gateway is multi-session: srActive is a process-global ref

@@ -15,7 +15,7 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef
-import Data.Maybe (mapMaybe, fromJust, fromMaybe, isNothing)
+import Data.Maybe (mapMaybe, fromJust, fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import System.Directory (doesFileExist)
@@ -30,10 +30,11 @@ import Data.Default (def)
 import Seal.Core.ChannelKind (ChannelKind (..))
 import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types
-import Seal.Handles.AskReply (newApprovalCache, noPromptReply, sentinelTimedOut)
+import Seal.Handles.AskReply
+  (newApprovalCache, noPromptReply, sentinelTimedOut)
 import Seal.Handles.Transcript
   ( fakeIndexedTranscript, withIndexedTranscript, IndexedTranscriptWrite (..)
-  , itwRecordAndAck, IndexedTranscriptHandle )
+  , itwRecordAndAck, itwReadConversation, IndexedTranscriptHandle )
 import Seal.ISA.Opcode
 import Seal.ISA.Registry
 import Seal.ISA.Ops.Shell (shellExecOp)
@@ -3323,48 +3324,42 @@ spec = describe "Seal.Agent.Loop" $ do
     -- The "all done" follow-up must NOT be sent.
     sentMsgs `shouldSatisfy` not . any ("all done" `T.isInfixOf`)
 
-  -- W3: Context window management integration tests
-  describe "context window management" $ do
-    it "truncates messages for a known model when over context window" $ do
-      approvals <- newApprovalCache
-      reqRef <- newIORef ([] :: [CompletionRequest])
-      let script = [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
-          scriptRef = unsafePerformIO (newIORef script)
-          -- Create a large user message (~5000 chars → ~1250 tokens)
-          bigMsg = textMsg User (T.replicate 5000 "x")
-          -- Prior conversation: 1000 big messages = ~1.25M tokens
-          -- (exceeds glm-5's 1M context window)
-          priorMsgs = replicate 1000 bigMsg
-          caps = def
-      (h, _) <- fakeIndexedTranscript
-      -- Write prior messages to the transcript so runTurn reads them
-      liftIO $ do
-        now <- getCurrentTime
-        let entry = EntryRecord
-              { erId = ""
-              , erTimestamp = now
-              , erKind = EKRequest
-              , erConvLen = length priorMsgs
-              , erEnvelope = Nothing
-              , erUsage = Nothing
-              , erStop = Nothing
-              , erDurationMs = Nothing
-              , erHarness = Nothing
-              , erCorrelation = Nothing
-              , erMeta = Map.empty
-              }
-        itwRecordAndAck h (IndexedTranscriptWrite priorMsgs entry)
-      stopFanoutDoneRef <- newIORef False
-      let env = AgentEnv
+  -- W3: Context compaction integration tests
+  describe "context compaction" $ do
+    let summaryReply = CompletionResponse
+          [CbText "<state_snapshot><objective>summarized goal</objective><next_step>continue</next_step></state_snapshot>"]
+          StopEnd (Usage 0 0)
+        bigUser = textMsg User (T.replicate 40000 "x")
+        priorMsgs = replicate 12 bigUser
+        seedPrior h msgs = do
+          now <- getCurrentTime
+          let entry = EntryRecord
+                { erId = ""
+                , erTimestamp = now
+                , erKind = EKRequest
+                , erConvLen = length msgs
+                , erEnvelope = Nothing
+                , erUsage = Nothing
+                , erStop = Nothing
+                , erDurationMs = Nothing
+                , erHarness = Nothing
+                , erCorrelation = Nothing
+                , erMeta = Map.empty
+                }
+          itwRecordAndAck h (IndexedTranscriptWrite msgs entry)
+        mkCompactionEnv h reqRef scriptRef = do
+          approvals <- newApprovalCache
+          stopRef <- newIORef False
+          pure AgentEnv
             { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
             , aeProviderLabel = "ollama"
-            , aeModel = ModelId "glm-5.2:cloud"
+            , aeModel = ModelId "gpt-4o-mini"
             , aeSystem = Nothing
             , aeRegistry = mkRegistry []
             , aeTranscript = h
             , aeBackend = localBackend
             , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
-            , aeCaps = caps
+            , aeCaps = def
             , aeSession = either (error "sid") id (mkSessionId "s1")
             , aeMaxTurns = 8
             , aeChannel = "test"
@@ -3372,12 +3367,13 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeAutonomy = Full
             , aeApprovals = approvals
             , aeDebugRequestsPath = Nothing
-                  , aeDebugResponsePath = Nothing            , aeOnEntry = pure ()
-                  , aeMaxModelRetries = 3
-                  , aeRetryBaseDelayMs = 1000
+            , aeDebugResponsePath = Nothing
+            , aeOnEntry = pure ()
+            , aeMaxModelRetries = 3
+            , aeRetryBaseDelayMs = 1000
             , aeOnUserMessage = Nothing
             , aeOnStop = Nothing
-            , aeStopFanoutDone = stopFanoutDoneRef
+            , aeStopFanoutDone = stopRef
             , aeOnToolCall = \_ _ -> pure ()
             , aeOnTextDelta = Nothing
             , aeOnDemandSchemas = False
@@ -3389,92 +3385,73 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeOutputTransform = defaultTransform
             , aeStreamTimeout = defaultStreamTimeoutConfig
             }
-      runTestApp (runTurn env "hello")
-      -- The provider should have received truncated messages (fewer than
-      -- the full 1000 prior + 1 new = 1001 messages)
-      reqs <- readIORef reqRef
-      reqs `shouldNotSatisfy` null
-      case reqs of
-        (firstReq : _) -> do
-          let sentMsgCount = length (crMessages firstReq)
-          sentMsgCount `shouldSatisfy` (< 1001)
-          -- The truncation notice should be present (truncation occurred)
-          let noticePresent = any
-                (any (\case
-                      CbText t -> "truncated" `T.isInfixOf` t
-                      _ -> False)
-                  . msgContent)
-                (crMessages firstReq)
-          noticePresent `shouldBe` True
-        [] -> expectationFailure "provider was not called"
 
-    it "does not truncate for an unknown model (context window = 0)" $ do
-      approvals <- newApprovalCache
+    it "summarizes older history into a checkpoint and records it as EKCompaction" $ do
       reqRef <- newIORef ([] :: [CompletionRequest])
-      let script = [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
-          scriptRef = unsafePerformIO (newIORef script)
-          bigMsg = textMsg User (T.replicate 5000 "x")
-          priorMsgs = replicate 100 bigMsg
-          caps = def
-      (h, _) <- fakeIndexedTranscript
-      liftIO $ do
-        now <- getCurrentTime
-        let entry = EntryRecord
-              { erId = ""
-              , erTimestamp = now
-              , erKind = EKRequest
-              , erConvLen = length priorMsgs
-              , erEnvelope = Nothing
-              , erUsage = Nothing
-              , erStop = Nothing
-              , erDurationMs = Nothing
-              , erHarness = Nothing
-              , erCorrelation = Nothing
-              , erMeta = Map.empty
-              }
-        itwRecordAndAck h (IndexedTranscriptWrite priorMsgs entry)
-      stopFanoutDoneRef <- newIORef False
-      let env = AgentEnv
-            { aeProvider = SomeProvider (CapturingProvider (reqRef, scriptRef))
-            , aeProviderLabel = "ollama"
-            , aeModel = ModelId "some-unknown-model"
-            , aeSystem = Nothing
-            , aeRegistry = mkRegistry []
-            , aeTranscript = h
-            , aeBackend = localBackend
-            , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
-            , aeCaps = caps
-            , aeSession = either (error "sid") id (mkSessionId "s1")
-            , aeMaxTurns = 8
-            , aeChannel = "test"
-            , aeMessageSource = Nothing
-            , aeAutonomy = Full
-            , aeApprovals = approvals
-            , aeDebugRequestsPath = Nothing
-                  , aeDebugResponsePath = Nothing            , aeOnEntry = pure ()
-                  , aeMaxModelRetries = 3
-                  , aeRetryBaseDelayMs = 1000
-            , aeOnUserMessage = Nothing
-            , aeOnStop = Nothing
-            , aeStopFanoutDone = stopFanoutDoneRef
-            , aeOnToolCall = \_ _ -> pure ()
-            , aeOnTextDelta = Nothing
-            , aeOnDemandSchemas = False
-            , aeLogPath = Nothing
-            , aeAbortFlag = testAbortFlag
-            , aeRepeatTrack = testRepeatTrack
-            , aeToolTimeout = defaultToolTimeoutConfig
-            , aeOutputLogDir = Nothing
-            , aeOutputTransform = defaultTransform
-            , aeStreamTimeout = defaultStreamTimeoutConfig
-            }
+      scriptRef <- newIORef [summaryReply, summaryReply, summaryReply,
+                             CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      (h, readBack) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      env <- mkCompactionEnv h reqRef scriptRef
       runTestApp (runTurn env "hello")
-      -- The provider should receive all messages (no truncation)
       reqs <- readIORef reqRef
-      reqs `shouldNotSatisfy` null
+      reqs `shouldSatisfy` (not . null)
+      let summaryReq = case reqs of (r : _) -> r; [] -> error "no request"
+          mainReq = case reverse reqs of (r : _) -> r; [] -> error "no request"
+      crTools summaryReq `shouldBe` []
+      crToolChoice summaryReq `shouldBe` ToolNone
+      crMaxTokens summaryReq `shouldSatisfy` (> 0)
+      let msgsOut = crMessages mainReq
+      any (any (\case CbText t -> "conversation checkpoint" `T.isInfixOf` t; _ -> False) . msgContent) msgsOut
+        `shouldBe` True
+      any (any (\case CbText t -> "summarized goal" `T.isInfixOf` t; _ -> False) . msgContent) msgsOut
+        `shouldBe` True
+      length msgsOut `shouldSatisfy` (< length priorMsgs + 2)
+      (_, entries) <- readBack
+      let comps = [ e | e <- entries, erKind e == EKCompaction ]
+      comps `shouldSatisfy` ((== 1) . length)
+      case comps of
+        [ce] -> do
+          Map.lookup "checkpoint.summary" (erMeta ce) `shouldSatisfy` isJust
+          Map.lookup "checkpoint.folded" (erMeta ce) `shouldSatisfy` isJust
+          Map.lookup "checkpoint.keptFrom" (erMeta ce) `shouldSatisfy` isJust
+        _ -> pure ()
+      conv <- itwReadConversation h
+      length conv `shouldBe` length priorMsgs + 2
+
+    it "starts the next turn from the same checkpoint without re-summarizing" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [summaryReply, summaryReply, summaryReply,
+                             CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      env <- mkCompactionEnv h reqRef scriptRef
+      runTestApp (runTurn env "hello")
+      beforeCount <- length <$> readIORef reqRef
+      writeIORef scriptRef [CompletionResponse [CbText "done2"] StopEnd (Usage 0 0)]
+      runTestApp (runTurn env "again")
+      reqs <- readIORef reqRef
+      let secondReqs = drop beforeCount reqs
+      case secondReqs of
+        [r] -> do
+          let texts = [ t | Message _ blocks <- crMessages r, CbText t <- blocks ]
+          any ("conversation checkpoint" `T.isInfixOf`) texts `shouldBe` True
+          length (crMessages r) `shouldSatisfy` (< length priorMsgs + 3)
+        _ -> expectationFailure ("expected one follow-up request, got " <> show (length secondReqs))
+
+    it "does not compact for an unknown model under the default window" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      (h, _) <- fakeIndexedTranscript
+      let smallPrior = replicate 5 (textMsg User (T.replicate 4000 "x"))
+      seedPrior h smallPrior
+      env0 <- mkCompactionEnv h reqRef scriptRef
+      let env = env0 { aeModel = ModelId "some-unknown-model" }
+      runTestApp (runTurn env "hello")
+      reqs <- readIORef reqRef
       case reqs of
-        (firstReq : _) -> length (crMessages firstReq) `shouldBe` 101
-        [] -> expectationFailure "provider was not called"
+        [mainReq] -> length (crMessages mainReq) `shouldBe` 6
+        _ -> expectationFailure ("expected one request, got " <> show (length reqs))
 
   -- ── No-progress repeat detection (session reads, WU4) ─────────────
   describe "the tool-call tally" $ do

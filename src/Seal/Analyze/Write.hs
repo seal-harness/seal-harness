@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The only module in the profile command that writes anything.
+-- | The only module in the analyze command that writes anything.
 --
 -- It exists as a separate module for one reason: an import-grep test cannot
 -- both forbid @renameFile@ in the command's module *and* require it for atomic
@@ -14,10 +14,11 @@
 --   * the **atomic CSV write** — @openTempFile@ in the destination's own
 --     directory then @renameFile@, so a failure mid-write leaves any previous
 --     file intact instead of truncated.
-module Seal.Profile.Write
+module Seal.Analyze.Write
   ( WriteError (..)
   , renderWriteError
   , checkNotInput
+  , isInsideDir
   , writeCsvFile
   , writeCsvStdout
   ) where
@@ -29,7 +30,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import System.Directory
   ( canonicalizePath, doesFileExist, removeFile, renameFile )
-import System.FilePath (takeDirectory, takeFileName, (</>))
+import System.FilePath (takeDirectory, takeFileName)
 import System.IO (hClose, openBinaryTempFile, stdout)
 import System.Posix.Files (FileStatus, deviceID, fileID, getFileStatus)
 
@@ -37,6 +38,9 @@ import System.Posix.Files (FileStatus, deviceID, fileID, getFileStatus)
 data WriteError
   = WriteOverInput FilePath
     -- ^ the @--csv@ path is also an input; writing would truncate a transcript
+  | WriteInsideHome FilePath FilePath
+    -- ^ the @--csv@ path is inside the seal home (path, home); "input" means
+    -- any file under the seal home, not three filenames (finding 93)
   | WriteFailed FilePath Text
     -- ^ an I/O failure, naming the path that failed
   deriving stock (Eq, Show)
@@ -44,10 +48,38 @@ data WriteError
 renderWriteError :: WriteError -> Text
 renderWriteError = \case
   WriteOverInput p ->
-    "seal profile: refusing to overwrite an input transcript: --csv "
-      <> T.pack p <> " is also an --entries/--session file"
+    "seal analyze: refusing to overwrite an input transcript: --csv "
+      <> T.pack p <> " is one of the session directory's input files"
+  WriteInsideHome p home ->
+    "seal analyze: refusing to write --csv " <> T.pack p
+      <> " inside the seal home (" <> T.pack home <> ")"
   WriteFailed p why ->
-    "seal profile: cannot write " <> T.pack p <> ": " <> why
+    "seal analyze: cannot write " <> T.pack p <> ": " <> why
+
+-- | Canonicalise a path that may not exist yet, and that may be a symlink
+-- whose target does not exist: @canonicalizePath@ resolves every existing
+-- component (including a dangling link's target) and leaves the rest lexical.
+canonicalise :: FilePath -> IO FilePath
+canonicalise = canonicalizePath
+
+-- | Is @path@ inside @dir@, after resolving both with @realpath@?
+--
+-- The parent of @path@ is resolved so a not-yet-existing leaf, a @../@ escape
+-- and a symlinked parent are all judged by where the write would really land
+-- (finding 127). @dir@ is canonicalised the same way.
+isInsideDir :: FilePath -> FilePath -> IO Bool
+isInsideDir dir path = do
+  -- canonicalise the whole path (follows a symlinked leaf when it exists) and
+  -- the parent (a not-yet-existing leaf still resolves its directory)
+  resolved <- canonicalise path
+  parentCanon <- canonicalise (takeDirectory path)
+  dirCanon <- canonicalise dir
+  pure (dirCanon == parentCanon || isUnder dirCanon resolved || isUnder dirCanon parentCanon)
+  where
+    isUnder d p = d == p || (d <> "/") `isPrefix` p
+    isPrefix [] _ = True
+    isPrefix _ [] = False
+    isPrefix (x : xs) (y : ys) = x == y && isPrefix xs ys
 
 -- | Refuse a @--csv@ path that names one of the inputs.
 --
@@ -66,14 +98,6 @@ checkNotInput csvPath inputs = do
   where
     same csvCanon csvId (pCanon, pId) =
       csvCanon == pCanon || (isJust csvId && csvId == pId)
-
-    canonicalise p = do
-      exists <- doesFileExist p
-      if exists
-        then canonicalizePath p
-        else do
-          parentCanon <- canonicalizePath (takeDirectory p)
-          pure (parentCanon </> takeFileName p)
 
     identity p = do
       exists <- doesFileExist p

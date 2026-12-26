@@ -57,6 +57,23 @@ it('marks the generic "You" as generic, and a channel message\'s sender as a nam
   expect(rowFor('signal').genericSender).toBeUndefined()
 })
 
+it('renders a durable session notice as a Seal note row', () => {
+  const notice: WireEntry = {
+    ...base,
+    id: 'n1',
+    timestamp: '2026-12-23T10:00:00Z',
+    direction: 'request',
+    payload: { sessionNotice: 'Request not sent: dropping older messages was not approved.', messages: [] },
+  }
+  expect(messageRows('s1', [notice])).toEqual([
+    {
+      kind: 'message', key: 'n1-session-notice', entry: 'n1', from: 'seal', sender: 'Seal',
+      at: '2026-12-23T10:00:00Z', model: null, tokens: null,
+      text: 'Request not sent: dropping older messages was not approved.', note: true, streaming: false,
+    },
+  ])
+})
+
 it('a reply that was stopped keeps its text and says so', () => {
   const [, partial] = talk(messageRows('s1', [asked('0', 'go'), { ...replied('1', [{ type: 'text', text: 'Half a rep' }]), outcome: 'stopped' }]))
   expect(partial).toMatchObject({ kind: 'message', from: 'agent', text: 'Half a rep', stopped: true })

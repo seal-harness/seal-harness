@@ -21,7 +21,7 @@ import Seal.Handles.AskReply
   , QuestionOption (..), validateOptions
   , askHumanWithOptions, PendingQuestionInfo (..), AskId (..)
   , deliverNextAnswerResolved, deliverNextAnswerResolvedAny
-  , deliverNextAnswerResolvedId )
+  , deliverNextAnswerResolvedId, resolveOptionIndex )
 
 -- | A valid UUID v4 text for tests that need a pre-known id (not minted).
 dummyUuidText :: Text
@@ -395,6 +395,17 @@ spec = describe "Seal.Handles.AskReply" $ do
     it "rejects a description exceeding 200 chars" $ do
       let longDesc = T.replicate 201 "d"
       validateOptions [QuestionOption "ok" longDesc] `shouldSatisfy` isLeft
+
+  describe "resolveOptionIndex" $ do
+    let opts = [ QuestionOption "main" "", QuestionOption "develop" "" ]
+    it "resolves a leading-zero number to its option" $
+      resolveOptionIndex "01" opts `shouldBe` "main"
+    it "leaves zero, huge digits and out-of-range unchanged" $ do
+      let huge = T.replicate 100 "9"
+      resolveOptionIndex "00" opts `shouldBe` "00"
+      resolveOptionIndex huge opts `shouldBe` huge
+      resolveOptionIndex "99" opts `shouldBe` "99"
+      resolveOptionIndex "my answer" opts `shouldBe` "my answer"
 
   describe "deliverNextAnswerResolved (FIFO + numeric resolution)" $ do
     let opts = [ QuestionOption "main" "the default branch"

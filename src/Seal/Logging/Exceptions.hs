@@ -22,11 +22,14 @@ module Seal.Logging.Exceptions
   , withExceptionLoggingRef
   , forkIOLogged
   , mkCorrelationId
+  , catchSyncIO
+  , trySyncIO
   ) where
 
 import Control.Concurrent (ThreadId, forkIO)
 import Control.Exception
-  ( catch, throwIO, fromException, SomeException, AsyncException (..) )
+  ( catch, throwIO, fromException, SomeException, SomeAsyncException
+  , AsyncException (..) )
 import Data.Text (Text)
 import Data.Text qualified as T
 import System.Random (randomIO)
@@ -107,6 +110,23 @@ withExceptionLoggingRef logger mLogPath whereLabel action =
         logIO logger ErrorS (escapeNewlines (ls fullDetail))
         logTurnError mLogPath fullDetail
         pure (Left (e, correlationId))
+
+-- | Run an 'IO' action, catching only synchronous exceptions and returning
+-- the fallback on failure. 'SomeAsyncException' is rethrown (the same rule
+-- as 'withExceptionLogging' and the delegation worker's child seam), so a
+-- timeout or a thread kill still propagates.
+catchSyncIO :: IO a -> a -> IO a
+catchSyncIO act fallback =
+  act `catch` \e -> case fromException e :: Maybe SomeAsyncException of
+    Just _  -> throwIO e
+    Nothing -> pure fallback
+
+-- | 'try' for synchronous exceptions only: async exceptions are rethrown.
+trySyncIO :: IO a -> IO (Either SomeException a)
+trySyncIO act =
+  (Right <$> act) `catch` \e -> case fromException e :: Maybe SomeAsyncException of
+    Just _  -> throwIO e
+    Nothing -> pure (Left e)
 
 -- | Generate a short correlation id (8 hex chars from a random nonce).
 mkCorrelationId :: IO Text

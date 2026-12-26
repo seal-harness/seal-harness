@@ -1717,6 +1717,126 @@ spec = do
     it "returns empty for non-object" $ do
       extractEntryText (A.String "not an object") `shouldBe` ""
 
+  describe "durable context-truncation notice" $ do
+    it "renders a payload.sessionNotice entry as a plain chat line" $ do
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      let key = ConversationKey "signal" "conv1"
+          cfg = defaultChatChannelConfig mgr defaultGatewayConfig
+          sid = mkSid "sess-notice"
+      ss <- newStreamingState
+      conns <- newTVarIO (Map.singleton key (sid, stubWs, ss))
+      pendingAsks <- newPendingAsks
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      bg <- newBgSessions
+      let entry = A.object
+            [ "id" .= ("notice-1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "sessionNotice" .= ("Request not sent: dropping older messages was not approved." :: Text)
+                , "messages" .= ([] :: [A.Value])
+                ]
+            ]
+      handleServerEvent cfg chan key conns pendingAsks bg tabTracker watchState thinkingTabs sid (SeEntry sid entry)
+      getSends chan `shouldReturn`
+        ["Request not sent: dropping older messages was not approved."]
+
+    it "extractNoticeText reads payload.sessionNotice regardless of direction and ignores other shapes" $ do
+      let ours = A.object
+            [ "id" .= ("notice-1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object ["sessionNotice" .= ("line" :: Text)]
+            ]
+          topLevel = A.object
+            [ "id" .= ("context-warning-s1" :: Text)
+            , "role" .= ("assistant" :: Text)
+            , "content" .= ("warning" :: Text)
+            ]
+          response = A.object
+            [ "direction" .= ("response" :: Text)
+            , "id" .= ("r1" :: Text)
+            , "payload" .= A.object ["content" .= ([] :: [A.Value])]
+            ]
+      extractNoticeText ours `shouldBe` Just "line"
+      extractNoticeText topLevel `shouldBe` Nothing
+      extractNoticeText response `shouldBe` Nothing
+
+    it "latestTurnOutcome scopes notices and replies to the just-finished turn" $ do
+      let userReq (t :: Text) = A.object
+            [ "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "messages" .= A.Array (V.fromList
+                    [ A.object
+                        [ "role" .= ("user" :: Text)
+                        , "content" .= A.Array (V.fromList
+                            [ A.object ["type" .= ("text" :: Text), "text" .= t] ])
+                        ]
+                    ]) ]
+            ]
+          reply (t :: Text) = A.object
+            [ "direction" .= ("response" :: Text)
+            , "payload" .= A.object
+                [ "content" .= A.Array (V.fromList
+                    [ A.object ["type" .= ("text" :: Text), "text" .= t] ]) ]
+            ]
+          notice (t :: Text) = A.object
+            [ "id" .= ("n-" <> t :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object ["sessionNotice" .= t, "messages" .= ([] :: [A.Value])]
+            ]
+          outcomes = latestTurnOutcome
+      -- declined: notice only, old reply excluded
+      (\(ns, r, f, _) -> (ns, r, f)) (outcomes [userReq "old", reply "old answer", userReq "new", notice "declined"])
+        `shouldBe` (["declined"], Nothing, Nothing)
+      -- approved: notice + new reply
+      (\(ns, r, f, _) -> (ns, r, f)) (outcomes [userReq "new", notice "approved", reply "new answer"])
+        `shouldBe` (["approved"], Just "new answer", Nothing)
+      -- later normal turn: old notice ignored, new reply shown
+      (\(ns, r, f, _) -> (ns, r, f)) (outcomes [userReq "t1", notice "old notice", reply "old answer", userReq "t2", reply "later answer"])
+        `shouldBe` ([], Just "later answer", Nothing)
+
+    it "extractFailureHeadline reads payload.failure.headline; isUserRequestEntry finds the human opener" $ do
+      let failed = A.object
+            [ "id" .= ("f1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "failure" .= A.object ["headline" .= ("boom" :: Text)]
+                , "messages" .= ([] :: [A.Value])
+                ]
+            ]
+          userReq = A.object
+            [ "id" .= ("u1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "messages" .= A.Array (V.fromList
+                    [ A.object
+                        [ "role" .= ("user" :: Text)
+                        , "content" .= A.Array (V.fromList
+                            [ A.object ["type" .= ("text" :: Text), "text" .= ("hi" :: Text)] ])
+                        ]
+                    ])
+                ]
+            ]
+          toolRes = A.object
+            [ "id" .= ("t1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "messages" .= A.Array (V.fromList
+                    [ A.object
+                        [ "role" .= ("user" :: Text)
+                        , "content" .= A.Array (V.fromList
+                            [ A.object ["type" .= ("tool_result" :: Text)] ])
+                        ]
+                    ])
+                ]
+            ]
+      extractFailureHeadline failed `shouldBe` Just "boom"
+      isUserRequestEntry userReq `shouldBe` True
+      isUserRequestEntry toolRes `shouldBe` False
+      isUserRequestEntry failed `shouldBe` False
+
   describe "extractActivityKind" $ do
     it "extracts the kind field" $ do
       let val = A.object ["kind" .= ("harness-status" :: Text), "status" .= ("idle" :: Text)]
@@ -1927,6 +2047,29 @@ spec = do
       handleAsk cfg nk key asks (mkSid "s1") val
       sends <- getSends chan
       sends `shouldBe` ["Which branch?\n\nReply with your answer."]
+
+    it "sends option descriptions and the hint in the keyboard message body" $ do
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      let cfg = defaultChatChannelConfig mgr defaultGatewayConfig
+          key = ConversationKey "telegram" "conv-tg"
+          val = A.object
+            [ "id" .= ("bbbbbbbb-0000-0000-0000-000000000000" :: Text)
+            , "question" .= ("Pick" :: Text)
+            , "options" .=
+                [ A.object ["label" .= ("Truncate" :: Text), "description" .= ("may lose context" :: Text)]
+                , A.object ["label" .= ("Compaction" :: Text), "description" .= ("not available yet" :: Text)]
+                ]
+            ]
+      asks <- newPendingAsks
+      handleAsk cfg chan key asks (mkSid "s1") val
+      opts <- getWithOptions chan
+      case opts of
+        [(body, labels)] -> do
+          labels `shouldBe` ["Truncate", "Compaction"]
+          body `shouldBe`
+            "Pick\n\n1) Truncate \8212 may lose context\n2) Compaction \8212 not available yet\n\nReply with a number or type your own answer."
+        _ -> expectationFailure ("expected one keyboard send, got " <> show (length opts))
 
     it "sends an options ask as a numbered list with the numeric hint" $ do
       nk <- mockNoKeyboard
@@ -2616,6 +2759,38 @@ spec = do
         []       -> expectationFailure "expected a bg WS callback"
       sent <- getAllSent chan
       sent `shouldSatisfy` any (T.isInfixOf "the background answer")
+
+    it "delivers a durable notice exactly once on the bg connection and suppresses no-reply" $ do
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      queueMints seams ["bgsid-1"]
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      let cfg = stubCfg mgr seams
+      handleInbound cfg chan sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs bgKey "/bg hi"
+      cbs <- getCallbacks seams
+      let notice = A.object
+            [ "id" .= ("n1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "sessionNotice" .= ("Request not sent: the context window is full and no person is available to approve dropping older messages." :: Text)
+                , "messages" .= ([] :: [A.Value]) ]
+            ]
+      case cbs of
+        (cb : _) -> do
+          cb (SeEntry bgSid1 notice)
+          cb (SeActivity bgSid1 (statusJson "idle"))
+        [] -> expectationFailure "expected a bg WS callback"
+      sent <- getAllSent chan
+      length [ t | t <- sent, "Request not sent" `T.isInfixOf` t ] `shouldBe` 1
+      sent `shouldSatisfy` not . any (T.isInfixOf "produced no reply")
 
     it "delivers a /bg reply as exactly ONE message on the single-bubble style" $ do
       -- The bg connection never receives entry-update, so handleEntry must

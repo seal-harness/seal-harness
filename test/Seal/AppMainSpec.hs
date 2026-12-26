@@ -2,7 +2,10 @@ module Seal.AppMainSpec (spec) where
 
 import Test.Hspec
 
-import Seal.AppMain (reorderGlobalArgs, withDefaultArgs)
+import System.Posix.Resource
+  ( ResourceLimit (..), ResourceLimits (..) )
+
+import Seal.AppMain (raisedOpenFileLimits, reorderGlobalArgs, withDefaultArgs)
 
 spec :: Spec
 spec = describe "Seal.AppMain" $ do
@@ -31,3 +34,24 @@ spec = describe "Seal.AppMain" $ do
     it "does not hoist a removed --server-host flag" $
       reorderGlobalArgs ["serve", "--yolo", "--log-level", "debug", "--server-host", "0.0.0.0", "--no-enrollment-token"]
         `shouldBe` ["--log-level", "debug", "serve", "--yolo", "--server-host", "0.0.0.0", "--no-enrollment-token"]
+
+  describe "raisedOpenFileLimits" $ do
+    it "raises a finite soft limit to a finite hard limit" $
+      raisedOpenFileLimits
+        (ResourceLimits (ResourceLimit 256) (ResourceLimit 4096))
+        `shouldBe` Just (ResourceLimits (ResourceLimit 4096) (ResourceLimit 4096))
+
+    it "raises the soft limit when the hard limit is unlimited (macOS)" $
+      raisedOpenFileLimits
+        (ResourceLimits (ResourceLimit 256) ResourceLimitInfinity)
+        `shouldBe` Just (ResourceLimits ResourceLimitInfinity ResourceLimitInfinity)
+
+    it "does nothing when the finite soft and hard limits already match" $
+      raisedOpenFileLimits
+        (ResourceLimits (ResourceLimit 4096) (ResourceLimit 4096))
+        `shouldBe` Nothing
+
+    it "does nothing when both limits are already unlimited" $
+      raisedOpenFileLimits
+        (ResourceLimits ResourceLimitInfinity ResourceLimitInfinity)
+        `shouldBe` Nothing

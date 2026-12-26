@@ -5,6 +5,7 @@
 -- tabsHandle → broker → gateway). Parallel to @seal tui@ and @seal signal@.
 module Seal.Command.Serve
   ( runServeMain
+  , gatewayManager
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -33,6 +34,7 @@ import Network.HTTP.Client.TLS
 import Network.TLS (ClientParams (..), Shared (..), defaultParamsClient)
 import System.Directory (doesFileExist)
 import System.IO (hIsTerminalDevice, stderr)
+import System.Posix.Process (getParentProcessID, getProcessGroupID, getProcessID)
 import System.Posix.Unistd (getSystemID, nodeName)
 import System.X509 (getSystemCertificateStore)
 
@@ -48,9 +50,10 @@ import Seal.Channels.Chat.Types qualified as ChatTypes
   (GatewayConfig (..), mkGatewayConfig)
 import Seal.Channels.Chat.WsClient qualified as ChatWs (startWsClient)
 import Seal.Channels.Chat.Signal as ChatSignal
-  (withSignalChatChannel, mkRealSignalChatTransport)
+  (withSignalChatChannel, mkRealSignalChatTransportWith, signalCliDefault)
 import Seal.Channels.Chat.Telegram as ChatTelegram
-  (withTelegramChatChannel, mkRealTelegramChatTransport, tgSetCommandsViaApi)
+  (withTelegramChatChannel, mkRealTelegramChatTransport, tgSetCommandsViaApi,
+   telegramApiOrigin)
 import Seal.Channels.Chat.TelegramCommands (registerWithRetry)
 import Seal.Channels.Chat.HttpClient qualified as ChatHttp
 import Seal.Channels.Chat.WatchPersist (saveWatchMap, loadWatchMap)
@@ -73,7 +76,7 @@ import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Command.Model (mkModelTranscriptWriter)
 import Seal.Command.Registry (CoreCommandDeps (..), coreCommandSpecs)
 import Seal.Command.Repo (RepoTestSeam (..))
-import Seal.Command.Shutdown (handleServeInterrupt)
+import Seal.Command.Shutdown (handleServeInterrupt, installSigtermReporter)
 import Seal.Command.Stop (mkStopTranscriptWriter)
 import Seal.Command.Spec (mkRegistry)
 import Seal.Gateway.Attachments (newAttachmentStore)
@@ -195,6 +198,14 @@ runServeMain autonomy mCliStaticDir noEnrollToken logger = do
   -- Filled in once the backends exist; 'Nothing' means an interrupt landed
   -- during startup, before there was a runtime to report on.
   runtimeRef <- newIORef Nothing
+  pid <- getProcessID
+  pgid <- getProcessGroupID
+  ppid <- getParentProcessID
+  logIO logger DebugS
+    (ls ("[serve] pid=" <> T.pack (show (fromIntegral pid :: Int))
+         <> " pgid=" <> T.pack (show (fromIntegral pgid :: Int))
+         <> " ppid=" <> T.pack (show (fromIntegral ppid :: Int))))
+  installSigtermReporter logger runtimeRef
   runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef
     `catch` handleServeInterrupt logger runtimeRef
 
@@ -1220,7 +1231,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
   case resolved of
     ResolvedSignal account chunkLimit allow -> do
       let accountText = Seal.Signal.Config.signalAccountText account
-      eTransport <- ChatSignal.mkRealSignalChatTransport accountText
+      eTransport <- ChatSignal.mkRealSignalChatTransportWith ChatSignal.signalCliDefault accountText
       case eTransport of
         Left err -> logIO logger WarningS
                       ("channel " <> ls cid <> ": signal chat channel: " <> ls err)
@@ -1233,7 +1244,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
                           (\chan -> runChatChannel chanCfg chan watchState)))
     ResolvedTelegram token chunkLimit allow -> do
       let tokenText = Seal.Telegram.Config.telegramTokenText token
-      transport <- ChatTelegram.mkRealTelegramChatTransport tokenText mgr
+      transport <- ChatTelegram.mkRealTelegramChatTransport ChatTelegram.telegramApiOrigin tokenText mgr
       -- Register the bot's command menu (/help on Telegram shows it) from
       -- the gateway's slash-command registry. Forked: the chat listeners are
       -- started before 'runGateway' binds the HTTP port, so an immediate
@@ -1242,7 +1253,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
       void (forkIO (do
         eRes <- registerWithRetry 10 1000000
                   (ChatHttp.httpGetCommands gwMgr (ChatTypes.gcApiBase chatGwCfg))
-                  (tgSetCommandsViaApi mgr tokenText)
+                  (tgSetCommandsViaApi mgr ChatTelegram.telegramApiOrigin tokenText)
         case eRes of
           Right () -> pure ()
           Left e   -> logIO logger WarningS

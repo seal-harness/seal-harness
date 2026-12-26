@@ -57,6 +57,7 @@ module Seal.Handles.AskReply
   , deliverNextAnswerResolved
   , deliverNextAnswerResolvedId
   , deliverNextAnswerResolvedAny
+  , resolveOptionIndex
 
   , cancelAsk
   , cancelSessionAsks
@@ -617,10 +618,15 @@ sortByCreatedAt = sortBy (\a b -> compare (paCreatedAt a) (paCreatedAt b))
 resolveOptionIndex :: Text -> [QuestionOption] -> Text
 resolveOptionIndex body opts =
   let stripped = T.strip body
-  in case TR.decimal stripped of
-       Right (n, rest) | T.null rest && n >= 1 && n <= length opts ->
-         qoLabel (opts !! (n - 1))
+  in case TR.decimal stripped :: Either String (Integer, Text) of
+       Right (n, rest) | T.null rest && n >= 1 && n <= fromIntegral (length opts) ->
+         maybe body qoLabel (indexAt (fromInteger n - 1) opts)
        _ -> body
+  where
+    indexAt :: Int -> [a] -> Maybe a
+    indexAt 0 (x : _) = Just x
+    indexAt k (_ : xs) | k > 0 = indexAt (k - 1) xs
+    indexAt _ _ = Nothing
 
 -- | Like 'deliverNextAnswer' but resolves a 1-based numeric index into the
 -- oldest pending ask's 'paOptions' to the indexed option's label. The

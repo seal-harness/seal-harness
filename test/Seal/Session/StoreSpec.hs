@@ -21,8 +21,9 @@ import Seal.Agent.Def.Types (mkAgentDefId)
 import Seal.Config.File
   (ProviderConfig (..), defaultRuntimeConfig, upsertProvider, RuntimeConfig (..))
 import Seal.Config.Paths
-  ( SealPaths (..), agentSessionDir, sessionConversationPath, sessionDir
-  , sessionEntriesPath, sessionMarkPath, sessionMetaPath, sessionTranscriptPath )
+  ( SealPaths (..), agentSessionDir, sessionConversationPath,
+  sessionDir, sessionEntriesPath,
+  sessionMarkPath, sessionMetaPath, sessionTranscriptPath )
 import Seal.Core.Types (isValidSessionId, sessionIdText)
 import Seal.Git.Repo (ensureConfigRepo, openConfigRepo)
 import Seal.Core.TurnEngine (loadSessionMeta)
