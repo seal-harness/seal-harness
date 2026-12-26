@@ -41,12 +41,13 @@ import Seal.Attachment (AttachmentRef)
 import Seal.Agent.StreamTimeout
 import Seal.Agent.Injection (Injection (..), injectionMarker)
 import Seal.Agent.ContextUsage
-  ( ImageCostModel, estimateTokenCount, imageCostModelFor )
+  ( estimateTokenCount, imageCostModelFor )
 import Seal.Agent.ContextCompaction
   ( Checkpoint (..), CompactionChunk (..), CompactionConfig (..), CompactionReason (..),
     CompactionPlan (..), CompactionResult (..), SummaryCheckpoint,
-    checkpointMessage, checkpointMeta, compactionDue, compactionSystemPrompt,
-    defaultCompactionConfig, finalizeCompaction, mergeSummaryPrompt,
+    checkpointMessage, checkpointMeta, compactionConfigFor, compactionDue,
+    compactionSystemPrompt,
+    finalizeCompaction, mergeSummaryPrompt,
     newestCheckpoint, parseCheckpoint, planCompaction, usableWindowTokens )
 
 import Seal.Core.ChannelKind (channelKindToText)
@@ -74,7 +75,7 @@ import Seal.ISA.Registry (registryToolDefs', lookupOp, secretOpNames)
 import Seal.ISA.RepeatDetect
   (RepeatVerdict (..), recordCall, repeatScope, repeatWarnNote, repeatBlockedMessage)
 import Seal.Providers.Class
-import Seal.Providers.ContextWindow (modelContextWindow, modelMaxOutputTokens)
+import Seal.Providers.ContextWindow (modelContextWindow)
 import Seal.Security.Scrub (scrubDetail, scrubbedText)
 import Seal.Security.Policy (AutonomyLevel (..))
 import Seal.Session.Log
@@ -148,25 +149,6 @@ childStopKind t
 -- the frequency. The provider will clamp to its own model-specific limit.
 defaultMaxTokens :: Int
 defaultMaxTokens = 65536
-
--- | Build the compaction policy for a model: its context window (a conservative
--- 128k when unknown), an output reserve capped by the model's table entry, and
--- a recent-tail budget of at most 20k tokens.
-compactionConfigFor :: Text -> ImageCostModel -> CompactionConfig
-compactionConfigFor modelText imageCost =
-  defaultCompactionConfig
-    { _compactionConfig_contextWindow = window
-    , _compactionConfig_outputReserve = cap
-    , _compactionConfig_keepRecentTokens = min 20000 (max 1 (window `div` 4))
-    , _compactionConfig_summaryWindow = min 128000 window
-    , _compactionConfig_imageCost = imageCost
-    }
-  where
-    known = modelContextWindow modelText
-    window = if known > 0 then known else 128000
-    cap = case modelMaxOutputTokens modelText of
-      0 -> min defaultMaxTokens (max 1 (window `div` 4))
-      n -> min defaultMaxTokens n
 
 -- | How many times the confirmation gate re-prompts on an unrecognized
 -- reply before denying the call with a truthful \"no answer given\". A
@@ -432,7 +414,7 @@ runTurnWithCompletions env drainCompletions userText attachments = do
       let tools = registryToolDefs' (aeOnDemandSchemas env) (aeRegistry env)
           ModelId modelText = aeModel env
           imageCost = imageCostModelFor (aeProviderLabel env) modelText
-          cfg = compactionConfigFor modelText imageCost
+          cfg = compactionConfigFor defaultMaxTokens modelText imageCost
           view0 = viewWithCheckpoint mCheckpoint msgs
           totalEstimate = estimateTokenCount imageCost (aeSystem env) view0 tools
           -- Models with an unknown context window skip compaction, as they

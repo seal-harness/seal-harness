@@ -3,7 +3,7 @@ module Seal.Types.Command
   , AccessControlAction(..)
   , EnrollOptions(..)
   , ConfigureOptions(..)
-  , ProfileOptions(..)
+  , AnalyzeOptions(..)
   , pCommand
   ) where
 
@@ -26,7 +26,7 @@ data Command
   | CommandServe AutonomyLevel (Maybe FilePath) Bool
   | CommandAccessControl AccessControlAction
   | CommandGenOpenApi
-  | CommandProfile !ProfileOptions
+  | CommandAnalyze !AnalyzeOptions
   deriving (Eq, Show)
 
 -- | The @seal access-control@ subcommands. All of them are human-driven admin
@@ -67,21 +67,40 @@ data ConfigureOptions = ConfigureOptions
   , coRpId     :: !(Maybe Text)
   } deriving (Eq, Show)
 
--- | The @seal profile@ flag set.
+-- | The @seal analyze@ flag set.
 --
--- A separate type from 'Seal.Command.Profile.ProfileOptions' would be
--- redundant: the CLI shape and the runner's input are the same record, so this
--- is the one definition and 'Seal.Types.Command' owns it.
-data ProfileOptions = ProfileOptions
-  { poEntries :: ![FilePath]
+-- The CLI shape and the runner's input are the same record, so there is one
+-- definition and 'Seal.Types.Command' owns it. The analysis modules never
+-- import this module, and this module never imports them.
+data AnalyzeOptions = AnalyzeOptions
+  { aoSessionDir :: ![FilePath]
     -- ^ Parsed with @many@, not @some@: the "at least one" check lives in the
     -- command so it is a usage error (exit 2) a test can assert. With @some@
     -- the check would be unreachable and a missing value would exit 1.
-  , poSession :: ![FilePath]
-  , poCsv     :: !(Maybe FilePath)  -- ^ @-@ means stdout
-  , poTop     :: !Int               -- ^ default 15
+    -- @--session-dir DIR@ / @-s DIR@: a session directory, the only way a
+    -- session is named (requirements amendment).
+  , aoCsv        :: !(Maybe FilePath)  -- ^ @-@ means stdout
+  , aoTop        :: !Int               -- ^ default 15
   } deriving (Eq, Show)
 
+-- | @analyze@ flags: @--session-dir DIR@ (short @-s@), repeatable.
+pAnalyze :: Parser AnalyzeOptions
+pAnalyze = AnalyzeOptions
+  <$> many (strOption
+        ( long "session-dir"
+       <> short 's'
+       <> metavar "DIR"
+       <> help "A session directory (repeatable; at least one required)" ))
+  <*> optional (strOption
+        ( long "csv"
+       <> metavar "FILE"
+       <> help "Also write the CSV to FILE; '-' means stdout" ))
+  <*> option auto
+        ( long "top"
+       <> metavar "N"
+       <> value 15
+       <> showDefault
+       <> help "How many rows each top-N table lists (0 omits the list)" )
 
 -- | The @enroll@ flag matrix. Validation lives in the command, not the parser,
 -- so every illegal combination is reachable and testable as a usage error.
@@ -107,31 +126,8 @@ pCommand = hsubparser
              (progDesc "Manage passkey access control (security.toml, credentials.toml)"))
   <> command "gen-openapi" (info (pure CommandGenOpenApi)
                                   (progDesc "Print the OpenAPI 3.1 spec (JSON) to stdout"))
-  <> command "profile" (info (CommandProfile <$> pProfile)
-                              (progDesc "Profile where the time went, from entries.jsonl"))
-
--- | @profile@ flags. @--entries@ is repeatable: it is the only required
--- argument in the whole CLI, so the help text says so explicitly.
-pProfile :: Parser ProfileOptions
-pProfile = ProfileOptions
-  <$> many (strOption
-        ( long "entries"
-       <> metavar "FILE"
-       <> help "An entries.jsonl to profile (repeatable; at least one required)" ))
-  <*> many (strOption
-        ( long "session"
-       <> metavar "FILE"
-       <> help "A session.json supplying repo/provider/model/channel (repeatable)" ))
-  <*> optional (strOption
-        ( long "csv"
-       <> metavar "FILE"
-       <> help "Also write the CSV to FILE; '-' means stdout" ))
-  <*> option auto
-        ( long "top"
-       <> metavar "N"
-       <> value 15
-       <> showDefault
-       <> help "How many slowest individual events to list (0 omits the section)" )
+  <> command "analyze" (info (CommandAnalyze <$> pAnalyze)
+                              (progDesc "Analyze a session: where the time went, its context, and its truncations"))
 
 -- | @access-control status | enroll | disable | reset | migrate-credentials@.
 pAccessControl :: Parser Command

@@ -7,15 +7,17 @@
 -- constructed through 'sanitizeField', so there is no way to build a row that
 -- carries an unfiltered value — which is what makes the design's "one
 -- construction point" claim literally true rather than aspirational.
-module Seal.Profile.Types
+module Seal.Analyze.Types
   ( Category (..)
   , categoryText
+  , MessageRole (..)
+  , messageRoleText
+  , BlockTag (..)
+  , blockTagText
   , ProfileRow (..)
   , sanitizeField
+  , sanitizeFieldNamed
   , boundFor
-  , mkLabel
-  , labelBound
-  , labelEllipsis
   , csvNeutralise
   , renderDuration
   ) where
@@ -45,9 +47,49 @@ categoryText = \case
   CatBetweenTurns -> "between-turns"
   CatUnaccounted  -> "unaccounted"
 
+-- | The role of a message, as a closed ADT (design §4, §8). A @ContentBlock@
+-- list is never @show@n or re-encoded to learn this: 'Role' has exactly two
+-- constructors, so the vocabulary is type-level.
+data MessageRole
+  = RoleUser
+  | RoleAssistant
+  deriving stock (Eq, Ord, Show, Enum, Bounded)
+
+-- | The literal spelling of a role (the CSV @message_role@ column and the
+-- report's message table): @User@ / @Assistant@.
+messageRoleText :: MessageRole -> Text
+messageRoleText = \case
+  RoleUser      -> "User"
+  RoleAssistant -> "Assistant"
+
+-- | The kind of a content block, as a closed ADT (design §4, §8): five
+-- constructors, so the tag vocabulary cannot drift and a block's text can
+-- never leak into a row. The tag names are lowercased (and hyphenated) in the
+-- report; the CSV's @message_blocks@ joins them with a comma.
+data BlockTag
+  = TagText
+  | TagThinking
+  | TagToolUse
+  | TagToolResult
+  | TagAttachment
+  deriving stock (Eq, Ord, Show, Enum, Bounded)
+
+-- | The literal spelling of a block tag: @text@, @thinking@, @tool-use@,
+-- @tool-result@, @attachment@.
+blockTagText :: BlockTag -> Text
+blockTagText = \case
+  TagText       -> "text"
+  TagThinking   -> "thinking"
+  TagToolUse    -> "tool-use"
+  TagToolResult -> "tool-result"
+  TagAttachment -> "attachment"
+
 -- | One row per timed interval. Timestamps are the events' timestamps rounded
 -- to the millisecond, so adjacent rows share an exact boundary and the CSV's
 -- @duration_ms@ column telescopes to the reported span with no drift.
+--
+-- The ten @prMessage*@/@prCtx*@ fields (design §4) are all 'Maybe': 'Nothing'
+-- means the row created no message, or the figure does not apply to it.
 data ProfileRow = ProfileRow
   { prSource     :: !Text
   , prSessionId  :: !(Maybe Text)
@@ -60,7 +102,6 @@ data ProfileRow = ProfileRow
   , prRepo       :: !(Maybe Text)
   , prMachine    :: !(Maybe Text)
   , prModel      :: !(Maybe Text)
-  , prLabel      :: !(Maybe Text)
   , prStart      :: !UTCTime
   , prEnd        :: !UTCTime
   , prDurationMs :: !Int
@@ -68,6 +109,16 @@ data ProfileRow = ProfileRow
   , prTokensIn   :: !(Maybe Int)
   , prTokensOut  :: !(Maybe Int)
   , prStop       :: !(Maybe Text)
+  , prMessageIndex   :: !(Maybe Int)       -- ^ 0-based conversation.jsonl line the row created
+  , prMessageRole    :: !(Maybe MessageRole)
+  , prMessageBlocks  :: !(Maybe [BlockTag]) -- ^ in order; closed ADT, never a ContentBlock
+  , prMessageBytes   :: !(Maybe Int)       -- ^ summed block content lengths — counted, never emitted
+  , prMessageTokens  :: !(Maybe Int)       -- ^ the loop's estimateTokenCount for this message alone
+  , prCtxEstimate    :: !(Maybe Int)       -- ^ estimate of what was SENT at this request
+  , prCtxWindow      :: !(Maybe Int)
+  , prCtxBudget      :: !(Maybe Int)
+  , prCtxTruncated   :: !(Maybe Bool)
+  , prCtxKept        :: !(Maybe Int)
   } deriving stock (Eq, Show)
 
 -- | The bound declared for each field, by name. Design §8: every @Text@ field
@@ -88,31 +139,23 @@ boundFor name = case name of
   "prMachine"   -> 64
   "prModel"     -> 128
   "prStop"      -> 32
-  "prLabel"     -> labelBound
+  "prMessageRole"   -> 8
+  "prMessageBlocks" -> 64
+  -- The SourceSummary header fields (rendered verbatim in the header line).
+  "ssPath"      -> 512
+  "ssSessionId" -> 64
+  "ssParent"    -> 64
+  "ssProvider"  -> 64
+  "ssModel"     -> 128
+  "ssChannel"   -> 64
   _             -> 32
 
--- | The label's text bound: 59 characters, so appending the ellipsis yields
--- exactly the frozen 60-character width. Bounding at 60 would let the sanitiser
--- eat the marker.
-labelBound :: Int
-labelBound = 59
-
--- | U+2026 HORIZONTAL ELLIPSIS, appended only when the cut bites.
-labelEllipsis :: Text
-labelEllipsis = "\8230"
-
--- | Build the slowest-events label for an exec row: the command's first line,
--- sanitised, cut to 'labelBound', with the ellipsis appended **after** the cut
--- (never before — the sanitiser would eat it).
---
--- The program is deliberately *not* included: it has its own column, and
--- repeating it would print it twice on every exec row (operator amendment).
-mkLabel :: Text -> Text
-mkLabel raw =
-  let firstLine = T.takeWhile (/= '\n') raw
-      scrubbed  = sanitizeField labelBound firstLine
-      wasCut    = T.length firstLine > labelBound
-  in if wasCut then scrubbed <> labelEllipsis else scrubbed
+-- | Sanitise a field whose bound is declared in 'boundFor' — the form every
+-- call site uses (design §8, finding 141: a value-level test cannot see a
+-- literal bound, so the call sites name the field instead of passing a
+-- number). @sanitizeFieldNamed "prRepo" t == sanitizeField (boundFor "prRepo") t@.
+sanitizeFieldNamed :: Text -> Text -> Text
+sanitizeFieldNamed name = sanitizeField (boundFor name)
 
 -- | The one sanitiser. Every @Text@ that leaves the tool passes through it.
 --

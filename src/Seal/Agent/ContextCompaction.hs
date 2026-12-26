@@ -30,12 +30,16 @@ module Seal.Agent.ContextCompaction
   ( -- * Configuration
     CompactionConfig (..)
   , defaultCompactionConfig
+  , compactionConfigFor
     -- * When to compact
   , CompactionReason (..)
   , usableWindowTokens
   , compactionTriggerTokens
   , compactionDue
   , memoryFlushDue
+    -- * Request replay
+  , RequestPlan (..)
+  , planRequest
     -- * Structured checkpoint
   , SummarySection (..)
   , summarySchema
@@ -74,7 +78,7 @@ import Data.Aeson qualified as A
 import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Lazy qualified as TL
@@ -90,7 +94,8 @@ import Seal.Core.Types (OpName (..), ToolCallId (..))
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), MessageOrigin (..), Role (..)
-  , ToolResultPart (..), noImageData, textMsg )
+  , ToolDefinition, ToolResultPart (..), noImageData, textMsg )
+import Seal.Providers.ContextWindow (modelContextWindow, modelMaxOutputTokens)
 
 -- ---------------------------------------------------------------------------
 -- Configuration
@@ -178,6 +183,25 @@ defaultCompactionConfig = CompactionConfig
   , _compactionConfig_imageCost = ImageCostUnknown
   }
 
+-- | Build the compaction policy for a model: its context window (a conservative
+-- 128k when unknown), an output reserve capped by the model's table entry, and
+-- a recent-tail budget of at most 20k tokens.
+compactionConfigFor :: Int -> Text -> ImageCostModel -> CompactionConfig
+compactionConfigFor maxOutputCap modelText imageCost =
+  defaultCompactionConfig
+    { _compactionConfig_contextWindow = window
+    , _compactionConfig_outputReserve = cap
+    , _compactionConfig_keepRecentTokens = min 20000 (max 1 (window `div` 4))
+    , _compactionConfig_summaryWindow = min 128000 window
+    , _compactionConfig_imageCost = imageCost
+    }
+  where
+    known = modelContextWindow modelText
+    window = if known > 0 then known else 128000
+    cap = case modelMaxOutputTokens modelText of
+      0 -> min maxOutputCap (max 1 (window `div` 4))
+      n -> min maxOutputCap n
+
 -- | Why compaction was considered.
 data CompactionReason
   = CompactThreshold
@@ -219,6 +243,77 @@ memoryFlushDue cfg used =
   _compactionConfig_memoryFlushEnabled cfg
     && used >= max 0 (compactionTriggerTokens cfg
                         - max 0 (_compactionConfig_memoryFlushSoftMarginTokens cfg))
+
+-- ---------------------------------------------------------------------------
+-- Request replay
+-- ---------------------------------------------------------------------------
+
+-- | Everything the loop decides about one request's context window, and
+-- everything the analysis needs to report on it. Pure: no IO, no AgentEnv.
+--
+-- 'rpMaxTokens' is the output cap the caller is about to ask for; the loop
+-- passes 'Seal.Agent.Loop.defaultMaxTokens', the analysis passes the recorded
+-- @envMaxTokens@. It is an argument rather than a constant so that this
+-- module never needs to import 'Seal.Agent.Loop' (which imports this module —
+-- that would be a cycle).
+data RequestPlan = RequestPlan
+  { rpModel      :: !Text
+  , rpWindow     :: !Int            -- ^ the model's context window (0 = unknown)
+  , rpImageCost  :: !ImageCostModel
+  , rpEstimate   :: !Int            -- ^ estimateTokenCount over system+tools+messages
+  , rpMaxTokens  :: !Int            -- ^ the output cap asked for
+  , rpBudget     :: !(Maybe Int)    -- ^ trigger budget for messages; Nothing when window = 0
+  , rpTruncate   :: !Bool           -- ^ compaction is due for this request
+  , rpKept       :: !Int            -- ^ length of rpSend (checkpoint included)
+  , rpTotal      :: !Int            -- ^ length of the messages passed in
+  , rpDropped    :: !Int            -- ^ messages folded away (0 when not compacting)
+  , rpSend       :: ![Message]      -- ^ the request view the loop would send
+  } deriving stock (Eq, Show)
+
+-- | The context-window decision for one completion request: whether the
+-- request view must be compacted, what would be sent, and the figures that
+-- decision rested on. The loop and the analysis both call the compaction
+-- planner, so the numbers cannot drift as the loop's arithmetic changes.
+planRequest
+  :: ImageCostModel -> Text -> Maybe Text -> [Message] -> [ToolDefinition]
+  -> Int -> RequestPlan
+planRequest imageCost modelText mSystem msgs tools maxTokens = RequestPlan
+  { rpModel     = modelText
+  , rpWindow    = contextWindow
+  , rpImageCost = imageCost
+  , rpEstimate  = totalEstimate
+  , rpMaxTokens = maxTokens
+  , rpBudget    = budget
+  , rpTruncate  = due
+  , rpKept      = length sendMsgs
+  , rpTotal     = length msgs
+  , rpDropped   = droppedCount
+  , rpSend      = sendMsgs
+  }
+  where
+    cfg = compactionConfigFor maxTokens modelText imageCost
+    contextWindow = modelContextWindow modelText
+    totalEstimate = estimateTokenCount imageCost mSystem msgs tools
+    systemTools = estimateTokenCount imageCost mSystem [] tools
+    -- Nothing when the window is unknown: compaction cannot fire, and a
+    -- computed "budget" would be a large negative number.
+    budget
+      | contextWindow <= 0 = Nothing
+      | otherwise = Just (compactionTriggerTokens cfg - systemTools)
+    -- Same unknown-window guard the loop applies before consulting the
+    -- compaction decision.
+    due = contextWindow > 0 && isJust (compactionDue cfg totalEstimate)
+    plan = planCompaction cfg CompactThreshold Nothing msgs
+    tailMsgs = _compactionPlan_tail plan
+    foldedCount = max 0 (length msgs - length tailMsgs)
+    -- Without calling the summarizer the checkpoint text is unknown; the
+    -- placeholder carries the marker while the verbatim tail is the real view.
+    sendMsgs
+      | due = checkpointMessage "" foldedCount : tailMsgs
+      | otherwise = msgs
+    droppedCount
+      | due = foldedCount
+      | otherwise = 0
 
 -- ---------------------------------------------------------------------------
 -- Structured checkpoint
