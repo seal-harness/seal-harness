@@ -1,10 +1,10 @@
-# Non-Nix developer path — Implementation Plan (rev 12)
+# Non-Nix developer path — Implementation Plan (rev 13)
 
-**Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 30, Design Review Gate PASSED 5/5)
+**Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 32, Design Review Gate PASSED 5/5)
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
-**Gate status**: rev 12 — rounds 1–6 of the Plan Review Gate; round 6 feasibility findings (shim table) addressed.
+**Gate status**: rev 13 — rounds 1–6 of the Plan Review Gate; round 6 completeness findings (WU closes, guards, case details) addressed.
 
 ## Round 4 findings → rev 7
 
@@ -84,7 +84,8 @@ Revert the branch as a whole (one PR). WU-2 and WU-3 each carry their own pin, s
    assignment (R4-5).
 
 **DoD**: `bash -n` clean; with `cabal` on PATH the script selects it; the
-WU-1 verification log shows `run -v0 seal -- serve`.
+WU-1 verification log shows `run -v0 seal -- serve`. Close: `make check`,
+commit (no RED — the pin lives in WU-2).
 
 ---
 
@@ -132,7 +133,7 @@ and `MakeTarget`, + the parser unit cases).
      95, 103, 107, 110, 113, 116, 119 (keep tabs);
    - `shell`'s help text: "Enter an interactive Nix dev shell (then run any other target inside it)";
    - leave `shell`, `dist`, `package`, `static` alone.
-3. Spec assertions (as design rev 30 §4): 1 target list includes build, test, lint,
+3. Spec assertions (as design rev 32 §4): 1 target list includes build, test, lint,
    check, hardened, shell, dist, package, static, frontend-test,
    frontend-install, frontend-build, check-agents, **run, serve, tui, ghci,
    clean, coverage, dev-backend, dev-frontend, e2e**; 2 no `nix`/`$(NIX)`/
@@ -183,7 +184,7 @@ Precondition: `make frontend-install`.
        `webkit-<rev>`), run with the variable unset → must exit 0. This is
        the run that catches a wrong `cacheDir` or an inverted condition.
 
-**DoD**: the five runs behave as stated — (a), (c), (d), (e) on the host, (b) inside `make shell`.
+**DoD**: the five runs behave as stated — (a), (c), (d), (e) on the host, (b) inside `make shell`. Close: `make check`, commit.
 
 ---
 
@@ -198,7 +199,8 @@ Precondition: `make frontend-install`.
    contains a marker line (the `#!/usr/bin/env bash` shebang and the
    `SEAL_SETUP_OS_RELEASE` seam). Without that marker pin the negated pins
    ("no `already on PATH`", "no rc write") pass over `""` and the RED is not
-   real. Sandboxed cases `pendingWith` until the script exists.
+   real. Sandboxed cases `pendingWith` until the script exists; the spec also guards on
+a real `bash` with `findExecutable "bash"` + `pendingWith` (design §10).
 2. GREEN: skeleton — `set -euo pipefail`, `PATH0="$PATH"`, `--help`, `--print`/`-n`,
    `--with` validation **before** platform detection (unknown → exit 1, names
    the allowed set in stderr, nothing run); `uname -s` + os-release
@@ -209,12 +211,13 @@ Precondition: `make frontend-install`.
    [npm] [with] [note] [fail] [would]`, the counting rule, `found <what> at
    <path>`, summary lines (`Installed N, skipped M, failed K.`; `--print`
    `Dry run — nothing was installed. skipped N.`), the `Failed:` block.
-3. Cases: `--help`; **unknown uname → exit 1 and the shim log is empty**
+3. Cases: `--help` exits 0 and **logs no command**; **unknown uname → exit 1 and the shim log is empty**
    (Done-when 5's "without changing anything"); **non-24.04 os-release → exit
    1 and the log is empty**; `--with nope` (log empty — also on Ubuntu);
    `--with` parsing: `--with ollama,agent-browser` (comma list), `--with ""`
-   (usage error), duplicates trimmed; stderr-only; **`[skip]` lines never
-   contain "already on PATH" and do contain `found <what> at <path>`**;
+   (usage error), duplicates trimmed, **leading/trailing whitespace trimmed**;
+   stderr-only; **`[skip]` lines never contain "already on PATH" and do contain
+   `found <what> at <path>` — with the version**;
    **`--print` summary reads `Dry run — nothing was installed. skipped N.`**.
    Every Ubuntu case runs with `SEAL_SETUP_OS_RELEASE` pointing at a temp file
    with `ID=ubuntu`, `VERSION_ID="24.04"`.
@@ -246,14 +249,20 @@ rm cat ln sh` (`exec <path from command -v -p>`, never `/usr/bin`); stubs `git
 ghc hlint cabal node age openssl rg tmux jq sqlite3 qrencode gh rsync ssh tar`
 (`tar` is a stub — the fixture tarball body is arbitrary bytes). Log path
 interpolated into each shim (some run under `env -i`); `cabal` a stub from the
-start. Each case states its `uname` fixture.
+start. Each case states its `uname` fixture. **Stub versions are fixed**: `node
+-v` → `v26.15.1` (inside the lockfile range), `ghc --numeric-version` → `9.12.5`,
+`hlint --version` → `HLint v3.11` (or `v3.10` for the no-note case), `cabal
+--version` → `cabal-install version 3.16.1.0`. Stubs **do** log their argv (the
+"log is empty" assertions rely on it).
 Cases: `--print` darwin asserting at least `brew install ghc@9.12` and
-`brew install node` appear in the `[would]` lines; idempotent second run;
+`brew install node` appear in the `[would]` lines and **no installer call is
+logged**; idempotent second run;
 stateful second run; keg-only GHC probe; old GHC (`[note]` +
 `[brew] ghc@9.12` step on macOS, not counted skipped); hlint present (3.11 stub → `[skip]` + skew `[note]`; 3.10 stub → `[skip]`, no `[note]`); failing
 brew; missing brew; **`--with
 agent-browser` darwin: `brew install agent-browser` then `agent-browser
 install` logged**; `--with ollama` darwin.
+Close: the new cases RED, then `make check`, commit.
 
 ## WU-5c — Ubuntu branch
 
@@ -303,7 +312,9 @@ first` comment): macOS `$(brew --prefix ghc@9.12)/bin` only (no `~/.local/bin`
 line), Ubuntu `$HOME/.ghcup/bin` then `$HOME/.local/bin`; npm-prefix line only
 when it exists, is not on `PATH0`, and is not already listed; printed in
 `--print` too.
-Cases: `--with ollama` (both platforms), `--with engram`, `--with nope` empty
+Cases: `--with ollama` (both platforms), `--with engram` (**`[note]` counts as
+one `skipped`**, no `[with]` line — same rule as codegraph/ollama-on-Ubuntu),
+`--with nope` empty
 log, **the rc-file textual pin** (no line contains `>` or `>>` or `sed -i` or
 `tee -a` together with `bashrc`/`zshrc`/`profile`/`bash_profile`) plus the
 behavioural one (no rc file in the temp `$HOME` after any run), **nothing
