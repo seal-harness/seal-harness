@@ -35,12 +35,17 @@ module Seal.Core.TurnEngine
   , loadSessionMeta
   , broadcastSessionEntries
   , announceContextWarning
+  , wireChoiceCaps
+  , scrubbedGoal
+  , childSessionOf
+  , choicePromptTimeoutUs
   ) where
 
 import Control.Exception (SomeException, bracket, catch, throwIO)
 import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
 import Data.Aeson qualified as Aeson
+import Data.Aeson.Types (parseMaybe, withObject, (.:))
 import Data.Foldable (for_)
 import Data.IORef (IORef, newIORef, readIORef)
 import Data.Set (member, fromList)
@@ -68,7 +73,9 @@ import Seal.Agent.Runtime.Delegation
 import Seal.Agent.Runtime.Delegation.Worker
   (mkDelegateWorker, DelegationWorkerDeps (..), resolveChildProvider)
 import Seal.Agent.Runtime.Registry (hasRunningChildren)
-import Seal.Channel.Caps (ChannelCaps)
+import Seal.Agent.ContextChoice
+  ( ChoiceAnswer (..), noPersonTurn )
+import Seal.Channel.Caps (ChannelCaps (..))
 import Seal.Command.Provider (ProviderRuntime (..), resolveDefProvider)
 import Seal.Config.File
   ( RuntimeConfig, defaultRetrievalMaxScanBytes, defaultMaxTurns, loadRuntimeConfig
@@ -113,7 +120,7 @@ import Seal.Handles.Transcript
   , itwLastFailure
   , itwRecordAndAck, itwReadConversation, IndexedTranscriptWrite (..)
   , TranscriptError (..), completionHarnessTag, pendingCompletionCount
-  , readAndClearCompletions )
+  , readAndClearCompletions, recordSessionNoticeEntry )
 import Seal.Session.Log (appendSessionLog)
 import Seal.Harness.Id (newHarnessId, harnessIdToText)
 import Seal.Harness.Registry (HarnessRegistry)
@@ -145,7 +152,7 @@ import Seal.ISA.Ops.Skills
 import Seal.ISA.Ops.Cron (cronManageOp)
 import Seal.ISA.Opcode (Opcode, OpResult (..), localBackend, opName, orIsError)
 import qualified Seal.ISA.Registry as ISA
-import Seal.Logging.Exceptions (withExceptionLoggingRef)
+import Seal.Logging.Exceptions (catchSyncIO, withExceptionLoggingRef)
 import Seal.Transcript.TurnFailure
   ( FailureCause (..), TurnFailure (..), classify, failureDetail, renderForChat
   , renderForLog, renderForUser )
@@ -193,6 +200,7 @@ import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), snapIsDirectoryAt, snapTopDirs )
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import System.Timeout (timeout)
 import Seal.Tabs (TabsHandle)
 import Seal.Tools.Args (branchNameText)
 import Seal.Types.App (runApp)
@@ -200,7 +208,7 @@ import Seal.Types.Config (defaultConfig)
 import Seal.Types.Env (Env, mkEnv)
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Providers.Registry (configuredProviderNames)
-import Seal.Security.Scrub (Scrubbed, scrubDetail)
+import Seal.Security.Scrub (Scrubbed, scrubDetail, scrubbedText)
 import Seal.Security.Vault (VaultHandle (..), VaultStatus (..))
 import Seal.Web.Fetch (webFetchOp, WebFetchConfig (..))
 import Seal.Web.Search (webSearchOp, WebSearchConfig (..), parseProvider)
@@ -934,7 +942,26 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       -- keeps the web frontend's status indicator correct while the turn
       -- is waiting for human input (not stuck on "thinking").
       askAwareCaps = wrapCapsForAskStatus (tdBroker td) sid (taCaps adapter)
-      loopCaps = askAwareCaps
+      -- The context-window choice, its durable notice and the automatic
+      -- handoff. A turn with nobody in front of it (idle wake, a message
+      -- another session sent, a bg/cron/agent/child session) cannot ask and
+      -- fails the turn visibly instead (design §3.1).
+      loopCaps = wireChoiceCaps
+        askAwareCaps
+        (noPersonTurn meta' mSrc t)
+        (\sentence -> do
+            recordSessionNoticeEntry tHandle sentence
+            catchSyncIO (ccShowHuman askAwareCaps sentence) ())
+        (\candidate -> do
+            goal <- scrubbedGoal (tdVault td) candidate
+            (r, _mMachine) <- runApp appEnv $
+              dispatchOn isaReg tHandle localBackend uioEnv
+                (either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg)
+                turnAbortFlag Nothing (OpName "AGENT_MANAGE")
+                (Aeson.object ["action" Aeson..= ("handoff" :: Text), "goal" Aeson..= goal])
+            pure $ case r of
+              Right res | not (orIsError res) -> childSessionOf (orRecorded res)
+              _ -> Nothing)
       isaReg = buildSessionRegistry (tdVault td) paths cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                  (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
                  (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand
@@ -1130,10 +1157,15 @@ reportTurnFailure td tHandle meta mSrc paths failure mRaw = do
 captureDetail :: VaultRuntime -> Maybe Text -> IO (Maybe Scrubbed)
 captureDetail _ Nothing = pure Nothing
 captureDetail rt (Just raw) = do
-  known <- vaultValues `catch` \(_ :: SomeException) -> pure Nothing
+  known <- vaultKnownValues rt
   pure (Just (scrubDetail known raw))
-  where
-    vaultValues = readIORef (vrHandleRef rt) >>= \case
+
+-- | The vault's secret VALUES, for 'scrubDetail' to remove. 'Nothing' when
+-- the vault is closed / locked (only the patterns are scrubbed then). Shared
+-- by the failure-detail path and the context-window handoff goal.
+vaultKnownValues :: VaultRuntime -> IO (Maybe [Text])
+vaultKnownValues rt =
+  (readIORef (vrHandleRef rt) >>= \case
       Nothing -> pure Nothing
       Just h -> do
         status <- vhStatus h
@@ -1143,10 +1175,57 @@ captureDetail rt (Just raw) = do
             Left _ -> pure Nothing
             Right names -> do
               values <- traverse (vhGet h) names
-              pure (concatMap asTexts <$> traverse (either (const Nothing) Just) values)
+              pure (concatMap asTexts <$> traverse (either (const Nothing) Just) values))
+    `catch` \(_ :: SomeException) -> pure Nothing
+  where
     asTexts bytes =
       let t = TE.decodeUtf8Lenient bytes
       in if T.strip t == t then [t] else [t, T.strip t]
+
+-- | How long the context-window choice prompt waits before treating no
+-- answer as no choice (matches the deleted truncation gate's timeout).
+choicePromptTimeoutUs :: Int
+choicePromptTimeoutUs = 120 * 1000000
+
+-- | Wrap a channel's caps with the context-window choice (design §3.1, §5):
+-- a turn with nobody in front of it answers 'ChoiceNoPerson' (fail closed —
+-- the loop fails the turn visibly); otherwise the prompt runs under
+-- 'choicePromptTimeoutUs' and a timeout is a no-answer. The notice and the
+-- handoff are the caller's writers.
+wireChoiceCaps :: ChannelCaps -> Bool -> (Text -> IO ()) -> (Text -> IO (Maybe Text)) -> ChannelCaps
+wireChoiceCaps base noPerson writeNotice writeHandoff =
+  base
+    { ccContextChoice =
+        if noPerson
+          then \_ -> pure ChoiceNoPerson
+          else \p -> do
+            mReply <- catchSyncIO (timeout choicePromptTimeoutUs (ccPrompt base p)) Nothing
+            pure (ChoiceReply (fromMaybe "" mReply))
+    , ccContextNotice = writeNotice
+    , ccContextHandoff = writeHandoff
+    }
+
+-- | The automatic handoff's goal: the loop's candidate text, scrubbed with
+-- the vault's known secret values (pattern-only when the vault is locked)
+-- and capped to 300 chars (design §6).
+scrubbedGoal :: VaultRuntime -> Text -> IO Text
+scrubbedGoal rt candidate = do
+  known <- vaultKnownValues rt
+  pure (T.take 300 (scrubbedText (scrubDetail known candidate)))
+
+-- | The new session id from @AGENT_MANAGE handoff@'s recorded result
+-- (@{"results":[{"child_session":"…"}]}@), re-validated with 'mkSessionId'.
+childSessionOf :: Value -> Maybe Text
+childSessionOf v = do
+  raw <- parseMaybe (withObject "handoff result" parse) v
+  either (const Nothing) (const (Just raw)) (mkSessionId raw)
+  where
+    parse o = do
+      results <- o .: "results"
+      first <- case (results :: [Value]) of
+        (r : _) -> pure r
+        [] -> fail "no results"
+      withObject "spawn info" (.: "child_session") first
 
 -- | Write the durable failure entry ("the model sees its own prior failures",
 -- decision 1) and push it so the focused client sees it without a reload.

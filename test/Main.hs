@@ -13,6 +13,7 @@ import qualified Seal.Core.GroupNameSpec
 import qualified Seal.Core.TypesSpec
 import qualified Seal.Core.PagingSpec
 import qualified Seal.Core.SystemPromptSpec
+import qualified Seal.Core.TurnEngineChoiceSpec
 import qualified Seal.Gateway.ConfigSpec
 import qualified Seal.Gateway.EmbeddedSpec
 import qualified Seal.Gateway.ProviderIconSpec
@@ -349,6 +350,7 @@ specs = do
   Seal.Core.TypesSpec.spec
   Seal.Core.PagingSpec.spec
   Seal.Core.SystemPromptSpec.spec
+  Seal.Core.TurnEngineChoiceSpec.spec
   Seal.Gateway.ConfigSpec.spec
   Seal.Gateway.EmbeddedSpec.spec
   Seal.Gateway.ProviderIconSpec.spec

@@ -25,6 +25,10 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import qualified Data.Vector as V
 
+import Seal.Agent.ContextChoice
+  ( ChoiceAnswer (..), contextTooLargeWarning
+  , noticeAutoHandoff, noticeCompact, noticeHandoffFailed, noticeManualHandoff
+  , noticeNoChoice, noticeUnattended )
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Data.Default (def)
 import Seal.Core.ChannelKind (ChannelKind (..))
@@ -34,7 +38,8 @@ import Seal.Handles.AskReply
   (newApprovalCache, noPromptReply, sentinelTimedOut)
 import Seal.Handles.Transcript
   ( fakeIndexedTranscript, withIndexedTranscript, IndexedTranscriptWrite (..)
-  , itwRecordAndAck, itwReadConversation, IndexedTranscriptHandle )
+  , itwRecordAndAck, itwReadConversation, recordSessionNoticeEntry
+  , IndexedTranscriptHandle )
 import Seal.ISA.Opcode
 import Seal.ISA.Registry
 import Seal.ISA.Ops.Shell (shellExecOp)
@@ -3347,7 +3352,11 @@ spec = describe "Seal.Agent.Loop" $ do
                 , erMeta = Map.empty
                 }
           itwRecordAndAck h (IndexedTranscriptWrite msgs entry)
-        mkCompactionEnv h reqRef scriptRef = do
+        -- | A compaction env whose caps answer the context-window choice with
+        -- the given reply and record every notice sentence into the returned
+        -- IORef. Default reply: "Compact" (the pre-existing cases assume the
+        -- person approved compaction).
+        mkCompactionEnvWith h reqRef scriptRef answer notices = do
           approvals <- newApprovalCache
           stopRef <- newIORef False
           pure AgentEnv
@@ -3360,6 +3369,9 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeBackend = localBackend
             , aeUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
             , aeCaps = def
+                { ccContextChoice = \_ -> pure answer
+                , ccContextNotice = \sentence -> modifyIORef' notices (++ [sentence])
+                }
             , aeSession = either (error "sid") id (mkSessionId "s1")
             , aeMaxTurns = 8
             , aeChannel = "test"
@@ -3386,13 +3398,18 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeStreamTimeout = defaultStreamTimeoutConfig
             }
 
+        mkCompactionEnv h reqRef scriptRef = do
+          notices <- newIORef ([] :: [Text])
+          env <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "Compact") notices
+          pure (env, notices)
+
     it "summarizes older history into a checkpoint and records it as EKCompaction" $ do
       reqRef <- newIORef ([] :: [CompletionRequest])
       scriptRef <- newIORef [summaryReply, summaryReply, summaryReply,
                              CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
       (h, readBack) <- fakeIndexedTranscript
       seedPrior h priorMsgs
-      env <- mkCompactionEnv h reqRef scriptRef
+      (env, _notices) <- mkCompactionEnv h reqRef scriptRef
       runTestApp (runTurn env "hello")
       reqs <- readIORef reqRef
       reqs `shouldSatisfy` (not . null)
@@ -3425,7 +3442,7 @@ spec = describe "Seal.Agent.Loop" $ do
                              CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
       (h, _) <- fakeIndexedTranscript
       seedPrior h priorMsgs
-      env <- mkCompactionEnv h reqRef scriptRef
+      (env, _notices) <- mkCompactionEnv h reqRef scriptRef
       runTestApp (runTurn env "hello")
       beforeCount <- length <$> readIORef reqRef
       writeIORef scriptRef [CompletionResponse [CbText "done2"] StopEnd (Usage 0 0)]
@@ -3445,13 +3462,248 @@ spec = describe "Seal.Agent.Loop" $ do
       (h, _) <- fakeIndexedTranscript
       let smallPrior = replicate 5 (textMsg User (T.replicate 4000 "x"))
       seedPrior h smallPrior
-      env0 <- mkCompactionEnv h reqRef scriptRef
+      (env0, _notices) <- mkCompactionEnv h reqRef scriptRef
       let env = env0 { aeModel = ModelId "some-unknown-model" }
       runTestApp (runTurn env "hello")
       reqs <- readIORef reqRef
       case reqs of
         [mainReq] -> length (crMessages mainReq) `shouldBe` 6
         _ -> expectationFailure ("expected one request, got " <> show (length reqs))
+
+    it "asks before compacting: no request is made until the person chooses" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [summaryReply, summaryReply, summaryReply,
+                             CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      asked <- newIORef (0 :: Int)
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      notices <- newIORef ([] :: [Text])
+      env0 <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "Compact") notices
+      let env = env0 { aeCaps = (aeCaps env0)
+                { ccContextChoice = \_ -> modifyIORef' asked (+ 1) >> pure (ChoiceReply "Compact") } }
+      runTestApp (runTurn env "hello")
+      readIORef asked `shouldReturn` 1
+      reqs <- readIORef reqRef
+      reqs `shouldSatisfy` (not . null)
+      -- the summary request and the main request both came after the prompt
+      length reqs `shouldSatisfy` (>= 2)
+      readIORef notices `shouldReturn` [noticeCompact]
+
+    it "no choice sends no request and records the notice" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      notices <- newIORef ([] :: [Text])
+      env <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "") notices
+      runTestApp (runTurn env "hello")
+      readIORef reqRef `shouldReturn` []
+      readIORef notices `shouldReturn` [noticeNoChoice]
+
+    it "Manual handoff sends no request and records noticeManualHandoff" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      notices <- newIORef ([] :: [Text])
+      env <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "Manual handoff") notices
+      runTestApp (runTurn env "hello")
+      readIORef reqRef `shouldReturn` []
+      readIORef notices `shouldReturn` [noticeManualHandoff]
+
+    it "Automatic handoff calls the handoff callback and sends no request" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      notices <- newIORef ([] :: [Text])
+      goals <- newIORef ([] :: [Text])
+      env0 <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "Automatic handoff") notices
+      let env = env0 { aeCaps = (aeCaps env0)
+                { ccContextHandoff = \g -> modifyIORef' goals (++ [g]) >> pure (Just "new-session") } }
+      runTestApp (runTurn env "hello")
+      readIORef reqRef `shouldReturn` []
+      readIORef goals `shouldReturn` ["Continue the work from session s1: hello"]
+      readIORef notices `shouldReturn` [noticeAutoHandoff "new-session"]
+
+    it "a failed automatic handoff records noticeHandoffFailed" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      notices <- newIORef ([] :: [Text])
+      env0 <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "Automatic handoff") notices
+      let env = env0 { aeCaps = (aeCaps env0) { ccContextHandoff = \_ -> pure Nothing } }
+      runTestApp (runTurn env "hello")
+      readIORef reqRef `shouldReturn` []
+      readIORef notices `shouldReturn` [noticeHandoffFailed]
+
+    it "the unattended caps (ChoiceNoPerson) refuse and fail with CauseContextTooLarge" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      notices <- newIORef ([] :: [Text])
+      env <- mkCompactionEnvWith h reqRef scriptRef ChoiceNoPerson notices
+      r <- try (runTestApp (runTurn env "hello")) :: IO (Either ProviderFailed ())
+      case r of
+        Left (ProviderFailed cause _) -> cause `shouldBe` CauseContextTooLarge
+        Right () -> expectationFailure "expected the turn to fail for an unattended session"
+      readIORef reqRef `shouldReturn` []
+      readIORef notices `shouldReturn` [noticeUnattended]
+
+    it "a later request asks again (no once-per-session mark)" $ do
+      -- Nothing was compacted (no-choice ends both turns), so both turns are
+      -- still too large: the question is asked on each one.
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef (replicate 2 (CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)))
+      asked <- newIORef (0 :: Int)
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      notices <- newIORef ([] :: [Text])
+      env0 <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "") notices
+      let env = env0 { aeCaps = (aeCaps env0)
+                { ccContextChoice = \_ -> modifyIORef' asked (+ 1) >> pure (ChoiceReply "") } }
+      runTestApp (runTurn env "hello")
+      runTestApp (runTurn env "again")
+      askedCount <- readIORef asked
+      askedCount `shouldSatisfy` (>= 2)
+
+    it "a tool iteration inside a turn with a FAILED compaction does not ask again" $ do
+      -- The summarizer's replies are junk (one per chunk, the chunk count is
+      -- not pinned here), so nothing is folded and the request goes out
+      -- uncompacted. `due` is therefore still True when the tool call's result
+      -- re-enters the loop in the SAME turn: the per-turn latch must keep the
+      -- question to one.
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      -- A failed compaction aborts on the FIRST summarizer chunk, so the
+      -- script is: 1) the summarizer's junk reply, 2) the main request's tool
+      -- call (which re-enters the loop), 3) the final answer.
+      scriptRef <- newIORef
+        [ CompletionResponse [CbText "junk"] StopEnd (Usage 0 0)
+        , CompletionResponse
+            [CbToolUse (ToolCallId "t1") (OpName "HARNESS_LIST") (object [])]
+            StopToolUse (Usage 0 0)
+        , CompletionResponse [CbText "done"] StopEnd (Usage 0 0)
+        ]
+      asked <- newIORef (0 :: Int)
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h (take 10 priorMsgs)
+      notices <- newIORef ([] :: [Text])
+      env0 <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "Compact") notices
+      let env = env0
+            { aeCaps = (aeCaps env0)
+                { ccContextChoice = \_ -> modifyIORef' asked (+ 1) >> pure (ChoiceReply "Compact") }
+            , aeRegistry = mkRegistry
+                [ TrustedOpcode (OpName "HARNESS_LIST") Trusted "g" (object []) (object [])
+                    (const (Right ())) False (\_ _ -> pure (OpResult [TrpText "[]"] False Null)) ] }
+      runTestApp (runTurn env "hello")
+      readIORef asked `shouldReturn` 1
+
+    it "a failed summarization records no compact notice (nothing was summarised)" $ do
+      -- The summarizer replies with junk, so the checkpoint is rejected and the
+      -- uncompacted view is sent. The "summarised for the request just sent"
+      -- line must not claim a compaction that did not happen.
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef
+        [ CompletionResponse [CbText "junk"] StopEnd (Usage 0 0)
+        , CompletionResponse [CbText "done"] StopEnd (Usage 0 0)
+        ]
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h (take 10 priorMsgs)
+      notices <- newIORef ([] :: [Text])
+      env <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "Compact") notices
+      runTestApp (runTurn env "hello")
+      readIORef notices `shouldReturn` []
+
+    it "a tool iteration inside one turn does not ask again" $ do
+      -- The main request calls a tool, so the loop re-enters goWithRetry in
+      -- the same turn: the person is asked once for this turn.
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef
+        ( replicate 3 summaryReply
+        ++ [ CompletionResponse
+               [CbToolUse (ToolCallId "t1") (OpName "HARNESS_LIST") (object [])]
+               StopToolUse (Usage 0 0)
+           , CompletionResponse [CbText "done"] StopEnd (Usage 0 0)
+           ] )
+      asked <- newIORef (0 :: Int)
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      notices <- newIORef ([] :: [Text])
+      env0 <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "Compact") notices
+      let env = env0
+            { aeCaps = (aeCaps env0)
+                { ccContextChoice = \_ -> modifyIORef' asked (+ 1) >> pure (ChoiceReply "Compact") }
+            , aeRegistry = mkRegistry
+                [ TrustedOpcode (OpName "HARNESS_LIST") Trusted "g" (object []) (object [])
+                    (const (Right ())) False (\_ _ -> pure (OpResult [TrpText "[]"] False Null)) ] }
+      runTestApp (runTurn env "hello")
+      askedCount <- readIORef asked
+      askedCount `shouldBe` 1
+
+    it "after a no-choice, three later too-large turns each emit the warning" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef (replicate 4 (CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)))
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      notices <- newIORef ([] :: [Text])
+      env0 <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "") notices
+      -- The notice is durable: ccContextNotice writes the transcript entry the
+      -- next turn's contextBlocked reads (this is what TurnEngine's noticeWriter does).
+      let env = env0 { aeCaps = (aeCaps env0)
+                { ccContextNotice = \sentence -> do
+                    modifyIORef' notices (++ [sentence])
+                    recordSessionNoticeEntry h sentence } }
+      -- turn 1 records the no-choice (writes noticeNoChoice)
+      runTestApp (runTurn env "one")
+      -- three later turns each warn again (still too large → still due)
+      runTestApp (runTurn env "two")
+      runTestApp (runTurn env "three")
+      runTestApp (runTurn env "four")
+      ns <- readIORef notices
+      length (filter (== contextTooLargeWarning) ns) `shouldBe` 3
+
+    it "a retried request inside one turn emits the warning only once" $ do
+      -- A degenerate response makes goWithRetry re-enter in the same turn while
+      -- still due; the per-turn latch keeps the warning to one,
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [CompletionResponse [CbText "x"] StopEnd (Usage 0 0)]
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      notices <- newIORef ([] :: [Text])
+      env0 <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "") notices
+      let env = env0 { aeCaps = (aeCaps env0)
+                { ccContextNotice = \sentence -> do
+                    modifyIORef' notices (++ [sentence])
+                    recordSessionNoticeEntry h sentence } }
+      -- turn 1: no-choice (records noticeNoChoice)
+      runTestApp (runTurn env "one")
+      -- turn 2: a degenerate response (no text, no tools) forces a retry in the
+      -- same turn → goWithRetry re-enters while still due
+      writeIORef scriptRef
+        [ CompletionResponse [] StopEnd (Usage 0 0)
+        , CompletionResponse [CbText "done"] StopEnd (Usage 0 0)
+        ]
+      writeIORef notices []
+      runTestApp (runTurn env "again")
+      ns <- readIORef notices
+      length (filter (== contextTooLargeWarning) ns) `shouldBe` 1
+
+    it "a later turn whose request fits emits no warning" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [summaryReply, CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      notices <- newIORef ([] :: [Text])
+      env <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "") notices
+      runTestApp (runTurn env "one")
+      -- a small turn that fits the window
+      writeIORef scriptRef [CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)]
+      let smallEnv = env { aeModel = ModelId "gpt-4o-mini" }
+      runTestApp (runTurn smallEnv "tiny")
+      ns <- readIORef notices
+      length (filter (== contextTooLargeWarning) ns) `shouldBe` 0
 
   -- ── No-progress repeat detection (session reads, WU4) ─────────────
   describe "the tool-call tally" $ do

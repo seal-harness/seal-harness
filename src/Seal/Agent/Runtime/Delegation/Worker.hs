@@ -71,7 +71,7 @@ import Seal.Config.Paths
   ( SealPaths, SessionLocation (..), locateSession, sessionDir, sessionLogPath )
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, sessionIdText)
 import Seal.Handles.AskReply (ApprovalCache, AskKind (..), noPromptReply)
-import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), withIndexedTranscript)
+import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), recordSessionNoticeEntry, withIndexedTranscript)
 import Seal.ISA.Dispatch (dispatch, recordSetupRepoResult)
 import Seal.ISA.Opcode (localBackend)
 import Seal.ISA.Ops.Repo (setupRepoOp)
@@ -457,6 +457,10 @@ mkDelegateWorker deps agentDef childSid task hooks = do
                     { ccSend = \t -> atomicModifyIORef' summaryRef (const (Just t, ()))
                     , ccStreaming    = False  -- children: capture final summary, no per-delta sends
                     , ccPrompt       = childCcPrompt
+                    -- A child has nobody to ask: ccContextChoice keeps the
+                    -- fail-closed 'def' (ChoiceNoPerson), and the refusal is
+                    -- recorded in the CHILD's own transcript.
+                    , ccContextNotice = recordSessionNoticeEntry childTHandle
                     }
               -- The child's full lineage, self first: the child's own id
               -- prepended to the parent's baked chain. Passed into the

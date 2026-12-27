@@ -593,6 +593,7 @@ test-suite tests
         Seal.Core.TypesSpec
         Seal.Core.PagingSpec
         Seal.Core.SystemPromptSpec
+        Seal.Core.TurnEngineChoiceSpec
         Seal.Gateway.ConfigSpec
         Seal.Gateway.EmbeddedSpec
         Seal.Gateway.ProviderIconSpec
