@@ -1,10 +1,10 @@
 # Non-Nix developer path — Design
 
-**Status**: rev 24 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
+**Status**: rev 25 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24).
+security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24; M1–M2, rev 25 (plan-review gate)).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -21,6 +21,13 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H
 | 6 | §12 says "`PLAYWRIGHT_BROWSERS_PATH` is set in the shell"; the flake's export is gated off x86_64-darwin (`flake.nix:158-164`) | IN SCOPE | §12 risk row corrected: on x86_64-darwin the shell sets no browser path, so the preflight correctly reports missing browsers there |
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
+
+## Revision log — rev 24 → rev 25 (plan-review gate)
+
+| # | Finding | Bucket | Fix in rev 25 |
+|---|---|---|---|
+| M1 | The WU-6 shim set has no `env`, but the bootstrap line runs `env -i … curl … \| env -i … sh` — `env` is not a bash builtin, so it resolves by bare name through the sandbox `PATH`, which is the shim dir alone → command not found, the Ubuntu e2e case cannot pass | IN SCOPE | §10: the shim set gains `env` (and the script is audited for any other bare command: `dirname`, `head`, `chmod`) |
+| M2 | `nodeImportCovers` (7 exports, whole-identifier matching, multi-line + namespace imports, ~5 unit cases) is more mechanism than decision 3 asks for; a direct textual pin on the import line catches the same one-line failure | IN SCOPE (simplify) | §4 assertion 5: a **direct textual pin** — the file imports `spawnSync` from `node:child_process` (and uses no other child_process function unimported: the pin checks the four names the file actually calls: `execFileSync`, `spawnSync`). The full-analyzer version is dropped. `frontend/e2e/` not being type-checked stays a PRE-EXISTING issue |
 
 ## Revision log — rev 23 → rev 24 (security round 8)
 
@@ -393,52 +400,21 @@ parseMakefile :: Text -> [MakeTarget]
    containing `cabal build`, `test` one containing `cabal test`, `lint` one
    containing `hlint`, and `check`'s `mtPrereqs` (as a set) contains `build`,
    `test`, `lint`, `frontend-test`, `check-agents`.
-5. **A second pin, same file** — `frontend/e2e/global-setup.ts` no longer
-   contains `IN_NIX_SHELL` (it was the wrapper that made the e2e launcher
-   Nix-only), and the identifiers it uses from `node:child_process` are all
-   imported. The second half is a named pure function in the spec, so it has a
-   real construction site (rev 4 F1):
+5. **A second pin, same file** (rev 25 M2 — simplified) — a direct textual
+   pin on `frontend/e2e/global-setup.ts`, the repo's established style
+   (`InstallScriptSpec`):
+   - it contains no `IN_NIX_SHELL` (it was the wrapper that made the e2e
+     launcher Nix-only);
+   - its `node:child_process` import line names `spawnSync` (the replacement
+     snippet calls `spawnSync` and `execFileSync`), and the file calls no
+     other `node:child_process` function.
 
-   ```haskell
-   -- | True when every child_process function the file mentions appears in its
-   -- `node:child_process` import list.
-   nodeImportCovers :: Text -> Text -> Bool
-   nodeImportCovers "node:child_process" src = ...
-   ```
-
-   It reads the `import { … } from 'node:child_process'` statement, collects
-   the names in braces, and checks that each of the module's seven function
-   exports — `exec`, `execFile`, `execFileSync`, `execSync`, `fork`, `spawn`,
-   `spawnSync` — that appears in the file **as a whole identifier** is among
-   them.
-
-   Two import shapes are stated (rev 17 S10): the braces may span **several
-   lines** (collect from `{` to the matching `}`), and a namespace import
-   (`import * as cp from 'node:child_process'`) is collected as covering
-   **nothing**, so any `cp.exec(…)` use still fails the check. Both pinned as
-   unit cases. (That list is the seven *function* exports; `node:child_process`
-   also has `ChildProcess` (a class) and internal keys, which this check does
-   not enumerate — it is a pin on functions, not a reimplementation of the
-   module.)
-
-   **Whole-identifier matching is required** (rev 16 H1): a match is an
-   occurrence not preceded or followed by an identifier character
-   (`[A-Za-z0-9_$]`). Without it `exec` matches inside `execFileSync` and
-   `spawn` inside `spawnSync`, so the check would return `False` for the very
-   file §5 ships (`import { execFileSync, spawnSync } from 'node:child_process'`).
-   Worked example, pinned as a parser unit case: the source
-   `import { execFileSync, spawnSync } from 'node:child_process'` alone must
-   yield `True`; adding a call to `exec(` or `fork(` without importing either
-   must yield `False`.
-
-   That is the class of bug rev 3 finding 1 was (a used-but-not-imported
-   function passing a textual pin); a literal pin on `spawnSync` alone would
-   not have caught `execSync`. Both halves read the file with the same
-   `sourceRoot`.
-
-   The underlying reason a textual pin is needed at all — `frontend/e2e/` is
-   not type-checked (`frontend/tsconfig.json:21` has `"include": ["src"]`) — is
-   a **PRE-EXISTING** gap, filed as an issue, not fixed by this change.
+   The two checks are plain `T.isInfixOf` / line checks, with no exported
+   helper and no unit cases. (An earlier rev had a `nodeImportCovers`
+   analyzer over all seven exports; the plan-review gate showed that was more
+   mechanism than the one-line change needs.) `frontend/e2e/` is not
+   type-checked (`frontend/tsconfig.json:21` has `"include": ["src"]`) — that
+   gap is **PRE-EXISTING**, filed as an issue, not fixed by this change.
 
 `HardenedBuildSpec`'s existing assertion (the `remote-only-untrusted` lines
 contain `cabal build` and `cabal test`) keeps passing untouched — the
@@ -988,9 +964,12 @@ separate GHC or cabal install" sentence are read *before* "Development").
      case, which no text pin can see).
    - **sandboxed runs** with a shim `PATH`: fake `uname`, `brew`, `apt-get`,
      `id`, `cabal`, `curl`, `node`, `ghcup`, `npm`, `sudo`, `tar`, `shasum`,
-     `sha256sum` binaries that log their argv into a temp file, **plus the
+     `sha256sum` **and `env`** (the bootstrap line is `env -i … curl … | env -i
+     … sh`, and `env` is not a shell builtin — rev 25 M1) binaries that log
+     their argv into a temp file, **plus the
      coreutils the script itself calls** (`mktemp`, `grep`, `sed`, `basename`,
-     `mkdir`, `mv`, `rm`, `cat`, `ln`) **and a `sh` shim: a wrapper** —
+     `dirname`, `head`, `chmod`, `mkdir`, `mv`, `rm`, `cat`, `ln`) **and a
+     `sh` shim: a wrapper** —
      `#!/bin/sh` by absolute path, append `"$*"` to the log, then
      `exec /bin/sh "$@"` — so a case can assert the `curl | sh` pipe was
      exercised (rev 19 F1, rev 20 G3, rev 21 H2). Containment is
