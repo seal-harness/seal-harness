@@ -1,10 +1,10 @@
 # Non-Nix developer path — Design
 
-**Status**: rev 19 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
+**Status**: rev 20 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19).
+security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -21,6 +21,15 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19).
 | 6 | §12 says "`PLAYWRIGHT_BROWSERS_PATH` is set in the shell"; the flake's export is gated off x86_64-darwin (`flake.nix:158-164`) | IN SCOPE | §12 risk row corrected: on x86_64-darwin the shell sets no browser path, so the preflight correctly reports missing browsers there |
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
+
+## Revision log — rev 19 → rev 20 (security round 4)
+
+| # | Finding | Bucket | Fix in rev 20 |
+|---|---|---|---|
+| G1 | F3 closed only the curlrc half: `curl` is **left of the `env -i` pipe**, so `https_proxy`/`HTTPS_PROXY`/`all_proxy` and `CURL_CA_BUNDLE`/`SSL_CERT_FILE`/`SSL_CERT_DIR` still redirect the fetch or substitute the trust store — and the GHCup bootstrap has no checksum, so arbitrary bytes reach `sh` as the user (the Node tarball's SHASUMS256 comes down the same substituted session) | IN SCOPE | **both curls run under `env -i` too**: `env -i PATH="$PATH" HOME="$HOME" curl -q --proto '=https' --tlsv1.2 -sSf <url> \| env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh`; the Node fetch the same shape. `-q` stays (env -i alone still reads `$HOME/.curlrc`). §10 pins the `env -i` on the curl textually and adds a sandboxed case that exports `https_proxy` and `SSL_CERT_FILE` and asserts the fetch runs without them |
+| G2 | The F2 narrowing did not reach §8.5 ("strips the whole inherited environment") or the N1 log row ("no inherited variable at all"); §8.3 said "every inherited variable is gone … the caller's PATH is deliberately passed through" in one breath; and the consequence of passing PATH on is unstated | IN SCOPE | §8.5 and N1 reworded to the narrowed claim; §8.3's sentence rewritten; it now names the residual: the bootstrap resolves its own `curl`/`sh`/`tar`/`mkdir` from the developer's `PATH`, so a `PATH` with a writable or `.` entry is a hijack surface — the one thing `env -i` does not buy |
+| G3 | Test design: the shim list is presented as complete but is not (`ln` needed for the Node symlinks; the two-field match needs no awk/cut/tr), the F1 justification "so the `curl \| sh` pipe cannot escape to a real shell" is wrong (the shim `sh` *is* a real shell — containment is from PATH), and it is unstated whether shim `sh` logs its argv | IN SCOPE | §10: shim set gains `ln`; states the two-field match uses `grep`/`sed` only; the `sh` shim is `/bin/sh` copied in and **logs its argv** so a case can assert the pipe was exercised; containment is stated as PATH-derived |
+| G4 | Two rev-19 log claims were false: the F5 row said S1/S2 point forward to N1 (they do not), and the F3 row said §8.5 names the hazard (it does not) | IN SCOPE (docs) | S1/S2 rows annotated "superseded by rev 18 N1 (`env -i`)"; §8.5 now names the curlrc/proxy/CA hazard (`-q` plus `env -i` on the curl) |
 
 ## Revision log — rev 18 → rev 19 (security round 3)
 
@@ -50,8 +59,8 @@ design are committed on `feat/non-nix-developer-path`; the PR names the commit.
 
 | # | Finding | Bucket | Fix in rev 17 |
 |---|---|---|---|
-| S1 | `BOOTSTRAP_HASKELL_ADJUST_BASHRC=1` inherited from the environment makes the GHCup bootstrap append to `~/.bashrc` (upstream `ask_bashrc` returns 1 → `adjust_bashrc` writes the profile) — breaking "never edits a shell rc file" | IN SCOPE | §8.3: the bootstrap runs under `env -u BOOTSTRAP_HASKELL_ADJUST_BASHRC -u GHCUP_INSTALL_BASE_PREFIX -u GHCUP_USE_XDG_DIRS -u GHCUP_CURL_OPTS -u GHCUP_USE_XDG_DIRS …` so no inherited `BOOTSTRAP_HASKELL_*` / `GHCUP_*` can redirect it; §10 pins the `env -u` line textually and asserts the temp `$HOME` has no rc file after a sandboxed run |
-| S2 | `~/.ghcup` is not the only possible destination: `GHCUP_INSTALL_BASE_PREFIX` relocates the tree and `GHCUP_USE_XDG_DIRS` puts the binary in `$XDG_BIN_HOME` | IN SCOPE | §8.5: states the default (`~/.ghcup`) and that the `env -u` strip is what guarantees it |
+| S1 | `BOOTSTRAP_HASKELL_ADJUST_BASHRC=1` inherited from the environment makes the GHCup bootstrap append to `~/.bashrc` (upstream `ask_bashrc` returns 1 → `adjust_bashrc` writes the profile) — breaking "never edits a shell rc file" | IN SCOPE | §8.3: the bootstrap runs under `env -u …` so no inherited `BOOTSTRAP_HASKELL_*` / `GHCUP_*` can redirect it; §10 pins it textually and asserts the temp `$HOME` has no rc file after a sandboxed run. **Superseded by rev 18 N1: `env -i` (no deny-list)** |
+| S2 | `~/.ghcup` is not the only possible destination: `GHCUP_INSTALL_BASE_PREFIX` relocates the tree and `GHCUP_USE_XDG_DIRS` puts the binary in `$XDG_BIN_HOME` | IN SCOPE | §8.5: states the default (`~/.ghcup`) and that the strip is what guarantees it. **Superseded by rev 18 N1 (`env -i`)** |
 | S3 | Node fetch: flags and checksum-line selection unstated; extraction into an existing dir | IN SCOPE | §8.3: `curl -fsSL --proto '=https' --tlsv1.2`, the `SHASUMS256.txt` line is an exact two-field match on `<tarball-name>` and must match exactly one line before comparing; extracted into a fresh `mktemp -d`, then moved in |
 | S4 | `--with nope` on Ubuntu could be rejected *after* the root `apt-get update` step | IN SCOPE | §8.1: `--with` is validated **before** platform detection and before any step — an unknown name exits 1 with an empty step log on both paths; stated as the first thing main does. §10 adds the Ubuntu `--with nope` case asserting the shim log is empty |
 | S5 | "nothing derived from the command line or the environment reaches an argv" is literally false (`$HOME` reaches `--installdir`, `SEAL_SETUP_OS_RELEASE` selects the os-release file) | CONSTRAINT CORRECTION | §8.5 reworded: no environment or command-line value reaches **`sudo`'s** argv; the package list is literal text in the script |
@@ -581,7 +590,7 @@ would not be found either.
 | GHC 9.12 | (`command -v ghc` **or** `"$(brew --prefix ghc@9.12)"/bin/ghc`) **and** its version is 9.12.x | `brew install ghc@9.12` | GHCup: `ghcup install ghc 9.12.5 --set` |
 | cabal | `command -v cabal` | `brew install cabal-install` | GHCup: `ghcup install cabal recommended --set` |
 | hlint | 3.10.x at the script's install dir (`$HOME/.local/bin/hlint` macOS / `$HOME/.ghcup/bin/hlint` Ubuntu) → `[skip]`; else any `hlint` on PATH reporting 3.10.x → `[skip]`; else **install 3.10** (a different hlint on PATH does not stop it — the exports put the install dir first; rev 13 D1) | `cabal install hlint-3.10 --installdir="$HOME/.local/bin" --install-method=copy --overwrite-policy=always` | same `cabal install hlint-3.10 …` into `~/.ghcup/bin` |
-| Node (≥26, or ≥24.15, or ≥22.22) | `node -v` parsed against that range | `brew install node` | official tarball from `latest-v26.x`, SHA256 against `SHASUMS256.txt`, unpacked into a fresh `mktemp -d`, then moved to `~/.local/lib/node`; symlinks in `~/.local/bin` — fetch with `curl -q -fsSL --proto '=https' --tlsv1.2` (`-q` first: disables the developer's `~/.curlrc`, which could otherwise set a `proxy` or `insecure`; rev 19 F3), checksum line an **exact two-field match** on the tarball's file name (exactly one line must match) (rev 17 S3) |
+| Node (≥26, or ≥24.15, or ≥22.22) | `node -v` parsed against that range | `brew install node` | official tarball from `latest-v26.x`, SHA256 against `SHASUMS256.txt`, unpacked into a fresh `mktemp -d`, then moved to `~/.local/lib/node`; symlinks in `~/.local/bin` — fetch with `env -i PATH="$PATH" HOME="$HOME" curl -q -fsSL --proto '=https' --tlsv1.2` (`env -i` so `https_proxy`/`CURL_CA_BUNDLE`/`SSL_CERT_FILE` cannot redirect the fetch or swap the trust store, and `-q` first so `~/.curlrc` cannot either; rev 19 F3, rev 20 G1), checksum line an **exact two-field match** (via `grep`/`sed` — no `awk`/`cut`/`tr`) on the tarball's file name (exactly one line must match) (rev 17 S3) |
 | `age` | `command -v age` | `brew install age` | `apt-get install -y age` |
 | `openssl` | `command -v openssl` | `brew install openssl@3` (macOS's `/usr/bin/openssl` LibreSSL satisfies the probe → usually skipped) | `apt-get install -y openssl` |
 | `ripgrep` | `command -v rg` | `brew install ripgrep` | `apt-get install -y ripgrep` |
@@ -655,17 +664,20 @@ Notes:
 - `openssh` is not installed on macOS (the OS ships `ssh`/`ssh-keygen`/`sshd`).
 - apt runs as `sudo apt-get` unless already root (`id -u` = 0).
 - GHCup bootstrap only when `~/.ghcup/bin/ghcup` is missing:
-  `curl -q --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh`
+  `env -i PATH="$PATH" HOME="$HOME" curl -q --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh`
   then `ghcup install ghc 9.12.5 --set`, `ghcup install cabal recommended --set`,
   `cabal update`, `cabal install hlint-3.10 --installdir="$HOME/.ghcup/bin" --install-method=copy --overwrite-policy=always`.
-  **The bootstrap runs under `env -i`** (rev 18 N1): `PATH` and `HOME` are all
-  it inherits, plus the two flags the script sets. Every inherited **variable**
-  is gone, so there is no deny-list to maintain; the caller's `PATH` is
-  deliberately passed through — the bootstrap needs `curl`, `sh`, `tar` — and
-  that is the one inherited thing (rev 19 F2). The `curl` on the left of the
-  pipe carries **`-q`** first (rev 19 F3), which disables the developer's
-  `~/.curlrc` / `CURL_HOME` — a `proxy` or `insecure` line there would
-  otherwise redirect or weaken the fetch.
+  **Both sides of the pipe run under `env -i`** (rev 18 N1, rev 20 G1): `PATH`
+  and `HOME` are all either process inherits, plus the two flags the script
+  sets. Every inherited **variable** is gone, so no deny-list is needed —
+  including the ones that would otherwise redirect the fetches:
+  `https_proxy`/`HTTPS_PROXY`/`all_proxy` (redirect), and
+  `CURL_CA_BUNDLE`/`SSL_CERT_FILE`/`SSL_CERT_DIR` (substitute the trust store).
+  `-q` is still first: `env -i` does not stop curl reading `$HOME/.curlrc`.
+  **One thing is deliberately inherited: the caller's `PATH`** — the bootstrap
+  needs `curl`, `sh`, `tar`, `mkdir` from it — and that is the residual: a
+  `PATH` with a writable or `.` entry is a hijack surface for a piped installer
+  (rev 19 F2, rev 20 G2).
   Why it matters (rev 17 S1): the upstream bootstrap honours
   `BOOTSTRAP_HASKELL_ADJUST_BASHRC` from the environment — if a developer has
   it exported, `ask_bashrc` returns 1 and `adjust_bashrc` appends to
@@ -823,10 +835,17 @@ Stated plainly, because rev 1 overstated it:
   rests on TLS to `get-ghcup.haskell.org` and then to `downloads.haskell.org`
   — upstream's bootstrap does not check a published checksum for the `ghcup`
   binary itself. The script does not wrap it in `sudo`; it runs as the invoking
-  user through `env -i` (see §8.3), which strips the whole inherited
-  environment (any `BOOTSTRAP_HASKELL_ADJUST_BASHRC` / `GHCUP_*` included), and
-  so writes under `~/.ghcup` (plus its own cache there) on a default machine. It is not a
+  user through `env -i` (see §8.3), which strips every inherited **variable**
+  (any `BOOTSTRAP_HASKELL_ADJUST_BASHRC` / `GHCUP_*`, any proxy or CA-bundle
+  variable, included — the caller's `PATH` being the one thing passed through),
+  and so writes under `~/.ghcup` (plus its own cache there) on a default
+  machine. It is not a
   root shell, but it is a network-to-shell pipe and is named as such here.
+- **Both HTTPS fetches run under `env -i` and `curl -q`** (rev 19 F3, rev 20
+  G1). Without that, a developer's `~/.curlrc` (`CURL_HOME`), an
+  `https_proxy`/`HTTPS_PROXY`/`all_proxy` or a `CURL_CA_BUNDLE` /
+  `SSL_CERT_FILE` / `SSL_CERT_DIR` would redirect the fetch or substitute the
+  trust store; `--proto '=https' --tlsv1.2` does not defeat either.
 - **Node's SHA256 check is transport integrity, not authenticity**: the digest
   comes from `SHASUMS256.txt` on the same host over TLS. It catches a truncated
   or corrupted download, not a compromised origin. The fetch requires
@@ -925,7 +944,9 @@ separate GHC or cabal install" sentence are read *before* "Development").
    combines:
    - **textual pins** (the `InstallScriptSpec` technique): contains the apt
      package list, the GHCup bootstrap line with both env vars **and the
-     `env -i` line** (rev 17 S1 → rev 18 N1), the `sha256_of`-style verification,
+     `env -i` on **both** the curl and the sh side of the bootstrap pipe**
+     (rev 17 S1 → rev 18 N1 → rev 20 G1), `-q` first on both curl lines, the
+     `sha256_of`-style verification,
      `--print` handling, the unsupported-platform message, the npm-prefix PATH
      line, and **no** rc-file write — asserted as: no line contains `>` **or**
      `>>` **or** `sed -i` together with a shell rc file name (`bashrc`,
@@ -937,8 +958,11 @@ separate GHC or cabal install" sentence are read *before* "Development").
      `id`, `cabal`, `curl`, `node`, `ghcup`, `npm`, `sudo`, `tar`, `shasum`,
      `sha256sum` binaries that log their argv into a temp file, **plus the
      coreutils the script itself calls** (`mktemp`, `grep`, `sed`, `basename`,
-     `mkdir`, `mv`, `rm`, `cat`) and a `sh` symlink pointing at the sandbox's
-     own shell (rev 19 F1). Every sandboxed run gets
+     `mkdir`, `mv`, `rm`, `cat`, `ln`) **and a `sh` shim — a copy of `/bin/sh`
+     that also logs its argv** so a case can assert the `curl | sh` pipe was
+     exercised (rev 19 F1, rev 20 G3). Containment is **PATH-derived**: the
+     `sh` shim is a real shell, what cannot be reached is anything not named
+     in the shim dir. Every sandboxed run gets
      **`HOME="$(mktemp -d)"`** and a `PATH` of **the shim directory alone**
      (rev 18 N2: `/bin` is a symlink to `/usr/bin` on Ubuntu 24.04 — merged
      `/usr` — so a `/bin` tail is `/usr/bin`, which holds the real `sudo`,
@@ -993,6 +1017,12 @@ separate GHC or cabal install" sentence are read *before* "Development").
        `--with` is validated before the root `apt-get update` step);
      - after any sandboxed run the temp `$HOME` holds no rc file and the shim
        `sudo` log is empty (rev 17 S7/S8);
+     - **a hostile environment does not reach the fetches** (rev 20 G1): the
+       sandbox exports `https_proxy=http://127.0.0.1:9` and
+       `SSL_CERT_FILE=/nonexistent` and the shim `curl` records the env it saw;
+       the run logs a `curl` call whose `https_proxy` and `SSL_CERT_FILE` are
+       unset (`env -i` reached it), and the shim `sh` log shows the bootstrap
+       arrived;
      - `--with engram` prints a `[note]` and exits 0.
    - The Ubuntu path is exercised with `SEAL_SETUP_OS_RELEASE` pointing at a
      temp file (`ID=ubuntu`, `VERSION_ID="24.04"`) and the shimmed
