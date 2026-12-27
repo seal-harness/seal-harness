@@ -16,19 +16,19 @@
 | N1 | `playwright test --list` may not run `globalSetup` | Scope, Feasibility, Completeness | **not used**. The runtime check for the probe is a direct `node` load of the module: `node -e "import('./frontend/e2e/global-setup.ts').then(m => m.default())"` — Node 26 runs `.ts` natively (verified: `node --version` v26.13.1, `import` of a `.ts` module prints `ran function`), and this executes the `spawnSync('cabal', …)` probe; with `cabal` on PATH the run proceeds to `cabal build exe:seal` (slow) — so the probe is checked with a shim `cabal` that prints a bin path and exits 0 |
 | N2 | assertion 5's "no other child_process function" clause is unimplementable / beyond decision 3 | Scope, Feasibility | **dropped** in design rev 26 M3 — assertion 5 is two plain pins (no `IN_NIX_SHELL`; the import line names `spawnSync`) |
 | N3 | `make tui` in the CliSpec message no longer names a binary | Scope | WU-8: message `make tui (builds the seal binary)` |
-| N4 | WU-6 is disproportionate as one unit | Scope | **split** into WU-6a (skeleton, CLI, platform detection, output protocol + pins), WU-6b (macOS branch), WU-6c (Ubuntu branch), WU-6d (`--with` extras, closing notes, export block) |
+| N4 | the setup-script WU is disproportionate as one unit | Scope | **split** into WU-5a (skeleton, CLI, platform detection, output protocol + pins), WU-5b (macOS branch), WU-5c (Ubuntu branch), WU-5d (`--with` extras, closing notes, export block); the docs WU is WU-6 |
 | F1 | shim set has no stubs for the probed tools | Feasibility, Completeness | design rev 26 M4: **two categories** — policy shims (log argv) and **stub tools** (present, exit 0, print a version) for `git ghc hlint node age openssl rg tmux jq sqlite3 qrencode gh rsync ssh curl`; negative cases swap a stub for a bad-version one |
 | F2 | Ubuntu e2e can't reach `failed 0.` — `curl` fixture emits nothing for `SHASUMS256.txt` | Feasibility | design rev 26 M5: the `curl` fixture is URL-aware (`SHASUMS256.txt` → one line `<hash>  <tarball name>`; tarball → body), `sha256sum`/`shasum` → `<hash>` |
-| F3 | hlint-failure `[fail]` text missing; WU-7 grep can't match CONTRIBUTING | Completeness | WU-6b/6c carry the `[fail]` text (fallbacks, "make lint runs that version", "no need to re-run", exit 1) and a failing-`cabal install` case; the docs DoD grep is `grep -in 'install GHC'` and `grep -in 'Everything runs through'` |
+| F3 | hlint-failure `[fail]` text missing; the docs WU's grep couldn't match CONTRIBUTING | Completeness | WU-5b/5c carry the `[fail]` text (fallbacks, "make lint runs that version", "no need to re-run", exit 1) and a failing-`cabal install` case; the docs DoD grep is `grep -in 'install GHC'` and `grep -in 'Everything runs through'` |
 | F4 | WU-1's `bash -n` doesn't verify its DoD | Completeness | WU-1 verify: run the script's first 5 lines with a shim `cabal` that logs argv (or `head -5` + a source-the-decision check) — concretely `bash -c '...'` with `command -v` shimmed; stated below |
-| F5 | hostile-env case drops the `sh`-log assertion and the curl pin | Completeness | WU-6c case list restores both |
+| F5 | hostile-env case drops the `sh`-log assertion and the curl pin | Completeness | WU-5c case list restores both |
 | F6 | Done-when 2's `serve`/`run`/`clean` not exercised; assertion-1 list drops nine targets | Completeness | WU-3 pin's target list gains `run serve tui ghci clean coverage dev-backend dev-frontend e2e`; Final verification runs `make -n serve`, `make -n run`, `make -n clean` with a nix-less PATH |
 | F7 | `make -n e2e` can't show `check:browsers` ordering | Completeness | dropped; the shim `npm` log assertion is the one used |
 | F8 | WU-5 verify depends on an empty default cache | Feasibility | WU-5's unset-variable run uses `HOME=$(mktemp -d)` (so the cache is empty by construction) |
 
 ## Work-unit order
 
-`WU-1 (walkthrough) → WU-2 (global-setup pin + edit) → WU-3 (Makefile pin + edit) → WU-4 (check-browsers + test:e2e) → WU-5 (setup-dev.sh 6a→6d) → WU-6 (docs)`
+`WU-1 (walkthrough) → WU-2 (global-setup pin + edit) → WU-3 (Makefile pin + edit) → WU-4 (check-browsers + test:e2e) → WU-5a → 5b → 5c → 5d (setup-dev.sh) → WU-6 (docs)`
 
 Numbered: **WU-1** walkthrough · **WU-2** `global-setup.ts` + its pin · **WU-3** Makefile + `MakefileSpec` · **WU-4** `check-browsers.mjs` + `test:e2e` · **WU-5a** setup-dev skeleton/protocol · **WU-5b** macOS branch · **WU-5c** Ubuntu branch · **WU-5d** `--with` + notes + exports · **WU-6** docs.
 
