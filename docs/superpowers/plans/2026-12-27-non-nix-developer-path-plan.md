@@ -1,10 +1,10 @@
-# Non-Nix developer path — Implementation Plan (rev 3)
+# Non-Nix developer path — Implementation Plan (rev 4)
 
 **Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 28, Design Review Gate PASSED 5/5)
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
-**Gate status**: rev 3 — round 2 of the Plan Review Gate returned FAIL on all three lenses; every blocking finding is addressed below.
+**Gate status**: rev 4 — rounds 1–3 of the Plan Review Gate; round 3 findings (completeness) addressed below.
 
 ## Round 2 findings → rev 3
 
@@ -46,12 +46,14 @@ Revert the branch as a whole (one PR). WU-2 and WU-3 each carry their own pin, s
 
 1. `if command -v cabal >/dev/null 2>&1; then CABAL=cabal; else CABAL="nix develop --command cabal"; fi`
    and use `$CABAL run -v0 seal -- serve` (unquoted, constant value).
-2. Verify: `bash -n scripts/setup-walkthrough.sh`; plus a behavioural check —
-   `PATH="$(mktemp -d):$PATH"` with a shim `cabal` (logs argv, exits 0) and a
-   shim `curl` → run the script briefly and confirm the shim `cabal` log shows
-   `run -v0 seal -- serve` was attempted (kill after a second); or, if the
-   script's `curl` health loop makes that awkward, `bash -x` the first lines
-   and confirm `CABAL=cabal` was chosen. State what was run in the PR.
+2. Verify (one deterministic command): `bash -n scripts/setup-walkthrough.sh`,
+   then with a shim `cabal` on PATH (logs argv, exits 0) run the script with a
+   short timeout and assert the shim `cabal` log contains `run -v0 seal -- serve`:
+   ```
+   tmp=$(mktemp -d); printf '#!/bin/sh\nprintf "%%s\n" "$*" >> %s/cabal.log\nexit 0\n' "$tmp" > "$tmp/cabal"
+   chmod +x "$tmp/cabal"; PATH="$tmp:$PATH" timeout 5 bash scripts/setup-walkthrough.sh || true
+   grep -q 'run -v0 seal -- serve' "$tmp/cabal.log"
+   ```
 
 **DoD**: `bash -n` clean; with `cabal` on PATH the script selects it.
 
@@ -141,12 +143,19 @@ Precondition: `make frontend-install`.
 2. GREEN: skeleton — `set -euo pipefail`, `PATH0="$PATH"`, `--help`, `--print`/`-n`,
    `--with` validation **before** platform detection (unknown → exit 1, names
    the allowed set in stderr, nothing run); `uname -s` + os-release
-   (grep/sed, never `source`); the pinned unsupported message (detected value,
-   nothing changed, two URLs), exit 1; output to stderr, tags `[skip] [brew]
-   [apt] [ghcup] [cabal] [node] [npm] [with] [note] [fail] [would]`, the
-   counting rule, `found <what> at <path>`, summary lines, the `Failed:` block.
+   (`${SEAL_SETUP_OS_RELEASE:-/etc/os-release}`, parsed with grep/sed, never
+   `source`; the header says SEAL_SETUP_OS_RELEASE is a test-only seam); the
+   pinned unsupported message (detected value, nothing changed, two URLs),
+   exit 1; output to stderr, tags `[skip] [brew] [apt] [ghcup] [cabal] [node]
+   [npm] [with] [note] [fail] [would]`, the counting rule, `found <what> at
+   <path>`, summary lines (`Installed N, skipped M, failed K.`; `--print`
+   `Dry run — nothing was installed. skipped N.`), the `Failed:` block.
 3. Cases: `--help`; unknown uname; non-24.04 os-release; `--with nope` (log
-   empty — also on Ubuntu); stderr-only; skip wording.
+   empty — also on Ubuntu); stderr-only; **`[skip]` lines never contain
+   "already on PATH" and do contain `found <what> at <path>`**; **`--print`
+   summary reads `Dry run — nothing was installed. skipped N.`**. Every Ubuntu
+   case runs with `SEAL_SETUP_OS_RELEASE` pointing at a temp file with
+   `ID=ubuntu`, `VERSION_ID="24.04"`.
 4. `make check`, commit.
 
 **DoD**: pins + CLI cases green.
@@ -155,9 +164,12 @@ Precondition: `make frontend-install`.
 
 **Files**: `scripts/setup-dev.sh`, `SetupDevSpec.hs`.
 Steps: prepend `$(brew --prefix ghc@9.12)/bin` and `$HOME/.local/bin` to its
-own PATH before the hlint step; probes (keg-only GHC probe, version 9.12.x;
-hlint 3.10.x at `$HOME/.local/bin/hlint` first, else `command -v`; `cabal
-update` **before** `cabal install hlint-3.10 --installdir="$HOME/.local/bin"
+own PATH before the hlint step; the **brew install rows of design §8.3** —
+`brew install git`, `ghc@9.12`, `cabal-install`, `node`, `age`, `openssl@3`,
+`ripgrep`, `tmux`, `jq`, `sqlite`, `qrencode`, `gh` (each emitted only when
+its probe misses); probes (keg-only GHC probe, version 9.12.x; hlint 3.10.x at
+`$HOME/.local/bin/hlint` first, else `command -v`; `cabal update` **before**
+`cabal install hlint-3.10 --installdir="$HOME/.local/bin"
 --install-method=copy --overwrite-policy=always`); `curl rsync ssh` present;
 missing `brew` → `[fail] brew  not found — https://brew.sh`, exit 1; the
 hlint-failure `[fail]` text (fallbacks `brew install hlint` (3.11) /
@@ -170,10 +182,13 @@ Shim set (two categories, design rev 26 M4): policy shims logging argv
 + `sh` wrapper; **stub tools** for every probed tool (`git ghc hlint node age
 openssl rg tmux jq sqlite3 qrencode gh rsync ssh curl`), negative cases swap a
 stub for a bad version.
-Cases: `--print` darwin; idempotent second run; stateful second run; keg-only
-GHC probe; old GHC (`[note]` + `[ghcup]`/`[cabal]` step, not counted skipped);
-hlint wrong version; failing brew; missing brew; hlint install failure (text +
-exit 1); `--with ollama` darwin.
+Cases: `--print` darwin asserting at least `brew install ghc@9.12` and
+`brew install node` appear in the `[would]` lines; idempotent second run;
+stateful second run; keg-only GHC probe; old GHC (`[note]` +
+`[ghcup]`/`[cabal]` step, not counted skipped); hlint wrong version; failing
+brew; missing brew; hlint install failure (text + exit 1); **`--with
+agent-browser` darwin: `brew install agent-browser` then `agent-browser
+install` logged**; `--with ollama` darwin.
 
 ## WU-5c — Ubuntu branch
 
@@ -193,12 +208,18 @@ Node via one `env -i PATH="$PATH" HOME="$HOME" curl -q -fsSL --proto '=https'
 ripgrep, tmux, jq, sqlite3, qrencode, gh; missing `apt-get` → `[fail]`.
 `curl` fixture is URL-aware (design rev 26 M5): `SHASUMS256.txt` → one line
 `<hash>  <tarball name>`, tarball → body; `sha256sum`/`shasum` → `<hash>`.
-Cases: `--print` Ubuntu content (apt-get line, GHCup line, cabal install line);
-Ubuntu e2e run (shim `id` → 0, `apt-get` log non-empty, exit 0, summary
-`Installed N, skipped M, failed 0.`); hostile env (Ubuntu e2e): `https_proxy`
-+ `SSL_CERT_FILE` exported, every curl logged with them unset, the `sh` wrapper
-log shows the bootstrap arrived; the curl textual pin (every line *of the
-script* invoking `curl` carries `env -i` and `-q`, with the two exempt lines).
+Cases: `--print` Ubuntu content (apt-get line, GHCup line, cabal install line,
+and the `Dry run — nothing was installed. skipped N.` summary); Ubuntu e2e run
+(shim `id` → 0, `apt-get` log non-empty, exit 0, summary `Installed N,
+skipped M, failed 0.`); hostile env (Ubuntu e2e): `https_proxy` +
+`SSL_CERT_FILE` exported, every curl logged with them unset, the `sh` wrapper
+log shows the bootstrap arrived; the curl textual pin — every line *of the
+script* invoking `curl` carries `env -i` and `-q`, with the two **named**
+exempt lines (the apt package list `curl rsync openssh-client`, and the
+printed ollama hint `curl -fsSL https://ollama.com/install.sh | sh`);
+**`--with agent-browser` Ubuntu: `npm install -g agent-browser` and
+`agent-browser install` logged**; **`--with ollama` Ubuntu: `[note]`, no
+`[with]` line, summary `skipped` includes it**.
 
 ## WU-5d — `--with` extras, closing notes, export block
 
@@ -211,8 +232,11 @@ from `PATH0`, order-sensitive, comment line `# keep <dir> first — it holds
 hlint 3.10`, npm-prefix line only when it exists, is not on `PATH0`, and is not
 already listed; printed in `--print` too.
 Cases: `--with ollama` (both platforms), `--with engram`, `--with nope` empty
-log, no rc file + empty sudo log after any run, `PATH0` snapshot (Ubuntu),
-`--print` prints the export block.
+log, **the rc-file textual pin** (no line contains `>` or `>>` or `sed -i` or
+`tee -a` together with `bashrc`/`zshrc`/`profile`/`bash_profile`) plus the
+behavioural one (no rc file in the temp `$HOME` after any run), empty sudo
+log after any run, `PATH0` snapshot (Ubuntu), `--print` prints the export
+block.
 
 ---
 
