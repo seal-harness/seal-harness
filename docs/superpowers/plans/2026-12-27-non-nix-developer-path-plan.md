@@ -1,10 +1,10 @@
-# Non-Nix developer path — Implementation Plan (rev 5)
+# Non-Nix developer path — Implementation Plan (rev 6)
 
 **Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 28, Design Review Gate PASSED 5/5)
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
-**Gate status**: rev 5 — rounds 1–3 of the Plan Review Gate; round 3 findings (completeness + feasibility) addressed below.
+**Gate status**: rev 6 — rounds 1–4 of the Plan Review Gate; round 4 findings addressed below.
 
 ## Round 2 findings → rev 3
 
@@ -54,6 +54,9 @@ Revert the branch as a whole (one PR). WU-2 and WU-3 each carry their own pin, s
    chmod +x "$tmp/cabal"; PATH="$tmp:$PATH" timeout 5 bash scripts/setup-walkthrough.sh || true
    grep -q 'run -v0 seal -- serve' "$tmp/cabal.log"
    ```
+   and the fallback branch: with **no** `cabal` on PATH and a shim `nix` that
+   logs argv and exits 1, the same run logs `develop --command cabal run -v0
+   seal -- serve` (the two-word split is intentional).
 
 **DoD**: `bash -n` clean; with `cabal` on PATH the script selects it.
 
@@ -136,7 +139,14 @@ Precondition: `make frontend-install`.
        **`frontend/scripts/node_modules/playwright-core/`** (the script uses
        `createRequire(import.meta.url)`, anchored at `frontend/scripts/`) with
        both `package.json` and a `browsers.json` naming the chromium /
-       chromium-headless-shell / webkit entries; remove it afterwards.
+       chromium-headless-shell / webkit entries; remove it afterwards;
+   (e) **unset with browsers present in the default cache → exit 0** (rev 6:
+       the passing run for the path Done-when 6 / decision 2 name): create a
+       temp `HOME` whose `Library/Caches/ms-playwright` (macOS) or
+       `.cache/ms-playwright` (linux) contains folders named from the real
+       `browsers.json` (`chromium-<rev>`, `chromium_headless_shell-<rev>`,
+       `webkit-<rev>`), run with the variable unset → must exit 0. This is
+       the run that catches a wrong `cacheDir` or an inverted condition.
 
 **DoD**: the four runs behave as stated.
 
@@ -164,12 +174,15 @@ Precondition: `make frontend-install`.
    [npm] [with] [note] [fail] [would]`, the counting rule, `found <what> at
    <path>`, summary lines (`Installed N, skipped M, failed K.`; `--print`
    `Dry run — nothing was installed. skipped N.`), the `Failed:` block.
-3. Cases: `--help`; unknown uname; non-24.04 os-release; `--with nope` (log
-   empty — also on Ubuntu); stderr-only; **`[skip]` lines never contain
-   "already on PATH" and do contain `found <what> at <path>`**; **`--print`
-   summary reads `Dry run — nothing was installed. skipped N.`**. Every Ubuntu
-   case runs with `SEAL_SETUP_OS_RELEASE` pointing at a temp file with
-   `ID=ubuntu`, `VERSION_ID="24.04"`.
+3. Cases: `--help`; **unknown uname → exit 1 and the shim log is empty**
+   (Done-when 5's "without changing anything"); **non-24.04 os-release → exit
+   1 and the log is empty**; `--with nope` (log empty — also on Ubuntu);
+   `--with` parsing: `--with ollama,agent-browser` (comma list), `--with ""`
+   (usage error), duplicates trimmed; stderr-only; **`[skip]` lines never
+   contain "already on PATH" and do contain `found <what> at <path>`**;
+   **`--print` summary reads `Dry run — nothing was installed. skipped N.`**.
+   Every Ubuntu case runs with `SEAL_SETUP_OS_RELEASE` pointing at a temp file
+   with `ID=ubuntu`, `VERSION_ID="24.04"`.
 4. `make check`, commit.
 
 **DoD**: pins + CLI cases green.
@@ -194,8 +207,9 @@ Shim set (two categories, design rev 26 M4): policy shims logging argv
 (`uname brew apt-get id cabal curl node ghcup npm sudo tar shasum sha256sum env`)
 + coreutils (`mktemp grep sed basename dirname head chmod mkdir mv rm cat ln`)
 + `sh` wrapper; **stub tools** for every probed tool (`git ghc hlint node age
-openssl rg tmux jq sqlite3 qrencode gh rsync ssh curl`), negative cases swap a
-stub for a bad version.
+openssl rg tmux jq sqlite3 qrencode gh rsync ssh`) — `node` and `curl` are
+policy shims already and are not listed twice; negative cases swap a stub for
+a bad version.
 Cases: `--print` darwin asserting at least `brew install ghc@9.12` and
 `brew install node` appear in the `[would]` lines; idempotent second run;
 stateful second run; keg-only GHC probe; old GHC (`[note]` +
@@ -233,7 +247,8 @@ exempt lines (the apt package list `curl rsync openssh-client`, and the
 printed ollama hint `curl -fsSL https://ollama.com/install.sh | sh`);
 **`--with agent-browser` Ubuntu: `npm install -g agent-browser` and
 `agent-browser install` logged**; **`--with ollama` Ubuntu: `[note]`, no
-`[with]` line, summary `skipped` includes it**.
+`[with]` line, summary `skipped` includes it**; **missing `apt-get` → `[fail]
+apt-get  not found` and exit 1** (no shim `apt-get` on the sandbox PATH).
 
 ## WU-5d — `--with` extras, closing notes, export block
 
@@ -248,9 +263,10 @@ already listed; printed in `--print` too.
 Cases: `--with ollama` (both platforms), `--with engram`, `--with nope` empty
 log, **the rc-file textual pin** (no line contains `>` or `>>` or `sed -i` or
 `tee -a` together with `bashrc`/`zshrc`/`profile`/`bash_profile`) plus the
-behavioural one (no rc file in the temp `$HOME` after any run), empty sudo
-log after any run, `PATH0` snapshot (Ubuntu), `--print` prints the export
-block.
+behavioural one (no rc file in the temp `$HOME` after any run), **nothing
+created outside the temp `$HOME`** (design §10 C6 — catches a missed shim),
+empty sudo log after any run, `PATH0` snapshot (Ubuntu), `--print` prints the
+export block.
 
 ---
 
@@ -300,6 +316,11 @@ CliSpec message → `make tui (builds the seal binary)`.
   Nix check runs (projectSrc copies the git tree).
 - NOT run here (named in the PR): real `brew install`, real `npx playwright
   install`, real `cabal install hlint-3.10`, real Ubuntu 24.04 run.
+- **The PR body also names** (design C5, C7): the three tool-table rows that
+  exceed decision 1's frozen list (`git`, `openssl`, GHC build deps) and why;
+  the Ubuntu `sshd`-pending residual (`test/Seal/TestHelpers/ApiTestHarness.hs:483`);
+  the x86_64-darwin `PLAYWRIGHT_BROWSERS_PATH` gate; the Ubuntu Node tarball
+  channel; the `test:e2e` preflight inside `make shell`.
 
 ## Risks / notes
 

@@ -1,10 +1,10 @@
 # Non-Nix developer path — Design
 
-**Status**: rev 28 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
+**Status**: rev 29 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24; M1–M2, rev 25; M3–M5, rev 26; M6–M7, rev 27; M8–M9, rev 28 (plan-review gate round 2)).
+security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24; M1–M2, rev 25; M3–M5, rev 26; M6–M7, rev 27; M8–M9, rev 28; M10, rev 29 (plan-review gate round 4)).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -21,6 +21,12 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H
 | 6 | §12 says "`PLAYWRIGHT_BROWSERS_PATH` is set in the shell"; the flake's export is gated off x86_64-darwin (`flake.nix:158-164`) | IN SCOPE | §12 risk row corrected: on x86_64-darwin the shell sets no browser path, so the preflight correctly reports missing browsers there |
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
+
+## Revision log — rev 28 → rev 29 (plan-review gate round 4)
+
+| # | Finding | Bucket | Fix in rev 29 |
+|---|---|---|---|
+| M10 | §11's verification list has no passing run for `PLAYWRIGHT_BROWSERS_PATH` **unset** with browsers in the default cache — the one path decision 2 / Done-when 6 name; a wrong `cacheDir` would pass every listed run | IN SCOPE | §11 names the run: a temp `HOME` whose `Library/Caches/ms-playwright` (macOS) / `.cache/ms-playwright` (linux) holds the three browser folders from `browsers.json`, variable unset → exit 0. §10 also gains the missing-`apt-get` case (`[fail] apt-get  not found`, exit 1) and the unsupported-platform "shim log is empty" assertion |
 
 ## Revision log — rev 27 → rev 28 (plan-review gate round 2, continued)
 
@@ -1106,6 +1112,10 @@ separate GHC or cabal install" sentence are read *before* "Development").
        succeed, summary `Installed N, skipped M, failed 0.` (rev 24 L3).
    - A non-24.04 `os-release` (`ID=debian`) exits 1 with the unsupported
      message and runs nothing.
+   - **missing `apt-get`** on Ubuntu (no shim) → `[fail] apt-get  not found`,
+     exit 1 (rev 29 M10).
+   - **unknown `uname` / non-24.04 `os-release` → exit 1 with the shim log
+     empty** ("runs nothing"), asserted.
    - Specs that need a real `bash` guard with `findExecutable "bash"` and
      `pendingWith` like the rest of the suite.
 3. `frontend/scripts/check-browsers.mjs` has no JS unit test today; its
@@ -1125,8 +1135,12 @@ Run on this machine (macOS arm64, the tools already on `PATH` from Nix):
   toolchain from scratch).
 - `make check` inside the Nix shell — Done-when 3.
 - `node frontend/scripts/check-browsers.mjs` with `PLAYWRIGHT_BROWSERS_PATH`
-  unset (default-cache path and the hint), with it set to the shell's browsers
-  (passes), and set to an empty directory (the "variable is set" hint branch).
+  unset (a) with an empty `HOME` — hint, and (b) with a temp `HOME` holding the
+  three browser folders from `browsers.json` in `Library/Caches/ms-playwright`
+  (macOS) / `.cache/ms-playwright` (linux) — **exit 0** (rev 29 M10: the passing
+  run for the default-cache path Done-when 6 names); with it set to the
+  shell's browsers (passes); set to an empty directory (set-branch hint); and
+  set to `0` (`.local-browsers`).
 - `bash scripts/setup-dev.sh --print` — the darwin plan; and the shimmed runs
   the spec performs — the Ubuntu plan and the unsupported path.
 - `bash -n scripts/setup-dev.sh`, `bash -n scripts/setup-walkthrough.sh`.
