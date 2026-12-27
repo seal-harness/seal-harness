@@ -83,12 +83,13 @@ hSecFetchSite = "sec-fetch-site"
 -- wildcard bind with @mode = none@): the operator waived access control and
 -- there is no canonical origin to compare against, so everything is allowed.
 --
--- A loopback canonical origin accepts any loopback alias on any port. That is
--- load-bearing: the boot plan canonicalises a loopback bind to
--- @http:\/\/localhost:\<port\>@, while the SPA is reached at
--- @http:\/\/127.0.0.1:\<port\>@ (the e2e harness) or
--- @http:\/\/localhost:5173@ (the vite dev proxy). Only code already running on
--- the host can serve from a loopback name.
+-- A loopback canonical origin accepts any loopback HOST SPELLING on its own
+-- port: the boot plan canonicalises a loopback bind to
+-- @http:\/\/localhost:\<port\>@, while a browser may be pointed at
+-- @http:\/\/127.0.0.1:\<port\>@ or @http:\/\/[::1]:\<port\>@ — one server, one
+-- origin to a browser. A different loopback PORT is NOT accepted: another
+-- listener on this host is another origin, and must not be trusted to drive
+-- this one (a previewed page served on its own port, for example).
 sameOriginVerdict :: Maybe Text -> GuardHeaders -> GuardVerdict
 sameOriginVerdict Nothing _headers = Allowed
 sameOriginVerdict (Just canonical) headers =
