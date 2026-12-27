@@ -20,6 +20,15 @@ decisions recorded below were accepted as stated).
    no PATH-sniffing wrapper.
 5. **Ubuntu scope**: Ubuntu 24.04 LTS only, GHC via GHCup; other distros get a
    "not supported, here is the list" message.
+6. **hlint version (2026-12-27, plan-review round 4)**: **no exact pin** — the
+   script installs hlint through the platform package manager (`brew install
+   hlint` on macOS, `apt-get install -y hlint` on Ubuntu) and accepts whatever
+   version it finds, printing a `[note]` when it is not 3.10. The requirements
+   ask for the same *commands* on both paths, not the same hlint *version*; an
+   exact pin also broke "skips what is already installed" once a fallback was
+   taken. Consequence accepted: `make lint` runs 3.11 (macOS) / 3.5 (Ubuntu)
+   vs 3.10 in the Nix shell, so a hint 3.10 would not report can appear
+   locally.
 **Scope**: a developer who has not installed Nix can build, test, lint and run
 seal-harness from a checkout on macOS or Linux, and a setup script installs the
 toolchain that makes that work on macOS and Ubuntu.

@@ -1,10 +1,27 @@
-# Non-Nix developer path — Implementation Plan (rev 6)
+# Non-Nix developer path — Implementation Plan (rev 7)
 
 **Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 28, Design Review Gate PASSED 5/5)
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
-**Gate status**: rev 6 — rounds 1–4 of the Plan Review Gate; round 4 findings addressed below.
+**Gate status**: rev 7 — rounds 1–4 of the Plan Review Gate; round 4 findings addressed below (hlint pin dropped — operator decision 6).
+
+## Round 4 findings → rev 7
+
+| # | Finding | Lens | Change in rev 7 |
+|---|---|---|---|
+| R4-1 | WU-6 DoD grep `'nix develop --command cabal test'` → nothing contradicts design §9 (CONTRIBUTING's raw-command block *gains* the direct equivalents, so the Nix line stays; `CONTRIBUTING.md:211` matches the grep) | Feasibility | the DoD grep is scoped to the paragraphs the WU rewrites: `grep -in 'nix develop --command cabal test' README.md .agents/agents.md` → nothing (those two are replaced); CONTRIBUTING keeps its Nix block **plus** the direct equivalents, so it is not grepped for that string |
+| R4-2 | the `check:browsers` ordering check via a logging `npm` shim proves nothing (`npm` expands the script through a shell; the shim logs only the outer `run test:e2e`) | Feasibility | replaced by: run `npm --prefix frontend run test:e2e` with `PLAYWRIGHT_BROWSERS_PATH` unset and an empty `HOME` — its output must show `build` then the preflight's missing-browsers message and **no** `playwright test` line; and `node -e "console.log(require('./frontend/package.json').scripts['test:e2e'])"` shows `check:browsers` before `playwright test` |
+| R4-3 | WU-4 verify (b) was skippable ("needs a Nix shell; if absent skip") | Feasibility | (b) is **mandatory** when a Nix shell is present (the developer verifying runs in one); if not, state `gate.yml:318` is the only other coverage. No "skip with a note" in the DoD: the DoD is runs (a), (c), (d), (e) always, (b) inside the shell |
+| R4-4 | WU-1 verify uses `timeout` (GNU only; absent on stock macOS) and writes `/tmp/seal-walk` | Feasibility | use `perl -e 'alarm 5; exec @ARGV'` or background `&` + `sleep 5; kill`; and the step says the script writes `/tmp/seal-walk` and `/tmp/walk-server.log` (pre-existing; the verify removes `/tmp/seal-walk` first) |
+| R4-5 | WU-1 has no lasting pin | Feasibility | WU-1 gets a textual pin in `MakefileSpec` — `scripts/setup-walkthrough.sh` contains `command -v cabal` and `nix develop --command cabal` and no bare `nix develop --command cabal run` line without the `$CABAL` variable |
+| R4-6 | `SEAL_E2E_WORKSPACE` unset assumption for the runtime probe | Feasibility | Final verification says `cd frontend && SEAL_BIN= SEAL_E2E_WORKSPACE= node -e …` |
+| R4-7 | shim log paths must be interpolated into the generated shims (the script runs some under `env -i`) | Feasibility | WU-5b: the shim generator writes the log path **into** each shim's text (not `"$SHIM_LOG"`) |
+| R4-8 | the coreutils shims must exec the real binaries, not just log | Feasibility | WU-5b: `mktemp grep sed basename dirname head chmod mkdir mv rm cat ln` are **pass-through wrappers** (`log; exec /usr/bin/<tool> "$@"`) |
+| R4-9 | `cabal test … --match MakefileSpec` is not a cabal flag | CONSTRAINT CORRECTION | `cabal test --test-option=--match=MakefileSpec` |
+| R4-10 | WU-4 (d) does not state `browsers.json`'s shape or the assertion; the fake shadows the real package | Feasibility | fake `browsers.json` is `{"browsers":[{"name":"chromium","revision":"1"},{"name":"chromium-headless-shell","revision":"1"},{"name":"webkit","revision":"1"}]}`; (d) asserts the `missing … in <…/.local-browsers>` line names `.local-browsers`; the fake dir is removed with `trap` even on interruption |
+| R4-11 | "`make check` inside `make shell`" is interactive | CONSTRAINT CORRECTION | marked a **manual** check (the developer's own shell), not a scripted one |
+| H1 | Operator decision 6: **drop the hlint 3.10 pin** | NEW REQUIREMENT → dropped | WU-5b/5c: `brew install hlint` / `apt-get install -y hlint`, probe `command -v hlint`, any version accepted, skew `[note]`; deleted: `cabal update`, `cabal install hlint-3.10`, the install-dir-first probe, the export-order comment, the hlint-failure `[fail]` text and case, the stateful hlint case |
 
 ## Round 2 findings → rev 3
 
@@ -51,12 +68,19 @@ Revert the branch as a whole (one PR). WU-2 and WU-3 each carry their own pin, s
    short timeout and assert the shim `cabal` log contains `run -v0 seal -- serve`:
    ```
    tmp=$(mktemp -d); printf '#!/bin/sh\nprintf "%%s\n" "$*" >> %s/cabal.log\nexit 0\n' "$tmp" > "$tmp/cabal"
-   chmod +x "$tmp/cabal"; PATH="$tmp:$PATH" timeout 5 bash scripts/setup-walkthrough.sh || true
+   chmod +x "$tmp/cabal"; rm -rf /tmp/seal-walk
+   PATH="$tmp:$PATH" bash scripts/setup-walkthrough.sh & pid=$!; sleep 5; kill $pid 2>/dev/null || true
    grep -q 'run -v0 seal -- serve' "$tmp/cabal.log"
    ```
+   (no `timeout` — GNU-only, absent on stock macOS; the script writes
+   `/tmp/seal-walk` and `/tmp/walk-server.log`, pre-existing, removed first).
    and the fallback branch: with **no** `cabal` on PATH and a shim `nix` that
    logs argv and exits 1, the same run logs `develop --command cabal run -v0
    seal -- serve` (the two-word split is intentional).
+3. Lasting pin (R4-5): add to `MakefileSpec` a textual pin on
+   `scripts/setup-walkthrough.sh` — it contains `command -v cabal`, the
+   `nix develop --command cabal` literal, and no bare `nix develop --command
+   cabal run` invocation outside the `$CABAL` assignment.
 
 **DoD**: `bash -n` clean; with `cabal` on PATH the script selects it.
 
@@ -75,8 +99,8 @@ Revert the branch as a whole (one PR). WU-2 and WU-3 each carry their own pin, s
    "Seal.Scripts.MakefileSpec"`** (failing loudly when the tree is absent — NOT
    the fail-soft `readSrc`, which would return `""` and let the "no
    `IN_NIX_SHELL`" pin pass vacuously); the spec asserts the content is
-   non-empty AND the import line names `spawnSync`. Run `cabal test … --match
-   MakefileSpec` → fails (the file has `IN_NIX_SHELL` at lines 28-29 and
+   non-empty AND the import line names `spawnSync`. Run `cabal test --test-option=--match=MakefileSpec`
+   → fails (the file has `IN_NIX_SHELL` at lines 28-29 and
    imports only `execFileSync`).
 2. GREEN: edit `global-setup.ts`:
    - line 1: `import { execFileSync, spawnSync } from 'node:child_process'`
@@ -132,14 +156,19 @@ Precondition: `make frontend-install`.
 3. `frontend/package.json` `test:e2e`: `npm run build && npm run check:browsers && playwright test`.
 4. Verify: `node frontend/scripts/check-browsers.mjs` with
    (a) `HOME=$(mktemp -d)` and the variable unset → missing message + hint;
-   (b) the variable set to the Nix shell's browsers → passes (**needs a Nix
-       shell to obtain that path**; if absent, skip with a note);
+   (b) the variable set to the Nix shell's browsers → passes — **run inside
+       `make shell`** (mandatory when the shell is available; it is the only
+       run that exercises the set-and-correct branch locally, `gate.yml:318`
+       being the other);
    (c) set to an empty temp dir → set-branch hint;
    (d) set to `0` → resolves to `.local-browsers`: place a fake package at
        **`frontend/scripts/node_modules/playwright-core/`** (the script uses
        `createRequire(import.meta.url)`, anchored at `frontend/scripts/`) with
-       both `package.json` and a `browsers.json` naming the chromium /
-       chromium-headless-shell / webkit entries; remove it afterwards;
+       `package.json` and a `browsers.json` of shape
+       `{"browsers":[{"name":"chromium","revision":"1"},{"name":"chromium-headless-shell","revision":"1"},{"name":"webkit","revision":"1"}]}`;
+       assert the `missing … in <…/.local-browsers>` line names
+       `.local-browsers`; remove the fake dir with a `trap` even on
+       interruption (it shadows the hoisted package for every later run);
    (e) **unset with browsers present in the default cache → exit 0** (rev 6:
        the passing run for the path Done-when 6 / decision 2 name): create a
        temp `HOME` whose `Library/Caches/ms-playwright` (macOS) or
@@ -191,25 +220,27 @@ Precondition: `make frontend-install`.
 
 **Files**: `scripts/setup-dev.sh`, `SetupDevSpec.hs`.
 Steps: prepend `$(brew --prefix ghc@9.12)/bin` and `$HOME/.local/bin` to its
-own PATH before the hlint step; the **brew install rows of design §8.3** —
-`brew install git`, `ghc@9.12`, `cabal-install`, `node`, `age`, `openssl@3`,
-`ripgrep`, `tmux`, `jq`, `sqlite`, `qrencode`, `gh` (each emitted only when
-its probe misses); probes (keg-only GHC probe, version 9.12.x; hlint 3.10.x at
-`$HOME/.local/bin/hlint` first, else `command -v`; `cabal update` **before**
-`cabal install hlint-3.10 --installdir="$HOME/.local/bin"
---install-method=copy --overwrite-policy=always`); `curl rsync ssh` present;
-missing `brew` → `[fail] brew  not found — https://brew.sh`, exit 1; the
-hlint-failure `[fail]` text (fallbacks `brew install hlint` (3.11) /
-`apt-get install -y hlint` (3.5), "`make lint` then runs that version", "each
-re-run of this script will report this same failure, so there is no need to
-re-run it", exit 1).
-Shim set (two categories, design rev 26 M4): policy shims logging argv
-(`uname brew apt-get id cabal curl node ghcup npm sudo tar shasum sha256sum env`)
-+ coreutils (`mktemp grep sed basename dirname head chmod mkdir mv rm cat ln`)
-+ `sh` wrapper; **stub tools** for every probed tool (`git ghc hlint node age
-openssl rg tmux jq sqlite3 qrencode gh rsync ssh`) — `node` and `curl` are
-policy shims already and are not listed twice; negative cases swap a stub for
-a bad version.
+own PATH; the **brew install rows of design §8.3** —
+`brew install git`, `ghc@9.12`, `cabal-install`, `hlint`, `node`, `age`,
+`openssl@3`, `ripgrep`, `tmux`, `jq`, `sqlite`, `qrencode`, `gh` (each emitted
+only when its probe misses); probes (keg-only GHC probe, version 9.12.x;
+**hlint: `command -v hlint` → `[skip]`, any version accepted**, with a `[note]`
+when it is not 3.10); `curl rsync ssh` present; missing `brew` → `[fail] brew
+not found — https://brew.sh`, exit 1. **No hlint pin** (operator decision 6):
+no `cabal update`/`cabal install hlint-3.10`, no hlint-failure text.
+Shim set (design rev 26 M4, rev 7 R4-7/R4-8):
+- **policy shims** that log argv and *do not do the work*: `brew`, `apt-get`,
+  `sudo`, `ghcup`, `npm`, `env`; their log path is **interpolated into the
+  generated shim text** (not `"$SHIM_LOG"`), because the script runs some of
+  them under `env -i` (R4-7).
+- **pass-through wrappers** that log *and* `exec /usr/bin/<tool> "$@"`:
+  `mktemp grep sed basename dirname head chmod mkdir mv rm cat ln` (their
+  output is used — R4-8), plus `uname`, `id`, `tar`, `shasum`, `sha256sum`
+  (wrapped to log and return fixed values), `curl` (URL-aware fixture), and
+  the `sh` wrapper (log then `exec /bin/sh "$@"`).
+- **stub tools** (present, exit 0, print a version): `git ghc hlint node age
+  openssl rg tmux jq sqlite3 qrencode gh rsync ssh`. Negative cases swap a
+  stub for a bad version (9.4.7 ghc, `HLint v3.11`).
 Cases: `--print` darwin asserting at least `brew install ghc@9.12` and
 `brew install node` appear in the `[would]` lines; idempotent second run;
 stateful second run; keg-only GHC probe; old GHC (`[note]` +
@@ -227,8 +258,8 @@ GHCup bootstrap only if `~/.ghcup/bin/ghcup` missing — `env -i PATH="$PATH"
 HOME="$HOME" curl -q --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org
 | env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1
 BOOTSTRAP_HASKELL_MINIMAL=1 sh`; `ghcup install ghc 9.12.5 --set`; `ghcup
-install cabal recommended --set`; `cabal update`; `cabal install hlint-3.10
---installdir="$HOME/.ghcup/bin" --install-method=copy --overwrite-policy=always`;
+install cabal recommended --set`; `apt-get install -y hlint` (design §8.3 row;
+no pin — operator decision 6);
 Node via one `env -i PATH="$PATH" HOME="$HOME" curl -q -fsSL --proto '=https'
 --tlsv1.2` helper (tarball + `SHASUMS256.txt`), exact two-field match via
 `grep`/`sed` (no awk/cut/tr), unpack in `mktemp -d`, move to
@@ -236,7 +267,7 @@ Node via one `env -i PATH="$PATH" HOME="$HOME" curl -q -fsSL --proto '=https'
 ripgrep, tmux, jq, sqlite3, qrencode, gh; missing `apt-get` → `[fail]`.
 `curl` fixture is URL-aware (design rev 26 M5): `SHASUMS256.txt` → one line
 `<hash>  <tarball name>`, tarball → body; `sha256sum`/`shasum` → `<hash>`.
-Cases: `--print` Ubuntu content (apt-get line, GHCup line, cabal install line,
+Cases: `--print` Ubuntu content (apt-get line, GHCup line, the `apt-get install -y hlint` line,
 and the `Dry run — nothing was installed. skipped N.` summary); Ubuntu e2e run
 (shim `id` → 0, `apt-get` log non-empty, exit 0, summary `Installed N,
 skipped M, failed 0.`); hostile env (Ubuntu e2e): `https_proxy` +
@@ -284,7 +315,10 @@ CliSpec message → `make tui (builds the seal binary)`.
 
 **DoD**: `make check` green; `grep -in 'install GHC' README.md CONTRIBUTING.md
 .agents/agents.md` → nothing; `grep -in 'Everything runs through' …` → nothing;
-`grep -in 'nix develop --command cabal test' …` → nothing.
+`grep -in 'nix develop --command cabal test' README.md .agents/agents.md` →
+nothing (**CONTRIBUTING keeps its `nix develop --command …` block and gains
+the direct `cabal test` lines beside it**, so it is not grepped for that
+string — design §9).
 
 ---
 
@@ -292,7 +326,8 @@ CliSpec message → `make tui (builds the seal binary)`.
 
 - `make check` with `nix` removed from PATH — Done-when 1/2.
 - `make -n serve`, `make -n run`, `make -n clean` with that PATH (Done-when 2).
-- `make check` inside `make shell` — Done-when 3.
+- `make check` inside `make shell` — Done-when 3 — **manual** (interactive
+  `nix develop`); recorded in the PR, not scripted.
 - `node frontend/scripts/check-browsers.mjs` (four runs, WU-4) after
   `make frontend-install`.
 - **the `global-setup` probe at runtime** — must run with **cwd = `frontend/`**
@@ -302,20 +337,24 @@ CliSpec message → `make tui (builds the seal binary)`.
   shim `cabal` on PATH logs argv, exits 0, and for `list-bin` prints an
   existing file path:
   ```
-  cd frontend && SEAL_BIN= node -e "import('./e2e/global-setup.ts').then(m => m.default())"
+  cd frontend && SEAL_BIN= SEAL_E2E_WORKSPACE= node -e "import('./e2e/global-setup.ts').then(m => m.default())"
   ```
-  (Node 26 runs `.ts` natively; `node --version` here is v26.13.1.) The shim
+  (Node 26 runs `.ts` natively; `node --version` here is v26.13.1; also
+  `SEAL_E2E_WORKSPACE=` so an inherited value cannot point it elsewhere.) The shim
   log must show `build exe:seal` and `list-bin exe:seal` and must NOT be the
   `nix develop --command cabal` form — that is the probe choosing `cabal`. (If
   the shim's `list-bin` path does not exist the run exits 1 at `:34` after the
   log lines, which is acceptable: assert on the log.)
-- `check:browsers` ordering: a shim `npm` log (or `npm --prefix frontend run
-  test:e2e` with `npm` shimmed) shows `run check:browsers` before `playwright test`.
+- `check:browsers` ordering (R4-2): `node -e "console.log(require('./frontend/package.json').scripts['test:e2e'])"`
+  prints `npm run build && npm run check:browsers && playwright test`; and a
+  real `npm --prefix frontend run test:e2e` with `PLAYWRIGHT_BROWSERS_PATH`
+  unset and an empty `HOME` shows the build output, then the preflight's
+  missing-browsers message, and **no** `playwright test` line.
 - `./scripts/setup-dev.sh --print`; `bash -n` both scripts.
 - `git add` the new files (`scripts/setup-dev.sh`, the two specs) before the
   Nix check runs (projectSrc copies the git tree).
 - NOT run here (named in the PR): real `brew install`, real `npx playwright
-  install`, real `cabal install hlint-3.10`, real Ubuntu 24.04 run.
+  install`, real Ubuntu 24.04 run.
 - **The PR body also names** (design C5, C7): the three tool-table rows that
   exceed decision 1's frozen list (`git`, `openssl`, GHC build deps) and why;
   the Ubuntu `sshd`-pending residual (`test/Seal/TestHelpers/ApiTestHarness.hs:483`);

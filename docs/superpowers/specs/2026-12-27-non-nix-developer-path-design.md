@@ -1,10 +1,10 @@
 # Non-Nix developer path — Design
 
-**Status**: rev 29 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
+**Status**: rev 30 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24; M1–M2, rev 25; M3–M5, rev 26; M6–M7, rev 27; M8–M9, rev 28; M10, rev 29 (plan-review gate round 4)).
+security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24; M1–M2, rev 25; M3–M5, rev 26; M6–M7, rev 27; M8–M9, rev 28; M10, rev 29; M11–M12, rev 30 (plan-review gate round 4)).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -21,6 +21,13 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H
 | 6 | §12 says "`PLAYWRIGHT_BROWSERS_PATH` is set in the shell"; the flake's export is gated off x86_64-darwin (`flake.nix:158-164`) | IN SCOPE | §12 risk row corrected: on x86_64-darwin the shell sets no browser path, so the preflight correctly reports missing browsers there |
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
+
+## Revision log — rev 29 → rev 30 (plan-review gate round 4, continued)
+
+| # | Finding | Bucket | Fix in rev 30 |
+|---|---|---|---|
+| M11 | The hlint 3.10 exact pin is not derivable from the frozen baseline (it asks for the same *commands*, not the same version) and its fallback state breaks "skips what is already installed" — operator decision 6 (2026-12-27): **drop the pin** | NEW REQUIREMENT → operator accepted the dropping | §8.3 hlint row: `brew install hlint` (macOS) / `apt-get install -y hlint` (Ubuntu); the probe is `command -v hlint`; any version is accepted and a `[note]` reports version skew vs the Nix shell's 3.10. Deleted: `cabal update` before hlint, `cabal install hlint-3.10`, the install-dir-first probe, the export-ordering comment, the hlint-failure `[fail]` text and its 3 sentences, the stateful hlint second-run case, the §11 compile paragraph |
+| M12 | §10's hlint cases and §11/§12 text still describe the pin | IN SCOPE | §10: the hlint case is now "`command -v hlint` → `[skip]` found at <path>"; the wrong-version case becomes the `[note]` skew case; §11/§12 rewritten |
 
 ## Revision log — rev 28 → rev 29 (plan-review gate round 4)
 
@@ -609,12 +616,11 @@ an empty `/var/lib/apt/lists`, so the first `apt-get install` would fail with
 "Unable to locate package"; the update runs first, and `--print` emits it too.
 On macOS there is no equivalent step (`brew` refreshes its own index).
 
-**Before the hlint step, both branches prepend their tool directories to the
-script's own `PATH`** (rev 5 C1): macOS `"$(brew --prefix ghc@9.12)"/bin` and
-`$HOME/.local/bin`; Ubuntu `$HOME/.ghcup/bin` and `$HOME/.local/bin`. Without
-it `cabal install hlint-3.10` fails on a fresh Mac with "program 'ghc' … could
-not be found" — GHC is keg-only — and the Ubuntu GHCup-installed `ghc`/`cabal`
-would not be found either.
+**Both branches prepend their tool directories to the script's own `PATH`**:
+macOS `"$(brew --prefix ghc@9.12)"/bin` and `$HOME/.local/bin`; Ubuntu
+`$HOME/.ghcup/bin` and `$HOME/.local/bin`. The keg-only GHC is found by the
+probe through it (`brew --prefix`), and on Ubuntu the GHCup-installed
+`ghc`/`cabal` must be on the script's own PATH to be probed.
 
 | Tool | Probe | macOS (Homebrew) | Ubuntu 24.04 |
 |---|---|---|---|
@@ -622,7 +628,7 @@ would not be found either.
 | `git` | `command -v git` | `brew install git` | `apt-get install -y git` |
 | GHC 9.12 | (`command -v ghc` **or** `"$(brew --prefix ghc@9.12)"/bin/ghc`) **and** its version is 9.12.x | `brew install ghc@9.12` | GHCup: `ghcup install ghc 9.12.5 --set` |
 | cabal | `command -v cabal` | `brew install cabal-install` | GHCup: `ghcup install cabal recommended --set` |
-| hlint | 3.10.x at the script's install dir (`$HOME/.local/bin/hlint` macOS / `$HOME/.ghcup/bin/hlint` Ubuntu) → `[skip]`; else any `hlint` on PATH reporting 3.10.x → `[skip]`; else **install 3.10** (a different hlint on PATH does not stop it — the exports put the install dir first; rev 13 D1) | `cabal install hlint-3.10 --installdir="$HOME/.local/bin" --install-method=copy --overwrite-policy=always` | same `cabal install hlint-3.10 …` into `~/.ghcup/bin` |
+| hlint | `command -v hlint` (any version accepted; a `[note]` flags a version other than the Nix shell's 3.10) | `brew install hlint` | `apt-get install -y hlint` |
 | Node (≥26, or ≥24.15, or ≥22.22) | `node -v` parsed against that range | `brew install node` | official tarball from `latest-v26.x`, SHA256 against `SHASUMS256.txt`, unpacked into a fresh `mktemp -d`, then moved to `~/.local/lib/node`; symlinks in `~/.local/bin` — fetch with `env -i PATH="$PATH" HOME="$HOME" curl -q -fsSL --proto '=https' --tlsv1.2` (`env -i` so `https_proxy`/`CURL_CA_BUNDLE`/`SSL_CERT_FILE` cannot redirect the fetch or swap the trust store, and `-q` first so `~/.curlrc` cannot either; rev 19 F3, rev 20 G1), checksum line an **exact two-field match** (via `grep`/`sed` — no `awk`/`cut`/`tr`) on the tarball's file name (exactly one line must match) (rev 17 S3) |
 | `age` | `command -v age` | `brew install age` | `apt-get install -y age` |
 | `openssl` | `command -v openssl` | `brew install openssl@3` (macOS's `/usr/bin/openssl` LibreSSL satisfies the probe → usually skipped) | `apt-get install -y openssl` |
@@ -644,36 +650,15 @@ would not be found either.
 
 Notes:
 
-- **hlint is 3.10.x on all three paths** (rev 3 finding 5, rev 13 D1). The
-  Nix dev shell ships `HLint v3.10` (checked) and "No hints" is measured
-  against it. Homebrew ships 3.11; Ubuntu's archive ships 3.5; GHCup's
-  third-party metadata has hlint 3.10 for x86_64 only. `cabal install
-  hlint-3.10` is therefore the one command that gives 3.10 on both platforms
-  and both architectures.
-  - The **probe** is: 3.10.x at the script's own install dir
-    (`$HOME/.local/bin/hlint` macOS, `$HOME/.ghcup/bin/hlint` Ubuntu) → `[skip]`;
-    else any `hlint` on PATH reporting 3.10.x → `[skip]`; else → install.
-  - **A different hlint does not stop the install.** Homebrew's 3.11 or apt's
-    3.5 on PATH is not `[skip]` — the script installs 3.10 into its own
-    directory, and the printed exports put that directory first so 3.10 wins.
-    (`make lint` must mean the same thing on every path — §12.)
-  - **The fallbacks land outside the script's install dir** (Homebrew's bin,
-    `/usr/bin`), and the script's own PATH prepend is
-    `$(brew --prefix ghc@9.12)/bin`, not Homebrew's bin. So a re-run after a
-    developer takes the fallback finds a non-3.10 hlint on `PATH`, falls
-    through to the install, and fails the same way — exactly what the §11
-    sentence describes; branch 1 never sees it.
-  - **No state file.** After a successful install the next run finds 3.10 at
-    the install dir first and prints `[skip]`; after a **failed**
-    `cabal install hlint-3.10` the script prints `[fail]`, exits 1, and names
-    the fallbacks — `brew install hlint` (macOS, 3.11) or `apt-get install -y
-    hlint` (Ubuntu, 3.5) — saying `make lint` then runs that version and may
-    report a hint 3.10 would not, **and that once such a hlint is installed
-    each re-run of this script will report this same failure, so there is no
-    need to re-run it** (rev 14 E3 — the exit-1 contract stays honest without
-    a state file).
-  - On Ubuntu `cabal update` has already run (GHCup step); on macOS
-    `cabal update` runs before the hlint step.
+- **hlint: no exact pin** (rev 30 M11, operator decision 6). The script runs
+  the platform package manager's hlint — `brew install hlint` (macOS, 3.11) or
+  `apt-get install -y hlint` (Ubuntu, 3.5) — and accepts whatever version is
+  found (`command -v hlint` → `[skip]`). A `[note]` reports version skew when
+  the found hlint is not the Nix shell's `HLint v3.10`:
+  "hlint 3.11 — the Nix dev shell has 3.10; `make lint` may report a different hint".
+  The requirements ask for the same *commands* on both paths, not the same
+  version; an exact pin also broke "skips what is already installed" once a
+  fallback was taken (§12).
 - **No third-party apt repository or keyring** (rev 5 C4). Every Ubuntu package
   comes from the archive as shipped — including `gh` (`gh 2.45.0-1ubuntu0.3` is
   in noble; verified on packages.ubuntu.com). The script never runs
@@ -698,8 +683,7 @@ Notes:
 - apt runs as `sudo apt-get` unless already root (`id -u` = 0).
 - GHCup bootstrap only when `~/.ghcup/bin/ghcup` is missing:
   `env -i PATH="$PATH" HOME="$HOME" curl -q --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh`
-  then `ghcup install ghc 9.12.5 --set`, `ghcup install cabal recommended --set`,
-  `cabal update`, `cabal install hlint-3.10 --installdir="$HOME/.ghcup/bin" --install-method=copy --overwrite-policy=always`.
+  then `ghcup install ghc 9.12.5 --set`, `ghcup install cabal recommended --set`.
   **Both sides of the pipe run under `env -i`** (rev 18 N1, rev 20 G1): `PATH`
   and `HOME` are all either process inherits, plus the two flags the script
   sets. Every inherited **variable** is gone, so no deny-list is needed —
@@ -780,8 +764,8 @@ one of the two above):
 [skip]  openssl      found openssl at /usr/bin/openssl
 [brew]  git          brew install git
 [brew]  ghc@9.12     brew install ghc@9.12
-[note]  hlint        3.10 is what `make lint` ("No hints") is measured against
-[cabal] hlint        cabal install hlint-3.10 --installdir="$HOME/.local/bin" ...
+[brew]  hlint        brew install hlint
+[note]  hlint        3.11 — the Nix dev shell has 3.10; `make lint` may report a different hint
 ...
 [with]  ollama       brew install ollama
 [note]  ghcid        not installed (optional: brew install ghcid)
@@ -790,8 +774,6 @@ one of the two above):
 Installed 12, skipped 4, failed 0.
 
 Add to your shell config (this script does not edit it):
-  # keep ~/.local/bin first — it holds hlint 3.10
-  export PATH="$HOME/.local/bin:$PATH"
   export PATH="$(brew --prefix ghc@9.12)/bin:$PATH"
   export PATH="$(npm prefix -g)/bin:$PATH"
 ```
@@ -804,8 +786,8 @@ Ubuntu 24.04 sample (elided; illustrative — form pinned, not totals; two expor
 [note]  ghc          found ghc 9.4.7 — too old (need 9.12)
 [ghcup] ghc          ghcup install ghc 9.12.5 --set
 [ghcup] cabal        ghcup install cabal recommended --set
-[note]  hlint        3.10 is what `make lint` ("No hints") is measured against
-[cabal] hlint        cabal install hlint-3.10 --installdir="$HOME/.ghcup/bin" ...
+[apt]   hlint        apt-get install -y hlint
+[note]  hlint        3.5 — the Nix dev shell has 3.10; `make lint` may report a different hint
 [node]  node         official tarball 26.x, sha256 checked, into ~/.local/lib/node
 ...
 [note]  ollama       not installed — https://ollama.com/download
@@ -813,16 +795,13 @@ Ubuntu 24.04 sample (elided; illustrative — form pinned, not totals; two expor
 Installed 14, skipped 3, failed 0.
 
 Add to your shell config (this script does not edit it):
-  # keep ~/.ghcup/bin first — it holds ghc 9.12 and hlint 3.10
   export PATH="$HOME/.ghcup/bin:$PATH"
   export PATH="$HOME/.local/bin:$PATH"
 ```
 
-**The printed `export` lines are order-sensitive** (rev 4 F4, rev 7 D1):
-`$HOME/.local/bin` must come **before** Homebrew's bin, because that is where
-`cabal install hlint-3.10` lands and a 3.11 from `brew install hlint` would
-otherwise win on `PATH`. The block carries a comment line saying so; the sample
-and the bullet list below come from the same ordering statement.
+**The printed `export` lines are no longer order-sensitive** (rev 30 M11: the
+hlint pin that forced the order is dropped). `$(brew --prefix ghc@9.12)/bin`
+is keg-only so it is always worth printing.
 
 - On failure the step line is `[fail]  <tool>  <the command> exited <n>`, the
   summary counts it, and a `Failed:` block repeats one line per failure:
@@ -831,7 +810,7 @@ and the bullet list below come from the same ordering statement.
   Installed 11, skipped 4, failed 1.
 
   Failed:
-    hlint   cabal install hlint-3.10 exited 1 (see the output above)
+    hlint   brew install hlint exited 1 (see the output above)
   ```
 
 - In `--print` mode no install command is run (the probes do run); a step that
@@ -886,15 +865,15 @@ Stated plainly, because rev 1 overstated it:
   on the tarball name, and the tarball is unpacked into a fresh temp directory
   before being moved into `~/.local/lib/node` (rev 17 S3).
 - **What it writes**: Homebrew's prefix (macOS) or `apt`'s system directories
-  (Ubuntu, via `sudo`), `~/.ghcup`, `~/.local` (Node), `~/.cabal` and
-  `~/.cabal/store` (`cabal update`, `cabal install hlint` — the Haskell
-  package store, which is what cabal itself uses), `$(npm prefix -g)/bin`
-  (`npm install -g agent-browser`, opt-in), the browser `agent-browser install`
-  downloads, and the package managers' caches. Nothing else.
+  (Ubuntu, via `sudo`), `~/.ghcup`, `~/.local` (Node),
+  `$(npm prefix -g)/bin` (`npm install -g agent-browser`, opt-in), the browser
+  `agent-browser install` downloads, and the package managers' caches.
+  (`~/.cabal` is **not** written: with the hlint pin dropped — rev 30 M11 —
+  the script never runs `cabal update` or `cabal install`.) Nothing else.
 - **Installs that run lifecycle scripts as the user are named, not hidden**:
-  `cabal install hlint-3.10` (fixed version), `npm install -g agent-browser`
-  (opt-in) and `agent-browser install` (opt-in). They are as trusted as the
-  registries they come from, which is the same trust as the GHCup bootstrap.
+  `npm install -g agent-browser` (opt-in) and `agent-browser install`
+  (opt-in). They are as trusted as the registries they come from, which is
+  the same trust as the GHCup bootstrap.
 - **Never**: an edit to any shell rc file — the printed `export` lines are
   output, never appended, the GHCup bootstrap runs under `env -i` so no
   inherited `BOOTSTRAP_HASKELL_ADJUST_BASHRC` can make it edit one, and §10
@@ -1030,7 +1009,7 @@ separate GHC or cabal install" sentence are read *before* "Development").
      `curl`, `tar`, `shasum`; the shim dir must therefore carry everything the
      script and the piped `sh` need, which is why the coreutils are named) —
      the script writes
-     `$HOME/.ghcup`, `$HOME/.local` and `$HOME/.cabal`, so a missed shim must
+     `$HOME/.ghcup` and `$HOME/.local`, so a missed shim must
      land in the temp dir, never the developer's home (rev 5 C6). The shim
      `sudo` logs and **exits 1 unconditionally** (even in `--print`), so a
      sandboxed run can never reach a real elevated command. The spec asserts
@@ -1045,11 +1024,11 @@ separate GHC or cabal install" sentence are read *before* "Development").
        and logs no installer call, and still prints the export block;
      - a second run with the shim reporting the tools present emits only
        `[skip]` lines (idempotence) and logs no installer call;
-     - **a stateful second run** (rev 5 C1): the shim `brew`/`cabal` writes a
-       marker file into the temp `HOME` when it "installs" `ghc@9.12`/`hlint`,
-       and the shim `command -v`-like probes consult that marker; run 2 of the
-       script reports those tools present and logs no install — the case that
-       catches a probe that cannot see what run 1 installed;
+     - **a stateful second run** (rev 5 C1): the shim `brew`/`apt-get` writes
+       a marker file into the temp `HOME` when it "installs" a tool, and the
+       stub probes consult that marker; run 2 of the script reports those
+       tools present and logs no install — the case that catches a probe that
+       cannot see what run 1 installed;
      - **the keg-only GHC probe** (rev 3 finding 2): a shim `brew --prefix
        ghc@9.12` naming a directory with `bin/ghc` reporting 9.12.5, and no
        `ghc` on PATH → the GHC step is `[skip]`, and `brew install ghc@9.12`
@@ -1057,11 +1036,9 @@ separate GHC or cabal install" sentence are read *before* "Development").
      - **an old GHC** (rev 3 finding 3): shim `ghc --numeric-version` → 9.4.7 →
        a `[note]` line names it as too old, the step is `[ghcup]`/`[cabal]`
        (never `[skip]`), and the summary's `skipped` count excludes it;
-     - **an hlint of the wrong version** (rev 13 D1): shim `hlint --version` →
-       `HLint v3.11` on PATH and nothing in the script's install dir → the
-       step is not `[skip]` and `cabal install hlint-3.10` is logged; the
-       shim's `hlint` then reports `HLint v3.10` at `$HOME/.local/bin/hlint`
-       → `[skip]` with `found hlint 3.10 at …` (the idempotent second run);
+     - **hlint present** (rev 30 M11): stub `hlint --version` → `HLint v3.11`
+       → `[skip]` with `found hlint 3.11 at <path>` plus the skew `[note]`;
+       a 3.10 stub → `[skip]` with no `[note]`;
      - **the PATH snapshot** (rev 3 finding 4, rev 13 D2; runs against the Ubuntu
        shim environment — only there does `$HOME/.ghcup/bin` exist): the shim
        `PATH` does **not** contain `$HOME/.ghcup/bin`; the script prepends it to its own
@@ -1098,7 +1075,7 @@ separate GHC or cabal install" sentence are read *before* "Development").
      temp file (`ID=ubuntu`, `VERSION_ID="24.04"`) and the shimmed
      `apt-get`/`curl`/`ghcup`/`npm`, in **two run modes** (rev 22 J1):
      - the **`--print`** run: asserts the `apt-get install` line, the GHCup
-       line, the `cabal install hlint-3.10` line, and that `--with ollama`
+       line, the `apt-get install -y hlint` line, and that `--with ollama`
        prints the `[note]` rather than running anything, no `[with]` line is
        printed, and the summary's `skipped` count includes it (rev 8 R5);
      - **one non-`--print` end-to-end run** on the shim sandbox — the run the
@@ -1145,20 +1122,9 @@ Run on this machine (macOS arm64, the tools already on `PATH` from Nix):
   the spec performs — the Ubuntu plan and the unsupported path.
 - `bash -n scripts/setup-dev.sh`, `bash -n scripts/setup-walkthrough.sh`.
 
-- **`cabal install hlint-3.10` compile** — NOT run here. Checked instead in
-  Hackage's `hlint-3.10.cabal`: `tested-with: GHC==9.12, GHC==9.10, GHC==9.8`
-  and `base == 4.*` (2026-12-27), so the dependency bounds admit GHC 9.12.
-  The compile itself stays unverified until a real run; the **fallback** if it
-  fails on a machine is named in the script's output — `brew install hlint`
-  (macOS; 3.11) or `apt-get install -y hlint` (Ubuntu; 3.5) — with the note
-  that `make lint` then runs that version. After the fallback the next run
-  re-probes, finds a non-3.10 hlint that is not in the script's install dir,
-  re-runs `cabal install hlint-3.10`, fails the same way and exits 1; the
-  failure text says so and says a re-run is not needed (rev 14 E1–E3).
-
 **Not run here — stated in the PR rather than implied**: a real Homebrew
 install (would install a second GHC on the operator's machine), a real
-`npx playwright install`, a real `cabal install hlint-3.10`, and a real Ubuntu
+`npx playwright install`, and a real Ubuntu
 24.04 run of the script. The PR's *How this was verified* says so; the Ubuntu
 branch is covered only by `--print` against a shimmed environment until someone
 runs it on a real 24.04 box. Also to be named in the PR: on Ubuntu,
@@ -1173,7 +1139,7 @@ behaviour"), not a failure.
 |---|---|
 | A Nix user running bare `make build` outside the shell gets `cabal: command not found` | documented in the Makefile header, README, CONTRIBUTING; `make shell` is named there |
 | `make dev-backend` fails with `ghcid: command not found` (not installed — decision 1) | the three docs annotate the `dev-backend` line: needs `ghcid` — `brew install ghcid` / `cabal install ghcid` |
-| Ubuntu `hlint 3.5` / Homebrew `hlint 3.11` give different hints than the 3.10 baseline | the probe requires 3.10.x and the script installs `cabal install hlint-3.10` on both platforms into its own directory (first on the PATH the exports emit), so all three paths run 3.10 (Nix shell verified `HLint v3.10`). Relaxing to "≥ 3.10" so macOS could `brew install hlint` was considered and declined: a version-sensitive hint would fail one path and pass another. Fallback if the cabal build fails: `brew install hlint` (macOS) / `apt-get install -y hlint` (Ubuntu) |
+| Ubuntu `hlint 3.5` / Homebrew `hlint 3.11` give different hints than the Nix shell's 3.10 | accepted (operator decision 6): the script installs the platform package manager's hlint and a `[note]` reports the skew; a hint 3.10 would not report may appear locally and pass CI, or the reverse |
 | Ubuntu `ghc 9.4` shadows the GHCup 9.12 on PATH | the GHC probe requires 9.12.x; the printed PATH line puts `~/.ghcup/bin` first |
 | Node from the tarball goes stale | resolved from `latest-v26.x` at run time; probe checks the lockfile's range |
 | `npm install -g` lands in a directory not on `PATH` | the npm-prefix PATH line is printed when that directory exists, is not on `PATH0`, and is not already one of the listed directories |
