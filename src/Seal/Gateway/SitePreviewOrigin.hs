@@ -30,6 +30,7 @@
 module Seal.Gateway.SitePreviewOrigin
   ( previewOriginApp
   , runPreviewOrigin
+  , previewOriginAt
   , PreviewOriginHandle
   , newPreviewOrigin
   , mintPreviewSite
@@ -49,9 +50,11 @@ import Network.Socket
   , getAddrInfo, getSocketName, listen, openSocket, setSocketOption )
 import Network.Wai (Application, pathInfo, requestMethod, responseLBS)
 import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket, setHost)
+import Network.Wai.Handler.WarpTLS (runTLSSocket, tlsSettings)
 
 import Seal.Gateway.API
   ( ApiDeps (..), SiteServing (..), serveSiteTree, siteDisabledResponse )
+import Seal.Gateway.Config (GatewayConfig (..), tlsEnabled)
 import Seal.Gateway.PreviewToken
   ( PreviewOriginHandle, mintPreviewSite, newPreviewOrigin, previewOriginBase
   , previewOriginBaseUrl, previewOriginUrl, resolvePreviewSite
@@ -85,6 +88,17 @@ previewOriginApp deps h req respond =
               , srvCsp     = sitePreviewOriginCsp
               }) rest
 
+-- | The origin a preview listener on @host@ and @port@ serves at.
+--
+-- The scheme follows the gateway's: an @https@ gateway serves its preview
+-- over @https@ too, because an @http@ frame under an @https@ page is mixed
+-- content and the browser refuses it. The same certificate covers it — the
+-- generated cert's SANs name the host, and ports are not in a certificate.
+previewOriginAt :: GatewayConfig -> Text -> Int -> Text
+previewOriginAt cfg host port =
+  (if tlsEnabled cfg then "https://" else "http://")
+    <> host <> ":" <> T.pack (show port)
+
 -- | Bind the preview origin's listener and serve it.
 --
 -- The port is EPHEMERAL (port 0, the OS picks): a fixed port would collide
@@ -94,15 +108,23 @@ previewOriginApp deps h req respond =
 -- a mint is never answered with a URL that does not answer.
 --
 -- Binds @host@ — the same host the gateway binds. On a loopback host that
--- is loopback only; a list on a wildcard is the operator's own choice, as
+-- is loopback only; a bind on a wildcard is the operator's own choice, as
 -- it is for the gateway.
-runPreviewOrigin :: Text -> ApiDeps -> PreviewOriginHandle -> IO ()
-runPreviewOrigin host deps h = do
+--
+-- Under TLS the listener serves HTTPS with the gateway's own certificate:
+-- an @http@ preview under an @https@ gateway is mixed content.
+runPreviewOrigin :: GatewayConfig -> ApiDeps -> PreviewOriginHandle -> IO ()
+runPreviewOrigin cfg deps h = do
+  let host = gcHost cfg
   sock <- bindPreviewSocket (T.unpack host)
   port <- socketPort sock
-  setPreviewOriginBase h ("http://" <> host <> ":" <> T.pack (show port))
-  runSettingsSocket (setHost (fromString (T.unpack host)) defaultSettings) sock
-    (previewOriginApp deps h)
+  setPreviewOriginBase h (previewOriginAt cfg host port)
+  let settings = setHost (fromString (T.unpack host)) defaultSettings
+      app = previewOriginApp deps h
+  case (gcTlsCert cfg, gcTlsKey cfg) of
+    (Just cert, Just key) ->
+      runTLSSocket (tlsSettings (T.unpack cert) (T.unpack key)) settings sock app
+    _ -> runSettingsSocket settings sock app
 
 -- | A listening socket on @host@, port 0 (the OS picks a free port).
 bindPreviewSocket :: String -> IO Socket

@@ -46,10 +46,12 @@ import Seal.Cron.Store (CronStore (..))
 import Seal.Gateway.API (ApiDeps (..))
 import Seal.Gateway.Setup (stubSetupDeps)
 
+import Seal.Gateway.Config (GatewayConfig (..), defaultGatewayConfig)
 import Seal.Gateway.SitePreviewOrigin
   ( PreviewOriginHandle, mintPreviewSite, newPreviewOrigin
   , previewOriginApp, previewOriginUrl, resolvePreviewSite
-  , previewOriginBaseUrl, setPreviewOriginBase, runPreviewOrigin )
+  , previewOriginBaseUrl, setPreviewOriginBase, runPreviewOrigin
+  , previewOriginAt )
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (SessionRuntime (..))
@@ -297,6 +299,22 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
           resp <- httpGet port "/api/health"
           fetchStatus resp `shouldBe` 404
 
+  describe "previewOriginAt — the origin the listener serves at" $ do
+    it "is http on a gateway without TLS" $
+      previewOriginAt defaultGatewayConfig "localhost" 18081
+        `shouldBe` "http://localhost:18081"
+
+    it "is https when the gateway serves TLS" $
+      -- The same certificate covers it (SANs name the host; ports are not in
+      -- a certificate). An http preview origin under an https page would be
+      -- mixed content, refused by the browser.
+      previewOriginAt (defaultGatewayConfig { gcTls = True }) "localhost" 18081
+        `shouldBe` "https://localhost:18081"
+
+    it "uses the host the gateway binds" $
+      previewOriginAt defaultGatewayConfig "10.0.0.5" 18081
+        `shouldBe` "http://10.0.0.5:18081"
+
   describe "previewOriginUrl" $ do
     it "is the token path, with each relative segment encoded on its own" $ do
       previewOriginUrl "tok" [] `shouldBe` "/s/tok/"
@@ -414,7 +432,8 @@ runAppResp app req = do
 withPreviewOrigin
   :: Text -> ApiDeps -> PreviewOriginHandle -> (Int -> IO a) -> IO a
 withPreviewOrigin host deps h act =
-  withAsync (runPreviewOrigin host deps h) $ \_ ->
+  let cfg = defaultGatewayConfig { gcHost = host }
+  in withAsync (runPreviewOrigin cfg deps h) $ \_ ->
     -- wait for the listener to record its origin, then read the port back
     waitForBase h >>= \base -> do
       let portText = T.takeWhileEnd (/= ':') base
