@@ -11,9 +11,10 @@
 module Seal.Gateway.SitePreviewOriginSpec (spec) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Builder (toLazyByteString)
-import Data.IORef (newIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -23,7 +24,8 @@ import Data.Time (UTCTime (..), fromGregorian)
 import Network.HTTP.Types (status200, status301, status403, status404)
 import Network.Wai
   ( Application, Request, defaultRequest, pathInfo, queryString
-  , requestHeaders, requestMethod, responseHeaders, responseStatus )
+  , requestHeaders, requestMethod, responseHeaders, responseStatus
+  , responseToStream )
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
 import System.Directory (createDirectoryIfMissing, createFileLink)
 import System.FilePath ((</>))
@@ -342,9 +344,18 @@ runAppResp app req = do
   _rr <- app req (\resp -> putMVar mv resp >> pure ResponseReceived)
   takeMVar mv
 
+-- | The whole body of a response — a builder or a stream alike, since a
+-- served file is streamed.
 responseBodyText :: Response -> IO Text
 responseBodyText (ResponseBuilder _ _ builderBody) =
   pure (decodeUtf8 (BL.toStrict (toLazyByteString builderBody)))
 responseBodyText (ResponseRaw _ _) = pure ""
 responseBodyText ResponseFile {} = pure ""
-responseBodyText ResponseStream {} = pure ""
+responseBodyText resp@ResponseStream {} = do
+  let (_, _, withBody) = responseToStream resp
+  withBody $ \body -> do
+    chunks <- newIORef []
+    body
+      (\b -> modifyIORef' chunks (BL.toStrict (toLazyByteString b) :))
+      (pure ())
+    decodeUtf8 . BC.concat . reverse <$> readIORef chunks

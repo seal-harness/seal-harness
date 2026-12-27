@@ -6,6 +6,7 @@ module Seal.Gateway.API
   , ApiDeps (..)
   , SiteServing (..)
   , serveSiteTree
+  , siteDisabledResponse
   , fileListingJson
   , fileContentJson
   , fileExplorerErrResponse
@@ -4791,8 +4792,7 @@ streamPreview deps path total write flush = go 0
 -- no @Content-Disposition@.
 handleSiteFile :: ApiDeps -> Text -> [Text] -> IO Response
 handleSiteFile deps rootSeg rest
-  | not (adFileExplorerEnabled deps) =
-      pure (errJson status403 "file explorer disabled (gateway is not loopback)")
+  | not (adFileExplorerEnabled deps) = pure siteDisabledResponse
   | otherwise = case validateFilePath rootSeg of
       Left _ -> pure (siteMessagePageResponse rootSeg (joinSegments rest))
       Right root ->
@@ -4802,6 +4802,13 @@ handleSiteFile deps rootSeg rest
           , srvUrl     = siteUrlFor root
           , srvCsp     = sitePreviewCsp
           }) rest
+
+-- | The 403 both site origins answer when the file explorer is switched off.
+-- The preview origin serves the same folders the explorer serves, so it
+-- refuses for the same reason and with the same body.
+siteDisabledResponse :: Response
+siteDisabledResponse =
+  errJson status403 "file explorer disabled (gateway is not loopback)"
 
 -- | How one site is served: which folder its files come from, how that
 -- folder is named in a refusal, what URL a relative path resolves against,

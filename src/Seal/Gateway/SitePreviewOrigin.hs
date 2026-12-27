@@ -1,5 +1,32 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | RED STUB — the preview origin (to be written).
+-- | The preview origin: a second listener that serves a static site from its
+-- own origin, addressed by a token minted for one folder.
+--
+-- = Why a token, not a path
+--
+-- On the gateway origin the previewed folder is a URL segment
+-- ('handleSiteFile': @\/api\/files\/site\/\<root\>\/\<rel\>@). That is safe
+-- only while nothing can run: a documih without script cannot choose a
+-- different root. The moment script is allowed — which is the whole point of
+-- a second origin — a URL-addressed root becomes a hole: the page could
+-- @fetch@ @\/api\/files\/site\/\<any other folder\>\/@ on its own origin and
+-- read the response, because it is same-origin with itself.
+--
+-- So the folder is pinned server-side at mint time: 'mintPreviewSite' takes a
+-- folder and returns a token; the URL carries only the token. A token that
+-- was never minted resolves to nothing, and a minted token reaches exactly
+-- the folder it was minted for — the confinement ('siteRelPath', the
+-- canonical-equality symlink check, 'checkBlockedPath') is then the same
+-- check the explorer applies, relative to that one folder.
+--
+-- = Why the origin is separate
+--
+-- Script runs on the preview origin, so the origin must not be the gateway's.
+-- A different port is a different origin, and 'Seal.Gateway.OriginGuard'
+-- refuses another loopback port as the operator's origin, so a scripted page
+-- cannot mutate the gateway (403) and cannot read a gateway response (no CORS
+-- header is ever sent). The CSP 'sitePreviewOriginCsp' is the matching policy
+-- on the response side.
 module Seal.Gateway.SitePreviewOrigin
   ( PreviewOriginHandle
   , newPreviewOrigin
@@ -9,24 +36,90 @@ module Seal.Gateway.SitePreviewOrigin
   , previewOriginApp
   ) where
 
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
-import Network.Wai (Application, responseLBS)
-import Network.HTTP.Types (status404)
-import Seal.Gateway.API (ApiDeps)
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.Text.Encoding (decodeUtf8)
+import Network.HTTP.Types.URI (urlEncode)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Network.HTTP.Types (methodGet, status404)
+import Network.Wai (Application, pathInfo, requestMethod, responseLBS)
+import Data.ByteString.Base64.URL qualified as B64Url
 
-data PreviewOriginHandle = PreviewOriginHandle
+import Seal.Gateway.API
+  ( ApiDeps (..), SiteServing (..), serveSiteTree, siteDisabledResponse )
+import Seal.Gateway.SitePreview (sitePreviewOriginCsp)
+import Seal.Security.Crypto (getRandomBytes)
 
+-- | The minted tokens, and the folder each one is pinned to.
+--
+-- In memory only: a token dies with the process, and re-minting after a
+-- restart is a single POST. Persisting it would make a leaked URL a
+-- permanent capability.
+newtype PreviewOriginHandle = PreviewOriginHandle (IORef (Map.Map Text FilePath))
+
+-- | An empty token store.
 newPreviewOrigin :: IO PreviewOriginHandle
-newPreviewOrigin = pure PreviewOriginHandle
+newPreviewOrigin = PreviewOriginHandle <$> newIORef Map.empty
 
+-- | Mint a token for one folder, and return it.
+--
+-- 24 random bytes, base64url — 32 characters with no padding, so the token
+-- is safe as a single URL segment and has no character a path could split
+-- on. Every mint is a fresh token: a second press of Preview site does not
+-- resurrect the first URL.
 mintPreviewSite :: PreviewOriginHandle -> FilePath -> IO Text
-mintPreviewSite _ _ = pure ""
+mintPreviewSite (PreviewOriginHandle ref) root = do
+  raw <- getRandomBytes 24
+  let tok = decodeUtf8 (B64Url.encodeUnpadded raw)
+  atomicModifyIORef' ref $ \m -> (Map.insert tok root m, ())
+  pure tok
 
+-- | The folder a token was minted for, or 'Nothing' for a token that was
+-- never minted.
 resolvePreviewSite :: PreviewOriginHandle -> Text -> IO (Maybe FilePath)
-resolvePreviewSite _ _ = pure Nothing
+resolvePreviewSite (PreviewOriginHandle ref) tok = Map.lookup tok <$> readIORef ref
 
+-- | The URL of one path inside a minted site: @\/s\/\<token>\/\<rel…>@, each
+-- relative segment percent-encoded on its own so a @\/@ inside a segment
+-- does not split it. An empty @rel@ is the site root, with the trailing
+-- slash a directory URL needs.
 previewOriginUrl :: Text -> [Text] -> Text
-previewOriginUrl _ _ = ""
+previewOriginUrl tok rel =
+  previewOriginBase tok rel <> (if null rel then "/" else "")
 
+-- | The same URL without any trailing slash: the base a redirect appends
+-- @\/@ to.
+previewOriginBase :: Text -> [Text] -> Text
+previewOriginBase tok rel =
+  "/s/" <> tok <> (if null rel then "" else "/" <> T.intercalate "/" (map encodeSeg rel))
+  where
+    encodeSeg = TE.decodeUtf8 . urlEncode True . TE.encodeUtf8
+
+-- | The preview origin's whole application: the site route, and nothing
+-- else.
+--
+-- There is no API here, no WebSocket, no static bundle, no health endpoint:
+-- a document running script on this origin can reach nothing but the folder
+-- its token pins. Every other path, and every non-GET, answers 404.
 previewOriginApp :: ApiDeps -> PreviewOriginHandle -> Application
-previewOriginApp _ _ _ respond = respond (responseLBS status404 [] "")
+previewOriginApp deps h req respond =
+  case (requestMethod req, pathInfo req) of
+    (m, "s" : tok : rest) | m == methodGet -> respond =<< serve req tok rest
+    _ -> respond (responseLBS status404 [] "")
+  where
+    serve _req tok rest = do
+      mRoot <- resolvePreviewSite h tok
+      case mRoot of
+        Nothing -> pure (responseLBS status404 [] "")
+        Just root ->
+          if not (adFileExplorerEnabled deps)
+            then pure siteDisabledResponse
+            else serveSiteTree deps (SiteServing
+              { srvRoot    = root
+              , srvRootSeg = T.pack root
+              -- a relative path resolves inside THIS token's site
+              , srvUrl     = previewOriginBase tok
+              , srvCsp     = sitePreviewOriginCsp
+              }) rest
