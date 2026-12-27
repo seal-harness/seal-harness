@@ -3,6 +3,12 @@
 # `seal serve`, on a fresh SEAL_HOME, and record every status code + body.
 set -u
 HOME_DIR=/tmp/seal-walk
+
+# Use cabal on PATH when there is one, else go through the Nix dev shell.
+# $CABAL is intentionally unquoted below so the two-word form splits; the
+# value is a constant string in this script, never input.
+if command -v cabal >/dev/null 2>&1; then CABAL=cabal
+else CABAL="nix develop --command cabal"; fi
 PORT=18090
 BASE=http://127.0.0.1:$PORT
 
@@ -21,7 +27,7 @@ EOF
 printf '[access_control]\nmode = "none"\n' >> "$HOME_DIR/security.toml"
 chmod 600 "$HOME_DIR/security.toml"
 
-SEAL_HOME="$HOME_DIR" nix develop --command cabal run -v0 seal -- serve \
+SEAL_HOME="$HOME_DIR" $CABAL run -v0 seal -- serve \
   > /tmp/walk-server.log 2>&1 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null; pkill -P $SERVER 2>/dev/null' EXIT
