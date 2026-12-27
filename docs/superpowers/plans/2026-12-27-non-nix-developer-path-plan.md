@@ -1,10 +1,10 @@
-# Non-Nix developer path — Implementation Plan (rev 4)
+# Non-Nix developer path — Implementation Plan (rev 5)
 
 **Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 28, Design Review Gate PASSED 5/5)
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
-**Gate status**: rev 4 — rounds 1–3 of the Plan Review Gate; round 3 findings (completeness) addressed below.
+**Gate status**: rev 5 — rounds 1–3 of the Plan Review Gate; round 3 findings (completeness + feasibility) addressed below.
 
 ## Round 2 findings → rev 3
 
@@ -68,8 +68,13 @@ Revert the branch as a whole (one PR). WU-2 and WU-3 each carry their own pin, s
 
 1. RED: write `MakefileSpec.hs` with **only** assertion 5 (the `global-setup.ts`
    pins: no `IN_NIX_SHELL`; the `node:child_process` import line names
-   `spawnSync`). Run `cabal test … --match MakefileSpec` → fails (the file has
-   `IN_NIX_SHELL` at lines 28-29 and imports only `execFileSync`).
+   `spawnSync`). **Read the file via `SourceTree.sourceRootFor
+   "Seal.Scripts.MakefileSpec"`** (failing loudly when the tree is absent — NOT
+   the fail-soft `readSrc`, which would return `""` and let the "no
+   `IN_NIX_SHELL`" pin pass vacuously); the spec asserts the content is
+   non-empty AND the import line names `spawnSync`. Run `cabal test … --match
+   MakefileSpec` → fails (the file has `IN_NIX_SHELL` at lines 28-29 and
+   imports only `execFileSync`).
 2. GREEN: edit `global-setup.ts`:
    - line 1: `import { execFileSync, spawnSync } from 'node:child_process'`
    - replace lines 27-31 with the `useNix = spawnSync('cabal', ['--version'], …)`
@@ -124,9 +129,14 @@ Precondition: `make frontend-install`.
 3. `frontend/package.json` `test:e2e`: `npm run build && npm run check:browsers && playwright test`.
 4. Verify: `node frontend/scripts/check-browsers.mjs` with
    (a) `HOME=$(mktemp -d)` and the variable unset → missing message + hint;
-   (b) the variable set to the Nix shell's browsers → passes;
+   (b) the variable set to the Nix shell's browsers → passes (**needs a Nix
+       shell to obtain that path**; if absent, skip with a note);
    (c) set to an empty temp dir → set-branch hint;
-   (d) set to `0` with a fake `playwright-core` package → resolves to `.local-browsers`.
+   (d) set to `0` → resolves to `.local-browsers`: place a fake package at
+       **`frontend/scripts/node_modules/playwright-core/`** (the script uses
+       `createRequire(import.meta.url)`, anchored at `frontend/scripts/`) with
+       both `package.json` and a `browsers.json` naming the chromium /
+       chromium-headless-shell / webkit entries; remove it afterwards.
 
 **DoD**: the four runs behave as stated.
 
@@ -137,9 +147,13 @@ Precondition: `make frontend-install`.
 **Files**: `scripts/setup-dev.sh` (new, executable), `test/Seal/Scripts/SetupDevSpec.hs`
 (new), `seal-harness.cabal` (`other-modules`), `test/Main.hs` (import + run).
 
-1. RED: `SetupDevSpec.hs` textual pins + the CLI cases — `readSrc` is fail-soft
-   (`""` when the file is absent — `InstallScriptSpec.hs:61-67` pattern);
-   sandboxed cases `pendingWith` until the script exists.
+1. RED: `SetupDevSpec.hs` textual pins + the CLI cases. `readSrc` is fail-soft
+   (`""` when the file is absent — `InstallScriptSpec.hs:61-67` pattern), so
+   **the first pin is anti-vacuity**: the file exists and is non-empty and
+   contains a marker line (the `#!/usr/bin/env bash` shebang and the
+   `SEAL_SETUP_OS_RELEASE` seam). Without that marker pin the negated pins
+   ("no `already on PATH`", "no rc write") pass over `""` and the RED is not
+   real. Sandboxed cases `pendingWith` until the script exists.
 2. GREEN: skeleton — `set -euo pipefail`, `PATH0="$PATH"`, `--help`, `--print`/`-n`,
    `--with` validation **before** platform detection (unknown → exit 1, names
    the allowed set in stderr, nothing run); `uname -s` + os-release
@@ -265,12 +279,20 @@ CliSpec message → `make tui (builds the seal binary)`.
 - `make check` inside `make shell` — Done-when 3.
 - `node frontend/scripts/check-browsers.mjs` (four runs, WU-4) after
   `make frontend-install`.
-- **the `global-setup` probe at runtime**: with `frontend/node_modules`
-  installed and a shim `cabal` on PATH that prints a bin path and exits 0 —
-  `node -e "import('./frontend/e2e/global-setup.ts').then(m => m.default())"`
-  (Node 26 runs `.ts` natively; verified `node --version` v26.13.1) — the
-  `spawnSync('cabal', …)` probe runs and picks `cabal`; the shim log shows the
-  `cabal build exe:seal` call.
+- **the `global-setup` probe at runtime** — must run with **cwd = `frontend/`**
+  (`global-setup.ts:17` computes `workspace = join(process.cwd(), '..')`), with
+  `frontend/dist/index.html` existing (run `npm run build` first) and
+  `SEAL_BIN` **unset** (`:22-25` returns before the probe if it is set). A
+  shim `cabal` on PATH logs argv, exits 0, and for `list-bin` prints an
+  existing file path:
+  ```
+  cd frontend && SEAL_BIN= node -e "import('./e2e/global-setup.ts').then(m => m.default())"
+  ```
+  (Node 26 runs `.ts` natively; `node --version` here is v26.13.1.) The shim
+  log must show `build exe:seal` and `list-bin exe:seal` and must NOT be the
+  `nix develop --command cabal` form — that is the probe choosing `cabal`. (If
+  the shim's `list-bin` path does not exist the run exits 1 at `:34` after the
+  log lines, which is acceptable: assert on the log.)
 - `check:browsers` ordering: a shim `npm` log (or `npm --prefix frontend run
   test:e2e` with `npm` shimmed) shows `run check:browsers` before `playwright test`.
 - `./scripts/setup-dev.sh --print`; `bash -n` both scripts.
