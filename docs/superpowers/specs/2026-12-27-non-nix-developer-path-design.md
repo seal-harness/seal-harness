@@ -4,7 +4,7 @@
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S10, rev 17).
+security (S1–S12, rev 17; N1–N4, rev 18).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -22,11 +22,21 @@ security (S1–S10, rev 17).
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
 
+## Revision log — rev 17 → rev 18 (security round 2)
+
+| # | Finding | Bucket | Fix in rev 18 |
+|---|---|---|---|
+| N1 | The rev 17 claim "no inherited `BOOTSTRAP_HASKELL_*` / `GHCUP_*` can redirect it" is unenforceable by a four-name deny-list (any other upstream switch sails through), and `GHCUP_USE_XDG_DIRS` was listed twice | IN SCOPE | the bootstrap becomes **hermetic**: `curl … \| env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh` — no inherited variable at all, so no deny-list to maintain. §8.3 and §8.5 state this; the claim is narrowed to what `env -i` guarantees |
+| N2 | The shim `PATH` tail "`/bin`, not `/usr/bin`" is a false containment premise on Ubuntu 24.04: `/bin` is a symlink to `/usr/bin` (merged-`/usr`) | IN SCOPE | §10: a `sh` symlink goes **in the shim directory** and `/bin` is dropped from `PATH` — the sandboxed `PATH` is the shim dir alone. Stated that on Ubuntu 24.04 `/bin` resolves to `/usr/bin`, so a `/bin` tail would be `/usr/bin` |
+| N3 | Assertion 2 forbids `nix` and `$(NIX)` on a recipe line but not `${NIX}` / `$NIX` / bare `NIX`, which make expands from the environment | IN SCOPE | §4 assertion 2 also rejects `${NIX}`, `$NIX` and `NIX` as a whole identifier on a non-exempt recipe line |
+| N4 | The textual rc pin does not cover `tee -a` or a var-indirected target; it is only safe because the behavioural assertion is the real one | CONSTRAINT CORRECTION | §10 keeps that ordering explicit and adds `tee -a` to the textual pin's list; the behavioural check (no rc file in the temp `$HOME`) stays the gate |
+| N5 | Bookkeeping: status line said "security (S1–S10)" while the log covered S1–S12; the rev 17 log said "the hash is in the commit message" — no commit can name itself | IN SCOPE | status line now S1–S12/N1–N4; the sentence says the commit is on the branch and the PR names it |
+
 ## Revision log — rev 16 → rev 17 (security round 1)
 
 The security reviewer read the file mid-revision (header said rev 8 while a later
 row cited rev 13) and asked for a frozen artefact. The requirements and this
-design are now committed on the branch; the hash is in the commit message.
+design are committed on `feat/non-nix-developer-path`; the PR names the commit.
 
 | # | Finding | Bucket | Fix in rev 17 |
 |---|---|---|---|
@@ -316,10 +326,12 @@ parseMakefile :: Text -> [MakeTarget]
    (anti-vacuity: a parser that returned `[]` must fail, not pass).
 2. **No Nix outside the Nix-only targets** — for every target whose name is not
    in `{"shell", "dist", "package", "static"}`, no recipe line contains `nix`
-   (as a substring of the line, lower-case) **or `$(NIX)`** (rev 17 S9: a
-   re-introduced `$(NIX)` prefix has no lower-case `nix` in it and would
-   otherwise pass). This is the frozen decision 3's wording, not a weaker list
-   of `nix <subcommand>` patterns.
+   (as a substring of the line, lower-case) **or any reference to the `NIX`
+   variable** — `$(NIX)`, `${NIX}`, `$NIX`, or `NIX` as a whole identifier
+   (rev 17 S9, rev 18 N3: a re-introduced `$(NIX)` prefix has no lower-case
+   `nix` in it, and `${NIX}`/`$NIX` would expand from the environment). This is
+   the frozen decision 3's wording, not a weaker list of `nix <subcommand>`
+   patterns.
 3. **The variable is gone** — no **non-recipe** line of the file assigns `NIX`
    (rev 17 S9: Make accepts leading whitespace on a variable assignment, so a
    column-0 check would pass a `  NIX := …` re-add). A plain scan: for each
@@ -633,24 +645,25 @@ Notes:
 - `openssh` is not installed on macOS (the OS ships `ssh`/`ssh-keygen`/`sshd`).
 - apt runs as `sudo apt-get` unless already root (`id -u` = 0).
 - GHCup bootstrap only when `~/.ghcup/bin/ghcup` is missing:
-  `curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | env -u BOOTSTRAP_HASKELL_ADJUST_BASHRC -u GHCUP_INSTALL_BASE_PREFIX -u GHCUP_USE_XDG_DIRS -u GHCUP_CURL_OPTS BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh`
+  `curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh`
   then `ghcup install ghc 9.12.5 --set`, `ghcup install cabal recommended --set`,
   `cabal update`, `cabal install hlint-3.10 --installdir="$HOME/.ghcup/bin" --install-method=copy --overwrite-policy=always`.
-  **Both environment variables are load-bearing; the `env -u` strip is load-bearing
-  too** (rev 17 S1). `BOOTSTRAP_HASKELL_NONINTERACTIVE=1` is what keeps the
-  no-rc-edit promise: with it set, the upstream installer's `ask_bashrc`
-  answers 0, which takes the `warn_path` branch — it prints a path hint and
-  modifies no file. **But** the upstream bootstrap also honours
-  `BOOTSTRAP_HASKELL_ADJUST_BASHRC` from the environment: if a developer has
+  **The bootstrap runs under `env -i`** (rev 18 N1): `PATH` and `HOME` are all
+  it inherits, plus the two flags the script sets. That is hermetic by
+  construction — there is no deny-list to maintain.
+  Why it matters (rev 17 S1): the upstream bootstrap honours
+  `BOOTSTRAP_HASKELL_ADJUST_BASHRC` from the environment — if a developer has
   it exported, `ask_bashrc` returns 1 and `adjust_bashrc` appends to
-  `~/.bashrc` regardless of `NONINTERACTIVE`. `GHCUP_INSTALL_BASE_PREFIX` and
-  `GHCUP_USE_XDG_DIRS` likewise relocate the install (the XDG one puts the
-  binary in `$XDG_BIN_HOME`). The `env -u` strip removes them so the run is
-  hermetic; §10 pins the strip textually and asserts the temp `$HOME` has no
-  rc file after a sandboxed run. Dropping it lets the installer edit the shell rc
-  file. `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope*: without it
-  the bootstrap also installs its own GHC and cabal, which this script then
-  installs a second time.
+  `~/.bashrc` **regardless** of `NONINTERACTIVE`. `GHCUP_INSTALL_BASE_PREFIX`
+  and `GHCUP_USE_XDG_DIRS` likewise relocate the install (the XDG one puts the
+  binary in `$XDG_BIN_HOME`). `env -i` removes the lot; any future upstream
+  switch is covered without the script knowing its name.
+  `BOOTSTRAP_HASKELL_NONINTERACTIVE=1` is what keeps the no-rc-edit promise on a
+  clean environment: with it set, `ask_bashrc` answers 0 and `warn_path` prints
+  a hint instead of writing. `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for
+  *scope*: without it the bootstrap also installs its own GHC and cabal, which
+  this script then installs a second time. §10 pins the `env -i` line textually
+  and asserts the temp `$HOME` has no rc file after a sandboxed run.
 - The GHC probe accepts only 9.12.x: an older GHC (Ubuntu's 9.4) prints a
   `[note]` line — "found ghc 9.4.7 — too old (need 9.12)" — and the GHCup step
   still runs; the step itself is `[ghcup]`, never `[skip]`, so the "skipped"
@@ -795,9 +808,9 @@ Stated plainly, because rev 1 overstated it:
   rests on TLS to `get-ghcup.haskell.org` and then to `downloads.haskell.org`
   — upstream's bootstrap does not check a published checksum for the `ghcup`
   binary itself. The script does not wrap it in `sudo`; it runs as the invoking
-  user through `env -u …` (see §8.3), which strips any inherited
-  `BOOTSTRAP_HASKELL_ADJUST_BASHRC` / `GHCUP_*`, and so writes under
-  `~/.ghcup` (plus its own cache there) on a default machine. It is not a
+  user through `env -i` (see §8.3), which strips the whole inherited
+  environment (any `BOOTSTRAP_HASKELL_ADJUST_BASHRC` / `GHCUP_*` included), and
+  so writes under `~/.ghcup` (plus its own cache there) on a default machine. It is not a
   root shell, but it is a network-to-shell pipe and is named as such here.
 - **Node's SHA256 check is transport integrity, not authenticity**: the digest
   comes from `SHASUMS256.txt` on the same host over TLS. It catches a truncated
@@ -816,7 +829,7 @@ Stated plainly, because rev 1 overstated it:
   (opt-in) and `agent-browser install` (opt-in). They are as trusted as the
   registries they come from, which is the same trust as the GHCup bootstrap.
 - **Never**: an edit to any shell rc file — the printed `export` lines are
-  output, never appended, the GHCup bootstrap runs under `env -u` so no
+  output, never appended, the GHCup bootstrap runs under `env -i` so no
   inherited `BOOTSTRAP_HASKELL_ADJUST_BASHRC` can make it edit one, and §10
   asserts a sandboxed run leaves no rc file in the temp `$HOME`; anything
   under `~/.seal`; any secret read, printed or stored.
@@ -897,20 +910,23 @@ separate GHC or cabal install" sentence are read *before* "Development").
    combines:
    - **textual pins** (the `InstallScriptSpec` technique): contains the apt
      package list, the GHCup bootstrap line with both env vars **and the
-     `env -u` strip** (rev 17 S1), the `sha256_of`-style verification,
+     `env -i` line** (rev 17 S1 → rev 18 N1), the `sha256_of`-style verification,
      `--print` handling, the unsupported-platform message, the npm-prefix PATH
      line, and **no** rc-file write — asserted as: no line contains `>` **or**
      `>>` **or** `sed -i` together with a shell rc file name (`bashrc`,
-     `zshrc`, `profile`, `bash_profile`) (rev 17 S8). The behavioural assertion
+     `zshrc`, `profile`, `bash_profile`) — and `tee -a` with one (rev 18 N4). The behavioural assertion
      is the real one: after a sandboxed run the temp `$HOME` contains **no**
      rc file (that is what catches the inherited `BOOTSTRAP_HASKELL_ADJUST_BASHRC`
      case, which no text pin can see).
    - **sandboxed runs** with a shim `PATH`: fake `uname`, `brew`, `apt-get`,
      `id`, `cabal`, `curl`, `node`, `ghcup`, `npm`, `sudo`, `tar`, `shasum`,
-     `sha256sum` binaries that log their argv into a temp file. Every sandboxed
-     run gets **`HOME="$(mktemp -d)"`** and a `PATH` containing only the shim
-     directory plus **`/bin`** (for `sh`; not `/usr/bin`, rev 17 S7 — `/usr/bin`
-     holds the real `sudo`, `curl`, `tar`, `shasum`) — the script writes
+     `sha256sum` binaries that log their argv into a temp file, **plus a `sh`
+     symlink inside the shim directory**. Every sandboxed run gets
+     **`HOME="$(mktemp -d)"`** and a `PATH` of **the shim directory alone**
+     (rev 18 N2: `/bin` is a symlink to `/usr/bin` on Ubuntu 24.04 — merged
+     `/usr` — so a `/bin` tail is `/usr/bin`, which holds the real `sudo`,
+     `curl`, `tar`, `shasum`; the `sh` symlink is what makes the shim dir
+     self-sufficient) — the script writes
      `$HOME/.ghcup`, `$HOME/.local` and `$HOME/.cabal`, so a missed shim must
      land in the temp dir, never the developer's home (rev 5 C6). The shim
      `sudo` logs and **exits 1 unconditionally** (even in `--print`), so a
