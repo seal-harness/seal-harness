@@ -28,26 +28,20 @@
 -- header is ever sent). The CSP 'sitePreviewOriginCsp' is the matching policy
 -- on the response side.
 module Seal.Gateway.SitePreviewOrigin
-  ( PreviewOriginHandle
+  ( previewOriginApp
+  , runPreviewOrigin
+  , PreviewOriginHandle
   , newPreviewOrigin
   , mintPreviewSite
   , resolvePreviewSite
   , previewOriginUrl
   , previewOriginBaseUrl
   , setPreviewOriginBase
-  , previewOriginApp
-  , runPreviewOrigin
   ) where
 
-import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Text.Encoding qualified as TE
-import Data.Text.Encoding (decodeUtf8)
-import Network.HTTP.Types.URI (urlEncode)
 import Data.String (fromString)
-import Data.IORef
-  ( IORef, atomicModifyIORef', newIORef, readIORef, writeIORef )
 import Network.HTTP.Types (methodGet, status404)
 import Network.Socket
   ( SockAddr (SockAddrInet), Socket, SocketOption (ReuseAddr)
@@ -55,75 +49,14 @@ import Network.Socket
   , getAddrInfo, getSocketName, listen, openSocket, setSocketOption )
 import Network.Wai (Application, pathInfo, requestMethod, responseLBS)
 import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket, setHost)
-import Data.ByteString.Base64.URL qualified as B64Url
 
 import Seal.Gateway.API
   ( ApiDeps (..), SiteServing (..), serveSiteTree, siteDisabledResponse )
+import Seal.Gateway.PreviewToken
+  ( PreviewOriginHandle, mintPreviewSite, newPreviewOrigin, previewOriginBase
+  , previewOriginBaseUrl, previewOriginUrl, resolvePreviewSite
+  , setPreviewOriginBase )
 import Seal.Gateway.SitePreview (sitePreviewOriginCsp)
-import Seal.Security.Crypto (getRandomBytes)
-
--- | The minted tokens and the folder each one is pinned to, plus the origin
--- the listener actually bound to.
---
--- The tokens are in memory only: a token dies with the process, and
--- re-minting after a restart is a single POST. Persisting them would make a
--- leaked URL a permanent capability.
---
--- The base URL starts out unknown and is filled in once the listener has
--- bound — the port is ephemeral, so nothing can know it before then. A mint
--- before the listener binds is answered as "no preview origin", never as a
--- URL that does not answer.
-data PreviewOriginHandle = PreviewOriginHandle
-  (IORef (Map.Map Text FilePath))
-  (IORef (Maybe Text))
-
--- | An empty token store, with no origin bound yet.
-newPreviewOrigin :: IO PreviewOriginHandle
-newPreviewOrigin = PreviewOriginHandle <$> newIORef Map.empty <*> newIORef Nothing
-
--- | Mint a token for one folder, and return it.
---
--- 24 random bytes, base64url — 32 characters with no padding, so the token
--- is safe as a single URL segment and has no character a path could split
--- on. Every mint is a fresh token: a second press of Preview site does not
--- resurrect the first URL.
-mintPreviewSite :: PreviewOriginHandle -> FilePath -> IO Text
-mintPreviewSite (PreviewOriginHandle ref _) root = do
-  raw <- getRandomBytes 24
-  let tok = decodeUtf8 (B64Url.encodeUnpadded raw)
-  atomicModifyIORef' ref $ \m -> (Map.insert tok root m, ())
-  pure tok
-
--- | The folder a token was minted for, or 'Nothing' for a token that was
--- never minted.
-resolvePreviewSite :: PreviewOriginHandle -> Text -> IO (Maybe FilePath)
-resolvePreviewSite (PreviewOriginHandle ref _) tok = Map.lookup tok <$> readIORef ref
-
--- | The origin the preview listener bound to, e.g. @http:\/\/localhost:18081@,
--- or 'Nothing' before it has bound.
-previewOriginBaseUrl :: PreviewOriginHandle -> IO (Maybe Text)
-previewOriginBaseUrl (PreviewOriginHandle _ baseRef) = readIORef baseRef
-
--- | Record the origin the preview listener bound to. Called once, by the
--- listener, after the socket is listening.
-setPreviewOriginBase :: PreviewOriginHandle -> Text -> IO ()
-setPreviewOriginBase (PreviewOriginHandle _ baseRef) base = writeIORef baseRef (Just base)
-
--- | The URL of one path inside a minted site: @\/s\/\<token>\/\<rel…>@, each
--- relative segment percent-encoded on its own so a @\/@ inside a segment
--- does not split it. An empty @rel@ is the site root, with the trailing
--- slash a directory URL needs.
-previewOriginUrl :: Text -> [Text] -> Text
-previewOriginUrl tok rel =
-  previewOriginBase tok rel <> (if null rel then "/" else "")
-
--- | The same URL without any trailing slash: the base a redirect appends
--- @\/@ to.
-previewOriginBase :: Text -> [Text] -> Text
-previewOriginBase tok rel =
-  "/s/" <> tok <> (if null rel then "" else "/" <> T.intercalate "/" (map encodeSeg rel))
-  where
-    encodeSeg = TE.decodeUtf8 . urlEncode True . TE.encodeUtf8
 
 -- | The preview origin's whole application: the site route, and nothing
 -- else.

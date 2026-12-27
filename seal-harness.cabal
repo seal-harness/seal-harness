@@ -347,6 +347,7 @@ library
          Seal.Gateway.ListsSnapshot
          Seal.Gateway.MediaType
         Seal.Gateway.SitePreview
+        Seal.Gateway.PreviewToken
         Seal.Gateway.SitePreviewOrigin
          Seal.Gateway.Attachments
          Seal.Gateway.AttachmentSettings
