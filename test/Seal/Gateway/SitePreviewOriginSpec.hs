@@ -14,6 +14,7 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Builder (toLazyByteString)
+import Data.CaseInsensitive qualified as CI
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -21,7 +22,13 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding (decodeUtf8)
 import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime (..), fromGregorian)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (withAsync)
+import Network.HTTP.Client qualified as HC
+import Network.HTTP.Client (defaultManagerSettings, newManager, parseRequest)
+
 import Network.HTTP.Types (status200, status301, status403, status404)
+import Network.HTTP.Types qualified as HT
 import Network.Wai
   ( Application, Request, defaultRequest, pathInfo, queryString
   , requestHeaders, requestMethod, responseHeaders, responseStatus
@@ -38,10 +45,11 @@ import Seal.Core.Types (mkSessionId)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Gateway.API (ApiDeps (..))
 import Seal.Gateway.Setup (stubSetupDeps)
+
 import Seal.Gateway.SitePreviewOrigin
   ( PreviewOriginHandle, mintPreviewSite, newPreviewOrigin
   , previewOriginApp, previewOriginUrl, resolvePreviewSite
-  , previewOriginBaseUrl, setPreviewOriginBase )
+  , previewOriginBaseUrl, setPreviewOriginBase, runPreviewOrigin )
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (SessionRuntime (..))
@@ -256,6 +264,39 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
         resolved <- resolvePreviewSite h tok
         resolved `shouldBe` Just site
 
+  describe "the listener" $ do
+    it "binds an ephemeral port and records its own origin" $
+      withSite $ \_ deps -> do
+        h <- newPreviewOrigin
+        withPreviewOrigin "127.0.0.1" deps h $ \_port -> do
+          base <- previewOriginBaseUrl h
+          base `shouldSatisfy` maybe False (T.isPrefixOf "http://127.0.0.1:")
+
+    it "serves a minted site over real HTTP, with the scripted CSP" $
+      withSite $ \site deps -> do
+        h <- newPreviewOrigin
+        tok <- mintPreviewSite h site
+        withPreviewOrigin "127.0.0.1" deps h $ \port -> do
+          resp <- httpGet port ("/s/" <> T.unpack tok <> "/index.html")
+          fetchStatus resp `shouldBe` 200
+          lookup "content-security-policy" (fetchHeaders resp)
+            `shouldBe` Just (T.unpack originCsp)
+          fetchBody resp `shouldSatisfy` T.isInfixOf "My Portfolio"
+
+    it "answers 404 for a token it never minted, over real HTTP" $
+      withSite $ \_ deps -> do
+        h <- newPreviewOrigin
+        withPreviewOrigin "127.0.0.1" deps h $ \port -> do
+          resp <- httpGet port "/s/never-minted/index.html"
+          fetchStatus resp `shouldBe` 404
+
+    it "serves nothing but the site route, over real HTTP" $
+      withSite $ \_ deps -> do
+        h <- newPreviewOrigin
+        withPreviewOrigin "127.0.0.1" deps h $ \port -> do
+          resp <- httpGet port "/api/health"
+          fetchStatus resp `shouldBe` 404
+
   describe "previewOriginUrl" $ do
     it "is the token path, with each relative segment encoded on its own" $ do
       previewOriginUrl "tok" [] `shouldBe` "/s/tok/"
@@ -364,6 +405,49 @@ runAppResp app req = do
   mv <- newEmptyMVar
   _rr <- app req (\resp -> putMVar mv resp >> pure ResponseReceived)
   takeMVar mv
+
+-- | Run a body against the real preview-origin listener, on an ephemeral
+-- port bound by 'runPreviewOrigin' itself — so the test exercises the same
+-- bind the gateway does. The async is cancelled when the body ends, so no
+-- listener leaks into a later test.
+withPreviewOrigin
+  :: Text -> ApiDeps -> PreviewOriginHandle -> (Int -> IO a) -> IO a
+withPreviewOrigin host deps h act =
+  withAsync (runPreviewOrigin host deps h) $ \_ ->
+    -- wait for the listener to record its origin, then read the port back
+    waitForBase h >>= \base -> do
+      let portText = T.takeWhileEnd (/= ':') base
+      threadDelay 100_000
+      act (read (T.unpack portText))
+
+-- | Poll until the listener has recorded the origin it bound.
+waitForBase :: PreviewOriginHandle -> IO Text
+waitForBase h = go (200 :: Int)
+  where
+    go 0 = fail "preview origin did not record a base URL"
+    go n = do
+      b <- previewOriginBaseUrl h
+      case b of
+        Just base -> pure base
+        Nothing -> threadDelay 50_000 >> go (n - 1)
+
+data Fetch = Fetch
+  { fetchStatus  :: Int
+  , fetchHeaders :: [(String, String)]
+  , fetchBody    :: Text
+  }
+
+httpGet :: Int -> String -> IO Fetch
+httpGet port path = do
+  mgr <- newManager defaultManagerSettings
+  req <- parseRequest ("http://127.0.0.1:" <> show port <> path)
+  resp <- HC.httpLbs req mgr
+  pure Fetch
+    { fetchStatus  = HT.statusCode (HC.responseStatus resp)
+    , fetchHeaders = [ (T.unpack (T.toLower (decodeUtf8 (CI.original k))), T.unpack (decodeUtf8 v))
+                     | (k, v) <- HC.responseHeaders resp ]
+    , fetchBody    = decodeUtf8 (BL.toStrict (HC.responseBody resp))
+    }
 
 -- | The whole body of a response — a builder or a stream alike, since a
 -- served file is streamed.

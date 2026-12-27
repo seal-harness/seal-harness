@@ -36,6 +36,7 @@ module Seal.Gateway.SitePreviewOrigin
   , previewOriginBaseUrl
   , setPreviewOriginBase
   , previewOriginApp
+  , runPreviewOrigin
   ) where
 
 import Data.Map.Strict qualified as Map
@@ -44,10 +45,16 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding (decodeUtf8)
 import Network.HTTP.Types.URI (urlEncode)
+import Data.String (fromString)
 import Data.IORef
   ( IORef, atomicModifyIORef', newIORef, readIORef, writeIORef )
 import Network.HTTP.Types (methodGet, status404)
+import Network.Socket
+  ( SockAddr (SockAddrInet), Socket, SocketOption (ReuseAddr)
+  , SocketType (Stream), addrAddress, addrSocketType, bind, defaultHints
+  , getAddrInfo, getSocketName, listen, openSocket, setSocketOption )
 import Network.Wai (Application, pathInfo, requestMethod, responseLBS)
+import Network.Wai.Handler.Warp (defaultSettings, runSettingsSocket, setHost)
 import Data.ByteString.Base64.URL qualified as B64Url
 
 import Seal.Gateway.API
@@ -144,3 +151,39 @@ previewOriginApp deps h req respond =
               , srvUrl     = previewOriginBase tok
               , srvCsp     = sitePreviewOriginCsp
               }) rest
+
+-- | Bind the preview origin's listener and serve it.
+--
+-- The port is EPHEMERAL (port 0, the OS picks): a fixed port would collide
+-- with whatever else is on the machine, and the frontend asks the gateway
+-- for the origin instead of being configured with it. The origin actually
+-- bound is recorded on the handle before the first request can arrive, so
+-- a mint is never answered with a URL that does not answer.
+--
+-- Binds @host@ — the same host the gateway binds. On a loopback host that
+-- is loopback only; a list on a wildcard is the operator's own choice, as
+-- it is for the gateway.
+runPreviewOrigin :: Text -> ApiDeps -> PreviewOriginHandle -> IO ()
+runPreviewOrigin host deps h = do
+  sock <- bindPreviewSocket (T.unpack host)
+  port <- socketPort sock
+  setPreviewOriginBase h ("http://" <> host <> ":" <> T.pack (show port))
+  runSettingsSocket (setHost (fromString (T.unpack host)) defaultSettings) sock
+    (previewOriginApp deps h)
+
+-- | A listening socket on @host@, port 0 (the OS picks a free port).
+bindPreviewSocket :: String -> IO Socket
+bindPreviewSocket host = do
+  addr : _ <- getAddrInfo (Just defaultHints { addrSocketType = Stream })
+                          (Just host) (Just "0")
+  sock <- openSocket addr
+  setSocketOption sock ReuseAddr 1
+  bind sock (addrAddress addr)
+  listen sock 8
+  pure sock
+
+-- | The port a listening socket actually bound.
+socketPort :: Socket -> IO Int
+socketPort sock = do
+  SockAddrInet p _ <- getSocketName sock
+  pure (fromIntegral p)
