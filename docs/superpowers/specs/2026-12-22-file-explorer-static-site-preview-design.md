@@ -278,7 +278,7 @@ identically locally and over SSH.
 
 | Option | Why not |
 | --- | --- |
-| Serve at the gateway root on another port | A second listener is a port (forbidden by the requirements), and cookies ignore ports: `sameOriginVerdict` also accepts any loopback port as same-origin (`OriginGuard.hs:86-90`). |
+| Serve at the gateway root on another port | A second listener is a port (forbidden by the requirements), and cookies ignore ports: `sameOriginVerdict` also accepts any loopback port as same-origin (`OriginGuard.hs:86-90`). *Later changed: the guard now requires the canonical port, so a different loopback port is refused — see cf215f1.* |
 | Serve at `<siteId>.localhost:8080` | A distinct origin where root-absolute paths work — but `*.localhost` resolves to loopback on the *browser's* machine, so it breaks behind a LAN name, VPN or TLS proxy. |
 | `blob:`/`data:` URLs in the frame | No HTTP origin for relative resolution: stylesheets, module imports and `fetch` cannot resolve against the site tree. |
 | `srcdoc` + `<base href>` | Still on the gateway origin for root-absolute paths, and `srcdoc` inherits the parent origin unless sandboxed — same sandbox needed, nothing gained. |
@@ -1032,7 +1032,8 @@ One pane component with the house primitives (`.editor` / `.page-head` /
 4. **Loopback-any-port mint.** `sameOriginVerdict` accepts any loopback
    host/port (`OriginGuard.hs:86-90`) — pre-existing, shared by every
    mutation: any page served on a local port could mint a preview for a
-   non-blocked folder.
+   non-blocked folder. *Later changed: the guard now requires the canonical
+   port — see cf215f1.*
 5. **Token in browser history** on a direct navigation to a preview URL — not
    scrubbed (`history.replaceState` declined as a NEW REQUIREMENT; the token
    dies with the server process).
