@@ -4,6 +4,8 @@
 module Seal.Gateway.API
   ( apiApp
   , ApiDeps (..)
+  , SiteServing (..)
+  , serveSiteTree
   , fileListingJson
   , fileContentJson
   , fileExplorerErrResponse
@@ -4793,28 +4795,60 @@ handleSiteFile deps rootSeg rest
       pure (errJson status403 "file explorer disabled (gateway is not loopback)")
   | otherwise = case validateFilePath rootSeg of
       Left _ -> pure (siteMessagePageResponse rootSeg (joinSegments rest))
-      Right root
-        -- The bare root: 301 to <root>/ so the document has the site root as
-        -- its base URL. Nothing is read.
-        | null rest -> pure (siteRedirect (TE.encodeUtf8 (siteUrlFor root [] <> "/")))
-        | otherwise -> do
-            let (relSegs, isDir) = case unsnocSegs rest of
-                  Just (prefix, "") -> (prefix, True)
-                  _                 -> (rest, False)
-                target = if isDir then relSegs <> ["index.html"] else rest
-            case siteRelPath target of
-              Left _ -> pure (siteMessagePageResponse rootSeg (joinSegments rest))
-              -- a path of only "." / "" segments: nothing to serve
-              Right [] -> pure (siteRedirect (TE.encodeUtf8 (siteUrlFor root [] <> "/")))
-              Right rel -> serveSiteFile deps root rootSeg rel (joinSegments rest)
+      Right root ->
+        serveSiteTree deps (SiteServing
+          { srvRoot    = root
+          , srvRootSeg = rootSeg
+          , srvUrl     = siteUrlFor root
+          , srvCsp     = sitePreviewCsp
+          }) rest
+
+-- | How one site is served: which folder its files come from, how that
+-- folder is named in a refusal, what URL a relative path resolves against,
+-- and which CSP its responses carry.
+--
+-- Two callers build one. 'handleSiteFile' builds it from the root segment in
+-- the URL and the scriptless 'sitePreviewCsp' — the in-pane preview, served
+-- from the gateway's own origin. The preview origin
+-- ("Seal.Gateway.SitePreviewOrigin") builds it from a minted token's pinned
+-- root and the scripted 'sitePreviewOriginCsp'.
+data SiteServing = SiteServing
+  { srvRoot    :: FilePath
+  , srvRootSeg :: Text
+  , srvUrl     :: [Text] -> Text
+  , srvCsp     :: Text
+  }
+
+-- | Serve one site path: the directory rules, then the file.
+--
+--   1. the bare root (no relative segments) answers 301 to @<root>/@, so
+--      the document has the site root as its base URL;
+--   2. a trailing @""@ segment is the directory marker: it is consumed and
+--      @index.html@ appended;
+--   3. 'siteRelPath' refuses @..@, a @/@ or @\\@ inside a segment, a control
+--      character and every blocked name — the message page;
+--   4. a path of nothing but @.@ / @""@ segments is the site root again.
+serveSiteTree :: ApiDeps -> SiteServing -> [Text] -> IO Response
+serveSiteTree deps srv rest
+  | null rest = pure (siteRedirect (TE.encodeUtf8 (srvUrl srv [] <> "/")))
+  | otherwise = do
+      let (relSegs, isDir) = case unsnocSegs rest of
+            Just (prefix, "") -> (prefix, True)
+            _                 -> (rest, False)
+          target = if isDir then relSegs <> ["index.html"] else rest
+      case siteRelPath target of
+        Left _ -> pure (siteMessagePageResponse (srvRootSeg srv) (joinSegments rest))
+        -- a path of only "." / "" segments: nothing to serve
+        Right [] -> pure (siteRedirect (TE.encodeUtf8 (srvUrl srv [] <> "/")))
+        Right rel -> serveSiteFile deps srv rel (joinSegments rest)
 
 -- | Serve one file inside the site: confine, stat, then stream.
 -- @rel@ is non-empty (the caller handles the empty case as the bare root).
-serveSiteFile :: ApiDeps -> FilePath -> Text -> [Text] -> Text -> IO Response
-serveSiteFile deps root rootSeg rel rawPath = do
-  eCanonRoot <- feCanonicalize (adFileExplorer deps) root
+serveSiteFile :: ApiDeps -> SiteServing -> [Text] -> Text -> IO Response
+serveSiteFile deps srv rel rawPath = do
+  eCanonRoot <- feCanonicalize (adFileExplorer deps) (srvRoot srv)
   case eCanonRoot of
-    Left _ -> pure (siteMessagePageResponse rootSeg rawPath)
+    Left _ -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
     Right canonRoot -> do
       let candidate = canonRoot </> joinPath (map T.unpack rel)
           -- the file's own name: the last segment, and rel is never empty here
@@ -4823,23 +4857,23 @@ serveSiteFile deps root rootSeg rel rawPath = do
             Nothing -> ""
       eCanon <- feCanonicalize (adFileExplorer deps) candidate
       case eCanon of
-        Left _ -> pure (siteMessagePageResponse rootSeg rawPath)
+        Left _ -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
         Right canon
           -- the equality IS the confinement: a symlink (in-root or escaping)
           -- canonicalises to somewhere else, so it fails here.
-          | canon /= candidate -> pure (siteMessagePageResponse rootSeg rawPath)
+          | canon /= candidate -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
           | not (splitDirectories canonRoot `isPrefixOf` splitDirectories canon) ->
-              pure (siteMessagePageResponse rootSeg rawPath)
+              pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
           | otherwise -> do
               mBlocked <- checkBlockedPath deps canon
               case mBlocked of
-                Just _ -> pure (siteMessagePageResponse rootSeg rawPath)
+                Just _ -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
                 Nothing -> do
                   eStat <- feStatFile (adFileExplorer deps) candidate
                   case eStat of
                     Left FeIsDirectory ->
-                      pure (siteRedirect (TE.encodeUtf8 (siteUrlFor root rel <> "/")))
-                    Left _ -> pure (siteMessagePageResponse rootSeg rawPath)
+                      pure (siteRedirect (TE.encodeUtf8 (srvUrl srv rel <> "/")))
+                    Left _ -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
                     Right stat -> do
                       let size = fsSize stat
                           typeHdr = maybe
@@ -4849,7 +4883,7 @@ serveSiteFile deps root rootSeg rel rawPath = do
                             [ (mkHN "Content-Type", typeHdr)
                             , (mkHN "X-Content-Type-Options", "nosniff")
                             , (mkHN "Cache-Control", "no-store")
-                            , (mkHN "Content-Security-Policy", TE.encodeUtf8 sitePreviewCsp)
+                            , (mkHN "Content-Security-Policy", TE.encodeUtf8 (srvCsp srv))
                             , (mkHN "Referrer-Policy", "no-referrer")
                             , (mkHN "Content-Length", BC.pack (show size))
                             ]
