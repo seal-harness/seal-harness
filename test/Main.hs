@@ -158,6 +158,7 @@ import qualified Seal.Vault.IdentityPathScopingFailSpec
 import qualified Seal.Vault.CommandsSpec
 import qualified Seal.IngestSpec
 import qualified Seal.Channel.CliSpec
+import qualified Seal.Channel.CapsSpec
 import qualified Seal.Channel.WiringSpec
 import qualified Seal.Channels.Chat.TypesSpec
 import qualified Seal.Channels.CursorSpec
@@ -498,6 +499,7 @@ specs = do
   Seal.Vault.CommandsSpec.spec
   Seal.IngestSpec.spec
   Seal.Channel.CliSpec.spec
+  Seal.Channel.CapsSpec.spec
   Seal.Channel.WiringSpec.spec
   Seal.Channels.Chat.TypesSpec.spec
   Seal.Channels.CursorSpec.spec

@@ -40,6 +40,7 @@ module Seal.Handles.Transcript
   , readAndClearCompletions
   , readEntries
   , redactMessages
+  , recordSessionNoticeEntry
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -51,14 +52,17 @@ import Control.Concurrent.STM
 import Control.Exception (bracket, catch, IOException, SomeException, throwIO)
 import Control.Monad (void, foldM, unless, when)
 import Data.Aeson (decode)
+import Data.Aeson qualified as A
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Unsafe qualified as BSU
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Set (Set)
+import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text (Text)
+import Data.Time (getCurrentTime)
 import Data.Text qualified as T
 import Data.Word (Word8)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
@@ -73,6 +77,7 @@ import System.IO (SeekMode(..))
 
 import Katip (Severity (..), ls)
 import Seal.Config.Paths (SealPaths, sessionDir)
+import Seal.Harness.Id (harnessIdToText, newHarnessId)
 import Seal.Core.Types (OpName, ToolCallId, ModelId (..), SessionId)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Providers.Class
@@ -675,6 +680,33 @@ readEntries path = do
       bs <- BS.readFile path
       let lns = filter (not . BS.null) (BS.split 0x0a bs)
       pure (mapMaybe (decode . BL.fromStrict) lns)
+
+-- | Record one durable, session-visible notice line (the outcome of the
+-- context-window choice, or its every-turn warning).
+--
+-- An @EKHarness@ entry with @erConvLen = 0@: a harness entry's @erConvLen@
+-- is a delta that advances the replay cursor, so this contributes no
+-- conversation messages and the cursor does not move. fsync'd before
+-- returning ('itwRecordAndAck'), so a notice survives a reload and a
+-- gateway restart.
+recordSessionNoticeEntry :: IndexedTranscriptHandle -> Text -> IO ()
+recordSessionNoticeEntry tHandle sentence = do
+  now <- getCurrentTime
+  hid <- newHarnessId
+  let entry = EntryRecord
+        { erId = harnessIdToText hid
+        , erTimestamp = now
+        , erKind = EKHarness
+        , erConvLen = 0
+        , erEnvelope = Nothing
+        , erUsage = Nothing
+        , erStop = Nothing
+        , erDurationMs = Nothing
+        , erHarness = Just "session-notice"
+        , erCorrelation = Nothing
+        , erMeta = Map.fromList [("sessionNotice", A.String sentence)]
+        }
+  itwRecordAndAck tHandle (IndexedTranscriptWrite [] entry)
 
 -- | In-memory indexed transcript handle for tests. No file IO, no daemon.
 fakeIndexedTranscript :: IO (IndexedTranscriptHandle, IO ([Message], [EntryRecord]))

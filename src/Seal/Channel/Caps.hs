@@ -2,6 +2,7 @@
 module Seal.Channel.Caps
   ( ChannelCaps(..)
   , AskPrompt(..)
+  , opcodeCaps
   ) where
 
 import Data.Aeson (Value)
@@ -9,6 +10,7 @@ import Data.Default (Default (..))
 import Data.Map.Strict (Map)
 import Data.Text (Text)
 
+import Seal.Agent.ContextChoice (ChoiceAnswer (..))
 import Seal.Handles.AskReply (AskKind (..), QuestionOption (..))
 
 -- | A structured prompt for 'ccPrompt': the question text plus the offered
@@ -63,6 +65,20 @@ data ChannelCaps = ChannelCaps
   -- person sees one answer rather than the dead attempt's text followed by
   -- the retry's. The response stays the same response (the transcript
   -- records one entry for the call, under the id 'ccResponseStart' gave).
+  , ccContextChoice :: AskPrompt -> IO ChoiceAnswer
+  -- ^ Ask the person what to do when a request would not fit the model's
+  -- context window. 'ChoiceNoPerson' when nobody is present; 'ChoiceReply'
+  -- with the person's raw answer otherwise ('' = no answer). The default
+  -- answers 'ChoiceNoPerson' — fail closed: the loop's unattended branch
+  -- FAILS THE TURN visibly, so a caps value that forgot to wire this can
+  -- never quietly compact.
+  , ccContextNotice :: Text -> IO ()
+  -- ^ Persist one durable, session-visible sentence (the outcome of a
+  -- context-window choice, or the every-turn warning). Default: no-op.
+  , ccContextHandoff :: Text -> IO (Maybe Text)
+  -- ^ Perform the automatic handoff for the candidate goal text. 'Just' the
+  -- new session id on success, 'Nothing' on any failure. Default (fail
+  -- closed): 'Nothing'.
   }
 
 -- | The default 'ChannelCaps': all IO actions are no-ops and streaming is
@@ -79,4 +95,17 @@ instance Default ChannelCaps where
     , ccShowHuman    = \_ -> pure ()
     , ccResponseStart = pure mempty
     , ccResponseRestart = pure ()
+    , ccContextChoice = \_ -> pure ChoiceNoPerson
+    , ccContextNotice = \_ -> pure ()
+    , ccContextHandoff = \_ -> pure Nothing
     }
+
+-- | Neutralise the context-window capabilities on a caps value handed to an
+-- opcode registry (or any non-loop caller): no opcode can ask the
+-- context-window choice, write its notice, or perform its handoff.
+opcodeCaps :: ChannelCaps -> ChannelCaps
+opcodeCaps caps = caps
+  { ccContextChoice = \_ -> pure ChoiceNoPerson
+  , ccContextNotice = \_ -> pure ()
+  , ccContextHandoff = \_ -> pure Nothing
+  }

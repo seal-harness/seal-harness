@@ -56,6 +56,7 @@ import Seal.Transcript.Entries qualified as Entries
 import Seal.Transcript.ToolTally (ToolTally (..), withTally)
 import Seal.Transcript.Types (Direction (..), TranscriptEntry (..))
 import Seal.Transcript.Reconstruct (reconstruct)
+import Seal.Handles.Transcript (recordSessionNoticeEntry, withIndexedTranscript)
 import Seal.Transcript.Entries
   (EntryRecord (..), EntryKind (..), encodeEntryRecordRaw)
 
@@ -267,6 +268,22 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
       -- the exact shape that the filter used to drop
       let te = mkHarnessTe turnFailurePayload
       reconEntryToFrontend 0 te `shouldSatisfy` isJust
+
+  describe "a session-notice written by recordSessionNoticeEntry reaches the frontend" $ do
+    it "write -> fresh readTranscriptEntries -> sessionNotice payload" $ do
+      dir <- withSystemTempDirectory "seal-notice-e2e" pure
+      let paths = SealPaths dir (dir </> "config") (dir </> "state") (dir </> "keys") (dir </> "cache")
+          sid = case mkSessionId "notice-sid" of Right s -> s; Left _ -> error "bad sid"
+          sdir = dir </> "state" </> "sessions" </> "notice-sid"
+      createDirectoryIfMissing True sdir
+      withIndexedTranscript sdir $ \h ->
+        recordSessionNoticeEntry h "Request not sent: no choice was made."
+      frontend <- readTranscriptEntries paths "test-model" "2026-01-01T00:00:00.000Z" sid
+      -- the notice payload is present in the replayed frontend transcript
+      -- (the gateway puts it inside the entry's `payload`, like failure notes)
+      let notices = [ s | v <- frontend
+                        , Just (String s) <- [getPayloadField "sessionNotice" v] ]
+      notices `shouldBe` ["Request not sent: no choice was made."]
 
   describe "session-notice entry survives all four wire gates" $ do
     it "surfaces with its sessionNotice payload and raw intact" $ do

@@ -727,6 +727,7 @@ test-suite tests
         Seal.Telegram.ConfigSpec
         Seal.Channels.ConfigSpec
         Seal.Channel.CliSpec
+        Seal.Channel.CapsSpec
         Seal.Channel.WiringSpec
         Seal.Channels.Chat.RouteSpec
         Seal.Channels.Chat.TabRenderSpec
