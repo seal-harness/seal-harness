@@ -332,15 +332,191 @@ detect_platform
 # ── the tool rows ───────────────────────────────────────────────────────────
 # Each row is: probe the tool, then either step_found/step_skip it, or
 # step_install it with the platform's command (step_install prints [would] and
-# runs nothing under --print). The rows themselves are added by the next work
-# units:
-#
-#   WU-5b — the macOS rows (brew) and the PATH prepend for the keg-only GHC
-#   WU-5c — the Ubuntu rows (apt-get, GHCup, the Node tarball)
-#
-# Until then both branches are empty and the summary reports zero steps.
+# runs nothing under --print).
+
+# Where a tool on PATH is, or non-zero when it is not there. `command -v` is a
+# shell builtin, so probing runs no external command.
+on_path() { # name -> prints the path, fails when absent
+  command -v "$1" 2>/dev/null || return 1
+}
+
+# ── probes ──────────────────────────────────────────────────────────────────
+
+# Is this node version inside the frontend lockfile's engines range?
+# Range (frontend/package-lock.json): ^22.22.2 || ^24.15.0 || >=26.0.0
+node_version_ok() { # major.minor.patch (no leading v)
+  local v="$1" major minor patch
+  major="${v%%.*}"
+  v="${v#*.}"
+  minor="${v%%.*}"
+  v="${v#*.}"
+  patch="${v%%[!0-9]*}"
+  case "$major" in ''|*[!0-9]*) return 1 ;; esac
+  [ -n "$minor" ] || minor=0
+  [ -n "$patch" ] || patch=0
+  case "$minor$patch" in *[!0-9]*) return 1 ;; esac
+  if [ "$major" -ge 26 ]; then return 0; fi
+  if [ "$major" -eq 24 ]; then [ "$minor" -ge 15 ]; return $?; fi
+  if [ "$major" -eq 22 ]; then
+    [ "$minor" -gt 22 ] && return 0
+    [ "$minor" -eq 22 ] && [ "$patch" -ge 2 ] && return 0
+  fi
+  return 1
+}
+
+# The node version on PATH without the leading v, when it is in range.
+node_ok_version() {
+  local path v
+  path="$(on_path node)" || return 1
+  v="$("$path" -v 2>/dev/null)" || return 1
+  v="${v#v}"
+  node_version_ok "$v" || return 1
+  printf '%s' "$v"
+}
+
+# The version `ghc --numeric-version` reports, or non-zero when it will not run.
+ghc_version_of() { # path
+  local v
+  [ -n "$1" ] || return 1
+  [ -x "$1" ] || return 1
+  v="$("$1" --numeric-version 2>/dev/null)" || return 1
+  [ -n "$v" ] || return 1
+  printf '%s' "$v"
+}
+
+is_ghc_912() { # version
+  case "$1" in 9.12.*) return 0 ;; *) return 1 ;; esac
+}
+
+# `hlint --version` prints "HLint v3.11, © …" — pull the bare version out.
+hlint_version_of() { # path
+  local raw v
+  raw="$("$1" --version 2>/dev/null)" || return 1
+  case "$raw" in
+    *v*) v="${raw#*v}"; v="${v%%[!0-9.]*}" ;;
+    *)   v="${raw%%[!0-9.]*}" ;;
+  esac
+  [ -n "$v" ] || return 1
+  printf '%s' "$v"
+}
+
+# ── macOS: Homebrew ─────────────────────────────────────────────────────────
+# The macOS tool table (design §8.3): Homebrew owns everything except the three
+# the OS ships (curl, rsync, ssh). Node is tagged [node], not [brew]: the tag
+# names the tool where the mechanism differs (design §8.4).
 install_macos() {
-  :
+  # brew is checked before anything else: `$(brew --prefix ghc@9.12)` under
+  # `set -e` would abort 127 before a message could name the problem
+  # (design rev 32 M19).
+  local brew_path
+  if ! brew_path="$(on_path brew)"; then
+    step_fail "brew" "not found — https://brew.sh"
+    return 0
+  fi
+
+  # The keg-only GHC's prefix. Not fatal when ghc@9.12 is not installed yet (a
+  # fresh machine): the probe then falls through to PATH and the row installs.
+  # Prepending this one directory puts the keg-only ghc on this script's own
+  # PATH so the probe below can see it (design rev 31 M13: macOS gets this
+  # only — nothing installs into $HOME/.local/bin here).
+  local ghc_prefix prefix_out
+  prefix_out="$("$brew_path" --prefix ghc@9.12 2>/dev/null || true)"
+  ghc_prefix="$prefix_out"
+  if [ -n "$ghc_prefix" ] && [ -d "$ghc_prefix/bin" ]; then
+    PATH="$ghc_prefix/bin:$PATH"
+  fi
+
+  macos_row git      "$(on_path git || true)"      "brew install git"
+  macos_ghc          "$ghc_prefix"
+  macos_row cabal    "$(on_path cabal || true)"    "brew install cabal-install"
+  macos_hlint        "$(on_path hlint || true)"
+  macos_node         "$(on_path node || true)"
+  macos_row age      "$(on_path age || true)"      "brew install age"
+  macos_row openssl  "$(on_path openssl || true)"  "brew install openssl@3"
+  macos_row ripgrep  "$(on_path rg || true)"       "brew install ripgrep"
+  macos_row tmux     "$(on_path tmux || true)"     "brew install tmux"
+  macos_row jq       "$(on_path jq || true)"       "brew install jq"
+  macos_row sqlite3  "$(on_path sqlite3 || true)"  "brew install sqlite"
+  macos_row qrencode "$(on_path qrencode || true)" "brew install qrencode"
+  macos_row gh       "$(on_path gh || true)"       "brew install gh"
+  # The three macOS ships: present → [skip]; missing is a [fail] with no
+  # install command, because Homebrew is not where they come from.
+  macos_os_tool curl
+  macos_os_tool rsync
+  macos_os_tool ssh
+}
+
+# One plain row: found at a path → [skip]; otherwise install with the command.
+macos_row() { # name path-or-empty install-command
+  if [ -n "$2" ]; then
+    step_found "$1" "$1" "$2"
+  else
+    step_install "[brew]" "$1" $3
+  fi
+}
+
+macos_ghc() { # ghc_prefix
+  local prefix="$1" path v
+  path="$(on_path ghc || true)"
+  if [ -n "$path" ]; then
+    if v="$(ghc_version_of "$path")"; then
+      if is_ghc_912 "$v"; then
+        step_found "ghc@9.12" "ghc $v" "$path"
+        return 0
+      fi
+      # Found but too old: a [note], and the step still installs — never
+      # [skip], so the skipped count stays honest (design §8.3).
+      step_note "ghc@9.12" "found ghc $v — too old (need 9.12)"
+    fi
+  fi
+  # The keg-only install is found through the prefix even when it is not on
+  # the developer's PATH (design §8.3 probe: `command -v ghc` OR the prefix).
+  if [ -n "$prefix" ] && [ -x "$prefix/bin/ghc" ]; then
+    v="$(ghc_version_of "$prefix/bin/ghc" || true)"
+    if [ -n "$v" ] && is_ghc_912 "$v"; then
+      step_found "ghc@9.12" "ghc $v" "$prefix/bin/ghc"
+      return 0
+    fi
+  fi
+  step_install "[brew]" ghc@9.12 brew install ghc@9.12
+}
+
+macos_hlint() { # hlint-path-or-empty
+  local path="$1" v
+  if [ -z "$path" ]; then
+    step_install "[brew]" hlint brew install hlint
+    return 0
+  fi
+  v="$(hlint_version_of "$path" || true)"
+  [ -n "$v" ] || v="unknown"
+  # Any version is accepted (operator decision 6); a [note] reports the skew
+  # against the Nix shell's 3.10.
+  step_found "hlint" "hlint $v" "$path"
+  if [ "$v" != "3.10" ]; then
+    step_note "hlint" "$v — the Nix dev shell has 3.10; \`make lint\` may report a different hint"
+  fi
+}
+
+macos_node() { # node-path-or-empty
+  local path="$1" v
+  if [ -n "$path" ]; then
+    if v="$(node_ok_version)"; then
+      step_found "node" "node v$v" "$path"
+      return 0
+    fi
+    v="$("$path" -v 2>/dev/null || true)"
+    step_note "node" "found node ${v:-unknown} — too old (need 22.22.2, 24.15 or 26)"
+  fi
+  step_install "[node]" node brew install node
+}
+
+macos_os_tool() { # name
+  local path
+  if path="$(on_path "$1")"; then
+    step_found "$1" "$1" "$path"
+  else
+    step_fail "$1" "not found (macOS ships it; check PATH)"
+  fi
 }
 
 install_ubuntu() {

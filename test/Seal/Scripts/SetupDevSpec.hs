@@ -28,6 +28,7 @@ module Seal.Scripts.SetupDevSpec (spec) where
 
 import Control.Concurrent.Async (concurrently)
 import Control.Exception (IOException, catch)
+import Control.Monad (when)
 import Data.ByteString qualified as BS
 import Data.Char (isSpace)
 import Data.Text (Text)
@@ -160,29 +161,92 @@ freebsdFixture = Fixture { fxUname = "FreeBSD", fxMachine = "amd64", fxOsRelease
 
 -- | One sandboxed run: the fixtures, the script's argv, and the extra
 -- environment variables the case exports on top of @PATH@ and @HOME@.
+-- | A stub tool (design §10, "stub tools"): an executable that logs its argv,
+-- prints its version line and exits 0 — "installed".
+data Stub = Stub
+  { stName :: Text
+  , stLine :: Text
+  }
+
+-- | Every stub tool the rows probe (design §10). The versions are fixed
+-- there: node inside the lockfile range, ghc 9.12.5, hlint 3.11, cabal
+-- 3.16.1.0.
+allStubs :: [Stub]
+allStubs =
+  [ Stub "git" "git version 2.53.0"
+  , Stub "ghc" "9.12.5"
+  , Stub "hlint" "HLint v3.11, (c) 2024"
+  , Stub "cabal" "cabal-install version 3.16.1.0"
+  , Stub "node" "v26.15.1"
+  , Stub "age" "v1.3.1"
+  , Stub "openssl" "OpenSSL 3.6.1"
+  , Stub "rg" "ripgrep 15.1.0"
+  , Stub "tmux" "tmux 3.6a"
+  , Stub "jq" "jq-1.8.1"
+  , Stub "sqlite3" "3.51.2"
+  , Stub "qrencode" "qrencode version 4.1.1"
+  , Stub "gh" "gh version 2.89.0"
+  , Stub "rsync" "rsync version 3.4.1"
+  , Stub "ssh" "OpenSSH_10.2p1"
+  , Stub "tar" "bsdtar 3.5.3"
+  ]
+
+-- | The stubs of a world where only these tools are installed.
+stubsOnly :: [Text] -> [Stub]
+stubsOnly names = [ s | s <- allStubs, stName s `elem` names ]
+
+-- | The policy shims on PATH by default (design §10): commands that would
+-- change the machine, so they log argv and do nothing real.
+allPolicyShims :: [Text]
+allPolicyShims = ["brew", "apt-get", "sudo", "ghcup", "npm", "agent-browser"]
+
 data CaseSpec = CaseSpec
   { csFixture :: Fixture
   , csArgs :: [String]
   , csEnv :: [(String, String)]
+  , csStubs :: [Stub]
+  -- ^ which stub tools are "installed"
+  , csPolicy :: [Text]
+  -- ^ which policy shims sit on PATH
+  , csKegOnlyGhc :: Bool
+  -- ^ whether the keg-only ghc@9.12 prefix holds a bin/ghc
+  , csBrewFails :: Bool
+  -- ^ make every `brew install` exit 1
   }
 
 -- | A case on the macOS fixture (@uname -s@ → @Darwin@).
 onMacos :: [String] -> CaseSpec
-onMacos args = CaseSpec { csFixture = darwinFixture, csArgs = args, csEnv = [] }
+onMacos = defaultCase darwinFixture
 
 -- | A case on the Ubuntu 24.04 fixture: @uname -s@ → @Linux@ and a temp
 -- os-release file with @ID=ubuntu@, @VERSION_ID="24.04"@ (design §10: every
 -- Ubuntu case runs with @SEAL_SETUP_OS_RELEASE@ set).
 onUbuntu :: [String] -> CaseSpec
-onUbuntu args = CaseSpec { csFixture = ubuntuFixture, csArgs = args, csEnv = [] }
+onUbuntu = defaultCase ubuntuFixture
 
 -- | A case on a Linux whose os-release is not Ubuntu 24.04.
 onDebian :: [String] -> CaseSpec
-onDebian args = CaseSpec { csFixture = debianFixture, csArgs = args, csEnv = [] }
+onDebian = defaultCase debianFixture
 
 -- | A case on a platform the script does not support.
 onFreeBsd :: [String] -> CaseSpec
-onFreeBsd args = CaseSpec { csFixture = freebsdFixture, csArgs = args, csEnv = [] }
+onFreeBsd = defaultCase freebsdFixture
+
+-- | The default world: every probed tool installed, every policy shim
+-- present — the "second run" world. A case starting from a fresh machine
+-- overrides @csStubs@ (and @csPolicy@ when it needs a missing package
+-- manager).
+defaultCase :: Fixture -> [String] -> CaseSpec
+defaultCase fx args =
+  CaseSpec
+    { csFixture = fx
+    , csArgs = args
+    , csEnv = []
+    , csStubs = allStubs
+    , csPolicy = allPolicyShims
+    , csKegOnlyGhc = False
+    , csBrewFails = False
+    }
 
 -- | What one sandboxed run produced, collected before the temp tree goes away.
 data CaseResult = CaseResult
@@ -221,16 +285,15 @@ everyRunInvariants r = do
 -- The shims
 -- ---------------------------------------------------------------------------
 
--- | The coreutils the script calls directly and that therefore need a
--- pass-through wrapper in the shim dir (design §10).
---
--- WU-5a's script calls none: the program name comes from @${0##*/}@, the
--- os-release file is parsed in pure bash, every message is a @printf@ builtin,
--- and the only external command it runs is @uname@, which is a fixture. The
--- wrapper list grows with the rows: @grep sed head mkdir mv rm cat ln env
--- mktemp …@ as WU-5b/5c start calling them.
-coreutilsUsed :: [FilePath]
-coreutilsUsed = []
+-- | The pass-through wrappers the sandbox always installs (design §10):
+-- the coreutils the script calls itself, plus @env@ and @sh@ (the GHCup
+-- bootstrap pipe runs @env -i … sh@). The script is audited for bare
+-- commands: no awk/cut/tr, grep/sed only.
+wrapperTools :: [FilePath]
+wrapperTools =
+  [ "env", "mktemp", "grep", "sed", "basename", "dirname", "head"
+  , "chmod", "mkdir", "mv", "rm", "cat", "ln", "sh"
+  ]
 
 -- | The @uname@ fixture: the platform and machine this case simulates.
 --
@@ -256,6 +319,76 @@ sudoShim logPath = T.unlines
   , "# policy shim (seal SetupDevSpec): log the attempt, then refuse."
   , "printf 'sudo %s\\n' \"$*\" >> '" <> T.pack logPath <> "'"
   , "exit 1"
+  ]
+
+-- | A stub tool (design §10, "stub tools"): logs its argv, prints its
+-- version line and exits 0. Its log line makes the "no installer call" and
+-- "the probe ran" assertions possible.
+stubShim :: FilePath -> Stub -> Text
+stubShim logPath s = T.unlines
+  [ "#!/bin/sh"
+  , "# stub tool (seal SetupDevSpec): log argv, print a version, exit 0."
+  , "printf '%s %s\\n' '" <> stName s <> "' \"$*\" >> '" <> T.pack logPath <> "'"
+  , "printf '%s\\n' '" <> stLine s <> "'"
+  , "exit 0"
+  ]
+
+-- | A policy shim (design §10): logs its argv and exits 0. For @brew@ it
+-- also answers @--prefix ghc@9.12@ with a path under the temp @HOME@ and
+-- records a successful install as a marker file there, so a stateful second
+-- run can see what run 1 installed.
+policyShim :: FilePath -> FilePath -> FilePath -> Text -> Bool -> Text
+policyShim shim home logPath name brewFails
+  | name == "brew" =
+      T.unlines (brewHead ++ brewBody ++ ["fi", "exit 0"])
+  | otherwise =
+      T.unlines
+        [ "#!/bin/sh"
+        , "# policy shim (seal SetupDevSpec): log argv, exit 0."
+        , "printf '%s %s\\n' '" <> name <> "' \"$*\" >> '" <> T.pack logPath <> "'"
+        , "exit 0"
+        ]
+  where
+    brewHead =
+      [ "#!/bin/sh"
+      , "# policy shim (seal SetupDevSpec): log argv; --prefix answers; a"
+      , "# successful install writes a stub into the shim dir, so a second run"
+      , "# sees the tool (design §10, the stateful second run)."
+      , "printf 'brew %s\\n' \"$*\" >> '" <> T.pack logPath <> "'"
+      , "if [ \"$1\" = '--prefix' ]; then"
+      , "  printf '%s\\n' '" <> T.pack home <> "/opt/ghc@9.12'"
+      , "  exit 0"
+      , "fi"
+      , "if [ \"$1\" = 'install' ]; then"
+      ]
+    brewBody
+      | brewFails = ["  exit 1"]
+      | otherwise =
+          [ "  case \"$2\" in"
+          , "    ghc@9.12)      b=ghc;      line='9.12.5' ;;"
+          , "    cabal-install) b=cabal;    line='cabal-install version 3.16.1.0' ;;"
+          , "    hlint)         b=hlint;    line='HLint v3.11, (c) 2024' ;;"
+          , "    node)          b=node;     line='v26.15.1' ;;"
+          , "    ripgrep)       b=rg;       line='ripgrep 15.1.0' ;;"
+          , "    sqlite)        b=sqlite3;  line='3.51.2' ;;"
+          , "    openssl@3)     b=openssl;  line='OpenSSL 3.6.1' ;;"
+          , "    *)             b=\"$2\";     line=\"$2 version 1.0\" ;;"
+          , "  esac"
+          , "  printf '#!/bin/sh\\nprintf \"%%s\\\\n\" \"%s\"\\n' \"$line\" > '" <> T.pack shim <> "/'\"$b\""
+          , "  chmod +x '" <> T.pack shim <> "/'\"$b\""
+          , "  exit 0"
+          ]
+
+-- | The @curl@ fixture (design §10): a fixture, not a stub — the file a
+-- fetch returns is the fixture's. URL-aware for the Node tarball in WU-5c; for
+-- the macOS rows only its presence matters.
+curlFixture :: FilePath -> Text
+curlFixture logPath = T.unlines
+  [ "#!/bin/sh"
+  , "# fixture (seal SetupDevSpec): log argv, print a body."
+  , "printf 'curl %s\\n' \"$*\" >> '" <> T.pack logPath <> "'"
+  , "printf 'fixture body\\n'"
+  , "exit 0"
   ]
 
 -- | A pass-through wrapper for one coreutil: it logs its argv and then execs
@@ -320,50 +453,112 @@ readSrc path = do
 runCase :: FilePath -> FilePath -> CaseSpec -> IO CaseResult
 runCase bashPath scriptPath cs =
   withSystemTempDirectory "seal-setup-dev" $ \root -> do
-    let shim = root </> "shim"
-        logPath = root </> "shim.log"
-        home = root </> "home"
-    createDirectoryIfMissing True shim
-    createDirectoryIfMissing True home
-    writeExecutable (shim </> "uname") (unameFixture (csFixture cs))
-    writeExecutable (shim </> "sudo") (sudoShim logPath)
-    mapM_ (writeWrapper shim logPath) coreutilsUsed
-    osReleaseEnv <- case fxOsRelease (csFixture cs) of
-      Nothing -> pure []
-      Just body -> do
-        let p = root </> "os-release"
-        BS.writeFile p (TE.encodeUtf8 body)
-        pure [("SEAL_SETUP_OS_RELEASE", p)]
-    let env =
-          [("PATH", shim), ("HOME", home)]
-            <> osReleaseEnv
-            <> csEnv cs
-        cp =
-          (proc bashPath (scriptPath : csArgs cs))
-            { cwd = Just root
-            , env = Just env
-            , std_out = CreatePipe
-            , std_err = CreatePipe
-            }
-    (outBs, errBs, ec) <- withCreateProcess cp $ \_ mOut mErr ph ->
-      case (mOut, mErr) of
-        (Just hOut, Just hErr) -> do
-          (o, e) <- concurrently (BS.hGetContents hOut) (BS.hGetContents hErr)
-          code <- waitForProcess ph
-          pure (o, e, code)
-        _ -> fail "SetupDevSpec: could not capture the child's output"
-    logLines <- readLog logPath
-    homeEntries <- listDirectory home
+    env <- buildWorld root cs
+    (out, err, code, logged, home) <- runOnce bashPath scriptPath root env (csArgs cs)
+    pure (CaseResult code out err logged home)
+
+-- | Run the script TWICE in ONE world — the world persists between the runs,
+-- so a shim that "installs" (a stub written into the shim dir) is visible to
+-- the second run. That is the stateful second run of design §10: the case
+-- that catches a probe which cannot see what run 1 installed.
+--
+-- Returns the two results plus the log the second run alone produced.
+runCaseTwice :: FilePath -> FilePath -> CaseSpec -> IO (CaseResult, CaseResult)
+runCaseTwice bashPath scriptPath cs =
+  withSystemTempDirectory "seal-setup-dev-twice" $ \root -> do
+    env <- buildWorld root cs
+    (o1, e1, c1, l1, h1) <- runOnce bashPath scriptPath root env (csArgs cs)
+    -- Truncate the shim log so the second run's lines are its own.
+    writeFileOrEmpty (root </> "shim.log")
+    (o2, e2, c2, l2, h2) <- runOnce bashPath scriptPath root env (csArgs cs)
     pure
-      CaseResult
-        { crExit = case ec of
-            ExitSuccess -> 0
-            ExitFailure n -> n
-        , crOut = TE.decodeUtf8Lenient outBs
-        , crErr = TE.decodeUtf8Lenient errBs
-        , crLog = logLines
-        , crHomeEntries = homeEntries
-        }
+      ( CaseResult c1 o1 e1 l1 h1
+      , CaseResult c2 o2 e2 l2 h2
+      )
+
+-- | Build the sandbox world under @root@ and return the child's environment.
+buildWorld :: FilePath -> CaseSpec -> IO [(String, String)]
+buildWorld root cs = do
+  let shim = root </> "shim"
+      logPath = root </> "shim.log"
+      home = root </> "home"
+  createDirectoryIfMissing True shim
+  createDirectoryIfMissing True home
+  writeExecutable (shim </> "uname") (unameFixture (csFixture cs))
+  mapM_ (writeWrapper shim logPath) wrapperTools
+  -- Policy shims: log argv, exit 0. `sudo` is the exception — it logs and
+  -- always fails, so a sandboxed run can never reach a real elevated command
+  -- (design §10).
+  mapM_
+    (\(n, body) -> writeExecutable (shim </> n) body)
+    [ ( T.unpack n
+      , if n == "sudo"
+          then sudoShim logPath
+          else policyShim shim home logPath n (csBrewFails cs)
+      )
+    | n <- csPolicy cs
+    ]
+  -- curl is a fixture (design §10): the tools it stands for are probed, and on
+  -- Ubuntu its body is what the Node fetch reads.
+  writeExecutable (shim </> "curl") (curlFixture logPath)
+  -- The keg-only ghc@9.12 prefix: a bin/ghc reporting 9.12.5 when the case
+  -- has one installed there (design §10, the keg-only GHC probe).
+  when (csKegOnlyGhc cs) $ do
+    let ghcDir = home </> "opt" </> "ghc@9.12" </> "bin"
+    createDirectoryIfMissing True ghcDir
+    writeExecutable (ghcDir </> "ghc")
+      ( T.unlines
+          [ "#!/bin/sh"
+          , "printf '%s\\n' '9.12.5'"
+          , "exit 0"
+          ]
+      )
+  -- Stub tools: the world's "installed" tools (design §10).
+  mapM_
+    (\s -> writeExecutable (shim </> T.unpack (stName s)) (stubShim logPath s))
+    (csStubs cs)
+  osReleaseEnv <- case fxOsRelease (csFixture cs) of
+    Nothing -> pure []
+    Just body -> do
+      let p = root </> "os-release"
+      BS.writeFile p (TE.encodeUtf8 body)
+      pure [("SEAL_SETUP_OS_RELEASE", p)]
+  pure ([("PATH", shim), ("HOME", home)] <> osReleaseEnv <> csEnv cs)
+
+-- | One run of the script in a built world.
+runOnce
+  :: FilePath -> FilePath -> FilePath -> [(String, String)] -> [String]
+  -> IO (Text, Text, Int, [Text], [FilePath])
+runOnce bashPath scriptPath root env args = do
+  let cp =
+        (proc bashPath (scriptPath : args))
+          { cwd = Just root
+          , env = Just env
+          , std_out = CreatePipe
+          , std_err = CreatePipe
+          }
+  (outBs, errBs, ec) <- withCreateProcess cp $ \_ mOut mErr ph ->
+    case (mOut, mErr) of
+      (Just hOut, Just hErr) -> do
+        (o, e) <- concurrently (BS.hGetContents hOut) (BS.hGetContents hErr)
+        code <- waitForProcess ph
+        pure (o, e, code)
+      _ -> fail "SetupDevSpec: could not capture the child's output"
+  logLines <- readLog (root </> "shim.log")
+  homeEntries <- listDirectory (root </> "home")
+  pure
+    ( TE.decodeUtf8Lenient outBs
+    , TE.decodeUtf8Lenient errBs
+    , case ec of
+        ExitSuccess -> 0
+        ExitFailure n -> n
+    , logLines
+    , homeEntries
+    )
+
+-- | Empty a file (or create it empty) — used to give the second run its own log.
+writeFileOrEmpty :: FilePath -> IO ()
+writeFileOrEmpty p = BS.writeFile p BS.empty
 
 -- | The shim log's lines, or @[]@ when no shim logged anything.
 readLog :: FilePath -> IO [Text]
@@ -518,7 +713,8 @@ spec = describe "Seal.Scripts.SetupDevSpec" $ do
           it "accepts a comma-separated list of known names" $ do
             r <- runCase bash scriptPath (onMacos ["--with", "ollama,agent-browser"])
             crExit r `shouldBe` 0
-            crErr r `shouldSatisfy` T.isInfixOf "Installed 0, skipped 0, failed 0."
+            crErr r `shouldSatisfy` T.isInfixOf "Installed 0, skipped"
+            crErr r `shouldSatisfy` T.isInfixOf "failed 0."
             everyRunInvariants r
 
           it "tolerates duplicates and leading/trailing whitespace" $ do
@@ -526,7 +722,8 @@ spec = describe "Seal.Scripts.SetupDevSpec" $ do
               runCase bash scriptPath $
                 onMacos ["--with", "  ollama , ollama ,agent-browser  "]
             crExit r `shouldBe` 0
-            crErr r `shouldSatisfy` T.isInfixOf "Installed 0, skipped 0, failed 0."
+            crErr r `shouldSatisfy` T.isInfixOf "Installed 0, skipped"
+            crErr r `shouldSatisfy` T.isInfixOf "failed 0."
             everyRunInvariants r
 
           it "an empty --with value is a usage error" $ do
@@ -545,11 +742,112 @@ spec = describe "Seal.Scripts.SetupDevSpec" $ do
             crErr r `shouldSatisfy` T.isInfixOf "--bogus"
             everyRunInvariants r
 
+        describe "the macOS branch (the tool table, design §8.3)" $ do
+          it "a fresh `--print` prints the brew plan and installs nothing" $ do
+            let cs = (onMacos ["--print"]) { csStubs = stubsOnly ["curl", "rsync", "ssh"] }
+            r <- runCase bash scriptPath cs
+            crExit r `shouldBe` 0
+            crErr r `shouldSatisfy` T.isInfixOf "[would] ghc@9.12"
+            crErr r `shouldSatisfy` T.isInfixOf "brew install ghc@9.12"
+            crErr r `shouldSatisfy` T.isInfixOf "[would] node"
+            crErr r `shouldSatisfy` T.isInfixOf "brew install node"
+            crErr r `shouldSatisfy` T.isInfixOf "Dry run"
+            [ ln | ln <- crLog r, "brew install" `T.isPrefixOf` ln ] `shouldBe` []
+            everyRunInvariants r
+
+          it "a second run (everything present) is all [skip] and installs nothing" $ do
+            r <- runCase bash scriptPath (onMacos [])
+            crExit r `shouldBe` 0
+            crErr r `shouldSatisfy` T.isInfixOf "Installed 0, skipped"
+            crErr r `shouldSatisfy` T.isInfixOf "failed 0."
+            crErr r `shouldSatisfy` not . T.isInfixOf "[brew]"
+            crErr r `shouldSatisfy` not . T.isInfixOf "[node]"
+            [ ln | ln <- crLog r, "brew install" `T.isPrefixOf` ln ] `shouldBe` []
+            everyRunInvariants r
+
+          it "a stateful second run: run 1 installs, run 2 reports them present" $ do
+            -- The brew shim writes a stub into the shim dir when it installs,
+            -- so the same world's second run probes it and installs nothing —
+            -- the case that catches a probe that cannot see run 1's install.
+            let cs = (onMacos []) { csStubs = stubsOnly ["curl","rsync","ssh"] }
+            (r1, r2) <- runCaseTwice bash scriptPath cs
+            crExit r1 `shouldBe` 0
+            (r2 `seq` crExit r2) `shouldBe` 0
+            crErr r1 `shouldSatisfy` T.isInfixOf "[node]  node"
+            [ ln | ln <- crLog r2, "brew install" `T.isPrefixOf` ln ] `shouldBe` []
+            crErr r2 `shouldSatisfy` T.isInfixOf "found node v26.15.1"
+
+          it "the keg-only GHC probe: a prefix with bin/ghc 9.12.5 is [skip]" $ do
+            -- No ghc on PATH; the keg-only prefix has one.
+            let cs = (onMacos []) { csStubs = stubsOnly
+                                       ["git","cabal","hlint","node","age","openssl"
+                                       ,"rg","tmux","jq","sqlite3","qrencode","gh"
+                                       ,"curl","rsync","ssh"]
+                                   , csKegOnlyGhc = True }
+            r <- runCase bash scriptPath cs
+            crExit r `shouldBe` 0
+            crErr r `shouldSatisfy` T.isInfixOf "[skip]"
+            crErr r `shouldSatisfy` T.isInfixOf "ghc 9.12.5"
+            [ ln | ln <- crLog r, "brew install ghc@9.12" `T.isPrefixOf` ln ]
+              `shouldBe` []
+            everyRunInvariants r
+
+          it "an old GHC (9.4.7) is a [note] and the step is [brew], not [skip]" $ do
+            let oldGhc = Stub "ghc" "9.4.7"
+                cs = (onMacos ["--print"])
+                       { csStubs = oldGhc : stubsOnly
+                           ["git","cabal","hlint","node","age","openssl","rg"
+                           ,"tmux","jq","sqlite3","qrencode","gh","curl","rsync","ssh"] }
+            r <- runCase bash scriptPath cs
+            crExit r `shouldBe` 0
+            crErr r `shouldSatisfy` T.isInfixOf "[note]"
+            crErr r `shouldSatisfy` T.isInfixOf "found ghc 9.4.7"
+            crErr r `shouldSatisfy` T.isInfixOf "[would] ghc@9.12"
+            crErr r `shouldSatisfy` T.isInfixOf "brew install ghc@9.12"
+            everyRunInvariants r
+
+          it "hlint 3.11 is [skip] plus the skew [note]; hlint 3.10 is [skip], no note" $ do
+            let withHlint line = (onMacos [])
+                  { csStubs = Stub "hlint" line : stubsOnly
+                      ["git","ghc","cabal","node","age","openssl","rg","tmux"
+                      ,"jq","sqlite3","qrencode","gh","curl","rsync","ssh"] }
+            r311 <- runCase bash scriptPath (withHlint "HLint v3.11, (c) 2024")
+            crExit r311 `shouldBe` 0
+            crErr r311 `shouldSatisfy` T.isInfixOf "found hlint 3.11 at "
+            crErr r311 `shouldSatisfy` T.isInfixOf "the Nix dev shell has 3.10"
+            r310 <- runCase bash scriptPath (withHlint "HLint v3.10, (c) 2024")
+            crExit r310 `shouldBe` 0
+            crErr r310 `shouldSatisfy` T.isInfixOf "found hlint 3.10 at "
+            crErr r310 `shouldSatisfy` not . T.isInfixOf "the Nix dev shell has 3.10"
+            everyRunInvariants r311
+            everyRunInvariants r310
+
+          it "a failing brew: exit 1, a [fail] line, Failed: block, later steps still run" $ do
+            let cs = (onMacos []) { csStubs = stubsOnly ["curl","rsync","ssh"]
+                                   , csBrewFails = True }
+            r <- runCase bash scriptPath cs
+            crExit r `shouldBe` 1
+            crErr r `shouldSatisfy` T.isInfixOf "[fail]"
+            crErr r `shouldSatisfy` T.isInfixOf "Failed:"
+            crErr r `shouldSatisfy` T.isInfixOf "exited 1"
+            -- the following steps still ran: a later row's line appears
+            crErr r `shouldSatisfy` T.isInfixOf "curl"
+            everyRunInvariants r
+
+          it "a missing brew: the pinned [fail] line, exit 1, no brew call" $ do
+            let cs = (onMacos []) { csPolicy = ["sudo"] }
+            r <- runCase bash scriptPath cs
+            crExit r `shouldBe` 1
+            crErr r `shouldSatisfy` T.isInfixOf "not found — https://brew.sh"
+            [ ln | ln <- crLog r, "brew" `T.isPrefixOf` ln ] `shouldBe` []
+            everyRunInvariants r
+
         describe "the report" $ do
           it "a normal run's summary reads `Installed N, skipped M, failed K.`" $ do
             r <- runCase bash scriptPath (onMacos [])
             crExit r `shouldBe` 0
-            crErr r `shouldSatisfy` T.isInfixOf "Installed 0, skipped 0, failed 0."
+            crErr r `shouldSatisfy` T.isInfixOf "Installed 0, skipped"
+            crErr r `shouldSatisfy` T.isInfixOf "failed 0."
             everyRunInvariants r
 
           it "--print's summary reads `Dry run — nothing was installed. skipped N.`" $ do
@@ -557,7 +855,7 @@ spec = describe "Seal.Scripts.SetupDevSpec" $ do
             crExit r `shouldBe` 0
             crErr r
               `shouldSatisfy` T.isInfixOf
-                "Dry run — nothing was installed. skipped 0."
+                "Dry run — nothing was installed. skipped "
             crErr r `shouldSatisfy` (not . T.isInfixOf "Installed")
             everyRunInvariants r
 
