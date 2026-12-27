@@ -29,6 +29,13 @@ decisions recorded below were accepted as stated).
    taken. Consequence accepted: `make lint` runs 3.11 (macOS) / 3.5 (Ubuntu)
    vs 3.10 in the Nix shell, so a hint 3.10 would not report can appear
    locally.
+7. **openssl (2026-12-27, plan-review round 6)**: **keep** — the setup script
+   installs `openssl` (`brew install openssl@3` on macOS, `apt-get install -y
+   openssl` on Ubuntu), a row beyond decision 1's enumerated list. `TlsCertSpec`
+   pends without it; the operator chose the TLS specs to run rather than pend.
+   The other rows beyond the list are consequences of the mechanism: `git`
+   (`cabal.project`'s `source-repository-package` stanzas) and the GHC build
+   deps.
 **Scope**: a developer who has not installed Nix can build, test, lint and run
 seal-harness from a checkout on macOS or Linux, and a setup script installs the
 toolchain that makes that work on macOS and Ubuntu.

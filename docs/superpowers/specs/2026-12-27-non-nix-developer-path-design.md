@@ -1,10 +1,10 @@
 # Non-Nix developer path — Design
 
-**Status**: rev 31 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
+**Status**: rev 32 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24; M1–M2, rev 25; M3–M5, rev 26; M6–M7, rev 27; M8–M9, rev 28; M10, rev 29; M11–M12, rev 30; M13–M15, rev 31 (plan-review gate round 6)).
+security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24; M1–M2, rev 25; M3–M5, rev 26; M6–M7, rev 27; M8–M9, rev 28; M10, rev 29; M11–M12, rev 30; M13–M15, rev 31; M16–M19, rev 32 (plan-review gate round 6, feasibility)).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -21,6 +21,18 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H
 | 6 | §12 says "`PLAYWRIGHT_BROWSERS_PATH` is set in the shell"; the flake's export is gated off x86_64-darwin (`flake.nix:158-164`) | IN SCOPE | §12 risk row corrected: on x86_64-darwin the shell sets no browser path, so the preflight correctly reports missing browsers there |
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
+
+## Revision log — rev 31 → rev 32 (plan-review gate round 6, feasibility)
+
+One fix closes all four: §10 now carries **one** authoritative shim table (category,
+behaviour, fixture), and the two drifted prose lists are deleted.
+
+| # | Finding | Bucket | Fix in rev 32 |
+|---|---|---|---|
+| M16 | `agent-browser` is in no shim category — the `--with agent-browser` cases assert a logged `agent-browser install` that can never happen (127 under `set -euo pipefail`) | IN SCOPE | the table gains a **policy shim `agent-browser`** (logs argv, exits 0) |
+| M17 | `uname` was a pass-through wrapper — it would exec the host's real `uname`, printing `Darwin` on the macOS verification machine, so no Ubuntu case selects the Linux branch | IN SCOPE | the table makes `uname` a **per-case fixture**: `-s` prints the case's platform (`Darwin` / `Linux`), `-m` prints the case's machine; each case states its fixture |
+| M18 | `tar` was pass-through in the plan, log-only in the design, and the tarball fixture body was unspecified — a real `tar` over a non-archive body fails the Ubuntu e2e's `failed 0.` | IN SCOPE | the table makes `tar` a **stub** (logs argv, exits 0) and pins the tarball fixture body as arbitrary bytes (no real archive is unpacked) |
+| M19 | the missing-`brew` darwin case is unreachable in the plan's step order: `$(brew --prefix ghc@9.12)` under `set -e` aborts 127 before the pinned `[fail] brew  not found — https://brew.sh` | IN SCOPE | §8.3: **`brew` presence is tested before the PATH prepend** — no `brew` → the pinned `[fail]` line, exit 1; and the ordinary darwin case's `brew --prefix ghc@9.12` output is stated (`/opt/homebrew/opt/ghc@9.12`) |
 
 ## Revision log — rev 30 → rev 31 (plan-review gate round 6)
 
@@ -624,6 +636,13 @@ an empty `/var/lib/apt/lists`, so the first `apt-get install` would fail with
 "Unable to locate package"; the update runs first, and `--print` emits it too.
 On macOS there is no equivalent step (`brew` refreshes its own index).
 
+**`brew` is checked before anything else on macOS** (rev 32 M19): a missing
+`brew` prints the pinned `[fail] brew  not found — https://brew.sh` and exits 1
+— the check runs **before** the PATH prepend, so `$(brew --prefix ghc@9.12)`
+under `set -e` cannot abort 127 first. With `brew` present,
+`brew --prefix ghc@9.12` prints `/opt/homebrew/opt/ghc@9.12` (the keg-only
+prefix), which is what the prepend uses.
+
 **Both branches prepend their tool directories to the script's own `PATH`**:
 macOS `"$(brew --prefix ghc@9.12)"/bin` only (rev 31 M13 — nothing installs into
 `$HOME/.local/bin` on macOS now); Ubuntu `$HOME/.ghcup/bin` and
@@ -978,16 +997,21 @@ separate GHC or cabal install" sentence are read *before* "Development").
      is the real one: after a sandboxed run the temp `$HOME` contains **no**
      rc file (that is what catches the inherited `BOOTSTRAP_HASKELL_ADJUST_BASHRC`
      case, which no text pin can see).
-   - **Two categories of shim** (rev 26 M4). **Policy shims** log their argv —
-     `uname`, `brew`, `apt-get`, `id`, `cabal`, `curl`, `node`, `ghcup`, `npm`,
-     `sudo`, `tar`, `shasum`, `sha256sum`, `env` — plus the coreutils the
-     script calls (`mktemp`, `grep`, `sed`, `basename`, `dirname`, `head`,
-     `chmod`, `mkdir`, `mv`, `rm`, `cat`, `ln`) and a `sh` wrapper (log then
-     `exec /bin/sh "$@"`). **Stub tools** are "installed" (exit 0, print a
-     version) for every tool the probe column reads: `git`, `ghc`, `hlint`,
-     `node`, `age`, `openssl`, `rg`, `tmux`, `jq`, `sqlite3`, `qrencode`,
-     `gh`, `rsync`, `ssh`. A negative case swaps a stub for one that prints
-     the bad version (9.4.7 ghc, `HLint v3.11`).
+   - **The shim table (authoritative)** (rev 32 M16–M18). One table, in this
+     document; the prose lists that drifted from it are deleted. Every sandboxed
+     run's `PATH` is the shim dir alone.
+
+     | category | members | behaviour |
+     |---|---|---|
+     | **policy shims** | `brew`, `apt-get`, `sudo`, `ghcup`, `npm`, `agent-browser` | log argv, exit 0; a "successful install" writes a marker into the temp `$HOME` so a stateful second run sees the tool |
+     | **fixtures** | `uname`, `id`, `curl`, `shasum`, `sha256sum` | `uname` is **per case**: `-s` → the case's platform (`Darwin` / `Linux`), `-m` → its machine; `id -u` → 0 on the Ubuntu e2e sandbox, real elsewhere; `curl` URL-aware (below); `shasum`/`sha256sum` print the fixture hash |
+     | **pass-through wrappers** | `env`, `mktemp`, `grep`, `sed`, `basename`, `dirname`, `head`, `chmod`, `mkdir`, `mv`, `rm`, `cat`, `ln`, `sh` | log argv, then `exec <real path> "$@"` — the real path resolved at shim-generation time with `command -v -p <tool>`, **never** hard-coded `/usr/bin` (macOS has `mkdir`/`chmod`/`mv`/`rm`/`cat`/`ln` in `/bin`); `env` MUST forward (the bootstrap is `env -i … curl … \| env -i … sh`); the `sh` wrapper logs then `exec /bin/sh "$@"` |
+     | **stub tools** | `git`, `ghc`, `hlint`, `cabal`, `node`, `age`, `openssl`, `rg`, `tmux`, `jq`, `sqlite3`, `qrencode`, `gh`, `rsync`, `ssh`, `tar` | "installed": exit 0, print a version (`tar` logs and exits 0 — the fixture tarball body is arbitrary bytes, no real archive is unpacked, rev 32 M18) |
+
+     A negative case swaps a stub for one that prints the bad version (9.4.7
+     ghc, `HLint v3.11`). The log path is **interpolated into each shim's
+     text** (not `"$SHIM_LOG"`), because the script runs some under `env -i`.
+     `cabal` is a stub present from the start (rev 9).
    - **The `curl` fixture is URL-aware** (rev 26 M5): the `SHASUMS256.txt`
      URL prints exactly one line `<hash>  <tarball file name>`; the tarball
      URL writes a body; the `sha256sum`/`shasum` shim prints the same
@@ -997,21 +1021,7 @@ separate GHC or cabal install" sentence are read *before* "Development").
      coreutil the script calls that is not in the list fails every case at
      once — the script is therefore audited for bare commands (design rule:
      no `awk`/`cut`/`tr`; `grep`/`sed` only), and the list is stated in §10.
-   - **sandboxed runs** with a shim `PATH`: fake `uname`, `brew`, `apt-get`,
-     `id`, `cabal`, `curl`, `node`, `ghcup`, `npm`, `sudo`, `tar`, `shasum`,
-     `sha256sum` **and `env`** (the bootstrap line is `env -i … curl … | env -i
-     … sh`, and `env` is not a shell builtin — rev 25 M1) binaries that log
-     their argv into a temp file, **plus the
-     coreutils the script itself calls** (`mktemp`, `grep`, `sed`, `basename`,
-     `dirname`, `head`, `chmod`, `mkdir`, `mv`, `rm`, `cat`, `ln`) **and a
-     `sh` shim: a wrapper** —
-     `#!/bin/sh` by absolute path, append `"$*"` to the log, then
-     `exec /bin/sh "$@"` — so a case can assert the `curl | sh` pipe was
-     exercised (rev 19 F1, rev 20 G3, rev 21 H2). Containment is
-     **PATH-derived and covers bare-name lookup only**: the `sh` shim is a
-     real shell, and an absolute path (`/usr/bin/curl`) still runs — what is
-     blocked is any command the script resolves by bare name but the shim dir
-     does not name. Every sandboxed run gets
+   - **sandboxed runs** use the table above; every run gets
      **`HOME="$(mktemp -d)"`** and a `PATH` of **the shim directory alone**
      (rev 18 N2: `/bin` is a symlink to `/usr/bin` on Ubuntu 24.04 — merged
      `/usr` — so a `/bin` tail is `/usr/bin`, which holds the real `sudo`,

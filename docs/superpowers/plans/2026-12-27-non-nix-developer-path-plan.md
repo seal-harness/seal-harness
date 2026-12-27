@@ -1,10 +1,10 @@
-# Non-Nix developer path — Implementation Plan (rev 11)
+# Non-Nix developer path — Implementation Plan (rev 12)
 
 **Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 30, Design Review Gate PASSED 5/5)
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
-**Gate status**: rev 11 — rounds 1–6 of the Plan Review Gate; round 6 findings (hlint-pin residue) addressed.
+**Gate status**: rev 12 — rounds 1–6 of the Plan Review Gate; round 6 feasibility findings (shim table) addressed.
 
 ## Round 4 findings → rev 7
 
@@ -225,7 +225,12 @@ Precondition: `make frontend-install`.
 ## WU-5b — macOS branch
 
 **Files**: `scripts/setup-dev.sh`, `SetupDevSpec.hs`.
-Steps: prepend `$(brew --prefix ghc@9.12)/bin` to its own PATH (macOS `$HOME/.local/bin` dropped — rev 31 M13, nothing installs there now); the **brew install rows of design §8.3** —
+Steps: **check `brew` exists first** — missing → `[fail] brew  not found —
+https://brew.sh`, exit 1 (before any `$(brew --prefix …)` under `set -e`, rev
+32 M19); with brew present, `brew --prefix ghc@9.12` prints
+`/opt/homebrew/opt/ghc@9.12`; then prepend `$(brew --prefix ghc@9.12)/bin` to
+its own PATH (macOS `$HOME/.local/bin` dropped — rev 31 M13); the **brew
+install rows of design §8.3** —
 `brew install git`, `ghc@9.12`, `cabal-install`, `hlint`, `node`, `age`,
 `openssl@3`, `ripgrep`, `tmux`, `jq`, `sqlite`, `qrencode`, `gh` (each emitted
 only when its probe misses); probes (keg-only GHC probe, version 9.12.x;
@@ -233,29 +238,15 @@ only when its probe misses); probes (keg-only GHC probe, version 9.12.x;
 when it is not 3.10); `curl rsync ssh` present; missing `brew` → `[fail] brew
 not found — https://brew.sh`, exit 1. **No hlint pin** (operator decision 6):
 no `cabal update`/`cabal install hlint-3.10`, no hlint-failure text.
-Shim set (design rev 26 M4, rev 7 R4-7/R4-8, rev 9):
-- **policy shims** that log argv and *do not do the work*: `brew`, `apt-get`,
-  `sudo`, `ghcup`, `npm`; their log path is **interpolated into the generated
-  shim text** (not `"$SHIM_LOG"`), because the script runs some of them under
-  `env -i` (R4-7). A policy shim that "installs" writes a marker into the temp
-  `HOME` so a stateful second run sees the tool.
-- **pass-through wrappers** that log *and* `exec <real path> "$@"` — where the
-  real path is resolved at shim-generation time (`REAL=$(command -v -p <tool>)`
-  against the real PATH, **never** a hard-coded `/usr/bin` — on macOS `mkdir`,
-  `chmod`, `mv`, `rm`, `cat`, `ln` live in `/bin` and `/usr/bin/mkdir` does not
-  exist, rev 10 F5-1; verified here) (rev 9: `env` MUST forward — the
-  bootstrap is `env -i … curl … | env -i … sh`, so a logging-only `env` would
-  stop the pipe dead): `env`, `mktemp`, `grep`, `sed`, `basename`, `dirname`,
-  `head`, `chmod`, `mkdir`, `mv`, `rm`, `cat`, `ln`, `uname`, `tar`; plus `id`
-  (prints 0 on the Ubuntu e2e sandbox, real elsewhere), `shasum`/`sha256sum`
-  (print the fixture hash), `curl` (URL-aware fixture), and the `sh` wrapper
-  (log then `exec /bin/sh "$@"`).
-- **stub tools** (present, exit 0, print a version): `git ghc hlint cabal node
-  age openssl rg tmux jq sqlite3 qrencode gh rsync ssh`. `cabal` is a stub
-  present from the start (rev 9 — the design §10 shim lists `cabal`; without
-  it `command -v cabal` never succeeds and the idempotent second-run cases
-  cannot pass). Negative cases swap a stub for a bad version (9.4.7 ghc,
-  `HLint v3.11`).
+Shim set: **the design §10 table is authoritative** (rev 32 M16–M18) — policy
+shims `brew apt-get sudo ghcup npm agent-browser`; fixtures `uname` (per case:
+`-s` → `Darwin`/`Linux`, `-m` → its machine) `id` `curl` `shasum` `sha256sum`;
+pass-through wrappers `env mktemp grep sed basename dirname head chmod mkdir mv
+rm cat ln sh` (`exec <path from command -v -p>`, never `/usr/bin`); stubs `git
+ghc hlint cabal node age openssl rg tmux jq sqlite3 qrencode gh rsync ssh tar`
+(`tar` is a stub — the fixture tarball body is arbitrary bytes). Log path
+interpolated into each shim (some run under `env -i`); `cabal` a stub from the
+start. Each case states its `uname` fixture.
 Cases: `--print` darwin asserting at least `brew install ghc@9.12` and
 `brew install node` appear in the `[would]` lines; idempotent second run;
 stateful second run; keg-only GHC probe; old GHC (`[note]` +
@@ -383,7 +374,9 @@ string — design §9).
 - NOT run here (named in the PR): real `brew install`, real `npx playwright
   install`, real Ubuntu 24.04 run.
 - **The PR body also names** (design C5, C7): the three tool-table rows that
-  exceed decision 1's frozen list (`git`, `openssl`, GHC build deps) and why;
+  exceed decision 1's frozen list — `git` and the GHC build deps as
+  consequences of the mechanism, `openssl` per **operator decision 7** (kept so
+  `TlsCertSpec` runs rather than pends);
   the Ubuntu `sshd`-pending residual (`test/Seal/TestHelpers/ApiTestHarness.hs:483`);
   the x86_64-darwin `PLAYWRIGHT_BROWSERS_PATH` gate; the Ubuntu Node tarball
   channel; the `test:e2e` preflight inside `make shell`.
