@@ -1,10 +1,10 @@
-# Non-Nix developer path — Implementation Plan (rev 8)
+# Non-Nix developer path — Implementation Plan (rev 9)
 
 **Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 30, Design Review Gate PASSED 5/5)
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
-**Gate status**: rev 8 — rounds 1–5 of the Plan Review Gate; round 5 findings (residual hlint-pin text) addressed.
+**Gate status**: rev 9 — rounds 1–5 of the Plan Review Gate; round 5 findings (completeness) addressed.
 
 ## Round 4 findings → rev 7
 
@@ -77,12 +77,14 @@ Revert the branch as a whole (one PR). WU-2 and WU-3 each carry their own pin, s
    and the fallback branch: with **no** `cabal` on PATH and a shim `nix` that
    logs argv and exits 1, the same run logs `develop --command cabal run -v0
    seal -- serve` (the two-word split is intentional).
-3. Lasting pin (R4-5): add to `MakefileSpec` a textual pin on
-   `scripts/setup-walkthrough.sh` — it contains `command -v cabal`, the
-   `nix develop --command cabal` literal, and no bare `nix develop --command
-   cabal run` invocation outside the `$CABAL` assignment.
+3. The lasting pin for this file lives in **WU-2** (where `MakefileSpec` is
+   created), not here: it asserts `scripts/setup-walkthrough.sh` contains
+   `command -v cabal`, the `nix develop --command cabal` literal, and no bare
+   `nix develop --command cabal run` invocation outside the `$CABAL`
+   assignment (R4-5).
 
-**DoD**: `bash -n` clean; with `cabal` on PATH the script selects it.
+**DoD**: `bash -n` clean; with `cabal` on PATH the script selects it; the
+WU-1 verification log shows `run -v0 seal -- serve`.
 
 ---
 
@@ -93,9 +95,11 @@ Revert the branch as a whole (one PR). WU-2 and WU-3 each carry their own pin, s
 `other-modules` next to `Seal.Scripts.InstallScriptSpec` ~:868), `test/Main.hs`
 (import ~:251, run ~:590).
 
-1. RED: write `MakefileSpec.hs` with **only** assertion 5 (the `global-setup.ts`
-   pins: no `IN_NIX_SHELL`; the `node:child_process` import line names
-   `spawnSync`). **Read the file via `SourceTree.sourceRootFor
+1. RED: create `test/Seal/Scripts/MakefileSpec.hs` (and its cabal/Main
+   wiring) with assertion 5 (the `global-setup.ts` pins: no `IN_NIX_SHELL`; the
+   `node:child_process` import line names `spawnSync`) **and the
+   `setup-walkthrough.sh` pin from WU-1 step 3** — the walkthrough pin is green
+   already (WU-1 landed) and is the lasting guard for it (R4-5). **Read the file via `SourceTree.sourceRootFor
    "Seal.Scripts.MakefileSpec"`** (failing loudly when the tree is absent — NOT
    the fail-soft `readSrc`, which would return `""` and let the "no
    `IN_NIX_SHELL`" pin pass vacuously); the spec asserts the content is
@@ -177,7 +181,7 @@ Precondition: `make frontend-install`.
        `webkit-<rev>`), run with the variable unset → must exit 0. This is
        the run that catches a wrong `cacheDir` or an inverted condition.
 
-**DoD**: the four runs behave as stated.
+**DoD**: the five runs behave as stated — (a), (c), (d), (e) on the host, (b) inside `make shell`.
 
 ---
 
@@ -228,23 +232,29 @@ only when its probe misses); probes (keg-only GHC probe, version 9.12.x;
 when it is not 3.10); `curl rsync ssh` present; missing `brew` → `[fail] brew
 not found — https://brew.sh`, exit 1. **No hlint pin** (operator decision 6):
 no `cabal update`/`cabal install hlint-3.10`, no hlint-failure text.
-Shim set (design rev 26 M4, rev 7 R4-7/R4-8):
+Shim set (design rev 26 M4, rev 7 R4-7/R4-8, rev 9):
 - **policy shims** that log argv and *do not do the work*: `brew`, `apt-get`,
-  `sudo`, `ghcup`, `npm`, `env`; their log path is **interpolated into the
-  generated shim text** (not `"$SHIM_LOG"`), because the script runs some of
-  them under `env -i` (R4-7).
-- **pass-through wrappers** that log *and* `exec /usr/bin/<tool> "$@"`:
-  `mktemp grep sed basename dirname head chmod mkdir mv rm cat ln` (their
-  output is used — R4-8), plus `uname`, `id`, `tar`, `shasum`, `sha256sum`
-  (wrapped to log and return fixed values), `curl` (URL-aware fixture), and
-  the `sh` wrapper (log then `exec /bin/sh "$@"`).
-- **stub tools** (present, exit 0, print a version): `git ghc hlint node age
-  openssl rg tmux jq sqlite3 qrencode gh rsync ssh`. Negative cases swap a
-  stub for a bad version (9.4.7 ghc, `HLint v3.11`).
+  `sudo`, `ghcup`, `npm`; their log path is **interpolated into the generated
+  shim text** (not `"$SHIM_LOG"`), because the script runs some of them under
+  `env -i` (R4-7). A policy shim that "installs" writes a marker into the temp
+  `HOME` so a stateful second run sees the tool.
+- **pass-through wrappers** that log *and* `exec /usr/bin/<tool> "$@"` (rev 9:
+  `env` MUST forward — the bootstrap is `env -i … curl … | env -i … sh`, so a
+  logging-only `env` would stop the pipe dead): `env`, `mktemp`, `grep`, `sed`,
+  `basename`, `dirname`, `head`, `chmod`, `mkdir`, `mv`, `rm`, `cat`, `ln`,
+  `uname`, `tar`; plus `id` (prints 0 on the Ubuntu e2e sandbox, real
+  elsewhere), `shasum`/`sha256sum` (print the fixture hash), `curl`
+  (URL-aware fixture), and the `sh` wrapper (log then `exec /bin/sh "$@"`).
+- **stub tools** (present, exit 0, print a version): `git ghc hlint cabal node
+  age openssl rg tmux jq sqlite3 qrencode gh rsync ssh`. `cabal` is a stub
+  present from the start (rev 9 — the design §10 shim lists `cabal`; without
+  it `command -v cabal` never succeeds and the idempotent second-run cases
+  cannot pass). Negative cases swap a stub for a bad version (9.4.7 ghc,
+  `HLint v3.11`).
 Cases: `--print` darwin asserting at least `brew install ghc@9.12` and
 `brew install node` appear in the `[would]` lines; idempotent second run;
 stateful second run; keg-only GHC probe; old GHC (`[note]` +
-`[ghcup]`/`[cabal]` step, not counted skipped); hlint present (3.11 stub → `[skip]` + skew `[note]`); failing
+`[ghcup]`/`[cabal]` step, not counted skipped); hlint present (3.11 stub → `[skip]` + skew `[note]`; 3.10 stub → `[skip]`, no `[note]`); failing
 brew; missing brew; **`--with
 agent-browser` darwin: `brew install agent-browser` then `agent-browser
 install` logged**; `--with ollama` darwin.
@@ -280,6 +290,7 @@ printed ollama hint `curl -fsSL https://ollama.com/install.sh | sh`);
 `agent-browser install` logged**; **`--with ollama` Ubuntu: `[note]`, no
 `[with]` line, summary `skipped` includes it**; **missing `apt-get` → `[fail]
 apt-get  not found` and exit 1** (no shim `apt-get` on the sandbox PATH).
+Close: cases RED, then `make check`, commit.
 
 ## WU-5d — `--with` extras, closing notes, export block
 
@@ -298,6 +309,7 @@ behavioural one (no rc file in the temp `$HOME` after any run), **nothing
 created outside the temp `$HOME`** (design §10 C6 — catches a missed shim),
 empty sudo log after any run, `PATH0` snapshot (Ubuntu), `--print` prints the
 export block.
+Close: cases RED, then `make check`, commit.
 
 ---
 
@@ -328,7 +340,7 @@ string — design §9).
 - `make -n serve`, `make -n run`, `make -n clean` with that PATH (Done-when 2).
 - `make check` inside `make shell` — Done-when 3 — **manual** (interactive
   `nix develop`); recorded in the PR, not scripted.
-- `node frontend/scripts/check-browsers.mjs` (four runs, WU-4) after
+- `node frontend/scripts/check-browsers.mjs` (five runs, WU-4) after
   `make frontend-install`.
 - **the `global-setup` probe at runtime** — must run with **cwd = `frontend/`**
   (`global-setup.ts:17` computes `workspace = join(process.cwd(), '..')`), with
