@@ -1,10 +1,10 @@
 # Non-Nix developer path — Design
 
-**Status**: rev 23 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
+**Status**: rev 24 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K2, rev 23).
+security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -21,6 +21,14 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H
 | 6 | §12 says "`PLAYWRIGHT_BROWSERS_PATH` is set in the shell"; the flake's export is gated off x86_64-darwin (`flake.nix:158-164`) | IN SCOPE | §12 risk row corrected: on x86_64-darwin the shell sets no browser path, so the preflight correctly reports missing browsers there |
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
+
+## Revision log — rev 23 → rev 24 (security round 8)
+
+| # | Finding | Bucket | Fix in rev 24 |
+|---|---|---|---|
+| L1 | K3's pin "every line of the script containing `curl`" is a false RED on the script's own legitimate lines — the Ubuntu apt package list (`curl rsync openssh-client`) and the printed ollama hint (`curl -fsSL https://ollama.com/install.sh \| sh`) contain `curl` and correctly carry neither `env -i` nor `-q` | IN SCOPE | §10: the pin is scoped to lines that **invoke** `curl` — not a package name or a printed hint. The two exempt lines are named in the spec so the exemption is checkable |
+| L2 | With the e2e sandbox's `id` → 0 the non-root `sudo apt-get` branch is executed by no behavioural case, and the "shim `apt-get` was logged" link to "the run exercises the apt lines" is unasserted | IN SCOPE (minor) | §10: the e2e run also asserts the shim `apt-get` log is non-empty (the apt step really ran) |
+| L3 | The e2e run has no stated expected exit code or summary | IN SCOPE (minor) | §10: states it — exit 0 when no step failed (every step is shimmed to succeed except none), summary line `Installed N, skipped M, failed 0.` |
 
 ## Revision log — rev 22 → rev 23 (security round 7)
 
@@ -1052,9 +1060,13 @@ separate GHC or cabal install" sentence are read *before* "Development").
        each) — the GHCup bootstrap **and both Node fetches** (tarball and
        `SHASUMS256.txt`) — and the shim `sh` log shows the bootstrap arrived.
        The Node fetch goes through one `env -i … curl -q` helper; the pin
-       (above) requires **every line of the script** containing `curl` to also
-       contain `env -i` and `-q`, and the behavioural side (the shim dir is
-       the whole `PATH`) is the real guard against a bare `curl`;
+       (above) requires **every line of the script that invokes `curl`** to
+       also contain `env -i` and `-q` — not the apt package list
+       (`curl rsync openssh-client`) and not the printed ollama hint
+       (`curl -fsSL https://ollama.com/install.sh | sh`), which are the two
+       exempt lines (rev 24 L1). The behavioural side (the shim dir is the
+       whole `PATH`, and the shim `curl` logs the env it saw) is the real
+       guard against a bare `curl`;
      - `--with engram` prints a `[note]` and exits 0.
    - The Ubuntu path is exercised with `SEAL_SETUP_OS_RELEASE` pointing at a
      temp file (`ID=ubuntu`, `VERSION_ID="24.04"`) and the shimmed
@@ -1068,7 +1080,10 @@ separate GHC or cabal install" sentence are read *before* "Development").
        uid 0** (`id -u` → 0), so the script's "unless already root" branch
        runs `apt-get` directly and `sudo` is never invoked; the "shim `sudo`
        log is empty" assertion therefore still holds, and the run exercises
-       the apt lines without a root command (rev 23 K2).
+       the apt lines without a root command (rev 23 K2). The run also asserts
+       the shim `apt-get` log is **non-empty** (the apt step really ran, rev
+       24 L2) and its expected outcome — exit 0, every step shimmed to
+       succeed, summary `Installed N, skipped M, failed 0.` (rev 24 L3).
    - A non-24.04 `os-release` (`ID=debian`) exits 1 with the unsupported
      message and runs nothing.
    - Specs that need a real `bash` guard with `findExecutable "bash"` and
