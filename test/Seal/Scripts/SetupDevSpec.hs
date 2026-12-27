@@ -188,7 +188,17 @@ allStubs =
   , Stub "gh" "gh version 2.89.0"
   , Stub "rsync" "rsync version 3.4.1"
   , Stub "ssh" "OpenSSH_10.2p1"
-  , Stub "tar" "bsdtar 3.5.3"
+  ]
+
+-- | `tar` is a stub that logs argv and exits 0 without printing anything:
+-- the fixture tarball body is arbitrary bytes, and a version line on stdout
+-- would break the "stdout is empty" run invariant (design §10, M18).
+tarStub :: FilePath -> Text
+tarStub logPath = T.unlines
+  [ "#!/bin/sh"
+  , "# stub tool (seal SetupDevSpec): log argv, exit 0, print nothing."
+  , "printf 'tar %s\\n' \"$*\" >> '" <> T.pack logPath <> "'"
+  , "exit 0"
   ]
 
 -- | The stubs of a world where only these tools are installed.
@@ -212,6 +222,8 @@ data CaseSpec = CaseSpec
   -- ^ whether the keg-only ghc@9.12 prefix holds a bin/ghc
   , csBrewFails :: Bool
   -- ^ make every `brew install` exit 1
+  , csRootId :: Bool
+  -- ^ make the shim `id -u` report 0 (the Ubuntu e2e sandbox)
   }
 
 -- | A case on the macOS fixture (@uname -s@ → @Darwin@).
@@ -246,6 +258,7 @@ defaultCase fx args =
     , csPolicy = allPolicyShims
     , csKegOnlyGhc = False
     , csBrewFails = False
+    , csRootId = False
     }
 
 -- | What one sandboxed run produced, collected before the temp tree goes away.
@@ -379,15 +392,58 @@ policyShim shim home logPath name brewFails
           , "  exit 0"
           ]
 
--- | The @curl@ fixture (design §10): a fixture, not a stub — the file a
--- fetch returns is the fixture's. URL-aware for the Node tarball in WU-5c; for
--- the macOS rows only its presence matters.
-curlFixture :: FilePath -> Text
-curlFixture logPath = T.unlines
+-- | The @curl@ fixture (design §10): a fixture, not a stub — URL-aware so the
+-- Node tarball's two fetches answer correctly. The @SHASUMS256.txt@ URL prints
+-- one line @<hash>  <tarball name>@ for the case's machine; a tarball URL
+-- writes a body; anything else prints a neutral body. Every call logs its argv
+-- and the environment it saw.
+curlFixture :: FilePath -> Text -> Text
+curlFixture logPath arch = T.unlines
   [ "#!/bin/sh"
-  , "# fixture (seal SetupDevSpec): log argv, print a body."
+  , "# fixture (seal SetupDevSpec): URL-aware. Logs argv, plus the two hostile"
+  , "# variables so a case can assert env -i kept them out."
   , "printf 'curl %s\\n' \"$*\" >> '" <> T.pack logPath <> "'"
-  , "printf 'fixture body\\n'"
+  , "printf 'curl-env https_proxy=[%s] SSL_CERT_FILE=[%s]\\n' \"${https_proxy-}\" \"${SSL_CERT_FILE-}\" >> '" <> T.pack logPath <> "'"
+  , "case \"$*\" in"
+  , "  *SHASUMS256.txt*)"
+  , "    printf '%s  node-v26.15.1-linux-" <> arch <> ".tar.xz\\n' '" <> fixtureHash <> "'"
+  , "    exit 0 ;;"
+  , "esac"
+  , "printf '# fixture body\\n'"
+  , "exit 0"
+  ]
+
+-- | @uname -m@ -> the Node dist's arch name (design §10: the artifact name).
+nodeArchOf :: Text -> Text
+nodeArchOf m
+  | m `elem` ["x86_64", "amd64"] = "x64"
+  | m `elem` ["aarch64", "arm64"] = "arm64"
+  | otherwise = "x64"
+
+-- | The fake digest the @shasum@/@sha256sum@ fixtures print, and the curl
+-- fixture puts in SHASUMS256.txt (design §10: the same hash).
+fixtureHash :: Text
+fixtureHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+-- | The @id@ fixture: by default the user is not root, so apt goes through
+-- sudo (which always fails). On the Ubuntu e2e sandbox a case sets uid 0.
+idFixture :: Bool -> Text
+idFixture isRoot = T.unlines
+  [ "#!/bin/sh"
+  , "# fixture (seal SetupDevSpec): the user id this case runs as."
+  , "if [ \"$1\" = '-u' ]; then printf '%s\\n' '" <> (if isRoot then "0" else "1000") <> "'; exit 0; fi"
+  , "printf '%s\\n' 'uid=1000'"
+  , "exit 0"
+  ]
+
+-- | The @sha256sum@/@shasum@ fixture: prints the fixture hash, so the checksum
+-- matches what the curl fixture served.
+sha256Fixture :: FilePath -> Text -> Text
+sha256Fixture logPath name = T.unlines
+  [ "#!/bin/sh"
+  , "# fixture (seal SetupDevSpec): a matching digest."
+  , "printf '%s %s\\n' '" <> name <> "' \"$*\" >> '" <> T.pack logPath <> "'"
+  , "printf '%s  %s\\n' '" <> fixtureHash <> "' \"${2:-file}\""
   , "exit 0"
   ]
 
@@ -500,7 +556,13 @@ buildWorld root cs = do
     ]
   -- curl is a fixture (design §10): the tools it stands for are probed, and on
   -- Ubuntu its body is what the Node fetch reads.
-  writeExecutable (shim </> "curl") (curlFixture logPath)
+  writeExecutable (shim </> "curl")
+    (curlFixture logPath (nodeArchOf (fxMachine (csFixture cs))))
+  writeExecutable (shim </> "id") (idFixture (csRootId cs))
+  writeExecutable (shim </> "sha256sum")
+    (sha256Fixture logPath "sha256sum")
+  writeExecutable (shim </> "shasum")
+    (sha256Fixture logPath "shasum")
   -- The keg-only ghc@9.12 prefix: a bin/ghc reporting 9.12.5 when the case
   -- has one installed there (design §10, the keg-only GHC probe).
   when (csKegOnlyGhc cs) $ do
@@ -517,6 +579,9 @@ buildWorld root cs = do
   mapM_
     (\s -> writeExecutable (shim </> T.unpack (stName s)) (stubShim logPath s))
     (csStubs cs)
+  -- tar is a logging stub with no output (design §10, M18); it is present
+  -- in every world so the Node unpack never reaches a real tar.
+  writeExecutable (shim </> "tar") (tarStub logPath)
   osReleaseEnv <- case fxOsRelease (csFixture cs) of
     Nothing -> pure []
     Just body -> do
@@ -674,9 +739,13 @@ spec = describe "Seal.Scripts.SetupDevSpec" $ do
             everyRunInvariants r
 
           it "accepts the Ubuntu 24.04 fixture and prints the summary" $ do
-            r <- runCase bash scriptPath (onUbuntu [])
+            -- uid 0 so apt-get runs directly and the sudo shim (which always
+            -- fails) is not invoked — the Ubuntu e2e world (design §10).
+            let cs = (onUbuntu []) { csRootId = True }
+            r <- runCase bash scriptPath cs
             crExit r `shouldBe` 0
-            crErr r `shouldSatisfy` T.isInfixOf "Installed 0, skipped 0, failed 0."
+            crErr r `shouldSatisfy` T.isInfixOf "Installed "
+            crErr r `shouldSatisfy` T.isInfixOf "failed 0."
             everyRunInvariants r
 
         describe "--with validation" $ do
@@ -842,6 +911,88 @@ spec = describe "Seal.Scripts.SetupDevSpec" $ do
             [ ln | ln <- crLog r, "brew" `T.isPrefixOf` ln ] `shouldBe` []
             everyRunInvariants r
 
+        describe "the Ubuntu branch (the tool table, design §8.3)" $ do
+          let noGhcCabal = stubsOnly
+                ["git","hlint","node","age","openssl","rg","tmux","jq","sqlite3"
+                ,"qrencode","gh","rsync","ssh","tar"]
+
+          it "a fresh `--print` prints the apt + GHCup plan and the summary" $ do
+            let cs = (onUbuntu ["--print"])
+                       { csStubs = stubsOnly ["git","curl","rsync","ssh","tar"] }
+            r <- runCase bash scriptPath cs
+            crExit r `shouldBe` 0
+            crErr r `shouldSatisfy` T.isInfixOf "apt-get update"
+            crErr r `shouldSatisfy` T.isInfixOf "apt-get install -y hlint"
+            crErr r `shouldSatisfy` T.isInfixOf "[would] ghc"
+            crErr r `shouldSatisfy` T.isInfixOf "ghcup install ghc 9.12.5 --set"
+            crErr r `shouldSatisfy` T.isInfixOf "Dry run — nothing was installed. skipped"
+            everyRunInvariants r
+
+          it "an Ubuntu e2e run reaches `failed 0.` and the apt step really ran" $ do
+            let cs = (onUbuntu [])
+                     { csStubs = stubsOnly
+                         ["git","curl","rsync","ssh","tar","age","openssl","rg"
+                         ,"tmux","jq","sqlite3","qrencode","gh"]
+                     , csRootId = True }
+            r <- runCase bash scriptPath cs
+            crExit r `shouldBe` 0
+            crErr r `shouldSatisfy` T.isInfixOf "Installed "
+            crErr r `shouldSatisfy` T.isInfixOf "failed 0."
+            [ ln | ln <- crLog r, "apt-get" `T.isPrefixOf` ln ] `shouldSatisfy` (not . null)
+            everyRunInvariants r
+
+          it "a hostile environment does not reach the fetches (env -i on both)" $ do
+            let cs = (onUbuntu [])
+                       { csStubs = stubsOnly
+                           ["git","curl","rsync","ssh","tar","age","openssl","rg"
+                           ,"tmux","jq","sqlite3","qrencode","gh"]
+                       , csRootId = True
+                       , csEnv = [("https_proxy","http://127.0.0.1:9")
+                                 ,("SSL_CERT_FILE","/nonexistent")] }
+            r <- runCase bash scriptPath cs
+            let curlEnv = [ ln | ln <- crLog r, "curl-env" `T.isPrefixOf` ln ]
+            curlEnv `shouldSatisfy` (not . null)
+            -- every curl saw neither hostile variable
+            [ ln | ln <- curlEnv
+                 , "https_proxy=[]" `T.isInfixOf` ln
+                 , "SSL_CERT_FILE=[]" `T.isInfixOf` ln ]
+              `shouldSatisfy` \ok -> length ok == length curlEnv
+            -- the bootstrap arrived at sh
+            let shLogs = [ ln | ln <- crLog r, "sh " `T.isPrefixOf` ln ]
+            shLogs `shouldSatisfy` (not . null)
+            everyRunInvariants r
+
+          it "a missing apt-get is a [fail] and exit 1" $ do
+            let cs = (onUbuntu []) { csPolicy = ["sudo"] }
+            r <- runCase bash scriptPath cs
+            crExit r `shouldBe` 1
+            crErr r `shouldSatisfy` T.isInfixOf "apt-get"
+            crErr r `shouldSatisfy` T.isInfixOf "not found"
+            everyRunInvariants r
+
+          it "an old ghc on Ubuntu is a [note] and the step is [ghcup]" $ do
+            let cs = (onUbuntu ["--print"])
+                       { csStubs = Stub "ghc" "9.4.7" : noGhcCabal }
+            r <- runCase bash scriptPath cs
+            crErr r `shouldSatisfy` T.isInfixOf "found ghc 9.4.7"
+            crErr r `shouldSatisfy` T.isInfixOf "[would] ghc"
+            crErr r `shouldSatisfy` T.isInfixOf "ghcup install ghc 9.12.5 --set"
+            everyRunInvariants r
+
+          it "the curl textual pin: every curl-invoking line carries env -i and -q" $ do
+            -- The two exempt lines (design §10 rev 24 L1): the apt package list
+            -- and the printed ollama hint. Every other line invoking curl must
+            -- carry env -i and -q.
+            let isCurlInvoke ln = ("curl " `T.isInfixOf` ln || "curl\t" `T.isInfixOf` ln)
+                                && not ("curl rsync" `T.isInfixOf` ln)
+                                && not ("ollama.com/install.sh" `T.isInfixOf` ln)
+                isComment ln = "#" `T.isPrefixOf` T.stripStart ln
+                bad = [ ln | ln <- T.lines script
+                           , not (isComment ln)
+                           , isCurlInvoke ln
+                           , not ("env -i" `T.isInfixOf` ln && " curl -q" `T.isInfixOf` ln) ]
+            bad `shouldBe` []
+
         describe "the report" $ do
           it "a normal run's summary reads `Installed N, skipped M, failed K.`" $ do
             r <- runCase bash scriptPath (onMacos [])
@@ -864,5 +1015,5 @@ spec = describe "Seal.Scripts.SetupDevSpec" $ do
             crExit r `shouldBe` 0
             crErr r
               `shouldSatisfy` T.isInfixOf
-                "Dry run — nothing was installed. skipped 0."
+                "Dry run — nothing was installed. skipped "
             everyRunInvariants r

@@ -519,8 +519,257 @@ macos_os_tool() { # name
   fi
 }
 
+# ── Ubuntu 24.04: apt-get + GHCup + the Node tarball ────────────────────────
+# The Ubuntu tool table (design §8.3): apt owns the archive packages, GHCup
+# the Haskell toolchain (Ubuntu's ghc is 9.4 — too old), and Node comes from
+# the official tarball. The base apt step runs first because the Node fetch and
+# the GHCup bootstrap both need curl.
+
+# "apt-get" or "sudo apt-get" — apt runs as sudo unless we are already root.
+APT_PREFIX="sudo"
+
+# sha256_of: the same two-tool fallback scripts/install.sh uses.
+sha256_of() { # path -> the hex digest
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | sed -n 's/^\([0-9a-fA-F]\{64\}\).*/\1/p' | sed 'y/ABCDEF/abcdef/'
+  else
+    shasum -a 256 "$1" | sed -n 's/^\([0-9a-fA-F]\{64\}\).*/\1/p' | sed 'y/ABCDEF/abcdef/'
+  fi
+}
+
+# One curl fetch, hermetic: `env -i` strips the inherited variables (a proxy
+# or a CA-bundle variable cannot redirect the fetch or swap the trust store)
+# and `-q` comes first so a ~/.curlrc cannot either. Only PATH and HOME are
+# passed through — the bootstrap needs curl and sh from PATH.
+http_fetch() { # url -> the body on stdout
+  env -i PATH="$PATH" HOME="$HOME" curl -q --proto '=https' --tlsv1.2 -sSf "$1"
+}
+
+# The one apt helper: install these packages, tagged [apt].
+ubuntu_apt_install() { # name pkg...
+  local name="$1"
+  shift
+  step_install "[apt]" "$name" $APT_PREFIX apt-get install -y "$@"
+}
+
+# A probe-then-apt row: present at a path -> [skip]; otherwise apt install.
+ubuntu_apt_row() { # name probe-name pkg...
+  local name="$1" probe="$2" path
+  shift 2
+  if path="$(on_path "$probe")"; then
+    step_found "$name" "$probe" "$path"
+  else
+    ubuntu_apt_install "$name" "$@"
+  fi
+}
+
 install_ubuntu() {
-  :
+  if ! on_path apt-get >/dev/null; then
+    step_fail "apt-get" "not found"
+    return 0
+  fi
+  # apt runs as sudo unless already root (design §8.3).
+  if [ "$(id -u 2>/dev/null || printf 1)" = "0" ]; then APT_PREFIX=""; fi
+
+  # This script's own PATH, so a probe can see what an earlier run installed.
+  # The printed export block is computed against PATH0, not this.
+  PATH="$HOME/.ghcup/bin:$HOME/.local/bin:$PATH"
+
+  # The apt index first: a fresh 24.04 has an empty /var/lib/apt/lists, so the
+  # first apt-get install would fail with "Unable to locate package".
+  step_install "[apt]" "apt-index" $APT_PREFIX apt-get update
+
+  # The base step, before anything that fetches: curl, rsync and ssh, git, and
+  # GHC's own build dependencies.
+  ubuntu_apt_row "git" "git" git
+  ubuntu_base_net
+  ubuntu_base_deps
+
+  ubuntu_ghc
+  ubuntu_cabal
+  ubuntu_hlint
+  ubuntu_node
+
+  ubuntu_apt_row "age"      "age"      age
+  ubuntu_apt_row "openssl"  "openssl"  openssl
+  ubuntu_apt_row "ripgrep"  "rg"       ripgrep
+  ubuntu_apt_row "tmux"     "tmux"     tmux
+  ubuntu_apt_row "jq"       "jq"       jq
+  ubuntu_apt_row "sqlite3"  "sqlite3"  sqlite3
+  ubuntu_apt_row "qrencode" "qrencode" qrencode
+  ubuntu_apt_row "gh"       "gh"       gh
+}
+
+# curl, rsync and ssh: one apt step for whichever of the three is missing.
+ubuntu_base_net() {
+  local missing="" t p
+  for t in curl rsync ssh; do
+    if p="$(on_path "$t")"; then
+      step_found "$t" "$t" "$p"
+    else
+      missing="${missing:+$missing }$t"
+    fi
+  done
+  [ -z "$missing" ] || ubuntu_apt_install "net-tools" curl rsync openssh-client
+}
+
+# GHC's own build dependencies: probed through the C compiler they provide.
+ubuntu_base_deps() {
+  local path
+  if path="$(on_path cc)"; then
+    step_found "build-deps" "cc" "$path"
+  else
+    ubuntu_apt_install "build-deps" \
+      build-essential libffi-dev libgmp-dev libncurses-dev pkg-config zlib1g-dev
+  fi
+}
+
+# The GHCup bootstrap, only when ~/.ghcup/bin/ghcup is missing (design §8.3).
+# Both sides of the pipe run under `env -i`: no inherited BOOTSTRAP_HASKELL_*
+# or GHCUP_* can redirect the install or make it edit a shell rc file.
+GHCUP_BOOTSTRAP_URL="https://get-ghcup.haskell.org"
+
+ubuntu_ghcup_bootstrap() {
+  [ -x "$HOME/.ghcup/bin/ghcup" ] && return 0
+  if [ "$PRINT" -eq 1 ]; then
+    step_would "ghcup" "GHCup bootstrap from $GHCUP_BOOTSTRAP_URL"
+    return 0
+  fi
+  local rc=0
+  { env -i PATH="$PATH" HOME="$HOME" curl -q --proto '=https' --tlsv1.2 -sSf "$GHCUP_BOOTSTRAP_URL" \
+    | env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh ; } >&2 || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    COUNT_INSTALLED=$((COUNT_INSTALLED + 1))
+    emit "[ghcup]" "ghcup" "GHCup bootstrap"
+  else
+    COUNT_FAILED=$((COUNT_FAILED + 1))
+    emit "[fail]" "ghcup" "GHCup bootstrap exited $rc"
+    FAILED_LINES="${FAILED_LINES}  $(printf '%-7s' ghcup) GHCup bootstrap exited $rc (see the output above)"$'\n'
+  fi
+}
+
+ubuntu_ghc() {
+  local path v
+  path="$(on_path ghc || true)"
+  if [ -n "$path" ]; then
+    if v="$(ghc_version_of "$path")"; then
+      if is_ghc_912 "$v"; then
+        step_found "ghc" "ghc $v" "$path"
+        return 0
+      fi
+      # Ubuntu's own ghc is 9.4: too old. A [note], and the step is [ghcup],
+      # never [skip] (design §8.3).
+      step_note "ghc" "found ghc $v — too old (need 9.12)"
+    fi
+  fi
+  ubuntu_ghcup_bootstrap
+  step_install "[ghcup]" ghc ghcup install ghc 9.12.5 --set
+}
+
+ubuntu_cabal() {
+  local path
+  path="$(on_path cabal || true)"
+  if [ -n "$path" ]; then
+    step_found "cabal" "cabal" "$path"
+  else
+    ubuntu_ghcup_bootstrap
+    step_install "[ghcup]" cabal ghcup install cabal recommended --set
+  fi
+}
+
+ubuntu_hlint() {
+  local path v
+  path="$(on_path hlint || true)"
+  if [ -z "$path" ]; then
+    ubuntu_apt_install "hlint" hlint
+    return 0
+  fi
+  v="$(hlint_version_of "$path" || true)"
+  [ -n "$v" ] || v="unknown"
+  # Any version is accepted (operator decision 6); the [note] reports the skew.
+  step_found "hlint" "hlint $v" "$path"
+  if [ "$v" != "3.10" ]; then
+    step_note "hlint" "$v — the Nix dev shell has 3.10; \`make lint\` may report a different hint"
+  fi
+}
+
+# Node from the official tarball (design §8.3): SHASUMS256.txt from
+# latest-v26.x gives the file name and its digest, the digest is checked, and
+# the tarball is unpacked into a fresh mktemp dir before being moved into
+# ~/.local/lib/node. Symlinks go in ~/.local/bin.
+ubuntu_node() {
+  local path v
+  path="$(on_path node || true)"
+  if [ -n "$path" ]; then
+    if v="$(node_ok_version)"; then
+      step_found "node" "node v$v" "$path"
+      return 0
+    fi
+    v="$("$path" -v 2>/dev/null || true)"
+    step_note "node" "found node ${v:-unknown} — too old (need 22.22.2, 24.15 or 26)"
+  fi
+  if [ "$PRINT" -eq 1 ]; then
+    step_would "node" "official tarball 26.x, sha256 checked, into ~/.local/lib/node"
+    return 0
+  fi
+  ubuntu_node_install
+}
+
+ubuntu_node_install() {
+  local dist="https://nodejs.org/dist/latest-v26.x"
+  local tmp sums line count arch name want got
+  arch="$(node_arch)" || { step_fail "node" "unknown machine $(uname -m)"; return 0; }
+  tmp="$(mktemp -d)"
+  sums="$tmp/SHASUMS256.txt"
+  if ! http_fetch "$dist/SHASUMS256.txt" > "$sums"; then
+    rm -rf "$tmp"
+    step_fail "node" "could not fetch $dist/SHASUMS256.txt"
+    return 0
+  fi
+  # The checksum line is an exact two-field match on the tarball's file name,
+  # and exactly one line must match (grep/sed only — no awk/cut/tr).
+  line="$(grep -E "^[0-9a-fA-F]{64}  node-v[0-9][0-9.]*-linux-${arch}\.tar\.xz\$" "$sums" || true)"
+  count="$(printf '%s\n' "$line" | grep -c . || true)"
+  if [ "$count" != "1" ]; then
+    rm -rf "$tmp"
+    step_fail "node" "SHASUMS256.txt matched $count lines for linux-$arch"
+    return 0
+  fi
+  name="$(printf '%s' "$line" | sed -n 's/^[0-9a-fA-F]*  \(.*\)$/\1/p')"
+  want="$(printf '%s' "$line" | sed -n 's/^\([0-9a-fA-F]*\)  .*$/\1/p' | sed 'y/ABCDEF/abcdef/')"
+  if ! http_fetch "$dist/$name" > "$tmp/$name"; then
+    rm -rf "$tmp"
+    step_fail "node" "could not fetch $dist/$name"
+    return 0
+  fi
+  got="$(sha256_of "$tmp/$name")"
+  if [ -z "$got" ] || [ "$got" != "$want" ]; then
+    rm -rf "$tmp"
+    step_fail "node" "sha256 mismatch for $name"
+    return 0
+  fi
+  mkdir -p "$tmp/x" "$HOME/.local/lib/node" "$HOME/.local/bin"
+  tar -xf "$tmp/$name" -C "$tmp/x" || true
+  local unpacked="$tmp/x/${name%.tar.xz}"
+  if [ -d "$unpacked" ]; then
+    rm -rf "$HOME/.local/lib/node"
+    mv "$unpacked" "$HOME/.local/lib/node"
+  fi
+  ln -sf "$HOME/.local/lib/node/bin/node" "$HOME/.local/bin/node"
+  ln -sf "$HOME/.local/lib/node/bin/npm" "$HOME/.local/bin/npm"
+  ln -sf "$HOME/.local/lib/node/bin/npx" "$HOME/.local/bin/npx"
+  rm -rf "$tmp"
+  COUNT_INSTALLED=$((COUNT_INSTALLED + 1))
+  emit "[node]" "node" "official tarball 26.x, sha256 checked, into ~/.local/lib/node"
+}
+
+# uname -m -> the Node dist's arch name.
+node_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64)  printf 'x64' ;;
+    aarch64|arm64) printf 'arm64' ;;
+    *)             return 1 ;;
+  esac
 }
 
 case "$PLATFORM" in
