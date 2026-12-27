@@ -1,10 +1,10 @@
 # Non-Nix developer path — Design
 
-**Status**: rev 22 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
+**Status**: rev 23 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22).
+security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K2, rev 23).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -21,6 +21,14 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H
 | 6 | §12 says "`PLAYWRIGHT_BROWSERS_PATH` is set in the shell"; the flake's export is gated off x86_64-darwin (`flake.nix:158-164`) | IN SCOPE | §12 risk row corrected: on x86_64-darwin the shell sets no browser path, so the preflight correctly reports missing browsers there |
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
+
+## Revision log — rev 22 → rev 23 (security round 7)
+
+| # | Finding | Bucket | Fix in rev 23 |
+|---|---|---|---|
+| K1 | Rev 22's new sentence says "the run the hostile-env case **(below)** uses" — the case is **above** it | IN SCOPE (docs) | "above" |
+| K2 | The non-`--print` Ubuntu run reaches the apt step, which calls `sudo` — but §10 asserts the shim `sudo` log is **empty after every sandboxed run**. Unrunnable as written | IN SCOPE | §10: the Ubuntu e2e sandbox's shim `id` reports **uid 0** (`id -u` → 0), so the script's "already root" branch runs `apt-get` directly and `sudo` is never invoked — the empty-sudo-log assertion holds unchanged, and the run exercises the apt lines |
+| K3 | The `curl` pin reads as if it applied to every `curl` mention in the document | CONSTRAINT CORRECTION (minor) | §10: "every line **of the script** containing `curl` …" |
 
 ## Revision log — rev 21 → rev 22 (security round 6)
 
@@ -1044,9 +1052,9 @@ separate GHC or cabal install" sentence are read *before* "Development").
        each) — the GHCup bootstrap **and both Node fetches** (tarball and
        `SHASUMS256.txt`) — and the shim `sh` log shows the bootstrap arrived.
        The Node fetch goes through one `env -i … curl -q` helper; the pin
-       (above) requires **every** line containing `curl` to also contain
-       `env -i` and `-q`, and the behavioural side (the shim dir is the whole
-       `PATH`) is the real guard against a bare `curl`;
+       (above) requires **every line of the script** containing `curl` to also
+       contain `env -i` and `-q`, and the behavioural side (the shim dir is
+       the whole `PATH`) is the real guard against a bare `curl`;
      - `--with engram` prints a `[note]` and exits 0.
    - The Ubuntu path is exercised with `SEAL_SETUP_OS_RELEASE` pointing at a
      temp file (`ID=ubuntu`, `VERSION_ID="24.04"`) and the shimmed
@@ -1055,10 +1063,12 @@ separate GHC or cabal install" sentence are read *before* "Development").
        line, the `cabal install hlint-3.10` line, and that `--with ollama`
        prints the `[note]` rather than running anything, no `[with]` line is
        printed, and the summary's `skipped` count includes it (rev 8 R5);
-     - **one non-`--print` end-to-end run** on the shim sandbox (the shim
-       `sudo` exits 1, so the apt step fails and the remaining steps must
-       still run, per §8.3's "following steps still run") — the run the
-       hostile-env case (below) uses.
+     - **one non-`--print` end-to-end run** on the shim sandbox — the run the
+       hostile-env case (above) uses. **In this sandbox the shim `id` reports
+       uid 0** (`id -u` → 0), so the script's "unless already root" branch
+       runs `apt-get` directly and `sudo` is never invoked; the "shim `sudo`
+       log is empty" assertion therefore still holds, and the run exercises
+       the apt lines without a root command (rev 23 K2).
    - A non-24.04 `os-release` (`ID=debian`) exits 1 with the unsupported
      message and runs nothing.
    - Specs that need a real `bash` guard with `findExecutable "bash"` and
