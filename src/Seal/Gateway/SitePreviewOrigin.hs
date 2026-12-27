@@ -33,6 +33,8 @@ module Seal.Gateway.SitePreviewOrigin
   , mintPreviewSite
   , resolvePreviewSite
   , previewOriginUrl
+  , previewOriginBaseUrl
+  , setPreviewOriginBase
   , previewOriginApp
   ) where
 
@@ -42,7 +44,8 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding (decodeUtf8)
 import Network.HTTP.Types.URI (urlEncode)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.IORef
+  ( IORef, atomicModifyIORef', newIORef, readIORef, writeIORef )
 import Network.HTTP.Types (methodGet, status404)
 import Network.Wai (Application, pathInfo, requestMethod, responseLBS)
 import Data.ByteString.Base64.URL qualified as B64Url
@@ -52,16 +55,24 @@ import Seal.Gateway.API
 import Seal.Gateway.SitePreview (sitePreviewOriginCsp)
 import Seal.Security.Crypto (getRandomBytes)
 
--- | The minted tokens, and the folder each one is pinned to.
+-- | The minted tokens and the folder each one is pinned to, plus the origin
+-- the listener actually bound to.
 --
--- In memory only: a token dies with the process, and re-minting after a
--- restart is a single POST. Persisting it would make a leaked URL a
--- permanent capability.
-newtype PreviewOriginHandle = PreviewOriginHandle (IORef (Map.Map Text FilePath))
+-- The tokens are in memory only: a token dies with the process, and
+-- re-minting after a restart is a single POST. Persisting them would make a
+-- leaked URL a permanent capability.
+--
+-- The base URL starts out unknown and is filled in once the listener has
+-- bound — the port is ephemeral, so nothing can know it before then. A mint
+-- before the listener binds is answered as "no preview origin", never as a
+-- URL that does not answer.
+data PreviewOriginHandle = PreviewOriginHandle
+  (IORef (Map.Map Text FilePath))
+  (IORef (Maybe Text))
 
--- | An empty token store.
+-- | An empty token store, with no origin bound yet.
 newPreviewOrigin :: IO PreviewOriginHandle
-newPreviewOrigin = PreviewOriginHandle <$> newIORef Map.empty
+newPreviewOrigin = PreviewOriginHandle <$> newIORef Map.empty <*> newIORef Nothing
 
 -- | Mint a token for one folder, and return it.
 --
@@ -70,7 +81,7 @@ newPreviewOrigin = PreviewOriginHandle <$> newIORef Map.empty
 -- on. Every mint is a fresh token: a second press of Preview site does not
 -- resurrect the first URL.
 mintPreviewSite :: PreviewOriginHandle -> FilePath -> IO Text
-mintPreviewSite (PreviewOriginHandle ref) root = do
+mintPreviewSite (PreviewOriginHandle ref _) root = do
   raw <- getRandomBytes 24
   let tok = decodeUtf8 (B64Url.encodeUnpadded raw)
   atomicModifyIORef' ref $ \m -> (Map.insert tok root m, ())
@@ -79,7 +90,17 @@ mintPreviewSite (PreviewOriginHandle ref) root = do
 -- | The folder a token was minted for, or 'Nothing' for a token that was
 -- never minted.
 resolvePreviewSite :: PreviewOriginHandle -> Text -> IO (Maybe FilePath)
-resolvePreviewSite (PreviewOriginHandle ref) tok = Map.lookup tok <$> readIORef ref
+resolvePreviewSite (PreviewOriginHandle ref _) tok = Map.lookup tok <$> readIORef ref
+
+-- | The origin the preview listener bound to, e.g. @http:\/\/localhost:18081@,
+-- or 'Nothing' before it has bound.
+previewOriginBaseUrl :: PreviewOriginHandle -> IO (Maybe Text)
+previewOriginBaseUrl (PreviewOriginHandle _ baseRef) = readIORef baseRef
+
+-- | Record the origin the preview listener bound to. Called once, by the
+-- listener, after the socket is listening.
+setPreviewOriginBase :: PreviewOriginHandle -> Text -> IO ()
+setPreviewOriginBase (PreviewOriginHandle _ baseRef) base = writeIORef baseRef (Just base)
 
 -- | The URL of one path inside a minted site: @\/s\/\<token>\/\<rel…>@, each
 -- relative segment percent-encoded on its own so a @\/@ inside a segment

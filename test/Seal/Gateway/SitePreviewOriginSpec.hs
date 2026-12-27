@@ -40,7 +40,8 @@ import Seal.Gateway.API (ApiDeps (..))
 import Seal.Gateway.Setup (stubSetupDeps)
 import Seal.Gateway.SitePreviewOrigin
   ( PreviewOriginHandle, mintPreviewSite, newPreviewOrigin
-  , previewOriginApp, previewOriginUrl, resolvePreviewSite )
+  , previewOriginApp, previewOriginUrl, resolvePreviewSite
+  , previewOriginBaseUrl, setPreviewOriginBase )
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (SessionRuntime (..))
@@ -234,6 +235,26 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
         _ <- mintPreviewSite h site
         resp <- runAppResp (previewOriginApp deps h) (mkGetReq [])
         responseStatus resp `shouldBe` status404
+
+  describe "the origin's base URL" $ do
+    it "is Nothing until the listener has bound" $ do
+      h <- newPreviewOrigin
+      base <- previewOriginBaseUrl h
+      base `shouldBe` Nothing
+
+    it "reports the base once it is set" $ do
+      h <- newPreviewOrigin
+      setPreviewOriginBase h "http://localhost:18081"
+      base <- previewOriginBaseUrl h
+      base `shouldBe` Just "http://localhost:18081"
+
+    it "keeps the minted tokens when the base is set" $
+      withSite $ \site _ -> do
+        h <- newPreviewOrigin
+        tok <- mintPreviewSite h site
+        setPreviewOriginBase h "http://localhost:18081"
+        resolved <- resolvePreviewSite h tok
+        resolved `shouldBe` Just site
 
   describe "previewOriginUrl" $ do
     it "is the token path, with each relative segment encoded on its own" $ do
