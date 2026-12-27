@@ -20,6 +20,7 @@ import Seal.Gateway.SitePreview
   , siteMessageCsp
   , siteMessagePage
   , sitePreviewCsp
+  , sitePreviewOriginCsp
   , siteRelPath
   )
 
@@ -182,6 +183,44 @@ spec = describe "Seal.Gateway.SitePreview" $ do
 
     it "never allows script" $
       csp `shouldNotSatisfy` T.isInfixOf "allow-scripts"
+
+  describe "sitePreviewOriginCsp — the preview origin's CSP" $ do
+    -- The second listener serves the site from its OWN origin (a different
+    -- port), so script may run there: it is not the gateway's origin.
+    let csp = sitePreviewOriginCsp
+        directives = T.splitOn "; " csp
+
+    it "is the pinned token list, in order" $
+      directives `shouldBe`
+        [ "sandbox allow-scripts allow-same-origin"
+        , "default-src 'none'"
+        , "script-src 'self' https:"
+        , "style-src 'self' 'unsafe-inline' https:"
+        , "img-src 'self' data: https:"
+        , "font-src 'self' https:"
+        , "connect-src 'self' https:"
+        , "form-action 'none'"
+        , "base-uri 'none'"
+        ]
+
+    it "lets the site run its own script and the script it loads" $
+      directives `shouldSatisfy` elem "script-src 'self' https:"
+
+    it "still refuses inline script (no unsafe-inline in script-src)" $ do
+      csp `shouldNotSatisfy` T.isInfixOf "script-src 'unsafe-inline'"
+      csp `shouldNotSatisfy` T.isInfixOf "script-src 'self' 'unsafe-inline'"
+
+    it "still refuses object, frame and worker sources" $ do
+      csp `shouldNotSatisfy` T.isInfixOf "object-src"
+      csp `shouldNotSatisfy` T.isInfixOf "frame-src"
+      csp `shouldNotSatisfy` T.isInfixOf "worker-src"
+      directives `shouldSatisfy` elem "default-src 'none'"
+
+    it "is a single header value (no newline)" $
+      csp `shouldNotSatisfy` T.isInfixOf "\n"
+
+    it "is a different literal from the gateway-origin one" $
+      csp `shouldNotBe` sitePreviewCsp
 
   describe "escapeHtml" $ do
     it "replaces & FIRST, so an escape's own & is not escaped again" $

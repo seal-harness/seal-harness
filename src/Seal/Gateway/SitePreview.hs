@@ -23,6 +23,7 @@ module Seal.Gateway.SitePreview
   , siteRelPath
   , siteMediaTypeFor
   , sitePreviewCsp
+  , sitePreviewOriginCsp
   , siteMessageCsp
   , escapeHtml
   , siteMessagePage
@@ -145,6 +146,10 @@ sitePreviewCsp = T.intercalate "; "
   , "form-action 'none'"
   , "base-uri 'none'"
   ]
+
+-- | RED STUB — the preview origin's CSP (to be written).
+sitePreviewOriginCsp :: Text
+sitePreviewOriginCsp = ""
 
 -- | The refusal page's @Content-Security-Policy@: the same sandbox, no
 -- fetches at all, and inline styles so Seal's own message is styled.
