@@ -1,10 +1,10 @@
 # Non-Nix developer path — Design
 
-**Status**: rev 21 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
+**Status**: rev 22 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H4, rev 21).
+security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -22,6 +22,15 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
 
+## Revision log — rev 21 → rev 22 (security round 6)
+
+| # | Finding | Bucket | Fix in rev 22 |
+|---|---|---|---|
+| J1 | The hostile-env case (rev 21 H4) needs a **real** Ubuntu run (it asserts the bootstrap `sh` arrived and both Node curls ran) while §10's Ubuntu bullet says `--print` only | IN SCOPE | §10: the Ubuntu sandbox has **two** run modes — the `--print` plan run (asserts the lines) and **one non-`--print` end-to-end run** (the shim `sudo` exits 1, so the apt step fails and the remaining steps must still run per §8.3's "following steps still run") — and the hostile-env case is pinned to the second |
+| J2 | Rev 21 H2 made three log rows stale (G3, F1, N2) — the same defect class H1/H5 closed | IN SCOPE (docs) | each annotated "superseded by rev 21 H2: the `sh` shim is a wrapper" |
+| J3 | Status line said "H1–H4, rev 21" for a five-row round | IN SCOPE (docs) | now H1–H5, J1–J4 |
+| J4 | The H4 case's "the textual pin (below)" points the wrong way (the pins are above), and "a second bare `curl` cannot slip through" is an overclaim | CONSTRAINT CORRECTION | "above" fixed; the pin is stated as: every line containing `curl` also contains `env -i` and `-q`, and the Node helper is the only `curl` in the Node step; the behavioural assertion is named as the real one |
+
 ## Revision log — rev 20 → rev 21 (security round 5)
 
 | # | Finding | Bucket | Fix in rev 21 |
@@ -38,15 +47,13 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H
 |---|---|---|---|
 | G1 | F3 closed only the curlrc half: `curl` is **left of the `env -i` pipe**, so `https_proxy`/`HTTPS_PROXY`/`all_proxy` and `CURL_CA_BUNDLE`/`SSL_CERT_FILE`/`SSL_CERT_DIR` still redirect the fetch or substitute the trust store — and the GHCup bootstrap has no checksum, so arbitrary bytes reach `sh` as the user (the Node tarball's SHASUMS256 comes down the same substituted session) | IN SCOPE | **both curls run under `env -i` too**: `env -i PATH="$PATH" HOME="$HOME" curl -q --proto '=https' --tlsv1.2 -sSf <url> \| env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh`; the Node fetch the same shape. `-q` stays (env -i alone still reads `$HOME/.curlrc`). §10 pins the `env -i` on the curl textually and adds a sandboxed case that exports `https_proxy` and `SSL_CERT_FILE` and asserts the fetch runs without them |
 | G2 | The F2 narrowing did not reach §8.5 ("strips the whole inherited environment") or the N1 log row ("no inherited variable at all"); §8.3 said "every inherited variable is gone … the caller's PATH is deliberately passed through" in one breath; and the consequence of passing PATH on is unstated | IN SCOPE | §8.5 and N1 reworded to the narrowed claim; §8.3's sentence rewritten; it now names the residual: the bootstrap resolves its own `curl`/`sh`/`tar`/`mkdir` from the developer's `PATH`, so a `PATH` with a writable or `.` entry is a hijack surface — the one thing `env -i` does not buy |
-| G3 | Test design: the shim list is presented as complete but is not (`ln` needed for the Node symlinks; the two-field match needs no awk/cut/tr), the F1 justification "so the `curl \| sh` pipe cannot escape to a real shell" is wrong (the shim `sh` *is* a real shell — containment is from PATH), and it is unstated whether shim `sh` logs its argv | IN SCOPE | §10: shim set gains `ln`; states the two-field match uses `grep`/`sed` only; the `sh` shim is `/bin/sh` copied in and **logs its argv** so a case can assert the pipe was exercised; containment is stated as PATH-derived |
-| G4 | Two rev-19 log claims were false: the F5 row said S1/S2 point forward to N1 (they do not), and the F3 row said §8.5 names the hazard (it does not) | IN SCOPE (docs) | S1/S2 rows annotated "superseded by rev 18 N1 (`env -i`)"; §8.5 now names the curlrc/proxy/CA hazard (`-q` plus `env -i` on the curl) |
+| G3 | Test design: the shim list is presented as complete but is not (`ln` needed for the Node symlinks; the two-field match needs no awk/cut/tr), the F1 justification "so the `curl \| sh` pipe cannot escape to a real shell" is wrong (the shim `sh` *is* a real shell — containment is from PATH), and it is unstated whether shim `sh` logs its argv | IN SCOPE | §10: shim set gains `ln`; states the two-field match uses `grep`/`sed` only; the `sh` shim is `/bin/sh` copied in and **logs its argv** so a case can assert the pipe was exercised; containment is stated as PATH-derived | **Superseded by rev 21 H2: the `sh` shim is a wrapper (log then `exec /bin/sh "$@"`) — not a copy or a symlink** || G4 | Two rev-19 log claims were false: the F5 row said S1/S2 point forward to N1 (they do not), and the F3 row said §8.5 names the hazard (it does not) | IN SCOPE (docs) | S1/S2 rows annotated "superseded by rev 18 N1 (`env -i`)"; §8.5 now names the curlrc/proxy/CA hazard (`-q` plus `env -i` on the curl) |
 
 ## Revision log — rev 18 → rev 19 (security round 3)
 
 | # | Finding | Bucket | Fix in rev 19 |
 |---|---|---|---|
-| F1 | The shim-only PATH omits `mktemp`/`grep`/`sed`/`basename` the script itself needs, so the sandboxed cases are unrunnable as written | IN SCOPE | §10: the shim set is stated as **the policy commands plus the coreutils the script calls** — `mktemp`, `grep`, `sed`, `basename`, `mkdir`, `mv`, `rm`, `cat` — and the `sh` symlink points at the sandbox's own shell (`/bin/sh` copied in), so the `curl \| sh` pipe cannot escape to a real shell either |
-| F2 | `env -i PATH="$PATH"` reinstates the caller's PATH — "hermetic by construction" overstates | CONSTRAINT CORRECTION | the claim is narrowed: `env -i` strips every inherited **variable**; the caller's `PATH` is deliberately passed through (the bootstrap needs `curl`/`sh`/`tar`) and that is stated as the one inherited thing |
+| F1 | The shim-only PATH omits `mktemp`/`grep`/`sed`/`basename` the script itself needs, so the sandboxed cases are unrunnable as written | IN SCOPE | §10: the shim set is stated as **the policy commands plus the coreutils the script calls** — `mktemp`, `grep`, `sed`, `basename`, `mkdir`, `mv`, `rm`, `cat` — and the `sh` symlink points at the sandbox's own shell (`/bin/sh` copied in), so the `curl \| sh` pipe cannot escape to a real shell either | **Superseded by rev 21 H2: the `sh` shim is a wrapper (log then `exec /bin/sh "$@"`) — not a copy or a symlink** || F2 | `env -i PATH="$PATH"` reinstates the caller's PATH — "hermetic by construction" overstates | CONSTRAINT CORRECTION | the claim is narrowed: `env -i` strips every inherited **variable**; the caller's `PATH` is deliberately passed through (the bootstrap needs `curl`/`sh`/`tar`) and that is stated as the one inherited thing |
 | F3 | `~/.curlrc` / `CURL_HOME` / `XDG_CONFIG_HOME` defeat both HTTPS fetches: `curl` sits left of the `env -i` pipe and reads the developer's config (a `proxy =` or `insecure` line), and `--proto`/`--tlsv1.2` do not defeat them | IN SCOPE | both curl invocations gain **`-q` as the first argument** (`curl -q --proto '=https' …`), which disables curlrc; §8.5 names the hazard. Applies to the GHCup bootstrap (§8.3) and the Node tarball (§8.3) |
 | F4 | The N4 log row claims var-indirection coverage §10 does not provide | IN SCOPE (docs) | N4's row reworded: `tee -a` is pinned; var-indirection is not covered textually — the behavioural assertion is the gate |
 | F5 | Status line still said rev 17 | IN SCOPE (docs) | fixed above; S1/S2 rows point forward to N1 for the `env -i` rule. **(Annotation later: the forward pointers landed in rev 20 G4, as "Superseded by rev 18 N1")** |
@@ -56,8 +63,7 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H
 | # | Finding | Bucket | Fix in rev 18 |
 |---|---|---|---|
 | N1 | The rev 17 claim "no inherited `BOOTSTRAP_HASKELL_*` / `GHCUP_*` can redirect it" is unenforceable by a four-name deny-list (any other upstream switch sails through), and `GHCUP_USE_XDG_DIRS` was listed twice | IN SCOPE | the bootstrap becomes **hermetic**: `curl … \| env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh` — no inherited variable at all, so no deny-list to maintain. §8.3 and §8.5 state this; the claim is narrowed to what `env -i` guarantees. **Narrowed by rev 20 G2: the caller's `PATH` is inherited; `env -i` strips variables only** |
-| N2 | The shim `PATH` tail "`/bin`, not `/usr/bin`" is a false containment premise on Ubuntu 24.04: `/bin` is a symlink to `/usr/bin` (merged-`/usr`) | IN SCOPE | §10: a `sh` symlink goes **in the shim directory** and `/bin` is dropped from `PATH` — the sandboxed `PATH` is the shim dir alone. Stated that on Ubuntu 24.04 `/bin` resolves to `/usr/bin`, so a `/bin` tail would be `/usr/bin` |
-| N3 | Assertion 2 forbids `nix` and `$(NIX)` on a recipe line but not `${NIX}` / `$NIX` / bare `NIX`, which make expands from the environment | IN SCOPE | §4 assertion 2 also rejects `${NIX}`, `$NIX` and `NIX` as a whole identifier on a non-exempt recipe line |
+| N2 | The shim `PATH` tail "`/bin`, not `/usr/bin`" is a false containment premise on Ubuntu 24.04: `/bin` is a symlink to `/usr/bin` (merged-`/usr`) | IN SCOPE | §10: a `sh` symlink goes **in the shim directory** and `/bin` is dropped from `PATH` — the sandboxed `PATH` is the shim dir alone. Stated that on Ubuntu 24.04 `/bin` resolves to `/usr/bin`, so a `/bin` tail would be `/usr/bin` | **Superseded by rev 21 H2: the `sh` shim is a wrapper (log then `exec /bin/sh "$@"`) — not a copy or a symlink** || N3 | Assertion 2 forbids `nix` and `$(NIX)` on a recipe line but not `${NIX}` / `$NIX` / bare `NIX`, which make expands from the environment | IN SCOPE | §4 assertion 2 also rejects `${NIX}`, `$NIX` and `NIX` as a whole identifier on a non-exempt recipe line |
 | N4 | The textual rc pin does not cover `tee -a` or a var-indirected target; it is only safe because the behavioural assertion is the real one | CONSTRAINT CORRECTION | §10 keeps that ordering explicit and adds `tee -a` to the textual pin's list; var-indirection is **not** covered textually — the behavioural check (no rc file in the temp `$HOME`) stays the gate |
 | N5 | Bookkeeping: status line said "security (S1–S10)" while the log covered S1–S12; the rev 17 log said "the hash is in the commit message" — no commit can name itself | IN SCOPE | status line now S1–S12/N1–N4; the sentence says the commit is on the branch and the PR names it |
 
@@ -1037,17 +1043,22 @@ separate GHC or cabal install" sentence are read *before* "Development").
        call with `https_proxy` and `SSL_CERT_FILE` unset (`env -i` reached
        each) — the GHCup bootstrap **and both Node fetches** (tarball and
        `SHASUMS256.txt`) — and the shim `sh` log shows the bootstrap arrived.
-       The Node fetch goes through one `env -i … curl -q` helper so the
-       textual pin (below) matches it once and a second bare `curl` cannot
-       slip through;
+       The Node fetch goes through one `env -i … curl -q` helper; the pin
+       (above) requires **every** line containing `curl` to also contain
+       `env -i` and `-q`, and the behavioural side (the shim dir is the whole
+       `PATH`) is the real guard against a bare `curl`;
      - `--with engram` prints a `[note]` and exits 0.
    - The Ubuntu path is exercised with `SEAL_SETUP_OS_RELEASE` pointing at a
      temp file (`ID=ubuntu`, `VERSION_ID="24.04"`) and the shimmed
-     `apt-get`/`curl`/`ghcup`/`npm` — `--print` only (nothing installs):
-     asserts the `apt-get install` line, the GHCup line, the
-     `cabal install hlint-3.10` line, and that `--with ollama` prints the
-     `[note]` rather than running anything, no `[with]` line is printed, and
-     the summary's `skipped` count includes it (rev 8 R5).
+     `apt-get`/`curl`/`ghcup`/`npm`, in **two run modes** (rev 22 J1):
+     - the **`--print`** run: asserts the `apt-get install` line, the GHCup
+       line, the `cabal install hlint-3.10` line, and that `--with ollama`
+       prints the `[note]` rather than running anything, no `[with]` line is
+       printed, and the summary's `skipped` count includes it (rev 8 R5);
+     - **one non-`--print` end-to-end run** on the shim sandbox (the shim
+       `sudo` exits 1, so the apt step fails and the remaining steps must
+       still run, per §8.3's "following steps still run") — the run the
+       hostile-env case (below) uses.
    - A non-24.04 `os-release` (`ID=debian`) exits 1 with the unsupported
      message and runs nothing.
    - Specs that need a real `bash` guard with `findExecutable "bash"` and
