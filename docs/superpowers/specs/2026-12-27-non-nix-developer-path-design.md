@@ -1,10 +1,10 @@
 # Non-Nix developer path — Design
 
-**Status**: rev 17 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
+**Status**: rev 19 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S12, rev 17; N1–N4, rev 18).
+security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -22,6 +22,16 @@ security (S1–S12, rev 17; N1–N4, rev 18).
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
 
+## Revision log — rev 18 → rev 19 (security round 3)
+
+| # | Finding | Bucket | Fix in rev 19 |
+|---|---|---|---|
+| F1 | The shim-only PATH omits `mktemp`/`grep`/`sed`/`basename` the script itself needs, so the sandboxed cases are unrunnable as written | IN SCOPE | §10: the shim set is stated as **the policy commands plus the coreutils the script calls** — `mktemp`, `grep`, `sed`, `basename`, `mkdir`, `mv`, `rm`, `cat` — and the `sh` symlink points at the sandbox's own shell (`/bin/sh` copied in), so the `curl \| sh` pipe cannot escape to a real shell either |
+| F2 | `env -i PATH="$PATH"` reinstates the caller's PATH — "hermetic by construction" overstates | CONSTRAINT CORRECTION | the claim is narrowed: `env -i` strips every inherited **variable**; the caller's `PATH` is deliberately passed through (the bootstrap needs `curl`/`sh`/`tar`) and that is stated as the one inherited thing |
+| F3 | `~/.curlrc` / `CURL_HOME` / `XDG_CONFIG_HOME` defeat both HTTPS fetches: `curl` sits left of the `env -i` pipe and reads the developer's config (a `proxy =` or `insecure` line), and `--proto`/`--tlsv1.2` do not defeat them | IN SCOPE | both curl invocations gain **`-q` as the first argument** (`curl -q --proto '=https' …`), which disables curlrc; §8.5 names the hazard. Applies to the GHCup bootstrap (§8.3) and the Node tarball (§8.3) |
+| F4 | The N4 log row claims var-indirection coverage §10 does not provide | IN SCOPE (docs) | N4's row reworded: `tee -a` is pinned; var-indirection is not covered textually — the behavioural assertion is the gate |
+| F5 | Status line still said rev 17 | IN SCOPE (docs) | fixed above; S1/S2 rows point forward to N1 for the `env -i` rule |
+
 ## Revision log — rev 17 → rev 18 (security round 2)
 
 | # | Finding | Bucket | Fix in rev 18 |
@@ -29,7 +39,7 @@ security (S1–S12, rev 17; N1–N4, rev 18).
 | N1 | The rev 17 claim "no inherited `BOOTSTRAP_HASKELL_*` / `GHCUP_*` can redirect it" is unenforceable by a four-name deny-list (any other upstream switch sails through), and `GHCUP_USE_XDG_DIRS` was listed twice | IN SCOPE | the bootstrap becomes **hermetic**: `curl … \| env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh` — no inherited variable at all, so no deny-list to maintain. §8.3 and §8.5 state this; the claim is narrowed to what `env -i` guarantees |
 | N2 | The shim `PATH` tail "`/bin`, not `/usr/bin`" is a false containment premise on Ubuntu 24.04: `/bin` is a symlink to `/usr/bin` (merged-`/usr`) | IN SCOPE | §10: a `sh` symlink goes **in the shim directory** and `/bin` is dropped from `PATH` — the sandboxed `PATH` is the shim dir alone. Stated that on Ubuntu 24.04 `/bin` resolves to `/usr/bin`, so a `/bin` tail would be `/usr/bin` |
 | N3 | Assertion 2 forbids `nix` and `$(NIX)` on a recipe line but not `${NIX}` / `$NIX` / bare `NIX`, which make expands from the environment | IN SCOPE | §4 assertion 2 also rejects `${NIX}`, `$NIX` and `NIX` as a whole identifier on a non-exempt recipe line |
-| N4 | The textual rc pin does not cover `tee -a` or a var-indirected target; it is only safe because the behavioural assertion is the real one | CONSTRAINT CORRECTION | §10 keeps that ordering explicit and adds `tee -a` to the textual pin's list; the behavioural check (no rc file in the temp `$HOME`) stays the gate |
+| N4 | The textual rc pin does not cover `tee -a` or a var-indirected target; it is only safe because the behavioural assertion is the real one | CONSTRAINT CORRECTION | §10 keeps that ordering explicit and adds `tee -a` to the textual pin's list; var-indirection is **not** covered textually — the behavioural check (no rc file in the temp `$HOME`) stays the gate |
 | N5 | Bookkeeping: status line said "security (S1–S10)" while the log covered S1–S12; the rev 17 log said "the hash is in the commit message" — no commit can name itself | IN SCOPE | status line now S1–S12/N1–N4; the sentence says the commit is on the branch and the PR names it |
 
 ## Revision log — rev 16 → rev 17 (security round 1)
@@ -571,7 +581,7 @@ would not be found either.
 | GHC 9.12 | (`command -v ghc` **or** `"$(brew --prefix ghc@9.12)"/bin/ghc`) **and** its version is 9.12.x | `brew install ghc@9.12` | GHCup: `ghcup install ghc 9.12.5 --set` |
 | cabal | `command -v cabal` | `brew install cabal-install` | GHCup: `ghcup install cabal recommended --set` |
 | hlint | 3.10.x at the script's install dir (`$HOME/.local/bin/hlint` macOS / `$HOME/.ghcup/bin/hlint` Ubuntu) → `[skip]`; else any `hlint` on PATH reporting 3.10.x → `[skip]`; else **install 3.10** (a different hlint on PATH does not stop it — the exports put the install dir first; rev 13 D1) | `cabal install hlint-3.10 --installdir="$HOME/.local/bin" --install-method=copy --overwrite-policy=always` | same `cabal install hlint-3.10 …` into `~/.ghcup/bin` |
-| Node (≥26, or ≥24.15, or ≥22.22) | `node -v` parsed against that range | `brew install node` | official tarball from `latest-v26.x`, SHA256 against `SHASUMS256.txt`, unpacked into a fresh `mktemp -d`, then moved to `~/.local/lib/node`; symlinks in `~/.local/bin` — fetch with `curl -fsSL --proto '=https' --tlsv1.2`, checksum line an **exact two-field match** on the tarball's file name (exactly one line must match) (rev 17 S3) |
+| Node (≥26, or ≥24.15, or ≥22.22) | `node -v` parsed against that range | `brew install node` | official tarball from `latest-v26.x`, SHA256 against `SHASUMS256.txt`, unpacked into a fresh `mktemp -d`, then moved to `~/.local/lib/node`; symlinks in `~/.local/bin` — fetch with `curl -q -fsSL --proto '=https' --tlsv1.2` (`-q` first: disables the developer's `~/.curlrc`, which could otherwise set a `proxy` or `insecure`; rev 19 F3), checksum line an **exact two-field match** on the tarball's file name (exactly one line must match) (rev 17 S3) |
 | `age` | `command -v age` | `brew install age` | `apt-get install -y age` |
 | `openssl` | `command -v openssl` | `brew install openssl@3` (macOS's `/usr/bin/openssl` LibreSSL satisfies the probe → usually skipped) | `apt-get install -y openssl` |
 | `ripgrep` | `command -v rg` | `brew install ripgrep` | `apt-get install -y ripgrep` |
@@ -645,12 +655,17 @@ Notes:
 - `openssh` is not installed on macOS (the OS ships `ssh`/`ssh-keygen`/`sshd`).
 - apt runs as `sudo apt-get` unless already root (`id -u` = 0).
 - GHCup bootstrap only when `~/.ghcup/bin/ghcup` is missing:
-  `curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh`
+  `curl -q --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | env -i PATH="$PATH" HOME="$HOME" BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh`
   then `ghcup install ghc 9.12.5 --set`, `ghcup install cabal recommended --set`,
   `cabal update`, `cabal install hlint-3.10 --installdir="$HOME/.ghcup/bin" --install-method=copy --overwrite-policy=always`.
   **The bootstrap runs under `env -i`** (rev 18 N1): `PATH` and `HOME` are all
-  it inherits, plus the two flags the script sets. That is hermetic by
-  construction — there is no deny-list to maintain.
+  it inherits, plus the two flags the script sets. Every inherited **variable**
+  is gone, so there is no deny-list to maintain; the caller's `PATH` is
+  deliberately passed through — the bootstrap needs `curl`, `sh`, `tar` — and
+  that is the one inherited thing (rev 19 F2). The `curl` on the left of the
+  pipe carries **`-q`** first (rev 19 F3), which disables the developer's
+  `~/.curlrc` / `CURL_HOME` — a `proxy` or `insecure` line there would
+  otherwise redirect or weaken the fetch.
   Why it matters (rev 17 S1): the upstream bootstrap honours
   `BOOTSTRAP_HASKELL_ADJUST_BASHRC` from the environment — if a developer has
   it exported, `ask_bashrc` returns 1 and `adjust_bashrc` appends to
@@ -920,13 +935,16 @@ separate GHC or cabal install" sentence are read *before* "Development").
      case, which no text pin can see).
    - **sandboxed runs** with a shim `PATH`: fake `uname`, `brew`, `apt-get`,
      `id`, `cabal`, `curl`, `node`, `ghcup`, `npm`, `sudo`, `tar`, `shasum`,
-     `sha256sum` binaries that log their argv into a temp file, **plus a `sh`
-     symlink inside the shim directory**. Every sandboxed run gets
+     `sha256sum` binaries that log their argv into a temp file, **plus the
+     coreutils the script itself calls** (`mktemp`, `grep`, `sed`, `basename`,
+     `mkdir`, `mv`, `rm`, `cat`) and a `sh` symlink pointing at the sandbox's
+     own shell (rev 19 F1). Every sandboxed run gets
      **`HOME="$(mktemp -d)"`** and a `PATH` of **the shim directory alone**
      (rev 18 N2: `/bin` is a symlink to `/usr/bin` on Ubuntu 24.04 — merged
      `/usr` — so a `/bin` tail is `/usr/bin`, which holds the real `sudo`,
-     `curl`, `tar`, `shasum`; the `sh` symlink is what makes the shim dir
-     self-sufficient) — the script writes
+     `curl`, `tar`, `shasum`; the shim dir must therefore carry everything the
+     script and the piped `sh` need, which is why the coreutils are named) —
+     the script writes
      `$HOME/.ghcup`, `$HOME/.local` and `$HOME/.cabal`, so a missed shim must
      land in the temp dir, never the developer's home (rev 5 C6). The shim
      `sudo` logs and **exits 1 unconditionally** (even in `--print`), so a
