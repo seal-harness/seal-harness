@@ -1,10 +1,10 @@
 # Non-Nix developer path — Design
 
-**Status**: rev 30 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
+**Status**: rev 31 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24; M1–M2, rev 25; M3–M5, rev 26; M6–M7, rev 27; M8–M9, rev 28; M10, rev 29; M11–M12, rev 30 (plan-review gate round 4)).
+security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24; M1–M2, rev 25; M3–M5, rev 26; M6–M7, rev 27; M8–M9, rev 28; M10, rev 29; M11–M12, rev 30; M13–M15, rev 31 (plan-review gate round 6)).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -21,6 +21,14 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H
 | 6 | §12 says "`PLAYWRIGHT_BROWSERS_PATH` is set in the shell"; the flake's export is gated off x86_64-darwin (`flake.nix:158-164`) | IN SCOPE | §12 risk row corrected: on x86_64-darwin the shell sets no browser path, so the preflight correctly reports missing browsers there |
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
+
+## Revision log — rev 30 → rev 31 (plan-review gate round 6)
+
+| # | Finding | Bucket | Fix in rev 31 |
+|---|---|---|---|
+| M13 | macOS `$HOME/.local/bin` is residue of the dropped hlint pin: nothing installs there on macOS now (hlint is `brew install hlint`, cabal is `brew install cabal-install`), yet the PATH prepend and the printed export block still name it | IN SCOPE | §8.3 prepend: macOS is `"$(brew --prefix ghc@9.12)"/bin` only; §8.4 export bullets/samples drop the macOS `~/.local/bin` line. Ubuntu keeps `~/.local/bin` (the Node tarball's symlinks) |
+| M14 | `[cabal]` is a dead tag once the hlint pin is gone (nothing produces it); the old-GHC case still says `[ghcup]`/`[cabal]` | IN SCOPE | the closed vocabulary drops `[cabal]`; the old-GHC case is `[brew] ghc@9.12` on macOS, `[ghcup] ghc` on Ubuntu; the Ubuntu sample's hlint line is `[apt] hlint  apt-get install -y hlint` |
+| M15 | the skip-reason rationale cited `$HOME/.local/bin/hlint`, no longer an install target | IN SCOPE | reworded: false for the keg-only GHC (found through `brew --prefix`, not on `PATH`) |
 
 ## Revision log — rev 29 → rev 30 (plan-review gate round 4, continued)
 
@@ -617,9 +625,10 @@ an empty `/var/lib/apt/lists`, so the first `apt-get install` would fail with
 On macOS there is no equivalent step (`brew` refreshes its own index).
 
 **Both branches prepend their tool directories to the script's own `PATH`**:
-macOS `"$(brew --prefix ghc@9.12)"/bin` and `$HOME/.local/bin`; Ubuntu
-`$HOME/.ghcup/bin` and `$HOME/.local/bin`. The keg-only GHC is found by the
-probe through it (`brew --prefix`), and on Ubuntu the GHCup-installed
+macOS `"$(brew --prefix ghc@9.12)"/bin` only (rev 31 M13 — nothing installs into
+`$HOME/.local/bin` on macOS now); Ubuntu `$HOME/.ghcup/bin` and
+`$HOME/.local/bin` (the Node tarball's symlinks). The keg-only GHC is found by
+the probe through it (`brew --prefix`), and on Ubuntu the GHCup-installed
 `ghc`/`cabal` must be on the script's own PATH to be probed.
 
 | Tool | Probe | macOS (Homebrew) | Ubuntu 24.04 |
@@ -727,8 +736,9 @@ uncoloured. (`> plan.txt` would capture nothing: stdout is not used.) For a
 copy on screen and in a file: `2>&1 | tee plan.txt`.
 
 **Tag vocabulary (closed list)**: `[skip]`, `[brew]`, `[apt]`, `[ghcup]`,
-`[cabal]`, `[node]`, `[npm]`, `[with]`, `[note]`, `[fail]`, and `[would]` in
-`--print` mode.
+`[node]`, `[npm]`, `[with]`, `[note]`, `[fail]`, and `[would]` in `--print`
+mode. (`[cabal]` was dropped in rev 31 M14: with the hlint pin gone no step is
+a `cabal install`.)
 
 **One line per step**: tag, tool name (padded to a column), and the reason or
 the command. `[note]` is an **annotation line**, not a step: it is printed
@@ -737,7 +747,7 @@ one-line-per-step rule and from every count. A tool that is never installed gets
 no step line — one `[note]` at the end of the listing stands in for it.
 
 **Counting rule.** Only step lines count. `[fail]` → `failed`; `[skip]` →
-`skipped`; `[brew]`, `[apt]`, `[ghcup]`, `[cabal]`, `[node]`, `[npm]`, `[with]`
+`skipped`; `[brew]`, `[apt]`, `[ghcup]`, `[node]`, `[npm]`, `[with]`
 → `installed`. `[note]` and `[would]` never count — **with one exception**: a
 `--with` request answered by a `[note]` (Ollama on Ubuntu; `engram`/`codegraph`
 on either platform — requested, not installed) counts as one `skipped`, and no
@@ -747,17 +757,16 @@ install -g agent-browser`). Node is tagged `[node]` on both platforms, not
 `[brew]`/`[apt]` — the tag names the tool for the steps where the mechanism
 differs.
 
-**Skip reason** (rev 7 D9): `found <what> at <path>` — never "already on PATH",
-which is false for the keg-only GHC and for `$HOME/.local/bin/hlint`. E.g.
+**Skip reason** (rev 7 D9, rev 31 M15): `found <what> at <path>` — never
+"already on PATH", which is false for the keg-only GHC (found through
+`brew --prefix`, not on `PATH`). E.g.
 `[skip]  ghc@9.12  found ghc 9.12.5 at /opt/homebrew/opt/ghc@9.12/bin/ghc`.
 
 **Step command output is streamed to stderr as it runs** (no capture file), so a
 failure line says "see the output above".
 
 macOS sample (elided — `...` marks omitted steps; **illustrative**: the form is
-pinned, not the totals, and it shows the case where all three export lines
-print — each directory exists, is not on `PATH0`, and the npm prefix's bin is not
-one of the two above):
+pinned, not the totals, and it shows the case where both export lines print):
 
 ```
 [skip]  jq           found jq at /opt/homebrew/bin/jq
@@ -824,8 +833,8 @@ is keg-only so it is always worth printing.
   the script mutates its own `PATH` — the branches prepend their tool
   directories to run `ghcup`/`cabal`/`ghc` in the same invocation, so a live
   check would find them already there and print nothing):
-  - macOS: `$HOME/.local/bin` first, then `$(brew --prefix ghc@9.12)/bin`
-    (keg-only — without it `ghc` is not found);
+  - macOS: `$(brew --prefix ghc@9.12)/bin` (keg-only — without it `ghc` is not
+    found);
   - Ubuntu: `$HOME/.ghcup/bin`, then `$HOME/.local/bin` (Node) when not on
     `PATH0`;
   - both: `$(npm prefix -g)/bin` when that directory exists, is not on `PATH0`,
@@ -1034,8 +1043,9 @@ separate GHC or cabal install" sentence are read *before* "Development").
        `ghc` on PATH → the GHC step is `[skip]`, and `brew install ghc@9.12`
        is not logged;
      - **an old GHC** (rev 3 finding 3): shim `ghc --numeric-version` → 9.4.7 →
-       a `[note]` line names it as too old, the step is `[ghcup]`/`[cabal]`
-       (never `[skip]`), and the summary's `skipped` count excludes it;
+       a `[note]` line names it as too old; the step is `[brew] ghc@9.12` on
+       macOS and `[ghcup] ghc` on Ubuntu (never `[skip]`), and the summary's
+       `skipped` count excludes it;
      - **hlint present** (rev 30 M11): stub `hlint --version` → `HLint v3.11`
        → `[skip]` with `found hlint 3.11 at <path>` plus the skew `[note]`;
        a 3.10 stub → `[skip]` with no `[note]`;

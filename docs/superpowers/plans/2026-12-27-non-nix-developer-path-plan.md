@@ -1,10 +1,10 @@
-# Non-Nix developer path — Implementation Plan (rev 10)
+# Non-Nix developer path — Implementation Plan (rev 11)
 
 **Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 30, Design Review Gate PASSED 5/5)
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
-**Gate status**: rev 10 — rounds 1–5 of the Plan Review Gate; round 5 findings (feasibility) addressed.
+**Gate status**: rev 11 — rounds 1–6 of the Plan Review Gate; round 6 findings (hlint-pin residue) addressed.
 
 ## Round 4 findings → rev 7
 
@@ -205,7 +205,7 @@ Precondition: `make frontend-install`.
    (`${SEAL_SETUP_OS_RELEASE:-/etc/os-release}`, parsed with grep/sed, never
    `source`; the header says SEAL_SETUP_OS_RELEASE is a test-only seam); the
    pinned unsupported message (detected value, nothing changed, two URLs),
-   exit 1; output to stderr, tags `[skip] [brew] [apt] [ghcup] [cabal] [node]
+   exit 1; output to stderr, tags `[skip] [brew] [apt] [ghcup] [node]
    [npm] [with] [note] [fail] [would]`, the counting rule, `found <what> at
    <path>`, summary lines (`Installed N, skipped M, failed K.`; `--print`
    `Dry run — nothing was installed. skipped N.`), the `Failed:` block.
@@ -225,8 +225,7 @@ Precondition: `make frontend-install`.
 ## WU-5b — macOS branch
 
 **Files**: `scripts/setup-dev.sh`, `SetupDevSpec.hs`.
-Steps: prepend `$(brew --prefix ghc@9.12)/bin` and `$HOME/.local/bin` to its
-own PATH; the **brew install rows of design §8.3** —
+Steps: prepend `$(brew --prefix ghc@9.12)/bin` to its own PATH (macOS `$HOME/.local/bin` dropped — rev 31 M13, nothing installs there now); the **brew install rows of design §8.3** —
 `brew install git`, `ghc@9.12`, `cabal-install`, `hlint`, `node`, `age`,
 `openssl@3`, `ripgrep`, `tmux`, `jq`, `sqlite`, `qrencode`, `gh` (each emitted
 only when its probe misses); probes (keg-only GHC probe, version 9.12.x;
@@ -260,7 +259,7 @@ Shim set (design rev 26 M4, rev 7 R4-7/R4-8, rev 9):
 Cases: `--print` darwin asserting at least `brew install ghc@9.12` and
 `brew install node` appear in the `[would]` lines; idempotent second run;
 stateful second run; keg-only GHC probe; old GHC (`[note]` +
-`[ghcup]`/`[cabal]` step, not counted skipped); hlint present (3.11 stub → `[skip]` + skew `[note]`; 3.10 stub → `[skip]`, no `[note]`); failing
+`[brew] ghc@9.12` step on macOS, not counted skipped); hlint present (3.11 stub → `[skip]` + skew `[note]`; 3.10 stub → `[skip]`, no `[note]`); failing
 brew; missing brew; **`--with
 agent-browser` darwin: `brew install agent-browser` then `agent-browser
 install` logged**; `--with ollama` darwin.
@@ -309,8 +308,10 @@ Close: cases RED, then `make check`, commit.
 + install); `engram`, `codegraph` (`[note]`); closing notes (ghcid,
 age-plugin-yubikey, engram, codegraph, agr, ollama on Ubuntu); export block
 from `PATH0` (order-independent since the hlint pin was dropped — no `# keep …
-first` comment), npm-prefix line only when it exists, is not on `PATH0`, and
-is not already listed; printed in `--print` too.
+first` comment): macOS `$(brew --prefix ghc@9.12)/bin` only (no `~/.local/bin`
+line), Ubuntu `$HOME/.ghcup/bin` then `$HOME/.local/bin`; npm-prefix line only
+when it exists, is not on `PATH0`, and is not already listed; printed in
+`--print` too.
 Cases: `--with ollama` (both platforms), `--with engram`, `--with nope` empty
 log, **the rc-file textual pin** (no line contains `>` or `>>` or `sed -i` or
 `tee -a` together with `bashrc`/`zshrc`/`profile`/`bash_profile`) plus the
