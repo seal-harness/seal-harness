@@ -75,7 +75,7 @@ import Seal.Agent.Runtime.Delegation.Worker
 import Seal.Agent.Runtime.Registry (hasRunningChildren)
 import Seal.Agent.ContextChoice
   ( ChoiceAnswer (..), noPersonTurn )
-import Seal.Channel.Caps (ChannelCaps (..))
+import Seal.Channel.Caps (ChannelCaps (..), opcodeCaps)
 import Seal.Command.Provider (ProviderRuntime (..), resolveDefProvider)
 import Seal.Config.File
   ( RuntimeConfig, defaultRetrievalMaxScanBytes, defaultMaxTurns, loadRuntimeConfig
@@ -962,9 +962,12 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
             pure $ case r of
               Right res | not (orIsError res) -> childSessionOf (orRecorded res)
               _ -> Nothing)
+      -- The registry gets the opcode-neutralised caps: an opcode (ASK_HUMAN,
+      -- SECRET_MANAGE, …) must not be able to ask the context-window choice,
+      -- write its notice, or perform its handoff.
       isaReg = buildSessionRegistry (tdVault td) paths cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                  (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
-                 (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand
+                 (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) (opcodeCaps askAwareCaps) onDemand
   itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
   let onEntry = broadcastNewEntries (tdBroker td) paths sid (modelText model) (smCreatedAt meta')
       env = (mkSessionAgentEnv TurnEnv
@@ -1597,7 +1600,7 @@ callDispatcher td caps sid channelLabel callOpName val = do
           }
         isaReg = buildSessionRegistry (tdVault td) (tdPaths td) cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                    (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
-                   (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) caps onDemand
+                   (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) (opcodeCaps caps) onDemand
     itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
     callAbortFlag <- lookupOrCreateAbortFlag (tdAbortReg td) sid
     (res, mRanOn) <- runApp appEnv (dispatchOn isaReg tHandle localBackend uioEnv (either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg) callAbortFlag Nothing callOpName val)
