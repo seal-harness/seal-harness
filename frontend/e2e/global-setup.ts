@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -23,10 +23,12 @@ export default function globalSetup(): void {
     if (!existsSync(process.env.SEAL_BIN)) throw new Error(`SEAL_BIN=${process.env.SEAL_BIN} does not exist`)
     return
   }
-  // Inside the Nix shell cabal is on PATH; outside, go through it.
+  // Probe for cabal on PATH (it is there inside the Nix shell, and for a
+  // developer who installed it directly); when there is none, go through nix.
+  const useNix = spawnSync('cabal', ['--version'], { cwd: workspace, stdio: 'ignore' }).status !== 0
   const cabal = (args: string[], output: 'pipe' | 'inherit') => execFileSync(
-    process.env.IN_NIX_SHELL ? 'cabal' : 'nix',
-    process.env.IN_NIX_SHELL ? args : ['develop', '--command', 'cabal', ...args],
+    useNix ? 'nix' : 'cabal',
+    useNix ? ['develop', '--command', 'cabal', ...args] : args,
     { cwd: workspace, encoding: 'utf8', stdio: ['ignore', output, 'inherit'] },
   )
   cabal(['build', 'exe:seal'], 'inherit')
