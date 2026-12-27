@@ -1,23 +1,23 @@
-# Non-Nix developer path — Implementation Plan (rev 9)
+# Non-Nix developer path — Implementation Plan (rev 10)
 
 **Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 30, Design Review Gate PASSED 5/5)
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
-**Gate status**: rev 9 — rounds 1–5 of the Plan Review Gate; round 5 findings (completeness) addressed.
+**Gate status**: rev 10 — rounds 1–5 of the Plan Review Gate; round 5 findings (feasibility) addressed.
 
 ## Round 4 findings → rev 7
 
 | # | Finding | Lens | Change in rev 7 |
 |---|---|---|---|
 | R4-1 | WU-6 DoD grep `'nix develop --command cabal test'` → nothing contradicts design §9 (CONTRIBUTING's raw-command block *gains* the direct equivalents, so the Nix line stays; `CONTRIBUTING.md:211` matches the grep) | Feasibility | the DoD grep is scoped to the paragraphs the WU rewrites: `grep -in 'nix develop --command cabal test' README.md .agents/agents.md` → nothing (those two are replaced); CONTRIBUTING keeps its Nix block **plus** the direct equivalents, so it is not grepped for that string |
-| R4-2 | the `check:browsers` ordering check via a logging `npm` shim proves nothing (`npm` expands the script through a shell; the shim logs only the outer `run test:e2e`) | Feasibility | replaced by: run `npm --prefix frontend run test:e2e` with `PLAYWRIGHT_BROWSERS_PATH` unset and an empty `HOME` — its output must show `build` then the preflight's missing-browsers message and **no** `playwright test` line; and `node -e "console.log(require('./frontend/package.json').scripts['test:e2e'])"` shows `check:browsers` before `playwright test` |
+| R4-2 | the `check:browsers` ordering check via a logging `npm` shim proves nothing | Feasibility | replaced by: run `npm --prefix frontend run test:e2e` with `PLAYWRIGHT_BROWSERS_PATH` unset and an empty `HOME` — its output must show `build` then the preflight's missing-browsers message and **no `> playwright test` run banner** (rev 10); and `node -e "console.log(require('./frontend/package.json').scripts['test:e2e'])"` shows `check:browsers` before `playwright test` |
 | R4-3 | WU-4 verify (b) was skippable ("needs a Nix shell; if absent skip") | Feasibility | (b) is **mandatory** when a Nix shell is present (the developer verifying runs in one); if not, state `gate.yml:318` is the only other coverage. No "skip with a note" in the DoD: the DoD is runs (a), (c), (d), (e) always, (b) inside the shell |
 | R4-4 | WU-1 verify uses `timeout` (GNU only; absent on stock macOS) and writes `/tmp/seal-walk` | Feasibility | use `perl -e 'alarm 5; exec @ARGV'` or background `&` + `sleep 5; kill`; and the step says the script writes `/tmp/seal-walk` and `/tmp/walk-server.log` (pre-existing; the verify removes `/tmp/seal-walk` first) |
 | R4-5 | WU-1 has no lasting pin | Feasibility | WU-1 gets a textual pin in `MakefileSpec` — `scripts/setup-walkthrough.sh` contains `command -v cabal` and `nix develop --command cabal` and no bare `nix develop --command cabal run` line without the `$CABAL` variable |
-| R4-6 | `SEAL_E2E_WORKSPACE` unset assumption for the runtime probe | Feasibility | Final verification says `cd frontend && SEAL_BIN= SEAL_E2E_WORKSPACE= node -e …` |
+| R4-6 | `SEAL_E2E_WORKSPACE` unset assumption for the runtime probe | Feasibility | Final verification says `cd frontend && env -u SEAL_E2E_WORKSPACE SEAL_BIN= node -e …` (rev 10: `SEAL_E2E_WORKSPACE=` is `""`, and `??` does not fall through on `""`) |
 | R4-7 | shim log paths must be interpolated into the generated shims (the script runs some under `env -i`) | Feasibility | WU-5b: the shim generator writes the log path **into** each shim's text (not `"$SHIM_LOG"`) |
-| R4-8 | the coreutils shims must exec the real binaries, not just log | Feasibility | WU-5b: `mktemp grep sed basename dirname head chmod mkdir mv rm cat ln` are **pass-through wrappers** (`log; exec /usr/bin/<tool> "$@"`) |
+| R4-8 | the coreutils shims must exec the real binaries, not just log | Feasibility | WU-5b: those are **pass-through wrappers** — `log; exec <real path> "$@"`, the path resolved with `command -v -p` at generation time (rev 10: never hard-code `/usr/bin`) |
 | R4-9 | `cabal test … --match MakefileSpec` is not a cabal flag | CONSTRAINT CORRECTION | `cabal test --test-option=--match=MakefileSpec` |
 | R4-10 | WU-4 (d) does not state `browsers.json`'s shape or the assertion; the fake shadows the real package | Feasibility | fake `browsers.json` is `{"browsers":[{"name":"chromium","revision":"1"},{"name":"chromium-headless-shell","revision":"1"},{"name":"webkit","revision":"1"}]}`; (d) asserts the `missing … in <…/.local-browsers>` line names `.local-browsers`; the fake dir is removed with `trap` even on interruption |
 | R4-11 | "`make check` inside `make shell`" is interactive | CONSTRAINT CORRECTION | marked a **manual** check (the developer's own shell), not a scripted one |
@@ -96,7 +96,9 @@ WU-1 verification log shows `run -v0 seal -- serve`.
 (import ~:251, run ~:590).
 
 1. RED: create `test/Seal/Scripts/MakefileSpec.hs` (and its cabal/Main
-   wiring) with assertion 5 (the `global-setup.ts` pins: no `IN_NIX_SHELL`; the
+   wiring); its top-level `describe` text is **`"Seal.Scripts.MakefileSpec"`**
+   (so `--test-option=--match=MakefileSpec` selects it — hspec matches the
+   describe text, not the module name; rev 10 F5-5), with assertion 5 (the `global-setup.ts` pins: no `IN_NIX_SHELL`; the
    `node:child_process` import line names `spawnSync`) **and the
    `setup-walkthrough.sh` pin from WU-1 step 3** — the walkthrough pin is green
    already (WU-1 landed) and is the lasting guard for it (R4-5). **Read the file via `SourceTree.sourceRootFor
@@ -238,13 +240,17 @@ Shim set (design rev 26 M4, rev 7 R4-7/R4-8, rev 9):
   shim text** (not `"$SHIM_LOG"`), because the script runs some of them under
   `env -i` (R4-7). A policy shim that "installs" writes a marker into the temp
   `HOME` so a stateful second run sees the tool.
-- **pass-through wrappers** that log *and* `exec /usr/bin/<tool> "$@"` (rev 9:
-  `env` MUST forward — the bootstrap is `env -i … curl … | env -i … sh`, so a
-  logging-only `env` would stop the pipe dead): `env`, `mktemp`, `grep`, `sed`,
-  `basename`, `dirname`, `head`, `chmod`, `mkdir`, `mv`, `rm`, `cat`, `ln`,
-  `uname`, `tar`; plus `id` (prints 0 on the Ubuntu e2e sandbox, real
-  elsewhere), `shasum`/`sha256sum` (print the fixture hash), `curl`
-  (URL-aware fixture), and the `sh` wrapper (log then `exec /bin/sh "$@"`).
+- **pass-through wrappers** that log *and* `exec <real path> "$@"` — where the
+  real path is resolved at shim-generation time (`REAL=$(command -v -p <tool>)`
+  against the real PATH, **never** a hard-coded `/usr/bin` — on macOS `mkdir`,
+  `chmod`, `mv`, `rm`, `cat`, `ln` live in `/bin` and `/usr/bin/mkdir` does not
+  exist, rev 10 F5-1; verified here) (rev 9: `env` MUST forward — the
+  bootstrap is `env -i … curl … | env -i … sh`, so a logging-only `env` would
+  stop the pipe dead): `env`, `mktemp`, `grep`, `sed`, `basename`, `dirname`,
+  `head`, `chmod`, `mkdir`, `mv`, `rm`, `cat`, `ln`, `uname`, `tar`; plus `id`
+  (prints 0 on the Ubuntu e2e sandbox, real elsewhere), `shasum`/`sha256sum`
+  (print the fixture hash), `curl` (URL-aware fixture), and the `sh` wrapper
+  (log then `exec /bin/sh "$@"`).
 - **stub tools** (present, exit 0, print a version): `git ghc hlint cabal node
   age openssl rg tmux jq sqlite3 qrencode gh rsync ssh`. `cabal` is a stub
   present from the start (rev 9 — the design §10 shim lists `cabal`; without
@@ -277,7 +283,10 @@ Node via one `env -i PATH="$PATH" HOME="$HOME" curl -q -fsSL --proto '=https'
 ripgrep, tmux, jq, sqlite3, qrencode, gh; missing `apt-get` → `[fail]`.
 `curl` fixture is URL-aware (design rev 26 M5): `SHASUMS256.txt` → one line
 `<hash>  <tarball name>`, tarball → body; `sha256sum`/`shasum` → `<hash>`.
-Cases: `--print` Ubuntu content (apt-get line, GHCup line, the `apt-get install -y hlint` line,
+Cases (each case states which stubs are absent/present: the **fresh-install**
+`--print` case has *no* ghc/cabal — an empty temp HOME for probes, no stubs on
+PATH for those two — so the `[ghcup] ghc` / `[ghcup] cabal` lines print; the
+idempotent cases have the stubs present so those lines are `[skip]`): `--print` Ubuntu content (apt-get line, GHCup line, the `apt-get install -y hlint` line,
 and the `Dry run — nothing was installed. skipped N.` summary); Ubuntu e2e run
 (shim `id` → 0, `apt-get` log non-empty, exit 0, summary `Installed N,
 skipped M, failed 0.`); hostile env (Ubuntu e2e): `https_proxy` +
@@ -349,10 +358,12 @@ string — design §9).
   shim `cabal` on PATH logs argv, exits 0, and for `list-bin` prints an
   existing file path:
   ```
-  cd frontend && SEAL_BIN= SEAL_E2E_WORKSPACE= node -e "import('./e2e/global-setup.ts').then(m => m.default())"
+  cd frontend && env -u SEAL_E2E_WORKSPACE SEAL_BIN= node -e "import('./e2e/global-setup.ts').then(m => m.default())"
   ```
   (Node 26 runs `.ts` natively; `node --version` here is v26.13.1; also
-  `SEAL_E2E_WORKSPACE=` so an inherited value cannot point it elsewhere.) The shim
+  `env -u SEAL_E2E_WORKSPACE` — an empty `SEAL_E2E_WORKSPACE=` would NOT fall
+  through `??` at `:17`, it needs to be unset; `SEAL_BIN=` is fine, `:22` uses
+  truthiness.) The shim
   log must show `build exe:seal` and `list-bin exe:seal` and must NOT be the
   `nix develop --command cabal` form — that is the probe choosing `cabal`. (If
   the shim's `list-bin` path does not exist the run exits 1 at `:34` after the
@@ -361,7 +372,10 @@ string — design §9).
   prints `npm run build && npm run check:browsers && playwright test`; and a
   real `npm --prefix frontend run test:e2e` with `PLAYWRIGHT_BROWSERS_PATH`
   unset and an empty `HOME` shows the build output, then the preflight's
-  missing-browsers message, and **no** `playwright test` line.
+  missing-browsers message, and **no `> playwright test` run banner** (npm
+  echoes the script text itself, so a bare "no `playwright test`" is false by
+  construction — rev 10 F5-3; assert on the absence of the run banner or on
+  the preflight's non-zero exit).
 - `./scripts/setup-dev.sh --print`; `bash -n` both scripts.
 - `git add` the new files (`scripts/setup-dev.sh`, the two specs) before the
   Nix check runs (projectSrc copies the git tree).
