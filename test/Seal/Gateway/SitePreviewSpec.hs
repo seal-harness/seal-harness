@@ -17,6 +17,7 @@ import Seal.Gateway.SitePreview
   ( SitePathErr (..)
   , escapeHtml
   , siteMediaTypeFor
+  , sitePreviewOriginMediaTypeFor
   , siteMessageCsp
   , siteMessagePage
   , sitePreviewCsp
@@ -133,6 +134,47 @@ spec = describe "Seal.Gateway.SitePreview" $ do
     it "matches on the final suffix only" $ do
       siteMediaTypeFor "archive.tar.png" `shouldBe` Just "image/png"
       siteMediaTypeFor "photo.png.exe" `shouldBe` Nothing
+
+  describe "sitePreviewOriginMediaTypeFor — the preview origin's table" $ do
+    -- The preview origin serves the site where script and web fonts ARE
+    -- allowed (sitePreviewOriginCsp), so its table is the scriptless one
+    -- plus those types. Serving app.js as octet-stream + nosniff would make
+    -- the browser refuse to execute the site's own script.
+
+    it "serves the site's own script as JavaScript" $ do
+      sitePreviewOriginMediaTypeFor "app.js" `shouldBe` Just "text/javascript"
+      sitePreviewOriginMediaTypeFor "app.mjs" `shouldBe` Just "text/javascript"
+      sitePreviewOriginMediaTypeFor "app.cjs" `shouldBe` Just "text/javascript"
+
+    it "types JavaScript case-insensitively" $
+      sitePreviewOriginMediaTypeFor "APP.JS" `shouldBe` Just "text/javascript"
+
+    it "serves web fonts" $ do
+      sitePreviewOriginMediaTypeFor "a.woff" `shouldBe` Just "font/woff"
+      sitePreviewOriginMediaTypeFor "a.woff2" `shouldBe` Just "font/woff2"
+      sitePreviewOriginMediaTypeFor "a.ttf" `shouldBe` Just "font/ttf"
+      sitePreviewOriginMediaTypeFor "a.otf" `shouldBe` Just "font/otf"
+
+    it "types the site's JSON data so a fetch() of it returns JSON" $
+      sitePreviewOriginMediaTypeFor "data.json" `shouldBe` Just "application/json"
+
+    it "keeps every type the scriptless table has" $ do
+      sitePreviewOriginMediaTypeFor "index.html" `shouldBe` Just "text/html; charset=utf-8"
+      sitePreviewOriginMediaTypeFor "style.css" `shouldBe` Just "text/css"
+      sitePreviewOriginMediaTypeFor "logo.svg" `shouldBe` Just "image/svg+xml"
+      sitePreviewOriginMediaTypeFor "a.png" `shouldBe` Just "image/png"
+
+    it "still refuses an unknown extension" $
+      sitePreviewOriginMediaTypeFor "x.unknown" `shouldBe` Nothing
+
+    it "still refuses a dotfile whose whole name is the suffix" $ do
+      sitePreviewOriginMediaTypeFor ".js" `shouldBe` Nothing
+      sitePreviewOriginMediaTypeFor ".css" `shouldBe` Nothing
+
+    it "does NOT widen the scriptless gateway-origin table" $ do
+      -- The gateway origin is still A1's: no script, no fonts.
+      siteMediaTypeFor "app.js" `shouldBe` Nothing
+      siteMediaTypeFor "a.woff2" `shouldBe` Nothing
 
   describe "sitePreviewCsp — the one literal every served response carries" $ do
     let csp = sitePreviewCsp

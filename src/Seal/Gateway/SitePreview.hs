@@ -22,6 +22,7 @@ module Seal.Gateway.SitePreview
   ( SitePathErr (..)
   , siteRelPath
   , siteMediaTypeFor
+  , sitePreviewOriginMediaTypeFor
   , sitePreviewCsp
   , sitePreviewOriginCsp
   , siteMessageCsp
@@ -29,6 +30,7 @@ module Seal.Gateway.SitePreview
   , siteMessagePage
   ) where
 
+import Control.Applicative ((<|>))
 import Data.Char (isControl)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -91,6 +93,43 @@ siteMediaTypeFor path
     name = T.pack (takeFileName path)
     ext  = T.pack (takeExtension path)
     stem = T.take (T.length name - T.length ext) name
+
+-- | The @Content-Type@ table for the PREVIEW ORIGIN — the same closed table
+-- as 'siteMediaTypeFor' plus the types that origin's CSP allows through.
+--
+-- The scriptless table refuses script and fonts because the gateway origin
+-- cannot run them safely (A1). The preview origin is a different origin and
+-- its CSP ('sitePreviewOriginCsp') names @script-src@ and @font-src@, so the
+-- types must be here or the browser would refuse the site's own files: a
+-- @app.js@ served as @application/octet-stream@ with @nosniff@ is not
+-- executed at all. @*.json@ is here for the same reason — a @fetch()@ of a
+-- JSON file must come back as JSON.
+--
+-- Everything else is still refused, so an unknown extension is still
+-- @application/octet-stream@ with @nosniff@.
+sitePreviewOriginMediaTypeFor :: FilePath -> Maybe Text
+sitePreviewOriginMediaTypeFor path = siteMediaTypeFor path <|> originExtra
+  where
+    name = T.pack (takeFileName path)
+    ext  = T.pack (takeExtension path)
+    stem = T.take (T.length name - T.length ext) name
+    originExtra
+      | T.null stem = Nothing
+      | otherwise   = lookup (T.toLower ext) originMediaTypes
+
+-- | The types only the preview origin serves. JavaScript, web fonts, and
+-- JSON — each one a type the scriptless table must NOT carry.
+originMediaTypes :: [(Text, Text)]
+originMediaTypes =
+  [ (".js",   "text/javascript")
+  , (".mjs",  "text/javascript")
+  , (".cjs",  "text/javascript")
+  , (".json", "application/json")
+  , (".woff",  "font/woff")
+  , (".woff2", "font/woff2")
+  , (".ttf",   "font/ttf")
+  , (".otf",   "font/otf")
+  ]
 
 -- | The whole table: extension (matched lower-cased) to @Content-Type@.
 -- Rendered as a list rather than a @case@ so the table reads as one closed

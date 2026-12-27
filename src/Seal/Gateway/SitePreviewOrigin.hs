@@ -59,7 +59,8 @@ import Seal.Gateway.PreviewToken
   ( PreviewOriginHandle, mintPreviewSite, newPreviewOrigin, previewOriginBase
   , previewOriginBaseUrl, previewOriginUrl, resolvePreviewSite
   , setPreviewOriginBase )
-import Seal.Gateway.SitePreview (sitePreviewOriginCsp)
+import Seal.Gateway.SitePreview
+  ( sitePreviewOriginCsp, sitePreviewOriginMediaTypeFor )
 
 -- | The preview origin's whole application: the site route, and nothing
 -- else.
@@ -86,6 +87,7 @@ previewOriginApp deps h req respond =
               -- a relative path resolves inside THIS token's site
               , srvUrl     = previewOriginBase tok
               , srvCsp     = sitePreviewOriginCsp
+              , srvMediaType = sitePreviewOriginMediaTypeFor
               }) rest
 
 -- | The origin a preview listener on @host@ and @port@ serves at.

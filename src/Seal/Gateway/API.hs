@@ -4820,6 +4820,7 @@ handleSiteFile deps rootSeg rest
           , srvRootSeg = rootSeg
           , srvUrl     = siteUrlFor root
           , srvCsp     = sitePreviewCsp
+          , srvMediaType = siteMediaTypeFor
           }) rest
 
 -- | The 403 both site origins answer when the file explorer is switched off.
@@ -4884,6 +4885,11 @@ data SiteServing = SiteServing
   , srvRootSeg :: Text
   , srvUrl     :: [Text] -> Text
   , srvCsp     :: Text
+  , srvMediaType :: FilePath -> Maybe Text
+    -- ^ what a file name is typed as. The two origins differ here as well as
+    -- in their CSP: the gateway origin's table refuses script and fonts (the
+    -- page cannot run them safely there), while the preview origin serves
+    -- them, because its CSP allows them and its origin is not the gateway's.
   }
 
 -- | Serve one site path: the directory rules, then the file.
@@ -4945,7 +4951,7 @@ serveSiteFile deps srv rel rawPath = do
                       let size = fsSize stat
                           typeHdr = maybe
                             "application/octet-stream" TE.encodeUtf8
-                            (siteMediaTypeFor (T.unpack fileName))
+                            (srvMediaType srv (T.unpack fileName))
                           hdrs =
                             [ (mkHN "Content-Type", typeHdr)
                             , (mkHN "X-Content-Type-Options", "nosniff")

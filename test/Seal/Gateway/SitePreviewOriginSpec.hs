@@ -158,6 +158,30 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
         lookup "Content-Type" (responseHeaders css) `shouldBe` Just "text/css"
         lookup "Content-Security-Policy" (responseHeaders css) `shouldBe` Just (TE.encodeUtf8 originCsp)
 
+  describe "the site's own script and fonts are served as their types" $ do
+    it "serves app.js as JavaScript, not octet-stream" $
+      withSiteJavascript $ \site deps -> do
+        h <- newPreviewOrigin
+        tok <- mintPreviewSite h site
+        resp <- getPreview deps h tok ["app.js"]
+        responseStatus resp `shouldBe` status200
+        lookup "Content-Type" (responseHeaders resp) `shouldBe` Just "text/javascript"
+
+    it "serves a web font as a font" $
+      withSiteJavascript $ \site deps -> do
+        h <- newPreviewOrigin
+        tok <- mintPreviewSite h site
+        resp <- getPreview deps h tok ["font.woff2"]
+        lookup "Content-Type" (responseHeaders resp) `shouldBe` Just "font/woff2"
+
+    it "still serves an unknown extension as octet-stream" $
+      withSiteJavascript $ \site deps -> do
+        h <- newPreviewOrigin
+        tok <- mintPreviewSite h site
+        resp <- getPreview deps h tok ["mystery.zzz"]
+        lookup "Content-Type" (responseHeaders resp)
+          `shouldBe` Just "application/octet-stream"
+
   describe "the token is the whole confinement" $ do
     it "does not serve a folder named in the URL when the token is unknown" $
       withSite $ \site deps -> do
@@ -324,6 +348,18 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
 -- ---------------------------------------------------------------------------
 -- Helpers
 -- ---------------------------------------------------------------------------
+
+-- | A site with a script file, a font and an unknown type in it.
+withSiteJavascript :: (FilePath -> ApiDeps -> IO a) -> IO a
+withSiteJavascript act = withSystemTempDirectory "seal-preview-origin-js" $ \tmp -> do
+  let site = tmp </> "www"
+  createDirectoryIfMissing True site
+  TIO.writeFile (site </> "index.html") "<h1>js site</h1>"
+  TIO.writeFile (site </> "app.js") "document.title = 'ran'"
+  BC.writeFile (site </> "font.woff2") (BC.pack "wOF2")
+  BC.writeFile (site </> "mystery.zzz") (BC.pack "???")
+  deps <- mkDeps (mkLocalFileExplorer 131072 131072) True tmp
+  act site deps
 
 withSite :: (FilePath -> ApiDeps -> IO a) -> IO a
 withSite act = withSystemTempDirectory "seal-preview-origin" $ \tmp -> do
