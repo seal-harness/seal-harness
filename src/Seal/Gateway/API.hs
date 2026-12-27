@@ -167,6 +167,8 @@ import Seal.Gateway.MediaType (InlineMediaType (..), inlineMediaTypeFor, svgHard
 import Seal.Gateway.SitePreview (siteMediaTypeFor, siteMessageCsp, siteMessagePage, sitePreviewCsp, siteRelPath)
 import Seal.Gateway.SessionJson
   ( resolveFallbackMachine, sessionInfoJsonWithSnippet, tabToJson )
+import Seal.Gateway.PreviewToken
+  ( PreviewOriginHandle, mintPreviewSite, previewOriginBaseUrl, previewOriginUrl )
 import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures, streamHealthMessage, streamHealthStatus)
 import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOriginVerdict)
 import Seal.Attachment
@@ -322,6 +324,11 @@ data ApiDeps = ApiDeps
     -- the cron REST endpoints to read and manage cron jobs.
   , adFileExplorer     :: FileExplorerHandle  -- ^ the file explorer capability handle (local or remote)
   , adFileExplorerEnabled :: Bool  -- ^ 'False' when the operator has disabled it via [gateway] file_explorer_enabled = false. Routes return 403.
+  , adPreviewOrigin :: Maybe PreviewOriginHandle
+    -- ^ The preview origin's token store ("Seal.Gateway.PreviewToken"), when
+    -- the preview listener is running. 'Nothing' in tests and when the
+    -- listener failed to bind: @POST \/api\/files\/site-preview@ then answers
+    -- 503, never a URL that does not answer.
   , adDownloadPromptBytes :: Int    -- ^ the size threshold (bytes) above which the frontend prompts the user before downloading (default 256 MiB).
   , adDownloadChunkBytes  :: Int    -- ^ the chunk size for chunked downloads (default 4 MiB). Also the second Int passed to 'mkLocalFileExplorer'/'mkRemoteFileExplorer'.
   , adMediaPreviewBytes   :: Int
@@ -404,6 +411,7 @@ dispatchApi deps req respond =
     (m', ["api", "health"]) | m' == methodGet ->
       do
         wsHealth <- adWsHealth deps
+        previewOrigin <- maybe (pure Nothing) previewOriginBaseUrl (adPreviewOrigin deps)
         respond (jsonOk (object
           [ "status" .= ("ok" :: Text)
           -- The port comes from the WS health state, not from the
@@ -414,6 +422,10 @@ dispatchApi deps req respond =
           , "wsPort" .= shPort wsHealth
           , "wsStatus" .= streamHealthStatus wsHealth
           , "wsMessage" .= streamHealthMessage wsHealth
+          -- The preview origin's origin, or null when its listener is not
+          -- running. Its port is ephemeral, so the frontend learns it here
+          -- rather than from configuration.
+          , "previewOrigin" .= previewOrigin
           , "bootId" .= fmap sbBootId (adBroker deps)
           , "features" .= gatewayFeatures
           ]))
@@ -1219,6 +1231,13 @@ dispatchApi deps req respond =
     -- :rest is the path inside it (zero or more segments).
     (m', "api" : "files" : "site" : root : rest) | m' == methodGet ->
       respond =<< handleSiteFile deps root rest
+    -- POST /api/files/site-preview — mint a preview-origin token for a
+    -- folder. The second listener serves the folder at /s/<token>/… on its
+    -- own origin, where script may run; the folder is pinned HERE, so the
+    -- URL carries only the token.
+    (m', ["api", "files", "site-preview"]) | m' == methodPost -> do
+      body <- collectBody req
+      respond =<< handleMintSitePreview deps body
     (m', ["api", "openapi.json"]) | m' == methodGet ->
       respond (jsonLBS status200 encodeOpenApi)
     (m', ["api", "openapi"]) | m' == methodGet ->
@@ -4809,6 +4828,47 @@ handleSiteFile deps rootSeg rest
 siteDisabledResponse :: Response
 siteDisabledResponse =
   errJson status403 "file explorer disabled (gateway is not loopback)"
+
+-- | @POST \/api\/files\/site-preview@ — mint a token for one folder, and
+-- answer the URL the preview origin serves it at.
+--
+-- The folder is pinned server-side here, which is the whole point: the
+-- preview origin serves the site at @\/s\/\<token>\/…@, so a document that
+-- can run script cannot name a different folder.
+--
+-- 403 when the file explorer is switched off (the preview's gate is the
+-- explorer's gate); 400 for a body that does not name a usable folder; 503
+-- when the preview listener is not running, since a URL that does not
+-- answer is worse than an honest refusal.
+handleMintSitePreview :: ApiDeps -> BL.ByteString -> IO Response
+handleMintSitePreview deps body
+  | not (adFileExplorerEnabled deps) = pure siteDisabledResponse
+  | otherwise = case decodeSitePreviewRequest body of
+      Nothing -> pure (errJson status400 "a folder path is required")
+      Just rawRoot -> case validateFilePath rawRoot of
+        Left err -> pure (errJson status400 err)
+        Right root -> case adPreviewOrigin deps of
+          Nothing -> pure (errJson status503 "the preview origin is not running")
+          Just h -> do
+            base <- previewOriginBaseUrl h
+            case base of
+              Nothing -> pure (errJson status503 "the preview origin is not running")
+              Just origin -> do
+                tok <- mintPreviewSite h root
+                pure (jsonOk (object
+                  [ "url"    .= (origin <> previewOriginUrl tok ["index.html"])
+                  , "token"  .= tok
+                  , "origin" .= origin
+                  ]))
+
+-- | The request body of a site-preview mint: @{"root": "/srv/www"}@.
+decodeSitePreviewRequest :: BL.ByteString -> Maybe Text
+decodeSitePreviewRequest raw = do
+  A.Object o <- A.decode raw
+  t <- KeyMap.lookup "root" o
+  case t of
+    A.String s -> Just s
+    _          -> Nothing
 
 -- | How one site is served: which folder its files come from, how that
 -- folder is named in a refusal, what URL a relative path resolves against,

@@ -129,6 +129,7 @@ mkDeps = do
     , adCronStore = stubCronStore
     , adFileExplorer = mkFailClosedFileExplorer
     , adFileExplorerEnabled = False
+    , adPreviewOrigin = Nothing
 , adDownloadPromptBytes = 268435456
 , adDownloadChunkBytes = 4194304, adMediaPreviewBytes = 33554432
 , adDownloadAllowBlocked = False

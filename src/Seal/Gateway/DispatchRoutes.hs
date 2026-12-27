@@ -186,6 +186,7 @@ dispatchRoutes =
   , rt "GET"    [Lit "api", Lit "files", Lit "download", Lit "manifest"] -- API.hs:1125
   , rt "GET"    [Lit "api", Lit "files", Lit "download", Lit "chunk"]   -- API.hs:1128
   , rt "GET"    [Lit "api", Lit "files", Lit "site", Cap, Rest]          -- API.hs:handleSiteFile
+  , rt "POST"   [Lit "api", Lit "files", Lit "site-preview"]            -- API.hs:handleMintSitePreview
   , rt "GET"    [Lit "api", Lit "openapi.json"]                        -- API.hs:1130
   , rt "GET"    [Lit "api", Lit "openapi"]                             -- API.hs:1132
   , rt "GET"    [Lit "api", Lit "cron"]                                -- API.hs:1135

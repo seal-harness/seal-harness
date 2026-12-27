@@ -971,6 +971,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adCronStore        = bCronStore backends
         , adFileExplorer     = fileExplorer
         , adFileExplorerEnabled = fileExplorerEnabled
+        , adPreviewOrigin = Nothing
         , adDownloadPromptBytes = downloadPromptBytes
         , adDownloadChunkBytes  = downloadChunkBytes
         , adDownloadAllowBlocked = downloadAllowBlocked

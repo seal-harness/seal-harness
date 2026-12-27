@@ -221,6 +221,8 @@ knownUndeclared =
     -- The static-site preview (a folder served as a website). One
     -- variable-length arm, so it has no trasa Route constructor.
   , rt "GET"    [Lit "api", Lit "files", Lit "site", Cap, Rest]
+    -- Minting a preview-origin token for a folder.
+  , rt "POST"   [Lit "api", Lit "files", Lit "site-preview"]
     -- The OpenAPI document itself, and the Swagger UI that renders it.
   , rt "GET"    [Lit "api", Lit "openapi.json"]
   , rt "GET"    [Lit "api", Lit "openapi"]

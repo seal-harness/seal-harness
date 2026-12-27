@@ -12,7 +12,13 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Builder (Builder, toLazyByteString)
-import Data.IORef (newIORef, modifyIORef', readIORef)
+import Data.IORef (newIORef, modifyIORef', readIORef, writeIORef)
+import Data.ByteString qualified as BS
+import Data.Maybe (fromMaybe)
+import Data.Aeson ((.=))
+import Data.Aeson qualified as A
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8, encodeUtf8)
@@ -20,11 +26,11 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime (..), fromGregorian)
 import Network.HTTP.Types
-  ( status200, status301, status403, status404 )
+  ( status200, status301, status400, status403, status404, status503 )
 import Network.Wai
   ( Application, Request, defaultRequest, pathInfo, queryString
   , requestMethod, requestHeaders, responseHeaders, responseStatus
-  , responseToStream )
+  , responseToStream, setRequestBodyChunks )
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
 import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink)
 import System.FilePath ((</>))
@@ -36,6 +42,9 @@ import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Core.Types (mkSessionId)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Gateway.API (ApiDeps (..), apiApp)
+import Seal.Gateway.PreviewToken
+  ( PreviewOriginHandle, newPreviewOrigin, resolvePreviewSite
+  , setPreviewOriginBase )
 import Seal.Gateway.Setup (stubSetupDeps)
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Session.Meta (SessionMeta (..))
@@ -216,6 +225,49 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         lookup "X-Content-Type-Options" hdrs `shouldBe` Just "nosniff"
         lookup "Cache-Control" hdrs `shouldBe` Just "no-store"
 
+  describe "POST /api/files/site-preview — minting a preview-origin token" $ do
+    it "returns the preview origin's URL for a folder and pins that folder" $
+      withSite $ \tmp deps0 -> do
+        h <- newPreviewOrigin
+        deps <- withPreviewOriginOn deps0 h
+        resp <- postMint deps (A.object ["root" .= tmp])
+        responseStatus resp `shouldBe` status200
+        body <- responseBodyText resp
+        -- The URL is the preview origin's, at /s/<token>/index.html …
+        body `shouldSatisfy` T.isInfixOf "\"url\":\"http://localhost:18081/s/"
+        body `shouldSatisfy` T.isInfixOf "/index.html"
+        -- … and it does NOT carry the folder: the token is the confinement.
+        body `shouldSatisfy` (not . T.isInfixOf (T.pack tmp))
+        -- The token it hands back is the one the origin resolves to that folder.
+        let tok = fieldOf (fromMaybe (A.Object mempty) (decodeObject body)) "token"
+        pinned <- resolvePreviewSite h tok
+        pinned `shouldBe` Just tmp
+
+    it "mints a fresh token on every press" $
+      withSite $ \tmp deps0 -> do
+        h <- newPreviewOrigin
+        deps <- withPreviewOriginOn deps0 h
+        a <- responseBodyText =<< postMint deps (A.object ["root" .= tmp])
+        b <- responseBodyText =<< postMint deps (A.object ["root" .= tmp])
+        a `shouldNotBe` b
+
+    it "answers 403 JSON when the file explorer is switched off" $ do
+      deps <- mkDeps mkFailClosedFileExplorer False "/tmp"
+      resp <- postMint deps (A.object ["root" .= ("/srv/www" :: Text)])
+      responseStatus resp `shouldBe` status403
+
+    it "answers 503 when the preview listener is not running" $
+      withSite $ \tmp deps0 -> do
+        resp <- postMint deps0 (A.object ["root" .= tmp])
+        responseStatus resp `shouldBe` status503
+
+    it "answers 400 when the body names no folder" $
+      withSite $ \_ deps0 -> do
+        h <- newPreviewOrigin
+        deps <- withPreviewOriginOn deps0 h
+        resp <- postMint deps (A.object [])
+        responseStatus resp `shouldBe` status400
+
   describe "the explorer's gate is the preview's gate" $ do
     it "answers 403 JSON when the file explorer is disabled" $ do
       deps <- mkDeps mkFailClosedFileExplorer False "/tmp"
@@ -334,6 +386,7 @@ mkDeps fe enabled cacheRoot = do
     , adCronStore = stubCronStore
     , adFileExplorer = fe
     , adFileExplorerEnabled = enabled
+    , adPreviewOrigin = Nothing
     , adDownloadPromptBytes = 268435456
     , adDownloadChunkBytes = 4194304
     , adMediaPreviewBytes = 33554432
@@ -378,6 +431,40 @@ assertMessagePage act root path = do
   body `shouldSatisfy` T.isInfixOf path
   body `shouldSatisfy` (not . T.isInfixOf "<script")
   body `shouldSatisfy` (not . T.isInfixOf "<iframe")
+
+-- | The JSON object a response body carries, if it is one.
+decodeObject :: Text -> Maybe A.Value
+decodeObject t = A.decode (BL.fromStrict (encodeUtf8 t))
+
+-- | One string field of a JSON object.
+fieldOf :: A.Value -> Text -> Text
+fieldOf (A.Object o) k = case KeyMap.lookup (Key.fromText k) o of
+  Just (A.String t) -> t
+  _ -> ""
+fieldOf _ _ = ""
+
+-- | A POST of a JSON body to the site-preview mint route.
+postMint :: ApiDeps -> A.Value -> IO Response
+postMint deps body = do
+  -- One-shot body: the first read returns the bytes, the next signals EOF.
+  usedRef <- newIORef False
+  let readChunk = do
+        already <- readIORef usedRef
+        if already then pure BS.empty
+          else writeIORef usedRef True >> pure (BL.toStrict (A.encode body))
+  let req = setRequestBodyChunks readChunk defaultRequest
+        { requestMethod = "POST"
+        , pathInfo = ["api", "files", "site-preview"]
+        , queryString = []
+        , requestHeaders = [("Content-Type", "application/json")]
+        }
+  runAppResp (apiApp deps) req
+
+-- | A deps record with the preview origin running, at a fixed origin.
+withPreviewOriginOn :: ApiDeps -> PreviewOriginHandle -> IO ApiDeps
+withPreviewOriginOn deps h = do
+  setPreviewOriginBase h "http://localhost:18081"
+  pure deps { adPreviewOrigin = Just h }
 
 -- | A GET on the site route for @root@ and the given relative segments.
 getSite :: ApiDeps -> FilePath -> [Text] -> IO Response

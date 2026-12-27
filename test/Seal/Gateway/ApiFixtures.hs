@@ -378,6 +378,7 @@ mkDepsFor paths = do
                 , adCronStore = stubCronStore
                 , adFileExplorer = mkFailClosedFileExplorer
                 , adFileExplorerEnabled = False
+                , adPreviewOrigin = Nothing
 , adDownloadPromptBytes = 268435456
 , adDownloadChunkBytes = 4194304, adMediaPreviewBytes = 33554432
 , adDownloadAllowBlocked = False
@@ -614,6 +615,7 @@ mkProviderTestDeps tmp cfgRoot vr = do
     , adCronStore = stubCronStore
     , adFileExplorer = mkFailClosedFileExplorer
     , adFileExplorerEnabled = False
+    , adPreviewOrigin = Nothing
 , adDownloadPromptBytes = 268435456
 , adDownloadChunkBytes = 4194304, adMediaPreviewBytes = 33554432
 , adDownloadAllowBlocked = False
@@ -822,6 +824,7 @@ defaultAgentApp tmp ids = do
         , adCronStore = stubCronStore
         , adFileExplorer = mkFailClosedFileExplorer
         , adFileExplorerEnabled = False
+        , adPreviewOrigin = Nothing
         , adDownloadPromptBytes = 268435456
         , adDownloadChunkBytes = 4194304
         , adMediaPreviewBytes = 33554432
