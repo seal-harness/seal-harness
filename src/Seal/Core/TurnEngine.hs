@@ -56,7 +56,7 @@ import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Random (randomRIO)
 
 import Seal.Agent.Def.Backend qualified as Def
-import Seal.Agent.Def.Types (adSystem, AgentDef (..))
+import Seal.Agent.Def.Types (adSystem, AgentDef (..), AgentDefId)
 import Seal.Agent.Env (AgentEnv (..), TurnEnv (..), mkSessionAgentEnv)
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Agent.Loop (runTurnWithCompletions, defaultMaxTokens)
@@ -167,7 +167,7 @@ import Seal.Session.Lock
    SessionLocks, tryWithSessionLock, withSessionLock)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store
-  ( autoBindRepoAgentWith, formatSessionId
+  ( autoBindRepoAgentWith, formatSessionId, resolveDefaultAgent
   , saveSessionMeta, updateSessionRepo )
 import Seal.Session.Workdir (SessionExec (..), failClosedSessionExec)
 import Seal.Security.Path (WorkspaceRoot)
@@ -1688,7 +1688,19 @@ buildStartWiring td sessionBackends parentSid appEnv eCfg operatorCeiling channe
     -- calls a callback and never learns what a broker is.
     , aswOnSubagentSpawn = Just (broadcastSubagentChanged (tdBroker td))
     , aswOnSubagentSettle = Just (broadcastSubagentSettled (tdBroker td))
+    , aswDefaultAgent = defaultAgentId sessionBackends eCfg
     }
+
+-- | The configured default agent (@default_agent@), for a handoff that names
+-- no agent and starts from a session with no bound agent. 'Nothing' when the
+-- config could not be read or names no def.
+defaultAgentId :: Backends -> Either a RuntimeConfig -> IO (Maybe AgentDefId)
+defaultAgentId sessionBackends eCfg =
+  case eCfg of
+    Left _ -> pure Nothing
+    Right cfg -> do
+      (mDef, _, _) <- resolveDefaultAgent (bAgentDefs sessionBackends) cfg
+      pure mDef
 
 -- | Mint a fresh 'SessionId' for a forked agent instance (mirrors the three
 -- @*MintSession@ helpers). Each start gets its own timestamped id with a
@@ -1982,6 +1994,7 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
           -- same frames.
           , aswOnSubagentSpawn = Just (broadcastSubagentChanged (tdBroker td))
           , aswOnSubagentSettle = Just (broadcastSubagentSettled (tdBroker td))
+          , aswDefaultAgent = defaultAgentId sessionBackends eCfg
           }
       nestedWorker = case tdMkWorker td of
         Just stub

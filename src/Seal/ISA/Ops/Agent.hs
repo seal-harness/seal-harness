@@ -118,7 +118,7 @@ import Seal.ISA.Opcode
 import Seal.ISA.Ops.Repo (validateRepoUrl)
 import Seal.Providers.Class (ToolResultPart (..))
 import Seal.Security.Policy (AllowList (..))
-import Seal.Session.Meta (readSessionMeta)
+import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Tools.Args (branchNameText, mkBranchName)
 
 -- ---------------------------------------------------------------------------
@@ -713,6 +713,10 @@ data AgentStartWiring = AgentStartWiring
     -- so a live listener learns the state changed. The listener reads the
     -- child's settled record for what the new state is; passing it here would
     -- duplicate the projection.
+  , aswDefaultAgent :: IO (Maybe AgentDefId)
+    -- ^ The configured default agent (@default_agent@ in @config.toml@), or
+    -- 'Nothing'. Used by @AGENT_MANAGE handoff@ when no agent id is named and
+    -- the calling session has no bound agent. 'Nothing' in test wirings.
   }
 
 -- | Handoff-specific dependencies for @AGENT_MANAGE action=handoff@.
@@ -900,19 +904,19 @@ authorizeAgentManage wiring v =
       AgStatus    -> maybe (Left "status requires {subagent_id:string}") (const (Right ())) . subagentIdField $ v
       AgStop      -> maybe (Left "stop requires {subagent_id:string}") (const (Right ())) . subagentIdField $ v
       AgInterrupt -> maybe (Left "interrupt requires {subagent_id:string}") (const (Right ())) . subagentIdField $ v
--- | Authorize gate for the @handoff@ action. Requires @id@ and @goal@
--- (single-task only — no batch mode). The role/kill-switch gate is NOT
--- applied: a handoff creates a top-level session (operator-authorized),
--- so the gate is always open regardless of the caller's role.
+-- | Authorize gate for the @handoff@ action. Requires a non-empty @goal@
+-- (single-task only — no batch mode). @id@ is OPTIONAL: given one, the
+-- handoff uses that agent def; omitted, 'handleHandoff' resolves it (the
+-- session's bound agent, else the configured default agent). The
+-- role/kill-switch gate is NOT applied: a handoff creates a top-level
+-- session (operator-authorized), so the gate is always open regardless of
+-- the caller's role.
 authorizeHandoff :: AgentStartWiring -> Value -> Either Text ()
 authorizeHandoff _wiring v =
-  let mId = idField v
-      mGoal = textFieldMaybe "goal" v
-  in case (mId, mGoal) of
-       (Just _, Just g) | not (T.null g) -> Right ()
-       (Just _, Just _)                  -> Left "AGENT_MANAGE handoff requires a non-empty 'goal'."
-       (Just _, Nothing)                 -> Left "AGENT_MANAGE handoff requires a 'goal'."
-       (Nothing, _)                      -> Left "AGENT_MANAGE handoff requires an 'id' (agent def id)."
+  case textFieldMaybe "goal" v of
+    Just g | not (T.null (T.strip g)) -> Right ()
+    Just _                            -> Left "AGENT_MANAGE handoff requires a non-empty 'goal'."
+    Nothing                           -> Left "AGENT_MANAGE handoff requires a 'goal'."
 
 -- | Handle the instances action (shared with the legacy AGENT_INSTANCES shim).
 handleInstances :: AgentRuntime -> App OpResult
@@ -1089,11 +1093,21 @@ handleStartBackground wiring _v di = do
 -- Single-task only (no batch mode). Always async (no foreground mode).
 handleHandoff :: AgentStartWiring -> AgentHandoffDeps -> Value -> App OpResult
 handleHandoff wiring handoffDeps v = do
-  let mDefId = idField v
-      mGoal    = textFieldMaybe "goal" v
+  let mGoal    = textFieldMaybe "goal" v
       activeTab = fromMaybe True (boolField v "active_tab")
+  -- The caller's meta is read once: it supplies the bound agent (an
+  -- id-less handoff's first choice) and the repo/branch an id-less or
+  -- explicit handoff inherits.
+  mCallerMeta <- liftIO (readSessionMeta (aswPaths wiring) (aswParentSession wiring))
+  -- No id given: the session's bound agent, else the configured default
+  -- agent, else a truthful refusal — never a guess.
+  mDefId <- case idField v of
+    Just defIdText -> pure (Just defIdText)
+    Nothing -> case mCallerMeta >>= smAgent of
+      Just aid -> pure (Just (agentDefIdText aid))
+      Nothing  -> fmap agentDefIdText <$> liftIO (aswDefaultAgent wiring)
   case (mDefId, mGoal) of
-    (Just defId, Just goal) | not (T.null goal) ->
+    (Just defId, Just goal) | not (T.null (T.strip goal)) ->
       case explicitHandoffRepo v of
         Left err -> pure (OpResult [TrpText err] True (object []))
         Right (mExplicitUrl, mExplicitBranch) -> do
@@ -1102,7 +1116,6 @@ handleHandoff wiring handoffDeps v = do
           -- branch. The same pure rule runs again in the worker (it writes
           -- the meta and performs the clone), so the result text and the new
           -- session can never disagree.
-          mCallerMeta <- liftIO (readSessionMeta (aswPaths wiring) (aswParentSession wiring))
           let effectiveRepo = handoffRepo mExplicitUrl mExplicitBranch mCallerMeta
           cfg <- liftIO (aswConfig wiring)
           let (_, _, _, orchEnabled) = resolveDelegationConfig cfg
@@ -1166,7 +1179,14 @@ handleHandoff wiring handoffDeps v = do
                      (object ["results" .= fmap toJSONSpawnInfo spawnInfos]))
     (Just _, Just _) -> pure (OpResult [TrpText "AGENT_MANAGE handoff requires a non-empty 'goal'."] True (object []))
     (Just _, Nothing) -> pure (OpResult [TrpText "AGENT_MANAGE handoff requires a 'goal'."] True (object []))
-    (Nothing, _) -> pure (OpResult [TrpText "AGENT_MANAGE handoff requires an 'id' (agent def id)."] True (object []))
+    (Nothing, _) -> pure (OpResult [TrpText handoffNoAgentMsg] True (object []))
+
+-- | The refusal when a handoff names no agent and none can be resolved
+-- (no bound agent, no configured default).
+handoffNoAgentMsg :: Text
+handoffNoAgentMsg =
+  "AGENT_MANAGE handoff: no agent named, and this session has no bound agent \
+  \and no default_agent is configured"
 
 -- | Parse and validate the optional @repo@ and @branch@ fields of a handoff:
 -- 'Right' the normalised (trimmed) values — exactly what 'validateRepoUrl'
