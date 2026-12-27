@@ -147,9 +147,58 @@ sitePreviewCsp = T.intercalate "; "
   , "base-uri 'none'"
   ]
 
--- | RED STUB — the preview origin's CSP (to be written).
+-- | The @Content-Security-Policy@ for a preview served from the preview
+-- ORIGIN — the second listener, on its own port.
+--
+-- This is where script is allowed, and the reason it is allowed is that the
+-- origin is not the gateway's: a different port is a different origin, so a
+-- script running here cannot read a gateway response (no CORS header is ever
+-- sent) and cannot mutate the gateway (the mutation guard refuses another
+-- loopback port as the operator's origin — 'Seal.Gateway.OriginGuard').
+-- 'sitePreviewCsp' stays scriptless for the in-pane preview, which is served
+-- from the gateway's own origin.
+--
+-- Every token:
+--
+-- * @sandbox allow-scripts allow-same-origin@ — script may run, and the
+--   document keeps its own origin so its stylesheet, images and ES modules
+--   load with the session cookie (an opaque origin sends those with no
+--   cookie — measured 2026-12-23). @allow-same-origin@ with @allow-scripts@
+--   lets the document remove its own sandbox, which is harmless here: the
+--   sandbox is this document's, and the origin it would keep is the preview
+--   origin, not the gateway's.
+-- * @default-src 'none'@ — everything unlisted is refused, so no @object@,
+--   @frame@ or @worker@ source and no link @ping@.
+-- * @script-src 'self' https:@ — the site's own script files and script it
+--   loads from the internet. No @'unsafe-inline'@: inline script is not
+--   required by a static site and is the one form a CSP cannot audit.
+-- * @style-src 'self' 'unsafe-inline' https:@ — the site's stylesheet, its
+--   @<style>@ block and @style=@ attributes, and stylesheets it links to.
+-- * @img-src 'self' data: https:@ — its own images, inline data URIs, and
+--   images from the internet.
+-- * @font-src 'self' https:@ — web fonts, but only over https.
+-- * @connect-src 'self' https:@ — a page's own @fetch@ of a JSON or text
+--   file, and a request to an https endpoint it names.
+-- * @form-action@ \/ @base-uri 'none'@ — close the document behaviours left.
+--
+-- One thing this literal does NOT do: stop a previewed page linking to a
+-- gateway page. The @sandbox@ in a response binds only the document it was
+-- delivered with, so a link from here navigates the tab to a document with
+-- the gateway's own (or no) CSP. That is why the preview is opened in its own
+-- origin and why the gateway's mutation guard, not this header, is what stops
+-- a scripted page acting as the operator.
 sitePreviewOriginCsp :: Text
-sitePreviewOriginCsp = ""
+sitePreviewOriginCsp = T.intercalate "; "
+  [ "sandbox allow-scripts allow-same-origin"
+  , "default-src 'none'"
+  , "script-src 'self' https:"
+  , "style-src 'self' 'unsafe-inline' https:"
+  , "img-src 'self' data: https:"
+  , "font-src 'self' https:"
+  , "connect-src 'self' https:"
+  , "form-action 'none'"
+  , "base-uri 'none'"
+  ]
 
 -- | The refusal page's @Content-Security-Policy@: the same sandbox, no
 -- fetches at all, and inline styles so Seal's own message is styled.
