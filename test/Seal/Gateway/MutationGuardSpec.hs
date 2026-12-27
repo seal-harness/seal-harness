@@ -83,10 +83,15 @@ spec = describe "Seal.Gateway mutation guard" $ do
       -- The shared error envelope is what the frontend parses.
       T.unpack (TE.decodeUtf8Lenient (BL.toStrict body)) `shouldContain` "\"error\""
 
-    it "accepts the SPA's own loopback origin (127.0.0.1 vs localhost)" $ do
+    it "accepts the SPA's own loopback origin (127.0.0.1 for localhost, same port)" $ do
+      app <- mkApp (Just canonical)
+      resp <- runApp app (request methodPost stopPath [origin "http://127.0.0.1:8080"])
+      statusCode (responseStatus resp) `shouldBe` 200
+
+    it "rejects another loopback port: a second listener on this host is not this origin" $ do
       app <- mkApp (Just canonical)
       resp <- runApp app (request methodPost stopPath [origin "http://127.0.0.1:5173"])
-      statusCode (responseStatus resp) `shouldBe` 200
+      statusCode (responseStatus resp) `shouldBe` 403
 
     it "rejects a cross-site fetch with no Origin" $ do
       app <- mkApp (Just canonical)

@@ -57,10 +57,10 @@ spec = describe "Seal.Gateway.OriginGuard.sameOriginVerdict" $ do
                  (GuardHeaders (Just "http://localhost:8080") Nothing))
         `shouldBe` False
 
-  describe "a loopback canonical origin accepts any loopback alias" $ do
-    it "accepts 127.0.0.1 on a different port (e2e harness, vite dev)" $
+  describe "a loopback canonical origin accepts loopback host aliases on its OWN port" $ do
+    it "accepts 127.0.0.1 on the canonical port (a loopback spelling of the same server)" $
       allowed (sameOriginVerdict (Just "http://localhost:8080")
-                 (GuardHeaders (Just "http://127.0.0.1:9999") Nothing))
+                 (GuardHeaders (Just "http://127.0.0.1:8080") Nothing))
         `shouldBe` True
     it "accepts another 127.0.0.0/8 address" $
       allowed (sameOriginVerdict (Just "http://localhost:8080")
@@ -70,6 +70,14 @@ spec = describe "Seal.Gateway.OriginGuard.sameOriginVerdict" $ do
       allowed (sameOriginVerdict (Just "http://localhost:8080")
                  (GuardHeaders (Just "http://[::1]:8080") Nothing))
         `shouldBe` True
+    it "rejects a DIFFERENT loopback port (another listener on this host is not this origin)" $
+      allowed (sameOriginVerdict (Just "http://localhost:8080")
+                 (GuardHeaders (Just "http://127.0.0.1:9999") Nothing))
+        `shouldBe` False
+    it "rejects a different port on the canonical name too" $
+      allowed (sameOriginVerdict (Just "http://localhost:8080")
+                 (GuardHeaders (Just "http://localhost:5173") Nothing))
+        `shouldBe` False
     it "rejects a non-loopback host" $
       allowed (sameOriginVerdict (Just "http://localhost:8080")
                  (GuardHeaders (Just "http://10.0.0.1:8080") Nothing))
@@ -173,7 +181,10 @@ acceptable canon (GuardHeaders mOrigin mSfs) = case (canon, mOrigin) of
   (Just c, Just o) ->
     httpish o
       && (lower o == lower c
-            || (schemeOf o == schemeOf c && loopbackCanon c && loopbackHost (hostOf o)))
+            || (schemeOf o == schemeOf c
+                  && loopbackCanon c
+                  && loopbackHost (hostOf o)
+                  && portOf o == portOf c))
 
 schemeOf :: Text -> Text
 schemeOf t = lower (T.takeWhile (/= ':') t)
@@ -195,6 +206,22 @@ hostOf t =
           (pre, port)
             | not (T.null pre) && not (T.null port) && T.all isDigit port -> T.dropEnd 1 pre
           _ -> a
+
+-- | The effective port of an origin: explicit, else the scheme's default.
+portOf :: Text -> Int
+portOf t = case portString of
+    Just digits -> read (T.unpack digits)
+    Nothing     -> if schemeOf t == "https" then 443 else 80
+  where
+    authority = T.takeWhile (/= '/') (T.dropWhile (== '/') (snd (T.breakOnEnd "://" t)))
+    portString
+      | "[" `T.isPrefixOf` authority = case T.breakOn "]" authority of
+          (_, rest) | ":" `T.isPrefixOf` rest -> Just (T.drop 1 rest)
+          _                                      -> Nothing
+      | otherwise = case T.breakOnEnd ":" authority of
+          (pre, port)
+            | not (T.null pre) && not (T.null port) && T.all isDigit port -> Just port
+          _ -> Nothing
 
 loopbackCanon :: Text -> Bool
 loopbackCanon = loopbackHost . hostOf
