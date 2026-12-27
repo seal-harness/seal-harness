@@ -378,6 +378,7 @@ library
 
         Seal.Agent.ContextUsage
         Seal.Agent.ContextCompaction
+        Seal.Agent.ContextChoice
         Seal.Agent.Images
         Seal.Agent.PromptParts
         Seal.Agent.Def.Types
@@ -901,6 +902,7 @@ test-suite tests
 
         Seal.Agent.ContextUsageSpec
         Seal.Agent.ContextCompactionSpec
+        Seal.Agent.ContextChoiceSpec
         Seal.Agent.ContextWarningSpec
         Seal.Agent.ImagesSpec
         Seal.ISA.DispatchSpec

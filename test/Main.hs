@@ -281,6 +281,7 @@ import qualified Seal.Agent.StreamTimeoutSpec
 
 import qualified Seal.Agent.ContextUsageSpec
 import qualified Seal.Agent.ContextCompactionSpec
+import qualified Seal.Agent.ContextChoiceSpec
 import qualified Seal.Agent.ContextWarningSpec
 import qualified Seal.ISA.DispatchSpec
 import qualified Seal.RepoDiscoverySpec
@@ -620,6 +621,7 @@ specs = do
 
   Seal.Agent.ContextUsageSpec.spec
   Seal.Agent.ContextCompactionSpec.spec
+  Seal.Agent.ContextChoiceSpec.spec
   Seal.Agent.ContextWarningSpec.spec
   Seal.ISA.DispatchSpec.spec
   Seal.ISA.IntegrationSpec.spec
