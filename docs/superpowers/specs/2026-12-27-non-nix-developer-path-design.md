@@ -1,10 +1,10 @@
 # Non-Nix developer path — Design
 
-**Status**: rev 25 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
+**Status**: rev 28 (2026-12-27) — awaiting Design Review Gate. Round 3/4: architect
 (F1–F4, rev 4; G1–G2, rev 15; H1, rev 16), CTO (C1–C7, rev 5; **APPROVED**
 rev 14), product (P1–P6, rev 6; R1–R8, rev 8; N1–N5, rev 9; D1–D2, rev 13;
 E1–E4, rev 14; **APPROVED** rev 14), designer (D1–D13, rev 7; **APPROVED** rev 13),
-security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24; M1–M2, rev 25 (plan-review gate)).
+security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H1–H5, rev 21; J1–J4, rev 22; K1–K3, rev 23; L1–L3, rev 24; M1–M2, rev 25; M3–M5, rev 26; M6–M7, rev 27; M8–M9, rev 28 (plan-review gate round 2)).
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
@@ -21,6 +21,28 @@ security (S1–S12, rev 17; N1–N5, rev 18; F1–F5, rev 19; G1–G4, rev 20; H
 | 6 | §12 says "`PLAYWRIGHT_BROWSERS_PATH` is set in the shell"; the flake's export is gated off x86_64-darwin (`flake.nix:158-164`) | IN SCOPE | §12 risk row corrected: on x86_64-darwin the shell sets no browser path, so the preflight correctly reports missing browsers there |
 | 7 | §8's "no dependency beyond curl…" vs the Ubuntu branch installing `curl` | IN SCOPE | §8: on Ubuntu the apt bootstrap step (`curl rsync openssh-client` + build deps) runs **first**, before the Node tarball or the GHCup bootstrap need `curl` |
 | 8 | `BOOTSTRAP_HASKELL_MINIMAL=1` is load-bearing for *scope* (without it the bootstrap installs its own GHC and cabal and the script installs them again), not just `NONINTERACTIVE=1` for rc files | IN SCOPE | §8.3 note says both env vars are load-bearing and why |
+
+## Revision log — rev 27 → rev 28 (plan-review gate round 2, continued)
+
+| # | Finding | Bucket | Fix in rev 28 |
+|---|---|---|---|
+| M8 | §7 still specified the `mktemp -d` / `trap` rewrite of `setup-walkthrough.sh` while the plan (rev 2) declined it as outside the frozen baseline — the two documents disagreed | IN SCOPE | §7's "/tmp paths replaced" paragraph is **deleted**: the baseline asks only for the cabal-on-PATH change; the `/tmp` hardening is a separate issue. §7 shows the `$CABAL` change only (the `$WORK/...` path in the snippet goes back to the existing `/tmp/walk-server.log` — no, it keeps whatever the script has today: `/tmp/walk-server.log`) |
+| M9 | §10 item 1 said `MakefileSpec` is "written first, RED against today's Makefile", but the plan put the spec in a later WU than the edits | IN SCOPE | §10 item 1: the pins are **written in the WU that makes the edit** — the Makefile assertions in the Makefile WU, the `global-setup.ts` pins in the `global-setup.ts` WU — each RED before the edit, GREEN after. The separate `MakefileSpec` wiring is part of that same WU |
+
+## Revision log — rev 26 → rev 27 (plan-review gate round 2, continued)
+
+| # | Finding | Bucket | Fix in rev 27 |
+|---|---|---|---|
+| M6 | `PLAYWRIGHT_BROWSERS_PATH=0` — the design's rule (`<playwright-core>/.local-browsers`) was replaced in the plan by "delegate"; there is nothing for a standalone script to delegate to | IN SCOPE | §6 re-states the `0` branch concretely: `join(dirname(require.resolve('playwright-core/package.json')), '.local-browsers')`, the same package the script already resolves for `browsers.json`; the plan's verify gets a fourth run for it |
+| M7 | The `[fail]` text for a failed `cabal install hlint-3.10` (fallbacks, "`make lint` runs that version", "no need to re-run") is in §8.3 but was not carried into the plan's case list; and the plan's DoD grep could not match `CONTRIBUTING.md:185` ("do **not** install GHC") | IN SCOPE | §10's case list names the hlint-failure case (exit 1, the three sentences in the `[fail]` output); the docs DoD grep becomes `grep -in 'install GHC'` / `grep -in 'Everything runs through'` |
+
+## Revision log — rev 25 → rev 26 (plan-review gate round 2)
+
+| # | Finding | Bucket | Fix in rev 26 |
+|---|---|---|---|
+| M3 | Assertion 5's clause "and the file calls no other `node:child_process` function" is not implementable by a plain substring check — `spawn` is a prefix of `spawnSync`, `exec` of `execFileSync` | IN SCOPE | §4 assertion 5 is the two plain textual pins only: no `IN_NIX_SHELL`; the `node:child_process` import line names `spawnSync`. The clause is dropped |
+| M4 | §10's sandbox description gives one category of shim (policy commands that log argv); the probe tools (`git`, `ghc`, `hlint`, `age`, `openssl`, `rg`, …) have no stub, so a "second run → all `[skip]`" case cannot pass | IN SCOPE | §10: **two categories** — policy shims that log argv (`brew`, `apt-get`, `sudo`, `ghcup`, `cabal`, `npm`, `env`, …) and **stub tools** that are "present" (exit 0, print a version) for every probed tool (`git`, `ghc`, `hlint`, `node`, `age`, `openssl`, `rg`, `tmux`, `jq`, `sqlite3`, `qrencode`, `gh`, `rsync`, `ssh`, `curl`); negative cases (old ghc, 3.11 hlint) are stubs that print the bad version |
+| M5 | The Ubuntu e2e run cannot reach `failed 0.`: the `curl` shim emits nothing for `SHASUMS256.txt`, so the exact-match check finds zero lines | IN SCOPE | §10: the `curl` fixture is URL-aware — the `SHASUMS256.txt` URL prints one line `<hash>  <tarball file name>`, the tarball URL writes a body; the `sha256sum`/`shasum` shim prints the same `<hash>` |
 
 ## Revision log — rev 24 → rev 25 (plan-review gate)
 
@@ -406,8 +428,7 @@ parseMakefile :: Text -> [MakeTarget]
    - it contains no `IN_NIX_SHELL` (it was the wrapper that made the e2e
      launcher Nix-only);
    - its `node:child_process` import line names `spawnSync` (the replacement
-     snippet calls `spawnSync` and `execFileSync`), and the file calls no
-     other `node:child_process` function.
+     snippet imports `execFileSync` and `spawnSync`).
 
    The two checks are plain `T.isInfixOf` / line checks, with no exported
    helper and no unit cases. (An earlier rev had a `nodeImportCovers`
@@ -509,18 +530,16 @@ same; outside it without cabal it uses nix. `lifecycleGateway.ts` unchanged.
 if command -v cabal >/dev/null 2>&1; then CABAL=cabal
 else CABAL="nix develop --command cabal"; fi
 ...
-SEAL_HOME="$HOME_DIR" $CABAL run -v0 seal -- serve > "$WORK/walk-server.log" 2>&1 &
+SEAL_HOME="$HOME_DIR" $CABAL run -v0 seal -- serve > /tmp/walk-server.log 2>&1 &
 ```
 
 (`CABAL` is intentionally unquoted so the two-word form splits; the value is a
 constant string in the script, never from input. The repo has no shellcheck
 gate, and the Makefile uses the same idiom for `ARGS`.)
 
-**Fixed shared-`/tmp` paths replaced** (rev 17 S12, PRE-EXISTING but the file is
-being touched): the script currently writes `/tmp/seal-walk`, `/tmp/walk-body`,
-`/tmp/walk-code` and `/tmp/walk-server.log`, which are world-writable and
-symlink-attackable. It becomes `WORK="$(mktemp -d)"` with a `trap` removing it,
-and every path under `$WORK`.
+**The fixed `/tmp` paths are not changed here** (rev 28 M8 — the plan-review
+gate scoped them out as outside the frozen baseline; they are a separate
+issue). The file is touched only for the `$CABAL` switch.
 
 ## 8. The setup script (#5) — `scripts/setup-dev.sh`
 
@@ -945,9 +964,12 @@ separate GHC or cabal install" sentence are read *before* "Development").
 
 ## 10. Tests (TDD order)
 
-1. `test/Seal/Scripts/MakefileSpec.hs` — written first, RED against today's
-   Makefile (it contains `$(NIX)` and `nix develop` in recipes). GREEN after #1.
-   Covers the parser unit cases and assertions 1–5 in §4.
+1. `test/Seal/Scripts/MakefileSpec.hs` — **written in the WU that makes the
+   edit** (rev 28 M9): the Makefile assertions (1–4) are RED against today's
+   Makefile and go GREEN when the `$(NIX)` prefixes are removed; the
+   `global-setup.ts` pin (5) is RED against today's file and goes GREEN when
+   the `spawnSync` probe replaces the `IN_NIX_SHELL` ternary. The cabal/Main wiring
+   lands in that same WU.
 2. `test/Seal/Scripts/SetupDevSpec.hs` (new) — the script is bash, so the spec
    combines:
    - **textual pins** (the `InstallScriptSpec` technique): contains the apt
@@ -962,6 +984,25 @@ separate GHC or cabal install" sentence are read *before* "Development").
      is the real one: after a sandboxed run the temp `$HOME` contains **no**
      rc file (that is what catches the inherited `BOOTSTRAP_HASKELL_ADJUST_BASHRC`
      case, which no text pin can see).
+   - **Two categories of shim** (rev 26 M4). **Policy shims** log their argv —
+     `uname`, `brew`, `apt-get`, `id`, `cabal`, `curl`, `node`, `ghcup`, `npm`,
+     `sudo`, `tar`, `shasum`, `sha256sum`, `env` — plus the coreutils the
+     script calls (`mktemp`, `grep`, `sed`, `basename`, `dirname`, `head`,
+     `chmod`, `mkdir`, `mv`, `rm`, `cat`, `ln`) and a `sh` wrapper (log then
+     `exec /bin/sh "$@"`). **Stub tools** are "installed" (exit 0, print a
+     version) for every tool the probe column reads: `git`, `ghc`, `hlint`,
+     `node`, `age`, `openssl`, `rg`, `tmux`, `jq`, `sqlite3`, `qrencode`,
+     `gh`, `rsync`, `ssh`. A negative case swaps a stub for one that prints
+     the bad version (9.4.7 ghc, `HLint v3.11`).
+   - **The `curl` fixture is URL-aware** (rev 26 M5): the `SHASUMS256.txt`
+     URL prints exactly one line `<hash>  <tarball file name>`; the tarball
+     URL writes a body; the `sha256sum`/`shasum` shim prints the same
+     `<hash>` — otherwise the Node step's exact two-field match finds zero
+     lines and the Ubuntu e2e run can never reach `failed 0.`.
+   - **The shim dir is self-sufficient**. With `PATH` = the shim dir alone, any
+     coreutil the script calls that is not in the list fails every case at
+     once — the script is therefore audited for bare commands (design rule:
+     no `awk`/`cut`/`tr`; `grep`/`sed` only), and the list is stated in §10.
    - **sandboxed runs** with a shim `PATH`: fake `uname`, `brew`, `apt-get`,
      `id`, `cabal`, `curl`, `node`, `ghcup`, `npm`, `sudo`, `tar`, `shasum`,
      `sha256sum` **and `env`** (the bootstrap line is `env -i … curl … | env -i
