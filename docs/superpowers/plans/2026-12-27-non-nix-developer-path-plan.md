@@ -1,10 +1,10 @@
-# Non-Nix developer path — Implementation Plan (rev 7)
+# Non-Nix developer path — Implementation Plan (rev 8)
 
-**Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 28, Design Review Gate PASSED 5/5)
+**Design**: `docs/superpowers/specs/2026-12-27-non-nix-developer-path-design.md` (rev 30, Design Review Gate PASSED 5/5)
 **Requirements** (frozen, operator-approved 2026-12-27):
 `docs/superpowers/requirements/2026-12-27-non-nix-developer-path-requirements.md`
 **Branch**: `feat/non-nix-developer-path`
-**Gate status**: rev 7 — rounds 1–4 of the Plan Review Gate; round 4 findings addressed below (hlint pin dropped — operator decision 6).
+**Gate status**: rev 8 — rounds 1–5 of the Plan Review Gate; round 5 findings (residual hlint-pin text) addressed.
 
 ## Round 4 findings → rev 7
 
@@ -126,7 +126,7 @@ and `MakeTarget`, + the parser unit cases).
      95, 103, 107, 110, 113, 116, 119 (keep tabs);
    - `shell`'s help text: "Enter an interactive Nix dev shell (then run any other target inside it)";
    - leave `shell`, `dist`, `package`, `static` alone.
-3. Spec assertions (as rev 28 §4): 1 target list includes build, test, lint,
+3. Spec assertions (as design rev 30 §4): 1 target list includes build, test, lint,
    check, hardened, shell, dist, package, static, frontend-test,
    frontend-install, frontend-build, check-agents, **run, serve, tui, ghci,
    clean, coverage, dev-backend, dev-frontend, e2e**; 2 no `nix`/`$(NIX)`/
@@ -244,8 +244,8 @@ Shim set (design rev 26 M4, rev 7 R4-7/R4-8):
 Cases: `--print` darwin asserting at least `brew install ghc@9.12` and
 `brew install node` appear in the `[would]` lines; idempotent second run;
 stateful second run; keg-only GHC probe; old GHC (`[note]` +
-`[ghcup]`/`[cabal]` step, not counted skipped); hlint wrong version; failing
-brew; missing brew; hlint install failure (text + exit 1); **`--with
+`[ghcup]`/`[cabal]` step, not counted skipped); hlint present (3.11 stub → `[skip]` + skew `[note]`); failing
+brew; missing brew; **`--with
 agent-browser` darwin: `brew install agent-browser` then `agent-browser
 install` logged**; `--with ollama` darwin.
 
@@ -288,9 +288,9 @@ apt-get  not found` and exit 1** (no shim `apt-get` on the sandbox PATH).
 `agent-browser` (macOS brew + `agent-browser install`; Ubuntu `npm install -g`
 + install); `engram`, `codegraph` (`[note]`); closing notes (ghcid,
 age-plugin-yubikey, engram, codegraph, agr, ollama on Ubuntu); export block
-from `PATH0`, order-sensitive, comment line `# keep <dir> first — it holds
-hlint 3.10`, npm-prefix line only when it exists, is not on `PATH0`, and is not
-already listed; printed in `--print` too.
+from `PATH0` (order-independent since the hlint pin was dropped — no `# keep …
+first` comment), npm-prefix line only when it exists, is not on `PATH0`, and
+is not already listed; printed in `--print` too.
 Cases: `--with ollama` (both platforms), `--with engram`, `--with nope` empty
 log, **the rc-file textual pin** (no line contains `>` or `>>` or `sed -i` or
 `tee -a` together with `bashrc`/`zshrc`/`profile`/`bash_profile`) plus the
