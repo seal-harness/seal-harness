@@ -4,7 +4,11 @@
 -- 'choicePromptTimeoutUs'.
 module Seal.Core.TurnEngineChoiceSpec (spec) where
 
+import Control.Concurrent (forkIO)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (ErrorCall (..), throwIO)
+import Control.Monad (void)
+import System.Timeout (timeout)
 import Data.Aeson (Value (..), object, (.=))
 import Data.IORef (newIORef, readIORef, modifyIORef')
 import Data.Text (Text)
@@ -14,7 +18,8 @@ import Test.Hspec
 import Seal.Agent.ContextChoice (ChoiceAnswer (..))
 import Seal.Channel.Caps
 import Seal.Core.TurnEngine (childSessionOf, choicePromptTimeoutUs, wireChoiceCaps)
-import Seal.Handles.AskReply (AskKind (..))
+import Seal.Core.Types (mkSessionId)
+import Seal.Handles.AskReply (AskKind (..), askHumanWithOptions, newAskReplyStore, pendingForSession)
 
 spec :: Spec
 spec = describe "Seal.Core.TurnEngineContextChoice" $ do
@@ -52,6 +57,22 @@ spec = describe "Seal.Core.TurnEngineContextChoice" $ do
 
     it "has a positive prompt timeout" $
       choicePromptTimeoutUs `shouldSatisfy` (> 0)
+
+  describe "a timed-out prompt leaves no pending ask" $ do
+    -- wireChoiceCaps runs ccPrompt under System.timeout; the async exception
+    -- unwinds askHumanCore's wait, whose onException reaps the pending entry.
+    -- A lingering ask would stay on the web AskCard after the turn ended.
+    it "the ask is reaped when the timeout fires" $ do
+      store <- newAskReplyStore 0
+      let sid = either (error "sid") id (mkSessionId "s1")
+      registered <- newEmptyMVar
+      _ <- forkIO $ void $ askHumanWithOptions store sid "kept" [] (\_ -> putMVar registered ())
+      _ <- takeMVar registered
+      nBefore <- length <$> pendingForSession store sid
+      nBefore `shouldBe` 1
+      _ <- timeout 20000 (askHumanWithOptions store sid "timed out" [] (\_ -> pure ()))
+      nAfter <- length <$> pendingForSession store sid
+      nAfter `shouldBe` 1   -- only the kept ask; the timed-out one was reaped
 
   describe "childSessionOf" $ do
     it "reads the child_session from the recorded handoff result" $

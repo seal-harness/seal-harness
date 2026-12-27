@@ -102,8 +102,8 @@ import Seal.Core.TurnEngine
    shouldAutoTab)
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.ISA.Ops.Session (SessionSendDeps (..))
-import Seal.Core.ChannelKind (ChannelKind (Agent), channelKindFromText)
-import Seal.Core.MessageSource (MessageSource, mkConversationId, mkMessageSource, mkUserId)
+import Seal.Core.ChannelKind (ChannelKind (Agent, Background), channelKindFromText)
+import Seal.Core.MessageSource (MessageSource (..), mkConversationId, mkMessageSource, mkUserId)
 import Seal.Core.Types (ModelId (..), OpName (..), PlainSendRequest (..), SessionId, sessionIdText, SendMode (..), SendPlainOutcome (..))
 import Seal.Git.Repo (ConfigRepo)
 import Seal.Handles.AskReply
@@ -869,7 +869,9 @@ handleSendTurnWithAttachments deps tid mode sid mSrc rawText attachmentIds = do
         -- is how a medium without inline keyboards answers a multi-choice ask.
         mAnswered <- case mode of
           SendQueued -> pure Nothing
-          SendAnswersQuestion -> deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t
+          SendAnswersQuestion
+            | mayAnswer mSrc -> deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t
+            | otherwise -> pure Nothing
         case mAnswered of
           Just (qid, answer, True) -> do
             broadcastAskResolved (sdBroker deps) (smId meta) qid "answered"
@@ -966,6 +968,17 @@ startPlainTurnWith deps tid meta mSrc t attachments = do
 -- Handles answer-mode (offer the text as a pending-question answer first),
 -- then starts a plain turn. Does NOT handle slash commands or attachments.
 -- Returns a slim 'SendPlainOutcome' (not the full web-path 'SendOutcome').
+-- | May this inbound message answer a pending question?
+--
+-- A message another session sent (@SESSION_SEND@ stamps an 'Agent' source) or
+-- a background wake must never answer a person's question — the context-window
+-- choice among them (someone other than the person must not be able to decide
+-- to compact). A source-less send ('Nothing') is treated as a person: that is
+-- the pre-existing rule on every other gateway path.
+mayAnswer :: Maybe MessageSource -> Bool
+mayAnswer Nothing = True
+mayAnswer (Just ms) = msChannelKind ms `notElem` [Agent, Background]
+
 handleSendPlain :: SendDeps -> Text -> SendMode -> SessionId -> Maybe MessageSource -> Text -> IO SendPlainOutcome
 handleSendPlain deps tid mode sid mSrc t = do
   mMeta <- loadSessionMeta (sdPaths deps) sid
@@ -975,7 +988,9 @@ handleSendPlain deps tid mode sid mSrc t = do
       noteInboundMessage deps meta
       mAnswered <- case mode of
         SendQueued -> pure Nothing
-        SendAnswersQuestion -> deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t
+        SendAnswersQuestion
+          | mayAnswer mSrc -> deliverNextAnswerResolvedId (sdAskReply deps) (smId meta) t
+          | otherwise -> pure Nothing
       case mAnswered of
         Just (qid, answer, True) -> do
           broadcastAskResolved (sdBroker deps) (smId meta) qid "answered"
