@@ -47,6 +47,7 @@ PROG="${0##*/}"
 # and installs in this same invocation can find them, and a live check would
 # find them already there and print nothing (design §8.4).
 PATH0="$PATH"
+ghc_export_prefix=""   # macOS: the keg-only ghc@9.12 bin, for the export block
 
 # ── CLI state ───────────────────────────────────────────────────────────────
 PRINT=0            # --print / -n: probe, report, install nothing
@@ -422,6 +423,8 @@ install_macos() {
   local ghc_prefix prefix_out
   prefix_out="$("$brew_path" --prefix ghc@9.12 2>/dev/null || true)"
   ghc_prefix="$prefix_out"
+  # the export block (design §8.4) needs the prefix too
+  ghc_export_prefix="$ghc_prefix/bin"
   if [ -n "$ghc_prefix" ] && [ -d "$ghc_prefix/bin" ]; then
     PATH="$ghc_prefix/bin:$PATH"
   fi
@@ -777,12 +780,154 @@ case "$PLATFORM" in
   ubuntu) install_ubuntu ;;
 esac
 
-# ── closing notes and the export block ─────────────────────────────────────
-# WU-5d adds here: the closing notes (ghcid, age-plugin-yubikey, engram,
-# codegraph, agr, ollama on Ubuntu) and the `export` lines computed against
-# PATH0 (macOS: $(brew --prefix ghc@9.12)/bin; Ubuntu: $HOME/.ghcup/bin then
-# $HOME/.local/bin; both: $(npm prefix -g)/bin when it differs). Printed in
-# --print mode too.
+# ── --with extras (design §8.3) ─────────────────────────────────────────────
+# The two automated extras (ollama, agent-browser) are opt-in. A --with request
+# answered by a [note] (ollama on Ubuntu; engram/codegraph anywhere) counts as
+# one skipped, and no [with] line is printed for it. [with] replaces the
+# mechanism tag for an opt-in extra.
+
+with_requested() { # name -> 0 when it is in the --with list
+  case ",$WITH," in
+    *",$1,"*) return 0 ;;
+  esac
+  return 1
+}
+
+with_engram_url="https://github.com/equitek/engram"
+with_codegraph_url="https://github.com/mightybyte/codegraph"
+
+with_not_installed() { # name detail -> [note] + one skipped (no [with] line)
+  COUNT_SKIPPED=$((COUNT_SKIPPED + 1))
+  step_note "$1" "$2"
+}
+
+install_with_extras() {
+  with_requested ollama && with_ollama
+  with_requested agent-browser && with_agent_browser
+  with_requested engram && with_engram
+  with_requested codegraph && with_codegraph
+  return 0
+}
+
+with_ollama() {
+  case "$PLATFORM" in
+    darwin)
+      step_install "[with]" ollama brew install ollama ;;
+    ubuntu)
+      # Ollama publishes no Ubuntu package, and its installer runs as root and
+      # registers a system service. Print the instructions and count it
+      # skipped (design §8.3).
+      with_not_installed ollama \
+        "not installed — https://ollama.com/download"
+      printf '  curl -fsSL https://ollama.com/install.sh | sh\n' >&2 ;;
+  esac
+}
+
+with_agent_browser() {
+  local p
+  if p="$(on_path agent-browser)"; then
+    step_found "agent-browser" "agent-browser" "$p"
+  elif [ "$PLATFORM" = "darwin" ]; then
+    step_install "[with]" agent-browser brew install agent-browser
+  else
+    step_install "[with]" agent-browser npm install -g agent-browser
+  fi
+  # The browser download is a second, separate step.
+  step_install "[with]" "agent-browser" agent-browser install
+}
+
+with_engram() {
+  with_not_installed engram "not installed — $with_engram_url"
+}
+
+with_codegraph() {
+  with_not_installed codegraph "not installed — $with_codegraph_url"
+}
+
+# ── closing notes ───────────────────────────────────────────────────────────
+# A tool that is never installed gets one [note] at the end of the listing.
+
+ghcid_hint="brew install ghcid"
+yubikey_hint="brew install age-plugin-yubikey"
+if [ "$PLATFORM" = "ubuntu" ]; then
+  ghcid_hint="cabal install ghcid"
+  yubikey_hint="install its release .deb from GitHub"
+fi
+
+closing_notes() {
+  step_note ghcid "not installed (optional: $ghcid_hint)"
+  step_note age-plugin-yubikey "not installed ($yubikey_hint)"
+  step_note "agr" "not installed (optional: cargo install agr, or its release binary)"
+  if [ "$PLATFORM" = "ubuntu" ] && ! with_requested ollama; then
+    step_note "ollama" "not installed — https://ollama.com/download"
+  fi
+  if ! with_requested engram; then
+    step_note "engram" "not installed — $with_engram_url"
+  fi
+  if ! with_requested codegraph; then
+    step_note "codegraph" "not installed — $with_codegraph_url"
+  fi
+}
+
+# ── the export block (design §8.4) ──────────────────────────────────────────
+# Only directories that exist and are NOT on the PATH the script inherited
+# (PATH0) are printed: the script prepends its own tool directories so a live
+# check would find them and print nothing. Printed in --print mode too.
+
+export_lines() {
+  local lines="" d
+  case "$PLATFORM" in
+    darwin)
+      d="$ghc_export_prefix"
+      if [ -n "$d" ] && [ -d "$d" ]; then add_export "$d"; fi ;;
+    ubuntu)
+      d="$HOME/.ghcup/bin"
+      if [ -d "$d" ]; then add_export "$d"; fi
+      d="$HOME/.local/bin"
+      if [ -d "$d" ]; then add_export "$d"; fi ;;
+  esac
+  local npm_bin
+  npm_bin="$(npm_prefix_bin || true)"
+  if [ -n "$npm_bin" ] && [ -d "$npm_bin" ] && ! already_listed "$npm_bin"; then
+    add_export "$npm_bin"
+  fi
+  if [ -n "$lines" ]; then
+    printf '\nAdd to your shell config (this script does not edit it):\n' >&2
+    printf '%s' "$lines" >&2
+  fi
+}
+
+# One export line, unless the directory is on PATH0 or listed already.
+add_export() { # dir
+  case "$PATH0" in
+    *":$1:"*|"$1:"*|*":$1"|"$1") return 0 ;;
+  esac
+  case "$1" in
+    "$HOME/.ghcup/bin")   lines="${lines}  export PATH=\"\$HOME/.ghcup/bin:\$PATH\""$'\n' ;;
+    "$HOME/.local/bin")   lines="${lines}  export PATH=\"\$HOME/.local/bin:\$PATH\""$'\n' ;;
+    *)                    lines="${lines}  export PATH=\"$1:\$PATH\""$'\n' ;;
+  esac
+}
+
+already_listed() { # dir
+  case "$1" in
+    "$HOME/.ghcup/bin"|"$HOME/.local/bin") return 0 ;;
+  esac
+  return 1
+}
+
+# `npm prefix -g`/bin, when npm is there at all.
+npm_prefix_bin() {
+  local path prefix
+  path="$(on_path npm)" || return 1
+  prefix="$("$path" prefix -g 2>/dev/null)" || return 1
+  [ -n "$prefix" ] || return 1
+  printf '%s/bin' "$prefix"
+}
+
+install_with_extras
+closing_notes
+export_lines
 
 summary
 

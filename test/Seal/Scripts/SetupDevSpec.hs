@@ -224,6 +224,8 @@ data CaseSpec = CaseSpec
   -- ^ make every `brew install` exit 1
   , csRootId :: Bool
   -- ^ make the shim `id -u` report 0 (the Ubuntu e2e sandbox)
+  , csHomeDirs :: [FilePath]
+  -- ^ directories to pre-create in the temp HOME (e.g. .ghcup/bin)
   }
 
 -- | A case on the macOS fixture (@uname -s@ → @Darwin@).
@@ -259,6 +261,7 @@ defaultCase fx args =
     , csKegOnlyGhc = False
     , csBrewFails = False
     , csRootId = False
+    , csHomeDirs = []
     }
 
 -- | What one sandboxed run produced, collected before the temp tree goes away.
@@ -272,6 +275,9 @@ data CaseResult = CaseResult
   -- ^ the shim log, one line per logged invocation
   , crHomeEntries :: [FilePath]
   -- ^ the temp @HOME@'s entries
+  , crRootEntries :: [FilePath]
+  -- ^ everything the sandbox created at its root — the shim dir, the home, the
+  -- log. Anything else is a write that escaped the temp HOME.
   }
 
 -- | The @sudo@ attempts the shim recorded. The shim always fails, so a single
@@ -283,6 +289,17 @@ crSudoCalls r = [ ln | ln <- crLog r, "sudo " `T.isPrefixOf` ln ]
 -- shell rc file" (design §8.5 §10). The textual half is 'writesToFile' above.
 crRcFiles :: CaseResult -> [FilePath]
 crRcFiles r = [ n | n <- crHomeEntries r, T.pack (dropWhile (== '.') n) `elem` rcNames ]
+
+-- | Everything a sandboxed run is allowed to have created at its root: the
+-- shim dir, the temp HOME, the shim log and (Ubuntu) the temp os-release file.
+-- Anything else is a write that escaped the temp HOME (design §10 C6).
+allowedRootEntries :: [FilePath]
+allowedRootEntries = ["shim", "home", "shim.log", "os-release"]
+
+-- | Assert nothing was created outside the temp HOME in a sandbox root.
+nothingEscapedHome :: CaseResult -> Expectation
+nothingEscapedHome r =
+  [ e | e <- crRootEntries r, e `notElem` allowedRootEntries ] `shouldBe` []
 
 -- | The invariants every sandboxed run must hold: the report is on stderr and
 -- stdout is empty, no rc file appears in the temp @HOME@, and @sudo@ was never
@@ -354,6 +371,22 @@ policyShim :: FilePath -> FilePath -> FilePath -> Text -> Bool -> Text
 policyShim shim home logPath name brewFails
   | name == "brew" =
       T.unlines (brewHead ++ brewBody ++ ["fi", "exit 0"])
+  | name == "npm" =
+      T.unlines
+        [ "#!/bin/sh"
+        , "# policy shim (seal SetupDevSpec): log argv; `prefix -g` answers with a"
+        , "# directory under the temp HOME."
+        , "printf 'npm %s\\n' \"$*\" >> '" <> T.pack logPath <> "'"
+        , "if [ \"$1\" = 'prefix' ]; then"
+        , "  printf '%s\\n' '" <> T.pack home <> "/npm-global'"
+        , "  exit 0"
+        , "fi"
+        , "if [ \"$1\" = 'install' ] && [ \"$3\" = 'agent-browser' ]; then"
+        , "  printf '#!/bin/sh\\nprintf \"agent-browser %%s\\\\n\" \"$*\" >> \"%s\"\\nprintf \"agent-browser 0.23.3\\\\n\"\\n' '" <> T.pack logPath <> "' > '" <> T.pack shim <> "/agent-browser'"
+        , "  chmod +x '" <> T.pack shim <> "/agent-browser'"
+        , "fi"
+        , "exit 0"
+        ]
   | otherwise =
       T.unlines
         [ "#!/bin/sh"
@@ -385,9 +418,10 @@ policyShim shim home logPath name brewFails
           , "    ripgrep)       b=rg;       line='ripgrep 15.1.0' ;;"
           , "    sqlite)        b=sqlite3;  line='3.51.2' ;;"
           , "    openssl@3)     b=openssl;  line='OpenSSL 3.6.1' ;;"
+          , "    agent-browser) b=agent-browser; line='agent-browser 0.23.3' ;;"
           , "    *)             b=\"$2\";     line=\"$2 version 1.0\" ;;"
           , "  esac"
-          , "  printf '#!/bin/sh\\nprintf \"%%s\\\\n\" \"%s\"\\n' \"$line\" > '" <> T.pack shim <> "/'\"$b\""
+          , "  printf '#!/bin/sh\\nprintf \"%s %%s\\\\n\" \"$*\" >> \"%s\"\\nprintf \"%s\\\\n\"\\n' \"$b\" '" <> T.pack logPath <> "' \"$line\" > '" <> T.pack shim <> "/'\"$b\""
           , "  chmod +x '" <> T.pack shim <> "/'\"$b\""
           , "  exit 0"
           ]
@@ -510,8 +544,9 @@ runCase :: FilePath -> FilePath -> CaseSpec -> IO CaseResult
 runCase bashPath scriptPath cs =
   withSystemTempDirectory "seal-setup-dev" $ \root -> do
     env <- buildWorld root cs
-    (out, err, code, logged, home) <- runOnce bashPath scriptPath root env (csArgs cs)
-    pure (CaseResult code out err logged home)
+    (out, err, code, logged, home, rootEntries) <-
+      runOnce bashPath scriptPath root env (csArgs cs)
+    pure (CaseResult code out err logged home rootEntries)
 
 -- | Run the script TWICE in ONE world — the world persists between the runs,
 -- so a shim that "installs" (a stub written into the shim dir) is visible to
@@ -523,13 +558,13 @@ runCaseTwice :: FilePath -> FilePath -> CaseSpec -> IO (CaseResult, CaseResult)
 runCaseTwice bashPath scriptPath cs =
   withSystemTempDirectory "seal-setup-dev-twice" $ \root -> do
     env <- buildWorld root cs
-    (o1, e1, c1, l1, h1) <- runOnce bashPath scriptPath root env (csArgs cs)
+    (o1, e1, c1, l1, h1, r1e) <- runOnce bashPath scriptPath root env (csArgs cs)
     -- Truncate the shim log so the second run's lines are its own.
     writeFileOrEmpty (root </> "shim.log")
-    (o2, e2, c2, l2, h2) <- runOnce bashPath scriptPath root env (csArgs cs)
+    (o2, e2, c2, l2, h2, r2e) <- runOnce bashPath scriptPath root env (csArgs cs)
     pure
-      ( CaseResult c1 o1 e1 l1 h1
-      , CaseResult c2 o2 e2 l2 h2
+      ( CaseResult c1 o1 e1 l1 h1 r1e
+      , CaseResult c2 o2 e2 l2 h2 r2e
       )
 
 -- | Build the sandbox world under @root@ and return the child's environment.
@@ -540,6 +575,7 @@ buildWorld root cs = do
       home = root </> "home"
   createDirectoryIfMissing True shim
   createDirectoryIfMissing True home
+  mapM_ (createDirectoryIfMissing True . (home </>)) (csHomeDirs cs)
   writeExecutable (shim </> "uname") (unameFixture (csFixture cs))
   mapM_ (writeWrapper shim logPath) wrapperTools
   -- Policy shims: log argv, exit 0. `sudo` is the exception — it logs and
@@ -593,7 +629,7 @@ buildWorld root cs = do
 -- | One run of the script in a built world.
 runOnce
   :: FilePath -> FilePath -> FilePath -> [(String, String)] -> [String]
-  -> IO (Text, Text, Int, [Text], [FilePath])
+  -> IO (Text, Text, Int, [Text], [FilePath], [FilePath])
 runOnce bashPath scriptPath root env args = do
   let cp =
         (proc bashPath (scriptPath : args))
@@ -611,6 +647,7 @@ runOnce bashPath scriptPath root env args = do
       _ -> fail "SetupDevSpec: could not capture the child's output"
   logLines <- readLog (root </> "shim.log")
   homeEntries <- listDirectory (root </> "home")
+  rootEntries <- listDirectory root
   pure
     ( TE.decodeUtf8Lenient outBs
     , TE.decodeUtf8Lenient errBs
@@ -619,6 +656,7 @@ runOnce bashPath scriptPath root env args = do
         ExitFailure n -> n
     , logLines
     , homeEntries
+    , rootEntries
     )
 
 -- | Empty a file (or create it empty) — used to give the second run its own log.
@@ -782,7 +820,7 @@ spec = describe "Seal.Scripts.SetupDevSpec" $ do
           it "accepts a comma-separated list of known names" $ do
             r <- runCase bash scriptPath (onMacos ["--with", "ollama,agent-browser"])
             crExit r `shouldBe` 0
-            crErr r `shouldSatisfy` T.isInfixOf "Installed 0, skipped"
+            crErr r `shouldSatisfy` T.isInfixOf "Installed "
             crErr r `shouldSatisfy` T.isInfixOf "failed 0."
             everyRunInvariants r
 
@@ -791,7 +829,7 @@ spec = describe "Seal.Scripts.SetupDevSpec" $ do
               runCase bash scriptPath $
                 onMacos ["--with", "  ollama , ollama ,agent-browser  "]
             crExit r `shouldBe` 0
-            crErr r `shouldSatisfy` T.isInfixOf "Installed 0, skipped"
+            crErr r `shouldSatisfy` T.isInfixOf "Installed "
             crErr r `shouldSatisfy` T.isInfixOf "failed 0."
             everyRunInvariants r
 
@@ -992,6 +1030,111 @@ spec = describe "Seal.Scripts.SetupDevSpec" $ do
                            , isCurlInvoke ln
                            , not ("env -i" `T.isInfixOf` ln && " curl -q" `T.isInfixOf` ln) ]
             bad `shouldBe` []
+
+        describe "the --with extras, closing notes and export block" $ do
+          it "--with ollama on macOS is [with] brew install ollama" $ do
+            let cs = (onMacos ["--with", "ollama"])
+                       { csPolicy = allPolicyShims
+                       , csStubs = stubsOnly
+                           ["git","ghc","cabal","hlint","node","age","openssl","rg"
+                           ,"tmux","jq","sqlite3","qrencode","gh","curl","rsync","ssh"] }
+            r <- runCase bash scriptPath cs
+            crErr r `shouldSatisfy` T.isInfixOf "[with]  ollama"
+            crErr r `shouldSatisfy` T.isInfixOf "brew install ollama"
+            [ ln | ln <- crLog r, "brew install ollama" `T.isPrefixOf` ln ]
+              `shouldSatisfy` (not . null)
+            everyRunInvariants r
+
+          it "--with ollama on Ubuntu is a [note], not a [with] line, and counts skipped" $ do
+            let cs = (onUbuntu ["--with", "ollama", "--print"]) { csRootId = True }
+            r <- runCase bash scriptPath cs
+            crExit r `shouldBe` 0
+            crErr r `shouldSatisfy` T.isInfixOf "https://ollama.com/download"
+            crErr r `shouldSatisfy` not . T.isInfixOf "[with]  ollama"
+            crErr r `shouldSatisfy` T.isInfixOf "curl -fsSL https://ollama.com/install.sh"
+            -- counted as one skipped: the 16 skips of the default world plus this
+            crErr r `shouldSatisfy` T.isInfixOf "skipped 17."
+            everyRunInvariants r
+
+          it "--with engram is a [note] that counts as one skipped (no [with] line)" $ do
+            let cs = onMacos ["--with", "engram", "--print"]
+            r <- runCase bash scriptPath cs
+            crExit r `shouldBe` 0
+            crErr r `shouldSatisfy` T.isInfixOf "[note]  engram"
+            crErr r `shouldSatisfy` not . T.isInfixOf "[with]  engram"
+            -- the counting exception: a --with request answered by a [note]
+            -- counts as one skipped, so the summary must show 17 not 16
+            crErr r `shouldSatisfy` T.isInfixOf "skipped 17."
+            everyRunInvariants r
+
+          it "--with agent-browser on macOS logs brew install and agent-browser install" $ do
+            let cs = (onMacos ["--with", "agent-browser"])
+                       { csPolicy = ["brew","apt-get","sudo","ghcup","npm"]
+                       , csStubs = stubsOnly
+                           ["git","ghc","cabal","hlint","node","age","openssl","rg"
+                           ,"tmux","jq","sqlite3","qrencode","gh","curl","rsync","ssh"] }
+            r <- runCase bash scriptPath cs
+            crErr r `shouldSatisfy` T.isInfixOf "brew install agent-browser"
+            [ ln | ln <- crLog r, "agent-browser install" `T.isPrefixOf` ln ]
+              `shouldSatisfy` (not . null)
+            everyRunInvariants r
+
+          it "--with agent-browser on Ubuntu logs npm install -g and agent-browser install" $ do
+            let cs = (onUbuntu ["--with", "agent-browser"])
+                       { csRootId = True
+                       , csPolicy = ["brew","apt-get","sudo","ghcup","npm"]
+                       , csStubs = stubsOnly
+                           ["git","curl","rsync","ssh","age","openssl","rg","tmux"
+                           ,"jq","sqlite3","qrencode","gh"] }
+            r <- runCase bash scriptPath cs
+            crErr r `shouldSatisfy` T.isInfixOf "npm install -g agent-browser"
+            [ ln | ln <- crLog r, "agent-browser install" `T.isPrefixOf` ln ]
+              `shouldSatisfy` (not . null)
+            everyRunInvariants r
+
+          it "the rc-file textual pin: no line writes a shell rc file" $ do
+            let hits = [ ln | ln <- T.lines script
+                       , any (`T.isInfixOf` ln) rcNames
+                       , any (`T.isInfixOf` ln) [">", ">>", "sed -i", "tee -a"] ]
+            hits `shouldBe` []
+
+          it "never leaves an rc file in the temp HOME after a run" $ do
+            r <- runCase bash scriptPath (onMacos ["--print"])
+            crRcFiles r `shouldBe` []
+
+          it "the export block is printed in --print mode (Ubuntu: ghcup + local bin)" $ do
+            let cs = (onUbuntu ["--print"])
+                       { csRootId = True
+                       , csHomeDirs = [".ghcup/bin", ".local/bin"] }
+            r <- runCase bash scriptPath cs
+            crErr r `shouldSatisfy` T.isInfixOf "Add to your shell config"
+            crErr r `shouldSatisfy` T.isInfixOf "export PATH=\"$HOME/.ghcup/bin:$PATH\""
+            everyRunInvariants r
+
+          it "the PATH snapshot: .ghcup/bin is exported even though the script prepended it" $ do
+            -- The shim PATH does not contain ~/.ghcup/bin; the script prepends it
+            -- to its own PATH to run ghcup, and the report still prints the
+            -- export line — the check is against PATH0, not the live PATH.
+            let cs = (onUbuntu ["--print"])
+                       { csRootId = True
+                       , csHomeDirs = [".ghcup/bin"] }
+            r <- runCase bash scriptPath cs
+            crErr r `shouldSatisfy` T.isInfixOf "export PATH=\"$HOME/.ghcup/bin:$PATH\""
+            everyRunInvariants r
+
+          it "nothing is created outside the temp HOME (design §10 C6)" $ do
+            -- Every write the script makes lands under the temp $HOME; a missed
+            -- shim would land in the developer's real home instead.
+            r <- runCase bash scriptPath
+                   ((onUbuntu ["--with", "ollama,agent-browser"]) { csRootId = True })
+            nothingEscapedHome r
+            -- and the macOS path too
+            r2 <- runCase bash scriptPath (onMacos ["--with", "agent-browser"])
+            nothingEscapedHome r2
+
+          it "the sudo log stays empty after every sandboxed run" $ do
+            r <- runCase bash scriptPath (onMacos ["--with", "ollama"])
+            crSudoCalls r `shouldBe` []
 
         describe "the report" $ do
           it "a normal run's summary reads `Installed N, skipped M, failed K.`" $ do
