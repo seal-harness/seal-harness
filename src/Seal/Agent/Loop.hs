@@ -42,6 +42,7 @@ import Seal.Agent.StreamTimeout
 import Seal.Agent.Injection (Injection (..), injectionMarker)
 import Seal.Agent.ContextUsage
   ( estimateTokenCount, imageCostModelFor )
+import Seal.Agent.VccCompaction (VccConfig, vccCompaction)
 import Seal.Agent.ContextCompaction
   ( Checkpoint (..), CompactionChunk (..), CompactionConfig (..), CompactionReason (..),
     CompactionPlan (..), CompactionResult (..), SummaryCheckpoint,
@@ -656,7 +657,49 @@ runTurnWithCompletions env drainCompletions userText attachments = do
     compactConversation cfg mCheckpoint conv = do
       let cpOldFrom = maybe 0 cpKeptFrom mCheckpoint
           foldBase = drop cpOldFrom conv
-          prevSummary = case mCheckpoint of
+      case aeVccCompaction env of
+        Just vccCfg -> compactConversationVcc vccCfg cpOldFrom mCheckpoint foldBase conv
+        Nothing -> compactConversationLlm cfg mCheckpoint conv cpOldFrom foldBase
+
+    -- | Deterministic VCC compaction: no model call. Builds the structured
+    -- summary from the folded window, merges the previous summary, and records
+    -- the same durable EKCompaction checkpoint entry the LLM path records.
+    compactConversationVcc
+      :: VccConfig -> Int -> Maybe Checkpoint -> [Message] -> [Message]
+      -> App (Maybe Checkpoint)
+    compactConversationVcc vccCfg cpOldFrom mCheckpoint foldBase conv =
+      case vccCompaction vccCfg cpOldFrom (cpSummary <$> mCheckpoint) foldBase of
+        Nothing -> do
+          liftIO (appendSessionLog (aeLogPath env) "WARN"
+            "context compaction skipped: nothing to summarize (vcc)")
+          pure Nothing
+        Just (summaryText, absKeptFrom) -> do
+          let folded = absKeptFrom - cpOldFrom
+              cp = Checkpoint summaryText folded absKeptFrom
+          liftIO $ do
+            now <- getCurrentTime
+            let entry = EntryRecord
+                  { erId = ""
+                  , erTimestamp = now
+                  , erKind = EKCompaction
+                  , erConvLen = length conv
+                  , erEnvelope = Nothing
+                  , erUsage = Nothing
+                  , erStop = Nothing
+                  , erDurationMs = Nothing
+                  , erHarness = Nothing
+                  , erCorrelation = Nothing
+                  , erMeta = checkpointMeta cp
+                  }
+            itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
+            aeOnEntry env
+          pure (Just cp)
+
+    compactConversationLlm
+      :: CompactionConfig -> Maybe Checkpoint -> [Message] -> Int -> [Message]
+      -> App (Maybe Checkpoint)
+    compactConversationLlm cfg mCheckpoint conv cpOldFrom foldBase = do
+      let prevSummary = case mCheckpoint of
             Nothing -> Nothing
             Just cp -> either (const Nothing) Just (parseCheckpoint (cpSummary cp))
           redacted = redactForSummary env foldBase

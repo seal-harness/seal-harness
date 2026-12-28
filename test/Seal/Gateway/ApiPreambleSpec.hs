@@ -253,7 +253,7 @@ toolsSpec = describe "the tools list" $ do
         unused what = error ("not needed for tool names: " <> what)
         registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
           (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
-          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True Nothing
         offered = [ n | ToolDefinition (OpName n) _ _ <- registryToolDefs registry ]
     deps <- mkDepsFor fakePaths
     (st, b) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "tools"])
@@ -266,7 +266,7 @@ toolsSpec = describe "the tools list" $ do
         unused what = error ("not needed for tool names: " <> what)
         registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
           (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
-          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True Nothing
         offered = [ n | ToolDefinition (OpName n) _ _ <- registryToolDefs registry ]
     -- HARNESS_START only opens a bare tmux window (it never launches the
     -- tool it is asked for), HARNESS_LIST can only show what HARNESS_START
@@ -283,7 +283,7 @@ toolsSpec = describe "the tools list" $ do
         unused what = error ("not needed for tool names: " <> what)
         registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
           (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
-          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True Nothing
     -- Hiding is not unregistering: 'hideOpcodes' leaves the dispatch map
     -- intact, so an old transcript that called HARNESS_LIST still replays.
     isJust (lookupOp registry (OpName "HARNESS_LIST")) `shouldBe` True

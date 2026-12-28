@@ -16,6 +16,7 @@ import Seal.Core.Types (ModelId, OpName, SessionId)
 import Seal.Handles.AskReply (ApprovalCache)
 import Seal.Handles.Transcript (IndexedTranscriptHandle (..))
 import Seal.Agent.StreamTimeout (StreamTimeoutConfig)
+import Seal.Agent.VccCompaction (VccConfig)
 import Seal.ISA.Opcode (BackendExec, localBackend)
 import Seal.ISA.Registry (Registry)
 import Seal.ISA.RepeatDetect (RepeatTrack)
@@ -203,6 +204,9 @@ data AgentEnv = AgentEnv
     -- @OPCODE_LIST@ opcodes so the model can fetch full schemas on demand.
     -- 'False' (the default) sends full schemas inline, matching the
     -- pre-flag behavior.
+  , aeVccCompaction :: Maybe VccConfig
+    -- ^ 'Just' enables deterministic VCC compaction in the loop (the config
+    -- setting is off by default; 'Nothing' keeps the LLM checkpoint path).
   , aeLogPath :: Maybe FilePath
     -- ^ When 'Just', turn lifecycle events (start/end/duration) and failures
     -- (exceptions, provider errors) are appended to this per-session log file
@@ -236,6 +240,7 @@ data TurnEnv = TurnEnv
   , teApprovals     :: ApprovalCache
   , teOnEntry       :: IO ()
   , teOnDemand      :: Bool
+  , teVccCompaction :: Maybe VccConfig
   , teLogPath       :: Maybe FilePath
   , teMaxTurns      :: Int
   , teOnUserMessage :: Maybe (IO ())
@@ -297,6 +302,7 @@ mkSessionAgentEnv te = AgentEnv
   , aeOnToolCall = teOnToolCall te
   , aeOnTextDelta = teOnTextDelta te
   , aeOnDemandSchemas = teOnDemand te
+  , aeVccCompaction = teVccCompaction te
   , aeLogPath    = teLogPath te
   , aeAbortFlag  = teAbortFlag te
   , aeRepeatTrack = teRepeatTrack te

@@ -27,9 +27,11 @@ import Seal.Config.File
   , AttachmentsFileConfig (..), emptyAttachmentsFileConfig, resolveAttachmentLimits
   , ContextFileConfig (..), defaultWarnAtPercent, resolveContextThreshold
   , contextSectionMalformed
+  , CompactionFileConfig (..), vccCompactionConfig, vccCompactionEnabled
   , streamTimeoutConfig )
 import Seal.Attachment (AttachmentLimits (..), defaultAttachmentLimits)
 import Seal.Core.TurnEngine (LoopLimits (..), loopLimits)
+import Seal.Agent.VccCompaction (VccConfig (..))
 import Seal.Channels.Config (ChannelId (..), ChannelConfig (..))
 import Seal.Agent.StreamTimeout (StreamTimeoutConfig (..), defaultStreamTimeoutConfig)
 import Seal.Core.AllowList (AllowList (..))
@@ -68,6 +70,7 @@ spec = describe "Seal.Config.File" $ do
         , rcChannels         = Map.empty
         , rcAttachments      = Nothing
         , rcContext          = Nothing
+        , rcCompaction       = Nothing
         }
 
   describe "loadRuntimeConfig" $ do
@@ -169,6 +172,7 @@ spec = describe "Seal.Config.File" $ do
                       } ) ]
               , rcAttachments = Just (AttachmentsFileConfig (Just 300) Nothing (Just 5))
               , rcContext     = Nothing
+              , rcCompaction  = Nothing
               }
         saveRuntimeConfig path cfg
         result <- loadRuntimeConfig path
@@ -626,6 +630,28 @@ spec = describe "Seal.Config.File" $ do
         TIO.writeFile path "[attachments]\nwarn_at_percent = 60.5\n"
         res <- loadRuntimeConfig path
         res `shouldSatisfy` isRight
+
+  describe "[compaction] section" $ do
+    it "defaults to VCC off with pi-vcc defaults" $ do
+      let vcc = vccCompactionConfig defaultRuntimeConfig
+      vcc `shouldBe` VccConfig 1 True []
+      vccCompactionEnabled defaultRuntimeConfig `shouldBe` False
+    it "parses and round-trips the section" $ withSystemTempDirectory "seal-config-test" $ \dir -> do
+      let path = dir </> "config.toml"
+          sec = CompactionFileConfig (Just True) (Just 2) (Just False) (Just ["gh pr", "docker", "gh pr"])
+          cfg = defaultRuntimeConfig { rcCompaction = Just sec }
+      saveRuntimeConfig path cfg
+      Right back <- loadRuntimeConfig path
+      rcCompaction back `shouldSatisfy` maybe False (\s -> cpfVcc s == Just True && cpfKeepUserTurns s == Just 2)
+      let vcc = vccCompactionConfig back
+      vcc `shouldBe` VccConfig 2 False ["gh pr", "docker"]
+      vccCompactionEnabled back `shouldBe` True
+    it "keeps VCC off unless vcc = true is written" $ withSystemTempDirectory "seal-config-test" $ \dir -> do
+      let path = dir </> "config.toml"
+      TIO.writeFile path "[compaction]\ntrack_commands = [\"gh\"]\n"
+      Right cfg <- loadRuntimeConfig path
+      _vccConfig_keepUserTurns (vccCompactionConfig cfg) `shouldBe` 1
+      _vccConfig_trackCommands (vccCompactionConfig cfg) `shouldBe` ["gh"]
 
   describe "debug_session_transcript flag" $ do
     it "absent key decodes to Nothing" $

@@ -26,6 +26,9 @@ module Seal.Config.File
   , AttachmentsFileConfig (..)
   , emptyAttachmentsFileConfig
   , ContextFileConfig (..)
+  , CompactionFileConfig (..)
+  , vccCompactionConfig
+  , vccCompactionEnabled
   , defaultWarnAtPercent
   , warnAtPercentBounds
   , resolveContextThreshold
@@ -100,6 +103,7 @@ import Seal.Tools.OutputTransform
 
 import Seal.Agent.StreamTimeout
   ( StreamTimeoutConfig (..), defaultStreamTimeoutConfig )
+import Seal.Agent.VccCompaction (VccConfig (..), defaultVccConfig)
 
 -- | The agent/operator-tunable runtime configuration persisted in
 -- @config\/config.toml@. Every field is optional; a missing key decodes as
@@ -208,6 +212,19 @@ data RuntimeConfig = RuntimeConfig
     -- ^ Optional @[context]@ section: when to warn that a session's context
     -- is nearly full. Absent means the built-in threshold applies. Changed
     -- only by a person (the settings route or the file), never by an opcode.
+  , rcCompaction :: Maybe CompactionFileConfig
+    -- ^ Optional @[compaction]@ section: when @vcc = true@, compaction uses
+    -- the deterministic VCC summary instead of an LLM checkpoint. Absent
+    -- means the existing LLM checkpoint path (VCC off).
+  } deriving stock (Eq, Show)
+
+-- | The @[compaction]@ section. Every key is optional; the defaults leave
+-- VCC compaction off and match pi-vcc's own keep-tail defaults.
+data CompactionFileConfig = CompactionFileConfig
+  { cpfVcc :: Maybe Bool
+  , cpfKeepUserTurns :: Maybe Int
+  , cpfSmartKeepTail :: Maybe Bool
+  , cpfTrackCommands :: Maybe [Text]
   } deriving stock (Eq, Show)
 
 -- | The @[attachments]@ section. Every key is optional; an absent or
@@ -527,6 +544,7 @@ defaultRuntimeConfig = RuntimeConfig
   , rcChannels         = Map.empty
   , rcAttachments      = Nothing
   , rcContext          = Nothing
+  , rcCompaction       = Nothing
   }
 
 -- | The @[workdir]@ section: per-session workdir lifecycle. Every field
@@ -674,6 +692,7 @@ runtimeConfigCodec = RuntimeConfig
   <*> Toml.tableMap keyChannelIdBiMap (Toml.table channelConfigCodec) "channels" .= rcChannels
   <*> Toml.dioptional (Toml.table attachmentsConfigCodec "attachments") .= rcAttachments
   <*> Toml.dioptional (Toml.table contextConfigCodec "context") .= rcContext
+  <*> Toml.dioptional (Toml.table compactionConfigCodec "compaction") .= rcCompaction
 
 -- | Bidirectional tomland codec for the @[context]@ section.
 contextConfigCodec :: Toml.TomlCodec ContextFileConfig
@@ -682,6 +701,32 @@ contextConfigCodec = ContextFileConfig
   -- Not a key in the file: it records a value the codec could not read, and
   -- 'noteMalformedContext' sets it. Always False from the file itself.
   <*> pure False
+
+-- | Resolve the VCC compaction settings from the runtime config. Absent
+-- values fall back to pi-vcc's defaults, except @vcc@ itself, which is off:
+-- the LLM checkpoint path stays the default.
+vccCompactionEnabled :: RuntimeConfig -> Bool
+vccCompactionEnabled cfg = fromMaybe False (rcCompaction cfg >>= cpfVcc)
+
+vccCompactionConfig :: RuntimeConfig -> VccConfig
+vccCompactionConfig cfg =
+  let sec = fromMaybe (CompactionFileConfig Nothing Nothing Nothing Nothing) (rcCompaction cfg)
+      keep = max 0 (fromMaybe (_vccConfig_keepUserTurns defaultVccConfig) (cpfKeepUserTurns sec))
+  in VccConfig
+       { _vccConfig_keepUserTurns = keep
+       , _vccConfig_smartKeepTail = fromMaybe (_vccConfig_smartKeepTail defaultVccConfig) (cpfSmartKeepTail sec)
+       , _vccConfig_trackCommands = dedupText (map T.strip (filter (not . T.null) (fromMaybe [] (cpfTrackCommands sec))))
+       }
+  where
+    dedupText = foldl (\acc t -> if t `elem` acc then acc else acc <> [t]) []
+
+-- | Bidirectional tomland codec for the @[compaction]@ section.
+compactionConfigCodec :: Toml.TomlCodec CompactionFileConfig
+compactionConfigCodec = CompactionFileConfig
+  <$> Toml.dioptional (Toml.bool "vcc") .= cpfVcc
+  <*> Toml.dioptional (Toml.int "keep_user_turns") .= cpfKeepUserTurns
+  <*> Toml.dioptional (Toml.bool "smart_keep_tail") .= cpfSmartKeepTail
+  <*> Toml.dioptional (arrayOfText "track_commands") .= cpfTrackCommands
 
 -- | Bidirectional tomland codec for the @[attachments]@ section.
 attachmentsConfigCodec :: Toml.TomlCodec AttachmentsFileConfig

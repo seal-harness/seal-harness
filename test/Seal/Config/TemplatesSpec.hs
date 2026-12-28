@@ -44,6 +44,7 @@ import Seal.Config.File
   , defaultModelRetryBaseDelayMs, defaultRetrievalMaxScanBytes
   , defaultRuntimeConfig
   , loadRuntimeConfig, maxTurnsConfig, onDemandSchemas, outputTransform
+  , CompactionFileConfig (..), vccCompactionConfig
   , resolvedAutoloadSkill, resolvedAvailableAgents
   , resolvedAvailableSkills
   , retrievalMaxScanBytes, runtimeConfigCodec
@@ -181,6 +182,7 @@ spec = describe "Seal.Config.Templates" $ do
       resolvedAutoloadSkill tpl `shouldBe` resolvedAutoloadSkill absent
       resolvedAvailableSkills tpl `shouldBe` resolvedAvailableSkills absent
       resolvedAvailableAgents tpl `shouldBe` resolvedAvailableAgents absent
+      vccCompactionConfig tpl `shouldBe` vccCompactionConfig absent
 
     it "agrees on the delegation tuple" $ withDecodedTemplate $ \tpl ->
       resolveDelegationConfig (fromFileConfig (rcDelegation tpl))
@@ -340,6 +342,7 @@ sampleRuntimeConfig = RuntimeConfig
   , rcChannels        = Map.empty
   , rcAttachments     = Just (AttachmentsFileConfig (Just 200) (Just 20) (Just 10))
   , rcContext         = Nothing
+  , rcCompaction      = Just (CompactionFileConfig (Just True) (Just 2) (Just False) (Just ["gh"]))
   , rcDebugSessionTranscript = Just True
   , rcDebugModelResponses    = Just True
   , rcMaxModelRetries        = Just 3

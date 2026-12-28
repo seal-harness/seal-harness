@@ -262,7 +262,7 @@ spec = describe "Seal.ISA.Integration" $ do
                     (SomeProvider (ScriptProvider ref))
                     "ollama" (ModelId "m") Nothing reg h localBackend
                     (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) abortFlag testRepeatTrack Nothing defaultTransform defaultToolTimeoutConfig defaultStreamTimeoutConfig
-                    caps sid 8 "test" Nothing Full approvals Nothing Nothing 3 1000 (pure ()) Nothing Nothing stopFanoutDoneRef (\_ _ -> pure ()) Nothing False Nothing
+                    caps sid 8 "test" Nothing Full approvals Nothing Nothing 3 1000 (pure ()) Nothing Nothing stopFanoutDoneRef (\_ _ -> pure ()) Nothing False Nothing Nothing
         runTestApp (runTurn env "Read the file notes.txt and show me what's in it.")
         sent' <- readIORef sent
         sent' `shouldSatisfy` any ("hello world" `T.isInfixOf`)
