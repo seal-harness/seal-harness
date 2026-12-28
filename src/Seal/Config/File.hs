@@ -715,10 +715,10 @@ vccCompactionConfig cfg =
   in VccConfig
        { _vccConfig_keepUserTurns = keep
        , _vccConfig_smartKeepTail = fromMaybe (_vccConfig_smartKeepTail defaultVccConfig) (cpfSmartKeepTail sec)
-       , _vccConfig_trackCommands = dedupText (map T.strip (filter (not . T.null) (fromMaybe [] (cpfTrackCommands sec))))
+       , _vccConfig_trackCommands = dedupText (filter (not . T.null) (maybe [] (map T.strip) (cpfTrackCommands sec)))
        }
   where
-    dedupText = foldl (\acc t -> if t `elem` acc then acc else acc <> [t]) []
+    dedupText = foldl' (\acc t -> if t `elem` acc then acc else acc <> [t]) []
 
 -- | Bidirectional tomland codec for the @[compaction]@ section.
 compactionConfigCodec :: Toml.TomlCodec CompactionFileConfig

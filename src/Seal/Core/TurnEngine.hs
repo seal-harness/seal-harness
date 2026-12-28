@@ -296,6 +296,9 @@ resolveSystemPrompt agentDefBackend skillBackend autoloadId injectCatalog
 -- order, with the on-demand introspection tools last: the tools an agent can
 -- be given. Building the registry needs a session's handles, so the names
 -- are listed here; a test builds the registry and checks they are the same.
+-- VCC_RECALL is deliberately absent: it is registered only when the runtime
+-- config turns on @[compaction] vcc@, so the static list (and /api/tools)
+-- cannot know whether a session has it.
 sessionToolNames :: [OpName]
 sessionToolNames = map OpName
   [ "SHOW_HUMAN", "ASK_HUMAN", "SECRET_MANAGE", "MEMORY_MANAGE", "SKILL_MANAGE"
@@ -1942,7 +1945,7 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
         , sessionSearchOnlyOp (tdPaths td) (bSessionSearch (tdBaseBackends td)) lineage
         , sessionSendOp lineage (tdSessionSend td)
          , nestedAgentStartOp
-        ]
+        ] <> [vccRecallOp (tdPaths td) childSid | Just _ <- [vccFromConfig eCfg]]
       securityPolicy = Policy.SecurityPolicy Policy.AllowAll (tdAutonomy td)
       childWebFetchCfg = WebFetchConfig
         { wfcManager = tdHttpManager td, wfcAllowList = []

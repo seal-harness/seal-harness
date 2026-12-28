@@ -19,6 +19,13 @@
   compaction. With the setting absent or false nothing changes: compaction
   stays on the LLM checkpoint path and `VCC_RECALL` is not offered.
 
+  Switching the setting mid-session starts a fresh summary rather than
+  trying to translate between the two checkpoint formats: switching VCC off
+  after a VCC checkpoint drops the VCC text when the LLM parser cannot read
+  it, and switching VCC on after an LLM checkpoint treats the old text as the
+  previous brief. Both paths remain valid compactions; only cross-format
+  merging is not preserved.
+
   The original pi-vcc MIT notice and attribution are kept in
   `THIRD_PARTY_NOTICES.md` and the ported modules' headers.
 

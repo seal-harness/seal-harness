@@ -43,8 +43,11 @@ spec = describe "Seal.Agent.VccRecall" $ do
 
   it "searches terms and ranks the best match first" $ do
     let out = runRecall msgs (defaultRequest { _recallRequest_query = Just "redis cache" })
+        at needle = T.length (fst (T.breakOn needle out))
     out `shouldSatisfy` T.isInfixOf "redis"
     out `shouldSatisfy` T.isInfixOf "#4"
+    out `shouldSatisfy` T.isInfixOf "#3"
+    at "#4" `shouldSatisfy` (< at "#3")
 
   it "expands one entry in full" $ do
     let out = runRecall msgs (defaultRequest { _recallRequest_expand = [0] })
@@ -52,9 +55,17 @@ spec = describe "Seal.Agent.VccRecall" $ do
 
   it "reads a range in order and pages it" $ do
     let out = runRecall msgs (defaultRequest { _recallRequest_range = Just (0, 2) })
+        pages = replicate 25 (userMsg "x")
+        page1 = runRecall pages (defaultRequest { _recallRequest_range = Just (0, 24) })
+        page2 = runRecall pages (defaultRequest { _recallRequest_range = Just (0, 24), _recallRequest_page = 2 })
     out `shouldSatisfy` ("#0" `T.isInfixOf`)
     out `shouldSatisfy` ("#1" `T.isInfixOf`)
     out `shouldSatisfy` ("#2" `T.isInfixOf`)
+    page1 `shouldSatisfy` T.isInfixOf "#19"
+    page1 `shouldNotSatisfy` T.isInfixOf "#20"
+    page2 `shouldSatisfy` T.isInfixOf "#20"
+    page2 `shouldSatisfy` T.isInfixOf "#24"
+    page2 `shouldNotSatisfy` T.isInfixOf "#0 ["
 
   it "lists touched files in mode=touched" $ do
     let out = runRecall msgs (defaultRequest { _recallRequest_mode = Just "touched" })

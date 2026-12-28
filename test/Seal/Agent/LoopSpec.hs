@@ -121,6 +121,28 @@ instance Provider ScriptProviderCounting where
       (x:xs) -> writeIORef scriptRef xs >> pure (Right x)
       [] -> pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
 
+-- | A provider for the VCC long-turn test: every main request emits a tool
+-- call to HUGE_OP until the count runs out; the summarizer request (ToolNone)
+-- returns a valid LLM checkpoint.
+newtype VccFallbackProvider = VccFallbackProvider (IORef Int)
+
+instance Provider VccFallbackProvider where
+  listModels _ = pure (Right [])
+  complete (VccFallbackProvider ref) req
+    | crToolChoice req == ToolNone =
+        pure (Right (CompletionResponse
+          [CbText "<state_snapshot><objective>summarized goal</objective><next_step>continue</next_step></state_snapshot>"]
+          StopEnd (Usage 0 0)))
+    | otherwise = do
+        n <- readIORef ref
+        if n < 20
+          then do
+            writeIORef ref (n + 1)
+            pure (Right (CompletionResponse
+              [CbToolUse (ToolCallId ("huge-" <> T.pack (show n))) (OpName "HUGE_OP") (object [])]
+              StopToolUse (Usage 0 0)))
+          else pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
+
 -- | A provider that always fails with a fixed error message.
 newtype FailingProvider = FailingProvider Text
 
@@ -3486,6 +3508,31 @@ spec = describe "Seal.Agent.Loop" $ do
           ("expected one main request and no summarizer call, got " <> show (length reqs))
       (_, entries) <- readBack
       [e | e <- entries, erKind e == EKCompaction] `shouldSatisfy` ((== 1) . length)
+
+    it "compacts an oversized single turn with a tool-pair-safe tail" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      callsRef <- newIORef (0 :: Int)
+      scriptRef <- newIORef []
+      let hugeOp = TrustedOpcode (OpName "HUGE_OP") Trusted "huge output" (object []) (object [])
+            (const (Right ())) False
+            (\_ _ -> pure (OpResult [TrpText (T.replicate 30000 "x")] False Null))
+      (h, readBack) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      env0 <- mkCompactionEnv h reqRef scriptRef
+      let env = env0
+            { aeProvider = SomeProvider (VccFallbackProvider callsRef)
+            , aeMaxTurns = 40
+            , aeVccCompaction = Just defaultVccConfig
+            , aeRegistry = mkRegistry [hugeOp]
+            }
+      runTestApp (runTurn env "hello")
+      (conv, entries) <- readBack
+      length conv `shouldSatisfy` (> 0)
+      let comps = [e | e <- entries, erKind e == EKCompaction]
+      comps `shouldSatisfy` (not . null)
+      any (\ce -> case Map.lookup "checkpoint.summary" (erMeta ce) of
+                     Just (String t) -> not (T.null t)
+                     _ -> False) comps `shouldBe` True
 
     it "starts the next turn from the same checkpoint without re-summarizing" $ do
       reqRef <- newIORef ([] :: [CompletionRequest])

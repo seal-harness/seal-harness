@@ -165,6 +165,6 @@ readIntText :: Text -> Maybe Int
 readIntText raw =
   let s = T.strip (T.dropWhile (== '#') (T.strip raw))
   in if not (T.null s) && T.all isDigit s
-       then Just (foldl (\acc c -> acc * 10 + (fromEnum c - fromEnum '0')) 0 (T.unpack s))
+       then Just (foldl' (\acc c -> acc * 10 + (fromEnum c - fromEnum '0')) 0 (T.unpack s))
        else Nothing
 

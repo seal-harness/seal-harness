@@ -23,7 +23,7 @@ import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Char (isDigit, isSpace, ord)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -114,17 +114,27 @@ chooseCut config msgs =
   let users = userTurnIndices msgs
       total = length users
       requested = max 0 (_vccConfig_keepUserTurns config)
-      keep =
-        if _vccConfig_smartKeepTail config && requested == 1
-          then smartKeep msgs users requested
-          else requested
-  in if keep <= 0 || keep > total
-       then length msgs
-       else
-         let target = total - keep
-         in case indexMaybe users target of
-              Just cutIdx | cutIdx > 0 -> cutIdx
-              _ -> length msgs
+      smart = _vccConfig_smartKeepTail config && requested == 1
+      keep = if smart then smartKeep msgs users requested else requested
+      totalMsgs = length msgs
+      budgetRescue cut =
+        case budgetCut msgs 25000 of
+          Just c | c > cut -> c
+          _ -> totalMsgs
+      -- Explicit keep:0 compacts everything and is never rescued.
+      normalCut
+        | requested == 0 = totalMsgs
+        | keep > total = budgetRescue 0
+        | otherwise =
+            case indexMaybe users (total - keep) of
+              Just cutIdx | cutIdx > 0 ->
+                -- pi-vcc Case B: a user-anchored tail larger than 2.5x the
+                -- keep limit is re-cut by token budget (default path only).
+                if smart && suffixTokens msgs cutIdx > 62500
+                  then fromMaybe cutIdx (budgetCut msgs 25000)
+                  else cutIdx
+              _ -> budgetRescue 0
+  in normalCut
 
 -- | pi-vcc's smart keep-tail: when the default @keep:1@ tail is under 5k
 -- tokens, grow the keep to the largest number of user turns whose tail
@@ -152,6 +162,48 @@ indexMaybe xs i
   | otherwise = case drop i xs of
       (x : _) -> Just x
       [] -> Nothing
+
+-- | pi-vcc's token-budget cut: keep the largest suffix that fits the token
+-- budget at a boundary that does not split a tool-use/tool-result pair.
+budgetCut :: [Message] -> Int -> Maybe Int
+budgetCut msgs maxTokens
+  | suffixTokens msgs 0 <= maxTokens = Nothing
+  | otherwise =
+      case [c | c <- safeCutIndices msgs, c > 0, c < length msgs
+              , suffixTokens msgs c <= maxTokens] of
+        (c : _) -> Just c
+        [] -> Nothing
+
+suffixTokens :: [Message] -> Int -> Int
+suffixTokens msgs c =
+  estimateTokenCount ImageCostUnknown Nothing (drop c msgs) []
+
+-- | Cut positions that do not split a tool-use/tool-result pair. A cut @c@
+-- means the first @c@ messages are before the cut.
+safeCutIndices :: [Message] -> [Int]
+safeCutIndices msgs =
+  [ c
+  | c <- [0 .. length msgs]
+  , all (\(lo, hi) -> not (lo < c && c <= hi)) spans
+  ]
+  where
+    indexed = zip [0 ..] msgs
+    uses =
+      [ (cid, i)
+      | (i, msg) <- indexed
+      , CbToolUse cid _ _ <- msgContent msg
+      ]
+    results =
+      Map.fromList
+        [ (cid, i)
+        | (i, msg) <- indexed
+        , CbToolResult cid _ _ <- msgContent msg
+        ]
+    spans =
+      [ (min useIndex resultIndex, max useIndex resultIndex)
+      | (cid, useIndex) <- uses
+      , Just resultIndex <- [Map.lookup cid results]
+      ]
 
 -- ---------------------------------------------------------------------------
 -- Normalization

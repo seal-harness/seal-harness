@@ -27,6 +27,8 @@ import Data.Char (isDigit)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Ord (comparing)
 import Data.Text (Text)
@@ -267,13 +269,14 @@ runSearch msgs entries query page =
 
 data SearchHit = SearchHit
   { _searchHit_entry :: !RenderedEntry
-  , _searchHit_snippet :: !(Maybe Text)
+  , _searchHit_snippet :: Maybe Text
   }
 
 searchEntries :: [Message] -> [RenderedEntry] -> Text -> ([SearchHit], Int)
 searchEntries msgs entries query =
   let terms = effectiveTerms query
-      docs = [searchableText msgs (reIndex e) e | e <- entries]
+      recapIds = Set.fromList (recallCallIds msgs)
+      docs = [searchableText recapIds msg e | (e, msg) <- zip entries msgs]
       n = length docs
       docLens = map wordCount docs
       avgDl = if n == 0 then 1 else fromIntegral (sum docLens) / fromIntegral n
@@ -301,7 +304,7 @@ effectiveTerms q =
   in if null filtered then raw else filtered
 
 distinctTerms :: [Text] -> [Text]
-distinctTerms = foldl (\acc t -> if T.toLower t `elem` map T.toLower acc then acc else acc <> [t]) []
+distinctTerms = foldl' (\acc t -> if T.toLower t `elem` map T.toLower acc then acc else acc <> [t]) []
 
 stopwords :: [Text]
 stopwords =
@@ -321,10 +324,10 @@ containedIn :: Text -> Text -> Bool
 containedIn term doc = T.toLower term `T.isInfixOf` T.toLower doc
 
 countDocs :: (Text -> Text -> Bool) -> [Text] -> [Text] -> Map Text Int
-countDocs contains terms = foldl (one terms) Map.empty
+countDocs contains terms = foldl' (one terms) Map.empty
   where
     one ts acc doc =
-      foldl (\a t -> if contains t doc then Map.insertWith (+) (T.toLower t) 1 a else a) acc ts
+      foldl' (\a t -> if contains t doc then Map.insertWith (+) (T.toLower t) 1 a else a) acc ts
 
 bm25 :: [Text] -> Map Text Int -> Int -> Double -> Text -> Int -> Double
 bm25 terms df n avgDl doc docLen =
@@ -347,24 +350,27 @@ wordCount = length . T.words
 
 snippet :: Text -> [Text] -> Maybe Text
 snippet doc terms =
-  case [i | i <- [0 .. T.length doc - 1], matchAt i] of
-    (i : _) -> Just (window i)
-    [] -> Nothing
-  where
-    lowerDoc = T.toLower doc
-    matchAt i = any (\t -> T.toLower t `T.isPrefixOf` T.drop i lowerDoc) terms
-    window i =
-      let start = max 0 (i - 60)
-          end = min (T.length doc) (i + 120)
-      in (if start > 0 then "..." else "")
-           <> T.take (end - start) (T.drop start doc)
-           <> (if end < T.length doc then "..." else "")
+  let lowerDoc = T.toLower doc
+      offsets =
+        [ T.length before
+        | t <- terms
+        , not (T.null (T.toLower t))
+        , let (before, after) = T.breakOn (T.toLower t) lowerDoc
+        , not (T.null after)
+        ]
+  in case offsets of
+       [] -> Nothing
+       _ ->
+         let i = minimum offsets
+             start = max 0 (i - 60)
+             end = min (T.length doc) (i + 120)
+         in Just ((if start > 0 then "..." else "")
+             <> T.take (end - start) (T.drop start doc)
+             <> (if end < T.length doc then "..." else ""))
 
-searchableText :: [Message] -> Int -> RenderedEntry -> Text
-searchableText msgs idx entry =
-  let msg = lookup idx (zip [0 ..] msgs)
-      recapIds = recallCallIds msgs
-      blocks = maybe [] msgContent msg
+searchableText :: Set ToolCallId -> Message -> RenderedEntry -> Text
+searchableText recapIds msg entry =
+  let blocks = msgContent msg
       textParts =
         [ t | CbText t <- blocks ]
           <> [ t | CbThinking t <- blocks ]
@@ -437,7 +443,7 @@ drillTarget (Just q) =
         _ -> Nothing
 
 readInt :: Text -> Int
-readInt = foldl (\acc c -> acc * 10 + (fromEnum c - fromEnum '0')) 0 . T.unpack
+readInt = foldl' (\acc c -> acc * 10 + (fromEnum c - fromEnum '0')) 0 . T.unpack
 
 runDrill :: [Message] -> DrillTarget -> Text
 runDrill msgs target =
@@ -527,10 +533,10 @@ data TouchedFile = TouchedFile
 
 getTouchedFiles :: [Message] -> [TouchedFile]
 getTouchedFiles msgs =
-  foldl addMsg [] (zip [0 ..] msgs)
+  foldl' addMsg [] (zip [0 ..] msgs)
   where
     addMsg acc (idx, msg) =
-      foldl (addCall idx) acc
+      foldl' (addCall idx) acc
         [ (name, path)
         | CbToolUse _ (OpName name) input <- msgContent msg
         , path <- extractPaths input
