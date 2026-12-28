@@ -182,11 +182,20 @@ If you stop working an issue, **unassign yourself** (`gh issue edit <NN>
 
 ## Development environment
 
-Everything runs through the **Nix flake dev shell** — you do not install GHC,
-cabal, or `hlint` yourself.
+There are two ways to get the toolchain.
 
-The `Makefile` wraps the common tasks so you don't have to type the
-`nix develop --command …` prefix; run `make` to list targets:
+**With Nix** (the reproducible path): `make shell` enters the flake's dev
+shell and puts every tool on `PATH`; run the targets from inside it.
+
+**Without Nix**: `./scripts/setup-dev.sh` installs GHC 9.12, cabal, hlint, Node
+and the runtime tools on macOS (Homebrew) and Ubuntu 24.04 (apt + GHCup + the
+Node tarball). It prints the `export PATH=…` lines to add — apply those, or
+open a new shell — and then any target works. What it installs is the tool
+table below; `ollama` and `agent-browser` are opt-in `--with` extras (on Ubuntu
+`ollama` is a note, not an install), and `codegraph`, `engram` and
+`age-plugin-yubikey` are **not** installed by it.
+
+The `Makefile` wraps the common tasks; run `make` to list targets:
 
 ```bash
 make            # list available targets
@@ -206,11 +215,14 @@ make shell      # drop into an interactive dev shell
 Each target is just a thin wrapper; the equivalent raw commands are:
 
 ```bash
-nix develop                                   # enter the dev shell
-nix develop --command cabal build all         # build (-Werror clean)
-nix develop --command cabal test              # run the test suite
-nix develop --command hlint src/ test/        # lint (must report: No hints)
+nix develop                                   # enter the dev shell (Nix path)
+cabal build all                               # build (-Werror clean)
+cabal test                                    # run the test suite
+hlint src/ test/ src-test-harness/            # lint (must report: No hints)
 ```
+
+(With Nix, prefix each of those with `nix develop --command`; inside the shell
+the bare command is the same thing.)
 
 Some features shell out to the [`age`](https://age-encryption.org) binary;
 `age` and `age-keygen` are provided by the dev shell. Tests that need a real
@@ -220,8 +232,10 @@ without them.
 The dev shell provides every external binary Seal invokes — `age` /
 `age-keygen` / `age-plugin-yubikey`, `rg`, `git`, `gh`, `ssh`, `rsync`, `tmux`,
 `ollama`, `curl`, `jq`, `sqlite`, `openssl`, `qrencode`, `node`/`npm`, and the
-agent-facing `agent-browser`, `codegraph` and `engram`. Two of those are not
-stock nixpkgs packages and are built by `nix/`:
+agent-facing `agent-browser`, `codegraph` and `engram`. The setup script
+installs the same table on macOS and Ubuntu 24.04 (see above for how it
+differs: `--with` extras, the Ubuntu `ollama` note, and the three it does not
+install). Two of those are not stock nixpkgs packages and are built by `nix/`:
 
 * `codegraph` — the Haskell-capable fork. This matters: upstream cannot parse
   `.hs` at all, so `make codegraph-sigs` would silently return nothing.

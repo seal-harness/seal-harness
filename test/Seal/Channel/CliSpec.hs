@@ -205,5 +205,5 @@ spec = do
   describe "seal tui smoke (interactive — manual)" $
     it "seal tui launches and shows the > prompt" $
       pendingWith
-        "interactive: run `nix develop --command cabal run seal -- tui` \
+        "interactive: run `make tui` (builds the seal binary) \
         \and verify the '> ' prompt appears; Ctrl-D exits cleanly"

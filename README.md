@@ -215,7 +215,9 @@ backend they drive is not wired yet — see the roadmap's Phase 6.
 
 - **Nix** (recommended) — [install Nix](https://nixos.org/download) for
   fully reproducible builds
-- **Or** GHC 9.12+ and Cabal — via [GHCup](https://www.haskell.org/ghcup/)
+- **Or** run `./scripts/setup-dev.sh` — it installs GHC 9.12, cabal, hlint,
+  Node and the runtime tools on macOS and Ubuntu 24.04. Or install them
+  yourself; the list is in [Development](#development)
 - An API key from your AI provider of choice (Anthropic or a local Ollama
   instance)
 
@@ -278,8 +280,8 @@ cd seal-harness
 make build      # or: make serve
 ```
 
-The Nix flake provides the whole toolchain, so `nix develop` is all the setup
-there is — no separate GHC or cabal install.
+There are two ways to get the toolchain: `nix develop` (the Nix flake — the
+reproducible path) or `./scripts/setup-dev.sh` (no Nix; macOS and Ubuntu 24.04).
 
 Verify download integrity with the SHA256 checksums provided alongside
 each release asset.
@@ -321,6 +323,7 @@ nix build              # build the executable
 nix run                # run directly
 
 # Or Cabal (requires GHC toolchain)
+./scripts/setup-dev.sh   # install the toolchain (macOS/Ubuntu 24.04)
 cabal build
 cabal run seal
 ```
@@ -359,9 +362,30 @@ remote-access options (SSH tunnel, Tailscale, mkcert).
 
 ## Development
 
-Everything runs through the **Nix flake dev shell** — never install GHC,
-cabal, or hlint yourself. Use the Makefile wrappers (all run inside
-`nix develop`; `direnv` users: `echo "use flake" > .envrc && direnv allow`):
+There are two ways to get the toolchain, and both run the same commands.
+
+**With Nix** (the reproducible path): `make shell` enters the flake's dev
+shell, and every target works from inside it (`direnv` users:
+`echo "use flake" > .envrc && direnv allow`).
+
+**Without Nix**: run `./scripts/setup-dev.sh` once — it installs GHC 9.12,
+cabal, hlint, Node and the runtime tools on macOS (Homebrew) and Ubuntu 24.04
+(apt + GHCup + the Node tarball). It prints the `export PATH=…` lines to add;
+apply those (or open a new shell), then run any target. In order:
+
+```bash
+./scripts/setup-dev.sh   # install the toolchain (macOS/Ubuntu 24.04)
+# add the printed export lines to your shell config, or open a new shell
+make check
+```
+
+The script installs GHC 9.12, cabal, hlint, Node, `age`, `openssl`, `ripgrep`,
+`tmux`, `jq`, `sqlite`, `qrencode`, `gh`, `git` and the GHC build deps;
+`ollama` and `agent-browser` are opt-in via `--with ollama,agent-browser` (on
+Ubuntu `ollama` is a note, not an install); and `ghcid`,
+`age-plugin-yubikey`, `engram`, `codegraph` and `agr` are **not** installed —
+get those yourself: `ghcid` through Homebrew on macOS or `cabal` on Ubuntu,
+`age-plugin-yubikey` through Homebrew (or a release `.deb` on Ubuntu).
 
 ```bash
 make build    # cabal build all (-Werror clean)
@@ -372,8 +396,15 @@ make serve    # rebuild frontend + launch gateway
 make e2e      # browser tests against real gateways (Playwright)
 make coverage # coverage: the frontend's is gated, Haskell's is reported
 make dev-backend   # gateway from GHCi with a fresh home, restarts on save
+                   # (needs ghcid — optional; Homebrew on macOS, cabal on Ubuntu)
 make dev-frontend  # web UI with hot reload (SEAL_ORIGIN=<gateway address>)
 ```
+
+`cabal test` reports some specs **pending** (not failed) when an optional tool
+is absent — `sshd` (Ubuntu, unless a local sshd runs), `age-plugin-yubikey`,
+`engram`, `ollama` (unless `--with`, and on Ubuntu always), `agr`, `codegraph`.
+Pending is not a failure — it means the binary that spec drives is not on
+`PATH`.
 
 CI runs more than `make check`; on Linux also the in-browser component tests
 (`npm run test:browser`), the browser tests (`make e2e`) and the screenshot
@@ -387,8 +418,10 @@ command appears to hang forever. Redirect to a file, then page through
 the file:
 
 ```bash
-nix develop --command cabal test >test.log 2>&1; head -80 test.log
+cabal test >test.log 2>&1; head -80 test.log
 ```
+
+(With Nix, run it inside `make shell` — the same command.)
 
 (`make`, `rg`, `git` are unaffected — they use the default SIGPIPE handler.)
 
