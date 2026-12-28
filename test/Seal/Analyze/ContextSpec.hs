@@ -188,6 +188,28 @@ spec = describe "Seal.Analyze.Context" $ do
           r = analyseContext "anthropic" [req, resp] [Message User [CbText "hi"]]
       ctxCalibration r `shouldBe` []
 
+    it "anchors on the previous response when the envelope matches" $ do
+      let m0 = Message User [CbText (T.replicate (260000 * 4) "a")]
+          m1 = Message Assistant [CbThinking (T.replicate (600000 * 4) "t")]
+          m2 = Message Assistant [CbText "ok"]
+          req1 = (envFull "deepseek-v4" (mk EKRequest 0)) { erConvLen = 2 }
+          resp1 = (mk EKResponse 1)
+            { erUsage = Just (Usage 264000 10), erConvLen = 3 }
+          req2 = (envFull "deepseek-v4" (mk EKRequest 2)) { erConvLen = 3 }
+          resp2 = (mk EKResponse 3)
+            { erUsage = Just (Usage 264010 10), erConvLen = 3 }
+          r = analyseContext "anthropic" [req1, resp1, req2, resp2] [m0, m1, m2]
+      case ctxCalibration r of
+        (_ : c2 : _) -> do
+          crAnchored c2 `shouldBe` True
+          crTruncated c2 `shouldBe` False
+          -- crEstimate stays the from-scratch estimate, not the anchored figure
+          crEstimate c2 `shouldSatisfy` (> 800000)
+          crFull c2 `shouldSatisfy` (< 300000)
+        other -> expectationFailure ("expected two calibration rows, got "
+                                       <> show (length other))
+      map trTruncated (ctxTruncations r) `shouldBe` [True, False]
+
   describe "the module is pure (guarded separately)" $ do
 
     it "repeats group on canonicalKey per opcode, never emitting the key" $ do

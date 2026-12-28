@@ -328,14 +328,17 @@ contextSection ri sourceId ctx =
          , "  share = est tokens \247 total;  \8212 = no byte span (system, tool definitions)"
          ]
 
-    -- The root-cause line: the kind the estimate over-counts (finding 37, 78)
-    -- — named as the largest *non-tool-result* kind when there is one.
+    -- The root-cause line: the kind the estimate counts (finding 37, 78).
+    -- The "may drop" clause only applies when the provider path drops
+    -- thinking; when it sends thinking, the share is just a share.
     shareLine =
       case [ kr | kr <- kinds, krName kr == "thinking", krEstTokens kr > 0 ] of
         (kr : _) | totalEst > 0 ->
           [ "  thinking is " <> pct1 (krEstTokens kr) totalEst
-              <> " of the estimate \8212 a kind the estimate counts that the"
-              <> " provider path may drop" ]
+              <> " of the estimate"
+              <> (if ctxThinkingSent ctx then ""
+                    else " \8212 a kind the estimate counts that the"
+                      <> " provider path may drop") ]
         _ -> []
 
     -- The growth curve: message index, estimate, first-truncation marker.
@@ -393,12 +396,14 @@ contextSection ri sourceId ctx =
           [ ""
           , "  estimate vs recorded"
           , "    ratio = loop estimate \247 provider count, computed here;"
-              <> " full = the untruncated estimate for this request;"
+              <> " full = the figure the decision compared;"
+              <> " anch = the decision used a provider-reported anchor;"
               <> " over-est. marks a ratio above 1.25x"
           , calibrationSummary calib
-          , pad 10 "request" <> pad 8 "trunc" <> pad 12 "estimate"
+          , pad 10 "request" <> pad 8 "trunc" <> pad 8 "anch" <> pad 12 "estimate"
               <> pad 12 "full" <> pad 12 "recorded" <> "ratio" ]
           <> [ pad 10 (tshow (crRequest c)) <> pad 8 (if crTruncated c then "yes" else "no")
+                 <> pad 8 (if crAnchored c then "yes" else "no")
                  <> pad 12 (grouped (show (crEstimate c)))
                  <> pad 12 (grouped (show (crFull c)))
                  <> pad 12 (grouped (show (crRecorded c)))

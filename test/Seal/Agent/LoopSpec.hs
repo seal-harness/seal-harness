@@ -47,7 +47,7 @@ import Seal.Providers.Class
 import Seal.Security.Policy (AutonomyLevel (..), SecurityPolicy (..), AllowList (..))
 import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Transcript.Conv (readConversation)
-import Seal.Transcript.Entries (EntryRecord (..), EntryKind (..))
+import Seal.Transcript.Entries (EnvelopeDelta (..), EntryRecord (..), EntryKind (..))
 import Seal.Transcript.Reconstruct (reconstruct)
 import Seal.Transcript.ToolTally (ToolTally (..), sumTallies, tallyFromMeta)
 import Seal.Transcript.TurnFailure (FailureCause (..), ProviderFailed (..))
@@ -3352,6 +3352,31 @@ spec = describe "Seal.Agent.Loop" $ do
                 , erMeta = Map.empty
                 }
           itwRecordAndAck h (IndexedTranscriptWrite msgs entry)
+        seedAnchored h msgs usage = do
+          now <- getCurrentTime
+          let reqEntry = EntryRecord
+                { erId = ""
+                , erTimestamp = now
+                , erKind = EKRequest
+                , erConvLen = length msgs
+                , erEnvelope = Just (EnvelopeDelta
+                    (Just (ModelId "deepseek-v4")) (Just Nothing)
+                    (Just []) (Just ToolAuto) (Just defaultMaxTokens))
+                , erUsage = Nothing
+                , erStop = Nothing
+                , erDurationMs = Nothing
+                , erHarness = Nothing
+                , erCorrelation = Nothing
+                , erMeta = Map.empty
+                }
+              respEntry = reqEntry
+                { erKind = EKResponse
+                , erConvLen = length msgs + 1
+                , erEnvelope = Nothing
+                , erUsage = Just usage
+                }
+          itwRecordAndAck h (IndexedTranscriptWrite msgs reqEntry)
+          itwRecordAndAck h (IndexedTranscriptWrite msgs respEntry)
         -- | A compaction env whose caps answer the context-window choice with
         -- the given reply and record every notice sentence into the returned
         -- IORef. Default reply: "Compact" (the pre-existing cases assume the
@@ -3689,6 +3714,73 @@ spec = describe "Seal.Agent.Loop" $ do
       runTestApp (runTurn env "again")
       ns <- readIORef notices
       length (filter (== contextTooLargeWarning) ns) `shouldBe` 1
+
+    it "an anchored measurement keeps a huge-thinking session from prompting" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      asked <- newIORef (0 :: Int)
+      (h, _) <- fakeIndexedTranscript
+      seedAnchored h [Message Assistant [CbThinking (T.replicate (800000 * 4) "x")]]
+        (Usage 260000 500)
+      notices <- newIORef ([] :: [Text])
+      env0 <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "Compact") notices
+      let env = env0
+            { aeModel = ModelId "deepseek-v4"
+            , aeCaps = (aeCaps env0)
+                { ccContextChoice = \_ -> modifyIORef' asked (+ 1) >> pure (ChoiceReply "Compact") } }
+      runTestApp (runTurn env "hello")
+      readIORef asked `shouldReturn` 0
+      reqs <- readIORef reqRef
+      length reqs `shouldBe` 1
+
+    it "a response measurement refreshes the anchor in the same turn" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef
+        [ CompletionResponse
+            [CbToolUse (ToolCallId "t1") (OpName "HARNESS_LIST") (object [])]
+            StopToolUse (Usage 800000 10)
+        , CompletionResponse [CbText "done"] StopEnd (Usage 0 0)
+        ]
+      asked <- newIORef (0 :: Int)
+      (h, _) <- fakeIndexedTranscript
+      seedPrior h [textMsg User "prior"]
+      notices <- newIORef ([] :: [Text])
+      env0 <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "Compact") notices
+      let env = env0
+            { aeModel = ModelId "deepseek-v4"
+            , aeRegistry = mkRegistry
+                [ TrustedOpcode (OpName "HARNESS_LIST") Trusted "g" (object []) (object [])
+                    (const (Right ())) False (\_ _ -> pure (OpResult [TrpText "[]"] False Null)) ]
+            , aeCaps = (aeCaps env0)
+                { ccContextChoice = \_ -> modifyIORef' asked (+ 1) >> pure (ChoiceReply "Compact") } }
+      runTestApp (runTurn env "hello")
+      readIORef asked `shouldReturn` 1
+
+    it "a zero-input response leaves the previous anchor in place" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef
+        [ CompletionResponse
+            [CbToolUse (ToolCallId "t1") (OpName "HARNESS_LIST") (object [])]
+            StopToolUse (Usage 0 500)
+        , CompletionResponse [CbText "done"] StopEnd (Usage 0 0)
+        ]
+      asked <- newIORef (0 :: Int)
+      (h, _) <- fakeIndexedTranscript
+      let prior = [textMsg User "prior"]
+      seedAnchored h prior (Usage 260000 500)
+      notices <- newIORef ([] :: [Text])
+      env0 <- mkCompactionEnvWith h reqRef scriptRef (ChoiceReply "Compact") notices
+      let env = env0
+            { aeModel = ModelId "deepseek-v4"
+            , aeRegistry = mkRegistry
+                [ TrustedOpcode (OpName "HARNESS_LIST") Trusted "g" (object []) (object [])
+                    (const (Right ())) False (\_ _ -> pure (OpResult [TrpText "[]"] False Null)) ]
+            , aeCaps = (aeCaps env0)
+                { ccContextChoice = \_ -> modifyIORef' asked (+ 1) >> pure (ChoiceReply "Compact") } }
+      runTestApp (runTurn env "hello")
+      readIORef asked `shouldReturn` 0
+      reqs <- readIORef reqRef
+      length reqs `shouldBe` 2
 
     it "a later turn whose request fits emits no warning" $ do
       reqRef <- newIORef ([] :: [CompletionRequest])

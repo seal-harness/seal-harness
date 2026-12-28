@@ -41,14 +41,16 @@ import Seal.Attachment (AttachmentRef)
 import Seal.Agent.StreamTimeout
 import Seal.Agent.Injection (Injection (..), injectionMarker)
 import Seal.Agent.ContextUsage
-  ( estimateTokenCount, imageCostModelFor )
+  ( TokenCost (..), estimateTokenCount, imageCostModelFor )
 import Seal.Agent.ContextCompaction
   ( Checkpoint (..), CompactionChunk (..), CompactionConfig (..), CompactionReason (..),
-    CompactionPlan (..), CompactionResult (..), SummaryCheckpoint,
-    checkpointMessage, checkpointMeta, compactionConfigFor, compactionDue,
+    CompactionPlan (..), CompactionResult (..), ContextAnchor (..),
+    SummaryCheckpoint, RequestPlan (..),
+    anchorFor, checkpointMessage, checkpointMeta, compactionConfigFor,
     compactionSystemPrompt,
-    finalizeCompaction, mergeSummaryPrompt,
-    newestCheckpoint, parseCheckpoint, planCompaction, usableWindowTokens )
+    finalizeCompaction, isMeasurement, mergeSummaryPrompt,
+    newestAnchor, newestCheckpoint, parseCheckpoint, planCompaction, planRequest,
+    usableWindowTokens )
 
 import Seal.Core.ChannelKind (channelKindToText)
 import Seal.Core.MessageSource
@@ -238,14 +240,17 @@ runTurnWithAttachments env = runTurnWithCompletions env (pure [])
 -- The drained messages are carried in the loop's own conversation rather
 -- than written to the transcript behind its back, so the writer's
 -- positional diff stays aligned by construction (diagnosis §6, option C).
--- | The two per-turn latches the loop's re-entries share (see
--- 'runTurnWithCompletions'): the every-turn context warning, and the
--- person's answer to the context-window question.
+-- | The per-turn latches the loop's re-entries share (see
+-- 'runTurnWithCompletions'): the every-turn context warning, the person's
+-- answer to the context-window question, and the provider-measured context
+-- anchor.
 data TurnLatches = TurnLatches
   { tlWarned :: !(IORef Bool)
     -- ^ the every-turn context warning already fired this turn
   , tlChoice :: !(IORef (Maybe ChoiceOutcome))
     -- ^ the person's context-window answer this turn (asked once)
+  , tlAnchor :: !(IORef (Maybe ContextAnchor))
+    -- ^ the last provider-reported input measurement, refreshed per response
   }
 
 runTurnWithCompletions :: AgentEnv -> IO [Message] -> Text -> [AttachmentRef] -> App ()
@@ -335,7 +340,12 @@ runTurnWithCompletions env drainCompletions userText attachments = do
   -- degenerate retry).
   warnedRef <- liftIO (newIORef False)
   choiceRef <- liftIO (newIORef (Nothing :: Maybe ChoiceOutcome))
-  go entries (TurnLatches warnedRef choiceRef) imageCache (aeMaxTurns env) 0 turn0 mCheckpoint0
+  -- Seed the anchor from the provider's last recorded measurement. Entries
+  -- do not record the provider label, so stamp the current one.
+  let seedAnchor = fmap (\a -> a { caProvider = aeProviderLabel env })
+                       (newestAnchor entries)
+  anchorRef <- liftIO (newIORef seedAnchor)
+  go entries (TurnLatches warnedRef choiceRef anchorRef) imageCache (aeMaxTurns env) 0 turn0 mCheckpoint0
   where
     -- | Fan out the final user-visible text to every chat channel subscribed
     -- to the session ('aeOnStop'). This does NOT call 'ccSend' (the arrival
@@ -432,16 +442,27 @@ runTurnWithCompletions env drainCompletions userText attachments = do
       -- window, replace the older history with a model-written checkpoint
       -- instead of silently dropping messages. The full conversation stays on
       -- disk; only the request view is compacted.
+      anchorNow <- liftIO (readIORef (tlAnchor latches))
       let tools = registryToolDefs' (aeOnDemandSchemas env) (aeRegistry env)
           ModelId modelText = aeModel env
-          imageCost = imageCostModelFor (aeProviderLabel env) modelText
+          providerLabel = aeProviderLabel env
+          imageCost = imageCostModelFor providerLabel modelText
+          cost = TokenCost imageCost (replaysThinkingSome (aeProvider env))
           cfg = compactionConfigFor defaultMaxTokens modelText imageCost
           view0 = viewWithCheckpoint mCheckpoint msgs
-          totalEstimate = estimateTokenCount imageCost (aeSystem env) view0 tools
+          -- The anchor is accepted only when it still describes this request:
+          -- the same provider, model, system prompt, tool set and checkpoint.
+          validAnchor = case anchorNow of
+            Just a
+              | isJust (anchorFor a providerLabel (aeModel env)
+                  (aeSystem env) tools
+                  (cpKeptFrom <$> mCheckpoint) (length msgs)) -> Just a
+            _ -> Nothing
+          plan = planRequest cost providerLabel modelText (aeSystem env)
+                   view0 tools defaultMaxTokens validAnchor
           -- Models with an unknown context window skip compaction, as they
           -- skipped truncation before.
-          due = modelContextWindow modelText > 0
-            && isJust (compactionDue cfg totalEstimate)
+          due = modelContextWindow modelText > 0 && rpTruncate plan
       -- After a recorded no-choice, remind the person on every turn whose
       -- request would still not fit — once per turn (the latch), not per
       -- tool iteration.
@@ -477,9 +498,11 @@ runTurnWithCompletions env drainCompletions userText attachments = do
               Right oc -> case oc of
                 OutcomeCompact -> do
                   mNew <- compactConversation cfg mCheckpoint msgs
+                  when (isJust mNew) $
+                    liftIO (writeIORef (tlAnchor latches) Nothing)
                   let cp = if isJust mNew then mNew else mCheckpoint
                       view' = viewWithCheckpoint cp msgs
-                      estimate' = estimateTokenCount imageCost (aeSystem env) view' tools
+                      estimate' = estimateTokenCount cost (aeSystem env) view' tools
                   when (estimate' > usableWindowTokens cfg) $
                     liftIO (throwIO (ProviderFailed CauseContextTooLarge
                       (Just ("context still too large after compaction: "
@@ -888,6 +911,19 @@ runTurnWithCompletions env drainCompletions userText attachments = do
     -- prefix / truncation notice if applicable.
     handleResponse :: [EntryRecord] -> TurnLatches -> ImageCache -> AgentEnv -> UTCTime -> Int -> Int -> [Message] -> Maybe Checkpoint -> CompletionResponse -> Map.Map Text Value -> Bool -> App ()
     handleResponse entries0 latches imageCache env' tStart n lenContinue msgs mCheckpoint resp respMeta alreadySentText = do
+      -- Refresh the context anchor from the provider's reported input. A
+      -- non-measurement (zero input) leaves the previous anchor alone.
+      when (isMeasurement (rsUsage resp)) $ liftIO $ do
+        let tools = registryToolDefs' (aeOnDemandSchemas env') (aeRegistry env')
+        writeIORef (tlAnchor latches) $ Just ContextAnchor
+          { caTokens   = uInput (rsUsage resp)
+          , caFrom     = length msgs
+          , caProvider = aeProviderLabel env'
+          , caModel    = aeModel env'
+          , caSystem   = aeSystem env'
+          , caTools    = tools
+          , caKeptFrom = cpKeptFrom <$> mCheckpoint
+          }
       -- Record the provider response.
       liftIO $ do
         now <- getCurrentTime

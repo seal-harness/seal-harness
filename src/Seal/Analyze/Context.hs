@@ -39,9 +39,11 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 
-import Seal.Agent.ContextCompaction (RequestPlan (..), planRequest)
+import Seal.Agent.ContextCompaction
+  ( Checkpoint (..), ContextAnchor (..), RequestPlan (..), checkpointFromMeta,
+    isMeasurement, planRequest )
 import Seal.Agent.ContextUsage
-  ( ImageCostModel, estimateTokenCount, imageCostModelFor )
+  ( TokenCost (..), estimateTokenCount, tokenCostFor )
 import Seal.Analyze.Types (BlockTag (..), MessageRole (..), blockTagText )
 import Seal.Core.RepeatKey (canonicalKey)
 import Seal.Core.Types (ModelId (..), OpName (..))
@@ -76,6 +78,7 @@ data CalibRow = CalibRow
   , crRecorded  :: !Int          -- ^ the provider's usage.input for this request
   , crTruncated :: !Bool
   , crRatio     :: !Double       -- ^ crEstimate / crRecorded
+  , crAnchored  :: !Bool         -- ^ the decision used a provider-reported anchor
   } deriving stock (Eq, Show)
 
 -- | One truncation-replay row: what 'planRequest' decided for a real request
@@ -120,6 +123,7 @@ data ContextResult = ContextResult
   , ctxPreambleCount   :: !Int           -- ^ requests with no usable message prefix
   , ctxUnknownModels   :: !Int           -- ^ requests with no effective model
   , ctxAttributionNote :: !(Maybe Int)   -- ^ lines the writer left unattributed
+  , ctxThinkingSent    :: !Bool          -- ^ the provider's encoder sends CbThinking
   } deriving stock (Eq, Show)
 
 emptyContextResult :: ContextResult
@@ -133,6 +137,7 @@ emptyContextResult = ContextResult
   , ctxPreambleCount = 0
   , ctxUnknownModels = 0
   , ctxAttributionNote = Nothing
+  , ctxThinkingSent = True
   }
 
 -- | The role of a message, as the closed ADT.
@@ -193,8 +198,8 @@ analyseContext providerLabel entries msgs =
   ContextResult
     { ctxMessages = ledger
     , ctxKinds = kindRows envs ledger
-    , ctxCalibration = calibration imageCost providerLabel envs msgs
-    , ctxTruncations = truncReplay imageCost envs msgs
+    , ctxCalibration = calibration cost providerLabel envs msgs
+    , ctxTruncations = truncReplay cost providerLabel envs msgs
     , ctxLoopHealth = loopHealthOf entries
     , ctxAbsentConv = False
     , ctxPreambleCount = length [ () | (e, _) <- envs, erKind e == EKRequest
@@ -202,11 +207,12 @@ analyseContext providerLabel entries msgs =
     , ctxUnknownModels = length [ () | (e, env) <- envs, erKind e == EKRequest
                                      , erConvLen e > 0, unknownModel env ]
     , ctxAttributionNote = note
+    , ctxThinkingSent = _tokenCost_thinking cost
     }
   where
     envs = effectiveEnvelope defaultEnv entries
-    imageCost = imageCostModelFor providerLabel (firstModelText envs)
-    ledger = zipWith (mkMsgRow imageCost) [0 ..] msgs
+    cost = tokenCostFor providerLabel (firstModelText envs)
+    ledger = zipWith (mkMsgRow cost) [0 ..] msgs
     attributed = length (attributeMessages entries)
     note = if attributed == length msgs
              then Nothing
@@ -224,13 +230,13 @@ firstModelText envs = case [ m | (_, env) <- envs, let ModelId m = envModel env
 unknownModel :: Envelope -> Bool
 unknownModel env = let ModelId m = envModel env in T.null m
 
-mkMsgRow :: ImageCostModel -> Int -> Message -> MsgRow
-mkMsgRow imageCost i m = MsgRow
+mkMsgRow :: TokenCost -> Int -> Message -> MsgRow
+mkMsgRow cost i m = MsgRow
   { mrIndex = i
   , mrRole = messageRoleOf m
   , mrBlocks = messageTags m
   , mrBytes = messageBytes m
-  , mrEstTokens = estimateTokenCount imageCost Nothing [m] []
+  , mrEstTokens = estimateTokenCount cost Nothing [m] []
   }
 
 -- | The block-kind table: one row per tag in the conversation (largest
@@ -255,19 +261,58 @@ kindRows envs ledger =
     textTokens t = if T.null t then 0 else max 1 (T.length t `div` 4)
     toolTokens = length
 
+-- | The provider-reported anchor in effect at each entry, derived the same
+-- way as the loop's seed: the newest response with a positive input count,
+-- reset when a compaction folds the history.
+anchorTriples
+  :: Text
+  -> [(EntryRecord, Envelope)]
+  -> [(EntryRecord, Envelope, Maybe ContextAnchor)]
+anchorTriples providerLabel = go (ReplayAnchor Nothing Nothing)
+  where
+    go _ [] = []
+    go st ((e, env) : rest) =
+      (e, env, _replayAnchor_anchor st)
+        : go (step st e env) rest
+    step st e env = case erKind e of
+      EKCompaction -> ReplayAnchor Nothing
+        (cpKeptFrom <$> checkpointFromMeta (erMeta e))
+      EKResponse -> case erUsage e of
+        Just usage | isMeasurement usage -> ReplayAnchor
+          { _replayAnchor_anchor = Just ContextAnchor
+              { caTokens   = uInput usage
+              , caFrom     = erConvLen e - 1
+              , caProvider = providerLabel
+              , caModel    = envModel env
+              , caSystem   = envSystem env
+              , caTools    = envTools env
+              , caKeptFrom = _replayAnchor_keptFrom st
+              }
+          , _replayAnchor_keptFrom = _replayAnchor_keptFrom st
+          }
+        _ -> st
+      _ -> st
+
+data ReplayAnchor = ReplayAnchor
+  { _replayAnchor_anchor   :: !(Maybe ContextAnchor)
+  , _replayAnchor_keptFrom :: !(Maybe Int)
+  }
+
 -- | The truncation replay: 'planRequest' per real request (convLen > 0), in
 -- request order (design §3.6). The preamble (@convLen = 0@) is excluded, and
 -- the plan is computed over the @convLen@ prefix of the conversation — the
 -- messages that were actually in context at that request.
-truncReplay :: ImageCostModel -> [(EntryRecord, Envelope)] -> [Message] -> [TruncRow]
-truncReplay imageCost envs msgs = go 1 envs
+truncReplay :: TokenCost -> Text -> [(EntryRecord, Envelope)] -> [Message] -> [TruncRow]
+truncReplay cost providerLabel envs msgs =
+  go 1 (anchorTriples providerLabel envs)
   where
     go _ [] = []
-    go n ((e, env) : rest)
+    go n ((e, env, mAnchor) : rest)
       | erKind e == EKRequest && erConvLen e > 0 =
           let prefix = take (erConvLen e) msgs
-              plan = planRequest imageCost (modelText env) (envSystem env)
-                       prefix (envTools env) (envMaxTokens env)
+              plan = planRequest cost providerLabel (modelText env)
+                       (envSystem env) prefix (envTools env)
+                       (envMaxTokens env) mAnchor
               row = TruncRow
                 { trRequest = n
                 , trConvLen = erConvLen e
@@ -287,17 +332,18 @@ modelText env = let ModelId m = envModel env in m
 -- | The calibration: the estimate of what was sent against the recorded
 -- usage.input (design §3.5). A response is paired with the nearest
 -- preceding request only if no other response intervened.
-calibration :: ImageCostModel -> Text -> [(EntryRecord, Envelope)] -> [Message] -> [CalibRow]
-calibration imageCost _providerLabel envs msgs = map mkRow paired
+calibration :: TokenCost -> Text -> [(EntryRecord, Envelope)] -> [Message] -> [CalibRow]
+calibration cost providerLabel envs msgs =
+  map mkRow (pairResponses (anchorTriples providerLabel envs))
   where
-    paired = pairResponses envs
-    mkRow (n, req, resp) =
+    mkRow (n, req, mAnchor, resp) =
       let env = snd req
           prefix = take (erConvLen (fst req)) msgs
-          plan = planRequest imageCost (modelText env) (envSystem env)
-                   prefix (envTools env) (envMaxTokens env)
+          plan = planRequest cost providerLabel (modelText env)
+                   (envSystem env) prefix (envTools env)
+                   (envMaxTokens env) mAnchor
           recorded = maybe 0 uInput (erUsage (fst resp))
-          estSent = estimateTokenCount imageCost (envSystem env) (rpSend plan)
+          estSent = estimateTokenCount cost (envSystem env) (rpSend plan)
                       (envTools env)
           ratio = if recorded <= 0 then 0 else fromIntegral estSent / fromIntegral recorded
       in CalibRow
@@ -307,22 +353,25 @@ calibration imageCost _providerLabel envs msgs = map mkRow paired
            , crRecorded = recorded
            , crTruncated = rpTruncate plan
            , crRatio = ratio
+           , crAnchored = rpAnchored plan
            }
 
 -- | Pair each response with the nearest preceding request, only if no other
 -- response intervened (design §3.5).
-pairResponses :: [(EntryRecord, Envelope)] -> [(Int, (EntryRecord, Envelope), (EntryRecord, Envelope))]
+pairResponses
+  :: [(EntryRecord, Envelope, Maybe ContextAnchor)]
+  -> [(Int, (EntryRecord, Envelope), Maybe ContextAnchor, (EntryRecord, Envelope))]
 pairResponses = go 1 Nothing []
   where
     go _ _ acc [] = reverse acc
-    go n mPending acc ((e, env) : rest)
+    go n mPending acc ((e, env, mAnchor) : rest)
       | erKind e == EKRequest && erConvLen e > 0 =
-          go (n + 1) (Just (n, (e, env))) acc rest
+          go (n + 1) (Just (n, (e, env), mAnchor)) acc rest
       | erKind e == EKResponse =
           case mPending of
-            Just (n', req) ->
+            Just (n', req, anchor) ->
               let acc' = case erUsage e of
-                           Just _  -> (n', req, (e, env)) : acc
+                           Just _  -> (n', req, anchor, (e, env)) : acc
                            Nothing -> acc
               in go n Nothing acc' rest
             Nothing -> go n Nothing acc rest

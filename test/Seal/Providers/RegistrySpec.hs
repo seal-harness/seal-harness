@@ -24,7 +24,7 @@ import Seal.Providers.Anthropic.OAuth (OAuthTokens (..), serializeTokens)
 import Seal.Providers.Class
   ( CompletionRequest (..), CompletionResponse (..), ContentBlock (..), Message
   , Provider (..), Role (..), SomeProvider (..), StopReason (..), ToolChoice (..)
-  , Usage (..), pattern Message )
+  , Usage (..), replaysThinkingSome, pattern Message )
 import Seal.Providers.Registry
   ( KnownProvider (..)
   , completeSome
@@ -49,9 +49,11 @@ import Seal.Providers.Registry
   , vaultKeyName
   , vaultKeyNameForName
   )
-import Seal.Providers.Ollama (defaultOllamaBaseUrl)
-import Seal.Providers.OpenRouter (defaultOpenRouterBaseUrl)
-import Seal.Security.Secrets (mkBearerToken, mkRefreshToken)
+import Seal.Providers.Anthropic (mkAnthropic)
+import Seal.Providers.Ollama (defaultOllamaBaseUrl, mkOllama)
+import Seal.Providers.OpenRouter (defaultOpenRouterBaseUrl, mkOpenAICompatible, mkOpenRouter)
+import Seal.Agent.ContextUsage (thinkingOnWireFor)
+import Seal.Security.Secrets (mkApiKey, mkBearerToken, mkRefreshToken)
 import Seal.TestHelpers.FakeVault (makeFakeVault, makeLockedVault)
 
 -- | Run a body with a listener on an ephemeral loopback port, recording the
@@ -982,3 +984,25 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
         Right _ -> pure ()
         Left e  -> expectationFailure
           ("expected Right (keyless, no vault), got Left: " <> show e)
+
+  describe "replaysThinking guard" $ do
+    it "agrees with thinkingOnWireFor for every built-in provider label" $ do
+      mgr <- newManager defaultManagerSettings
+      let key = mkApiKey "test-key"
+      counterRef <- newIORef 0
+      ollama <- mkOllama mgr defaultOllamaBaseUrl Nothing (ModelId "m") counterRef
+      let someFor kp = case kp of
+            AnthropicProvider -> SomeProvider (mkAnthropic mgr key (ModelId "m"))
+            OllamaProvider -> SomeProvider ollama
+            OllamaCloudProvider ->
+              SomeProvider (mkOpenAICompatible mgr (Just key) defaultOpenRouterBaseUrl (ModelId "m"))
+            OpenRouterProvider ->
+              SomeProvider (mkOpenRouter mgr (Just key) defaultOpenRouterBaseUrl (ModelId "m"))
+            OpenAIProvider ->
+              SomeProvider (mkOpenAICompatible mgr (Just key) defaultOpenRouterBaseUrl (ModelId "m"))
+            OpenAICompatibleProvider ->
+              SomeProvider (mkOpenAICompatible mgr (Just key) defaultOpenRouterBaseUrl (ModelId "m"))
+      mapM_ (\kp ->
+        replaysThinkingSome (someFor kp)
+          `shouldBe` thinkingOnWireFor (providerLabel kp)) knownProviders
+      replaysThinkingSome (someFor OpenRouterProvider) `shouldBe` False

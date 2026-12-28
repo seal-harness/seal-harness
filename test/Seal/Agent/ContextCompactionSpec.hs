@@ -5,12 +5,17 @@ import Data.Aeson (object)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time (UTCTime (..))
 import Test.Hspec
+import Test.Hspec.QuickCheck (prop)
+import Test.QuickCheck
 
 import Seal.Agent.ContextCompaction
+import Seal.Agent.ContextUsage (ImageCostModel (..), TokenCost (..), estimateTokenCount)
 import Seal.Agent.Injection (Injection (..), injectionMarker)
-import Seal.Core.Types (OpName (..), ToolCallId (..))
+import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..))
 import Seal.Providers.Class
+import Seal.Transcript.Entries (EnvelopeDelta (..), EntryKind (..), EntryRecord (..))
 
 mkUser :: Text -> Message
 mkUser text = Message User [CbText text]
@@ -36,6 +41,34 @@ sectionText cp sec =
 checkedCheckpoint :: Text -> SummaryCheckpoint
 checkedCheckpoint input =
   either (error . T.unpack) id (parseCheckpoint input)
+
+t0 :: UTCTime
+t0 = UTCTime (read "2026-12-28") 0
+
+mkEntry :: EntryKind -> Int -> EntryRecord
+mkEntry kind len = EntryRecord
+  { erId = "", erTimestamp = t0, erKind = kind, erConvLen = len
+  , erEnvelope = Nothing, erUsage = Nothing, erStop = Nothing
+  , erDurationMs = Nothing, erHarness = Nothing, erCorrelation = Nothing
+  , erMeta = Map.empty }
+
+reqEntry :: Text -> Int -> EntryRecord
+reqEntry model len = (mkEntry EKRequest len)
+  { erEnvelope = Just (EnvelopeDelta (Just (ModelId model))
+      (Just (Just "sys")) (Just []) (Just ToolAuto) (Just 1000)) }
+
+respEntry :: Usage -> Int -> EntryRecord
+respEntry usage len = (mkEntry EKResponse len) { erUsage = Just usage }
+
+compactionEntry :: Int -> EntryRecord
+compactionEntry len = (mkEntry EKCompaction len)
+  { erMeta = checkpointMeta (Checkpoint "<state_snapshot></state_snapshot>" 1 1) }
+
+incidentMsgs :: [Message]
+incidentMsgs =
+  [ mkUser (T.replicate (260000 * 4) "a")
+  , Message Assistant [CbThinking (T.replicate (570000 * 4) "t")]
+  ]
 
 spec :: Spec
 spec = describe "Seal.Agent.ContextCompaction" $ do
@@ -373,6 +406,116 @@ spec = describe "Seal.Agent.ContextCompaction" $ do
             ("<state_snapshot><objective>" <> bigText 5000 <> "</objective></state_snapshot>")
       finalizeCompaction cfg plan huge
         `shouldSatisfy` isLeft
+
+  describe "context anchor" $ do
+    let tools = [ToolDefinition (OpName "TEST_OP") "does a thing" (object [])]
+        baseAnchor = ContextAnchor
+          { caTokens = 100
+          , caFrom = 1
+          , caProvider = "p"
+          , caModel = ModelId "m"
+          , caSystem = Just "sys"
+          , caTools = tools
+          , caKeptFrom = Nothing
+          }
+        accept a p m = anchorFor a p (ModelId m)
+
+    it "accepts an anchor that still describes the request" $
+      accept baseAnchor "p" "m" (Just "sys") tools Nothing 2
+        `shouldBe` Just (AnchorCover 100 1)
+
+    it "rejects a provider, model, system, tool-set or checkpoint mismatch" $ do
+      accept baseAnchor "q" "m" (Just "sys") tools Nothing 2 `shouldBe` Nothing
+      accept baseAnchor "p" "m2" (Just "sys") tools Nothing 2 `shouldBe` Nothing
+      accept baseAnchor "p" "m" (Just "other") tools Nothing 2 `shouldBe` Nothing
+      accept baseAnchor "p" "m" (Just "sys") [] Nothing 2 `shouldBe` Nothing
+      accept baseAnchor "p" "m" (Just "sys") tools (Just 1) 2 `shouldBe` Nothing
+
+    it "rejects a caFrom outside [0, convLen]" $ do
+      accept baseAnchor "p" "m" (Just "sys") tools Nothing 0 `shouldBe` Nothing
+      accept (baseAnchor { caFrom = -1 }) "p" "m" (Just "sys") tools Nothing 2
+        `shouldBe` Nothing
+      accept (baseAnchor { caFrom = 3 }) "p" "m" (Just "sys") tools Nothing 2
+        `shouldBe` Nothing
+
+    prop "any accepted cover has 0 <= acFrom <= convLen" $
+      \(NonNegative tokens) (NonNegative from) (NonNegative len) ->
+        let a = baseAnchor { caTokens = tokens, caFrom = from }
+        in case accept a "p" "m" (Just "sys") tools Nothing len of
+             Nothing -> True
+             Just c  -> acTokens c == tokens && 0 <= acFrom c && acFrom c <= len
+
+    it "planRequest anchors on acTokens plus the delta only" $ do
+      let cost = TokenCost ImageCostUnknown True
+          sys = Just (T.replicate 400 "s")
+          msgs = [mkUser (T.replicate 400 "a"), mkUser (T.replicate 800 "b")]
+          anchor = baseAnchor
+            { caTokens = 1000
+            , caFrom = 1
+            , caSystem = sys
+            , caModel = ModelId "deepseek-v4"
+            }
+          plan = planRequest cost "p" "deepseek-v4" sys msgs tools 1000 (Just anchor)
+          expected = 1000 + estimateTokenCount cost Nothing (drop 1 msgs) []
+      rpEstimate plan `shouldBe` expected
+      rpAnchored plan `shouldBe` True
+
+    it "newestAnchor ignores a zero-input response and carries the envelope" $ do
+      let req = reqEntry "deepseek-v4" 1
+          zeroInput = respEntry (Usage 0 500) 2
+          good = respEntry (Usage 120 10) 2
+          a = newestAnchor [req, zeroInput, good]
+      case a of
+        Just anchor -> do
+          caTokens anchor `shouldBe` 120
+          caFrom anchor `shouldBe` 1
+          caModel anchor `shouldBe` ModelId "deepseek-v4"
+          caSystem anchor `shouldBe` Just "sys"
+          caTools anchor `shouldBe` []
+          caKeptFrom anchor `shouldBe` Nothing
+        Nothing -> expectationFailure "expected an anchor"
+
+    it "newestAnchor ignores a lone zero-input response" $
+      newestAnchor [reqEntry "deepseek-v4" 1, respEntry (Usage 0 500) 2]
+        `shouldBe` Nothing
+
+    it "newestAnchor stops at the newest EKCompaction" $
+      newestAnchor
+        [ reqEntry "deepseek-v4" 1
+        , respEntry (Usage 120 10) 2
+        , compactionEntry 2
+        ]
+        `shouldBe` Nothing
+
+    it "newestAnchor after a compaction carries its keptFrom" $ do
+      let found = newestAnchor
+            [ reqEntry "deepseek-v4" 1
+            , respEntry (Usage 120 10) 2
+            , compactionEntry 2
+            , respEntry (Usage 130 10) 3
+            ]
+      fmap caKeptFrom found `shouldBe` Just (Just 1)
+      fmap caFrom found `shouldBe` Just 2
+
+    it "an anchor makes the incident shape fit on an OpenAI-compatible provider" $ do
+      let msgs = incidentMsgs
+          anchorForProvider provider = ContextAnchor
+            { caTokens = 263851
+            , caFrom = 1
+            , caProvider = provider
+            , caModel = ModelId "deepseek-v4"
+            , caSystem = Nothing
+            , caTools = []
+            , caKeptFrom = Nothing
+            }
+          openaiPlan = planRequest
+            (TokenCost ImageCostUnknown False) "ollama-cloud" "deepseek-v4"
+            Nothing msgs [] 65536 (Just (anchorForProvider "ollama-cloud"))
+          anthropicPlan = planRequest
+            (TokenCost ImageCostUnknown True) "anthropic" "deepseek-v4"
+            Nothing msgs [] 65536 (Just (anchorForProvider "anthropic"))
+      rpTruncate openaiPlan `shouldBe` False
+      rpTruncate anthropicPlan `shouldBe` True
 
   where
     isLeft :: Either a b -> Bool
