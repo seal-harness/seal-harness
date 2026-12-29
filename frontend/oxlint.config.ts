@@ -115,7 +115,7 @@ export default defineConfig({
     // Known findings in today's code, each to be fixed by moving it, not by
     // widening a rule. Listed by exact file so nothing new joins them.
     // Requests made outside core/api:
-    { files: ['src/core/sessions/archive.ts', 'src/core/sessions/status.ts', 'src/core/transcript/load.ts'], rules: rules(coreGlobals, [...coreProperties, httpCall, socketCall], [coreImports]) },
+    { files: ['src/core/sessions/status.ts', 'src/core/transcript/load.ts'], rules: rules(coreGlobals, [...coreProperties, httpCall, socketCall], [coreImports]) },
     // A click caught on a container for the real controls inside it (backdrop, list delegation):
     { files: ['src/ui/shell/SessionRail.tsx', 'src/ui/settings/steps.tsx'], rules: { 'jsx-a11y/no-static-element-interactions': 'off', 'jsx-a11y/no-noninteractive-element-interactions': 'off', 'jsx-a11y/click-events-have-key-events': 'off' } },
     // Strips control characters from a link on purpose.

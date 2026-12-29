@@ -3,7 +3,7 @@
 -- snapshot, wraps it with the WS @{"type": "lists", ...}@ envelope, and
 -- pushes it to every WS subscriber via 'broadcastLists'. Called after
 -- every state change that affects the sidebar partition (tab
--- insert/remove/rebind/rename/acknowledge/release, archive/unarchive,
+-- insert/remove/rebind/rename/acknowledge/release, mark change,
 -- session create, auto-tab insert).
 --
 -- The REST @GET /api/lists@ returns the bare 'ListsSnapshotWire' (no
@@ -142,7 +142,6 @@ listsStatusFrame broker = do
     , "partial" .= True
     , "tabs" .= ([] :: [A.Value])
     , "recentSessions" .= ([] :: [A.Value])
-    , "archivedSessions" .= ([] :: [A.Value])
     , "tabSessions" .= ([] :: [A.Value])
     , "thinkingSessionIds" .= map sessionIdText (Set.toList thinkingSids)
     , "workingSessionIds" .= map sessionIdText (Set.toList workingSids)
@@ -174,9 +173,9 @@ sendListsSnapshotTo conn broker tabsH paths = do
 -- can be expected to remember: every path that grants a tab wants the same
 -- two steps, so they live together here.
 --
--- The guard is the same one every other auto-tab site uses: an archived or
--- non-active-marked session gets no tab, so a handoff or a background turn
--- cannot resurrect a filed session.
+-- The guard is the same one every other auto-tab site uses: a non-active
+-- marked session gets no tab, so a handoff or a background turn cannot
+-- resurrect a filed session.
 --
 -- The announce is skipped when the tab was already bound. 'ensureTabForSession'
 -- cannot report whether it inserted anything, and an unconditional broadcast

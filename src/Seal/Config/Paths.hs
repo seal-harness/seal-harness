@@ -22,7 +22,6 @@ module Seal.Config.Paths
   , sessionsRoot
   , sessionDir
   , sessionMetaPath
-  , sessionArchivedMarkerPath
   , sessionMarkPath
   , machinesFilePath
   , execKnownHostsPath
@@ -290,16 +289,10 @@ sessionDir paths sid = sessionsRoot paths </> T.unpack (sessionIdText sid)
 sessionMetaPath :: SealPaths -> SessionId -> FilePath
 sessionMetaPath paths sid = sessionDir paths sid </> "session.json"
 
--- | The session's archived marker: @\<sessionDir\>\/archived@. An empty file
--- whose presence marks the session as archived (a UI hint — the transcript
--- and session.json stay on disk). Absent = not archived.
-sessionArchivedMarkerPath :: SealPaths -> SessionId -> FilePath
-sessionArchivedMarkerPath paths sid = sessionDir paths sid </> "archived"
-
 -- | The session's mark marker: @\<sessionDir\>\/mark@. Holds one of
 -- @on_hold@, @done@ or @abandoned@; absent means @active@ (the session has
--- never been marked). Beside 'sessionArchivedMarkerPath' and used the same
--- way — a UI hint, so the transcript and @session.json@ stay untouched.
+-- never been marked). A UI hint, so the transcript and @session.json@ stay
+-- untouched.
 sessionMarkPath :: SealPaths -> SessionId -> FilePath
 sessionMarkPath paths sid = sessionDir paths sid </> "mark"
 

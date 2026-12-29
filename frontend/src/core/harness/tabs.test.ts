@@ -11,7 +11,7 @@ const session = (id: string, description: string): SessionInfo => ({
 })
 
 const lists = (tabs: OpenTab[], sessions: SessionInfo[] = []): Lists =>
-  ({ tabSessions: sessions, recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [], tabs })
+  ({ tabSessions: sessions, recentSessions: [], workingSessionIds: [], needsYouSessionIds: [], tabs })
 
 it('lists harnesses and session-less tabs; a tab showing a session is listed as that session', () => {
   const l = lists([tab(0), tab(1, { kind: 'session:provider', label: null, sessionId: 's1' }), tab(2, { kind: 'shell', label: null }), tab(3, { sessionId: 's2' })])

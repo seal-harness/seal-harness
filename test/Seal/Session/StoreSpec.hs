@@ -96,6 +96,26 @@ spec = describe "Seal.Session.Store" $ do
         map (sessionIdText . smId) metas
           `shouldBe` ["20260701-120000-002", "20260701-120000-001"]
 
+    it "lists a session that carries a stray archived marker file, and leaves the file" $
+      withSystemTempDirectory "seal-sess" $ \root -> do
+        let paths = mkPaths root
+            sid = fromRight (error "invalid sid") (Seal.Core.Types.mkSessionId "20260701-120000-004")
+        saveSessionMeta paths SessionMeta
+          { smId = sid, smProvider = "anthropic", smModel = "m"
+          , smChannel = "cli", smParent = Nothing, smAgent = Nothing, smSystemOverride = Nothing, smAgentName = Nothing
+          , smDescription = Nothing
+          , smSealFrontMatter = True
+          , smRepoUrl = Nothing
+          , smMachine = Nothing
+          , smRepoBranch = Nothing
+          , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
+          , smCreatedAt = aTime, smLastActive = aTime }
+        writeFile (sessionDir paths sid </> "archived") ""
+        metas <- listSessions paths
+        map (sessionIdText . smId) metas `shouldBe` ["20260701-120000-004"]
+        -- The marker is ignored, never deleted.
+        doesFileExist (sessionDir paths sid </> "archived") >>= (`shouldBe` True)
+
   describe "saveChildSessionMeta" $ do
     it "writes session.json into the child (agents) dir with smParent = parent" $
       withSystemTempDirectory "seal-sess" $ \root -> do

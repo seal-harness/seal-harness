@@ -100,7 +100,6 @@ dispatchRoutes =
   , rt "GET"    [Lit "api", Lit "health", Lit "checks"]                 -- API.hs:479
   , rt "GET"    [Lit "api", Lit "lists"]                               -- API.hs:482
   , rt "GET"    [Lit "api", Lit "sessions"]                            -- API.hs:496
-  , rt "GET"    [Lit "api", Lit "sessions", Lit "archived"]             -- API.hs:504
   , rt "GET"    [Lit "api", Lit "sessions", Cap, Lit "transcript"]      -- API.hs:513
   , rt "GET"    [Lit "api", Lit "sessions", Cap, Lit "transcript", Lit "tool-result"] -- API.hs:517
   , rt "POST"   [Lit "api", Lit "sessions", Cap, Lit "send"]            -- API.hs:524
@@ -111,7 +110,6 @@ dispatchRoutes =
   , rt "GET"    [Lit "api", Lit "sessions", Cap, Lit "attachments", Cap] -- API.hs:642
   , rt "GET"    [Lit "api", Lit "sessions", Cap, Lit "workdir"]         -- API.hs:644
   , rt "PUT"    [Lit "api", Lit "sessions", Cap, Lit "description"]     -- API.hs:655
-  , rt "PUT"    [Lit "api", Lit "sessions", Cap, Lit "archived"]        -- API.hs:665
   , rt "PUT"    [Lit "api", Lit "sessions", Cap, Lit "mark"]            -- API.hs:678
   , rt "PUT"    [Lit "api", Lit "sessions", Cap, Lit "prompt"]          -- API.hs:691
   , rt "PUT"    [Lit "api", Lit "sessions", Cap, Lit "agent"]           -- API.hs:701

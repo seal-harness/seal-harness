@@ -17,7 +17,7 @@ function session(id: string, title: string, lastActive: string, extra: Record<st
   }
 }
 
-/** The design's session list: two waiting for an answer, one working, one failed, the rest idle, four archived. */
+/** The design's session list: two waiting for an answer, one working, one failed, the rest idle. */
 export const LISTS = {
   tabSessions: [],
   recentSessions: [
@@ -29,18 +29,12 @@ export const LISTS = {
     session('s-cron', 'Cron predicate tests', at('11:05')),
     session('s-openrouter', 'OpenRouter provider setup', at('09:12'), { repoUrl: null }),
   ],
-  archivedSessions: [
-    session('s-a1', 'Release notes for 0.4', at('10:00', '2026-11-27')),
-    session('s-a2', 'Vault key rotation', at('10:00', '2026-11-26')),
-    session('s-a3', 'Signal channel spike', at('10:00', '2026-11-25')),
-    session('s-a4', 'Tidy the Makefile', at('10:00', '2026-11-24')),
-  ],
   workingSessionIds: ['s-allow'],
   needsYouSessionIds: ['s-cache', 's-utf8'],
   failedSessionIds: ['s-nightly'],
 }
 
-export const NO_SESSIONS = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
+export const NO_SESSIONS = { tabSessions: [], recentSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
 
 export const SIGNED_IN = { state: 'open', authenticated: true, origin: null, rp_id: null, usable_credentials: 0, enrollment_via: 'none' }
 export const SETUP_DONE = { required_complete: true, steps: [], providers: [] }

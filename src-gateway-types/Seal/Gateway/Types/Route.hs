@@ -95,7 +95,6 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteLists         :: SealRoute '[] '[] Bodyless Resp
   -- Sessions
   RouteSessionsList  :: SealRoute '[] '[] Bodyless Resp
-  RouteSessionsArchived :: SealRoute '[] '[] Bodyless Resp
   RouteSessionTranscript :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
   RouteSessionToolResult :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
   RouteSessionSend   :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
@@ -103,7 +102,6 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteSessionSetupRepo :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionAgents :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
   RouteSessionDescription :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
-  RouteSessionArchived :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionPrompt :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionAgent  :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
   RouteSessionQuestions :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
@@ -217,7 +215,6 @@ routeMeta = \case
   RouteTabsRename -> Meta (match "tabs" ./ capture tabIndexCapture ./ match "rename" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteLists -> Meta (match "lists" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionsList -> Meta (match "sessions" ./ end) qend bodyless (resp (one respCodec)) M.get
-  RouteSessionsArchived -> Meta (match "sessions" ./ match "archived" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionTranscript -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "transcript" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionToolResult -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "transcript" ./ match "tool-result" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionSend -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "send" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
@@ -225,7 +222,6 @@ routeMeta = \case
   RouteSessionSetupRepo -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "setup-repo" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
   RouteSessionAgents -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "agents" ./ end) qend bodyless (resp (one respCodec)) M.get
   RouteSessionDescription -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "description" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
-  RouteSessionArchived -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "archived" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteSessionPrompt -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "prompt" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteSessionAgent -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "agent" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.put
   RouteSessionQuestions -> Meta (match "sessions" ./ capture sessionIdCapture ./ match "questions" ./ end) qend bodyless (resp (one respCodec)) M.get
@@ -320,7 +316,6 @@ allRoutes =
   , Constructed RouteTabsRename
   , Constructed RouteLists
   , Constructed RouteSessionsList
-  , Constructed RouteSessionsArchived
   , Constructed RouteSessionTranscript
   , Constructed RouteSessionToolResult
   , Constructed RouteSessionSend
@@ -328,7 +323,6 @@ allRoutes =
   , Constructed RouteSessionSetupRepo
   , Constructed RouteSessionAgents
   , Constructed RouteSessionDescription
-  , Constructed RouteSessionArchived
   , Constructed RouteSessionPrompt
   , Constructed RouteSessionAgent
   , Constructed RouteSessionQuestions

@@ -32,7 +32,7 @@ import Seal.ISA.Registry (lookupOp, registryToolDefs)
 import Seal.Providers.Class (ToolDefinition (..))
 import Seal.Security.Policy qualified as Policy (AutonomyLevel (Full))
 import Seal.TestHelpers.FakeVault (makeFakeVaultRuntime)
-import Seal.Session.Store (saveSessionMeta, updateSessionArchived)
+import Seal.Session.Store (saveSessionMeta)
 import Seal.Handles.Tab (TabKind (KindAi))
 import Seal.Tabs (insertTabH, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (BoundSession), tabCount)
@@ -413,19 +413,19 @@ markSpec = describe "PUT /api/sessions/:id/mark" $ do
       listStatus `shouldBe` 200
       BL.toStrict listBody `shouldSatisfy` not . BS.isInfixOf (TE.encodeUtf8 sidTxt)
 
-  it "succeeds for an already-archived session and leaves it in /api/sessions/archived" $
+  it "succeeds for a session that carries a stray archived marker file" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
       saveSessionMeta paths (markMeta sid)
-      _ <- updateSessionArchived paths sid True
+      writeFile (sessionDir paths sid </> "archived") ""
       deps <- mkDepsFor paths
       let app = apiApp deps
       st <- runAppStatus app =<< testPut ["api", "sessions", sidTxt, "mark"]
         (A.encode (A.object [ "mark" .= ("done" :: T.Text) ]))
       st `shouldBe` 200
-      (archStatus, archBody) <- runAppBody app (testRequest methodGet ["api", "sessions", "archived"])
-      archStatus `shouldBe` 200
-      BL.toStrict archBody `shouldSatisfy` BS.isInfixOf (TE.encodeUtf8 sidTxt)
+      (listStatus, listBody) <- runAppBody app (testRequest methodGet ["api", "sessions"])
+      listStatus `shouldBe` 200
+      BL.toStrict listBody `shouldSatisfy` BS.isInfixOf (TE.encodeUtf8 sidTxt)
 
   it "broadcasts a lists frame" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do

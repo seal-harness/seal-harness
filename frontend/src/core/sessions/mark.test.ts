@@ -12,7 +12,7 @@ const s = (id: string, mark: SessionInfo['mark'] = 'active'): SessionInfo => ({
 })
 
 const empty = (rows: SessionInfo[] = []): Lists => ({
-  tabSessions: rows, recentSessions: [], archivedSessions: [],
+  tabSessions: rows, recentSessions: [],
   workingSessionIds: [], needsYouSessionIds: [],
 })
 
@@ -24,8 +24,7 @@ function setup() {
 }
 const tick = () => new Promise((r) => setTimeout(r))
 
-// The assertion that distinguishes this from createArchive: the row leaves
-// Active tabs at `pending`, not only once Seal answers.
+// The row leaves Active tabs at `pending`, not only once Seal answers.
 it('shows the chosen mark while the request is still in flight, and after it lands', async () => {
   const { mark, calls, finish } = setup()
   expect(mark.shown('active')).toBe('active')
@@ -84,10 +83,10 @@ it('applyMarks is identity when nothing is in flight, and replaces only the affe
 
 it('applyMarks covers every list, not just the tab sessions', async () => {
   const registry = createMarkRegistry(() => async () => ({ ok: true, value: {} }))
-  const l: Lists = { ...empty(), recentSessions: [s('r', 'done')], archivedSessions: [s('z', 'abandoned')] }
-  void registry.set('z', 'done')
+  const l: Lists = { ...empty(), tabSessions: [s('t', 'done')], recentSessions: [s('r', 'done')] }
+  void registry.set('t', 'abandoned')
   const after = applyMarks(l, registry)
-  expect(after.archivedSessions[0]!.mark).toBe('done')
+  expect(after.tabSessions[0]!.mark).toBe('abandoned')
   expect(after.recentSessions[0]!).toBe(l.recentSessions[0]!)
 })
 
@@ -143,7 +142,7 @@ it('setMark issues one PUT to the session mark route, with the id encoded', asyn
 })
 
 it('the wire decoder reads the four words, and absent or unknown reads active', () => {
-  const decode = (v: unknown) => lists({ tabSessions: [v], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [] }).tabSessions[0]!.mark
+  const decode = (v: unknown) => lists({ tabSessions: [v], recentSessions: [], workingSessionIds: [], needsYouSessionIds: [] }).tabSessions[0]!.mark
   const base = { ...s('a') }
   for (const m of ['active', 'on_hold', 'done', 'abandoned'] as const) {
     expect(decode({ ...base, mark: m })).toBe(m)

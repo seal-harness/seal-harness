@@ -16,7 +16,6 @@ import { expectListFollowsHead, openSession } from './sameFacts'
  * | "Working" pill, "Working since" (session)       | the turn ends by itself                           | here                                     |
  * | "Waiting for you" pill, question card (session) | the question is answered in another tab           | here                                     |
  * | "Failed" pill (session)                         | the next turn succeeds                            | here                                     |
- * | "Archived" pill (session)                       | the session is restored from another tab          | here                                     |
  * | "Stopping" pill (session)                       | Seal has ended the turn                           | 10-same-facts: stopping                  |
  * | session list group and icon                     | each of the above                                 | here, through expectListFollowsHead      |
  * | "N tokens used" (status bar)                    | another turn uses more tokens                     | here                                     |
@@ -150,20 +149,6 @@ test.describe('session', () => {
     await openSession(page, id)
     await expect(head(page).locator('.pill')).toHaveCount(0)
     await expectListFollowsHead(page, id)
-  })
-
-  test('"Archived" goes once the session is restored from another tab', async ({ page }) => {
-    const id = await openedSession(page, `Claim archived ${stamp()}`)
-    expect((await page.request.put(`/api/sessions/${id}/archived`, { data: { archived: true } })).ok()).toBe(true)
-    await expect(head(page).locator('.pill')).toHaveText('Archived')
-    await expect(page.getByRole('textbox', { name: /Message to/ })).toBeDisabled()
-    const loads = countLoads(page)
-    expect((await page.request.put(`/api/sessions/${id}/archived`, { data: { archived: false } })).ok()).toBe(true)
-    await expect(head(page).locator('.pill')).toHaveCount(0)
-    await expect(page.getByText('This session is archived.')).toHaveCount(0)
-    await expect(page.getByRole('textbox', { name: /Message to/ })).toBeEnabled()
-    await expectListFollowsHead(page, id)
-    expect(loads()).toBe(0)
   })
 
   test('"N tokens used" follows the next turn without a reload', async ({ page }) => {
