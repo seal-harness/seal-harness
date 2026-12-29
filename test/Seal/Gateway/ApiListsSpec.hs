@@ -8,7 +8,6 @@ import Data.Text qualified as T
 import Data.Time (UTCTime(..), fromGregorian)
 import Network.HTTP.Types (methodGet)
 import System.Directory (createDirectoryIfMissing)
-import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import Seal.Config.Paths (SealPaths (..), sessionDir)
@@ -151,55 +150,3 @@ spec = do
             other -> error ("unexpected tabs: " ++ show other)
         other -> error ("unexpected lists body: " ++ show other)
 
-  it "GET /api/lists partitions: an archived session appears in archivedSessions" $
-    withSystemTempDirectory "seal-api" $ \stateDir -> do
-      let paths = fakePaths { spState = stateDir }
-          sidTxt = "20260701-120000-062"
-          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
-          sdir = sessionDir paths sid
-      createDirectoryIfMissing True sdir
-      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
-                  Nothing
-                  (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False False
-      saveSessionMeta paths meta
-      writeFile (sdir </> "archived") ""
-      deps <- mkDepsFor paths
-      let app = apiApp deps
-      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
-      status `shouldBe` 200
-      case A.decode body :: Maybe A.Value of
-        Just (A.Object o) -> do
-          case lookupK "archivedSessions" o of
-            Just (A.Array xs) -> length xs `shouldBe` 1
-            other -> error ("unexpected archivedSessions: " ++ show other)
-          lookupK "recentSessions" o `shouldBe` Just (A.Array mempty)
-          lookupK "tabSessions" o `shouldBe` Just (A.Array mempty)
-        other -> error ("unexpected lists body: " ++ show other)
-
-  it "GET /api/lists partitions: an archived+tab-bound session appears in archivedSessions (the flag wins)" $
-    withSystemTempDirectory "seal-api" $ \stateDir -> do
-      let paths = fakePaths { spState = stateDir }
-          sidTxt = "20260701-120000-063"
-          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
-          sdir = sessionDir paths sid
-      createDirectoryIfMissing True sdir
-      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
-                  Nothing
-                  (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False False
-      saveSessionMeta paths meta
-      writeFile (sdir </> "archived") ""
-      deps <- mkDepsFor paths
-      _ <- insertTabH (adTabsHandle deps) (BoundSession sid) KindAi Nothing
-      let app = apiApp deps
-      (status, body) <- runAppBody app (testRequest methodGet ["api", "lists"])
-      status `shouldBe` 200
-      case A.decode body :: Maybe A.Value of
-        Just (A.Object o) -> do
-          case lookupK "archivedSessions" o of
-            Just (A.Array xs) -> length xs `shouldBe` 1
-            other -> error ("unexpected archivedSessions: " ++ show other)
-          -- NOT in tabSessions (an archived session stays archived)
-          lookupK "tabSessions" o `shouldBe` Just (A.Array mempty)
-        other -> error ("unexpected lists body: " ++ show other)

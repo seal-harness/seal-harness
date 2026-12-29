@@ -22,9 +22,6 @@ import Seal.Gateway.API
 import Seal.Providers.Class (ContentBlock (..), Message, pattern Message, Role (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (saveSessionMeta)
-import Seal.Handles.Tab (TabKind (KindAi))
-import Seal.Tabs (insertTabH, snapshotTabs)
-import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (BoundSession))
 import Seal.Util.StrictIO (decodeFileStrict)
 import Seal.Gateway.ApiFixtures
 
@@ -368,10 +365,30 @@ specWith sharedStateDir = do
       lookupK "tokensUsed" o `shouldBe` Just A.Null
       lookupK "tokensTotal" o `shouldBe` Just A.Null
 
-  it "GET /api/sessions/archived returns 200 with [] when none archived" $ do
-    app <- mkApp
-    status <- runAppStatus app (testRequest methodGet ["api", "sessions", "archived"])
-    status `shouldBe` 200
+
+  it "GET /api/sessions lists a session whose directory carries a stray archived marker file" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      let paths = fakePaths { spState = stateDir }
+          sidTxt = "20260701-120000-050"
+          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
+          sdir = sessionDir paths sid
+      createDirectoryIfMissing True sdir
+      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
+                  Nothing
+                  (UTCTime (fromGregorian 2026 7 1) 0)
+                  (UTCTime (fromGregorian 2026 7 1) 0) False False
+      saveSessionMeta paths meta
+      -- A marker file from an older Seal, ignored now and never deleted.
+      writeFile (sdir </> "archived") ""
+      deps <- mkDepsFor paths
+      let app = apiApp deps
+      (status, body) <- runAppBody app (testRequest methodGet ["api", "sessions"])
+      status `shouldBe` 200
+      case A.decode body :: Maybe [A.Value] of
+        Just [A.Object o] -> lookupK "id" o `shouldBe` Just (A.String sidTxt)
+        Just xs -> error ("expected exactly 1 session, got " ++ show (length xs))
+        Nothing -> error "could not decode sessions body"
+      doesFileExist (sdir </> "archived") >>= (`shouldBe` True)
 
   it "POST /api/sessions/<sid>/send returns 200 with {kind:assistant}" $ do
     app <- mkApp
@@ -463,103 +480,6 @@ specWith sharedStateDir = do
       status <- runAppStatus app req
       status `shouldBe` 400
 
-  it "PUT /api/sessions/<sid>/archived returns 200 {ok:true} and moves the session to /archived" $
-    withSystemTempDirectory "seal-api" $ \stateDir -> do
-      let paths = fakePaths { spState = stateDir }
-          sidTxt = "20260701-120000-051"
-          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
-          sdir = sessionDir paths sid
-      createDirectoryIfMissing True sdir
-      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
-                  Nothing
-                  (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False False
-      saveSessionMeta paths meta
-      deps <- mkDepsFor paths
-      let app = apiApp deps
-      -- Archive
-      req <- testPut ["api", "sessions", sidTxt, "archived"]
-        (A.encode (A.object [ "archived" .= True ]))
-      (status, body) <- runAppBody app req
-      status `shouldBe` 200
-      case A.decode body :: Maybe A.Value of
-        Just (A.Object o) -> lookupK "ok" o `shouldBe` Just (A.Bool True)
-        other -> error ("unexpected archived body: " ++ show other)
-      -- Marker file now exists on disk
-      doesFileExist (sdir </> "archived") >>= (`shouldBe` True)
-      -- /api/sessions no longer lists it
-      (status2, body2) <- runAppBody app (testRequest methodGet ["api", "sessions"])
-      status2 `shouldBe` 200
-      case A.decode body2 :: Maybe [A.Value] of
-        Just xs -> xs `shouldBe` []
-        Nothing -> error "could not decode sessions body"
-      -- /api/sessions/archived now lists it
-      (status3, body3) <- runAppBody app (testRequest methodGet ["api", "sessions", "archived"])
-      status3 `shouldBe` 200
-      case A.decode body3 :: Maybe [A.Value] of
-        Just [A.Object o] -> lookupK "id" o `shouldBe` Just (A.String sidTxt)
-        Just xs          -> error ("expected exactly 1 archived session, got " ++ show (length xs))
-        Nothing          -> error "could not decode archived body"
 
-  it "PUT /api/sessions/<sid>/archived true closes that session's own tab" $
-    withSystemTempDirectory "seal-api" $ \stateDir -> do
-      let paths = fakePaths { spState = stateDir }
-          sidTxt = "20260701-120000-053"
-          otherTxt = "20260701-120000-054"
-          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
-          other = case mkSessionId otherTxt of Right s -> s; Left _ -> error "sid"
-          mk s' = SessionMeta s' "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
-                  Nothing
-                  (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False False
-      saveSessionMeta paths (mk other)
-      saveSessionMeta paths (mk sid)
-      deps <- mkDepsFor paths
-      _ <- insertTabH (adTabsHandle deps) (BoundSession other) KindAi Nothing
-      _ <- insertTabH (adTabsHandle deps) (BoundSession sid) KindAi Nothing
-      req <- testPut ["api", "sessions", sidTxt, "archived"]
-        (A.encode (A.object [ "archived" .= True ]))
-      status <- runAppStatus (apiApp deps) req
-      status `shouldBe` 200
-      tl <- snapshotTabs (adTabsHandle deps)
-      map tRef (tlTabs tl) `shouldBe` [BoundSession other]
 
-  it "PUT /api/sessions/<sid>/archived with archived:false unarchives (removes marker, returns to /sessions)" $
-    withSystemTempDirectory "seal-api" $ \stateDir -> do
-      let paths = fakePaths { spState = stateDir }
-          sidTxt = "20260701-120000-052"
-          sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
-          sdir = sessionDir paths sid
-      createDirectoryIfMissing True sdir
-      let meta = SessionMeta sid "anthropic" "claude-sonnet-4" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing
-                  Nothing
-                  (UTCTime (fromGregorian 2026 7 1) 0)
-                  (UTCTime (fromGregorian 2026 7 1) 0) False False
-      saveSessionMeta paths meta
-      writeFile (sdir </> "archived") ""
-      deps <- mkDepsFor paths
-      let app = apiApp deps
-      req <- testPut ["api", "sessions", sidTxt, "archived"]
-        (A.encode (A.object [ "archived" .= False ]))
-      status <- runAppStatus app req
-      status `shouldBe` 200
-      doesFileExist (sdir </> "archived") >>= (`shouldBe` False)
-      -- /api/sessions lists it again
-      (_, body2) <- runAppBody app (testRequest methodGet ["api", "sessions"])
-      case A.decode body2 :: Maybe [A.Value] of
-        Just xs -> length xs `shouldBe` 1
-        Nothing -> error "could not decode sessions body"
 
-  it "PUT /api/sessions/<sid>/archived returns 404 when the session doesn't exist" $ do
-    app <- mkApp
-    req <- testPut ["api", "sessions", "nonexistent", "archived"]
-      (A.encode (A.object [ "archived" .= True ]))
-    status <- runAppStatus app req
-    status `shouldBe` 404
-
-  it "PUT /api/sessions/<sid>/archived returns 400 on a missing archived field" $ do
-    app <- mkApp
-    req <- testPut ["api", "sessions", "sess1", "archived"]
-      (A.encode (A.object [ "other" .= (1 :: Int) ]))
-    status <- runAppStatus app req
-    status `shouldBe` 400

@@ -201,11 +201,10 @@ writeJsonFileAtomic path value = do
   setFileMode tmp 0o600
   renameFile tmp path
 
--- | All non-archived sessions, newest 'smLastActive' first. Corrupt/undecodable
+-- | All sessions on disk, newest 'smLastActive' first. Corrupt/undecodable
 -- session.json files are silently skipped (a partial write never breaks the
--- list). A session is archived when an @archived@ marker file exists in its
--- session directory (see 'sessionArchivedMarkerPath'); archived sessions are
--- returned by 'listArchivedSessions' instead.
+-- list). A stray @archived@ marker file left by an old version is ignored, so
+-- a session that carries one is listed like any other.
 listSessions :: SealPaths -> IO [SessionMeta]
 listSessions paths = do
   let root = sessionsRoot paths
@@ -217,10 +216,8 @@ listSessions paths = do
       dirs    <- filterM (doesDirectoryExist . (root </>)) entries
       metas   <- forM dirs $ \e -> do
         let mp = root </> e </> "session.json"
-            marker = root </> e </> "archived"
         ok <- doesFileExist mp
-        archived <- doesFileExist marker
-        if not ok || archived then pure Nothing else decodeFileStrict mp
+        if not ok then pure Nothing else decodeFileStrict mp
       pure (sortOn (Down . smLastActive) (catMaybes metas))
 
 -- | All archived sessions (those with an @archived@ marker file), newest
