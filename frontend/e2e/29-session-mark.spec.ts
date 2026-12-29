@@ -94,6 +94,26 @@ test('a Done mark survives a reload, a gateway restart, and shows in a second cl
   await second.close()
 })
 
+test('a session read and then marked Done shows as idle, not unread', async () => {
+  const a = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
+  const b = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
+  for (const sid of [a.session_id, b.session_id]) {
+    expect((await page.request.post(`/api/sessions/${sid}/send`, { data: { message: 'hello' } })).ok()).toBe(true)
+  }
+  // Read `a` to the end, so nothing in it is unseen.
+  await page.goto(`/sessions/${a.session_id}`)
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  // Filing it away closes its tab and moves it to Recent; it stays read.
+  await markDone(page, a.session_id)
+  await page.goto(`/sessions/${b.session_id}`)
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 20_000 })
+  await expect(row(page, a.session_id)).toBeVisible({ timeout: 20_000 })
+  await expect(row(page, a.session_id).locator('[aria-label="Idle"]')).toBeVisible()
+  await page.reload()
+  await expect(row(page, a.session_id).locator('[aria-label="Idle"]')).toBeVisible({ timeout: 20_000 })
+})
+
 test('an On hold row carries the control, offering Done and Abandoned only', async () => {
   const created = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
   const id = created.session_id as string
