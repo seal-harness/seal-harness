@@ -364,7 +364,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: visual-report-${{ inputs.system }}
-          path: frontend/test-results/visual-report
+          path: |
+            frontend/test-results/visual-report
+            frontend/e2e/visual/differences.md
           if-no-files-found: ignore
           retention-days: 7
 
