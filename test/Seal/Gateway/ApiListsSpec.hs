@@ -35,7 +35,6 @@ spec = do
         Just (A.Object o) -> do
           lookupK "tabs" o `shouldBe` Just (A.Array mempty)
           lookupK "recentSessions" o `shouldBe` Just (A.Array mempty)
-          lookupK "archivedSessions" o `shouldBe` Just (A.Array mempty)
           lookupK "tabSessions" o `shouldBe` Just (A.Array mempty)
           -- thinkingSessionIds is [] when the broker has no thinking
           -- turns in flight (and when adBroker is Nothing in tests).

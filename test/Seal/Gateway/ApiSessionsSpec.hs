@@ -366,6 +366,14 @@ specWith sharedStateDir = do
       lookupK "tokensTotal" o `shouldBe` Just A.Null
 
 
+  it "the removed archived routes answer 404" $ do
+    app <- mkApp
+    getStatus <- runAppStatus app (testRequest methodGet ["api", "sessions", "archived"])
+    getStatus `shouldBe` 404
+    putStatus <- runAppStatus app =<< testPut ["api", "sessions", "sess1", "archived"]
+      (A.encode (A.object [ "archived" .= True ]))
+    putStatus `shouldBe` 404
+
   it "GET /api/sessions lists a session whose directory carries a stray archived marker file" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
