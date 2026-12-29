@@ -12,12 +12,11 @@ const s = (id: string, lastActive: string, more: Partial<SessionInfo> = {}): Ses
 
 it('open tabs and busy sessions are Active tabs; the rest is Idle, newest first; each once', () => {
   const a = s('a', '2026-01-01T10:00:00Z'), b = s('b', '2026-01-01T11:00:00Z'), c = s('c', '2026-01-01T09:00:00Z'), d = s('d', '2026-01-01T12:00:00Z')
-  const g = groupSessions({ tabSessions: [a, b], recentSessions: [a, c, d], archivedSessions: [s('z', '2026-01-01T08:00:00Z')], workingSessionIds: ['c', 'b'], needsYouSessionIds: ['b'] })
+  const g = groupSessions({ tabSessions: [a, b], recentSessions: [a, c, d], workingSessionIds: ['c', 'b'], needsYouSessionIds: ['b'] })
   // b needs you, a is an idle tab, c works (not in a tab, still active, below the idle tab).
   expect(g.active.map((x) => x.id)).toEqual(['b', 'a', 'c'])
   expect(g.needsYou.map((x) => x.id)).toEqual(['b'])
   expect(g.idle.map((x) => x.id)).toEqual(['d'])
-  expect(g.archived.map((x) => x.id)).toEqual(['z'])
 })
 
 it('Active tabs: what waits for a person first, then failed, unread, read, and working last; newest first in each', () => {
@@ -30,25 +29,24 @@ it('Active tabs: what waits for a person first, then failed, unread, read, and w
     s('asks-old', at(5)), s('asks-new', at(20)),
   ]
   const g = groupSessions(
-    { tabSessions: tabs, recentSessions: [], archivedSessions: [], workingSessionIds: ['work-new', 'work-old', 'asks-old'], needsYouSessionIds: ['asks-old', 'asks-new'], failedSessionIds: ['failed'] },
+    { tabSessions: tabs, recentSessions: [], workingSessionIds: ['work-new', 'work-old', 'asks-old'], needsYouSessionIds: ['asks-old', 'asks-new'], failedSessionIds: ['failed'] },
     (x) => x.id.startsWith('unread') || x.id === 'work-new' || x.id === 'failed',
   )
   expect(g.active.map((x) => x.id)).toEqual(['asks-new', 'asks-old', 'failed', 'unread-new', 'unread-old', 'read-new', 'read-old', 'work-new', 'work-old'])
 })
 
 it('says what each session is doing: waiting for a person over working, failed only when neither', () => {
-  const l = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: ['a', 'b'], needsYouSessionIds: ['a'], failedSessionIds: ['a', 'b', 'c'] }
+  const l = { tabSessions: [], recentSessions: [], workingSessionIds: ['a', 'b'], needsYouSessionIds: ['a'], failedSessionIds: ['a', 'b', 'c'] }
   expect(['a', 'b', 'c', 'd'].map((id) => sessionKind(l, id))).toEqual(['needs-you', 'working', 'failed', 'idle'])
 })
 
 it('a session with an unresolved problem stays failed until it works or waits again', () => {
-  const a = s('a', '2026-01-01T10:00:00Z'), b = s('b', '2026-01-01T11:00:00Z'), z = s('z', '2026-01-01T08:00:00Z')
-  const lists = { tabSessions: [], recentSessions: [a, b], archivedSessions: [z], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['a', 'b', 'z'] }
+  const a = s('a', '2026-01-01T10:00:00Z'), b = s('b', '2026-01-01T11:00:00Z')
+  const lists = { tabSessions: [], recentSessions: [a, b], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['a', 'b'] }
   expect(groupSessions(lists).active.map((x) => x.id)).toEqual(['b', 'a'])
   expect(groupSessions(lists).idle).toEqual([])
   const busy = groupSessions({ ...lists, workingSessionIds: ['a'], needsYouSessionIds: ['b'] })
   expect(busy.active.map((x) => x.id)).toEqual(['b', 'a'])
-  expect(busy.archived.map((x) => x.id)).toEqual(['z'])
 })
 
 it('a session a harness works in is left out of the groups; the Harnesses group lists it', () => {
@@ -56,7 +54,7 @@ it('a session a harness works in is left out of the groups; the Harnesses group 
   const tab = (index: number, kind: string, sessionId: string) =>
     ({ index, kind, label: null, status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
   const g = groupSessions({
-    tabSessions: [a], recentSessions: [b, c], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: ['b'],
+    tabSessions: [a], recentSessions: [b, c], workingSessionIds: [], needsYouSessionIds: ['b'],
     tabs: [tab(0, 'harness', 'b'), tab(1, 'session:ai', 'a'), tab(2, 'harness', 'c')],
   })
   expect(g.needsYou).toEqual([])
@@ -85,7 +83,7 @@ it('gives an age in the four forms', () => {
 })
 
 it('a listed failed session reads as failed when idle, but working or waiting still shows', () => {
-  const lists = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['a'] }
+  const lists = { tabSessions: [], recentSessions: [], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['a'] }
   const idle = { state: { s: 'idle' } as const, waiting: 0, since: null }
   expect(markListed(idle, lists, 'a').state).toEqual({ s: 'failed' })
   expect(markListed(idle, lists, 'b').state).toEqual({ s: 'idle' })
@@ -94,7 +92,7 @@ it('a listed failed session reads as failed when idle, but working or waiting st
 })
 
 it('an idle session the server lists as waiting reads as waiting, not failed', () => {
-  const lists = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: ['a'], failedSessionIds: ['a'] }
+  const lists = { tabSessions: [], recentSessions: [], workingSessionIds: [], needsYouSessionIds: ['a'], failedSessionIds: ['a'] }
   const idle = { state: { s: 'idle' } as const, waiting: 0, since: null }
   expect(markListed(idle, lists, 'a')).toMatchObject({ state: { s: 'idle' }, waiting: 1 })
   expect(markListed({ ...idle, state: { s: 'working', turnId: 't' } }, lists, 'a')).toMatchObject({ state: { s: 'working' }, waiting: 0 })
@@ -113,7 +111,7 @@ const marked = (id: string, mark: SessionInfo['mark'], more: Partial<SessionInfo
 
 describe('a marked session is filed where the mark says', () => {
   const listsFor = (rows: SessionInfo[], extra: Partial<Lists> = {}): Lists =>
-    ({ tabSessions: [], recentSessions: rows, archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [], ...extra })
+    ({ tabSessions: [], recentSessions: rows, workingSessionIds: [], needsYouSessionIds: [], ...extra })
 
   // The requirement is "immediately, including a working, needs-you or failed
   // session": the mark outranks every one of those signals.
@@ -165,13 +163,6 @@ describe('a marked session is filed where the mark says', () => {
     expect(nextNeedingYou(l, undefined)).toBeUndefined()
   })
 
-  it('Archived still wins over a mark', () => {
-    const row = marked('x', 'done')
-    const l: Lists = { ...listsFor([]), archivedSessions: [row] }
-    const g = groupSessions(l)
-    expect(g.archived.map((n) => n.id)).toEqual(['x'])
-    expect(g.idle.map((n) => n.id)).toEqual([])
-  })
 
   // Round 2: the requirements' placement table has no harness carve-out, so
   // the mark outranks the harness. Reachability is stated in the test: a

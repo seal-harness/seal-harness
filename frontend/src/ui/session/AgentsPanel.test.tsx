@@ -48,7 +48,7 @@ describe('the sub-agents panel', () => {
       row({ childSession: 'r', state: 'running', agent: 'runner' }),
       row({ childSession: 'd', state: 'done', agent: 'finisher' }),
     ])
-    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} archived={false} />)
+    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} />)
     expect(screen.getByRole('heading', { name: /Running/ })).toBeTruthy()
     expect(screen.getByRole('heading', { name: /Finished/ })).toBeTruthy()
   })
@@ -60,7 +60,7 @@ describe('the sub-agents panel', () => {
         activity: { tool: 'SHELL_EXEC', line: 'rg "listProviderModels"' },
       }),
     ])
-    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} archived={false} />)
+    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} />)
     expect(screen.getByText('seal-coder')).toBeTruthy()
     // The row's state word, inside the row — the group heading says "Running"
     // too, so match within the row rather than the whole panel.
@@ -74,28 +74,15 @@ describe('the sub-agents panel', () => {
       row({ childSession: 'r', state: 'running', agent: 'runner' }),
       row({ childSession: 'f', state: 'failed', agent: 'breaker', cause: 'provider-error' }),
     ])
-    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} archived={false} />)
+    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} />)
     expect(screen.getAllByRole('button', { name: /^Stop/ })).toHaveLength(1)
     expect(screen.getAllByRole('button', { name: /Send again/ })).toHaveLength(1)
   })
-
-  it('offers neither Stop nor Send again in an archived session, but still lists the agents', () => {
-    const { panel } = panelWith([
-      row({ childSession: 'r', state: 'running', agent: 'runner' }),
-      row({ childSession: 'f', state: 'failed', agent: 'breaker', cause: 'provider-error' }),
-    ])
-    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} archived />)
-    expect(screen.queryAllByRole('button', { name: /^Stop/ })).toHaveLength(0)
-    expect(screen.queryAllByRole('button', { name: /Send again/ })).toHaveLength(0)
-    expect(screen.getByText('runner')).toBeTruthy()
-    expect(screen.getByText('breaker')).toBeTruthy()
-  })
-
   it('names what failed in words a person can act on', () => {
     const { panel } = panelWith([
       row({ state: 'failed', cause: 'provider-error' }),
     ])
-    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} archived={false} />)
+    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} />)
     // The cause is the closed vocabulary, rendered as a sentence — never the
     // raw wire token, and never exception text.
     expect(screen.queryByText('provider-error')).toBeNull()
@@ -104,7 +91,7 @@ describe('the sub-agents panel', () => {
 
   it('says a missing transcript is missing, and does not open it', () => {
     const { panel, opened } = panelWith([row({ transcript: 'missing' })])
-    render(<AgentsPanel panel={panel} onClose={noop} onOpen={opened.push.bind(opened)} archived={false} />)
+    render(<AgentsPanel panel={panel} onClose={noop} onOpen={opened.push.bind(opened)} />)
     expect(screen.getByText(/no longer on disk|transcript is gone/i)).toBeTruthy()
     const btn = screen.queryByRole('button', { name: /seal-coder/ })
     if (btn) {
@@ -115,7 +102,7 @@ describe('the sub-agents panel', () => {
 
   it('opens a row whose transcript is there', () => {
     const { panel, opened } = panelWith([row({ childSession: 'c9' })])
-    render(<AgentsPanel panel={panel} onClose={noop} onOpen={(c) => { opened.push(c) }} archived={false} />)
+    render(<AgentsPanel panel={panel} onClose={noop} onOpen={(c) => { opened.push(c) }} />)
     fireEvent.click(screen.getByRole('button', { name: /seal-coder/ }))
     expect(opened).toEqual(['c9'])
   })
@@ -125,7 +112,7 @@ describe('the sub-agents panel', () => {
       row({ childSession: 'p1', parentSession: 'root', agent: 'parent-agent', depth: 1 }),
       row({ childSession: 'k1', parentSession: 'p1', agent: 'child-agent', depth: 2 }),
     ])
-    const { container } = render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} archived={false} />)
+    const { container } = render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} />)
     const childRow = [...container.querySelectorAll('[data-depth]')].find((el) => el.getAttribute('data-depth') === '2')
     expect(childRow).toBeTruthy()
     expect((childRow as HTMLElement).style.paddingLeft).not.toBe('')
@@ -133,13 +120,13 @@ describe('the sub-agents panel', () => {
 
   it('says when the list is truncated', () => {
     const { panel } = panelWith([row()], true)
-    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} archived={false} />)
+    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} />)
     expect(screen.getByText(/more sub-agents than this list shows|truncated/i)).toBeTruthy()
   })
 
   it('shows a row with no state without inventing a word for it', () => {
     const { panel } = panelWith([row({ state: null })])
-    const { container } = render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} archived={false} />)
+    const { container } = render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} />)
     // No state word anywhere.
     for (const w of ['Running', 'Done', 'Failed', 'Stopped', 'Starting']) {
       expect(within(container).queryByText(w)).toBeNull()
@@ -154,7 +141,7 @@ describe('the sub-agents panel', () => {
       again: async () => ({ ok: true as const, value: {} }),
       watch: () => () => {},
     }
-    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} archived={false} />)
+    render(<AgentsPanel panel={panel} onClose={noop} onOpen={noop} />)
     expect(screen.getByRole('alert')).toBeTruthy()
   })
 })

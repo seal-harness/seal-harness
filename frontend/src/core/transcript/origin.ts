@@ -47,8 +47,8 @@ export function isChosenAgentName(name: string): boolean {
  * Called where the lists are live (a row's render), never where a row is
  * built: the lists arrive on their own schedule and a name can change at any
  * time, so a label resolved once at load would be stale the moment either
- * happened. `info` is `undefined` when the sender is not in the lists (an
- * archived or since-deleted peer) — the row then carries the id alone.
+ * happened. `info` is `undefined` when the sender is not in the lists (a
+ * since-deleted peer) — the row then carries the id alone.
  */
 export function originOf(info: SessionInfo | undefined, id: string): MessageOrigin {
   if (!info) return { id, title: null, agent: null }

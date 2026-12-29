@@ -13,7 +13,7 @@ const s = (id: string, p: Partial<SessionInfo> = {}): SessionInfo => ({
   lastEntryId: '4', lastEntryAt: '2026-11-30T10:00:00Z', machine: 'local', mark: 'active', ...p,
 })
 
-const lists: Lists = { tabSessions: [], recentSessions: [s('a'), s('b')], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
+const lists: Lists = { tabSessions: [], recentSessions: [s('a'), s('b')], workingSessionIds: [], needsYouSessionIds: [] }
 
 function show(unreadIds: string[] = [], counts: Record<string, number> = {}) {
   const fake = createFakePorts()
@@ -112,7 +112,7 @@ it('Active tabs comes first: what waits for you or finished unseen above what is
   // The working session is the newest, so newest-first alone would put it on top.
   const withTabs: Lists = {
     tabSessions: [s('w', { lastActive: '2026-11-30T10:04:00Z' }), s('u', { lastActive: '2026-11-30T10:01:00Z' }), s('n', { lastActive: '2026-11-30T09:00:00Z' }), s('r', { lastActive: '2026-11-30T10:03:00Z' })],
-    recentSessions: [s('old')], archivedSessions: [], workingSessionIds: ['w', 'n'], needsYouSessionIds: ['n'],
+    recentSessions: [s('old')], workingSessionIds: ['w', 'n'], needsYouSessionIds: ['n'],
     tabs: [tab(0, 'w'), tab(1, 'u'), tab(2, 'n'), tab(3, 'r')],
   }
   render(
@@ -160,7 +160,7 @@ it('a row is a link to its session; Ctrl or Cmd click opens it the browser\'s wa
 // --- U8: the mark control, the On hold section, and what a failure says ------
 
 const withMarks = (rows: SessionInfo[], extra: Partial<Lists> = {}): Lists =>
-  ({ tabSessions: [], recentSessions: rows, archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [], ...extra })
+  ({ tabSessions: [], recentSessions: rows, workingSessionIds: [], needsYouSessionIds: [], ...extra })
 
 const m = (id: string, mark: SessionInfo['mark']): SessionInfo => s(id, { mark })
 
@@ -180,7 +180,6 @@ it('the rail shows Active tabs, On hold, Harnesses and Recent in that order', ()
   const l: Lists = {
     tabSessions: [m('a', 'active')],
     recentSessions: [m('h', 'on_hold'), m('r', 'done')],
-    archivedSessions: [],
     workingSessionIds: [], needsYouSessionIds: [],
     // The harness runs a DIFFERENT session, so it does not suppress the
     // Active-tabs row under test.
@@ -292,7 +291,7 @@ it('harness rows carry no mark pill (the operator dropped it)', () => {
   const tab = (index: number, sessionId: string) =>
     ({ index, kind: 'harness', label: 'hx', status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
   const l: Lists = {
-    tabSessions: [], recentSessions: [m('d', 'done')], archivedSessions: [],
+    tabSessions: [], recentSessions: [m('d', 'done')],
     workingSessionIds: [], needsYouSessionIds: [], tabs: [tab(2, 'd')],
   }
   showLists(l)

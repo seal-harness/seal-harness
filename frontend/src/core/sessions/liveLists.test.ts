@@ -6,7 +6,7 @@ import type { Frame } from '../wire/stream'
 import type { Lists } from '../wire/session'
 import { createLiveLists } from './liveLists'
 
-const empty: Lists = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
+const empty: Lists = { tabSessions: [], recentSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
 const tick = () => new Promise((r) => setTimeout(r))
 
 it('follows lists frames without requests, and reloads once after a reconnect', async () => {
@@ -17,7 +17,7 @@ it('follows lists frames without requests, and reloads once after a reconnect', 
   const lists = createLiveLists(async () => (loads++, { ok: true, value: empty }) as Result<Lists>, live)
   lists.follow()
   await tick()
-  push({ type: 'lists', tabs: [], tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: ['x'], needsYouSessionIds: ['x'] } as unknown as Frame)
+  push({ type: 'lists', tabs: [], tabSessions: [], recentSessions: [], workingSessionIds: ['x'], needsYouSessionIds: ['x'] } as unknown as Frame)
   expect(lists.get().data?.needsYouSessionIds).toEqual(['x'])
   expect(loads).toBe(1)
   state.set({ s: 'reconnecting', attempt: 1, nextTryAt: 0 } as ConnState)
@@ -50,7 +50,7 @@ it('the lists Seal sends after a failed turn mark the session failed, without a 
   const lists = createLiveLists(async () => (loads++, { ok: true, value: empty }) as Result<Lists>, live)
   lists.follow()
   await tick()
-  push({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['s1'] } as unknown as Frame)
+  push({ type: 'lists', tabs: [], recentSessions: [], tabSessions: [], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: ['s1'] } as unknown as Frame)
   await tick()
   expect(loads).toBe(1)
   expect(lists.get().data?.failedSessionIds).toEqual(['s1'])
