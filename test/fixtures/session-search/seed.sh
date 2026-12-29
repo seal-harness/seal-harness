@@ -185,9 +185,11 @@ write_meta "$(top $CONTRAST)" "$CONTRAST" "other repo, other channel" telegram "
 { msg_user '"fixtureneedle in another repo"'
 } > "$(top $CONTRAST)/conversation.jsonl"
 
+# A session dir that carries a stray `archived` marker file from an older
+# Seal: it lists and searches like any other session.
 ARCH=20260310-100000-101
-write_meta "$(top $ARCH)" "$ARCH" "an archived session" cli "$ACME"
-{ msg_user '"fixtureneedle in an archived session"'
+write_meta "$(top $ARCH)" "$ARCH" "a session with a stray archived marker" cli "$ACME"
+{ msg_user '"fixtureneedle in a session with a stray marker"'
 } > "$(top $ARCH)/conversation.jsonl"
 touch "$(top $ARCH)/archived"
 
@@ -201,7 +203,7 @@ export SEAL_VAULT_PASSPHRASE="\${SEAL_VAULT_PASSPHRASE:-fixture-passphrase}"
 #   SESSION_MANAGE action=search query=fixtureneedle from=any          -> classes 1-11 + contrast
 #   ... query=fixtureneedle from=user                                 -> class 1 ONLY
 #   ... query=fixtureneedle include_children=true                     -> adds class 9
-#   ... query=fixtureneedle archived=both                             -> adds class 101
+#   ... query=fixtureneedle                                          -> includes class 101 (marker ignored)
 #   ... query=fixtureneedle repo=acme                                 -> excludes 100
 #   ... query=fixtureneedle channel=telegram                          -> only 100
 #   ... query=fixtureneedle channel=cron                              -> only 11

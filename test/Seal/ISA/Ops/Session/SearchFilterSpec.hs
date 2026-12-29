@@ -31,7 +31,7 @@ import Seal.Agent.Def.Types (mkAgentDefId)
 import Seal.Core.Types (SessionId, mkSessionId, sessionIdText)
 import Seal.ISA.Ops.Session (authorizeManage)
 import Seal.ISA.Ops.Session.SearchSchema
-  ( ArchivedScope (..), SearchFilters (..), SessionSearchInput (..)
+  ( SearchFilters (..), SessionSearchInput (..)
   , authorizeSearchInput, defaultSearchFilters, matchesFilters
   , parseSearchInput )
 import Seal.Session.Meta (SessionMeta (..))
@@ -135,7 +135,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
             , "agent" .= ("coder" :: Text)
             , "since" .= ("2026-03-01" :: Text)
             , "before" .= ("2026-03-31" :: Text)
-            , "archived" .= ("both" :: Text)
             , "include_children" .= True
             , "limit" .= (7 :: Int)
             ]
@@ -151,7 +150,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
           -- NEXT day, so "on/before 2026-03-31" includes the 31st.
           fmap show (ssiSince si) `shouldBe` Just "2026-03-01 00:00:00 UTC"
           fmap show (ssiBefore si) `shouldBe` Just "2026-04-01 00:00:00 UTC"
-          ssiArchived si `shouldBe` ArchivedBoth
           ssiIncludeChildren si `shouldBe` True
           ssiLimit si `shouldBe` 7
 
@@ -167,7 +165,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
           ssiAgent si `shouldBe` Nothing
           ssiSince si `shouldBe` Nothing
           ssiBefore si `shouldBe` Nothing
-          ssiArchived si `shouldBe` ArchivedActive
           ssiIncludeChildren si `shouldBe` False
           ssiLimit si `shouldBe` 20
 
@@ -231,10 +228,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
 
     it "rejects since as a number" $
       authorizeSearchInput (searchObj [ "since" .= (20260301 :: Int) ])
-        `shouldSatisfy` isLeft
-
-    it "rejects archived as a number" $
-      authorizeSearchInput (searchObj [ "archived" .= (1 :: Int) ])
         `shouldSatisfy` isLeft
 
     it "still treats an ABSENT sessions field as no restriction" $
@@ -303,26 +296,25 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
       ]
 
   -- -------------------------------------------------------------------------
-  -- DoD 6 — archived is three-way; the legacy boolean still works
+  -- The archived option was removed; a request that still carries it is
+  -- REFUSED, not ignored (ignoring would return every session to a caller
+  -- who asked for archived only).
   -- -------------------------------------------------------------------------
-  describe "archived (DoD 6)" $ do
-    it "parses the three string values" $
-      mapM_ (\(txt, expected) ->
-               fmap ssiArchived (parseSearchInput (searchObj [ "archived" .= (txt :: Text) ]))
-                 `shouldBe` Right expected)
-            [ ("active", ArchivedActive)
-            , ("archived", ArchivedArchived)
-            , ("both", ArchivedBoth) ]
+  describe "archived (removed)" $ do
+    it "refuses a string, a boolean or a non-boolean archived value" $ do
+      mapM_ (\v -> authorizeSearchInput (searchObj [ "archived" .= (v :: Text) ]) `shouldSatisfy` isLeft)
+        ["active", "archived", "both", "sometimes"]
+      mapM_ (\v -> authorizeSearchInput (searchObj [ "archived" .= v ]) `shouldSatisfy` isLeft)
+        [True, False]
 
-    it "maps the legacy boolean true to archived and false to active" $ do
-      fmap ssiArchived (parseSearchInput (searchObj [ "archived" .= True ]))
-        `shouldBe` Right ArchivedArchived
-      fmap ssiArchived (parseSearchInput (searchObj [ "archived" .= False ]))
-        `shouldBe` Right ArchivedActive
-
-    it "rejects an unknown archived value" $
-      authorizeSearchInput (searchObj [ "archived" .= ("sometimes" :: Text) ])
+    it "refuses archived as a number" $
+      authorizeSearchInput (searchObj [ "archived" .= (1 :: Int) ])
         `shouldSatisfy` isLeft
+
+    it "names the removal in the refusal" $
+      case parseSearchInput (searchObj [ "archived" .= ("both" :: Text) ]) of
+        Right _ -> expectationFailure "expected the archived option to be refused"
+        Left e -> e `shouldSatisfy` T.isInfixOf "archived option was removed"
 
   -- -------------------------------------------------------------------------
   -- DoD 7/8 — include_children, both ways, and the sessions interactions
@@ -354,13 +346,9 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
 
   -- -------------------------------------------------------------------------
   -- DoD 8 — a named session survives the sessions filter, and nothing more.
-  -- The archived interaction cannot be expressed here: archived state is a
-  -- marker file, not a SessionMeta field, so the caller enumerates the
-  -- requested store and passes only those metas. That rule is tested at the
-  -- opcode boundary in WU-5.
   -- -------------------------------------------------------------------------
-  describe "sessions x archived (DoD 8)" $ do
-    it "admits a named session that the archived marker does not concern here" $
+  describe "sessions (DoD 8)" $ do
+    it "admits a named session" $
       matchesFilters []
         (defaultSearchFilters { sfSessions = [sidOf "20260301-100000-005"]
                               , sfSessionsGiven = True })

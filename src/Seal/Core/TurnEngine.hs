@@ -697,9 +697,9 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
       -- shows in Active tabs while it runs; with the tab granted only at turn
       -- end that row had no tab id — no chat address, and a /watch
       -- notification reading "Tab ?" — for the whole life of the question.
-      -- Same guard as the post-turn call (shouldAutoTab; the archived/mark
-      -- check lives in ensureTabUnlessClosed), so a /bg or filed session
-      -- still gets none.
+      -- Same guard as the post-turn call (shouldAutoTab; the mark check
+      -- lives in ensureTabUnlessClosed), so a /bg or filed session still
+      -- gets none.
       when (shouldAutoTab meta) $
         ensureTabAndAnnounce (tdBroker td) paths (tdTabsHandle td) KindAi sid
       -- Whether the agent loop's stop branch already fanned out the final
@@ -804,9 +804,9 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
                      throwIO e))
       -- [engine] Auto-tab the session (idempotent; no-op if a tab already
       -- binds sid). Gated on shouldAutoTab so /bg sessions stay headless.
-      -- A closed session (archived, or marked on_hold/done/abandoned) gets no
-      -- tab: a chat message to it still runs and is recorded, but the session
-      -- stays where the operator filed it.
+      -- A filed session (marked on_hold/done/abandoned) gets no tab: a chat
+      -- message to it still runs and is recorded, but the session stays
+      -- where the operator filed it.
       when (shouldAutoTab meta) $
         ensureTabAndAnnounce (tdBroker td) paths (tdTabsHandle td) KindAi sid
       -- [adapter] Post-turn (e.g. /bg lists refresh).
