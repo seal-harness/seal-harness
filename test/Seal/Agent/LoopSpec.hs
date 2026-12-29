@@ -64,6 +64,7 @@ import Seal.Tools.Exec.UntrustedIO
 import Seal.Agent.StreamTimeout (StreamTimeoutConfig (..), defaultStreamTimeoutConfig)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
 import Seal.Agent.Loop
+import Seal.Agent.VccCompaction (defaultVccConfig)
 
 -- | A shared test abort flag (top-level, created once via unsafePerformIO).
 -- Test turns clear it at runTurn entry; no test relies on abort behavior
@@ -119,6 +120,28 @@ instance Provider ScriptProviderCounting where
     case rs of
       (x:xs) -> writeIORef scriptRef xs >> pure (Right x)
       [] -> pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
+
+-- | A provider for the VCC long-turn test: every main request emits a tool
+-- call to HUGE_OP until the count runs out; the summarizer request (ToolNone)
+-- returns a valid LLM checkpoint.
+newtype VccFallbackProvider = VccFallbackProvider (IORef Int)
+
+instance Provider VccFallbackProvider where
+  listModels _ = pure (Right [])
+  complete (VccFallbackProvider ref) req
+    | crToolChoice req == ToolNone =
+        pure (Right (CompletionResponse
+          [CbText "<state_snapshot><objective>summarized goal</objective><next_step>continue</next_step></state_snapshot>"]
+          StopEnd (Usage 0 0)))
+    | otherwise = do
+        n <- readIORef ref
+        if n < 20
+          then do
+            writeIORef ref (n + 1)
+            pure (Right (CompletionResponse
+              [CbToolUse (ToolCallId ("huge-" <> T.pack (show n))) (OpName "HUGE_OP") (object [])]
+              StopToolUse (Usage 0 0)))
+          else pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
 
 -- | A provider that always fails with a fixed error message.
 newtype FailingProvider = FailingProvider Text
@@ -219,6 +242,7 @@ watchdogEnv prov h stopFanoutDoneRef = do
     , aeOnToolCall = \_ _ -> pure ()
     , aeOnTextDelta = Nothing
     , aeOnDemandSchemas = False
+    , aeVccCompaction = Nothing
     , aeLogPath = Nothing
     , aeAbortFlag = testAbortFlag
     , aeRepeatTrack = testRepeatTrack
@@ -360,6 +384,7 @@ runStreamTurnReg ops tweakCaps mkProvider = do
         , aeOnToolCall = \_ _ -> pure ()
         , aeOnTextDelta = Nothing
         , aeOnDemandSchemas = False
+        , aeVccCompaction = Nothing
         , aeLogPath = Nothing
         , aeAbortFlag = abortFlag
         , aeRepeatTrack = testRepeatTrack
@@ -454,6 +479,7 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeOnToolCall = \_ _ -> pure ()
                 , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -561,6 +587,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -610,6 +637,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -677,6 +705,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                       , aeOnDemandSchemas = False
+                      , aeVccCompaction = Nothing
                       , aeLogPath = Nothing
                       , aeAbortFlag = testAbortFlag
                       , aeRepeatTrack = testRepeatTrack
@@ -742,6 +771,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                       , aeOnDemandSchemas = False
+                      , aeVccCompaction = Nothing
                       , aeLogPath = Nothing
                       , aeAbortFlag = testAbortFlag
                       , aeRepeatTrack = testRepeatTrack
@@ -823,6 +853,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                       , aeOnDemandSchemas = False
+                      , aeVccCompaction = Nothing
                       , aeLogPath = Nothing
                       , aeAbortFlag = testAbortFlag
                       , aeRepeatTrack = testRepeatTrack
@@ -940,6 +971,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -992,6 +1024,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1044,6 +1077,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1107,6 +1141,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1160,6 +1195,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1212,6 +1248,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1267,6 +1304,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1322,6 +1360,7 @@ spec = describe "Seal.Agent.Loop" $ do
                         , aeOnToolCall = \_ _ -> pure ()
                         , aeOnTextDelta = Nothing
                       , aeOnDemandSchemas = False
+                      , aeVccCompaction = Nothing
                       , aeLogPath = Nothing
                       , aeAbortFlag = testAbortFlag
                       , aeRepeatTrack = testRepeatTrack
@@ -1406,6 +1445,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1465,6 +1505,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1515,6 +1556,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1568,6 +1610,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -1622,6 +1665,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -1733,6 +1777,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -1781,6 +1826,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1831,6 +1877,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1882,6 +1929,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1930,6 +1978,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -1987,6 +2036,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -2040,6 +2090,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -2091,6 +2142,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -2139,6 +2191,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -2196,6 +2249,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -2256,6 +2310,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   }
       runTestApp (runTurn env "hi")
@@ -2307,6 +2362,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   }
       runTestApp (runTurn env "hi")
@@ -2359,6 +2415,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeMaxModelRetries = 3
                   , aeRetryBaseDelayMs = 1
@@ -2412,6 +2469,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeMaxModelRetries = 2
                   , aeRetryBaseDelayMs = 1
@@ -2466,6 +2524,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -2568,6 +2627,7 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeOnToolCall = \_ _ -> pure ()
                 , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -2631,6 +2691,7 @@ spec = describe "Seal.Agent.Loop" $ do
               , aeOnToolCall = \_ _ -> pure ()
               , aeOnTextDelta = Nothing
               , aeOnDemandSchemas = False
+              , aeVccCompaction = Nothing
               , aeLogPath = Nothing
               , aeAbortFlag = testAbortFlag
               , aeRepeatTrack = testRepeatTrack
@@ -2694,6 +2755,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -2750,6 +2812,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -2802,6 +2865,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -2855,6 +2919,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -2918,6 +2983,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -3015,6 +3081,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -3069,6 +3136,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -3128,6 +3196,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = logPath
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -3303,6 +3372,7 @@ spec = describe "Seal.Agent.Loop" $ do
                     , aeOnToolCall = \_ _ -> pure ()
                     , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = abortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -3377,6 +3447,7 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeOnToolCall = \_ _ -> pure ()
             , aeOnTextDelta = Nothing
             , aeOnDemandSchemas = False
+            , aeVccCompaction = Nothing
             , aeLogPath = Nothing
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = testRepeatTrack
@@ -3418,6 +3489,50 @@ spec = describe "Seal.Agent.Loop" $ do
         _ -> pure ()
       conv <- itwReadConversation h
       length conv `shouldBe` length priorMsgs + 2
+
+    it "uses the deterministic VCC summary with no summarizer call when enabled" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      scriptRef <- newIORef [CompletionResponse [CbText "done"] StopEnd (Usage 0 0)]
+      (h, readBack) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      env0 <- mkCompactionEnv h reqRef scriptRef
+      let env = env0 { aeVccCompaction = Just defaultVccConfig }
+      runTestApp (runTurn env "hello")
+      reqs <- readIORef reqRef
+      case reqs of
+        [mainReq] -> do
+          let texts = [t | Message _ blocks <- crMessages mainReq, CbText t <- blocks]
+          any ("conversation checkpoint" `T.isInfixOf`) texts `shouldBe` True
+          any ("[User Messages]" `T.isInfixOf`) texts `shouldBe` True
+        _ -> expectationFailure
+          ("expected one main request and no summarizer call, got " <> show (length reqs))
+      (_, entries) <- readBack
+      [e | e <- entries, erKind e == EKCompaction] `shouldSatisfy` ((== 1) . length)
+
+    it "compacts an oversized single turn with a tool-pair-safe tail" $ do
+      reqRef <- newIORef ([] :: [CompletionRequest])
+      callsRef <- newIORef (0 :: Int)
+      scriptRef <- newIORef []
+      let hugeOp = TrustedOpcode (OpName "HUGE_OP") Trusted "huge output" (object []) (object [])
+            (const (Right ())) False
+            (\_ _ -> pure (OpResult [TrpText (T.replicate 30000 "x")] False Null))
+      (h, readBack) <- fakeIndexedTranscript
+      seedPrior h priorMsgs
+      env0 <- mkCompactionEnv h reqRef scriptRef
+      let env = env0
+            { aeProvider = SomeProvider (VccFallbackProvider callsRef)
+            , aeMaxTurns = 40
+            , aeVccCompaction = Just defaultVccConfig
+            , aeRegistry = mkRegistry [hugeOp]
+            }
+      runTestApp (runTurn env "hello")
+      (conv, entries) <- readBack
+      length conv `shouldSatisfy` (> 0)
+      let comps = [e | e <- entries, erKind e == EKCompaction]
+      comps `shouldSatisfy` (not . null)
+      any (\ce -> case Map.lookup "checkpoint.summary" (erMeta ce) of
+                     Just (String t) -> not (T.null t)
+                     _ -> False) comps `shouldBe` True
 
     it "starts the next turn from the same checkpoint without re-summarizing" $ do
       reqRef <- newIORef ([] :: [CompletionRequest])
@@ -3502,6 +3617,7 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeOnToolCall = \_ _ -> pure ()
             , aeOnTextDelta = Nothing
             , aeOnDemandSchemas = False
+            , aeVccCompaction = Nothing
             , aeLogPath = Nothing
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = testRepeatTrack
@@ -3558,6 +3674,7 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeOnToolCall = \_ _ -> pure ()
             , aeOnTextDelta = Nothing
             , aeOnDemandSchemas = False
+            , aeVccCompaction = Nothing
             , aeLogPath = Nothing
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = testRepeatTrack
@@ -3611,6 +3728,7 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeOnToolCall = \_ _ -> pure ()
             , aeOnTextDelta = Nothing
             , aeOnDemandSchemas = False
+            , aeVccCompaction = Nothing
             , aeLogPath = Nothing
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = testRepeatTrack
@@ -3668,6 +3786,7 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeOnToolCall = \_ _ -> pure ()
             , aeOnTextDelta = Nothing
             , aeOnDemandSchemas = False
+            , aeVccCompaction = Nothing
             , aeLogPath = Nothing
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = freshTrack
@@ -3725,6 +3844,7 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeOnToolCall = \_ _ -> pure ()
             , aeOnTextDelta = Nothing
             , aeOnDemandSchemas = False
+            , aeVccCompaction = Nothing
             , aeLogPath = Nothing
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = testRepeatTrack
@@ -3792,6 +3912,7 @@ spec = describe "Seal.Agent.Loop" $ do
                 when (n == 1) (setAbort abortFlag)
             , aeOnTextDelta = Nothing
             , aeOnDemandSchemas = False
+            , aeVccCompaction = Nothing
             , aeLogPath = Nothing
             , aeAbortFlag = abortFlag
             , aeRepeatTrack = testRepeatTrack
@@ -3860,6 +3981,7 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeOnToolCall = \_ _ -> pure ()
             , aeOnTextDelta = Nothing
             , aeOnDemandSchemas = False
+            , aeVccCompaction = Nothing
             , aeLogPath = Nothing
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = freshTrack
@@ -3937,6 +4059,7 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeOnToolCall = \_ _ -> pure ()
             , aeOnTextDelta = Nothing
             , aeOnDemandSchemas = False
+            , aeVccCompaction = Nothing
             , aeLogPath = Nothing
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = freshTrack
@@ -4003,6 +4126,7 @@ spec = describe "Seal.Agent.Loop" $ do
             , aeOnToolCall = \_ _ -> pure ()
             , aeOnTextDelta = Nothing
             , aeOnDemandSchemas = False
+            , aeVccCompaction = Nothing
             , aeLogPath = Nothing
             , aeAbortFlag = testAbortFlag
             , aeRepeatTrack = freshTrack
@@ -4175,6 +4299,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -4247,6 +4372,7 @@ spec = describe "Seal.Agent.Loop" $ do
                   , aeOnToolCall = \_ _ -> pure ()
                   , aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
@@ -4313,6 +4439,7 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeOnToolCall = \_ _ -> pure ()
                 , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack
@@ -4377,6 +4504,7 @@ spec = describe "Seal.Agent.Loop" $ do
                 , aeOnToolCall = \_ _ -> pure ()
                 , aeOnTextDelta = Nothing
                 , aeOnDemandSchemas = False
+                , aeVccCompaction = Nothing
                 , aeLogPath = Nothing
                 , aeAbortFlag = testAbortFlag
                 , aeRepeatTrack = testRepeatTrack

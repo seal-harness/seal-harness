@@ -221,6 +221,7 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
 , aeStopFanoutDone = stopFanoutDoneRef
                     , aeOnToolCall = \_ _ -> pure (), aeOnTextDelta = Nothing
                   , aeOnDemandSchemas = False
+                  , aeVccCompaction = Nothing
                   , aeLogPath = Nothing
                   , aeAbortFlag = testAbortFlag
                   , aeRepeatTrack = testRepeatTrack
