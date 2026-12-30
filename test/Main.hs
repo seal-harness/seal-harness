@@ -58,6 +58,7 @@ import qualified Seal.Session.MetaSpec
 import qualified Seal.Session.AgentMetaCacheSpec
 import qualified Seal.Session.ExecCacheSpec
 import qualified Seal.Session.MarkSpec
+import qualified Seal.Session.TitleSpec
 import qualified Seal.Session.StoreSpec
 import qualified Seal.Session.SearchSpec
 import qualified Seal.Session.LogSpec
@@ -399,6 +400,7 @@ specs = do
   Seal.Session.AgentMetaCacheSpec.spec
   Seal.Session.ExecCacheSpec.spec
   Seal.Session.MarkSpec.spec
+  Seal.Session.TitleSpec.spec
   Seal.Session.StoreSpec.spec
   Seal.Session.SearchSpec.spec
   Seal.Session.LogSpec.spec

@@ -23,6 +23,7 @@ module Seal.Config.Paths
   , sessionDir
   , sessionMetaPath
   , sessionMarkPath
+  , sessionOwnTitlePath
   , machinesFilePath
   , execKnownHostsPath
   , machineKeysDir
@@ -295,6 +296,27 @@ sessionMetaPath paths sid = sessionDir paths sid </> "session.json"
 -- untouched.
 sessionMarkPath :: SealPaths -> SessionId -> FilePath
 sessionMarkPath paths sid = sessionDir paths sid </> "mark"
+
+-- | The session's own title: @\<sessionDir\>\/own-title@. Holds the
+-- normalized title the session chose for itself (UTF-8, one line, at most 80
+-- characters); absent means the session never named itself.
+--
+-- A file of its own, beside @mark@, for the same reason: @session.json@ has
+-- many whole-record writers, and a field there could be reverted by a stale
+-- snapshot. A file only 'Seal.Session.Title' writes cannot have that race —
+-- and no write of this feature can touch the person's @smDescription@.
+--
+-- Asserts 'isValidSessionId' as defense-in-depth (the constructor is locked
+-- down, and the write path only ever builds a temp file in the directory this
+-- builder derives). 'Seal.Session.Title.readOwnTitle' checks the predicate
+-- first and returns 'Nothing' rather than assert, so one odd id cannot take a
+-- @lists@ snapshot down.
+sessionOwnTitlePath :: SealPaths -> SessionId -> FilePath
+sessionOwnTitlePath paths sid
+  | isValidSessionId (sessionIdText sid) =
+      sessionDir paths sid </> "own-title"
+  | otherwise =
+      error ("sessionOwnTitlePath: invalid session id: " <> T.unpack (sessionIdText sid))
 
 -- | The session's transcript: @\<sessionDir\>\/transcript.jsonl@.
 sessionTranscriptPath :: SealPaths -> SessionId -> FilePath
