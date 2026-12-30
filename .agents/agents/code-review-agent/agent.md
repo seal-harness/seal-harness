@@ -104,7 +104,7 @@ Load the skill: .opencode/skills/haskell-reviewer/SKILL.md
 ```
 
 The Haskell reviewer skill is **authoritative** for language-specific checks. The TypeScript/Vitest/Prisma checks in the inherited template below (no `as any`, mock factories, `pnpm typecheck`, 100% coverage) do NOT apply here — substitute the Haskell equivalents from the skill:
-- `pnpm typecheck` → `make build` (GHC with `-Werror`; the type checker is the compile step — verify the diff builds clean)
+- `pnpm typecheck` → `make build` (GHC with `-Werror`; the type checker is the compile step — verify the diff builds clean; with Nix: `nix develop --command make build`)
 - `pnpm lint` → `make lint` (hlint over src/ and test/ — verify no hints)
 - `pnpm test --run --coverage` → `make test` (hspec + QuickCheck; HPC coverage measurement pending)
 - No `as any` / `as unknown as` → no equivalent (Haskell's type system is the safety net; instead check for partial functions: `head`/`tail`/`fromJust`/`read`/`!!`/`error`/`undefined` — flag any in production paths)
@@ -649,6 +649,6 @@ The Code Review Agent produces a structured review:
 - [ ] Type-driven design (illegal states unrepresentable; newtypes for domain IDs; smart constructors; strict fields)
 - [ ] Record-of-IO-actions seams + `IORef`-recording fakes for testability (no real processes in unit tests)
 - [ ] Security patterns verified
-- [ ] `make check` (build + test + lint) verified green by independent validation (never trust the coder's self-report)
+- [ ] `make check` (build + test + lint) verified green by independent validation (never trust the coder's self-report). With Nix: `nix develop --command make check`
 - [ ] task updated with findings
 - [ ] Knowledge captured if patterns discovered

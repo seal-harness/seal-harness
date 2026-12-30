@@ -1,8 +1,12 @@
 # Developer task runner for seal-harness.
 #
 # Every recipe runs the tools on your PATH — cabal, ghc, hlint, node and the
-# rest. Either install them yourself (`scripts/setup-dev.sh` does it), or run
-# `make shell` first to enter the Nix dev shell, which puts them there.
+# rest. Install them yourself (`scripts/setup-dev.sh` does it), or run the
+# target inside the Nix dev shell:
+#
+#   nix develop --command make check     # one non-interactive command (CI's path)
+#   make shell                           # or a prompt to run targets from
+#
 # Run `make` (or `make help`) to list the available targets.
 
 # Extra arguments for `make run`, e.g. `make run ARGS="--help"`.

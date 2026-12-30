@@ -99,13 +99,13 @@ Load the skill: .opencode/skills/haskell-coder/SKILL.md
 
 The Haskell skill is **authoritative** for:
 - Language patterns (type-driven design, purity, laziness, strict fields, newtypes, smart constructors)
-- Build/test/lint commands (`make check` = build + cabal test + hlint; this repo uses Nix dev shells via `make`)
+- Build/test/lint commands (`make check` = build + cabal test + hlint; the recipes run the tools on your `PATH` — with Nix, run them as `nix develop --command make check`, the form CI and agents use)
 - Testing (hspec + QuickCheck; RED-GREEN-REFACTOR maps to a failing hspec test → minimal impl → refactor)
 - GHC extensions (when to enable `OverloadedStrings`, `LambdaCase`, `TypeApplications`, etc.)
 - Performance (`foldl'` over `foldl`, `Text` over `String`, space-leak awareness)
 
 The TypeScript/Vitest/Prisma patterns in the inherited template below do NOT apply to this repo. Substitute the Haskell equivalents from the skill throughout:
-- `pnpm test --run` → `make test` (cabal test inside the Nix dev shell)
+- `pnpm test --run` → `make test` (with Nix: `nix develop --command make test`)
 - `pnpm typecheck` → `make build` (GHC with `-Werror`; the type checker is the compile step)
 - `pnpm lint` → `make lint` (hlint over src/ and test/)
 - `pnpm test --run --coverage` → `make test` (HPC instrumentation pending per `.coverage-thresholds.json`; the command runs the suite)
@@ -610,9 +610,12 @@ make build
 # No hlint warnings
 make lint
 
-# Full gate (build + test + lint) — what CI runs
+# Full gate (build + test + lint)
 make check
 ```
+
+With Nix, prefix the target: `nix develop --command make check` (non-interactive;
+CI calls nix directly). Without Nix the target runs the tools on `PATH`.
 
 For the frontend (if touched): `cd frontend && npm run build && npm test && npx tsc --noEmit`.
 

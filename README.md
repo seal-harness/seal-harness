@@ -364,9 +364,15 @@ remote-access options (SSH tunnel, Tailscale, mkcert).
 
 There are two ways to get the toolchain, and both run the same commands.
 
-**With Nix** (the reproducible path): `make shell` enters the flake's dev
-shell, and every target works from inside it (`direnv` users:
-`echo "use flake" > .envrc && direnv allow`).
+**With Nix** (the reproducible path): one non-interactive command runs any
+target inside the flake's dev shell:
+
+```bash
+nix develop --command make check     # or build / test / lint / …
+```
+
+`make shell` enters the same shell interactively when you want a prompt
+(`direnv` users: `echo "use flake" > .envrc && direnv allow`).
 
 **Without Nix**: run `./scripts/setup-dev.sh` once — it installs GHC 9.12,
 cabal, hlint, Node and the runtime tools on macOS (Homebrew) and Ubuntu 24.04
@@ -406,7 +412,10 @@ is absent — `sshd` (Ubuntu, unless a local sshd runs), `age-plugin-yubikey`,
 Pending is not a failure — it means the binary that spec drives is not on
 `PATH`.
 
-CI runs more than `make check`; on Linux also the in-browser component tests
+**CI uses Nix, not the Makefile**: the gate workflow calls `nix build` and
+`nix develop --command …` directly (the embedded UI is a real build input, and
+the suite runs as a Nix check derivation so the library compiles once). It runs
+more than `make check`; on Linux also the in-browser component tests
 (`npm run test:browser`), the browser tests (`make e2e`) and the screenshot
 check (`npm run test:visual`, approve changes with `npm run visual:approve`);
 see `.github/workflows/gate.yml`.
@@ -421,7 +430,8 @@ the file:
 cabal test >test.log 2>&1; head -80 test.log
 ```
 
-(With Nix, run it inside `make shell` — the same command.)
+(With Nix, prefix the command with `nix develop --command` — or run it
+inside `make shell`.)
 
 (`make`, `rg`, `git` are unaffected — they use the default SIGPIPE handler.)
 

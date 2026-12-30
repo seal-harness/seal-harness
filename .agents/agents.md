@@ -137,10 +137,12 @@ orchestration pipeline is followed regardless of which skill initiated the work.
 
 ## Development
 
-Two ways to get the toolchain: **with Nix**, `make shell` enters the flake's
-dev shell; **without Nix**, `./scripts/setup-dev.sh` installs GHC 9.12, cabal,
-hlint, Node and the runtime tools on macOS and Ubuntu 24.04 and prints the
-`export PATH=…` lines to add. Then run any Makefile target:
+Two ways to get the toolchain: **with Nix**, `nix develop --command make check`
+runs any target inside the flake's dev shell in one non-interactive command
+(the form CI and agents use); **without Nix**, `./scripts/setup-dev.sh`
+installs GHC 9.12, cabal, hlint, Node and the runtime tools on macOS and
+Ubuntu 24.04 and prints the `export PATH=…` lines to add. Then run any Makefile
+target:
 
 ```bash
 make build    # cabal build all (-Werror clean)
@@ -156,10 +158,12 @@ make dev-backend   # gateway from GHCi with a fresh home, restarts on save
 make dev-frontend  # web UI with hot reload (SEAL_ORIGIN=<gateway address>)
 ```
 
-CI runs more than `make check`; on Linux also the in-browser component tests
-(`npm run test:browser`), the browser tests (`make e2e`) and the screenshot
-check (`npm run test:visual`, approve changes with `npm run visual:approve`);
-see `.github/workflows/gate.yml`.
+**CI uses Nix directly** (`nix build`, `nix develop --command …` in
+`.github/workflows/gate.yml`), not the Makefile. CI runs more than `make check`;
+on Linux also the in-browser component tests (`npm run test:browser`), the
+browser tests (`make e2e`) and the screenshot check (`npm run test:visual`,
+approve changes with `npm run visual:approve`); see
+`.github/workflows/gate.yml`.
 
 **SIGPIPE pitfall:** never pipe Haskell binaries (`cabal`, `hlint`, `ghcid`)
 through `head`/`tail`. The RTS sets `SIGPIPE` to `SIG_IGN`, so the writer
