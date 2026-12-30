@@ -226,10 +226,10 @@ import Seal.Security.Crypto (generateToken, getRandomBytes, sha256Hash)
 import Seal.Vault.Commands (VaultRuntime (vrHandleRef))
 import Seal.Session.Branch (forkSession)
 import Seal.Session.Store
-  ( SessionRuntime (..), defaultSessionSelection, listArchivedSessions
+  ( SessionRuntime (..), defaultSessionSelection
   , listSessions, newSession, newSessionMeta, resolveDefaultAgent
   , saveSessionMeta, updateSessionAgent
-  , updateSessionArchived, updateSessionSystemOverride
+  , updateSessionSystemOverride
   , updateSessionMark
   , updateSessionDescription
   , updateSessionSealFrontMatter )
@@ -502,7 +502,7 @@ dispatchApi deps req respond =
       let tabsJson = map tabToJson (tlTabs tl)
       respond (jsonLBS status200 (A.encode tabsJson))
     -- GET /api/lists -> the partitioned snapshot (tabs + recentSessions +
-    -- archivedSessions + tabSessions). Mutually exclusive by construction
+    -- tabSessions). Mutually exclusive by construction
     -- via 'partitionSessions'. The bare 'ListsSnapshotWire' (no @type@
     -- field — the WS @lists@ frame wraps it with @{"type": "lists", ...}@).
     -- The frontend's primary source (WS) and REST fallback (this endpoint).
@@ -538,22 +538,10 @@ dispatchApi deps req respond =
       failedSids <- maybe (pure Set.empty) failedSessions (adBroker deps)
       snap <- buildListsSnapshot (adTabsHandle deps) (srPaths (adSessionRuntime deps)) thinkingSids workingSids needsYouSids failedSids
       respond (jsonLBS status200 (A.encode snap))
-    -- GET /api/sessions -> the recent, non-archived sessions. Archiving is a
-    -- pure UI hint persisted as an @archived@ marker file in the session
-    -- directory (the transcript + session.json stay on disk); 'listSessions'
-    -- filters those out, and 'listArchivedSessions' returns them via
-    -- @/api/sessions/archived@.
+    -- GET /api/sessions -> all sessions on disk, newest first.
     (m', ["api", "sessions"]) | m' == methodGet -> do
       let paths = srPaths (adSessionRuntime deps)
       metas <- listSessions paths
-      machineFallback <- resolveFallbackMachine paths
-      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
-      respond (jsonLBS status200 (A.encode infos))
-    -- GET /api/sessions/archived -> the archived sessions (those carrying an
-    -- @archived@ marker file). Same shape as /api/sessions.
-    (m', ["api", "sessions", "archived"]) | m' == methodGet -> do
-      let paths = srPaths (adSessionRuntime deps)
-      metas <- listArchivedSessions paths
       machineFallback <- resolveFallbackMachine paths
       infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
       respond (jsonLBS status200 (A.encode infos))
@@ -731,21 +719,9 @@ dispatchApi deps req respond =
       case mkSessionId sid of
         Left e  -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionDescription deps sId body
-    -- PUT /api/sessions/:id/archived — set or clear the archive flag. Body:
-    -- {"archived": true|false}. Persists via 'updateSessionArchived' (a marker
-    -- file in the session directory). Returns 200 {ok:true} on success, 404
-    -- when the session has no session.json on disk, 400 on invalid JSON or a
-    -- missing/non-boolean @archived@ field.
-    (m', ["api", "sessions", sid, "archived"]) | m' == methodPut -> do
-      body <- collectBody req
-      case mkSessionId sid of
-        Left e  -> respond (errJson status400 ("invalid session id: " <> e))
-        Right sId -> case parseArchivedFlag body of
-          Nothing       -> respond (errJson status400 "missing or invalid 'archived' field")
-          Just archived -> respond =<< handleSessionArchived deps sId archived
     -- PUT /api/sessions/:id/mark — set or clear the session's mark. Body:
     -- {"mark": "on_hold"|"done"|"abandoned"|"active"}. Persists via
-    -- 'updateSessionMark' (a marker file beside `archived`). Returns 200
+    -- 'updateSessionMark' (a marker file in the session directory). Returns 200
     -- {ok:true}, 404 when the session has no session.json, 400 for a
     -- malformed id or a word outside the closed set. The 400 texts are fixed
     -- and never echo the caller-supplied id.
@@ -3144,29 +3120,13 @@ handleMachineDefault deps body =
                         else pure (errJson status400 ("unknown machine: " <> name))
 
 
--- | Handle PUT /api/sessions/:id/archived. Sets or clears the archive flag
--- via 'updateSessionArchived'; archiving also closes the session's tab.
--- Returns 200 {ok:true} on success, 404 when the session has no
--- @session.json@ on disk.
-handleSessionArchived :: ApiDeps -> SessionId -> Bool -> IO Response
-handleSessionArchived deps sid archived = do
-  ok <- updateSessionArchived (srPaths (adSessionRuntime deps)) sid archived
-  if not ok then pure (errJson status404 "session not found") else do
-    -- Archiving closes the session's own tab, so the client need not look
-    -- it up by position. Attached channels hear of it like any tab close.
-    when archived $ do
-      closed <- closeTabForSession (adTabsHandle deps) sid
-      when closed (adTabCloseNotifier deps (BoundSession sid))
-    triggerBroadcast deps
-    pure (jsonOk (object ["ok" .= True]))
-
 -- | Handle PUT /api/sessions/:id/mark. Body: {"mark": <word>}. Persists via
--- 'updateSessionMark' (a marker file in the session directory, beside
--- @archived@). Returns 200 {ok:true}, 404 when the session has no
+-- 'updateSessionMark' (a marker file in the session directory). Returns 200
+-- {ok:true}, 404 when the session has no
 -- @session.json@, 400 for an invalid id or a word outside the closed set.
 --
--- A non-active mark closes the session's own tab, exactly as archiving does,
--- so the tab slot is freed and attached channels learn the chat address is
+-- A non-active mark closes the session's own tab, so the tab slot is freed
+-- and attached channels learn the chat address is
 -- gone. A running turn is NOT stopped: a mark files a session, it does not
 -- end one.
 handleSessionMark :: ApiDeps -> SessionId -> SessionMark -> IO Response
@@ -3175,8 +3135,8 @@ handleSessionMark deps sid mark = do
   if not ok then pure (errJson status404 "session not found") else do
     -- Only a non-active mark closes the tab. `active` clears the mark and
     -- deliberately does NOT open one: an idle, tabless session stays in
-    -- Recent, exactly as {"archived": false} leaves one without a tab. It is
-    -- not a second way back to Active tabs — a message is (design §5.3).
+    -- Recent. It is not a second way back to Active tabs — a message is
+    -- (design §5.3).
     unless (markAllowsTab mark) $ do
       closed <- closeTabForSession (adTabsHandle deps) sid
       when closed (adTabCloseNotifier deps (BoundSession sid))
@@ -3480,17 +3440,6 @@ handleSessionWorkdir deps sid = do
             _ -> T.pack (sessionWorkdir paths sid)
       pure (jsonLBS status200 (A.encode (object ["path" .= wdPath])))
 
--- | Parse the @archived@ boolean field from a PUT /api/sessions/:id/archived
--- body. Returns 'Nothing' when the body is invalid JSON or the field is
--- missing/non-boolean.
-parseArchivedFlag :: BL.ByteString -> Maybe Bool
-parseArchivedFlag body =
-  case A.decode body :: Maybe A.Value of
-    Just (A.Object o) -> case KeyMap.lookup (Key.fromText "archived") o of
-      Just (A.Bool b) -> Just b
-      _               -> Nothing
-    _ -> Nothing
-
 -- | Handle PUT /api/sessions/:id/prompt. Parses the @prompt@ field from
 -- the body (an empty/missing value clears the override), trims it, and
 -- persists via 'updateSessionSystemOverride'. The optional @name@ field
@@ -3560,8 +3509,7 @@ handleSessionSealFrontMatter deps sid body =
 
 -- | Parse the @enabled@ boolean field from a PUT
 -- /api/sessions/:id/seal-front-matter body. Returns 'Nothing' when the
--- body is invalid JSON or the field is missing/non-boolean. Mirrors
--- 'parseArchivedFlag'.
+-- body is invalid JSON or the field is missing/non-boolean.
 parseEnabledFlag :: BL.ByteString -> Maybe Bool
 parseEnabledFlag body =
   case A.decode body :: Maybe A.Value of

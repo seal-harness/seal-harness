@@ -71,7 +71,7 @@ import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.ISA.Ops.Session.SearchSchema
-  ( ArchivedScope (..), SessionSearchInput (..), authorizeSearchInput
+  ( SessionSearchInput (..), authorizeSearchInput, lookupKey
   , matchesFilters, parseSearchInput, searchFiltersOf, searchInputProperties
   , zeroTime )
 import Seal.Session.Search
@@ -80,7 +80,7 @@ import Seal.Session.Search
   , snippetText )
 import Seal.Providers.Registry (resolveDefaultModelForName)
 import Seal.Session.Store
-  ( defaultSessionSelection, listChildSessions, listSessions, listArchivedSessions
+  ( defaultSessionSelection, listChildSessions, listSessions
   , newSession, saveSessionMeta )
 import Seal.Transcript.ConvIndex (convLineCount, readConvLines)
 import Seal.Util.StrictIO (readFileTextStrict, decodeFileStrict)
@@ -420,28 +420,29 @@ handleNew paths v = case parseMachineField v of
     pure (OpResult [TrpText rendered] False recorded)
 
 handleList :: SealPaths -> Value -> App OpResult
-handleList paths v = do
-  let archived = fromMaybe False (boolField v "archived")
-      includeChildren = fromMaybe False (boolField v "include_children")
-  metas <- liftIO (if archived then listArchivedSessions paths else listSessions paths)
-  children <- if includeChildren
-                then liftIO (listChildSessions paths)
-                else pure []
-  let parentLines = map renderSessionMeta metas
-      childLines = [ renderChildSummary parentSid childSid
-                   | (parentSid, childSid) <- children ]
-      allLines = parentLines <> childLines
-      rendered = case allLines of
-        [] -> "(no sessions found)"
-        _ -> T.intercalate "\n" allLines
-      recorded = object
-        [ "count" .= length metas
-        , "archived" .= archived
-        , "include_children" .= includeChildren
-        , "child_count" .= length children
-        , "session_ids" .= fmap (sessionIdText . smId) metas
-        ]
-  pure (OpResult [TrpText rendered] False recorded)
+handleList paths v =
+  case lookupKey v "archived" of
+    Just _  -> pure (OpResult [TrpText "list: the archived option was removed; re-run without it to list every session"] True (object []))
+    Nothing -> do
+      let includeChildren = fromMaybe False (boolField v "include_children")
+      metas <- liftIO (listSessions paths)
+      children <- if includeChildren
+                    then liftIO (listChildSessions paths)
+                    else pure []
+      let parentLines = map renderSessionMeta metas
+          childLines = [ renderChildSummary parentSid childSid
+                       | (parentSid, childSid) <- children ]
+          allLines = parentLines <> childLines
+          rendered = case allLines of
+            [] -> "(no sessions found)"
+            _ -> T.intercalate "\n" allLines
+          recorded = object
+            [ "count" .= length metas
+            , "include_children" .= includeChildren
+            , "child_count" .= length children
+            , "session_ids" .= fmap (sessionIdText . smId) metas
+            ]
+      pure (OpResult [TrpText rendered] False recorded)
 
 -- | Search sessions (design §6.1-§6.5).
 --
@@ -451,7 +452,7 @@ handleList paths v = do
 --
 -- Scope resolution order matters and is §6.2's:
 --
--- 1. enumerate the metas for the requested @archived@ scope;
+-- 1. enumerate the session metas on disk;
 -- 2. apply the metadata filters (which also subtract the lineage, and gate
 --    child sessions on @include_children@);
 -- 3. subtract @sessions@ narrowing — already done by the filter;
@@ -470,7 +471,7 @@ handleSearch searchBackend paths lineage v =
       Left e -> pure (OpResult [TrpText e] True (object []))
       Right si -> do
         let filters = searchFiltersOf si
-        parentMetas <- liftIO (enumerateScope paths (ssiArchived si))
+        parentMetas <- liftIO (listSessions paths)
         -- Child transcripts are not in the parent store at all; they are
         -- enumerated separately and only when asked for.
         children <- if ssiIncludeChildren si
@@ -553,15 +554,6 @@ handleSearch searchBackend paths lineage v =
 isMessageHit :: SessionHits -> Bool
 isMessageHit h = shTotal h > 0
 
--- | The metas the requested archived scope covers.
-enumerateScope :: SealPaths -> ArchivedScope -> IO [SessionMeta]
-enumerateScope paths scope = case scope of
-  ArchivedActive -> listSessions paths
-  ArchivedArchived -> listArchivedSessions paths
-  ArchivedBoth -> (<>)
-    <$> listSessions paths
-    <*> listArchivedSessions paths
-
 -- | A child transcript's synthesised meta, so the same filter and engine
 -- path applies to it. 'smParent' is what marks it a child, so
 -- @include_children = false@ excludes it without a special case.
@@ -573,7 +565,7 @@ childCandidate paths' (parentSid, childSid) = do
   -- Reading through the wrong path would silently fall back to the
   -- synthesised record -- which carries no description, so a child could
   -- never match the agent filter or a description either way -- and, worse,
-  -- would hide a genuinely-archived child's state.
+  -- would hide a child's recorded state.
   let childMetaPath =
         agentSessionDir paths' parentSid childSid </> "session.json"
   exists <- doesFileExist childMetaPath
@@ -775,7 +767,6 @@ renderRecordedFilters :: SessionSearchInput -> Text
 renderRecordedFilters si =
   let pairs =
         [ ("from", renderAuthorFilter (ssiFrom si))
-        , ("archived", renderArchived (ssiArchived si))
         , ("include_children", if ssiIncludeChildren si then "true" else "false")
         ]
   in T.intercalate ", " [ k <> "=" <> v | (k, v) <- pairs ]
@@ -792,7 +783,6 @@ renderFilterEcho si =
         , ("agent", ssiAgent si)
         , ("since", renderDay <$> ssiSince si)
         , ("before", renderDay <$> ssiBefore si)
-        , ("archived", Just (renderArchived (ssiArchived si)))
         , ("sessions", if ssiSessionsGiven si then Just "given" else Nothing)
         , ("include_children",
             if ssiIncludeChildren si then Just "true" else Nothing)
@@ -807,17 +797,11 @@ renderFilterEcho si =
   where
     -- A default is omitted so the echo shows only what NARROWED.
     isDefault "from" v = v == "any"
-    isDefault "archived" v = v == "active"
     isDefault _ _ = False
 
 -- | A UTC day as @YYYY-MM-DD@.
 renderDay :: UTCTime -> Text
 renderDay = T.pack . formatTime defaultTimeLocale "%Y-%m-%d"
-
-renderArchived :: ArchivedScope -> Text
-renderArchived ArchivedActive = "active"
-renderArchived ArchivedArchived = "archived"
-renderArchived ArchivedBoth = "both"
 
 renderAuthorFilter :: AuthorFilter -> Text
 renderAuthorFilter FilterUser = "user"
@@ -1124,10 +1108,6 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
               [ "type" .= ("string" :: Text)
               , "description" .= ("Execution machine to run the new session on (new). Omit to follow machines.toml's default; a name here pins the session to that machine for its life." :: Text)
               ]
-          , fromText "archived" .= object
-              [ "type" .= ("boolean" :: Text)
-              , "description" .= ("List/search archived sessions (list/search). Default: false." :: Text)
-              ]
           , fromText "include_children" .= object
               [ "type" .= ("boolean" :: Text)
               , "description" .= ("Also enumerate child (sub-agent) transcripts nested under sessions/*/agents/ (list). Default: false." :: Text)
@@ -1214,8 +1194,7 @@ manageDescription = T.concat
   , "never returns this session's lineage (itself or ancestors). If "
   , "from=user returns nothing but the reply says other authors matched, "
   , "retry with from=any. limit defaults to 20 sessions (max 50); query is "
-  , "capped at 500 characters. include_children defaults false; archived is "
-  , "active|archived|both." ]
+  , "capped at 500 characters. include_children defaults false." ]
 
 -- | The @search@-only opcode a SUB-AGENT may call.
 --
@@ -1364,15 +1343,11 @@ sessionListOp :: SealPaths -> Opcode
 sessionListOp paths = TrustedOpcode
   { toName = OpName "SESSION_LIST"
   , toTrust = Trusted
-  , toDesc = "List all sessions (newest first). Set archived=true to list archived sessions instead of active ones. (Legacy — prefer SESSION_MANAGE with action=\"list\".)"
+  , toDesc = "List all sessions (newest first). (Legacy — prefer SESSION_MANAGE with action=\"list\".)"
   , toInSchema = object
       [ "type" .= ("object" :: Text)
       , "properties" .= object
-          [ fromText "archived" .= object
-              [ "type" .= ("boolean" :: Text)
-              , "description" .= ("When true, list archived sessions instead of active ones. Default: false." :: Text)
-              ]
-          , fromText "include_children" .= object
+          [ fromText "include_children" .= object
               [ "type" .= ("boolean" :: Text)
               , "description" .= ("Also enumerate child (sub-agent) transcripts nested under sessions/*/agents/. Default: false." :: Text)
               ]
@@ -1397,10 +1372,6 @@ sessionSearchOp paths searchBackend lineage = TrustedOpcode
           [ fromText "query" .= object
               [ "type" .= ("string" :: Text)
               , "description" .= ("The search query (case-insensitive substring match)." :: Text)
-              ]
-          , fromText "archived" .= object
-              [ "type" .= ("boolean" :: Text)
-              , "description" .= ("When true, search archived sessions instead of active ones. Default: false." :: Text)
               ]
           ]
       , "required" .= (["query"] :: [Text])
@@ -1760,7 +1731,8 @@ authorizeSend v = do
 -- | SESSION_SEND: send a plain text message to an existing session by id.
 -- The target session's harness loop wakes (if stopped) or queues the
 -- message (if running). A frontend tab is created unless the session is
--- archived. Returns immediately — does not block on turn completion.
+-- filed (marked on_hold/done/abandoned). Returns immediately — does not
+-- block on turn completion.
 sessionSendOp :: [SessionId] -> SessionSendDeps -> Opcode
 sessionSendOp lineage sendDeps = TrustedOpcode
   { toName = OpName "SESSION_SEND"
@@ -1769,7 +1741,8 @@ sessionSendOp lineage sendDeps = TrustedOpcode
       [ "Send a plain text message to an existing session by id. The target session's"
       , "harness loop wakes (if stopped) or queues the message (if running), exactly as"
       , "if the operator typed it in the web UI. A frontend tab is created for the"
-      , "target session unless it is archived. Returns immediately — does not block on"
+      , "target session unless it is filed (marked on_hold, done or abandoned)."
+      , "Returns immediately — does not block on"
       , "turn completion. Cannot send to the current session or any ancestor (lineage"
       , "guard). No slash commands — the message is always treated as plain text."
       ]

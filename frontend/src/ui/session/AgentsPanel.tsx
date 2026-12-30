@@ -15,8 +15,6 @@ import { useStore } from '../bind/core'
  * A row whose transcript is gone is still listed — it ran, and its absence is
  * information — but it does not open.
  *
- * In an archived session the agents and their states are still shown; no Stop
- * and no Send again, because an archived session is read-only.
  */
 
 const ASIDE = {
@@ -95,10 +93,9 @@ function activityLine(a: Subagent): string {
   return 'Finished.'
 }
 
-function Row({ row: a, nested, archived, onOpen, onStop, onAgain, busy }: {
+function Row({ row: a, nested, onOpen, onStop, onAgain, busy }: {
   row: Subagent
   nested?: Nested[]
-  archived: boolean
   onOpen: (childSession: string) => void
   onStop: (childSession: string) => void
   onAgain: (childSession: string) => void
@@ -132,10 +129,10 @@ function Row({ row: a, nested, archived, onOpen, onStop, onAgain, busy }: {
               ? <button type="button" className="lrow" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2, padding: 0, border: 'none', background: 'none', textAlign: 'left', minWidth: 0 }} onClick={() => onOpen(a.childSession)}>{body}</button>
               : <span title="Its transcript is no longer on disk, so it cannot be opened.">{body}</span>}
           </div>
-          {!archived && running
+          {running
             ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onStop(a.childSession)} aria-label={`Stop ${a.agent}`}>Stop</button>
             : null}
-          {!archived && failed
+          {failed
             ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onAgain(a.childSession)} aria-label={`Send again: ${a.agent}`}>Send again</button>
             : null}
         </div>
@@ -144,19 +141,18 @@ function Row({ row: a, nested, archived, onOpen, onStop, onAgain, busy }: {
           : null}
       </div>
       {nested?.map((c) => (
-        <Row key={c.row.childSession} row={c.row} nested={c.children} archived={archived} onOpen={onOpen} onStop={onStop} onAgain={onAgain} busy={busy} />
+        <Row key={c.row.childSession} row={c.row} nested={c.children} onOpen={onOpen} onStop={onStop} onAgain={onAgain} busy={busy} />
       ))}
     </>
   )
 }
 
-export function AgentsPanel({ panel, id, onClose, onOpen, archived }: {
+export function AgentsPanel({ panel, id, onClose, onOpen }: {
   panel: Panel
   /** The panel's DOM id, so the button that opens it can name it with aria-controls. */
   id?: string
   onClose: () => void
   onOpen: (childSession: string) => void
-  archived: boolean
 }) {
   const state = useStore(panel)
   const [busy, setBusy] = useState(false)
@@ -188,7 +184,7 @@ export function AgentsPanel({ panel, id, onClose, onOpen, archived }: {
             <section>
               <h3 className="t-meta strong" style={{ margin: '12px 16px 4px' }}>Running <span style={{ float: 'right' }}>{groups.running.length}</span></h3>
               {running.map((n) => (
-                <Row key={n.row.childSession} row={n.row} nested={n.children} archived={archived} onOpen={onOpen} onStop={(c) => act(() => panel.stop(c))} onAgain={(c) => act(() => panel.again(c))} busy={busy} />
+                <Row key={n.row.childSession} row={n.row} nested={n.children} onOpen={onOpen} onStop={(c) => act(() => panel.stop(c))} onAgain={(c) => act(() => panel.again(c))} busy={busy} />
               ))}
             </section>
           )
@@ -198,7 +194,7 @@ export function AgentsPanel({ panel, id, onClose, onOpen, archived }: {
             <section>
               <h3 className="t-meta strong" style={{ margin: '12px 16px 4px' }}>Finished <span style={{ float: 'right' }}>{groups.finished.length}</span></h3>
               {finished.map((n) => (
-                <Row key={n.row.childSession} row={n.row} nested={n.children} archived={archived} onOpen={onOpen} onStop={(c) => act(() => panel.stop(c))} onAgain={(c) => act(() => panel.again(c))} busy={busy} />
+                <Row key={n.row.childSession} row={n.row} nested={n.children} onOpen={onOpen} onStop={(c) => act(() => panel.stop(c))} onAgain={(c) => act(() => panel.again(c))} busy={busy} />
               ))}
             </section>
           )

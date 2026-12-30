@@ -8,12 +8,9 @@ export type MarkState =
   | { phase: 'refused' | 'failed' | 'unknown'; to: SessionMark; error: ApiError }
 
 /**
- * Setting one session's mark. Shaped like `createArchive`, and deliberately
- * different in one place: `shown` returns the chosen mark while the request is
- * still `pending`, which is what makes the row leave Active tabs *immediately*
- * (the requirement's "not on the next refresh"). `createArchive` waits for the
- * answer; copying that here would silently fail the requirement, so a test pins
- * it.
+ * Setting one session's mark. `shown` returns the chosen mark while the
+ * request is still `pending`, which is what makes the row leave Active tabs
+ * *immediately* (the requirement's "not on the next refresh"); a test pins it.
  *
  * After a refusal, a failure or a lost answer the row goes back to the listed
  * mark, so the rail never looks like it moved when it did not.
@@ -137,7 +134,6 @@ export function applyMarks(lists: Lists, marks: MarkRegistry): Lists {
     ...lists,
     tabSessions: replaceMarks(lists.tabSessions, marks, changed),
     recentSessions: replaceMarks(lists.recentSessions, marks, changed),
-    archivedSessions: replaceMarks(lists.archivedSessions, marks, changed),
   }
   return changed.any ? next : lists
 }

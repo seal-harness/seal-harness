@@ -29,6 +29,7 @@ build-type: Simple
 extra-doc-files:
     CHANGELOG.md
     README.md
+    THIRD_PARTY_NOTICES.md
 
 common settings
     default-language: GHC2021
@@ -379,6 +380,8 @@ library
         Seal.Agent.ContextUsage
         Seal.Agent.ContextCompaction
         Seal.Agent.ContextChoice
+        Seal.Agent.VccCompaction
+        Seal.Agent.VccRecall
         Seal.Agent.Images
         Seal.Agent.PromptParts
         Seal.Agent.Def.Types
@@ -406,6 +409,7 @@ library
          Seal.ISA.Ops.Agent
         Seal.ISA.Ops.Session
         Seal.ISA.Ops.Registry
+        Seal.ISA.Ops.Vcc
         Seal.ISA.Registry
         Seal.ISA.RepeatDetect
         Seal.Memory.Path
@@ -905,6 +909,8 @@ test-suite tests
         Seal.Agent.ContextUsageSpec
         Seal.Agent.ContextCompactionSpec
         Seal.Agent.ContextChoiceSpec
+        Seal.Agent.VccCompactionSpec
+        Seal.Agent.VccRecallSpec
         Seal.Agent.ContextWarningSpec
         Seal.Agent.ImagesSpec
         Seal.ISA.DispatchSpec

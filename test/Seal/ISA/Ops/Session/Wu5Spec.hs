@@ -15,7 +15,9 @@
 module Seal.ISA.Ops.Session.Wu5Spec (spec) where
 
 import Control.Monad (forM_)
-import Data.Aeson (Value, encode, object, (.=))
+import Data.Aeson (Value (..), encode, object, (.=))
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString.Lazy qualified as BL
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -314,27 +316,67 @@ wu5Spec = describe "WU-5 rendering, orRecorded, toDesc, legacy shim" $ do
                        , "since" .= ("2026-01-01" :: Text)
                        , "include_children" .= True ])
         -- Six filters applied: the first four in the pinned order, then the
-        -- remainder counted. `from: any` and `archived: active` are defaults
-        -- and must not appear.
+        -- remainder counted. A default must not appear.
         shouldContainT t
           "from=assistant, repo=acme, channel=cli, agent=coder, +2 more"
-        shouldNotContainT t "archived=active"
         shouldNotContainT t "before="
 
-  describe "legacy shim (§6.1)" $
-    it "SESSION_SEARCH archived=true still returns ARCHIVED sessions" $ do
+  describe "the removed archived option" $ do
+    it "SESSION_SEARCH refuses archived=true, any type, instead of searching every session" $ do
       withSystemTempDirectory "seal-wu5" $ \tmp -> do
         let paths = mkPaths tmp
             sid = fixedSessionId "20260301-120000-508"
         saveSessionMeta paths (seedMeta sid (utcTimeOf "2026-03-08") (Just "needle archived"))
         seedConversation paths sid [ userMsg "the needle" ]
-        writeFile (sessionDir paths sid </> "archived") ""
         let op = sessionSearchOp paths inMemorySessionSearchBackend [callerSessionId]
         r <- runTestApp (opRun op localBackend
                (object [ "query" .= ("needle" :: Text), "archived" .= True ]))
+        orIsError r `shouldBe` True
         case orParts r of
-          [TrpText t] -> T.isInfixOf "20260301-120000-508" t `shouldBe` True
+          [TrpText t] -> T.isInfixOf "archived option was removed" t `shouldBe` True
           _ -> expectationFailure "expected one text part"
+
+    it "SESSION_MANAGE search refuses a non-boolean archived value too" $ do
+      withSystemTempDirectory "seal-wu5" $ \tmp -> do
+        let paths = mkPaths tmp
+            op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
+        r <- runTestApp (opRun op localBackend
+               (object [ "action" .= ("search" :: Text)
+                       , "query" .= ("needle" :: Text)
+                       , "archived" .= ("both" :: Text) ]))
+        orIsError r `shouldBe` True
+        case orParts r of
+          [TrpText t] -> T.isInfixOf "archived option was removed" t `shouldBe` True
+          _ -> expectationFailure "expected one text part"
+
+    it "SESSION_MANAGE list refuses archived and lists every session without it" $ do
+      withSystemTempDirectory "seal-wu5" $ \tmp -> do
+        let paths = mkPaths tmp
+            sid = fixedSessionId "20260301-120000-509"
+        saveSessionMeta paths (seedMeta sid (utcTimeOf "2026-03-08") (Just "one session"))
+        writeFile (sessionDir paths sid </> "archived") ""
+        let op = sessionManageOp paths inMemorySessionSearchBackend [callerSessionId]
+        refused <- runTestApp (opRun op localBackend
+          (object [ "action" .= ("list" :: Text), "archived" .= True ]))
+        orIsError refused `shouldBe` True
+        case orParts refused of
+          [TrpText t] -> T.isInfixOf "archived option was removed" t `shouldBe` True
+          _ -> expectationFailure "expected one text part"
+        -- Without the key, every session on disk is listed — the stray
+        -- archived marker no longer hides it.
+        listed <- runTestApp (opRun op localBackend (object [ "action" .= ("list" :: Text) ]))
+        orIsError listed `shouldBe` False
+        case orParts listed of
+          [TrpText t] -> T.isInfixOf "20260301-120000-509" t `shouldBe` True
+          _ -> expectationFailure "expected one text part"
+
+    it "SESSION_MANAGE's own toInSchema carries no archived property" $ do
+      let op = sessionManageOp (mkPaths "/tmp/x") inMemorySessionSearchBackend []
+      case toInSchema op of
+        Object o -> case KeyMap.lookup (Key.fromText "properties") o of
+          Just (Object props) -> KeyMap.member (Key.fromText "archived") props `shouldBe` False
+          other -> expectationFailure ("expected a properties object, got " ++ show other)
+        other -> expectationFailure ("expected an object schema, got " ++ show other)
 
   describe "toDesc (§6.5)" $
     it "states the from, include_children, archived and limit meanings" $ do

@@ -74,6 +74,29 @@ debug_model_responses = false
 # A per-call request is clamped down to this.
 max_scan_bytes = 131072
 
+
+# ---------------------------------------------------------------------------
+# Compaction
+# ---------------------------------------------------------------------------
+
+[compaction]
+# When true, when a session nears the model's context window Seal replaces
+# the old history with a deterministic VCC summary (extract-and-format, no
+# model call) and exposes the VCC_RECALL tool instead of a model-written
+# checkpoint. Off by default: the LLM checkpoint path stays in effect.
+vcc = false
+
+# VCC's tail selection: keep the last N user turns verbatim (0 compacts all).
+keep_user_turns = 1
+
+# When true and keep_user_turns is 1, a small tail (<5k tokens) grows to the
+# largest number of user turns that fits in 25k tokens.
+smart_keep_tail = true
+
+# Commands whose shell invocations VCC lists in [Tracked Commands].
+# Example: track_commands = ["ssh", "kubectl", "docker", "gh pr"]
+track_commands = []
+
 # ---------------------------------------------------------------------------
 # Attachments
 # ---------------------------------------------------------------------------

@@ -10,7 +10,6 @@ export type SessionGroups = {
   /** Parked deliberately ("not now, but it is still mine"), newest first. */
   onHold: SessionInfo[]
   idle: SessionInfo[]
-  archived: SessionInfo[]
 }
 
 /** What a session is doing: waiting for a person comes before working, failed only when neither. */
@@ -73,7 +72,6 @@ export function groupSessions(l: Lists, isUnread: (s: SessionInfo) => boolean = 
     idle: listed
       .filter((s) => s.mark === 'done' || s.mark === 'abandoned' || (s.mark === 'active' && !isActive(s)))
       .sort(newestFirst),
-    archived: l.archivedSessions.filter((s) => !seen.has(s.id)).sort(newestFirst),
   }
 }
 
@@ -103,14 +101,9 @@ export function startedText(s: SessionInfo): string {
   return [by, s.agent, o.repo, o.machine ? `on ${o.machine}` : ''].filter(Boolean).join(' · ')
 }
 
-/** True when there isn't a single session yet, archived ones included. */
+/** True when there isn't a single session yet. */
 export function noSessions(l: Lists): boolean {
-  return l.tabSessions.length + l.recentSessions.length + l.archivedSessions.length === 0
-}
-
-/** Whether the session is in the Archived group of the lists. */
-export function isArchived(l: Lists, id: string): boolean {
-  return groupSessions(l).archived.some((s) => s.id === id)
+  return l.tabSessions.length + l.recentSessions.length === 0
 }
 
 /**

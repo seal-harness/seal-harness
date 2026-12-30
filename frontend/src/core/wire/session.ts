@@ -133,11 +133,10 @@ export const openTab: Decoder<OpenTab> = (v, at = '') => {
   }
 }
 
-/** The `lists` snapshot: sessions in tabs, recent ones, archived ones, and which are working. */
+/** The `lists` snapshot: sessions in tabs, recent ones, and which are working. */
 export type Lists = {
   tabSessions: SessionInfo[]
   recentSessions: SessionInfo[]
-  archivedSessions: SessionInfo[]
   /** Sessions with a turn under way (as the page head shows it), waiting for a person or not. */
   workingSessionIds: string[]
   /** Sessions waiting for a person (an open question or approval). */
@@ -151,7 +150,6 @@ export type Lists = {
 export const lists: Decoder<Lists> = obj({
   tabSessions: arr(sessionInfo),
   recentSessions: arr(sessionInfo),
-  archivedSessions: arr(sessionInfo),
   workingSessionIds: (v, at) => (v === undefined ? [] : arr(str)(v, at)),
   needsYouSessionIds: (v, at) => (v === undefined ? [] : arr(str)(v, at)),
   failedSessionIds: (v, at) => (v === undefined ? [] : arr(str)(v, at)),
@@ -160,7 +158,7 @@ export const lists: Decoder<Lists> = obj({
 })
 
 export function findSession(l: Lists, id: string): SessionInfo | undefined {
-  return [...l.tabSessions, ...l.recentSessions, ...l.archivedSessions].find((s) => s.id === id)
+  return [...l.tabSessions, ...l.recentSessions].find((s) => s.id === id)
 }
 
 /** The title a person gave the session, else the best one Seal can offer. */

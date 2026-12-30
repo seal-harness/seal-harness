@@ -10,7 +10,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Seal.Config.Paths
-  ( SealPaths (..), sessionArchivedMarkerPath, sessionDir, sessionMarkPath )
+  ( SealPaths (..), sessionDir, sessionMarkPath )
 import Seal.Core.Types (mkSessionId, SessionId)
 import Seal.Session.Mark (SessionMark (..), writeSessionMark)
 import Seal.Handles.Tab
@@ -35,7 +35,7 @@ tmpPaths root = SealPaths
 spec :: Spec
 spec = describe "Seal.Tabs.TabsHandle" $ do
   describe "ensureTabUnlessClosed" $ do
-    it "opens a tab for a session that is neither archived nor marked" $
+    it "opens a tab for a session with no mark" $
       withSystemTempDirectory "seal-tabs" $ \root -> do
         let paths = tmpPaths root
         createDirectoryIfMissing True (sessionDir paths (sid "a"))
@@ -43,16 +43,6 @@ spec = describe "Seal.Tabs.TabsHandle" $ do
         ensureTabUnlessClosed paths h KindAi (sid "a")
         snap <- snapshotTabs h
         map tRef (tlTabs snap) `shouldBe` [BoundSession (sid "a")]
-
-    it "opens no tab for an archived session" $
-      withSystemTempDirectory "seal-tabs" $ \root -> do
-        let paths = tmpPaths root
-        createDirectoryIfMissing True (sessionDir paths (sid "a"))
-        writeFile (sessionArchivedMarkerPath paths (sid "a")) ""
-        h <- newTabsHandle
-        ensureTabUnlessClosed paths h KindAi (sid "a")
-        snap <- snapshotTabs h
-        tabCount snap `shouldBe` 0
 
     -- The requirement's "the tab slot is freed": without this, a background
     -- turn ending would re-open a tab the mark just closed.

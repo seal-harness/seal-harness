@@ -14,7 +14,7 @@ import Seal.Gateway.Route (allRoutes, routeMeta, SealRoute (..))
 
 -- | The expected route count: one per 'SealRoute' constructor.
 expectedRouteCount :: Int
-expectedRouteCount = 97
+expectedRouteCount = 95
 
 spec :: Spec
 spec = do

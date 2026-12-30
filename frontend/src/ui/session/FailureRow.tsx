@@ -33,9 +33,9 @@ export const FailureRow = memo(function FailureRow({ row, message, sendAgain, co
   row: Row
   /** The failed turn's message; null when it isn't known. */
   message: FailedMessage | null
-  /** Null when nothing can be put back, e.g. in an archived session. */
+  /** Null when nothing can be put back. */
   sendAgain: SendAgain | null
-  /** Null where nothing can be sent now, e.g. archived, offline or waiting on a question. */
+  /** Null where nothing can be sent now, e.g. offline or waiting on a question. */
   cont?: Continue | null
   tabIndex?: number
   targeted?: boolean

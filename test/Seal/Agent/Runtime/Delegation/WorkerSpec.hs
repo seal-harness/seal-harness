@@ -1044,6 +1044,7 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
     , dwdAutonomy = Full
     , dwdApprovals = approvals
     , dwdOnDemand = False
+    , dwdVccCompaction = Nothing
     , dwdParentDepth = 0
     , dwdResolveProvider = \_def -> do
         ref <- newIORef []

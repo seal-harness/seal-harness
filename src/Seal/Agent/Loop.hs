@@ -42,6 +42,7 @@ import Seal.Agent.StreamTimeout
 import Seal.Agent.Injection (Injection (..), injectionMarker)
 import Seal.Agent.ContextUsage
   ( TokenCost (..), estimateTokenCount, imageCostModelFor )
+import Seal.Agent.VccCompaction (VccConfig, vccCompaction)
 import Seal.Agent.ContextCompaction
   ( Checkpoint (..), CompactionChunk (..), CompactionConfig (..), CompactionReason (..),
     CompactionPlan (..), CompactionResult (..), ContextAnchor (..),
@@ -765,7 +766,69 @@ runTurnWithCompletions env drainCompletions userText attachments = do
     compactConversation cfg mCheckpoint conv = do
       let cpOldFrom = maybe 0 cpKeptFrom mCheckpoint
           foldBase = drop cpOldFrom conv
-          prevSummary = case mCheckpoint of
+      case aeVccCompaction env of
+        Just vccCfg -> compactConversationVcc cfg vccCfg cpOldFrom mCheckpoint foldBase conv
+        Nothing -> compactConversationLlm cfg mCheckpoint conv cpOldFrom foldBase
+
+    -- | Deterministic VCC compaction: no model call. Builds the structured
+    -- summary from the folded window, merges the previous summary, and records
+    -- the same durable EKCompaction checkpoint entry the LLM path records.
+    compactConversationVcc
+      :: CompactionConfig -> VccConfig -> Int -> Maybe Checkpoint -> [Message] -> [Message]
+      -> App (Maybe Checkpoint)
+    compactConversationVcc cfg vccCfg cpOldFrom mCheckpoint foldBase conv =
+      case vccCompaction vccCfg cpOldFrom (cpSummary <$> mCheckpoint) (redactForSummary env foldBase) of
+        Nothing -> do
+          liftIO (appendSessionLog (aeLogPath env) "WARN"
+            "vcc compaction produced nothing; falling back to llm checkpoint")
+          compactConversationLlm cfg mCheckpoint conv cpOldFrom foldBase
+        Just (summaryText, absKeptFrom) -> do
+          let folded = absKeptFrom - cpOldFrom
+              cp = Checkpoint summaryText folded absKeptFrom
+              tools = registryToolDefs' (aeOnDemandSchemas env) (aeRegistry env)
+              ModelId modelText = aeModel env
+              cost = TokenCost (imageCostModelFor (aeProviderLabel env) modelText)
+                        (replaysThinkingSome (aeProvider env))
+              estimateAfter = estimateTokenCount cost (aeSystem env)
+                                (viewWithCheckpoint (Just cp) conv) tools
+          if estimateAfter > usableWindowTokens cfg
+            then do
+              -- The kept tail is still over the usable window (typically a
+              -- single long turn or a huge recent tool section). The LLM path
+              -- cuts inside the tail by token budget, so let it handle this.
+              liftIO (appendSessionLog (aeLogPath env) "WARN"
+                "vcc compaction tail still too large; falling back to llm checkpoint")
+              compactConversationLlm cfg mCheckpoint conv cpOldFrom foldBase
+            else do
+              liftIO $ do
+                now <- getCurrentTime
+                let entry = EntryRecord
+                      { erId = ""
+                      , erTimestamp = now
+                      , erKind = EKCompaction
+                      , erConvLen = length conv
+                      , erEnvelope = Nothing
+                      , erUsage = Nothing
+                      , erStop = Nothing
+                      , erDurationMs = Nothing
+                      , erHarness = Nothing
+                      , erCorrelation = Nothing
+                      , erMeta = checkpointMeta cp
+                      }
+                itwRecordAndAck (aeTranscript env) (IndexedTranscriptWrite conv entry)
+                aeOnEntry env
+              pure (Just cp)
+
+    compactConversationLlm
+      :: CompactionConfig -> Maybe Checkpoint -> [Message] -> Int -> [Message]
+      -> App (Maybe Checkpoint)
+    compactConversationLlm cfg mCheckpoint conv cpOldFrom foldBase = do
+      -- Switching VCC off after a VCC checkpoint: parseCheckpoint rejects the
+      -- VCC text, so the previous summary is dropped and a fresh LLM
+      -- checkpoint is written (documented in CHANGELOG). Switching VCC on
+      -- after an LLM checkpoint treats that text as the previous brief; the
+      -- VCC merge trims long briefs to its line budget.
+      let prevSummary = case mCheckpoint of
             Nothing -> Nothing
             Just cp -> either (const Nothing) Just (parseCheckpoint (cpSummary cp))
           redacted = redactForSummary env foldBase

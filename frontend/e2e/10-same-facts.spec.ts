@@ -65,7 +65,7 @@ test('idle with a finished reply: the same live, after a reload and in a second 
       expect(authors(f)[2]).toBe('You')
       expect(f.transcript.rows[3]!.text).toMatch(/^Received: (\[web\] )?Summarise the build log/)
       nothingWritten(f)
-      expect(f.headButtons).toEqual(['Files', 'Copy ID', 'Archive'])
+      expect(f.headButtons).toEqual(['Files', 'Copy ID'])
       expect(f.box.enabled).toBe(true)
       expect(f.box.note).toBe('Ctrl Enter sends')
     },
@@ -83,7 +83,7 @@ test('working: the same live, after a reload and in a second tab', async ({ page
       expected: (f) => {
         expect(f.pill).toBe('Working')
         expect(f.list).toEqual({ group: 'Active tabs', icon: 'Working' })
-        expect(f.headButtons).toEqual(['Stop this turn', 'Files', 'Copy ID', 'Archive'])
+        expect(f.headButtons).toEqual(['Stop this turn', 'Files', 'Copy ID'])
         expect(f.statusBar).toMatch(/Working since \d\d:\d\d/)
         expect(f.workingLine).toMatch(/is working\. You can stop this turn at any time\./)
         expect(f.transcript.rows.at(-1)?.writing, 'the reply is shown while it is written').toBe(true)
@@ -172,7 +172,7 @@ test('stopped: the same live, after a reload and in a second tab', async ({ page
     expected: (f) => {
       expect(f.pill).toBeNull()
       expect(f.list).toEqual({ group: 'Active tabs', icon: 'Idle' })
-      expect(f.headButtons).toEqual(['Files', 'Copy ID', 'Archive'])
+      expect(f.headButtons).toEqual(['Files', 'Copy ID'])
       expect(f.statusBar ?? '').not.toContain('Working since')
       expect(f.workingLine).toBeNull()
       nothingWritten(f)
@@ -204,25 +204,6 @@ test('failed: the same live, after a reload and in a second tab', async ({ page 
       expect(after[1]?.text).toMatch(/Turn failed/)
       nothingWritten(f)
       expect(f.box.enabled).toBe(true)
-    },
-  })
-})
-
-test('archived: the same live, after a reload and in a second tab', async ({ page }) => {
-  const id = await openedSession(page, `Same facts archived ${stamp()}`)
-  await page.locator('.page-head').getByRole('button', { name: 'Archive' }).click()
-  await expect(page.locator('.page-head .pill')).toHaveText('Archived')
-  await expectListFollowsHead(page, id)
-  await expectSameFacts(page, id, {
-    expected: (f) => {
-      expect(f.pill).toBe('Archived')
-      // Archived sessions are not in the open groups; the Archived group is folded away.
-      expect(f.list).toEqual({ group: null, icon: null })
-      expect(f.notices).toContain('This session is archived.')
-      expect(f.headButtons).toEqual(['Files', 'Copy ID'])
-      expect(f.transcript.rows).toHaveLength(2)
-      expect(f.box.enabled).toBe(false)
-      expect(f.box.note).toBe('Archived sessions are read-only. Restore it to send.')
     },
   })
 })

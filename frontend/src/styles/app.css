@@ -161,7 +161,7 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .access-off { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); font-size: 14px; font-weight: 600;
   display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; text-decoration: none; }
 .seal .access-off:hover { background: var(--raised); }
-/* Shell: the session list's footer (archived sessions, what each row shows) and a row's unread count. */
+/* Shell: the session list's footer (what each row shows) and a row's unread count. */
 .seal .rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; }
 .seal .row-fields { position: relative; }
 .seal .row-fields-panel { position: absolute; bottom: 100%; left: 0; right: 0; z-index: 5; margin-bottom: 4px; padding: 4px; display: flex; flex-direction: column; gap: 2px;

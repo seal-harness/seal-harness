@@ -14,7 +14,7 @@ it('reads a tool-call tally; a missing or malformed one is null, never a throw',
 it('keeps the other sessions when one carries a malformed tally', () => {
   const good = { ...wire, id: 's1', lastEntryId: null, lastEntryAt: null, tokensTotal: null, toolCalls: { ok: 2, failed: 1 } }
   const bad = { ...wire, id: 's2', lastEntryId: null, lastEntryAt: null, tokensTotal: null, toolCalls: { ok: 'x', failed: 1 } }
-  const l = lists({ tabSessions: [], recentSessions: [bad, good], archivedSessions: [], workingSessionIds: [] })
+  const l = lists({ tabSessions: [], recentSessions: [bad, good], workingSessionIds: [] })
   expect(l.recentSessions.map((x) => [x.id, x.toolCalls])).toEqual([['s2', null], ['s1', { ok: 2, failed: 1 }]])
 })
 
@@ -48,7 +48,7 @@ it('reads the machine a session runs on; an older server names none', () => {
   expect(() => sessionInfo({ ...base, machine: 3 }, 'session')).toThrow()
 })
 
-const listsWire = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [] }
+const listsWire = { tabSessions: [], recentSessions: [], workingSessionIds: [] }
 
 it('reads the open tabs of the lists, harness details included', () => {
   const l = lists({ ...listsWire, tabs: [

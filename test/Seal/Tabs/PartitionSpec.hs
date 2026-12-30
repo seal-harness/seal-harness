@@ -56,51 +56,36 @@ insert ref kind tl = fromRight (error "insert failed") (insertTab ref kind Nothi
 
 spec :: Spec
 spec = describe "partitionSessions" $ do
-  it "empty tab list, one non-archived session -> recents" $ do
-    let ps = partitionSessions emptyTabList [mkMeta "s1"] []
+  it "empty tab list, one session -> recents" $ do
+    let ps = partitionSessions emptyTabList [mkMeta "s1"]
     psTabSessions ps `shouldBe` []
     psRecentSessions ps `shouldBe` [mkMeta "s1"]
-    psArchivedSessions ps `shouldBe` []
 
   it "session bound to a tab -> tabSessions, not recents" $ do
     let tl = insert (BoundSession (mkSid "s1")) KindAi emptyTabList
-        ps = partitionSessions tl [mkMeta "s1"] []
+        ps = partitionSessions tl [mkMeta "s1"]
     psTabSessions ps `shouldBe` [mkMeta "s1"]
     psRecentSessions ps `shouldBe` []
-    psArchivedSessions ps `shouldBe` []
 
-  it "archived session with no tab -> archivedSessions" $ do
-    let ps = partitionSessions emptyTabList [] [mkMeta "s1"]
-    psArchivedSessions ps `shouldBe` [mkMeta "s1"]
-    psRecentSessions ps `shouldBe` []
-    psTabSessions ps `shouldBe` []
-
-  it "archived + tab-bound -> archivedSessions (the archive flag wins)" $ do
-    let tl = insert (BoundSession (mkSid "s1")) KindAi emptyTabList
-        ps = partitionSessions tl [] [mkMeta "s1"]
-    psArchivedSessions ps `shouldBe` [mkMeta "s1"]
-    psTabSessions ps `shouldBe` []
-    psRecentSessions ps `shouldBe` []
 
   it "harness tab does not pull a session into tabSessions" $ do
     let tl = insert (BoundHarness (mkHid "h1")) KindHarness emptyTabList
-        ps = partitionSessions tl [mkMeta "s1"] []
+        ps = partitionSessions tl [mkMeta "s1"]
     psTabSessions ps `shouldBe` []
     psRecentSessions ps `shouldBe` [mkMeta "s1"]
 
   it "mutual exclusion: no session id in two lists" $ do
     let tl = insert (BoundSession (mkSid "s1")) KindAi emptyTabList
-        ps = partitionSessions tl [mkMeta "s1", mkMeta "s2"] [mkMeta "s3", mkMeta "s4"]
-        allIds = map smId (psTabSessions ps <> psRecentSessions ps <> psArchivedSessions ps)
+        ps = partitionSessions tl [mkMeta "s1", mkMeta "s2", mkMeta "s3", mkMeta "s4"]
+        allIds = map smId (psTabSessions ps <> psRecentSessions ps)
     allIds `shouldSatisfy` (\xs -> length xs == length (nub xs))
 
   it "completeness: every input session appears in exactly one output list" $ do
     let tl = insert (BoundSession (mkSid "s1")) KindAi emptyTabList
-        recent = [mkMeta "s1", mkMeta "s2"]
-        archived = [mkMeta "s3"]
-        ps = partitionSessions tl recent archived
-        allInputIds = map smId recent <> map smId archived
-        allOutputIds = map smId (psTabSessions ps <> psRecentSessions ps <> psArchivedSessions ps)
+        recent = [mkMeta "s1", mkMeta "s2", mkMeta "s3"]
+        ps = partitionSessions tl recent
+        allInputIds = map smId recent
+        allOutputIds = map smId (psTabSessions ps <> psRecentSessions ps)
     -- same set, same length (mutual exclusion guarantees no dup -> bijection)
     allOutputIds `shouldSatisfy` (\xs -> length xs == length allInputIds)
     allOutputIds `shouldSatisfy` all (`elem` allInputIds)

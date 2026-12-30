@@ -266,8 +266,8 @@ httpGetTabs mgr apiBase = do
     Left e -> pure (Left e)
     Right body -> pure (parseTabsBody body)
 
--- | @GET /api/sessions@ — list all sessions (the recent, non-archived
--- sessions). Returns the raw JSON array (each element is a session info
+-- | @GET /api/sessions@ — list all sessions. Returns the raw JSON array
+-- (each element is a session info
 -- object with @id@, @description@, @autoSummary@, @firstMessageSnippet@,
 -- @agent@, etc.).
 httpGetSessions :: Manager -> Text -> IO (Either Text [Value])
