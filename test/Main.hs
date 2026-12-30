@@ -145,6 +145,7 @@ import qualified Seal.ISA.Ops.MachineSpec
 import qualified Seal.ISA.Ops.MachineSchemaSpec
 import qualified Seal.ISA.Ops.MachinePromptSpec
 import qualified Seal.Gateway.MachineDisplaySpec
+import qualified Seal.Gateway.SessionJsonSpec
 import qualified Seal.ISA.DispatchMachineSpec
 import qualified Seal.Config.SecuritySpec
 import qualified Seal.Config.SecurityAccessControlSpec
@@ -486,6 +487,7 @@ specs = do
   Seal.ISA.Ops.MachineSchemaSpec.spec
   Seal.ISA.Ops.MachinePromptSpec.spec
   Seal.Gateway.MachineDisplaySpec.spec
+  Seal.Gateway.SessionJsonSpec.spec
   Seal.ISA.DispatchMachineSpec.spec
   Seal.Config.MigrateSpec.spec
   Seal.Config.MachinesSpec.spec

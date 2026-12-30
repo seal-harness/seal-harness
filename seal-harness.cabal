@@ -841,6 +841,7 @@ test-suite tests
          Seal.ISA.Ops.MachineSchemaSpec
          Seal.ISA.Ops.MachinePromptSpec
          Seal.Gateway.MachineDisplaySpec
+         Seal.Gateway.SessionJsonSpec
          Seal.Tools.Exec.MachineProbeSpec
          Seal.Tools.Exec.RemoteSpec
           Seal.Tools.ArgsSpec
