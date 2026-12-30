@@ -720,6 +720,7 @@ test-suite tests
         Seal.ISA.Ops.Session.SearchFilterSpec
         Seal.ISA.Ops.Session.Wu5Spec
         Seal.ISA.Ops.Session.Wu6Spec
+        Seal.ISA.Ops.Session.OwnTitleSpec
         Seal.ISA.Ops.RegistrySpec
         Seal.Phase6aSpec
         Seal.Phase6bSpec

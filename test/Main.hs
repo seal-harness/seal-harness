@@ -243,6 +243,7 @@ import qualified Seal.ISA.Ops.SessionSpec
 import qualified Seal.ISA.Ops.Session.SearchFilterSpec
 import qualified Seal.ISA.Ops.Session.Wu5Spec
 import qualified Seal.ISA.Ops.Session.Wu6Spec
+import qualified Seal.ISA.Ops.Session.OwnTitleSpec
 import qualified Seal.ISA.Ops.RegistrySpec
 import qualified Seal.SourceControl.RepoSpec
 import qualified Seal.SourceControl.RegistrySpec
@@ -585,6 +586,7 @@ specs = do
   Seal.ISA.Ops.Session.SearchFilterSpec.spec
   Seal.ISA.Ops.Session.Wu5Spec.spec
   Seal.ISA.Ops.Session.Wu6Spec.spec
+  Seal.ISA.Ops.Session.OwnTitleSpec.spec
   Seal.ISA.Ops.RegistrySpec.spec
   Seal.SourceControl.RepoSpec.spec
   Seal.SourceControl.RegistrySpec.spec
