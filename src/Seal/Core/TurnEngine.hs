@@ -166,7 +166,7 @@ import Seal.Agent.Runtime.AgentRecord (AgentRecord (..), readPeer, readAgentReco
 import Seal.Agent.PeerNotice
   ( PeerNotice (..), PeerQuestion (..), PeerState (..), gateOpcodeOf, peerNoticeMessage )
 import Seal.Agent.Injection (classifyInjected, Injection (..), idleWakeText)
-import Seal.Transcript.LastTurn (sessionLastTurnFailed)
+import Seal.Transcript.LastTurn (sessionLastTurnCause, sessionLastTurnFailed)
 import Seal.Session.ExecCache
   ( SessionExecCache, cachedSessionExec, cachedWorkdirScan
   , invalidateWorkdirScan
@@ -705,10 +705,11 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
       -- WU-5: a peer whose turn died here never enters the bracket, so no
       -- idle cleanup fires — tell its originator it failed (DoD 1/5). No
       -- hasRunningChildren gate: a resolution failure is terminal.
+      mAgent <- peerAgentOf paths sid meta
       notifyOriginator td sid PeerNotice
         { pnPeer = sid
         , pnTitle = smDescription meta
-        , pnAgent = smAgentName meta
+        , pnAgent = mAgent
         , pnState = PeerFailed
         , pnReply = Nothing
         , pnQuestion = Nothing
@@ -1356,21 +1357,73 @@ wrapCapsForAsking td sid seenRef caps = caps { ccPrompt = \prompt -> do
     let key = (apQuestion prompt, apKind prompt)
     unless (key `elem` seen) $ do
       writeIORef seenRef (key : seen)
-      let q = case apKind prompt of
-            AkAskHuman -> PeerQuestion (Just (apQuestion prompt)) Nothing
-            AkGate     -> PeerQuestion Nothing (Just (fromMaybe "" (gateOpcodeOf (apQuestion prompt))))
-          mkNotice = PeerNotice
-            { pnPeer = sid
-            , pnTitle = Nothing
-            , pnAgent = Nothing
-            , pnState = PeerAsking
-            , pnReply = Nothing
-            , pnQuestion = Just q
-            , pnCause = Nothing
-            }
-      notifyOriginator td sid mkNotice
+      notifyAsking td sid prompt
     ccPrompt caps prompt
   }
+
+-- | Tell a handoff peer's originator that the peer is blocked on an ask.
+--
+-- The question is the prompt's text (for an approval gate, only the opcode
+-- 'gateOpcodeOf' pulls out of it — never the prompt's JSON, which is the
+-- opcode's tool input). Guarded like 'notifyIdle': a failure to build the
+-- notice must never escape into @ccPrompt@, and the inner prompt is never
+-- inside the catch (a @ThreadKilled@ arriving while the peer sits blocked at
+-- an ask must reach it).
+notifyAsking :: TurnDeps -> SessionId -> AskPrompt -> IO ()
+notifyAsking td sid prompt = guarded sid $ do
+  mPeer <- readPeer (tdPaths td) sid
+  case mPeer of
+    -- An ordinary session: a cheap no-op, and none of the reads below run.
+    Nothing -> pure ()
+    Just _  -> do
+      mMeta <- loadSessionMeta (tdPaths td) sid
+      mRec <- readAgentRecord (sessionDir (tdPaths td) sid)
+      let q = case apKind prompt of
+            AkAskHuman -> PeerQuestion (Just (apQuestion prompt)) Nothing
+            -- Just "" = a gate whose prompt did not parse: the notice then
+            -- says "an approval" and still never offers SESSION_SEND.
+            AkGate     ->
+              PeerQuestion Nothing (Just (fromMaybe "" (gateOpcodeOf (apQuestion prompt))))
+      notifyOriginator td sid PeerNotice
+        { pnPeer = sid
+        , pnTitle = mMeta >>= smDescription
+        , pnAgent = peerAgent mMeta mRec
+        , pnState = PeerAsking
+        , pnReply = Nothing
+        , pnQuestion = Just q
+        , pnCause = Nothing
+        }
+
+-- | The agent a peer runs, for the notice's @agent=@ line: its session's
+-- display name ('smAgentName', written by the handoff from the def's name),
+-- else the def id the run record carries ('arAgent').
+peerAgent :: Maybe SessionMeta -> Maybe AgentRecord -> Maybe Text
+peerAgent mMeta mRec = (mMeta >>= smAgentName) <|> (arAgent <$> mRec)
+
+-- | 'peerAgent' with the run record read from the session's own directory.
+--
+-- The read is guarded: the provider-resolution path calls this outside
+-- 'guarded', and a damaged or unreadable @agent.json@ must never fail a turn
+-- (the notice then simply loses its agent).
+peerAgentOf :: SealPaths -> SessionId -> SessionMeta -> IO (Maybe Text)
+peerAgentOf paths sid meta = do
+  mRec <- readAgentRecord (sessionDir paths sid)
+            `catch` \(_ :: SomeException) -> pure Nothing
+  pure (peerAgent (Just meta) mRec)
+
+-- | Run a notice action, swallowing whatever it throws.
+--
+-- Both hooks run where a throw would do damage — a bracket release action
+-- (where it would mask the turn's own exception and skip the reply fan-out
+-- and the end-of-turn wake hook) and inside @ccPrompt@ — so the notify is
+-- guarded. Only the notify action is: the inner prompt is never inside this
+-- catch.
+guarded :: SessionId -> IO () -> IO ()
+guarded sid act =
+  act `catch` \(e :: SomeException) -> do
+    let msg = "[peer-notice] could not notify the originator of "
+                <> sessionIdText sid <> ": " <> T.pack (take 200 (show e))
+    globalLogIO K2.WarningS (K2.ls msg)
 
 isPeerNoticeText :: Message -> Bool
 isPeerNoticeText m = any isPeer (msgContent m)
@@ -1388,14 +1441,11 @@ isPeerNoticeText m = any isPeer (msgContent m)
 -- context warning and the end-of-turn wake hook that follow it.
 notifyIdle :: TurnDeps -> SessionId -> FilePath -> IO ()
 notifyIdle td sid sessionDirPath =
-  (do mPeer <- readPeer (tdPaths td) sid
-      case mPeer of
-        Nothing -> pure ()
-        Just _  -> buildAndNotify >> pure ())
-    `catch` \(e :: SomeException) -> do
-      let msg = "[peer-notice] could not build the notice for " <> sessionIdText sid
-                  <> ": " <> T.pack (take 200 (show e))
-      globalLogIO K2.WarningS (K2.ls msg)
+  guarded sid $ do
+    mPeer <- readPeer (tdPaths td) sid
+    case mPeer of
+      Nothing -> pure ()
+      Just _  -> buildAndNotify
   where
     buildAndNotify = do
       abortedFlag <- lookupOrCreateAbortFlag (tdAbortReg td) sid
@@ -1403,22 +1453,33 @@ notifyIdle td sid sessionDirPath =
       failed <- sessionLastTurnFailed sessionDirPath
       mMeta <- loadSessionMeta (tdPaths td) sid
       mRec <- readAgentRecord (sessionDir (tdPaths td) sid)
-      mReply <- if failed || aborted then pure Nothing else lastReplyOf (tdPaths td) sid
-      let mAgent = (mMeta >>= smAgentName) <|> (arAgent <$> mRec)
-          state = if failed || aborted then PeerFailed else PeerIdle
-          cause = if state == PeerFailed
-                    then Just (if aborted then "stopped" else "its last turn failed")
-                    else Nothing
-          notice = PeerNotice
-            { pnPeer = sid
-            , pnTitle = mMeta >>= smDescription
-            , pnAgent = mAgent
-            , pnState = state
-            , pnReply = if state == PeerFailed then Nothing else mReply
-            , pnQuestion = Nothing
-            , pnCause = cause
-            }
-      notifyOriginator td sid notice
+      let failedTurn = failed || aborted
+      -- A failed peer quotes no reply, and its cause is the closed
+      -- vocabulary the turn-failure entry carries ('renderCause') — never
+      -- exception text. A stop is the operator's doing: a peer stopped is
+      -- not waiting for input.
+      (mReply, cause) <- if failedTurn
+        then do
+          -- A cause the entry could not name leaves the wording to
+          -- 'Seal.Agent.PeerNotice' ("unknown error") rather than inventing
+          -- one here.
+          mCause <- sessionLastTurnCause sessionDirPath
+          pure ( Nothing
+               , if aborted
+                   then Just "stopped by the operator"
+                   else renderCause <$> mCause )
+        else do
+          r <- lastReplyOf (tdPaths td) sid
+          pure (r, Nothing)
+      notifyOriginator td sid PeerNotice
+        { pnPeer = sid
+        , pnTitle = mMeta >>= smDescription
+        , pnAgent = peerAgent mMeta mRec
+        , pnState = if failedTurn then PeerFailed else PeerIdle
+        , pnReply = mReply
+        , pnQuestion = Nothing
+        , pnCause = cause
+        }
 
 -- | The last assistant reply text, read from a tail of the conversation (the
 -- same read 'fanoutLastReply' does). 'Nothing' when the session has no
@@ -1451,19 +1512,15 @@ lastReplyOf paths sid = do
 -- action and inside ccPrompt, and a failure there must never fail the turn.
 notifyOriginator
   :: TurnDeps -> SessionId -> PeerNotice -> IO ()
-notifyOriginator td sid mkNotice =
-  (do mPeer <- readPeer (tdPaths td) sid
-      case mPeer of
-        Nothing -> pure ()
-        Just (originator, notify)
-          | not notify -> pure ()
-          | otherwise -> do
-              appendCompletionToSidecar (tdPaths td) originator (peerNoticeMessage mkNotice)
-              forM_ (tdOnIdleCompletion td) ($ originator))
-    `catch` \(e :: SomeException) -> do
-      let msg = "[peer-notice] could not notify the originator of "
-                  <> sessionIdText sid <> ": " <> T.pack (take 200 (show e))
-      globalLogIO K2.WarningS (K2.ls msg)
+notifyOriginator td sid mkNotice = guarded sid $ do
+  mPeer <- readPeer (tdPaths td) sid
+  case mPeer of
+    Nothing -> pure ()
+    Just (originator, notify)
+      | not notify -> pure ()
+      | otherwise -> do
+          appendCompletionToSidecar (tdPaths td) originator (peerNoticeMessage mkNotice)
+          forM_ (tdOnIdleCompletion td) ($ originator)
 
 -- | Fan out the last assistant reply to subscribed chat channels, and emit
 -- a @reply-delivered@ signal when ≥1 chat channel received it (so the web

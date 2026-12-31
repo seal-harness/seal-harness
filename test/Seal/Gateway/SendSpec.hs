@@ -14,7 +14,7 @@ module Seal.Gateway.SendSpec (spec, turnFailureSpec, peerNotifySpec) where
 
 import Control.Exception (catch, SomeException, throwIO)
 import Seal.Session.ExecCache (newSessionExecCache)
-import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent (forkIO, myThreadId, threadDelay)
 import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Monad (void, when)
@@ -57,7 +57,7 @@ import Seal.Agent.Def.Types
 import Seal.Agent.Runtime.AgentRecord (AgentRecord (..), AgentState (..), writeAgentRecord)
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Channel.Cli (newBackends)
-import Seal.Core.Backends (Backends (bRunRecords))
+import Seal.Core.Backends (Backends (bRunRecords, bRuntime))
 import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Config.Paths
   (SealPaths (..), sessionDir, sessionMarkPath, sessionWorkdir,
@@ -100,16 +100,21 @@ import Seal.Harness.Tmux (mkRealTmuxRunner)
 import Seal.Ingest (emptyChain)
 import Seal.Providers.Class
 import Seal.Command.Spec (CommandSpec (..), mkRegistry)
-import Seal.Security.Policy qualified as Policy (AutonomyLevel (Full))
+import Seal.Security.Policy qualified as Policy (AutonomyLevel (Full, Supervised))
 import Seal.Security.Vault (VaultHandle)
 import Seal.TestHelpers.FakeRegistry (fakeRepoRegistryHandle)
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.SourceControl.AgentRegistry (mkAgentRegistryHandle)
 import Seal.Handles.Channel (ChannelHandle (..), Deferral (..))
 import Seal.Session.Lock (newReplyRegistry, newSessionLocks, replySubscribe, sessionTurnInFlight, withSessionLock)
-import Seal.Tools.Exec.Abort (newSessionAbortRegistry, lookupOrCreateAbortFlag, isAborted, setSessionAbort)
+import Seal.Tools.Exec.Abort (newSessionAbortRegistry, lookupOrCreateAbortFlag, isAborted, setSessionAbort, stopCount)
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry)
 import Seal.Transcript.Conv (readConversation)
+import Seal.Agent.Injection (Injection (InPeerNotice), idleWakeText, injectionMarker)
+import Seal.Agent.Runtime.Delegation
+  (ChildExitReason (..), ChildResult (..), ChildStatus (..), SubagentId (..))
+import Seal.Agent.Runtime.Registry (registerCompletedAgentResult, registerRunningAgent)
+import Seal.Gateway.Transcript (readTranscriptEntries)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 import Seal.Transcript.InFlight (turnInFlightPath)
 import Seal.Transcript.TurnFailure (FailureCause (..), TurnFailure (..))
@@ -3829,84 +3834,660 @@ readFirstRequestMeta paths sid = do
 peerNotifySpec :: Spec
 peerNotifySpec = describe "peer idle notice (WU-5)" $ do
 
-  it "an idle peer turn appends one notice to the originator and fires the wake" $ do
-    withSystemTempDirectory "seal-peer-idle" $ \tmp -> do
-      let paths = tfPaths tmp
-          originator = mkSid "originator-a"
-          peer = mkSid "peer-a"
-      seedSession paths originator
-      seedSession paths peer
-      -- the peer's run record: spawned by the originator, notify on
-      writePeerRecord paths originator peer (Just True)
-      ref <- newIORef [CompletionResponse [CbText "hi there"] StopEnd (Usage 0 0)]
-      let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
-      baseDeps <- mkSendDepsWith paths resolve
-      tabsH <- newTabsHandle
-      let deps = baseDeps { sdTabsHandle = tabsH }
-      wokeRef <- newIORef (0 :: Int)
-      let td = (mkWebTurnDeps deps) { tdOnIdleCompletion = Just (\_ -> modifyIORef' wokeRef (+1)) }
-          meta = SessionMeta peer "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
-      _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
-      sidecar <- readFile (sessionDir paths originator </> "agent-completions.jsonl")
-      length (filter (not . T.null) (T.lines (T.pack sidecar))) `shouldSatisfy` (>= 1)
-      T.isInfixOf "[session " (T.pack sidecar) `shouldBe` True
-      woke <- readIORef wokeRef
-      woke `shouldSatisfy` (>= 1)
+  describe "the idle cleanup" $ do
+    it "an idle peer turn appends one notice to the originator, with the peer's real facts" $
+      withSystemTempDirectory "seal-peer-idle" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-a"
+            peer = mkSid "peer-a"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        ref <- newIORef [CompletionResponse [CbText "Cloned the repo. Ready for review."] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        wokeRef <- newIORef (0 :: Int)
+        let td = (mkWebTurnDeps deps) { tdOnIdleCompletion = Just (\_ -> modifyIORef' wokeRef (+1)) }
+            meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        sidecar <- readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        length (filter (not . T.null) (T.lines (T.pack sidecar))) `shouldBe` 1
+        raw <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let notice = T.concat [ t | Message _ bs <- readConversation raw, CbText t <- bs ]
+        -- CONTENT, from the files the test seeded: id, title, agent, reply.
+        notice `shouldSatisfy` T.isInfixOf (sessionIdText peer)
+        notice `shouldSatisfy` T.isInfixOf "\"Setup repo step\""
+        notice `shouldSatisfy` T.isInfixOf "agent=seal-coder"
+        notice `shouldSatisfy` T.isInfixOf "is waiting for input]"
+        notice `shouldSatisfy` T.isInfixOf "| Cloned the repo. Ready for review."
+        T.isInfixOf "[subagent " notice `shouldBe` False
+        readIORef wokeRef `shouldReturn` 1
 
-  it "a peer whose notify is off appends nothing and fires no wake" $ do
-    withSystemTempDirectory "seal-peer-off" $ \tmp -> do
-      let paths = tfPaths tmp
-          originator = mkSid "originator-b"
-          peer = mkSid "peer-b"
-      seedSession paths originator
-      seedSession paths peer
-      writePeerRecord paths originator peer (Just False)
-      ref <- newIORef [CompletionResponse [CbText "hi"] StopEnd (Usage 0 0)]
-      let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
-      baseDeps <- mkSendDepsWith paths resolve
-      tabsH <- newTabsHandle
-      let deps = baseDeps { sdTabsHandle = tabsH }
-      wokeRef <- newIORef (0 :: Int)
-      let td = (mkWebTurnDeps deps) { tdOnIdleCompletion = Just (\_ -> modifyIORef' wokeRef (+1)) }
-          meta = SessionMeta peer "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
-      _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
-      exists <- doesFileExist (sessionDir paths originator </> "agent-completions.jsonl")
-      exists `shouldBe` False
-      readIORef wokeRef `shouldReturn` 0
+    it "a second turn in the same peer produces a second notice" $
+      withSystemTempDirectory "seal-peer-two" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-a2"
+            peer = mkSid "peer-a2"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        ref <- newIORef
+          [ CompletionResponse [CbText "first reply"] StopEnd (Usage 0 0)
+          , CompletionResponse [CbText "second reply"] StopEnd (Usage 0 0) ]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        let meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "and again"
+        raw <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let notices = [ t | Message _ bs <- readConversation raw, CbText t <- bs ]
+        length notices `shouldBe` 2
+        case drop 1 notices of
+          (second : _) -> second `shouldSatisfy` T.isInfixOf "| second reply"
+          []           -> expectationFailure "expected a second notice"
 
-  it "a non-peer session's idle appends nothing" $ do
-    withSystemTempDirectory "seal-nonpeer-idle" $ \tmp -> do
-      let paths = tfPaths tmp
-          originator = mkSid "originator-c"
-          plain = mkSid "plain-c"
-      seedSession paths originator
-      seedSession paths plain
-      ref <- newIORef [CompletionResponse [CbText "hi"] StopEnd (Usage 0 0)]
-      let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
-      baseDeps <- mkSendDepsWith paths resolve
-      tabsH <- newTabsHandle
-      let deps = baseDeps { sdTabsHandle = tabsH }
-          td = mkWebTurnDeps deps
-          meta = SessionMeta plain "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
-      _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
-      exists <- doesFileExist (sessionDir paths originator </> "agent-completions.jsonl")
-      exists `shouldBe` False
+    it "with no agent name on the session, the notice names the run record's def id" $
+      withSystemTempDirectory "seal-peer-agent-fallback" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-a3"
+            peer = mkSid "peer-a3"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") Nothing
+        writePeerRecord paths originator peer (Just True)
+        ref <- newIORef [CompletionResponse [CbText "hi"] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        let meta = peerMeta peer (Just "Setup repo step") Nothing
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        raw <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let notice = T.concat [ t | Message _ bs <- readConversation raw, CbText t <- bs ]
+        -- 'writePeerRecord' writes arAgent = "a1"
+        notice `shouldSatisfy` T.isInfixOf "agent=a1 child_session="
+        notice `shouldSatisfy` T.isInfixOf "\"Setup repo step\""
 
-  it "a provider-resolution failure on a peer turn notifies the originator (failed)" $ do
-    withSystemTempDirectory "seal-peer-resolvefail" $ \tmp -> do
-      let paths = tfPaths tmp
-          originator = mkSid "originator-d"
-          peer = mkSid "peer-d"
-      seedSession paths originator
-      seedSession paths peer
-      writePeerRecord paths originator peer (Just True)
-      let resolve _ = pure (Left "no such provider")
-      baseDeps <- mkSendDepsWith paths resolve
-      tabsH <- newTabsHandle
-      let deps = baseDeps { sdTabsHandle = tabsH }
-          td = mkWebTurnDeps deps
-          meta = SessionMeta peer "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
-      _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
-      sidecar <- readFile (sessionDir paths originator </> "agent-completions.jsonl")
-      T.isInfixOf "failed]" (T.pack sidecar) `shouldBe` True
-      T.isInfixOf "is waiting for input]" (T.pack sidecar) `shouldBe` False
+    it "a peer whose notify is off appends nothing and fires no wake" $
+      withSystemTempDirectory "seal-peer-off" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-b"
+            peer = mkSid "peer-b"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just False)
+        ref <- newIORef [CompletionResponse [CbText "hi"] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        wokeRef <- newIORef (0 :: Int)
+        let td = (mkWebTurnDeps deps) { tdOnIdleCompletion = Just (\_ -> modifyIORef' wokeRef (+1)) }
+            meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        exists <- doesFileExist (sessionDir paths originator </> "agent-completions.jsonl")
+        exists `shouldBe` False
+        readIORef wokeRef `shouldReturn` 0
+
+    it "a non-peer session's idle appends nothing" $
+      withSystemTempDirectory "seal-nonpeer-idle" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-c"
+            plain = mkSid "plain-c"
+        seedSession paths originator
+        seedSession paths plain
+        ref <- newIORef [CompletionResponse [CbText "hi"] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+            td = mkWebTurnDeps deps
+            meta = SessionMeta plain "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        exists <- doesFileExist (sessionDir paths originator </> "agent-completions.jsonl")
+        exists `shouldBe` False
+
+    it "a peer that still has a running child is not reported waiting for input" $
+      withSystemTempDirectory "seal-peer-child" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-e"
+            peer = mkSid "peer-e"
+            child = mkSid "peer-e-child"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        ref <- newIORef [CompletionResponse [CbText "hi"] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        _ <- registerRunningAgent (bRuntime (sdBackends deps))
+               (either (error . T.unpack) id (mkAgentDefId' "a1"))
+               (SubagentId "grandchild-1") peer child 1 =<< myThreadId
+        let td = mkWebTurnDeps deps
+            meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        exists <- doesFileExist (sessionDir paths originator </> "agent-completions.jsonl")
+        exists `shouldBe` False
+
+    it "once the last child finishes, the peer's next idle notifies the originator" $
+      withSystemTempDirectory "seal-peer-child-done" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-e2"
+            peer = mkSid "peer-e2"
+            child = mkSid "peer-e2-child"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        ref <- newIORef [CompletionResponse [CbText "hi"] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+            rt = bRuntime (sdBackends deps)
+            subId = SubagentId "grandchild-2"
+        _ <- registerRunningAgent rt (either (error . T.unpack) id (mkAgentDefId' "a1"))
+               subId peer child 1 =<< myThreadId
+        (td, _) <- noWakeDeps deps
+        let meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        -- nothing while the child runs
+        doesFileExist (sessionDir paths originator </> "agent-completions.jsonl") `shouldReturn` False
+        -- the child finishes
+        registerCompletedAgentResult rt subId ChildResult
+          { crTaskIndex = 0, crStatus = CsCompleted, crSummary = Just "done"
+          , crExitReason = CerCompleted, crDurationSeconds = 0.1
+          , crSubagentId = subId, crTokensInput = 0, crTokensOutput = 0
+          , crToolTrace = [], crError = Nothing, crFilesRead = [], crFilesWritten = []
+          , crChildSession = Just child, crProvider = Nothing }
+        -- the peer's next idle turn notifies
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "and again"
+        raw <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let notice = T.concat [ t | Message _ bs <- readConversation raw, CbText t <- bs ]
+        notice `shouldSatisfy` T.isInfixOf (sessionIdText peer)
+        notice `shouldSatisfy` T.isInfixOf "\"Setup repo step\""
+        notice `shouldSatisfy` T.isInfixOf "is waiting for input]"
+
+    it "a failed turn is reported as failed, with the closed-vocabulary cause" $
+      withSystemTempDirectory "seal-peer-failed" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-f"
+            peer = mkSid "peer-f"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        let resolve _ = pure (Right (SomeProvider (FailingProvider "provider exploded"), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        let meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        raw <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let notice = T.concat [ t | Message _ bs <- readConversation raw, CbText t <- bs ]
+        notice `shouldSatisfy` T.isInfixOf "failed]"
+        notice `shouldSatisfy` T.isInfixOf "Its last turn failed: provider error."
+        T.isInfixOf "is waiting for input]" notice `shouldBe` False
+        -- never the provider's own text
+        T.isInfixOf "provider exploded" notice `shouldBe` False
+
+    it "a turn stopped by the operator is reported as failed, not waiting" $
+      withSystemTempDirectory "seal-peer-stopped" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-g"
+            peer = mkSid "peer-g"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        ref <- newIORef [CompletionResponse [CbText "hi"] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        let meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        -- A Stop that arrived after the message was accepted (the queue
+        -- shape): the flag is left set, so the turn ends stopped.
+        flag <- lookupOrCreateAbortFlag (sdAbortReg deps) peer
+        acceptedAt <- stopCount flag
+        setSessionAbort (sdAbortReg deps) peer
+        let adapter = (testTurnAdapter td) { taAcceptedStops = Just acceptedAt }
+        _ <- runSessionTurn td adapter meta Nothing "hello"
+        raw <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let notice = T.concat [ t | Message _ bs <- readConversation raw, CbText t <- bs ]
+        notice `shouldSatisfy` T.isInfixOf "failed]"
+        notice `shouldSatisfy` T.isInfixOf "stopped by the operator"
+        T.isInfixOf "is waiting for input]" notice `shouldBe` False
+
+    it "a provider-resolution failure on a peer turn notifies the originator (failed)" $
+      withSystemTempDirectory "seal-peer-resolvefail" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-d"
+            peer = mkSid "peer-d"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        let resolve _ = pure (Left "no such provider")
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+            td = mkWebTurnDeps deps
+            meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        raw <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let notice = T.concat [ t | Message _ bs <- readConversation raw, CbText t <- bs ]
+        notice `shouldSatisfy` T.isInfixOf "failed]"
+        notice `shouldSatisfy` T.isInfixOf "model provider could not be resolved"
+        notice `shouldSatisfy` T.isInfixOf (sessionIdText peer)
+        notice `shouldSatisfy` T.isInfixOf "\"Setup repo step\""
+        notice `shouldSatisfy` T.isInfixOf "agent=seal-coder"
+        T.isInfixOf "is waiting for input]" notice `shouldBe` False
+        -- never the resolution error's own text
+        T.isInfixOf "no such provider" notice `shouldBe` False
+
+    it "a peer's handoff to a further peer notifies only the immediate spawner" $
+      withSystemTempDirectory "seal-peer-chain" $ \tmp -> do
+        let paths = tfPaths tmp
+            grand = mkSid "grand-originator"
+            middle = mkSid "middle-peer"
+            leaf = mkSid "leaf-peer"
+        seedSession paths grand
+        seedPeer paths middle (Just "Middle task") (Just "seal-coder")
+        seedPeer paths leaf (Just "Leaf task") (Just "seal-coder")
+        writePeerRecord paths grand middle (Just True)
+        writePeerRecord paths middle leaf (Just True)
+        ref <- newIORef [CompletionResponse [CbText "leaf done"] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        let meta = peerMeta leaf (Just "Leaf task") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        raw <- BS.readFile (sessionDir paths middle </> "agent-completions.jsonl")
+        let middleNotices = [ t | Message _ bs <- readConversation raw, CbText t <- bs ]
+        length middleNotices `shouldBe` 1
+        case middleNotices of
+          (n : _) -> do
+            n `shouldSatisfy` T.isInfixOf (sessionIdText leaf)
+            n `shouldSatisfy` T.isInfixOf "\"Leaf task\""
+            n `shouldSatisfy` T.isInfixOf "| leaf done"
+          [] -> expectationFailure "expected the middle peer's notice"
+        doesFileExist (sessionDir paths grand </> "agent-completions.jsonl") `shouldReturn` False
+
+  describe "a notice never causes a notice" $ do
+    it "a peer woken by a peer notice emits no notice of its own" $
+      withSystemTempDirectory "seal-peer-cascade-neg" $ \tmp -> do
+        let paths = tfPaths tmp
+            grand = mkSid "cascade-grand"
+            peer = mkSid "cascade-peer"
+        seedSession paths grand
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths grand peer (Just True)
+        -- the peer is woken by a notice its own peer sent it
+        appendCompletionToSidecar paths peer (injectionMarker InPeerNotice)
+        ref <- newIORef [CompletionResponse [CbText "ack"] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        let meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing idleWakeText
+        doesFileExist (sessionDir paths grand </> "agent-completions.jsonl") `shouldReturn` False
+
+    it "a peer woken by an ordinary sub-agent completion still notifies its originator" $
+      withSystemTempDirectory "seal-peer-cascade-pos" $ \tmp -> do
+        let paths = tfPaths tmp
+            grand = mkSid "cascade-grand2"
+            peer = mkSid "cascade-peer2"
+        seedSession paths grand
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths grand peer (Just True)
+        appendCompletionToSidecar paths peer "[subagent vtag--coder-abc completed] all done"
+        ref <- newIORef [CompletionResponse [CbText "ack"] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        let meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing idleWakeText
+        raw <- BS.readFile (sessionDir paths grand </> "agent-completions.jsonl")
+        let notice = T.concat [ t | Message _ bs <- readConversation raw, CbText t <- bs ]
+        notice `shouldSatisfy` T.isInfixOf (sessionIdText peer)
+        notice `shouldSatisfy` T.isInfixOf "is waiting for input]"
+
+  describe "delivery and the wake" $ do
+    it "the notice is delivered even when there is no wake hook (the CLI shape)" $
+      withSystemTempDirectory "seal-peer-nowake" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-h"
+            peer = mkSid "peer-h"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        ref <- newIORef [CompletionResponse [CbText "hi"] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+            td = (mkWebTurnDeps deps) { tdOnIdleCompletion = Nothing }
+            meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        doesFileExist (sessionDir paths originator </> "agent-completions.jsonl") `shouldReturn` True
+
+    it "a delivered notice wakes an idle originator, and its request carries the notice" $
+      withSystemTempDirectory "seal-peer-wake" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-w"
+            peer = mkSid "peer-w"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        recorded <- newIORef ([] :: [CompletionRequest])
+        firstRef <- newIORef True
+        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+            td = mkWebTurnDeps deps
+            meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        woken <- waitFor 5000000 (readIORef recorded) (not . null)
+        woken `shouldBe` True
+        reqs <- readIORef recorded
+        let texts = concatMap requestTexts reqs
+        any (T.isInfixOf "is waiting for input]") texts `shouldBe` True
+        any (T.isInfixOf (sessionIdText peer)) texts `shouldBe` True
+
+    it "a busy originator gets the notice in its sidecar and is not woken" $
+      withSystemTempDirectory "seal-peer-busy" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-x"
+            peer = mkSid "peer-x"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        recorded <- newIORef ([] :: [CompletionRequest])
+        firstRef <- newIORef True
+        let resolve _ = pure (Right (SomeProvider (RecordingProvider recorded firstRef Nothing), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+            td = mkWebTurnDeps deps
+            meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+        -- The originator is mid-turn (its session lock is held): the wake
+        -- is skipped as "turn in flight", the notice stays in the sidecar.
+        held <- newEmptyMVar
+        let hold = withSessionLock (sdLocks deps) originator (putMVar held () >> threadDelay 1500000)
+        _ <- forkIO hold
+        takeMVar held
+        _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+        doesFileExist (sessionDir paths originator </> "agent-completions.jsonl") `shouldReturn` True
+        -- One request only: the peer's own turn. No wake turn for the originator.
+        length <$> readIORef recorded `shouldReturn` 1
+
+  describe "asking" $ do
+    it "a peer blocked on a question notifies with the question text while it waits" $
+      withSystemTempDirectory "seal-peer-ask" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-i"
+            peer = mkSid "peer-i"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        ref <- newIORef [ CompletionResponse
+          [ CbToolUse (ToolCallId "q1") (OpName "ASK_HUMAN")
+              (A.object ["question" .= ("Which branch should the fix land on?" :: Text)]) ]
+          StopToolUse (Usage 0 0) ]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        calls <- newIORef (0 :: Int)
+        gate <- newEmptyMVar
+        let meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+            adapter = (testTurnAdapter td) { taCaps = gatedCaps calls gate }
+        done <- newEmptyMVar
+        _ <- forkIO (void (runSessionTurn td adapter meta Nothing "hello") >> putMVar done ())
+        -- The peer is parked on the question: the asking notice is there.
+        parked <- waitFor 5000000 (readIORef calls) (>= 1)
+        parked `shouldBe` True
+        raw <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let asking = [ t | Message _ bs <- readConversation raw, CbText t <- bs
+                         , T.isInfixOf "is waiting for an answer]" t ]
+        length asking `shouldBe` 1
+        case asking of
+          (n : _) -> do
+            n `shouldSatisfy` T.isInfixOf "Which branch should the fix land on?"
+            n `shouldSatisfy` T.isInfixOf "Question (1 open):"
+            n `shouldSatisfy` T.isInfixOf "SESSION_SEND mode=\"answer\""
+            n `shouldSatisfy` T.isInfixOf (sessionIdText peer)
+            n `shouldSatisfy` T.isInfixOf "\"Setup repo step\""
+            n `shouldSatisfy` T.isInfixOf "agent=seal-coder"
+          [] -> expectationFailure "expected an asking notice"
+        -- Answering the question lets the turn end: it goes idle and
+        -- notifies once more (one notice per transition — the requirement).
+        putMVar gate ()
+        takeMVar done
+        raw2 <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let all2 = [ t | Message _ bs <- readConversation raw2, CbText t <- bs ]
+        length all2 `shouldBe` 2
+        case drop 1 all2 of
+          (idle : _) -> idle `shouldSatisfy` T.isInfixOf "is waiting for input]"
+          [] -> expectationFailure "expected an idle notice after the answer"
+
+    it "the same question asked twice in one turn notifies once" $
+      withSystemTempDirectory "seal-peer-ask-dedup" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-i2"
+            peer = mkSid "peer-i2"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        let ask = CbToolUse (ToolCallId "q1") (OpName "ASK_HUMAN")
+                    (A.object ["question" .= ("Which branch?" :: Text)])
+            ask2 = CbToolUse (ToolCallId "q2") (OpName "ASK_HUMAN")
+                    (A.object ["question" .= ("Which branch?" :: Text)])
+        ref <- newIORef [CompletionResponse [ask, ask2] StopToolUse (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        calls <- newIORef (0 :: Int)
+        gate <- newEmptyMVar
+        let meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+            adapter = (testTurnAdapter td) { taCaps = gatedCaps calls gate }
+        done <- newEmptyMVar
+        _ <- forkIO (void (runSessionTurn td adapter meta Nothing "hello") >> putMVar done ())
+        -- First ask: blocks, notifies.
+        waitFor 5000000 (readIORef calls) (>= 1) `shouldReturn` True
+        putMVar gate ()
+        -- Second ask, same question: blocks, must NOT notify again.
+        waitFor 5000000 (readIORef calls) (>= 2) `shouldReturn` True
+        raw <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let asking = [ t | Message _ bs <- readConversation raw, CbText t <- bs
+                         , T.isInfixOf "is waiting for an answer]" t ]
+        length asking `shouldBe` 1
+        putMVar gate ()
+        takeMVar done
+
+    it "two different questions in one turn notify twice" $
+      withSystemTempDirectory "seal-peer-ask-two" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-i3"
+            peer = mkSid "peer-i3"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        let ask1 = CbToolUse (ToolCallId "q1") (OpName "ASK_HUMAN")
+                     (A.object ["question" .= ("Which branch?" :: Text)])
+            ask2 = CbToolUse (ToolCallId "q2") (OpName "ASK_HUMAN")
+                     (A.object ["question" .= ("Which remote?" :: Text)])
+        ref <- newIORef [CompletionResponse [ask1] StopToolUse (Usage 0 0)
+                        , CompletionResponse [ask2] StopToolUse (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        calls <- newIORef (0 :: Int)
+        gate <- newEmptyMVar
+        let meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+            adapter = (testTurnAdapter td) { taCaps = gatedCaps calls gate }
+        done <- newEmptyMVar
+        _ <- forkIO (void (runSessionTurn td adapter meta Nothing "hello") >> putMVar done ())
+        waitFor 5000000 (readIORef calls) (>= 1) `shouldReturn` True
+        putMVar gate ()
+        waitFor 5000000 (readIORef calls) (>= 2) `shouldReturn` True
+        raw <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let asking = [ t | Message _ bs <- readConversation raw, CbText t <- bs
+                         , T.isInfixOf "is waiting for an answer]" t ]
+        length asking `shouldBe` 2
+        any (T.isInfixOf "Which branch?") asking `shouldBe` True
+        any (T.isInfixOf "Which remote?") asking `shouldBe` True
+        putMVar gate ()
+        takeMVar done
+
+    it "asking is silent when notify is off" $
+      withSystemTempDirectory "seal-peer-ask-off" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-i4"
+            peer = mkSid "peer-i4"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just False)
+        ref <- newIORef [ CompletionResponse
+          [ CbToolUse (ToolCallId "q1") (OpName "ASK_HUMAN")
+              (A.object ["question" .= ("Which branch?" :: Text)]) ]
+          StopToolUse (Usage 0 0) ]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        let meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+            adapter = (testTurnAdapter td) { taCaps = def }
+        _ <- runSessionTurn td adapter meta Nothing "hello"
+        doesFileExist (sessionDir paths originator </> "agent-completions.jsonl") `shouldReturn` False
+
+    it "an approval gate names the opcode only — no tool input, no SESSION_SEND" $
+      withSystemTempDirectory "seal-peer-gate" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-j"
+            peer = mkSid "peer-j"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        ref <- newIORef [ CompletionResponse
+          [ CbToolUse (ToolCallId "t1") (OpName "SHELL_EXEC")
+              (A.object ["command" .= ("echo sekrit-command-body" :: Text)]) ]
+          StopToolUse (Usage 0 0) ]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH, sdAutonomy = Policy.Supervised }
+        (td, _) <- noWakeDeps deps
+        let meta = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+            adapter = (testTurnAdapter td) { taCaps = def { ccPrompt = const (pure "n") } }
+        _ <- runSessionTurn td adapter meta Nothing "hello"
+        raw <- BS.readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let asking = [ t | Message _ bs <- readConversation raw, CbText t <- bs
+                         , T.isInfixOf "is waiting for an answer]" t ]
+        length asking `shouldBe` 1
+        case asking of
+          (n : _) -> do
+            n `shouldSatisfy` T.isInfixOf "approval to run SHELL_EXEC"
+            T.isInfixOf "SESSION_SEND" n `shouldBe` False
+            T.isInfixOf "sekrit-command-body" n `shouldBe` False
+            T.isInfixOf "[y/N]" n `shouldBe` False
+            T.isInfixOf "Allow " n `shouldBe` False
+          [] -> expectationFailure "expected an asking notice"
+
+  describe "invisible in the web UI" $ do
+    it "a notice drained into the originator's transcript is not surfaced to the frontend" $
+      withSystemTempDirectory "seal-peer-ui" $ \tmp -> do
+        let paths = tfPaths tmp
+            originator = mkSid "originator-k"
+            peer = mkSid "peer-k"
+        seedSession paths originator
+        seedPeer paths peer (Just "Setup repo step") (Just "seal-coder")
+        writePeerRecord paths originator peer (Just True)
+        ref <- newIORef [CompletionResponse [CbText "peer reply"] StopEnd (Usage 0 0)]
+        let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths resolve
+        tabsH <- newTabsHandle
+        let deps = baseDeps { sdTabsHandle = tabsH }
+        (td, _) <- noWakeDeps deps
+        let peerM = peerMeta peer (Just "Setup repo step") (Just "seal-coder")
+            origM = tfMeta originator
+        -- the peer goes idle: the notice lands in the originator's sidecar
+        _ <- runSessionTurn td (testTurnAdapter td) peerM Nothing "hello"
+        -- the originator's next turn drains it into its transcript
+        _ <- runSessionTurn td (testTurnAdapter td) origM Nothing "next"
+        -- Positive proof the notice reached the model: it is in the
+        -- originator's conversation.
+        raw <- BS.readFile (sessionDir paths originator </> "conversation.jsonl")
+        let convTexts = [ t | Message _ bs <- readConversation raw, CbText t <- bs ]
+        any (T.isInfixOf "is waiting for input]") convTexts `shouldBe` True
+        -- ... and it is dropped before the frontend ever sees it.
+        frontend <- readTranscriptEntries paths "test-model" "2026-01-01T00:00:00.000Z" originator
+        let rendered = map (T.pack . show) frontend
+        any (T.isInfixOf "is waiting for input]") rendered `shouldBe` False
+
+-- | TurnDeps whose idle-completion hook records instead of waking: the test
+-- asserts on the originator's sidecar, which the real wake
+-- ('wakeIdleSession') would drain into a synthetic turn.
+noWakeDeps :: SendDeps -> IO (TurnDeps, IO Int)
+noWakeDeps deps = do
+  wokeRef <- newIORef (0 :: Int)
+  pure ( (mkWebTurnDeps deps) { tdOnIdleCompletion = Just (\_ -> modifyIORef' wokeRef (+1)) }
+       , readIORef wokeRef )
+
+-- | A peer's SessionMeta with a title and an agent name (the fields a real
+-- handoff session.json carries — 'writeHandoffMeta').
+peerMeta :: SessionId -> Maybe Text -> Maybe Text -> SessionMeta
+peerMeta sid title agent = SessionMeta
+  { smId = sid
+  , smProvider = "ollama"
+  , smModel = "test-model"
+  , smChannel = "agent"
+  , smParent = Nothing
+  , smAgent = Nothing
+  , smSystemOverride = Nothing
+  , smAgentName = agent
+  , smDescription = title
+  , smSealFrontMatter = True
+  , smRepoUrl = Nothing
+  , smMachine = Nothing
+  , smRepoBranch = Nothing
+  , smBranchedFrom = Nothing
+  , smCreatedAt = sampleTime
+  , smLastActive = sampleTime
+  , smAgentChosen = True
+  , smModelChosen = True
+  }
+
+-- | Seed a peer's session.json with the title and agent its notice must name.
+seedPeer :: SealPaths -> SessionId -> Maybe Text -> Maybe Text -> IO ()
+seedPeer paths sid title agent = do
+  createDirectoryIfMissing True (sessionDir paths sid)
+  saveSessionMeta paths (peerMeta sid title agent)
+
+-- | Caps whose @ccPrompt@ blocks until the test releases it: one @putMVar@
+-- releases one prompt. 'calls' counts the prompts entered. A prompt that
+-- returns at once has no waiting state, so the asking notice is asserted
+-- only with this one.
+gatedCaps :: IORef Int -> MVar () -> ChannelCaps
+gatedCaps calls gate = def { ccPrompt = \_ -> do
+    modifyIORef' calls (+ 1)
+    takeMVar gate
+    pure "main" }
