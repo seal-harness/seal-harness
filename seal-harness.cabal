@@ -375,6 +375,7 @@ library
         Seal.Agent.Loop
 
         Seal.Agent.Injection
+        Seal.Agent.PeerNotice
         Seal.Agent.StreamTimeout
 
         Seal.Agent.ContextUsage
@@ -900,6 +901,7 @@ test-suite tests
         Seal.Agent.LoopSpec
 
         Seal.Agent.InjectionSpec
+        Seal.Agent.PeerNoticeSpec
         Seal.Transcript.ConvIndexReadSpec
         Seal.Agent.StreamTimeoutSpec
 
