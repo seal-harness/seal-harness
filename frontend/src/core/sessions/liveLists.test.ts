@@ -121,11 +121,15 @@ it('a reload answer that started before a turn frame does not undo it', async ()
 it('a question or a running turn in a session still listed without a title reloads the list once', async () => {
   const untitled = { id: 's1', description: null, autoSummary: null, firstMessageSnippet: null } as unknown as Lists['recentSessions'][number]
   const titled = { id: 's2', description: null, autoSummary: null, firstMessageSnippet: 'Ship it?' } as unknown as Lists['recentSessions'][number]
+  // A session that named itself (autoSummary) is NOT untitled: the session's
+  // own title already shows in the rail, so a needs-you update must not reload.
+  const autoNamed = { id: 's3', description: null, autoSummary: 'Flaky auth test in CI', firstMessageSnippet: null } as unknown as Lists['recentSessions'][number]
   let loads = 0
-  const { push } = following(async () => (loads++, { ok: true, value: { ...empty, recentSessions: [untitled, titled] } }))
+  const { push } = following(async () => (loads++, { ok: true, value: { ...empty, recentSessions: [untitled, titled, autoNamed] } }))
   await tick()
   push({ type: 'activity', sessionId: 's2', activity: { kind: 'needs-you', questions: 1, approvals: 0 } } as Frame)
   push(turn('starting'))
+  push({ type: 'activity', sessionId: 's3', activity: { kind: 'needs-you', questions: 1, approvals: 0 } } as Frame)
   await tick()
   expect(loads).toBe(1)
   push({ type: 'activity', sessionId: 's1', activity: { kind: 'needs-you', questions: 1, approvals: 0 } } as Frame)

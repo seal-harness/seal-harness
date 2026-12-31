@@ -22,6 +22,7 @@ import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Session.Branch
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (saveSessionMeta)
+import Seal.Session.Title (readOwnTitle, writeOwnTitle)
 import Seal.Transcript.Entries
   ( EntryKind (..), EntryRecord (..), encodeEntryRecordRaw )
 
@@ -206,6 +207,19 @@ spec = describe "Seal.Session.Branch" $ do
           Left _  -> pure ()
           Right _ -> expectationFailure "expected Left for a missing parent"
         doesDirectoryExist (sessionDir paths childId) `shouldReturn` False
+
+    -- Design §9: a forked child starts with a fresh, empty session directory,
+    -- so it inherits no own title from the parent (the session's own title
+    -- lives at <sessionDir>/own-title, which a fork cannot copy).
+    it "gives a forked child no own title even when the parent has one" $
+      withSystemTempDirectory "seal-branch" $ \root -> do
+        let paths = mkPaths root
+        seedParent paths [convLine "a"] [entry EKRequest 1]
+        writeOwnTitle paths parentId "Parent's own title"
+        readOwnTitle paths parentId `shouldReturn` Just "Parent's own title"
+        r <- branchSession paths parentId childId 1
+        r `shouldBe` Right ()
+        readOwnTitle paths childId `shouldReturn` Nothing
 
     it "leaves the child WORKDIR absent/empty (operator decision: no copy)" $
       withSystemTempDirectory "seal-branch" $ \root -> do

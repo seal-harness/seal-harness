@@ -2154,6 +2154,31 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         doesFileExist (sessionMarkPath paths sid) `shouldReturn` True
         readSessionMark paths sid `shouldReturn` MarkDone
 
+    -- WU-5 DoD 3: a wake turn that names the session must still reach the
+    -- subscribers — the broadcast sits inside the wake loop's @finally@, so
+    -- it fires even if the synthetic turn throws.
+    it "wakeIdleSession broadcasts a lists snapshot to subscribers" $
+      withSystemTempDirectory "seal-wake-broadcast" $ \tmp -> do
+        let paths = mkP tmp
+            sid = mkSid "20260701-120000-209"
+        seedSession paths sid
+        providerRef <- newIORef [CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)]
+        baseDeps <- mkSendDeps paths providerRef
+        tabsH <- newTabsHandle
+        -- Pre-bind the tab: the wake turn's own ensureTabAndAnnounce only
+        -- broadcasts when it BINDS a tab, so with the tab already bound the
+        -- ONLY frame that can arrive is the wake loop's finally broadcast
+        -- (the thing under test).
+        _ <- insertTabH tabsH (BoundSession sid) KindAi Nothing
+        broker <- newStreamBroker 10
+        let sendDeps = baseDeps { sdTabsHandle = tabsH, sdBroker = Just broker }
+        framesRef <- newIORef (0 :: Int)
+        _ <- subscribe broker sid
+               (\case BeListsSnapshot _ -> atomicModifyIORef' framesRef (\n -> (n + 1, ())); _ -> pure ())
+               (pure ())
+        wakeIdleSession sendDeps sid
+        eventually 100 (fmap (> 0) (readIORef framesRef))
+
     -- A slash command is not a message: /tab owns its own tab lifecycle.
     it "a slash command to a Done session leaves the mark alone" $
       withSystemTempDirectory "seal-mark-send" $ \tmp -> do
