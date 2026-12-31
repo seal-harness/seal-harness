@@ -3,29 +3,39 @@
 <!-- requirements: docs/superpowers/requirements/2026-12-30-cron-run-program-requirements.md (frozen 2026-12-30) -->
 <!-- design: docs/superpowers/specs/2026-12-30-cron-run-program-design.md (rev 7, design gate PASSED) -->
 <!-- branch: feat/cron-run-program -->
-<!-- drafted: 2026-12-30 (rev 5 — plan gate rounds 1-4 triage applied) -->
+<!-- drafted: 2026-12-30 (rev 6 — plan gate rounds 1-5 triage applied) -->
 
 ## Gate status
 
 **Design review gate: PASSED 2026-12-31** on design rev 5 (rev 6 pins the drain signature only) (rounds 1–3 →
 findings fixed; round 4 → architect APPROVED, security APPROVED).
 
-**Operator sign-off: 2026-12-31, "defaults"** — the three open items in design
-§6 taken with their defaults: (1) `[cron] allowed_programs` in
-`security.toml` accepted as designed (fail-closed); (2) the three accepted
-facts: program output as a cron session's first message under gateway
-autonomy, stdout git-committed into `~/.seal/config`, an allow-list entry
-letting an agent compose argv/workdir/cadence for that binary; (3) the form
-hint naming the allow-list is **declined**.
+**Operator sign-off: 2026-12-31, "defaults"** — all five design §6 items
+taken with their defaults; the "Recorded operator sign-off" block below uses
+the design's own numbering and is the authority.
 
 **Plan review gate**: round 1 — feasibility FAIL, completeness FAIL, scope
 FAIL (triaged below, rev 2). Round 2 — **scope PASS**, feasibility FAIL (1
 blocker), completeness FAIL (3 blockers) → triaged, rev 3. Round 3 — **scope
 PASS** again, feasibility FAIL (1 blocker), completeness FAIL (3 blockers) →
-triaged, rev 4. Round 4 — **scope PASS** (3rd time), feasibility FAIL (2
-blockers), completeness FAIL (4 blockers) → triaged below, rev 5. Round 5
-re-runs all three on fresh instances; the gate stops after this round whatever
-the result, per its 3-iteration budget.
+triaged, rev 4. Round 4 — **scope PASS**, feasibility FAIL (2 blockers),
+completeness FAIL (4 blockers) → triaged, rev 5. Round 5 — **scope PASS**
+(4th time), feasibility FAIL (1 blocker), completeness FAIL (4 blockers) →
+triaged below, rev 6. **Gate budget spent (5 rounds against a 3-round
+budget).** Round 5's findings were ownership/consistency only — no design
+defect — and rev 6 applies them. The plan is presented to the operator with
+this history; no round 6 is run.
+
+## Plan-gate triage (rev 5 → rev 6)
+
+| # | Finding | Reviewer | Rev 6 change |
+|---|---|---|---|
+| 1 | WU-1's `CronFireDelegate` retype left production sites unowned (`Scheduler.hs:168,176`; `Serve.hs:522-523`; `Ops/Cron.hs:202`) and WU-1's scope could not fix them | Feasibility r5 (1) | **the delegate change moves wholly to WU-6**, with the scheduler wiring it belongs to: WU-1 touches no delegate type — only `CronTask`/`CronProgram`/`cjTask`/`CronRun` fields and their construction sites. WU-6 owns the type move to `Seal.Cron.Types`, the 3 production sites, the 15 test lambdas and `Backends.hs:30` |
+| 2 | Header mis-cited design §6 numbering (item 1 gate, 2 facts, 3 hint) | Completeness r5 (1) | the header points at the corrected block instead of re-numbering |
+| 3 | Delegate-lambda ownership self-contradicted (WU-1 DoD 1 vs DoD 5 vs WU-6 DoD 7); `Backends.hs` in WU-1's DoD but only WU-6's scope | Completeness r5 (2) | all delegate-lambda edits and `Backends.hs` are WU-6's; WU-1's scope drops the delegate note |
+| 4 | 15th `CronUpdate` literal `API.hs:1436-1440` (`parseCronUpdateInput`) unowned | Completeness r5 (3) | WU-6 DoD 4 names 15 literals: 13 `OperationsSpec`, `Ops/Cron.hs:156-165`, `API.hs:1436-1440` |
+| 5 | stale "design rev 5" in two places; `Proc.hs:222`/`Ops/Cron.hs:164` drifts | Completeness r5 (4), Feasibility r5 minor | fixed to rev 7, `Proc.hs:222`, `Ops/Cron.hs:156-165` |
+
 
 ## Plan-gate triage (rev 4 → rev 5)
 
@@ -142,7 +152,7 @@ is independently revertible; the only cross-WU coupling is `cjTask` (WU-1).
 and a `CaptureSpec` for file capture. Two facts stop it meeting Done-when 3
 and 5 unchanged (design D3): its plain path caps at 50,000 **bytes** with no
 count of the total, and `readBounded` closes the pipe at the cap, SIGPIPEing
-the child (`Proc.hs:220`) — a program printing more than its output buffer
+the child (`Proc.hs:222`) — a program printing more than its output buffer
 would be killed by its own output. The rejected alternative was a new
 `CaptureOutput` variant plus a `crTotalChars` on `CaptureResult`; that
 changes `BIN_EXEC`'s capture semantics for every live session. The new
@@ -205,16 +215,11 @@ leaves the tree compiling and its own tests green.**
 1. `src/Seal/Cron/Types.hs`: adds `CronTask (CtMessage !Text | CtProgram !CronProgram)`,
    `CronProgram { cpProgram, cpArgs, cpWorkdir, cpMessageAfter }`;
    `CronJob` replaces `cjPrompt` with `cjTask :: !CronTask`; `CronRun` gains
-   `crOutput :: !(Maybe Text)` and `crOutputChars :: !(Maybe Int)`; **and
-   `CronFireOutcome (CronSessionStarted !SessionId | CronProgramStarted)` +
-   `CronFireDelegate = CronJob -> UTCTime -> IO (Either Text CronFireOutcome)`
-   move here from `Seal.ISA.Ops.Cron`** (design rev 7 — breaks the
-   `Scheduler ↔ ISA.Ops.Cron` import cycle WU-6 would otherwise create).
-   `ISA.Ops.Cron` re-exports them; `Scheduler.hs:39` and `Backends.hs:30`
-   import them from `Seal.Cron.Types` instead. **WU-1 fixes the 13
-   `SchedulerSpec` lambdas, `BroadcastSpec.hs:233` and `CronSpec.hs:214` for
-   the new delegate type in this WU** (the type changes here, so the lambdas
-   change here); WU-6 adds the `CronProgramStarted` cases.
+   `crOutput :: !(Maybe Text)` and `crOutputChars :: !(Maybe Int)`.
+   **`CronFireDelegate` is NOT touched in this WU** — the delegate type change
+   and its move to `Seal.Cron.Types` are WU-6's, with the scheduler wiring
+   they belong to, so the tree compiles after WU-1 with today's delegate
+   untouched.
 2. `ToJSON`/`FromJSON` as design D1: `kind` absent → `CtMessage`; `kind =
    "program"` → `CtProgram`; `prompt` is `.:?` on decode with `""` default and
    always written; `program`, `args`, `workdir`, `message_after` always
@@ -262,7 +267,8 @@ leaves the tree compiling and its own tests green.**
 - `test/Seal/Cron/SchedulerSpec.hs`
 - `test/Seal/Cron/OperationsSpec.hs`
 - `test/Seal/Gateway/ApiPreambleSpec.hs`
-- `test/Seal/Gateway/BroadcastSpec.hs` (`createJob` call sites only)
+- `test/Seal/Gateway/BroadcastSpec.hs` (`createJob` call sites only — its
+  `csFireDelegate` lambda at `:233` is WU-6's)
 
 ---
 
@@ -453,9 +459,19 @@ leaves the tree compiling and its own tests green.**
 
 **Depends on**: WU-1, WU-4, WU-5
 **DoD**
-1. `Seal.ISA.Ops.Cron`: `CronFireOutcome (CronSessionStarted !SessionId |
-   CronProgramStarted)`, `CronFireDelegate = CronJob -> UTCTime -> IO
-   (Either Text CronFireOutcome)`; the `CRON_MANAGE` schema gains `kind`,
+1. **The delegate type** (design rev 7): `CronFireOutcome (CronSessionStarted
+   !SessionId | CronProgramStarted)` and `CronFireDelegate = CronJob -> UTCTime
+   -> IO (Either Text CronFireOutcome)` move to **`Seal.Cron.Types`** (the
+   shared leaf — `Scheduler.hs:39` imports the delegate from `ISA.Ops.Cron`
+   today, and `ISA.Ops.Cron` must import the scheduler's guards, so leaving it
+   in the opcode module is an import cycle). `ISA.Ops.Cron` re-exports both;
+   `Scheduler.hs:39` and `Backends.hs:30` import from `Seal.Cron.Types`.
+   **This WU retypes every delegate site**: the 3 production sites
+   (`Scheduler.hs:168` `csFireDelegate scheduler job` and `:176-181` the
+   `Right sessionId` arm; `Serve.hs:522-523` the delegate; `Ops/Cron.hs:202`
+   `fire job`) and the 15 test lambdas — 13 in `SchedulerSpec`
+   (`:98,120,138,157,194,216,245,265,283,302,340,367,392`),
+   `BroadcastSpec.hs:233`, `CronSpec.hs:214`. `Seal.ISA.Ops.Cron`: the `CRON_MANAGE` schema gains `kind`,
    `program`, `args`, `workdir`, `message_after`; **`authorizeCronManage`'s two arms** and `handleCreate`'s third arm
    (`Ops/Cron.hs:248-257` `CaCreate`, `:262-263` `CaUpdate`'s `hasField`,
    `:93-95` `handleCreate`'s prompt arm) accept a program-only create/update; `renderJob` renders the
@@ -486,10 +502,11 @@ leaves the tree compiling and its own tests green.**
 4. `Seal.Cron.Operations`: `validateJob :: CronJob -> Either Text CronJob`
    (pure, the whole-job rules of design D7); `validateUpdate` ends in
    `validateJob`; `CronUpdate` gains the four program fields and a `kind`
-   field — **14 `CronUpdate` literals gain the new fields** (else
+   field — **15 `CronUpdate` literals gain the new fields** (else
    `-Wmissing-fields`): the 13 in `OperationsSpec`
-   (`:217,228,249,258,267,276,285,294,313,326,341,354,371`) and
-   **`handleUpdate`'s** own in `Ops/Cron.hs:156-164`. (`createJob` took the
+   (`:217,228,249,258,267,276,285,294,313,326,341,354,371`),
+   **`handleUpdate`'s** (`Ops/Cron.hs:156-165`) and
+   **`parseCronUpdateInput`'s** (`API.hs:1436-1440`). (`createJob` took the
    `NewCronJob` record in WU-1.)
 5. `Gateway/API.hs`: `cronEditableJson`/`cronJobSummaryJson`/
    `cronJobDetailJson` gain `kind`, `program`, `args`, `workdir`,
@@ -506,11 +523,11 @@ leaves the tree compiling and its own tests green.**
    **`OperationsSpec` kind-switch cases** (message→program with no program is
    refused; program→message with no prompt is refused; a valid switch persists
    `kind`).
-7. `Seal.Cron.Scheduler`'s export list and `Seal.Core.Backends`'s `bCronFire`
-   compile against the delegate type now in `Seal.Cron.Types` (the 15 test
-   lambdas were retyped in WU-1; WU-6 adds the `CronProgramStarted` /
-   `CronSessionStarted` cases); `HardenedBuildSpec` carries **the three source
-   assertions**: (a) the program-run entry is CPP-gated under
+7. `Seal.Cron.Scheduler`'s export list, its delegate sites (`:168`,
+   `:176-181`), `Serve.hs:522-523`, `Ops/Cron.hs:202`, `Seal.Core.Backends`'s
+   `bCronFire` and the 15 test lambdas all compile against the delegate type
+   in `Seal.Cron.Types` (WU-6 owns all of them); `HardenedBuildSpec` carries
+   **the three source assertions**: (a) the program-run entry is CPP-gated under
    `REMOTE_ONLY_UNTRUSTED`; (b) `uioProgramRun` is called only from
    `Seal.Cron.Runner`; (c) `pathInside` is applied to both the program path
    and the workdir in `Runner.hs`.
@@ -613,7 +630,7 @@ leaves the tree compiling and its own tests green.**
 
 **Depends on**: WU-1..WU-8
 **DoD**
-1. Requirements, design (rev 5), this plan committed on the branch.
+1. Requirements, design (rev 7), this plan committed on the branch.
 2. `make check` green (Haskell build + tests + hlint; frontend vitest + lint;
    agent-copy drift) **and** `make hardened` green (the hardened build is not
    in `make check`).
