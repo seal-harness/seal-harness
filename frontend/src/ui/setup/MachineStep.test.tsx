@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { HttpRequest, HttpResponse } from '../../core/ports'
 import type { ApiError } from '../../core/api/client'
 import { PortsProvider } from '../bind/core'
@@ -8,7 +8,7 @@ import { portsAnswering, stubMatchMedia } from './testing'
 import type { RailStep } from './parts'
 
 beforeEach(stubMatchMedia)
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const rail: RailStep[] = []
 

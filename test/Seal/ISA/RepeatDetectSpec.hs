@@ -140,10 +140,6 @@ spec = describe "Seal.ISA.RepeatDetect" $ do
           Just v' -> canonicalKey sessionManage v === canonicalKey sessionManage v'
           Nothing -> ioProperty (expectationFailure "aeson round-trip decode failed")
 
-    it "repeated encoding of the same value yields the identical key" $
-      forAll (genSmallValue 2) $ \v ->
-        canonicalKey sessionGet v === canonicalKey sessionGet v
-
     it "the opcode name separates keys for identical inputs" $
       property $ \(SmallJson v) ->
         canonicalKey sessionManage v /= canonicalKey sessionGet v

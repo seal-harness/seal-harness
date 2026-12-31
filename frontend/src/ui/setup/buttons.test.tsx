@@ -18,7 +18,7 @@
  * one branch (a paste field, a confirm notice) is exactly what a class sweep
  * misses, so every page is rendered in every state it has.
  */
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import type { Repo } from '../../core/api/repos'
 import type { AuthStatus } from '../../core/api/auth'
 import type { PasskeySupport } from '../../core/auth/gate'
@@ -35,7 +35,7 @@ import { VaultStep } from './VaultStep'
 import { stubMatchMedia, withPorts } from './testing'
 
 beforeEach(stubMatchMedia)
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const noop = () => {}
 

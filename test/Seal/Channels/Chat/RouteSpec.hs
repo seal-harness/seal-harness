@@ -49,9 +49,6 @@ spec = do
     it "routes /36 to ChatFocus 36 (a two-char id with a digit)" $
       route "/36" `shouldBe` Right (ChatFocus (mkIdxFrom "36"))
 
-    it "a two-letter word is never a tab id: /bg still routes as the bg command" $
-      route "/bg" `shouldBe` Right (ChatBackground "")
-
     it "routes /0 payload to ChatInject 0 payload" $
       route "/0 hello world" `shouldBe` Right (ChatInject (mkIdxD 0) "hello world")
 

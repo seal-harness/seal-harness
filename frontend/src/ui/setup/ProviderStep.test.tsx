@@ -1,11 +1,11 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ProviderCard } from '../../core/api/setup'
 import type { ConnectState } from '../../core/setup/flow'
 import { ProviderStep } from './ProviderStep'
 import { stubMatchMedia, withPorts } from './testing'
 
 beforeEach(stubMatchMedia)
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const cloud = (configured: boolean): ProviderCard => ({
   id: 'ollama-cloud', label: 'Ollama Cloud', configured, isDefault: true, default_model: null,
