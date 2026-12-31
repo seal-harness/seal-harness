@@ -1,9 +1,9 @@
-# A schedule that runs a program — Design (rev 3)
+# A schedule that runs a program — Design (rev 4)
 
-**Date**: 2026-12-30 (rev 3: 2026-12-31, after design review round 2)
+**Date**: 2026-12-30 (rev 4: 2026-12-31, after design review round 3)
 **Requirements**: `docs/superpowers/requirements/2026-12-30-cron-run-program-requirements.md` (frozen 2026-12-30)
 **Branch**: `feat/cron-run-program`
-**Status**: round-2 findings addressed; awaiting re-review.
+**Status**: round-3 findings addressed (architect APPROVED rev 3; security one blocker, fixed here); awaiting re-review.
 **Prior art**: Hermes Agent (the only one of three harnesses surveyed with a
 non-agent cron job — `no_agent=True` + `script` path, stdout is the output,
 empty stdout = silent success, mandatory timeout). OpenClaw's cron payload is
@@ -13,7 +13,36 @@ a closed `systemEvent | agentTurn` union; OpenCode has no scheduler.
 > is fixed by the requirements document; this design says how it is built and
 > what bounds it.
 
+### What changed in rev 4 (review round 3)
+
+| # | Finding | Fix in this revision |
+|---|---|---|
+| S3-B1 | the operator grant understates what an allow-list entry authorizes: **an agent can compose argv and the workdir for any allow-listed binary** (CRON_MANAGE is Audited, no confirmation gate) | D10 gains that threat row; D2 template warning (c); §6 item 2 extended so the operator signs off on the actual grant |
+| A3-N1 | `RunnerDeps` has no seam for the `checkAutoDisable` the design says it calls | D5: `rdOnFailed :: UTCTime -> CronRun -> IO ()` field, wired to `checkAutoDisable`; the runner calls it on every `CrFailed` |
+| A3-N2 | output on a timed-out run unspecified (the cancelled drain loses what it read) | D3: the drain writes its kept prefix + count into an `IORef` as it goes; the timeout arm reads it, so a timed-out run still stores what it printed |
+| A3-N3 | two stale citations | fixed (`Agent/Loop.hs:1134-1144`; `Ops/Cron.hs:248-258`, `:262-263`) |
+| A3-Q1 | one-shot + a failed fire | D4: a one-shot switches off after its first **started** run only (today's behaviour); a fire refused at the gate stays enabled and re-fires — stated |
+| A3-Q2 | workdir "existing directory" not in `rdResolve`'s contract | D5: `rdResolve` is `doesFileExist` for the program, `doesDirectoryExist` for the workdir |
+| S3-sugg | `pathInside` regression; stderr drain wording; program must be a file; duplicate §6 numbering; relative-join | D9 assertion; D3 chunk wording; D5 step 1 requires an existing file; §6 renumbered; D7 shape says the runner's relative join is authoritative |
+
+### What changed in rev 3 (review round 2)
+
+| # | Finding | Fix in this revision |
+|---|---|---|
+| S-F1 | the `~/.seal/` refusal for the **workdir** was lexical, bypassable via `..` | D2/D5: the workdir is canonicalized exactly like the program path; one shared `pathInside` reusing `Seal.Security.Path`'s post-canonicalization re-check |
+| S-F2 | the threat table cited a nonexistent "cron blocklist" | D10: the claim is deleted; the real facts stated (`cronSpawnBlocklist` defined but **not wired**; cron sessions inherit the gateway autonomy including `Full`); the risk is a sign-off item in §6 |
+| S-F3 | stderr drained sequentially → deadlock until timeout on a chatty-stderr program | D3: stderr drained on its own thread concurrently; drain test with 1 MB of stderr |
+| S-F4 | output committed into an agent-writable git repo, not said on the sign-off surface | D6/D2: stated in the `[cron]` template comment and §6 |
+| S-F5 | the template comment must warn that allow-listing an interpreter = unattended code execution | D2/D9 |
+| S-F6 | `uioProgramRun` has a non-SafePath cwd and one caller | D3: the invariant "called only by `Seal.Cron.Runner`", a source assertion in `HardenedBuildSpec`, stdin `NoStream`, the TOCTOU named as residual |
+| S-F10 | whitespace-only output fell between `Last output` rows | D8: a blank kept prefix → `The last run printed nothing`, whatever `output_chars` is |
+| A-B1 | `StartOutcome` mis-typed; a refusal could wedge a `Running` row | D5: `startProgram` returns `Either Text ()`; every refusal is `Left`; the delegate's mapping is written out |
+| A-B2 | trigger's concurrency budget has no source | D4: one exported `cronGuardsPass`/`fireGuarded`; budget is `defaultMaxConcurrent`, the value `Serve.hs` passes |
+| A-B3 | session-open failure outside failure accounting | D5: every `CrFailed` write is followed by the auto-disable check; RunnerSpec case per source |
+| A-sugg | terminal-regression deliberate; output on failed runs; tick-does-not-block test; `authorizeCronManage`'s two places | D5, D6, §4, D7 |
+
 ### What changed in rev 2 (review round 1)
+
 
 | # | Finding | Fix in this revision |
 |---|---|---|
@@ -179,7 +208,12 @@ allowed_programs = ["/Users/zoe/bin/check-mail", "~/bin/rotate-logs"]
   own constraint 1 in other words; (b) anything a program prints to stdout
   is stored in the run record and **committed to `~/.seal/config`'s git
   history**, a tree an agent may also commit to, so a program that prints a
-  secret leaves it there.
+  secret leaves it there; and (c) **every entry allows an agent to run that
+  binary with arguments and in a directory of its choosing, on a schedule of
+  its choosing** — `CRON_MANAGE` is Audited and skips the human-confirmation
+  gate, so once a binary is listed, what it may be asked to do is bounded by
+  the binary, not by the entry. List only programs whose full argument surface
+  is safe to grant.
 - **Checked at fire time only.** Write time validates shape, not permission:
   the list can change between write and fire, and an agent creating a job via
   `CRON_MANAGE` hits the same gate.
@@ -261,8 +295,12 @@ allowed_programs = ["/Users/zoe/bin/check-mail", "~/bin/rotate-logs"]
   §D6): the stdout drain reads to EOF without closing the pipe, so a
   sequential stderr read would block on a full pipe (64 KB) while the child
   blocks writing stderr, and the run would die as `stopped after N seconds`
-  instead of succeeding. `std_in` is `NoStream` (a program that reads stdin
-  gets EOF).
+  instead of succeeding. stderr is read chunk-by-chunk to EOF and dropped — no
+  accumulation. `std_in` is `NoStream` (a program that reads stdin gets EOF).
+  **A timed-out run still stores what it printed**: the stdout drain writes
+  its kept prefix and running count into an `IORef` as it reads, and the
+  timeout arm reads that `IORef` after cancelling the run — so the cancelled
+  thread's partial output is not lost.
 - **One caller, stated as an invariant**: `uioProgramRun` is called only by
   `Seal.Cron.Runner`. No opcode reaches it, and it is the first
   `UntrustedIO` method whose cwd is not `SafePath`-confined to a workspace
@@ -311,6 +349,10 @@ switch a one-shot off; on `Left` move the pending row to Failed and run
 - **`CronProgramStarted`** → `markRunning "" now`: the row stays `Running`
   while the program runs, so `isRunActive` holds and the existing overlap
   protection and the concurrency budget cover it with no new code.
+- **A one-shot program job switches off only after its first *started* run**
+  (today's rule: the switch lives in the `Right` branch). A fire refused at
+  the gate leaves it enabled and it re-fires at its next time — intended and
+  stated so it is not "fixed" by accident.
 - **A program job advances `cjLastFire`/`cjRunCount` on `Left` too.** A
   failing program is the normal case; not advancing would fire it again on
   the very next tick, burning the five-failure budget in five minutes instead
@@ -348,11 +390,12 @@ data RunnerDeps = RunnerDeps
   , rdSealHome  :: !FilePath                   -- ^ refusal root (D2)
   , rdPathEnv   :: ![FilePath]                 -- ^ the PATH to search
   , rdLimitSecs :: !Int                        -- ^ from ToolTimeoutConfig
-  , rdResolve   :: !(FilePath -> IO (Maybe FilePath))   -- ^ existence + canonicalize
+  , rdResolve   :: !(FilePath -> IO (Maybe FilePath))   -- ^ doesFileExist (program) or doesDirectoryExist (workdir), then canonicalize
   , rdRun       :: !(ProgramSpec -> IO (Either Text ProgramOutcome))  -- ^ local executor
   , rdWriteRun  :: !(CronJobId -> (CronRun -> CronRun) -> IO ())       -- ^ csUpdateRun
   , rdAnnounce  :: !(IO ())                    -- ^ ChangedSchedules broadcast
   , rdOpenSession :: !(CronJob -> Text -> IO (Either Text SessionId))  -- ^ today's session start + handleSend
+  , rdOnFailed  :: !UTCTime -> CronRun -> IO ()   -- ^ wired to checkAutoDisable (the runner holds no CronStore)
   }
 
 ```
@@ -363,7 +406,8 @@ data RunnerDeps = RunnerDeps
 
 1. resolve the program path (D2): `~/` expand; relative-with-slash join the
    working directory; bare name search `rdPathEnv`; then `rdResolve`
-   (exists + canonical). missing → `Left "not found: <program>"`.
+   (`doesFileExist` + canonical). missing, or a directory → `Left "not found:
+   <program>"`.
 2. `pathInside rdSealHome canonicalProgram` → `Left "not allowed: <program>"`.
 3. `rdAllowed` membership → `Left "not allowed: <program>"`.
 4. workdir: `Nothing` → `rdHome`; `~/…` expand; `rdResolve` it (canonical);
@@ -396,9 +440,11 @@ one rule, used by all five failure sources below.
   output fields set, `crSessionId` stays `""`.
 - **Every `CrFailed` write — gate refusal (via `fireNow`), timeout, non-zero
   exit, `Left` from `rdRun`, and session-open failure — is followed by
-  `checkAutoDisable`** (whose notify callback is today a no-op — §D10), as
-  the requirements say ("as a message schedule's failed session is today").
-  One sentence, five sources; `RunnerSpec` has one case per source.
+  `rdOnFailed`** (wired to `checkAutoDisable`; its notify callback is today a
+  no-op — §D10), as the requirements say ("as a message schedule's failed
+  session is today"). One sentence, five sources; `RunnerSpec` has one case
+  per source. `rdOnFailed` is the seam because the runner holds no
+  `CronStore`.
 - The output fields (`crOutput`, `crOutputChars`) are set on **every** run
   where the program ran, whatever the exit — `Nothing` only for a message
   run, or a refusal that never forked. The page shows them only for a
@@ -488,8 +534,8 @@ data CronRun = CronRun
   the input schema. `create` requires `{name, schedule}` plus `prompt` (kind
   message) or `program` (kind program). `update` accepts them. **Both places
   in `authorizeCronManage` must change**: `CaCreate`'s
-  `"create requires {name, schedule, prompt}"` arm (`Ops/Cron.hs:231`) and
-  `CaUpdate`'s `hasField` list (`:243-247`) — otherwise a program-only
+  `"create requires {name, schedule, prompt}"` arm (`Ops/Cron.hs:257`, in the arm at `:248-258`) and
+  `CaUpdate`'s `hasField` list (`:262-263`) — otherwise a program-only
   create/update is refused at authorization before `validateJob` ever runs.
   - `read` renders (program job):
     ```
@@ -520,7 +566,7 @@ data CronRun = CronRun
   arguments and takes a `NewCronJob` record (the call sites are `API.hs:1260`
   and `Ops/Cron.hs:100`). Rules that need the whole job:
   - kind message → `prompt` 1–4000 chars, not starting with `/` (today's rule);
-  - kind program → `program` 1–255 chars, no NUL/newline, shape name | `/abs` | `~/…`;
+  - kind program → `program` 1–255 chars, no NUL/newline, shape name | `/abs` | `~/…` (or `./…`, joined to the workdir by the runner — the runner's resolution is authoritative);
     `args` ≤ 1000 chars; `workdir`, if set, `/abs` or `~/…`, not under
     `~/.seal/`; `prompt` may be empty; if non-empty, 1–4000 and not `/`-leading;
     `program` not under `~/.seal/` (shape check only — the fire-time canonical
@@ -631,7 +677,7 @@ data CronRun = CronRun
 | tests | §4 |
 | `seal-harness.cabal`, `test/Main.hs` | `Seal.Cron.Program`, `Seal.Cron.Runner`, `test/Seal/Cron/ProgramSpec.hs`, `test/Seal/Cron/RunnerSpec.hs` |
 | `test/Seal/Config/TemplatesSpec.hs` | `sampleSecurityConfig` gains `scCron`; commented-header list gains `# [cron]` |
-| `test/Seal/Tools/Exec/HardenedBuildSpec.hs` | two source assertions: the program-run entry is CPP-gated under `REMOTE_ONLY_UNTRUSTED`, and `uioProgramRun` is called only from `Seal.Cron.Runner` |
+| `test/Seal/Tools/Exec/HardenedBuildSpec.hs` | three source assertions: the program-run entry is CPP-gated under `REMOTE_ONLY_UNTRUSTED`; `uioProgramRun` is called only from `Seal.Cron.Runner`; `pathInside` is applied to both the program path and the workdir in `Runner.hs` |
 | existing tests that construct `CronJob` / `csFireDelegate` | mechanical: `TypesSpec.hs:244`, `StoreSpec.hs:31`, `SchedulerSpec.hs:37` + 11 delegate lambdas, `OperationsSpec.hs:242,364`, `ApiPreambleSpec.hs:235,243`, `BroadcastSpec.hs:233`, `CronSpec.hs:214` |
 
 ### D10 — Security analysis
@@ -644,12 +690,13 @@ gateway, with no per-call human approval**. What bounds it:
 | Command injection through arguments | argv-only `proc`; `splitProgramArgs` + `mkBinArg`; no shell, no quoting, no expansion — `a;b`, `$HOME`, `*` are literal bytes |
 | Running an arbitrary program | operator allow-list in `security.toml` (boot-only, agent-immutable), matched on the canonical absolute path; empty list = nothing runs |
 | An agent creating a job to run something | same fire-time gate as the web page; program path and workdir refused inside `~/.seal/` on the **canonical** path (`pathInside`, D2) |
+| **An agent composing argv and workdir for an allow-listed binary** | `CRON_MANAGE` is Audited, so an agent can create a program schedule with arguments and a working directory of its choosing (any absolute path not inside `~/.seal/`) and any cadence, unattended. The gate bounds *which* program, not *what it is asked to do* or *where*: listing `curl` grants unattended egress to any URL, `rsync` exfiltration, `git` history rewrites. Not mitigated — a grant the operator makes per entry; warning (c) in the template comment (D2) and §6 item 2 say so. Restricting agent-created jobs' argv/workdir would be a NEW REQUIREMENT (declined by default: the requirements put the gate on the program, not on arguments) |
 | PATH/symlink confusion | PATH searched to an absolute path by us, then `canonicalizePath`; entries canonicalized once at boot |
 | Runaway process | single-attempt timeout from `ttcDefaultSeconds`; process-group kill on cancel (the `withManagedProcess` bracket) |
 | Output explosion / SIGPIPE | first 4,000 code points kept; the drain counts without keeping; the pipe is never closed on the child |
 | stderr deadlock | stderr drained on its own thread concurrently (D3) |
 | Secrets in output | nothing extra is injected into the environment (the inherited env, as any subprocess); output is the program's own output, stored in `~/.seal/config/cron/runs/` and **git-committed into `~/.seal/config`, a tree an agent may also commit to** (D6) — stated on the sign-off surface (§6) |
-| Prompt injection into the session | **the program's output is not operator-authored** (mail bodies, HTTP responses, log lines), and it becomes a session's first user message. The session runs the same opcode registry and the gateway's autonomy as any cron session; **`cronSpawnBlocklist` is defined (`Scheduler.hs:44`) but not wired anywhere**, and under `Full` (`--yolo`) autonomy the human-confirmation gate is bypassed (`Loop.hs:1136-1142`) — so a cron session can run untrusted opcodes without asking. This risk is **new** for program schedules (a message schedule's prompt is operator-written) and is a sign-off item (§6, item 2), not a mitigated one. The fixed lead-in at least makes the composed message unable to start with `/` |
+| Prompt injection into the session | **the program's output is not operator-authored** (mail bodies, HTTP responses, log lines), and it becomes a session's first user message. The session runs the same opcode registry and the gateway's autonomy as any cron session; **`cronSpawnBlocklist` is defined (`Scheduler.hs:44`) but not wired anywhere**, and under `Full` (`--yolo`) autonomy the human-confirmation gate is bypassed (`Agent/Loop.hs:1134-1144`) — so a cron session can run untrusted opcodes without asking. This risk is **new** for program schedules (a message schedule's prompt is operator-written) and is a sign-off item (§6, item 2), not a mitigated one. The fixed lead-in at least makes the composed message unable to start with `/` |
 | Allow-listing an interpreter | listing `sh`/`python3`/`awk` grants unattended execution of arbitrary code; the `[cron]` comment says so (D2) and the operator signs off on it (§6, item 1) |
 
 Stated and **not** fixed here (pre-existing, each filed as an issue):
@@ -801,6 +848,11 @@ these are decisions the operator makes, each with a default.*
    gateway's autonomy (which under `--yolo`/`Full` skips the confirmation
    gate, and `cronSpawnBlocklist` is not wired — D10); (b) stdout is stored
    and git-committed into `~/.seal/config`, a tree an agent may commit to.
+   **and (c) every `allowed_programs` entry lets an agent run that binary
+   with arguments and in a working directory it chooses, on a cadence it
+   chooses** (`CRON_MANAGE` is Audited; it skips the confirmation gate) — so
+   the operator lists programs whose whole argument surface is safe to grant,
+   not just programs safe to run.
    The operator's options: accept both (default), or (structural
    mitigation, a separate change) restrict cron-opened sessions' autonomy,
    or frame the composed message as harness data in the transcript.
@@ -815,6 +867,6 @@ these are decisions the operator makes, each with a default.*
    fixes a real pathology (a failing program would re-fire every tick and
    auto-disable in five minutes). Confirm acceptable; the alternative is to
    give message jobs the same fix in a separate change.
-4. **Empty-state sentence**: the frozen copy drops "Each run opens its own
+5. **Empty-state sentence**: the frozen copy drops "Each run opens its own
    session." from the message-schedule reading — implemented as frozen, noted
    so it is a seen consequence.
