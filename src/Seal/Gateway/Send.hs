@@ -589,8 +589,13 @@ wakeIdleSession deps sid = loop (0 :: Int)
                       -- the re-check, so a follow-up frame (this loop's
                       -- next iteration, or a concurrent wake) can acquire
                       -- it.
+                      -- [WU-5 DoD 3] The lists broadcast also happens inside
+                      -- the finally: the wake turn is where a session names
+                      -- itself, so subscribers must be told even when the
+                      -- synthetic turn throws.
                       _ <- runSessionTurn td adapter meta Nothing idleWakeText
-                             `finally` releaseWake (sdWakeMutex deps) sid
+                             `finally` (releaseWake (sdWakeMutex deps) sid
+                                        >> triggerBroadcast deps)
                       globalLogIO DebugS (ls ("[idle-diag] wakeIdleSession: synthetic turn completed for sid=" <> sessionIdText sid))
                       -- A completion that arrived during the synthetic turn
                       -- is still in the sidecar: the nested wake-up that
