@@ -218,6 +218,7 @@ import qualified Seal.Cron.OperationsSpec
 import qualified Seal.ISA.Ops.CronSpec
 import qualified Seal.Cron.SchedulerSpec
 import qualified Seal.Cron.ProgramSpec
+import qualified Seal.Cron.RunnerSpec
 import qualified Seal.Gateway.HealthSpec
 import qualified Seal.Gateway.ToolResultPreviewSpec
 import qualified Seal.VersionSpec
@@ -561,6 +562,7 @@ specs = do
   Seal.ISA.Ops.CronSpec.spec
   Seal.Cron.SchedulerSpec.spec
   Seal.Cron.ProgramSpec.spec
+  Seal.Cron.RunnerSpec.spec
   Seal.Gateway.HealthSpec.spec
   Seal.Gateway.ToolResultPreviewSpec.spec
   Seal.VersionSpec.spec

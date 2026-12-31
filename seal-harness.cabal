@@ -427,6 +427,7 @@ library
         Seal.Cron.Scheduler
         Seal.Cron.Operations
         Seal.Cron.Program
+        Seal.Cron.Runner
         Seal.ISA.Ops.Cron
         Seal.Logging.ChannelContext
         Seal.Logging.Exceptions
@@ -697,6 +698,7 @@ test-suite tests
         Seal.ISA.Ops.CronSpec
         Seal.Cron.SchedulerSpec
         Seal.Cron.ProgramSpec
+        Seal.Cron.RunnerSpec
         Seal.Gateway.HealthSpec
         Seal.Gateway.ToolResultPreviewSpec
         Seal.Gateway.SubagentsSpec
