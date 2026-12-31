@@ -3,7 +3,7 @@
 <!-- requirements: docs/superpowers/requirements/2026-12-30-cron-run-program-requirements.md (frozen 2026-12-30) -->
 <!-- design: docs/superpowers/specs/2026-12-30-cron-run-program-design.md (rev 5, design gate PASSED) -->
 <!-- branch: feat/cron-run-program -->
-<!-- drafted: 2026-12-30 (rev 1) -->
+<!-- drafted: 2026-12-30 (rev 2 — plan gate round 1 triage applied) -->
 
 ## Gate status
 
@@ -18,7 +18,70 @@ autonomy, stdout git-committed into `~/.seal/config`, an allow-list entry
 letting an agent compose argv/workdir/cadence for that binary; (3) the form
 hint naming the allow-list is **declined**.
 
-**Plan review gate**: see the triage section appended by each revision.
+**Plan review gate**: round 1 — feasibility FAIL, completeness FAIL, scope FAIL.
+Every finding is triaged in the section below and applied in rev 2. Round 2
+re-runs all three reviewers on fresh instances.
+
+## Plan-gate triage (rev 1 → rev 2)
+
+| # | Finding | Reviewer | Rev 2 change |
+|---|---|---|---|
+| 1 | `BroadcastSpec.hs:221,228` call `createJob` positionally and `:233` has a `csFireDelegate` lambda; the file is in no WU's scope, so WU-6 leaves the tree red | Feasibility 1, Completeness 3 | WU-1 DoD 5 owns `BroadcastSpec.hs`'s `createJob` call sites (they compile against WU-1's types, not WU-6's `NewCronJob` — see #2); **`createJob`'s signature change moves to WU-1** (where `CronJob` already changes) so WU-1 fixes every `createJob` caller in one place: `OperationsSpec` (~35 calls), `BroadcastSpec:221,228`, `Ops/Cron.hs:100`, `API.hs:1260`. `BroadcastSpec:233` is a delegate lambda → WU-6 scope |
+| 2 | WU-1 DoD 5 lists `test/Seal/ISA/Ops/CronSpec.hs:214` as "a test that builds a `CronJob`" — it is a `CronFireDelegate` lambda | Feasibility 2 | DoD 5 split: the `CronJob`-construction sites (WU-1) from the delegate-lambda sites (WU-6): `CronSpec.hs:214` and `BroadcastSpec.hs:233` move to WU-6 |
+| 3 | WU-6 DoD 7 says 11 `csFireDelegate` lambdas in `SchedulerSpec`; there are 13 (`:98,120,138,157,194,216,245,265,283,302,340,367,392`) plus `BroadcastSpec:233` and `CronSpec:214` — and the two latter are in no scope | Feasibility 3, Completeness 2 | DoD 7 names the 13 lines and both other files; `BroadcastSpec.hs` and `CronSpec.hs` are in WU-6's file scope |
+| 4 | WU-3 DoD 2 prescribes an `IORef`-first `drainCharsBounded` while design :298 pins `Int -> Handle -> IO (Text, Int)` | Feasibility 4, Completeness 4 | one shape: `drainCharsBounded :: IORef (Text, Int) -> Int -> Handle -> IO ()` (the `IORef` is how the timeout arm sees the partial output — design D3's own sentence); the design's §D3 is corrected in the same rev (design rev 6, one line) |
+| 5 | `Seal.Cron.Backends` is not a module — it is `Seal.Core.Backends` | Completeness 1 | DoD 7 corrected |
+| 6 | Constraint 6 ("a program run cannot ask a person anything") has no plan item | Completeness 5 | §"Constraints map" below: constraint 6 is satisfied by there being **no session and no ASK_HUMAN path** in a program run (a program's stdout is argv-level text, never routed to the human); a `RunnerSpec` case asserts no `rdOpenSession` call happens when `cpMessageAfter` is false, and `ProgramRunSpec` asserts the drain never interprets output |
+| 7 | Done-when 9 ("tests that fail against the code before this change") has no red-first item | Completeness 5 | §"TDD rule" below: each WU's new tests are written first and shown red against the pre-WU tree (the plan's DoD items are the red tests) |
+| 8 | Rollback is not mentioned | Completeness 5 | §"Rollback" below |
+| 9 | No backend kind-switch test | Completeness 6 | WU-6 DoD 6 adds `OperationsSpec` cases: message→program without a program is refused; program→message without a prompt is refused; a valid switch persists `kind` |
+| 10 | Scope: WU-3's new capability method vs reusing `uioBinExec`/`CaptureSpec`; the plan never states what `CaptureSpec` cannot express | Scope 1 | §"Why not `uioBinExec`" below restates design D3's two facts (plain path caps at 50,000 bytes with no total; `readBounded` closes the pipe → SIGPIPE) and names the rejected alternative (`CaptureOutput` variant + `crTotalChars`) — both are design text; the plan now carries them so the reviewer need not re-derive them |
+
+
+## Constraints map (requirements → plan)
+
+| Requirement constraint | Where it is met |
+|---|---|
+| 1. nothing interpreted by a shell | WU-2 (`splitProgramArgs` + `mkBinArg`), WU-3 (`proc` RawCommand, `ProgramRunSpec` argv-literal cases) |
+| 2. only an operator-allowed program runs | WU-5 (`[cron] allowed_programs`), WU-4 (`rdAllowed` + `pathInside`), WU-6 (fire-time gate) |
+| 3. runs on the machine Seal runs on | WU-3 (local arm only; remote arm `UeExec ExecNotImplemented`); WU-6 (CPP refusal under `remote-only-untrusted`) |
+| 4. a program cannot run forever | WU-3 (`race` vs `threadDelay psLimit`, process-group kill); WU-4 (`PeTimedOut` → `stopped after N seconds`) |
+| 5. output never silently cut | WU-2 (`renderOutputPrefix` + cut line), WU-3 (code-point count), WU-8 (`… cut off (N characters in all)`) |
+| 6. a program run cannot ask a person anything | **by construction**: a program run has no session, no `ASK_HUMAN` path, and no reader of its stdout except the run row. `RunnerSpec`: no `rdOpenSession` call when `cpMessageAfter` is false; `ProgramRunSpec`: output is text only, never parsed. Nothing in the programme reads a reply |
+| 7. failure rules unchanged | WU-6 (`fireGuarded`, `checkAutoDisable`, one-shot on `Right` only, overlap + budget); WU-4 (`rdOnFailed` on all five failure sources) |
+| 8. a message schedule is untouched | WU-1 (decode compat), WU-6 (`renderJob`, `handleTrigger` message path, `cronFireDelegate` message branch), WU-8 (figures note, no `Last output` row) |
+
+## Rollback
+
+The whole feature is additive behind the `kind` discriminator. Reverting the
+branch restores the pre-change `CronJob`/`CronRun` shapes; job files written
+by this branch with `kind: "program"` will then fail `FromJSON` into the old
+`CronJob` (the old codec requires `prompt` and ignores `kind`), so a rollback
+must delete or re-create any program schedules. Message schedules written by
+this branch carry `kind: "message"` and `prompt` — the old codec reads
+`prompt` and ignores `kind`, so they load unchanged. Each WU is independently
+revertible; the only cross-WU coupling is `cjTask` (WU-1), which later WUs
+depend on.
+
+## Why not `uioBinExec` (the simpler alternative, rejected)
+
+`uioBinExec` (`UntrustedIO.hs:150`) already carries the exit code (`eoCode`)
+and a `CaptureSpec` for file capture. Two facts stop it meeting Done-when 3
+and 5 unchanged (design D3): its plain path caps at 50,000 **bytes** with no
+count of the total, and `readBounded` closes the pipe at the cap, SIGPIPEing
+the child (`Proc.hs:220`) — a program printing more than its output buffer
+would be killed by its own output. The rejected alternative was a new
+`CaptureOutput` variant plus a `crTotalChars` on `CaptureResult`; that
+changes `BIN_EXEC`'s capture semantics for every live session. The new
+method is smaller in blast radius. The cron runner's `rdRun` is injected, so
+the seam is also the test point.
+
+## TDD rule
+
+Each WU's new test cases are written first and **shown red against the tree
+before that WU's implementation** (Done-when 9). The DoD test bullets are
+that red set. The final WU records in the PR body which tests were seen red
+and, for the manual-only path (design §5), that it was run by hand.
 
 ## What this builds
 
@@ -80,14 +143,20 @@ leaves the tree compiling and its own tests green.**
 4. `Operations.hs`'s `CronJob` construction site (`createJob`, `applyUpdate`)
    maps today's `prompt` to `CtMessage`; `cjPrompt` reads in
    `Operations.hs` become a small `jobPrompt :: CronJob -> Text` helper
-   (message text or the program schedule's optional message).
-5. The mechanical call sites named in the design compile:
-   `Ops/Cron.hs` (`renderJob`), `Gateway/API.hs` (`cronEditableJson`,
-   `cronJobSummaryJson`, `cronJobDetailJson`), `Serve.hs` (`cjPrompt` read →
-   `CtMessage` branch), and the tests that build a `CronJob`:
-   `TypesSpec.hs:244`, `StoreSpec.hs:31`, `SchedulerSpec.hs:37`,
-   `OperationsSpec.hs:242,364`, `ApiPreambleSpec.hs:235,243`,
-   `BroadcastSpec.hs:233`, `CronSpec.hs:214`.
+   (message text or the program schedule's optional message). **`createJob`
+   takes a `NewCronJob` record in this WU** (not WU-6), so every positional
+   caller is fixed in the one WU that changes `CronJob`: `OperationsSpec`
+   (~35 calls), `BroadcastSpec.hs:221,228`, `Ops/Cron.hs:100`, `API.hs:1260`.
+   `validateJob` is a thin whole-job wrapper over today's rules in this WU
+   (the program rules arrive with the fields in WU-6).
+5. The `CronJob`-construction call sites compile: `Ops/Cron.hs` (`renderJob`),
+   `Gateway/API.hs` (`cronEditableJson`, `cronJobSummaryJson`,
+   `cronJobDetailJson`), `Serve.hs` (`cjPrompt` read → `CtMessage` branch),
+   and the tests that construct a `CronJob`: `TypesSpec.hs:244`,
+   `StoreSpec.hs:31`, `SchedulerSpec.hs:37`, `OperationsSpec.hs` (`cjPrompt`
+   assertions), `ApiPreambleSpec.hs:235,243`, `BroadcastSpec.hs:221,228`.
+   (`CronSpec.hs:214` and `BroadcastSpec.hs:233` are `CronFireDelegate`
+   lambdas, not `CronJob` constructions → WU-6.)
 6. A new message job's behaviour is unchanged: `OperationsSpec` +
    `CronSpec` message cases pass untouched (same assertions, `prompt` field).
 
@@ -102,8 +171,7 @@ leaves the tree compiling and its own tests green.**
 - `test/Seal/Cron/SchedulerSpec.hs`
 - `test/Seal/Cron/OperationsSpec.hs`
 - `test/Seal/Gateway/ApiPreambleSpec.hs`
-- `test/Seal/Gateway/BroadcastSpec.hs`
-- `test/Seal/ISA/Ops/CronSpec.hs`
+- `test/Seal/Gateway/BroadcastSpec.hs` (`createJob` call sites only)
 
 ---
 
@@ -162,14 +230,14 @@ leaves the tree compiling and its own tests green.**
    **No new `UntrustedErr` constructor** — spawn failure is `UeIo`, no local
    executor is `UeExec ExecNotImplemented`; `renderUntrustedErr` and
    `WorkdirFs`'s match are untouched.
-2. `Seal.Tools.Exec.Proc.drainCharsBounded :: Int -> Handle -> IO ()` is not
-   the right shape: it is `drainCharsBounded :: IORef (Text, Int) -> Int ->
-   Handle -> IO (Text, Int)`-style so the caller keeps the `IORef`; **implement
-   exactly what the design says (D3)**: reads chunks to EOF, counts code
-   points (multi-byte straddling a chunk boundary counted once), keeps the
-   first N code points, discards leading whitespace before keeping, never
-   closes the pipe, writes its kept prefix + running count into the `IORef`
-   as it goes. stderr drained chunk-by-chunk on its own thread and dropped.
+2. `Seal.Tools.Exec.Proc.drainCharsBounded :: IORef (Text, Int) -> Int ->
+   Handle -> IO ()` (design D3's shape, with the `IORef` as the partial-output
+   channel the timeout arm reads; design §D3 is corrected to this signature in
+   rev 6): reads chunks to EOF, counts code points (multi-byte straddling a
+   chunk boundary counted once), keeps the first N code points, discards
+   leading whitespace before keeping, never closes the pipe, writes its kept
+   prefix + running count into the `IORef` as it goes. stderr drained
+   chunk-by-chunk on its own thread and dropped.
 3. The local arm (`mkLocalUntrustedIO`): `withManagedProcess` + `proc`
    (RawCommand, no shell), `cwd = psWorkdir`, inherited environment,
    `std_in = NoStream`, `race` run vs `threadDelay psLimit`, loser cancelled
@@ -329,10 +397,14 @@ leaves the tree compiling and its own tests green.**
    update/trigger with kind program, `read` lines, `list` prose + `kinds`,
    program trigger guarded, message trigger unchanged); **`ApiCronSpec`**
    (`test/Seal/Gateway/ApiCronSpec.hs`, the existing `/api/cron` suite) POST/
-   PUT with program fields + `last_run`; `ApiPreambleSpec` still passes.
-7. `Seal.Cron.Scheduler`'s export list, `Seal.Cron.Backends`'s `bCronFire`
-   signature, and every `csFireDelegate` lambda in tests (11 in
-   `SchedulerSpec`) compile.
+   PUT with program fields + `last_run`; `ApiPreambleSpec` still passes;
+   **`OperationsSpec` kind-switch cases** (message→program with no program is
+   refused; program→message with no prompt is refused; a valid switch persists
+   `kind`).
+7. `Seal.Cron.Scheduler`'s export list, `Seal.Core.Backends`'s `bCronFire`
+   signature, and every `csFireDelegate` lambda in tests compile: **13 in
+   `SchedulerSpec` (`:98,120,138,157,194,216,245,265,283,302,340,367,392`),
+   1 in `BroadcastSpec.hs:233`, 1 in `CronSpec.hs:214`**.
 
 **File scope**
 - `src/Seal/ISA/Ops/Cron.hs`
@@ -346,6 +418,7 @@ leaves the tree compiling and its own tests green.**
 - `test/Seal/ISA/Ops/CronSpec.hs`
 - `test/Seal/Gateway/ApiCronSpec.hs`
 - `test/Seal/Gateway/ApiPreambleSpec.hs`
+- `test/Seal/Gateway/BroadcastSpec.hs` (`csFireDelegate` lambda only)
 - `test/Seal/Tools/Exec/HardenedBuildSpec.hs` (the three source assertions: the
   CPP gate, the single caller of `uioProgramRun`, `pathInside` on both paths)
 

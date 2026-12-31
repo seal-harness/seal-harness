@@ -1,6 +1,6 @@
-# A schedule that runs a program — Design (rev 5)
+# A schedule that runs a program — Design (rev 6)
 
-**Date**: 2026-12-30 (rev 5: 2026-12-31, review closed)
+**Date**: 2026-12-30 (rev 6: 2026-12-31, plan-gate round 1: drain signature pinned)
 **Requirements**: `docs/superpowers/requirements/2026-12-30-cron-run-program-requirements.md` (frozen 2026-12-30)
 **Branch**: `feat/cron-run-program`
 **Status**: **design review gate closed** — round 4: architect APPROVED, security APPROVED; rev 5 applies their non-blocking notes only.
@@ -295,8 +295,8 @@ allowed_programs = ["/Users/zoe/bin/check-mail", "~/bin/rotate-logs"]
   alternative — a new `CaptureOutput` variant plus a `crTotalChars` on
   `CaptureResult` — would change `BIN_EXEC`'s capture semantics for every
   live session. Rejected: strictly larger.
-- **The drain** (`Seal.Tools.Exec.Proc`, new `drainCharsBounded :: Int ->
-  Handle -> IO (Text, Int)`): reads chunks to EOF; counts **code points**
+- **The drain** (`Seal.Tools.Exec.Proc`, new `drainCharsBounded :: IORef
+  (Text, Int) -> Int -> Handle -> IO ()`): reads chunks to EOF; counts **code points**
   (decode each chunk leniently; a multi-byte character split across a chunk
   boundary is carried over, not counted twice); keeps the first N code
   points; **discards leading whitespace before keeping** (so a program that
