@@ -182,11 +182,22 @@ If you stop working an issue, **unassign yourself** (`gh issue edit <NN>
 
 ## Development environment
 
-Everything runs through the **Nix flake dev shell** — you do not install GHC,
-cabal, or `hlint` yourself.
+There are two ways to get the toolchain.
 
-The `Makefile` wraps the common tasks so you don't have to type the
-`nix develop --command …` prefix; run `make` to list targets:
+**With Nix** (the reproducible path): `nix develop --command make check` runs
+the whole gate inside the flake's dev shell in one non-interactive command —
+the form CI uses. `make shell` enters the same shell interactively when you
+want a prompt.
+
+**Without Nix**: `./scripts/setup-dev.sh` installs GHC 9.12, cabal, hlint, Node
+and the runtime tools on macOS (Homebrew) and Ubuntu 24.04 (apt + GHCup + the
+Node tarball). It prints the `export PATH=…` lines to add — apply those, or
+open a new shell — and then any target works. What it installs is the tool
+table below; `ollama` and `agent-browser` are opt-in `--with` extras (on Ubuntu
+`ollama` is a note, not an install), and `codegraph`, `engram` and
+`age-plugin-yubikey` are **not** installed by it.
+
+The `Makefile` wraps the common tasks; run `make` to list targets:
 
 ```bash
 make            # list available targets
@@ -206,11 +217,17 @@ make shell      # drop into an interactive dev shell
 Each target is just a thin wrapper; the equivalent raw commands are:
 
 ```bash
-nix develop                                   # enter the dev shell
-nix develop --command cabal build all         # build (-Werror clean)
-nix develop --command cabal test              # run the test suite
-nix develop --command hlint src/ test/        # lint (must report: No hints)
+nix develop --command make check              # the whole gate, non-interactively
+nix develop                                   # or enter the dev shell (a prompt)
+cabal build all                               # build (-Werror clean)
+cabal test                                    # run the test suite
+hlint src/ test/ src-test-harness/            # lint (must report: No hints)
 ```
+
+(With Nix, prefix each bare command with `nix develop --command`; inside the
+shell the bare command is the same thing. **CI uses Nix directly** — `nix
+build` and `nix develop --command …` in `.github/workflows/gate.yml` — not the
+Makefile.)
 
 Some features shell out to the [`age`](https://age-encryption.org) binary;
 `age` and `age-keygen` are provided by the dev shell. Tests that need a real
@@ -220,8 +237,10 @@ without them.
 The dev shell provides every external binary Seal invokes — `age` /
 `age-keygen` / `age-plugin-yubikey`, `rg`, `git`, `gh`, `ssh`, `rsync`, `tmux`,
 `ollama`, `curl`, `jq`, `sqlite`, `openssl`, `qrencode`, `node`/`npm`, and the
-agent-facing `agent-browser`, `codegraph` and `engram`. Two of those are not
-stock nixpkgs packages and are built by `nix/`:
+agent-facing `agent-browser`, `codegraph` and `engram`. The setup script
+installs the same table on macOS and Ubuntu 24.04 (see above for how it
+differs: `--with` extras, the Ubuntu `ollama` note, and the three it does not
+install). Two of those are not stock nixpkgs packages and are built by `nix/`:
 
 * `codegraph` — the Haskell-capable fork. This matters: upstream cannot parse
   `.hs` at all, so `make codegraph-sigs` would silently return nothing.
@@ -360,11 +379,11 @@ provider keys, chat handles, `~/.seal/` paths.
 1. **Branch from `main`.** One logical change per PR; keep it reviewable.
 2. **Green before review.** `make check` covers the build (`-Werror`), the
    Haskell suite, `hlint` → `No hints`, and the frontend suite (version-pin
-   check, oxlint, unit tests). CI runs that gate via Nix on Linux and macOS,
-   and on Linux also the in-browser component tests, the browser tests
-   (`make e2e`) and the screenshot check (`npm run test:visual`, which must
-   leave `frontend/e2e/visual/differences.md` unchanged); a PR cannot merge
-   red.
+   check, oxlint, unit tests). CI runs the same gate through Nix on Linux and
+   macOS (`nix build` plus a Nix check derivation, not `make`), and on Linux
+   also the in-browser component tests, the browser tests (`make e2e`) and the
+   screenshot check (`npm run test:visual`, which must leave
+   `frontend/e2e/visual/differences.md` unchanged); a PR cannot merge red.
 3. **Include tests** for new behavior, and reference the issue you're closing
    (`Closes #NN`).
 4. **Never** use `git commit --no-verify` or skip CI gates.

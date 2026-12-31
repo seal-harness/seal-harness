@@ -11,7 +11,7 @@
     "test": "node scripts/check-pins.mjs && npm run lint && vitest run --project core --project ui",
     "test:watch": "vitest",
     "coverage": "vitest run --project core --project ui --coverage",
-    "test:e2e": "npm run build && playwright test",
+    "test:e2e": "npm run build && npm run check:browsers && playwright test",
     "check:browsers": "node scripts/check-browsers.mjs",
     "test:browser": "vitest run --project browser",
     "test:visual": "vite build && node scripts/write-manifest.mjs && playwright test -c playwright.visual.config.ts",

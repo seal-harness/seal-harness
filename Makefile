@@ -1,12 +1,13 @@
 # Developer task runner for seal-harness.
 #
-# Every recipe runs inside the Nix dev shell (`nix develop --command ...`), so
-# you do NOT need cabal, ghc, hlint, or age installed on your host — only Nix.
+# Every recipe runs the tools on your PATH — cabal, ghc, hlint, node and the
+# rest. Install them yourself (`scripts/setup-dev.sh` does it), or run the
+# target inside the Nix dev shell:
+#
+#   nix develop --command make check     # one non-interactive command (CI's path)
+#   make shell                           # or a prompt to run targets from
+#
 # Run `make` (or `make help`) to list the available targets.
-
-# Run a command inside the project's Nix dev shell, unless make already runs
-# in it (entering the shell again costs seconds after every source edit).
-NIX := $(if $(IN_NIX_SHELL),,nix develop --command)
 
 # Extra arguments for `make run`, e.g. `make run ARGS="--help"`.
 ARGS ?=
@@ -20,16 +21,16 @@ help: ## List the available targets
 		| awk 'BEGIN {FS = ":.*?## "} {printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}'
 
 build: frontend-build ## Build the library and executable (-Werror)
-	$(NIX) cabal build all
+	cabal build all
  
 frontend-build: frontend-install ## Build the web UI (the build also writes its sentinel manifest)
-	$(NIX) npm --prefix frontend run build
+	npm --prefix frontend run build
 
 test: ## Run the test suite
-	$(NIX) cabal test
+	cabal test
 
 lint: ## Run hlint over src/, test/ and src-test-harness/ (must report: No hints)
-	$(NIX) hlint src/ test/ src-test-harness/
+	hlint src/ test/ src-test-harness/
 
 check-agents: ## Verify start/agents copies match their canonical agent.md (ignoring frontmatter)
 	@baseline=.agents/agent-drift-baseline; \
@@ -63,10 +64,10 @@ check-agents: ## Verify start/agents copies match their canonical agent.md (igno
 check: build test lint frontend-test check-agents ## Build, test, lint, frontend suite, agent-copy drift — the full local gate
 
 run: ## Run the seal executable; pass flags via ARGS="..." (e.g. make run ARGS="--help")
-	$(NIX) cabal run -v0 seal -- $(ARGS)
+	cabal run -v0 seal -- $(ARGS)
 
 frontend-test: frontend-install ## Run the frontend unit tests (vitest)
-	$(NIX) npm --prefix frontend test
+	npm --prefix frontend test
 
 # The hardened build: no local untrusted executor in the artifact, and
 # allow_localhost = true is refused at boot. Done-when 15 says `make check`
@@ -79,20 +80,20 @@ frontend-test: frontend-install ## Run the frontend unit tests (vitest)
 # Uses its own builddir: GHC's recompilation checker would otherwise
 # invalidate every module each time the flag alternates.
 hardened: ## Build and test with -f remote-only-untrusted (the hardened gate)
-	$(NIX) cabal build all -f remote-only-untrusted --builddir=dist-hardened
-	$(NIX) cabal test     -f remote-only-untrusted --builddir=dist-hardened
+	cabal build all -f remote-only-untrusted --builddir=dist-hardened
+	cabal test     -f remote-only-untrusted --builddir=dist-hardened
 
 coverage: frontend-install ## Measure coverage: the frontend's is gated (vitest.config.ts), Haskell's HPC is reported only
-	$(NIX) npm --prefix frontend run coverage
-	$(NIX) cabal test --enable-coverage
+	npm --prefix frontend run coverage
+	cabal test --enable-coverage
 
 frontend-install: frontend/node_modules/.package-lock.json ## Install frontend npm dependencies from the lock file
 
 frontend/node_modules/.package-lock.json: frontend/package-lock.json
-	$(NIX) npm --prefix frontend ci --ignore-scripts
+	npm --prefix frontend ci --ignore-scripts
 
 e2e: frontend-install ## Run the browser tests: fresh gateway home, passkey setup, then the app
-	$(NIX) npm --prefix frontend run test:e2e
+	npm --prefix frontend run test:e2e
 
 # The dev gateway gets a fresh home, apart from your real ~/.seal, so setup
 # runs from scratch. It survives restarts and is removed when make exits.
@@ -100,25 +101,25 @@ dev-backend: ## Run the gateway from GHCi with a fresh home; it reloads and rest
 	@home=$$(mktemp -d -t seal-dev-XXXXXX); \
 	trap 'rm -rf "$$home"' EXIT INT TERM; \
 	echo "dev gateway home: $$home"; \
-	$(NIX) ghcid --command "cabal repl lib:seal-harness" \
+	ghcid --command "cabal repl lib:seal-harness" \
 	  --test "System.Environment.setEnv \"HOME\" \"$$home\" >> System.Environment.withArgs [\"serve\"] Seal.AppMain.appMain"
 
 dev-frontend: frontend-install ## Run the web UI with hot reload, forwarding /api to the gateway (SEAL_ORIGIN=<your gateway address>)
-	$(NIX) npm --prefix frontend run dev -- --port 5173 --strictPort
+	npm --prefix frontend run dev -- --port 5173 --strictPort
 
 serve: frontend-build ## Rebuild the frontend, then launch the seal gateway and web server (pass flags via ARGS, e.g. make serve ARGS="--yolo")
-	$(NIX) cabal run -v0 seal -- serve --static-dir frontend/dist $(ARGS)
+	cabal run -v0 seal -- serve --static-dir frontend/dist $(ARGS)
 
 tui: ## Launch the interactive terminal UI (equivalent to `seal tui`)
-	$(NIX) cabal run -v0 seal -- tui
+	cabal run -v0 seal -- tui
 
 ghci: ## Open a GHCi session on the library
-	$(NIX) cabal repl
+	cabal repl
 
 clean: ## Remove build artifacts (dist-newstyle)
-	$(NIX) cabal clean
+	cabal clean
 
-shell: ## Enter an interactive Nix dev shell
+shell: ## Enter an interactive Nix dev shell (then run any other target inside it)
 	nix develop
 
 dist: ## Build the portable release artifact (bin/seal + any bundled libs)

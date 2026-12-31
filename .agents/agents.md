@@ -135,9 +135,12 @@ orchestration pipeline is followed regardless of which skill initiated the work.
 
 ## Development
 
-Everything runs through the **Nix flake dev shell** — never install GHC,
-cabal, or hlint yourself. Use the Makefile wrappers (all run inside
-`nix develop`; `direnv` users: `echo "use flake" > .envrc && direnv allow`):
+Two ways to get the toolchain: **with Nix**, `nix develop --command make check`
+runs any target inside the flake's dev shell in one non-interactive command
+(the form CI and agents use); **without Nix**, `./scripts/setup-dev.sh`
+installs GHC 9.12, cabal, hlint, Node and the runtime tools on macOS and
+Ubuntu 24.04 and prints the `export PATH=…` lines to add. Then run any Makefile
+target:
 
 ```bash
 make build    # cabal build all (-Werror clean)
@@ -149,13 +152,16 @@ make tui      # interactive TUI
 make e2e      # browser tests against real gateways (Playwright)
 make coverage # coverage: the frontend's is gated, Haskell's is reported
 make dev-backend   # gateway from GHCi with a fresh home, restarts on save
+                   # (needs ghcid — optional; Homebrew on macOS, cabal on Ubuntu)
 make dev-frontend  # web UI with hot reload (SEAL_ORIGIN=<gateway address>)
 ```
 
-CI runs more than `make check`; on Linux also the in-browser component tests
-(`npm run test:browser`), the browser tests (`make e2e`) and the screenshot
-check (`npm run test:visual`, approve changes with `npm run visual:approve`);
-see `.github/workflows/gate.yml`.
+**CI uses Nix directly** (`nix build`, `nix develop --command …` in
+`.github/workflows/gate.yml`), not the Makefile. CI runs more than `make check`;
+on Linux also the in-browser component tests (`npm run test:browser`), the
+browser tests (`make e2e`) and the screenshot check (`npm run test:visual`,
+approve changes with `npm run visual:approve`); see
+`.github/workflows/gate.yml`.
 
 **SIGPIPE pitfall:** never pipe Haskell binaries (`cabal`, `hlint`, `ghcid`)
 through `head`/`tail`. The RTS sets `SIGPIPE` to `SIG_IGN`, so the writer
@@ -163,8 +169,10 @@ hangs in its exception handler instead of dying and the command appears to
 hang forever. Redirect to a file, then page through the file:
 
 ```bash
-nix develop --command cabal test >test.log 2>&1; head -80 test.log
+cabal test >test.log 2>&1; head -80 test.log
 ```
+
+(With Nix: `nix develop --command` prefix.)
 
 (`make`, `rg`, `git` are unaffected — they use the default SIGPIPE handler.)
 

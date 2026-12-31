@@ -252,6 +252,8 @@ import qualified Seal.SourceControl.AgentRegistrySpec
 import qualified Seal.TestHelpers.SshAgentGuardSpec
 import qualified Seal.TestHelpers.ArbitraryGuardSpec
 import qualified Seal.Scripts.InstallScriptSpec
+import qualified Seal.Scripts.MakefileSpec
+import qualified Seal.Scripts.SetupDevSpec
 import qualified Seal.SourceControl.CloneSpec
 import qualified Seal.SourceControl.AccessCheckSpec
 import qualified Seal.SourceControl.RefAdvertSpec
@@ -596,6 +598,8 @@ specs = do
   Seal.TestHelpers.SshAgentGuardSpec.spec
   Seal.TestHelpers.ArbitraryGuardSpec.spec
   Seal.Scripts.InstallScriptSpec.spec
+  Seal.Scripts.MakefileSpec.spec
+  Seal.Scripts.SetupDevSpec.spec
   Seal.SourceControl.CloneSpec.spec
   Seal.SourceControl.AccessCheckSpec.spec
   Seal.SourceControl.RefAdvertSpec.spec

@@ -874,6 +874,8 @@ test-suite tests
         Seal.TestHelpers.SshAgentGuard
         Seal.TestHelpers.SshAgentGuardSpec
         Seal.Scripts.InstallScriptSpec
+        Seal.Scripts.MakefileSpec
+        Seal.Scripts.SetupDevSpec
         Seal.TestHelpers.TimingFormatter
         Seal.TestHelpers.SourceTree
         Seal.TestHelpers.FixtureRepo
