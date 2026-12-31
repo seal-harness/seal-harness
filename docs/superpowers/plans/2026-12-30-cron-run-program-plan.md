@@ -1,13 +1,13 @@
 # Implementation plan — a schedule that runs a program
 
 <!-- requirements: docs/superpowers/requirements/2026-12-30-cron-run-program-requirements.md (frozen 2026-12-30) -->
-<!-- design: docs/superpowers/specs/2026-12-30-cron-run-program-design.md (rev 5, design gate PASSED) -->
+<!-- design: docs/superpowers/specs/2026-12-30-cron-run-program-design.md (rev 6, design gate PASSED) -->
 <!-- branch: feat/cron-run-program -->
-<!-- drafted: 2026-12-30 (rev 2 — plan gate round 1 triage applied) -->
+<!-- drafted: 2026-12-30 (rev 3 — plan gate rounds 1-2 triage applied) -->
 
 ## Gate status
 
-**Design review gate: PASSED 2026-12-31** on design rev 5 (rounds 1–3 →
+**Design review gate: PASSED 2026-12-31** on design rev 5 (rev 6 pins the drain signature only) (rounds 1–3 →
 findings fixed; round 4 → architect APPROVED, security APPROVED).
 
 **Operator sign-off: 2026-12-31, "defaults"** — the three open items in design
@@ -18,9 +18,32 @@ autonomy, stdout git-committed into `~/.seal/config`, an allow-list entry
 letting an agent compose argv/workdir/cadence for that binary; (3) the form
 hint naming the allow-list is **declined**.
 
-**Plan review gate**: round 1 — feasibility FAIL, completeness FAIL, scope FAIL.
-Every finding is triaged in the section below and applied in rev 2. Round 2
+**Plan review gate**: round 1 — feasibility FAIL, completeness FAIL, scope
+FAIL (triaged below, rev 2). Round 2 — **scope PASS**, feasibility FAIL (1
+blocker), completeness FAIL (3 blockers) → triaged below, rev 3; round 3
 re-runs all three reviewers on fresh instances.
+
+**Recorded operator sign-off (design §6) — all items, defaults taken
+2026-12-31 ("defaults")**: item 1 `[cron] allowed_programs` accepted as
+designed (fail-closed); item 2 the three accepted facts (program output as a
+cron session's first message under gateway autonomy; stdout git-committed into
+`~/.seal/config`; an allow-list entry lets an agent compose argv/workdir/
+cadence for that binary); item 3 the form hint naming the allow-list
+**declined**; **item 4 the `cjLastFire`/`cjRunCount`-on-`Left` divergence
+accepted** (program jobs advance on a failed fire, message jobs keep today's
+no-advance behaviour — the fix for the re-fire-every-tick pathology); **item 5
+the empty-state sentence as frozen** (the message-schedule reading drops "Each
+run opens its own session.").
+
+## Plan-gate triage (rev 2 → rev 3)
+
+| # | Finding | Reviewer | Rev 3 change |
+|---|---|---|---|
+| 1 | WU-1 leaves the tree red: `src/Seal/Cron/Scheduler.hs:153-159` constructs `CronRun` with all six fields (`-Wmissing-fields` under `-Werror`), and WU-1's scope omits `Scheduler.hs` | Feasibility r2 (1) | WU-1 file scope **gains `src/Seal/Cron/Scheduler.hs`** (the `pendingRun` construction only: `crOutput = Nothing, crOutputChars = Nothing`); DoD 5 names it |
+| 2 | WU-1's `NewCronJob` refactor leaves `handleCreate`'s `"create requires {prompt:string}"` arm (`Ops/Cron.hs:93`) unowned | Completeness r2 | WU-1 DoD 4: `handleCreate` builds `NewCronJob` from today's fields (the prompt arm stays, message jobs only); the arm's program branch is **WU-6 DoD 1** (the three arms named) |
+| 3 | Two design deviations (§6 items 4 and 5) not in the plan's recorded sign-off list | Completeness r2, Scope r2 (CONSTRAINT CORRECTION) | the "Recorded operator sign-off" block above lists all five items |
+| 4 | line drift: `createJob` call at `Ops/Cron.hs:103` (not `:100`); `CaCreate` arm `248-257`; plan says design "rev 5" | Feasibility r2 minor | corrected in WU-1 and WU-6 |
+
 
 ## Plan-gate triage (rev 1 → rev 2)
 
@@ -146,7 +169,10 @@ leaves the tree compiling and its own tests green.**
    (message text or the program schedule's optional message). **`createJob`
    takes a `NewCronJob` record in this WU** (not WU-6), so every positional
    caller is fixed in the one WU that changes `CronJob`: `OperationsSpec`
-   (~35 calls), `BroadcastSpec.hs:221,228`, `Ops/Cron.hs:100`, `API.hs:1260`.
+   (~35 calls), `BroadcastSpec.hs:221,228`, `Ops/Cron.hs:103`, `API.hs:1260`.
+   **`handleCreate`** (`Ops/Cron.hs:93-103`) builds `NewCronJob` from today's
+   fields; its `"create requires {prompt:string}"` arm stays message-only in
+   this WU — the program branch is WU-6 DoD 1.
    `validateJob` is a thin whole-job wrapper over today's rules in this WU
    (the program rules arrive with the fields in WU-6).
 5. The `CronJob`-construction call sites compile: `Ops/Cron.hs` (`renderJob`),
@@ -156,13 +182,17 @@ leaves the tree compiling and its own tests green.**
    `StoreSpec.hs:31`, `SchedulerSpec.hs:37`, `OperationsSpec.hs` (`cjPrompt`
    assertions), `ApiPreambleSpec.hs:235,243`, `BroadcastSpec.hs:221,228`.
    (`CronSpec.hs:214` and `BroadcastSpec.hs:233` are `CronFireDelegate`
-   lambdas, not `CronJob` constructions → WU-6.)
+   lambdas, not `CronJob` constructions → WU-6.) **`CronRun` is constructed
+   in `src/Seal/Cron/Scheduler.hs:153-159`** (`pendingRun`): WU-1 adds
+   `crOutput = Nothing, crOutputChars = Nothing` there (the only `CronRun`
+   construction in `src/`), else `-Wmissing-fields` fails the build.
 6. A new message job's behaviour is unchanged: `OperationsSpec` +
    `CronSpec` message cases pass untouched (same assertions, `prompt` field).
 
 **File scope**
 - `src/Seal/Cron/Types.hs`
 - `src/Seal/Cron/Operations.hs`
+- `src/Seal/Cron/Scheduler.hs` (`pendingRun` construction only)
 - `src/Seal/ISA/Ops/Cron.hs`
 - `src/Seal/Gateway/API.hs`
 - `src/Seal/Command/Serve.hs`
@@ -354,9 +384,9 @@ leaves the tree compiling and its own tests green.**
 1. `Seal.ISA.Ops.Cron`: `CronFireOutcome (CronSessionStarted !SessionId |
    CronProgramStarted)`, `CronFireDelegate = CronJob -> UTCTime -> IO
    (Either Text CronFireOutcome)`; the `CRON_MANAGE` schema gains `kind`,
-   `program`, `args`, `workdir`, `message_after`; **`authorizeCronManage`'s
-   two arms** (`Ops/Cron.hs:248-258` `CaCreate` and `:262-263` `CaUpdate`'s
-   `hasField`) accept a program-only create/update; `renderJob` renders the
+   `program`, `args`, `workdir`, `message_after`; **`authorizeCronManage`'s two arms** and `handleCreate`'s third arm
+   (`Ops/Cron.hs:248-257` `CaCreate`, `:262-263` `CaUpdate`'s `hasField`,
+   `:93-95` `handleCreate`'s prompt arm) accept a program-only create/update; `renderJob` renders the
    program lines for a program job and leaves a message job byte-identical;
    `handleList` adds `— runs a program` for program rows and a `kinds` map in
    its JSON; `handleTrigger` routes a **program** job through the guarded
