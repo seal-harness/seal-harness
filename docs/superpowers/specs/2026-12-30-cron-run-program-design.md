@@ -1,9 +1,9 @@
-# A schedule that runs a program — Design (rev 4)
+# A schedule that runs a program — Design (rev 5)
 
-**Date**: 2026-12-30 (rev 4: 2026-12-31, after design review round 3)
+**Date**: 2026-12-30 (rev 5: 2026-12-31, review closed)
 **Requirements**: `docs/superpowers/requirements/2026-12-30-cron-run-program-requirements.md` (frozen 2026-12-30)
 **Branch**: `feat/cron-run-program`
-**Status**: round-3 findings addressed (architect APPROVED rev 3; security one blocker, fixed here); awaiting re-review.
+**Status**: **design review gate closed** — round 4: architect APPROVED, security APPROVED; rev 5 applies their non-blocking notes only.
 **Prior art**: Hermes Agent (the only one of three harnesses surveyed with a
 non-agent cron job — `no_agent=True` + `script` path, stdout is the output,
 empty stdout = silent success, mandatory timeout). OpenClaw's cron payload is
@@ -13,7 +13,18 @@ a closed `systemEvent | agentTurn` union; OpenCode has no scheduler.
 > is fixed by the requirements document; this design says how it is built and
 > what bounds it.
 
+### What changed in rev 5 (round-4 confirmation; both approved)
+
+Rev 4 was approved by both reviewers. Rev 5 applies only their non-blocking notes:
+the `rdResolve` field comment no longer pins two predicates to one field (step 1
+uses `doesFileExist`, step 4 `doesDirectoryExist`, and the workdir is resolved
+**before** the program so a `./…` program joins a known directory); the stale
+counts are fixed ("three warnings", "three facts"); and the `rdOnFailed`
+sentence notes the gate-refusal source reaches the same `checkAutoDisable`
+through `fireNow`.
+
 ### What changed in rev 4 (review round 3)
+
 
 | # | Finding | Fix in this revision |
 |---|---|---|
@@ -24,6 +35,7 @@ a closed `systemEvent | agentTurn` union; OpenCode has no scheduler.
 | A3-Q1 | one-shot + a failed fire | D4: a one-shot switches off after its first **started** run only (today's behaviour); a fire refused at the gate stays enabled and re-fires — stated |
 | A3-Q2 | workdir "existing directory" not in `rdResolve`'s contract | D5: `rdResolve` is `doesFileExist` for the program, `doesDirectoryExist` for the workdir |
 | S3-sugg | `pathInside` regression; stderr drain wording; program must be a file; duplicate §6 numbering; relative-join | D9 assertion; D3 chunk wording; D5 step 1 requires an existing file; §6 renumbered; D7 shape says the runner's relative join is authoritative |
+| A4/A4-sec | rev-4 non-blocking notes | rev 5: workdir resolved before the program (a `./…` program joins a known directory); `rdResolve` comment split by call site; counts fixed to three |
 
 ### What changed in rev 3 (review round 2)
 
@@ -201,7 +213,7 @@ allowed_programs = ["/Users/zoe/bin/check-mail", "~/bin/rotate-logs"]
   prefix test is not enough: `~/x/../.seal/keys` is not a prefix match but
   the kernel resolves it into the Seal home when it becomes the child's
   cwd.
-- **The `[cron]` comment in `security.toml` carries two warnings** the
+- **The `[cron]` comment in `security.toml` carries three warnings** the
   operator reads once, at the place the decision is made: (a) listing an
   interpreter or shell (`sh`, `python3`, `awk`) grants unattended code
   execution on a timer with the operator's privileges — the requirements'
@@ -226,7 +238,7 @@ allowed_programs = ["/Users/zoe/bin/check-mail", "~/bin/rotate-logs"]
   `sampleSecurityConfig` — that sample gains the `scCron` field, and the
   commented-header list gains `# [cron]`.
 - **Sign-off needed (flagged, §6)**: the name and shape of this new
-  human-edited surface, and the two warnings above.
+  human-edited surface, and the three warnings above.
 
 ### D3 — Where the program runs, and through which seam
 
@@ -390,7 +402,7 @@ data RunnerDeps = RunnerDeps
   , rdSealHome  :: !FilePath                   -- ^ refusal root (D2)
   , rdPathEnv   :: ![FilePath]                 -- ^ the PATH to search
   , rdLimitSecs :: !Int                        -- ^ from ToolTimeoutConfig
-  , rdResolve   :: !(FilePath -> IO (Maybe FilePath))   -- ^ doesFileExist (program) or doesDirectoryExist (workdir), then canonicalize
+  , rdResolve   :: !(FilePath -> IO (Maybe FilePath))   -- ^ canonicalize, when it exists; step 1 also requires doesFileExist, step 4 doesDirectoryExist
   , rdRun       :: !(ProgramSpec -> IO (Either Text ProgramOutcome))  -- ^ local executor
   , rdWriteRun  :: !(CronJobId -> (CronRun -> CronRun) -> IO ())       -- ^ csUpdateRun
   , rdAnnounce  :: !(IO ())                    -- ^ ChangedSchedules broadcast
@@ -402,18 +414,19 @@ data RunnerDeps = RunnerDeps
 
 **Program start** (`startProgram :: RunnerDeps -> CronJob -> UTCTime -> IO
 (Either Text ())`), synchronous, before any fork. Every refusal is a `Left`
-— there is one channel, so nothing can be half-started:
+— there is one channel, so nothing can be half-started. **The workdir is
+resolved first** (step 1), because a `./…`-shaped program is joined to it:
 
-1. resolve the program path (D2): `~/` expand; relative-with-slash join the
-   working directory; bare name search `rdPathEnv`; then `rdResolve`
-   (`doesFileExist` + canonical). missing, or a directory → `Left "not found:
-   <program>"`.
-2. `pathInside rdSealHome canonicalProgram` → `Left "not allowed: <program>"`.
-3. `rdAllowed` membership → `Left "not allowed: <program>"`.
-4. workdir: `Nothing` → `rdHome`; `~/…` expand; `rdResolve` it (canonical);
-   must be an existing directory else `Left "working directory not found:
+1. workdir: `Nothing` → `rdHome`; `~/…` expand; `rdResolve` it (canonical)
+   and require `doesDirectoryExist`, else `Left "working directory not found:
    <dir>"`; `pathInside rdSealHome canonicalWorkdir` → `Left "working
    directory not allowed: <dir>"`.
+2. resolve the program path (D2): `~/` expand; relative-with-slash join the
+   workdir from step 1; bare name search `rdPathEnv`; then `rdResolve` and
+   require `doesFileExist`. missing, or a directory → `Left "not found:
+   <program>"`.
+3. `pathInside rdSealHome canonicalProgram` → `Left "not allowed: <program>"`.
+4. `rdAllowed` membership → `Left "not allowed: <program>"`.
 5. `splitProgramArgs` → `Left` on a bad word.
 6. `forkIO` the completion; return `Right ()`.
 
@@ -444,7 +457,8 @@ one rule, used by all five failure sources below.
   no-op — §D10), as the requirements say ("as a message schedule's failed
   session is today"). One sentence, five sources; `RunnerSpec` has one case
   per source. `rdOnFailed` is the seam because the runner holds no
-  `CronStore`.
+  `CronStore`; the gate-refusal source reaches the same `checkAutoDisable`
+  from `fireNow`'s `Left` branch instead (D4).
 - The output fields (`crOutput`, `crOutputChars`) are set on **every** run
   where the program ran, whatever the exit — `Nothing` only for a message
   run, or a refusal that never forked. The page shows them only for a
@@ -839,11 +853,11 @@ these are decisions the operator makes, each with a default.*
    first explanation the person sees is `Last output` days later. Accepting
    changes user-facing copy the frozen requirements do not contain.
 2. **Sign-off on the gate surface and the new injection risk (CTO round 1,
-   Security round 2)**: the name and shape of `[cron] allowed_programs` in
-   `security.toml` — a new human-edited security surface that flagged
-   decision 4 assumed would not be needed (the "existing allow-list" is not
-   configured anywhere today, D2) — and, with it, two facts the operator is
-   accepting: (a) a cron session's first message becomes **program output**
+   Security round 2, Security round 3)**: the name and shape of `[cron]
+   allowed_programs` in `security.toml` — a new human-edited security surface
+   that flagged decision 4 assumed would not be needed (the "existing
+   allow-list" is not configured anywhere today, D2) — and, with it, three
+   facts the operator is accepting: (a) a cron session's first message becomes **program output**
    rather than operator-written text, in a session that runs with the
    gateway's autonomy (which under `--yolo`/`Full` skips the confirmation
    gate, and `cronSpawnBlocklist` is not wired — D10); (b) stdout is stored
@@ -853,7 +867,7 @@ these are decisions the operator makes, each with a default.*
    chooses** (`CRON_MANAGE` is Audited; it skips the confirmation gate) — so
    the operator lists programs whose whole argument surface is safe to grant,
    not just programs safe to run.
-   The operator's options: accept both (default), or (structural
+   The operator's options: accept all three (default), or (structural
    mitigation, a separate change) restrict cron-opened sessions' autonomy,
    or frame the composed message as harness data in the transcript.
 3. **Text not in the requirements, recorded for the PR body / CHANGELOG**:
