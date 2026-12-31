@@ -30,6 +30,7 @@ module Seal.Tools.Exec.UIO
   , uioSearchFiles
   , uioBinExecEnv
   , uioBinExecGitEnv
+  , uioProgramRun
   , uioLiftIO
   , uioUntrustedIO
   , uioOutputSink
@@ -46,9 +47,11 @@ module Seal.Tools.Exec.UIO
   , resolveToken
   , UntrustedErr (..)
   , renderUntrustedErr
+  , ProgramSpec (..)
   ) where
 
 import Seal.Tools.Exec.Capture
   ( CaptureOutput (..), CaptureResult (..), CaptureSpec (..), ExecOutput (..)
   , emptyCaptureResult, noCapture, parseCaptureOutput, renderCapture, resolveToken )
+import Seal.Tools.Exec.UntrustedIO (ProgramSpec (..))
 import Seal.Tools.Exec.UIO.Internal

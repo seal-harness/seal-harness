@@ -33,16 +33,19 @@ module Seal.Tools.Exec.Proc
   , readBoundedMaybe
   , readBoundedBytesMaybe
   , readToSink
+  , drainCharsBounded
+  , drainCharsBoundedTo
   ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, bracket, catch, try)
 import Data.ByteString qualified as BS
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error qualified as TEE
+import Data.Char (isSpace)
 import System.IO (Handle, hClose, hIsEOF)
 import System.Process
   ( CreateProcess (..), ProcessHandle, createProcess, getProcessExitCode )
@@ -280,3 +283,65 @@ readToSink (Just sink) (Just h) maxBytes = go [] 0 False
           let room = maxBytes - total
               kept = [BS.take room chunk | room > 0]
           go (kept <> chunks) (total + BS.length chunk) True
+
+-- | Drain a handle to end of file, keeping at most @maxChars@ code points
+-- and counting every code point that was printed.
+--
+-- This is the cron program runner's stdout drain (design D3). What makes it
+-- different from 'readBounded':
+--
+--   * It counts CODE POINTS, not bytes, and counts them correctly when a
+--     multi-byte character straddles a chunk boundary (the streaming decoder
+--     carries the partial sequence over to the next chunk).
+--   * It NEVER closes the pipe: the child is not killed by its own output
+--     (SIGPIPE), however much it prints. Memory is O(maxChars); time is
+--     bounded by the caller's timeout.
+--   * It drops leading whitespace before keeping anything, so a program
+--     that prints a screen of spaces before its text still reports the text
+--     — while the running total stays the true count (5,000 spaces then
+--     @hi@ reports @hi@ and 5,002).
+--   * It writes the kept prefix and the running count into the 'IORef' as it
+--     goes, so the timeout arm can read the partial output after cancelling
+--     the run instead of losing it.
+drainCharsBounded :: IORef (Text, Int) -> Int -> Handle -> IO ()
+drainCharsBounded = drainCharsBoundedTo Nothing
+
+-- | 'drainCharsBounded' with an optional output sink: each raw chunk is also
+-- handed to the sink (when one is given), so a cron program's output reaches
+-- the call's output log like any other tool's, while the bounded prefix and
+-- the count are still what the run record gets.
+drainCharsBoundedTo :: Maybe OutputSink -> IORef (Text, Int) -> Int -> Handle -> IO ()
+drainCharsBoundedTo mSink ref maxChars h =
+    go (TE.streamDecodeUtf8With TEE.lenientDecode BS.empty) "" 0 True
+  where
+    go dec kept total leading = do
+      chunk <- BS.hGetSome h 32768
+      mapM_ (`sinkWrite` chunk) mSink
+      let (txt, dec') = if BS.null chunk
+                          then (fst (stepDecode dec BS.empty), dec)
+                          else stepDecode dec chunk
+          (kept', total', leading') = absorb kept total leading txt
+      -- Write the running state AFTER the chunk is folded in, so a timeout
+      -- cancelling this thread still leaves the last complete chunk visible.
+      writeIORef ref (kept', total')
+      if BS.null chunk
+        then pure ()
+        else go dec' kept' total' leading'
+    absorb kept total leading txt = case leading of
+      True ->
+        let trimmed = T.dropWhile isSpace txt
+            total' = total + T.length txt
+        in if T.null trimmed
+             then (kept, total', True)
+             else (appendLimited kept trimmed, total', False)
+      False -> (appendLimited kept txt, total + T.length txt, False)
+    appendLimited kept txt =
+      let room = maxChars - T.length kept
+      in if room <= 0 then kept else kept <> T.take room txt
+
+-- | One decode step: the text the streaming decoder can commit now, and the
+-- decoder state to carry into the next chunk.
+stepDecode :: TE.Decoding -> BS.ByteString -> (Text, TE.Decoding)
+stepDecode d bs = case d of
+  TE.Some _ _ k -> case k bs of
+    d'@(TE.Some t' _ _) -> (t', d')

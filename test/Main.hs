@@ -72,6 +72,7 @@ import qualified Seal.Tools.Exec.UntrustedSpec
 import qualified Seal.Tools.Exec.UntrustedIORemoteSpec
 import qualified Seal.Tools.Exec.UntrustedIOUploadSpec
 import qualified Seal.Tools.Exec.LocalSpec
+import qualified Seal.Tools.Exec.ProgramRunSpec
 import qualified Seal.Tools.Exec.HardenedBuildSpec
 import qualified Seal.Tools.Exec.ExecErrorMappingSpec
 import qualified Seal.Tools.Exec.SelfKeyGuardSpec
@@ -414,6 +415,7 @@ specs = do
   Seal.Tools.Exec.UntrustedIORemoteSpec.spec
   Seal.Tools.Exec.UntrustedIOUploadSpec.spec
   Seal.Tools.Exec.LocalSpec.spec
+  Seal.Tools.Exec.ProgramRunSpec.spec
   Seal.Tools.Exec.HardenedBuildSpec.spec
   Seal.Tools.Exec.ExecErrorMappingSpec.spec
   Seal.Tools.Exec.SelfKeyGuardSpec.spec

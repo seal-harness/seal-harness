@@ -833,6 +833,7 @@ test-suite tests
          Seal.Web.UrlSafetySpec
          Seal.Config.WorkdirSpec
          Seal.Tools.Exec.LocalSpec
+         Seal.Tools.Exec.ProgramRunSpec
          Seal.Tools.Exec.HardenedBuildSpec
          Seal.Tools.Exec.ExecErrorMappingSpec
          Seal.Tools.Exec.SelfKeyGuardSpec
