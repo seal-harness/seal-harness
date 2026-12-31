@@ -58,6 +58,7 @@ import qualified Seal.Session.MetaSpec
 import qualified Seal.Session.AgentMetaCacheSpec
 import qualified Seal.Session.ExecCacheSpec
 import qualified Seal.Session.MarkSpec
+import qualified Seal.Session.TitleSpec
 import qualified Seal.Session.StoreSpec
 import qualified Seal.Session.SearchSpec
 import qualified Seal.Session.LogSpec
@@ -144,6 +145,7 @@ import qualified Seal.ISA.Ops.MachineSpec
 import qualified Seal.ISA.Ops.MachineSchemaSpec
 import qualified Seal.ISA.Ops.MachinePromptSpec
 import qualified Seal.Gateway.MachineDisplaySpec
+import qualified Seal.Gateway.SessionJsonSpec
 import qualified Seal.ISA.DispatchMachineSpec
 import qualified Seal.Config.SecuritySpec
 import qualified Seal.Config.SecurityAccessControlSpec
@@ -242,6 +244,7 @@ import qualified Seal.ISA.Ops.SessionSpec
 import qualified Seal.ISA.Ops.Session.SearchFilterSpec
 import qualified Seal.ISA.Ops.Session.Wu5Spec
 import qualified Seal.ISA.Ops.Session.Wu6Spec
+import qualified Seal.ISA.Ops.Session.OwnTitleSpec
 import qualified Seal.ISA.Ops.RegistrySpec
 import qualified Seal.SourceControl.RepoSpec
 import qualified Seal.SourceControl.RegistrySpec
@@ -401,6 +404,7 @@ specs = do
   Seal.Session.AgentMetaCacheSpec.spec
   Seal.Session.ExecCacheSpec.spec
   Seal.Session.MarkSpec.spec
+  Seal.Session.TitleSpec.spec
   Seal.Session.StoreSpec.spec
   Seal.Session.SearchSpec.spec
   Seal.Session.LogSpec.spec
@@ -485,6 +489,7 @@ specs = do
   Seal.ISA.Ops.MachineSchemaSpec.spec
   Seal.ISA.Ops.MachinePromptSpec.spec
   Seal.Gateway.MachineDisplaySpec.spec
+  Seal.Gateway.SessionJsonSpec.spec
   Seal.ISA.DispatchMachineSpec.spec
   Seal.Config.MigrateSpec.spec
   Seal.Config.MachinesSpec.spec
@@ -585,6 +590,7 @@ specs = do
   Seal.ISA.Ops.Session.SearchFilterSpec.spec
   Seal.ISA.Ops.Session.Wu5Spec.spec
   Seal.ISA.Ops.Session.Wu6Spec.spec
+  Seal.ISA.Ops.Session.OwnTitleSpec.spec
   Seal.ISA.Ops.RegistrySpec.spec
   Seal.SourceControl.RepoSpec.spec
   Seal.SourceControl.RegistrySpec.spec

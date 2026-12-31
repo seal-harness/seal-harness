@@ -248,6 +248,11 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   // Why the last mark change did not happen. Text only: the requirements ask
   // that the person be told, and retrying is choosing the mark again.
   const [notice, setNotice] = useState<string | null>(null)
+  // Where the list was scrolled to when a mark was chosen. A row moving to
+  // another section is no reason for the rail to move: the position is put back
+  // after the re-render (see the layout effect), and a mark that shortens the
+  // list can only shorten how far it may scroll, never the other way.
+  const keptScroll = useRef<number | null>(null)
   // Created once: the registry is a mutable map, not a value React re-renders.
   const [marks] = useState<MarkRegistry>(() => createMarkRegistry((id) => (m) => setMark(ports, id, m)))
   const root = useRef<HTMLElement>(null)
@@ -269,6 +274,7 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
       // moves. It must move somewhere — the control unmounts with the row, and
       // focus left unpinned falls to `document.body` (design §6.2).
       setFocusIntent({ id, to: mark })
+      keptScroll.current = scroller.current?.scrollTop ?? null
       void marks.set(id, mark).then((state) => {
         if (state.phase === 'refused' || state.phase === 'failed' || state.phase === 'unknown') {
           setFocusIntent(null)
@@ -281,14 +287,29 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   // failure-only. Applied after the re-render, when the destination row exists.
   useLayoutEffect(() => {
     if (!focusIntent || !root.current) return
+    // Focus never scrolls: it follows the row wherever the row went, including
+    // off the visible part of the list (design §6.2), and the list stays put.
+    const options = { preventScroll: true }
     const row = root.current.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(focusIntent.id)}"] .srow-main`)
-    if (row) { row.focus(); setFocusIntent(null); return }
+    if (row) { row.focus(options); setFocusIntent(null); return }
     // The destination section is collapsed, so the row has no box: its heading
     // is the fallback (every heading is a focus target).
     const label = focusIntent.to === 'on_hold' ? 'On hold' : 'Recent'
     const head = [...root.current.querySelectorAll<HTMLElement>('.rail-group')]
       .find((h) => h.textContent?.startsWith(label))
-    if (head) { head.focus(); setFocusIntent(null) }
+    if (head) { head.focus(options); setFocusIntent(null) }
+  })
+  // The mark moved the row and may have moved every row after it, and the
+  // browser may have adjusted the scroll while that happened. Put the list back
+  // where the person left it; a list that got shorter only clamps to its end.
+  useLayoutEffect(() => {
+    const list = scroller.current
+    const kept = keptScroll.current
+    if (!list || kept === null) return
+    keptScroll.current = null
+    const end = Math.max(0, list.scrollHeight - list.clientHeight)
+    const top = Math.min(kept, end)
+    if (list.scrollTop !== top) list.scrollTop = top
   })
   if (!shownLists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
   const g = groupSessions(shownLists, (s) => record.isUnread(s))
