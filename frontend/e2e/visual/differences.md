@@ -37,13 +37,13 @@ Last full run: Linux, chromium 156.0.8078.4. 30 scenes, 30 not approved yet. Eve
 | SetSkills.light | 656,544 of 1,296,000 | 50.7% | reported: not approved yet | `fc5986effef6` |
 | WorkFirstSession.dark | 116,151 of 1,296,000 | 9.0% | reported: dark scene, not approved yet | `920f090d886b` |
 | WorkFirstSession.light | 115,946 of 1,296,000 | 8.9% | reported: not approved yet | `065cb56829a8` |
-| WorkFork.light | 183,480 of 1,296,000 | 14.2% | reported: not approved yet | `e13b4825a8b1` |
-| WorkNarrow.dark | 263,067 of 720,000 | 36.5% | reported: dark scene, not approved yet | `8c6f28941e04` |
-| WorkNarrow.light | 261,482 of 720,000 | 36.3% | reported: not approved yet | `e1292e1ed352` |
-| WorkNarrowList.light | 209,080 of 720,000 | 29.0% | reported: not approved yet | `0a9e88c3956e` |
-| WorkSession.dark | 250,292 of 1,296,000 | 19.3% | reported: dark scene, not approved yet | `ee887fe60585` |
-| WorkSession.light | 247,366 of 1,296,000 | 19.1% | reported: not approved yet | `13e2681f1cbe` |
-| WorkSessionFailed.light | 297,832 of 1,296,000 | 23.0% | reported: not approved yet | `6bf7f8783bb5` |
+| WorkFork.light | 182,892 of 1,296,000 | 14.1% | reported: not approved yet | `4de5a8a06f46` |
+| WorkNarrow.dark | 262,655 of 720,000 | 36.5% | reported: dark scene, not approved yet | `299ff5f6545a` |
+| WorkNarrow.light | 261,106 of 720,000 | 36.3% | reported: not approved yet | `ceb64d580805` |
+| WorkNarrowList.light | 208,116 of 720,000 | 28.9% | reported: not approved yet | `1ea931c69fd0` |
+| WorkSession.dark | 249,704 of 1,296,000 | 19.3% | reported: dark scene, not approved yet | `e5ee5b31ae1a` |
+| WorkSession.light | 246,810 of 1,296,000 | 19.0% | reported: not approved yet | `f92f4dff9470` |
+| WorkSessionFailed.light | 297,502 of 1,296,000 | 23.0% | reported: not approved yet | `bb99a7e719ca` |
 
 ## How to approve a scene
 
