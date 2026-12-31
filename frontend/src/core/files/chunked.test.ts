@@ -158,6 +158,22 @@ it('a manifest the gateway refuses is a failure that names the reason', async ()
   expect(g.d.get()).toMatchObject({ phase: 'failed', canResume: false, message: "Seal doesn't show this location." })
 })
 
+it('a download stopped because the execution machine did not answer can be resumed', async () => {
+  // 502 says the machine was unreachable, not that the file is off limits:
+  // the chunks already held are still good, so trying again carries on.
+  const g = gateway('abcdefghij')
+  let broken = true
+  g.setChunk((i) => {
+    if (i >= 1 && broken) return { status: 502, text: '' }
+    return { status: 200, text: 'abcdefghij'.slice(i * 4, i * 4 + 4) }
+  })
+  await g.d.start('/srv/data.bin')
+  expect(g.d.get()).toMatchObject({ phase: 'failed', done: 4, canResume: true, message: "Seal couldn't reach the execution machine." })
+  broken = false
+  await g.d.resume()
+  expect(await g.saved()).toEqual([{ name: 'data.bin', text: 'abcdefghij' }])
+})
+
 it('the confirm limit is 256 MiB, and only a larger file needs it', () => {
   expect(DOWNLOAD_CONFIRM_BYTES).toBe(256 * 1024 * 1024)
   expect(needsConfirm(DOWNLOAD_CONFIRM_BYTES)).toBe(false)

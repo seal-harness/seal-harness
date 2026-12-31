@@ -3,7 +3,7 @@
 module Seal.Config.WorkdirSpec (spec) where
 
 import Data.Either (isRight)
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.ByteString (ByteString)
 import Data.Text qualified as T
 import System.Directory
@@ -26,7 +26,7 @@ import Seal.Session.Workdir
   ( WorkdirError (..), ensureSessionWorkdir, cleanupSessionWorkdir
   , remoteSessionWorkdirPath, ensureRemoteSessionWorkdir
   , mkSessionExec, mkSessionUntrustedIO, seUIOEnv, seWorkdirFs
-  , seWorkspaceRoot, withDirectSecret, withMachineKeyRunner )
+  , seWorkspaceRoot, withDirectSecret, withMachineKeyRunner, mkVaultArmedRunner )
 import Data.Text.IO qualified as TIO
 import Seal.SourceControl.Clone (stubCloneDeps)
 import Seal.Tools.Args (mkShellCommand)
@@ -510,6 +510,46 @@ withMachineKeyRunnerSpec =
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName Nothing cfg (argvRecorder seen))
     runRemote out Nothing ["ssh", "-o", "BatchMode=yes"] `shouldReturn` Right "ok"
     readIORef seen `shouldReturn` [["ssh", "-o", "BatchMode=yes"]]
+
+  -- The file explorer builds its own runner at gateway boot, from a bare
+  -- 'mkRealRemoteRunner'. Unlike every session's exec it was never armed, so on
+  -- a machine whose ssh key has a passphrase the explorer could not
+  -- authenticate — and when the multiplexed master is saturated ssh falls back
+  -- to a direct dial, which is exactly when the passphrase is needed. The
+  -- explorer then reported the failure as a refusal.
+  it "arms the explorer's runner from the vault ref, including a vault opened later" $ \wd -> do
+    vault <- makeFakeVault [("vk", "s3cret")]
+    seen <- newIORef []
+    ref <- newIORef (Nothing :: Maybe VaultHandle)
+    let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
+        runner = mkVaultArmedRunner (mkPaths wd) testMachineName (readIORef ref) cfg (recorder seen)
+    -- Nothing open yet: the call still runs (unarmed), it does not fail.
+    runRemote runner Nothing ["ssh", "x"] `shouldReturn` Right "ok"
+    readIORef seen `shouldReturn` [[]]
+    -- The vault is opened after the runner was built (as the setup endpoint
+    -- does): the next call is armed, because the ref is read per call.
+    -- The recorder prepends, so the newest call's env is the head.
+    writeIORef ref (Just vault)
+    runRemote runner Nothing ["ssh", "x"] `shouldReturn` Right "ok"
+    envs <- readIORef seen
+    case envs of
+      [newest, oldest] -> do
+        oldest `shouldBe` []
+        newest `shouldContain` [("SEAL_ASKPASS_SECRET", "s3cret")]
+        newest `shouldContain` [("SSH_ASKPASS_REQUIRE", "force")]
+      other -> expectationFailure
+                 ("expected two recorded calls, got " <> show (length other))
+
+  it "rewrites BatchMode for the explorer's armed spawn" $ \wd -> do
+    vault <- makeFakeVault [("vk", "s3cret")]
+    seen <- newIORef []
+    ref <- newIORef (Just vault)
+    let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
+        runner = mkVaultArmedRunner (mkPaths wd) testMachineName (readIORef ref) cfg (argvRecorder seen)
+    runRemote runner Nothing ["ssh", "-o", "BatchMode=yes"] `shouldReturn` Right "ok"
+    argv <- last <$> readIORef seen
+    argv `shouldSatisfy` elem "BatchMode=no"
+    argv `shouldSatisfy` notElem "BatchMode=yes"
 
   it "keeps the caller's own env overrides alongside the askpass ones" $ \wd -> do
     vault <- makeFakeVault [("vk", "s3cret")]

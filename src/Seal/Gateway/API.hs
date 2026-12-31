@@ -4878,6 +4878,21 @@ fileStatJson stat = object
 -- @~\/.seal\/cache\/workdirs@ and hold agent output the operator is meant to
 -- retrieve. The exemption is matched on the CANONICAL path, so a symlink in
 -- a workdir that resolves into a blocked location is still refused.
+--
+-- A canonicalization that FAILS is not a refusal. On a remote machine the
+-- check is an SSH round trip, and it fails when the machine cannot be
+-- reached — a mux master that will not open another channel, a dropped
+-- connection, a rejected key. Answering 403 @blocked_path@ for those said
+-- "Seal doesn't show this location" and offered no retry, when nothing was
+-- known about the path at all.
+--
+-- The error decides the answer, which is why it is no longer discarded:
+-- @'FeExec'@ is the remote arm's transport failure, so it becomes 502
+-- "could not reach the execution machine"; anything else keeps its own
+-- response (a local I/O error stays a 500 and is not blamed on a machine).
+-- Every branch still denies — nothing is served without a successful
+-- canonicalization — so the security posture is unchanged. Only the reason
+-- told to the operator is, which is the point.
 checkBlockedPath :: ApiDeps -> FilePath -> IO (Maybe Response)
 checkBlockedPath deps path =
   if adDownloadAllowBlocked deps
@@ -4885,7 +4900,8 @@ checkBlockedPath deps path =
     else do
       eCanon <- feCanonicalize (adFileExplorer deps) path
       case eCanon of
-        Left _ -> pure (Just (errJson status403 "blocked_path"))
+        Left (FeExec _) -> pure (Just (errJson status502 "execution machine unreachable"))
+        Left err        -> pure (Just (fileExplorerErrResponse err))
         Right canon -> case blockedSegment canon of
           -- Fast path: the overwhelming majority of paths carry no blocked
           -- segment, so do not spend a canonicalization on the exemption root.

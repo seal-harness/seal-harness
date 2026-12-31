@@ -160,6 +160,7 @@ import Seal.SourceControl.AgentRegistry (AgentRegistryHandle, mkAgentRegistryHan
 import Seal.SourceControl.Registry (RepoRegistryHandle, mkRepoRegistryHandle)
 import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
 import Seal.Session.Store (SessionRuntime (..), initSessionMeta, newSession, resolveDefaultAgent, defaultSessionSelection)
+import Seal.Session.Workdir (mkVaultArmedRunner)
 import Seal.Tabs (newPersistingTabsHandle, insertTabH, seedTabsHandle, ensureTabUnlessClosed)
 import Seal.Transcript.LastTurn (sessionsWithFailedLastTurn)
 import Seal.Transcript.OpenQuestion (sessionsWaitingForAnswer)
@@ -893,13 +894,20 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
     pure $ case eReg of
       Left _ -> Left ()
       Right machReg -> case resolveRegistryTarget machReg Nothing of
-        Right (_, MtSsh sshCfg) -> Right sshCfg
-        _                       -> Left ()
+        Right (nm, MtSsh sshCfg) -> Right (nm, sshCfg)
+        _                        -> Left ()
   fileExplorer <- case mExplorerSsh of
     -- WU-1: split ceilings — viewer reads stay at maxScanBytes (128 KiB),
     -- downloads use a 4 MiB chunk size (full config wiring comes in WU-2).
     Left () -> pure (mkLocalFileExplorer maxScanBytes downloadChunkBytes)
-    Right sshCfg -> mkRemoteFileExplorer sshCfg mkRealRemoteRunner maxScanBytes downloadChunkBytes
+    -- Armed from the vault per call: on a machine whose key has a passphrase an
+    -- unarmed ssh cannot authenticate, and the explorer is the one handle that
+    -- reaches the machine without going through a session's armed exec. The
+    -- vault ref is read on every call, so a vault opened after boot (the setup
+    -- endpoints do exactly that) arms it too.
+    Right (nm, sshCfg) -> mkRemoteFileExplorer sshCfg
+      (mkVaultArmedRunner paths nm (readIORef (vrHandleRef rt)) sshCfg mkRealRemoteRunner)
+      maxScanBytes downloadChunkBytes
   iconCache <- newIconCache
   partCache <- newPartCache
   listedModels <- newListedModels

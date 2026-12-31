@@ -84,7 +84,9 @@ export function createChunkedDownload(deps: {
       if (!r.ok) {
         if (r.error.status === 409) return { ok: false, changed: true, message: '', canResume: false }
         const p = problemOf(r.error)
-        return { ok: false, changed: false, message: p.text, canResume: p.kind === 'unreachable' || p.kind === 'other' }
+        // `machine` too: the execution machine did not answer, so nothing is
+        // known about the file and the chunks already held are still good.
+        return { ok: false, changed: false, message: p.text, canResume: p.kind === 'unreachable' || p.kind === 'machine' || p.kind === 'other' }
       }
       const actual = await sha256(r.value.bytes)
       if (r.value.sha256 !== null && actual === r.value.sha256) return { ok: true, bytes: r.value.bytes }
