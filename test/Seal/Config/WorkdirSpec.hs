@@ -564,6 +564,33 @@ withMachineKeyRunnerSpec =
     runRemoteStdin out Nothing ["ssh", "x"] "payload" `shouldReturn` Right "ok"
     readIORef payloads `shouldReturn` ["payload"]
 
+  -- The bug: the askpass wrapper armed only 'runRemote' and 'runRemoteEnv', so
+  -- a secret-bearing call reached ssh unarmed. Every PAT clone and every @gh@
+  -- call on a remote machine is secret-bearing — @GH_TOKEN@ is in
+  -- 'secretEnvKeys', so it routes to the stdin seam — which is why SETUP_REPO
+  -- could fail with "Permission denied" while a plain SHELL_EXEC on the same
+  -- machine worked.
+  --
+  -- The rewrite is what makes an encrypted key usable at all: under
+  -- @BatchMode=yes@ ssh never consults @SSH_ASKPASS@, so the passphrase is
+  -- supplied to a process that will not read it. This pins the rewrite at the
+  -- stdin seam specifically; the same assertion exists for the plain seam
+  -- above, and that one passed while this one did not.
+  it "arms the stdin seam: rewrites BatchMode for a passphrase-armed spawn" $ \wd -> do
+    vault <- makeFakeVault [("vk", "s3cret")]
+    seen <- newIORef []
+    let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
+    out <- rightRunner
+             (withMachineKeyRunner (mkPaths wd) testMachineName (Just vault) cfg
+                (stdinArgvRecorder seen))
+    runRemoteStdin out Nothing
+      ["ssh", "-o", "BatchMode=yes", "-o", "UserKnownHostsFile=x"] "payload"
+      `shouldReturn` Right "ok"
+    argv <- last <$> readIORef seen
+    argv `shouldSatisfy` elem "BatchMode=no"
+    argv `shouldSatisfy` notElem "BatchMode=yes"
+    argv `shouldSatisfy` elem "PreferredAuthentications=publickey"
+
 rightRunner :: IO (Either T.Text RemoteRunner) -> IO RemoteRunner
 rightRunner action = do
   outcome <- action
@@ -606,5 +633,21 @@ argvRecorder seen = RemoteRunner
   , runRemoteStdin = \_sink _argv _stdin -> pure (Right "ok")
   , runRemoteStream = \_argv _act -> pure (Left ExecRemoteUnreachable)
   , runRemoteEnv   = \_sink _env argv -> modifyIORef' seen (argv :) >> pure (Right "ok")
+  , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)
+  }
+
+-- | A runner that records the argv each *stdin* call carried (oldest-last).
+--
+-- Separate from 'argvRecorder', which deliberately records only the plain and
+-- env seams: arming the stdin seam is a property of its own, and asserting it
+-- needs a recorder that sees that seam at all. The stdin seam is the one a
+-- secret-bearing call routes through, so this is the seam where an unarmed ssh
+-- turns into a "Permission denied" on a real machine.
+stdinArgvRecorder :: IORef [[String]] -> RemoteRunner
+stdinArgvRecorder seen = RemoteRunner
+  { runRemote      = \_sink _argv -> pure (Right "ok")
+  , runRemoteStdin = \_sink argv _stdin -> modifyIORef' seen (argv :) >> pure (Right "ok")
+  , runRemoteStream = \_argv _act -> pure (Left ExecRemoteUnreachable)
+  , runRemoteEnv   = \_sink _env _argv -> pure (Right "ok")
   , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)
   }
