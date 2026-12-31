@@ -61,6 +61,7 @@ import Control.Monad (join, forM_, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson
   ( Value (..), object, withObject, (.:), (.:?), (.=) )
+import Control.Applicative ((<|>))
 import Data.Aeson.Key (fromText)
 import Data.Aeson.Types (parseMaybe)
 import Data.Maybe (fromMaybe)
@@ -72,6 +73,7 @@ import Data.Vector qualified as V
 
 import Seal.Agent.Def.Backend (AgentDefBackend (..), ResolveResult (..), resolveAgentDefEntry)
 import Seal.Agent.Injection (Injection (..), injectionMarker)
+import Seal.Agent.PeerNotice (PeerNotice (..), PeerState (..), peerNoticeMessage, resultTextFor)
 import Seal.Agent.Def.Types
   ( AgentDef (..), AgentDefId (..), mkAgentDefId, agentDefIdText
   , sanitizeAgentDefFields, sanitizeAgentTextField, agentFieldCapSmall
@@ -85,6 +87,7 @@ import Seal.Agent.Runtime.Delegation
   , ChildProviderInfo (..)
   , renderChildProviderInfo
   , ChildExitReason (..)
+  , ChildStatus (..)
   , ChildTask (..)
   , RepoSpec (..)
   , DelegationConfig
@@ -102,10 +105,12 @@ import Seal.Agent.Runtime.Registry
   ( AgentInstance (..), AgentRuntime, AgentStatus (..)
   , agentInstanceBySubagentId
   , interruptAgent, listAgents
-  , registerCompletedAgentResult, registerRunningAgent, registerRunningPeer, stopAgent )
+  , registerCompletedAgentResult, registerRunningAgent, registerRunningPeer, stopAgent
+  , hasRunningChildren )
 import Seal.Agent.Runtime.RunRecord qualified as RunRecord
   ( RunRecordRegistry, shouldDeferDelivery )
 import Seal.Agent.Runtime.AgentRecord (settleRunRecord)
+import Seal.ISA.Ops.Session.SearchSchema (lookupKey)
 import System.Directory (doesDirectoryExist)
 import Seal.Config.Paths (SealPaths, agentSessionDir, sessionDir)
 import Seal.Core.GroupName (checkOptionalGroup, groupFieldProblem)
@@ -118,7 +123,7 @@ import Seal.ISA.Opcode
 import Seal.ISA.Ops.Repo (validateRepoUrl)
 import Seal.Providers.Class (ToolResultPart (..))
 import Seal.Security.Policy (AllowList (..))
-import Seal.Session.Meta (readSessionMeta)
+import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Tools.Args (branchNameText, mkBranchName)
 
 -- ---------------------------------------------------------------------------
@@ -776,7 +781,7 @@ parseInput v =
           mGoal  = textFieldMaybe "goal" v
       case (mDefId, mGoal) of
         (Just defId, Just goal) | not (T.null goal) ->
-          pure (Right (DiSingle (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing Nothing)))
+          pure (Right (DiSingle (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing Nothing True)))
         (Just _, Just _) -> pure (Left "AGENT_START requires a non-empty 'goal'.")
         (Just _, Nothing) -> pure (Left "AGENT_START single-task mode requires a 'goal'.")
         (Nothing, _) -> pure (Left "AGENT_START requires an 'id' (agent def id) in single-task mode, or a 'tasks' array in batch mode.")
@@ -790,7 +795,7 @@ parseTask v =
       case textFieldMaybe "goal" v of
         Nothing -> pure (Left "Each task requires a 'goal'.")
         Just goal | T.null goal -> pure (Left "Each task requires a non-empty 'goal'.")
-                 | otherwise -> pure (Right (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing Nothing))
+                 | otherwise -> pure (Right (ChildTask defId goal (textFieldMaybe "context" v) (textFieldMaybe "role" v) (fromMaybe False (boolField v "isolate_workdir")) Nothing Nothing True))
 
 -- | Resolve a task to its def + worker. Returns Left if the def id is
 -- invalid or the def doesn't exist. The role/kill-switch gate is enforced
@@ -905,14 +910,20 @@ authorizeAgentManage wiring v =
 -- applied: a handoff creates a top-level session (operator-authorized),
 -- so the gate is always open regardless of the caller's role.
 authorizeHandoff :: AgentStartWiring -> Value -> Either Text ()
-authorizeHandoff _wiring v =
+authorizeHandoff _wiring v = do
+  -- A present 'notify' that is not a JSON boolean (null included) is refused:
+  -- a silently-ignored opt-out is the worst outcome.
+  case lookupKey v "notify" of
+    Nothing               -> Right ()
+    Just (Bool _)         -> Right ()
+    Just _                -> Left "AGENT_MANAGE handoff: invalid 'notify': expected true or false."
   let mId = idField v
       mGoal = textFieldMaybe "goal" v
-  in case (mId, mGoal) of
-       (Just _, Just g) | not (T.null g) -> Right ()
-       (Just _, Just _)                  -> Left "AGENT_MANAGE handoff requires a non-empty 'goal'."
-       (Just _, Nothing)                 -> Left "AGENT_MANAGE handoff requires a 'goal'."
-       (Nothing, _)                      -> Left "AGENT_MANAGE handoff requires an 'id' (agent def id)."
+  case (mId, mGoal) of
+    (Just _, Just g) | not (T.null g) -> Right ()
+    (Just _, Just _)                  -> Left "AGENT_MANAGE handoff requires a non-empty 'goal'."
+    (Just _, Nothing)                 -> Left "AGENT_MANAGE handoff requires a 'goal'."
+    (Nothing, _)                      -> Left "AGENT_MANAGE handoff requires an 'id' (agent def id)."
 
 -- | Handle the instances action (shared with the legacy AGENT_INSTANCES shim).
 handleInstances :: AgentRuntime -> App OpResult
@@ -1079,12 +1090,12 @@ handleStartBackground wiring _v di = do
 --     and clones with the audited 'SETUP_REPO' opcode — same arguments the
 --     creating session used — before the first turn.
 --
--- Completion is fire-and-forget: the result is registered in the
--- 'AgentRuntime' (visible via @AGENT_INSTANCES@ / @AGENT_STATUS@) but NO
--- completion message is appended to the caller's transcript. The caller
--- can later read the handoff session's transcript via @SESSION_GET@
--- (it's not in the caller's lineage, so the self/ancestor read guard
--- doesn't block it).
+-- The result is registered in the 'AgentRuntime' (visible via
+-- @AGENT_INSTANCES@ / @AGENT_STATUS@). When the peer's first run ends, the
+-- caller is told with a peer notice (unless @notify=false@ or the peer still
+-- has running children — see 'deliverPeer'). The caller can read the peer's
+-- transcript at any time with @SESSION_GET@ (it is not in the caller's
+-- lineage, so the self/ancestor read guard doesn't block it).
 --
 -- Single-task only (no batch mode). Always async (no foreground mode).
 handleHandoff :: AgentStartWiring -> AgentHandoffDeps -> Value -> App OpResult
@@ -1092,6 +1103,7 @@ handleHandoff wiring handoffDeps v = do
   let mDefId = idField v
       mGoal    = textFieldMaybe "goal" v
       activeTab = fromMaybe True (boolField v "active_tab")
+      notify   = fromMaybe True (boolField v "notify")
   case (mDefId, mGoal) of
     (Just defId, Just goal) | not (T.null goal) ->
       case explicitHandoffRepo v of
@@ -1113,7 +1125,7 @@ handleHandoff wiring handoffDeps v = do
               -- Handoff sessions are top-level peers: their own workdir
               -- (ctIsolateWorkdir) and their own repo checkout.
               task = ChildTask defId goal (textFieldMaybe "context" v) Nothing True
-                              effectiveRepo (handoffDescription v)
+                              effectiveRepo (handoffDescription v) notify
               callback :: AgentCompletionCallback
               callback result = do
                 registerCompletedAgentResult runtime (crSubagentId result) result
@@ -1121,19 +1133,45 @@ handleHandoff wiring handoffDeps v = do
                   forM_ (aswOnSubagentSettle wiring) ($ cs)
                 globalLogIO DebugS (ls ("[handoff] completion registered: subagent=" <> subagentIdText (crSubagentId result)
                   <> " session=" <> maybe "none" sessionIdText (crChildSession result)))
-                -- WU-4: the handoff's caller is the parent session —
-                -- deliver the completion the same way background
-                -- children do: append to the caller's sidecar (drained
-                -- at the parent's next turn start) and wake an idle
-                -- parent. Pre-WU-4 the result was registered but never
-                -- delivered: the parent never saw the handoff finish.
-                appendCompletionToSidecar (aswPaths wiring) parentSid (completionMessage result)
-                globalLogIO DebugS (ls ("[handoff] completion appended to sidecar: subagent=" <> subagentIdText (crSubagentId result)
+                -- The peer's first turn is the worker's `runTurn`
+                -- (Worker.hs:555), never `runSessionTurn` — so the engine's
+                -- idle hook cannot fire for it. This callback is the one
+                -- place the first run's end is delivered (DoD 7: one message
+                -- per run end). Later turns come through the engine instead.
+                deliverPeer result
+                globalLogIO DebugS (ls ("[handoff] peer notice handled: subagent=" <> subagentIdText (crSubagentId result)
                   <> " parentSid=" <> sessionIdText parentSid
-                  <> " childSession=" <> maybe "none" sessionIdText (crChildSession result)
-                  <> " messageChars=" <> T.pack (show (T.length (completionMessage result)))))
-                globalLogIO DebugS (ls ("[handoff] firing onIdleCompletion hook: subagent=" <> subagentIdText (crSubagentId result)))
-                forM_ (aswOnIdleCompletion wiring) id
+                  <> " childSession=" <> maybe "none" sessionIdText (crChildSession result)))
+              -- Deliver the peer notice for the first autonomous run.
+              -- notify=false appends nothing and fires no wake; a peer that
+              -- still has running children is not idle yet (DoD 6) — the
+              -- gateway's later idle transition notifies then.
+              deliverPeer result = case crChildSession result of
+                -- No peer session exists (def resolution failed before one
+                -- was made). There is no session id for a peer notice, so the
+                -- old completion message is delivered instead — a failure
+                -- report must not be dropped (it is the whole point of
+                -- telling the caller).
+                Nothing ->
+                  when notify $ do
+                    appendCompletionToSidecar (aswPaths wiring) parentSid (completionMessage result)
+                    forM_ (aswOnIdleCompletion wiring) id
+                Just childSid -> do
+                  stillRunning <- liftIO (hasRunningChildren runtime childSid)
+                  let silent = not notify || stillRunning
+                  if silent
+                    then globalLogIO DebugS (ls ("[handoff] notice suppressed: subagent=" <> subagentIdText (crSubagentId result)
+                           <> " notify=" <> T.pack (show notify)
+                           <> " runningChildren=" <> T.pack (show stillRunning)))
+                    else do
+                      mMeta <- liftIO (readSessionMeta (aswPaths wiring) childSid)
+                      let notice = peerNoticeFromResult childSid mMeta result
+                      appendCompletionToSidecar (aswPaths wiring) parentSid (peerNoticeMessage notice)
+                      globalLogIO DebugS (ls ("[handoff] peer notice appended: subagent=" <> subagentIdText (crSubagentId result)
+                        <> " parentSid=" <> sessionIdText parentSid
+                        <> " peer=" <> sessionIdText childSid
+                        <> " messageChars=" <> T.pack (show (T.length (peerNoticeMessage notice)))))
+                      forM_ (aswOnIdleCompletion wiring) id
               spawnCb :: SpawnCallback
               -- WU-4: register the SPAWNING session as the parent. The
               -- session is a peer though, so it does not keep the caller
@@ -1162,7 +1200,7 @@ handleHandoff wiring handoffDeps v = do
               when activeTab $
                 forM_ (ahdEnsureTab handoffDeps) $ \ensureTab ->
                   liftIO (mapM_ (ensureTab . siChildSession) spawnInfos)
-              pure (OpResult [TrpText (encodeHandoffSpawnInfos effectiveRepo spawnInfos)] False
+              pure (OpResult [TrpText (encodeHandoffSpawnInfos notify effectiveRepo spawnInfos)] False
                      (object ["results" .= fmap toJSONSpawnInfo spawnInfos]))
     (Just _, Just _) -> pure (OpResult [TrpText "AGENT_MANAGE handoff requires a non-empty 'goal'."] True (object []))
     (Just _, Nothing) -> pure (OpResult [TrpText "AGENT_MANAGE handoff requires a 'goal'."] True (object []))
@@ -1212,20 +1250,17 @@ handoffDescription v =
     _                       -> Nothing
 
 -- | Encode handoff 'SpawnInfo' as a text block for the model. Similar to
--- 'encodeSpawnInfos' but with a handoff-specific message (no completion
--- notification — the caller should use SESSION_GET to check the result).
+-- 'encodeSpawnInfos' but with the handoff-specific @resultTextFor notify@
+-- paragraph (whether the caller will be told when the peer stops thinking).
 -- The repo and branch the new session carries (explicit or inherited) are
 -- named so the caller can confirm the handoff kept them.
-encodeHandoffSpawnInfos :: Maybe RepoSpec -> [SpawnInfo] -> Text
-encodeHandoffSpawnInfos _ [] = "(no handoff session spawned)"
-encodeHandoffSpawnInfos mRepo infos = T.intercalate "\n" (map renderOne infos)
+encodeHandoffSpawnInfos :: Bool -> Maybe RepoSpec -> [SpawnInfo] -> Text
+encodeHandoffSpawnInfos _ _ [] = "(no handoff session spawned)"
+encodeHandoffSpawnInfos notify mRepo infos =
+  T.intercalate "\n" (map renderOne infos)
   -- Concatenated rather than written as a haskell string gap: this module
   -- enables CPP (#372) and CPP's line splicing eats a gap's backslash-newline.
-  <> "\n\nHandoff session(s) are running independently in the background."
-  <> " No completion notification will be delivered to you — the new session"
-  <> " is a top-level peer, not a child. Use SESSION_GET with the session_id"
-  <> " to read its transcript when needed, or AGENT_MANAGE action=status with"
-  <> " the subagent_id to check its status."
+  <> "\n\n" <> resultTextFor notify
   where
     renderOne si =
       subagentIdText (siSubagentId si) <> " | " <>
@@ -1298,7 +1333,7 @@ agentManageOp :: AgentStartWiring -> AgentHandoffDeps -> Opcode
 agentManageOp wiring handoffDeps = TrustedOpcode
   { toName = OpName "AGENT_MANAGE"
   , toTrust = Trusted
-  , toDesc = "Manage agent runtime. Use action to select: instances (list running), start (spawn child agents — background mode delivers completion automatically via push notification; do NOT poll status for completion), handoff (spawn a new top-level agent session — fire-and-forget; the new session is independent, gets its OWN workdir, and carries the caller's repo AND branch — cloned into it with SETUP_REPO before its first turn — unless `repo`/`branch` override them; returns session_id + subagent_id), status (for debugging/observability only — NOT for completion checking; completion is delivered automatically), stop (kill agent), interrupt (cooperative stop). For start: mode=\"foreground\" blocks and returns results in-band; mode=\"background\" (default) returns immediately and delivers completion via push notification."
+  , toDesc = "Manage agent runtime. Use action to select: instances (list running), start (spawn child agents — background mode delivers completion automatically via push notification; do NOT poll status for completion), handoff (spawn a new top-level agent session — a top-level peer: its own workdir, and it carries the caller's repo AND branch, cloned into it with SETUP_REPO before its first turn, unless `repo`/`branch` override them; returns session_id + subagent_id. You are told when it stops thinking and is waiting for input or an answer (unless notify is false — then use SESSION_GET to check); do NOT poll it with AGENT_MANAGE status while notify is on), status (for debugging/observability only — NOT for completion checking; completion is delivered automatically), stop (kill agent), interrupt (cooperative stop). For start: mode=\"foreground\" blocks and returns results in-band; mode=\"background\" (default) returns immediately and delivers completion via push notification."
   , toInSchema = object
       [ "type" .= ("object" :: Text)
       , "properties" .= object
@@ -1351,6 +1386,10 @@ agentManageOp wiring handoffDeps = TrustedOpcode
           , fromText "branch" .= object
               [ "type" .= ("string" :: Text)
               , "description" .= ("Handoff only: branch or tag to check out (SETUP_REPO's `branch` argument). Omit to inherit the calling session's branch when the repo is inherited, or to use the remote's default branch when `repo` is given." :: Text)
+              ]
+          , fromText "notify" .= object
+              [ "type" .= ("boolean" :: Text)
+              , "description" .= ("Handoff only. When true (default), you are told when the new session stops thinking and is waiting for input or an answer. When false, you are never told — no message is delivered and you are not woken. The result text says which way it was set." :: Text)
               ]
           ]
       , "required" .= (["action"] :: [Text])
@@ -1487,6 +1526,27 @@ nonCompletionReason :: AgentInstance -> Maybe ChildResult
 nonCompletionReason i = case aiResult i of
   Just r | crExitReason r /= CerCompleted -> Just r
   _ -> Nothing
+
+-- | The peer notice for a handoff peer's first autonomous run, from the
+-- 'ChildResult' and the peer's own session meta (its title and agent).
+--
+-- A failed run (any non-completed status) is reported as failed with the
+-- closed exit-reason vocabulary — never as waiting for input, never with
+-- exception text.
+peerNoticeFromResult :: SessionId -> Maybe SessionMeta -> ChildResult -> PeerNotice
+peerNoticeFromResult childSid mMeta result = PeerNotice
+  { pnPeer = childSid
+  , pnTitle = mMeta >>= smDescription
+  , pnAgent = (mMeta >>= smAgentName) <|> (cpiLabel <$> crProvider result)
+  , pnState = state
+  , pnReply = if state == PeerFailed then Nothing else crSummary result
+  , pnQuestion = Nothing
+  , pnCause = if state == PeerFailed then Just (exitReasonText (crExitReason result)) else Nothing
+  }
+  where
+    state = case crStatus result of
+      CsCompleted -> PeerIdle
+      _           -> PeerFailed
 
 -- | A one-word human rendering of a non-completion exit reason for the
 -- AGENT_INSTANCES line suffix.

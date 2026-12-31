@@ -1,17 +1,19 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Seal.ISA.Ops.AgentHandoffSpec (spec) where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (threadDelay, myThreadId)
 import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.IORef
 import Data.Text (Text)
 import Data.Text qualified as T
+import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Seal.Agent.Def.Backend
+import Seal.Agent.Def.Types (mkAgentDefId)
 import Seal.Agent.Runtime.Delegation qualified as Del
 import Seal.Agent.Runtime.Delegation
   ( ChildWorkerOutcome (..)
@@ -27,6 +29,7 @@ import Seal.Agent.Runtime.Registry
   , aiParentSession
   , aiStatus
   , hasRunningChildren
+  , registerRunningAgent
   , AgentStatus (Running)
   )
 import Seal.Config.Paths (SealPaths (..), sessionDir)
@@ -137,6 +140,32 @@ spec = describe "Seal.ISA.Ops.AgentHandoff" $ do
         Left e   -> T.isInfixOf "id" e `shouldBe` True
         Right () -> expectationFailure "expected authorize to reject missing id"
 
+    it "accepts notify true and false" $ do
+      backend <- noneBackend
+      rt <- newAgentRuntime
+      pauseFlag <- newSpawnPauseFlag
+      let wiring = mkWiring backend rt pauseFlag
+          auth = opAuthorize (agentManageOp wiring (stubDeps stubWorker))
+      auth (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text),
+                    "goal" .= ("go" :: Text), "notify" .= False]) `shouldBe` Right ()
+      auth (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text),
+                    "goal" .= ("go" :: Text), "notify" .= True]) `shouldBe` Right ()
+
+    it "refuses a notify that is not a boolean (null included)" $ do
+      backend <- noneBackend
+      rt <- newAgentRuntime
+      pauseFlag <- newSpawnPauseFlag
+      let wiring = mkWiring backend rt pauseFlag
+          auth v = opAuthorize (agentManageOp wiring (stubDeps stubWorker))
+                     (object (["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text),
+                               "goal" .= ("go" :: Text)] <> v))
+      case auth ["notify" .= ("yes" :: Text)] of
+        Left e -> T.isInfixOf "notify" e `shouldBe` True
+        Right () -> expectationFailure "expected a string notify to be refused"
+      case auth ["notify" .= (Null :: Value)] of
+        Left e -> T.isInfixOf "notify" e `shouldBe` True
+        Right () -> expectationFailure "expected a null notify to be refused"
+
     it "rejects batch mode (tasks array instead of id+goal)" $ do
       backend <- noneBackend
       rt <- newAgentRuntime
@@ -170,6 +199,28 @@ spec = describe "Seal.ISA.Ops.AgentHandoff" $ do
         _ -> expectationFailure "expected a single text part"
       threadDelay 100000
       readIORef ran `shouldReturn` 1
+
+    it "a def-resolution failure (no child session) still delivers the completion" $ do
+      withSystemTempDirectory "seal-handoff-resolve-fail" $ \tmp -> do
+        let paths = samplePathsAt tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        saveSessionMeta paths (callerMetaWithRepo Nothing)
+        ran <- newIORef (0 :: Int)
+        wokeRef <- newIORef (0 :: Int)
+        let wiring = (mkWiringAt paths backend rt pauseFlag)
+                       { aswOnIdleCompletion = Just (modifyIORef' wokeRef (+1)) }
+        r <- runTestApp (opRun (agentManageOp wiring (stubDeps (recordingWorker ran))) localBackend
+                              (object ["action" .= ("handoff" :: Text), "id" .= ("nope" :: Text)
+                                      , "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 150000
+        -- there is no peer session id, so the completion message is the only
+        -- thing that can be delivered — and it must be delivered
+        sidecar <- liftIOReadFile (sessionDir paths sampleSession </> "agent-completions.jsonl")
+        T.isInfixOf "[subagent " sidecar `shouldBe` True
+        readIORef wokeRef `shouldReturn` 1
 
     it "returns success immediately even for unknown def (error is async)" $ do
       backend <- noneBackend
@@ -599,6 +650,154 @@ specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do
         threadDelay 150000
         readIORef wokeRef `shouldReturn` 1
 
+  describe "AGENT_MANAGE action=handoff (notify, WU-4)" $ do
+    let mkPaths' = samplePathsAt
+
+    it "says the originator will be told when notify is on (default)" $ do
+      withSystemTempDirectory "seal-handoff-notify-on" $ \tmp -> do
+        let paths = mkPaths' tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        ran <- newIORef (0 :: Int)
+        r <- runTestApp (opRun (agentManageOp (mkWiringAt paths backend rt pauseFlag)
+                                              (stubDeps (recordingWorker ran))) localBackend
+                             (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                     , "goal" .= ("go" :: Text)]))
+        case orParts r of
+          [TrpText t] -> do
+            T.isInfixOf "You will be told when this session stops thinking" t `shouldBe` True
+            T.isInfixOf "No completion notification will be delivered" t `shouldBe` False
+          _ -> expectationFailure "expected one text part"
+        threadDelay 150000
+
+    it "says it will NOT be told when notify is false, and appends nothing" $ do
+      withSystemTempDirectory "seal-handoff-notify-off" $ \tmp -> do
+        let paths = mkPaths' tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        saveSessionMeta paths (callerMetaWithRepo Nothing)
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        ran <- newIORef (0 :: Int)
+        wokeRef <- newIORef (0 :: Int)
+        let wiring' = (mkWiringAt paths backend rt pauseFlag)
+                        { aswOnIdleCompletion = Just (modifyIORef' wokeRef (+1)) }
+        r <- runTestApp (opRun (agentManageOp wiring' (stubDeps (recordingWorker ran))) localBackend
+                              (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                      , "goal" .= ("go" :: Text), "notify" .= False]))
+        case orParts r of
+          [TrpText t] -> T.isInfixOf "You will NOT be told" t `shouldBe` True
+          _ -> expectationFailure "expected one text part"
+        threadDelay 150000
+        sidecarExists <- doesFileExist (sessionDir paths sampleSession </> "agent-completions.jsonl")
+        sidecarExists `shouldBe` False
+        readIORef wokeRef `shouldReturn` 0
+
+    it "writes the peer notice (not the sub-agent completion) and exactly one line" $ do
+      withSystemTempDirectory "seal-handoff-notice" $ \tmp -> do
+        let paths = mkPaths' tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        saveSessionMeta paths (callerMetaWithRepo Nothing)
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        ran <- newIORef (0 :: Int)
+        r <- runTestApp (opRun (agentManageOp (mkWiringAt paths backend rt pauseFlag)
+                                              (stubDeps (recordingWorker ran))) localBackend
+                             (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                     , "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 150000
+        sidecar <- liftIOReadFile (sessionDir paths sampleSession </> "agent-completions.jsonl")
+        -- exactly one JSON message line
+        length (filter (not . T.null) (T.lines sidecar)) `shouldBe` 1
+        T.isInfixOf "[session " sidecar `shouldBe` True
+        T.isInfixOf "is waiting for input]" sidecar `shouldBe` True
+        T.isInfixOf "[subagent " sidecar `shouldBe` False
+
+    it "a failed first run yields a failed notice, never waiting-for-input" $ do
+      withSystemTempDirectory "seal-handoff-failed" $ \tmp -> do
+        let paths = mkPaths' tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        saveSessionMeta paths (callerMetaWithRepo Nothing)
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        let failingWorker _ _ _ _ =
+              pure (ChildWorkerOutcome (Just "boom") CerError 0 0 (Just (mkSystemSessionId "handoff-child")))
+        r <- runTestApp (opRun (agentManageOp (mkWiringAt paths backend rt pauseFlag)
+                                              (stubDeps failingWorker)) localBackend
+                             (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                     , "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 150000
+        sidecar <- liftIOReadFile (sessionDir paths sampleSession </> "agent-completions.jsonl")
+        T.isInfixOf "failed]" sidecar `shouldBe` True
+        T.isInfixOf "is waiting for input]" sidecar `shouldBe` False
+
+    it "carries the parsed notify on the ChildTask" $ do
+      withSystemTempDirectory "seal-handoff-spawnrecord" $ \tmp -> do
+        let paths = mkPaths' tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        -- a worker that records the task it was handed
+        taskRef <- newIORef (Nothing :: Maybe Del.ChildTask)
+        let captureWorker _ _ t _ = do
+              writeIORef taskRef (Just t)
+              pure (ChildWorkerOutcome (Just "ok") CerCompleted 0 0 (Just (mkSystemSessionId "handoff-child")))
+        _ <- runTestApp (opRun (agentManageOp (mkWiringAt paths backend rt pauseFlag)
+                                              (stubDeps captureWorker)) localBackend
+                             (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                     , "goal" .= ("go" :: Text), "notify" .= False]))
+        threadDelay 150000
+        mt <- readIORef taskRef
+        fmap Del.ctNotify mt `shouldBe` Just False
+
+
+  describe "AGENT_MANAGE action=handoff (first-turn idle gate, WU-4)" $ do
+    it "a peer that still has a running child is NOT reported waiting for input" $ do
+      withSystemTempDirectory "seal-handoff-gate" $ \tmp -> do
+        let paths = samplePathsAt tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        saveSessionMeta paths (callerMetaWithRepo Nothing)
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        -- a running child of the handoff peer, registered BEFORE the worker ends
+        let childSid = mkSystemSessionId "handoff-child-with-child"
+        wokeRef <- newIORef (0 :: Int)
+        let wiring' = (mkWiringAt paths backend rt pauseFlag)
+                        { aswOnIdleCompletion = Just (modifyIORef' wokeRef (+1)) }
+            -- the worker registers a running child of the peer, then completes
+            childMakingWorker _ peerSid' _ _ = do
+              registerRunningAgent rt (either (error . T.unpack) id (mkAgentDefId "a1"))
+                (Del.SubagentId "grandchild-1") peerSid' childSid 1 =<< myThreadId
+              pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just peerSid'))
+        r <- runTestApp (opRun (agentManageOp wiring' (stubDeps childMakingWorker)) localBackend
+                             (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                                     , "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 150000
+        sidecarExists <- doesFileExist (sessionDir paths sampleSession </> "agent-completions.jsonl")
+        sidecarExists `shouldBe` False
+        readIORef wokeRef `shouldReturn` 0
+
   it "exposes `repo` and `branch` in the AGENT_MANAGE input schema and names them in toDesc" $ do
     backend <- noneBackend
     rt <- newAgentRuntime
@@ -609,6 +808,8 @@ specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do
     T.isInfixOf "branch" schema `shouldBe` True
     T.isInfixOf "repo" (toDesc op) `shouldBe` True
     T.isInfixOf "branch" (toDesc op) `shouldBe` True
+    T.isInfixOf "fire-and-forget" (toDesc op) `shouldBe` False
+    T.isInfixOf "notify" schema `shouldBe` True
 
 liftIOReadFile :: FilePath -> IO Text
 liftIOReadFile p = do

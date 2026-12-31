@@ -984,8 +984,7 @@ writeSpawnRecord deps childDir agentDef task childSid depth = do
     -- place and moment they are known.
     , arGoal          = nonEmpty (ctGoal task)
     , arContext       = ctContext task >>= nonEmpty
-    -- Written at spawn; WU-4 fills this from the handoff's notify option.
-    , arNotify        = Nothing
+    , arNotify        = Just (ctNotify task)
     }
   where
     modelOf d = let ModelId m = adModel d in if T.null m then Nothing else Just m
