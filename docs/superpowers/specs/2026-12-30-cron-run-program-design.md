@@ -1,9 +1,9 @@
-# A schedule that runs a program — Design (rev 6)
+# A schedule that runs a program — Design (rev 7)
 
-**Date**: 2026-12-30 (rev 6: 2026-12-31, plan-gate round 1: drain signature pinned)
+**Date**: 2026-12-30 (rev 7: 2026-12-31, plan-gate round 4: delegate type moved to Seal.Cron.Types — breaks an import cycle)
 **Requirements**: `docs/superpowers/requirements/2026-12-30-cron-run-program-requirements.md` (frozen 2026-12-30)
 **Branch**: `feat/cron-run-program`
-**Status**: **design review gate closed** — round 4: architect APPROVED, security APPROVED; rev 5 applies their non-blocking notes only.
+**Status**: **design review gate closed** — round 4: architect APPROVED, security APPROVED. Rev 6 (drain signature) and rev 7 (delegate type in `Seal.Cron.Types`, no module cycle) are mechanical corrections from the plan gate; no reviewed decision changes.
 **Prior art**: Hermes Agent (the only one of three harnesses surveyed with a
 non-agent cron job — `no_agent=True` + `script` path, stdout is the output,
 empty stdout = silent success, mandatory timeout). OpenClaw's cron payload is
@@ -335,13 +335,18 @@ allowed_programs = ["/Users/zoe/bin/check-mail", "~/bin/rotate-logs"]
 ### D4 — The fire path: one outcome ADT; the clock and trigger share the guards
 
 ```haskell
--- src/Seal/ISA/Ops/Cron.hs
+-- src/Seal/Cron/Types.hs — NOT Seal.ISA.Ops.Cron: Seal.Cron.Scheduler already
+-- imports this module and Seal.ISA.Ops.Cron must import the scheduler's guards
+-- (D4 table), so a delegate type living in the opcode module would be an
+-- import cycle. Types is the shared leaf.
 data CronFireOutcome
   = CronSessionStarted !SessionId   -- ^ a turn is in flight; completion arrives later
   | CronProgramStarted              -- ^ a program is running; completion arrives later
 
 type CronFireDelegate = CronJob -> UTCTime -> IO (Either Text CronFireOutcome)
 ```
+`Seal.ISA.Ops.Cron` re-exports both for its callers (`Backends.hs:30`,
+`Serve.hs:184`, `Scheduler.hs:39` unchanged).
 
 `UTCTime` is the **start time**, i.e. the `crStartedAt` of the pending row.
 Everything downstream identifies the run by (job id, start time).
@@ -674,19 +679,19 @@ data CronRun = CronRun
 
 | File | Change |
 |---|---|
-| `src/Seal/Cron/Types.hs` | `CronTask`, `CronProgram`; `CronJob.cjTask`; `CronRun.crOutput`,`crOutputChars`; JSON encode/decode (flat, backward compatible) |
+| `src/Seal/Cron/Types.hs` | `CronTask`, `CronProgram`; `CronJob.cjTask`; `CronRun.crOutput`,`crOutputChars`; JSON encode/decode (flat, backward compatible); `CronFireOutcome`, `CronFireDelegate` (moved here from `ISA.Ops.Cron`, rev 7) |
 | `src/Seal/Cron/Program.hs` (new, **pure**) | `splitProgramArgs`, `isAllowedProgram :: Set FilePath -> FilePath -> Bool`, `pathInside :: FilePath -> FilePath -> Bool` (lexical segment-wise, applied to canonical paths), `renderOutputPrefix`, `renderSessionPrompt`, `programFailureText`, `programPathShape` |
 | `src/Seal/Cron/Runner.hs` (new, **IO**) | `RunnerDeps`, `startProgram :: … -> IO (Either Text ())`, the completion path (D5) — testable with fakes; the only caller of `uioProgramRun` |
 | `src/Seal/Cron/Operations.hs` | `validateJob`; `NewCronJob` record for `createJob`; `CronUpdate` gains the program fields |
-| `src/Seal/Cron/Scheduler.hs` | `csFireDelegate` new signature; `cronGuardsPass` + `fireGuarded` exported (budget = `defaultMaxConcurrent`), `fireNow` exported for tests; program jobs advance counters on `Left` |
-| `src/Seal/ISA/Ops/Cron.hs` | `CronFireOutcome`; schema/parse/render; `handleTrigger` (program → guarded `fireNow`; message → unchanged); create/update validation |
+| `src/Seal/Cron/Scheduler.hs` | imports `CronFireDelegate` from `Seal.Cron.Types` (not `ISA.Ops.Cron`); `cronGuardsPass` + `fireGuarded` exported (budget = `defaultMaxConcurrent`), `fireNow` exported for tests; program jobs advance counters on `Left` |
+| `src/Seal/ISA/Ops/Cron.hs` | re-exports `CronFireOutcome`/`CronFireDelegate` from `Seal.Cron.Types`; imports `Seal.Cron.Scheduler` for the guards; schema/parse/render; `handleTrigger` (program → guarded `fireNow`; message → unchanged); create/update validation; the `CronUpdate` literal in `handleUpdate` |
 | `src/Seal/Tools/Exec/UntrustedIO.hs`, `UIO.hs`, `UIO/Internal.hs` | `ProgramSpec`, `ProgramExit`, `ProgramOutcome`, `uioProgramRun` (local arm real, remote/stub `UeExec ExecNotImplemented`) |
 | `src/Seal/Tools/Exec/Proc.hs` | `drainCharsBounded` (D3) |
 | `src/Seal/Config/Security.hs` | `[cron] allowed_programs` codec, `allowedProgramsFromSecurity`, and the three round-trip verifiers gain `scCron` |
 | `config/templates/security.toml` | commented `[cron] allowed_programs` with the fail-closed note |
 | `src/Seal/Command/Serve.hs` | wires `RunnerDeps` into `cronFireDelegate` (program branch → `startProgram`); CPP-gated refusal under `-f remote-only-untrusted`; `secRef`, `toolTimeoutConfig`, the allow-list canonicalized at boot |
 | `src/Seal/Gateway/API.hs` | the five wire keys in the three JSON builders; `last_run`; `cronJobDetailJson` signature; create/update parsers; `createJob` call site |
-| `src/Seal/Core/Backends.hs` | `bCronFire :: Maybe CronFireDelegate` (signature only) |
+| `src/Seal/Core/Backends.hs` | `bCronFire :: Maybe CronFireDelegate` — the import moves from `Seal.ISA.Ops.Cron` to `Seal.Cron.Types` |
 | `frontend/src/core/api/schedules.ts`, `core/automation/schedules.ts`, `ui/automation/{ScheduleFormFields,NewScheduleEditor,ScheduleEditor,ScheduleFigures,SchedulesPage}.tsx` | D8 |
 | tests | §4 |
 | `seal-harness.cabal`, `test/Main.hs` | `Seal.Cron.Program`, `Seal.Cron.Runner`, `test/Seal/Cron/ProgramSpec.hs`, `test/Seal/Cron/RunnerSpec.hs` |

@@ -1,9 +1,9 @@
 # Implementation plan — a schedule that runs a program
 
 <!-- requirements: docs/superpowers/requirements/2026-12-30-cron-run-program-requirements.md (frozen 2026-12-30) -->
-<!-- design: docs/superpowers/specs/2026-12-30-cron-run-program-design.md (rev 6, design gate PASSED) -->
+<!-- design: docs/superpowers/specs/2026-12-30-cron-run-program-design.md (rev 7, design gate PASSED) -->
 <!-- branch: feat/cron-run-program -->
-<!-- drafted: 2026-12-30 (rev 4 — plan gate rounds 1-3 triage applied) -->
+<!-- drafted: 2026-12-30 (rev 5 — plan gate rounds 1-4 triage applied) -->
 
 ## Gate status
 
@@ -22,9 +22,22 @@ hint naming the allow-list is **declined**.
 FAIL (triaged below, rev 2). Round 2 — **scope PASS**, feasibility FAIL (1
 blocker), completeness FAIL (3 blockers) → triaged, rev 3. Round 3 — **scope
 PASS** again, feasibility FAIL (1 blocker), completeness FAIL (3 blockers) →
-triaged below, rev 4; round 4 re-runs the two failing reviewers on fresh
-instances (the scope reviewer is already PASS on rev 3's scope content, which
-rev 4 does not change).
+triaged, rev 4. Round 4 — **scope PASS** (3rd time), feasibility FAIL (2
+blockers), completeness FAIL (4 blockers) → triaged below, rev 5. Round 5
+re-runs all three on fresh instances; the gate stops after this round whatever
+the result, per its 3-iteration budget.
+
+## Plan-gate triage (rev 4 → rev 5)
+
+| # | Finding | Reviewer | Rev 5 change |
+|---|---|---|---|
+| 1 | **Import cycle**: `Schedule.hs:39` imports `CronFireDelegate` from `Seal.ISA.Ops.Cron`, and WU-6 makes `ISA.Ops.Cron` import `Seal.Cron.Scheduler` (for `fireGuarded`/`cronGuardsPass`) | Feasibility r4 (1) | **design rev 7 + WU-1/WU-6**: `CronFireOutcome` and `CronFireDelegate` move to `Seal.Cron.Types` (a shared leaf); `ISA.Ops.Cron` re-exports them; `Scheduler` imports from `Types`; `Backends`'s import moves too. `ISA.Ops.Cron → Scheduler` is then acyclic |
+| 2 | WU-5 leaves the tree red: `SecurityConfig`'s new `scCron` breaks three full-field literals in `SecuritySpec.hs:39,88,531` (`genSecurityConfig`) | Feasibility r4 (2) | WU-5 DoD 4 names those three literals (plus `TemplatesSpec.hs:373`, already named) |
+| 3 | `handleUpdate`'s `CronUpdate` literal (`Ops/Cron.hs:156-164`) owned by no WU | Completeness r4 (1) | WU-6 DoD 4 names it (14 `CronUpdate` literals: 13 in `OperationsSpec` + 1 in `Ops/Cron.hs:156-164`) |
+| 4 | `HardenedBuildSpec`'s three assertions are in WU-6's file scope but no DoD owns them; plan mis-cites "DoD 7" | Completeness r4 (2) | WU-6 DoD 7 now states the three assertions explicitly |
+| 5 | Constraints map row 6 cites a `ProgramRunSpec` assertion absent from WU-3 DoD 4 | Completeness r4 (3) | WU-3 DoD 4 gains the case: "a program whose stdout is arbitrary text — nothing in the run parses it (no `ASK_HUMAN`, no reply reader)" |
+| 6 | Sign-off numbering wrong in two places (plan:13-17, plan:600) | Completeness r4 (4) | both places use design §6's numbering, as the corrected block does |
+
 
 ## Plan-gate triage (rev 3 → rev 4)
 
@@ -192,7 +205,16 @@ leaves the tree compiling and its own tests green.**
 1. `src/Seal/Cron/Types.hs`: adds `CronTask (CtMessage !Text | CtProgram !CronProgram)`,
    `CronProgram { cpProgram, cpArgs, cpWorkdir, cpMessageAfter }`;
    `CronJob` replaces `cjPrompt` with `cjTask :: !CronTask`; `CronRun` gains
-   `crOutput :: !(Maybe Text)` and `crOutputChars :: !(Maybe Int)`.
+   `crOutput :: !(Maybe Text)` and `crOutputChars :: !(Maybe Int)`; **and
+   `CronFireOutcome (CronSessionStarted !SessionId | CronProgramStarted)` +
+   `CronFireDelegate = CronJob -> UTCTime -> IO (Either Text CronFireOutcome)`
+   move here from `Seal.ISA.Ops.Cron`** (design rev 7 — breaks the
+   `Scheduler ↔ ISA.Ops.Cron` import cycle WU-6 would otherwise create).
+   `ISA.Ops.Cron` re-exports them; `Scheduler.hs:39` and `Backends.hs:30`
+   import them from `Seal.Cron.Types` instead. **WU-1 fixes the 13
+   `SchedulerSpec` lambdas, `BroadcastSpec.hs:233` and `CronSpec.hs:214` for
+   the new delegate type in this WU** (the type changes here, so the lambdas
+   change here); WU-6 adds the `CronProgramStarted` cases.
 2. `ToJSON`/`FromJSON` as design D1: `kind` absent → `CtMessage`; `kind =
    "program"` → `CtProgram`; `prompt` is `.:?` on decode with `""` default and
    always written; `program`, `args`, `workdir`, `message_after` always
@@ -326,7 +348,11 @@ leaves the tree compiling and its own tests green.**
    `PeTimedOut` within the limit and the partial output is preserved; argv is
    literal (`a;b`, `$HOME`, `*` reach the program as typed); a missing binary
    is `UeIo`/`UeExec`, never a shell.
-5. `Seal.Tools.Exec.ProgramRunSpec` wired in `seal-harness.cabal` +
+5. `ProgramRunSpec` also asserts **constraint 6**: the program's stdout is
+   arbitrary text — nothing in the run parses it, routes it to a human, or
+   answers anything (no `ASK_HUMAN`, no reply reader); the value is
+   `Text` in and `Text` out.
+6. `Seal.Tools.Exec.ProgramRunSpec` wired in `seal-harness.cabal` +
    `test/Main.hs`.
 
 **File scope**
@@ -407,9 +433,11 @@ leaves the tree compiling and its own tests green.**
    output is stored and git-committed into `~/.seal/config`, a tree an agent
    may commit to. (Count as the design: three warnings plus the storage note.)
 4. A `SecuritySpec` round-trip test with `[cron] allowed_programs`, and a
-   decode-failure test for a malformed entry type; `TemplatesSpec`: the
-   `sampleSecurityConfig` gains `scCron` so the "every leaf key" gate covers
-   the new section, and the commented-header list gains `# [cron]`.
+   decode-failure test for a malformed entry type; **the three full-field
+   `SecurityConfig` literals `SecuritySpec.hs:39,88,531` (`genSecurityConfig`)
+   gain `scCron = Nothing`** (else `-Wmissing-fields`); `TemplatesSpec`: the
+   `sampleSecurityConfig` (`:373`) gains `scCron` so the "every leaf key" gate
+   covers the new section, and the commented-header list gains `# [cron]`.
 5. `Seal.Config.Security` exports `allowedProgramsFromSecurity` and the new
    types; `SecuritySpec` + `TemplatesSpec` pass.
 
@@ -458,10 +486,11 @@ leaves the tree compiling and its own tests green.**
 4. `Seal.Cron.Operations`: `validateJob :: CronJob -> Either Text CronJob`
    (pure, the whole-job rules of design D7); `validateUpdate` ends in
    `validateJob`; `CronUpdate` gains the four program fields and a `kind`
-   field — **`OperationsSpec`'s 13 `CronUpdate` record literals**
-   (`:217,228,249,258,267,276,285,294,313,326,341,354,371`) gain the new
-   fields (else `-Wmissing-fields`). (`createJob` took the `NewCronJob` record
-   in WU-1.)
+   field — **14 `CronUpdate` literals gain the new fields** (else
+   `-Wmissing-fields`): the 13 in `OperationsSpec`
+   (`:217,228,249,258,267,276,285,294,313,326,341,354,371`) and
+   **`handleUpdate`'s** own in `Ops/Cron.hs:156-164`. (`createJob` took the
+   `NewCronJob` record in WU-1.)
 5. `Gateway/API.hs`: `cronEditableJson`/`cronJobSummaryJson`/
    `cronJobDetailJson` gain `kind`, `program`, `args`, `workdir`,
    `message_after`; detail gains `last_run` (from `csListRuns jid 1`;
@@ -477,10 +506,14 @@ leaves the tree compiling and its own tests green.**
    **`OperationsSpec` kind-switch cases** (message→program with no program is
    refused; program→message with no prompt is refused; a valid switch persists
    `kind`).
-7. `Seal.Cron.Scheduler`'s export list, `Seal.Core.Backends`'s `bCronFire`
-   signature, and every `csFireDelegate` lambda in tests compile: **13 in
-   `SchedulerSpec` (`:98,120,138,157,194,216,245,265,283,302,340,367,392`),
-   1 in `BroadcastSpec.hs:233`, 1 in `CronSpec.hs:214`**.
+7. `Seal.Cron.Scheduler`'s export list and `Seal.Core.Backends`'s `bCronFire`
+   compile against the delegate type now in `Seal.Cron.Types` (the 15 test
+   lambdas were retyped in WU-1; WU-6 adds the `CronProgramStarted` /
+   `CronSessionStarted` cases); `HardenedBuildSpec` carries **the three source
+   assertions**: (a) the program-run entry is CPP-gated under
+   `REMOTE_ONLY_UNTRUSTED`; (b) `uioProgramRun` is called only from
+   `Seal.Cron.Runner`; (c) `pathInside` is applied to both the program path
+   and the workdir in `Runner.hs`.
 
 **File scope**
 - `src/Seal/ISA/Ops/Cron.hs`
@@ -597,8 +630,10 @@ leaves the tree compiling and its own tests green.**
    this was verified*.
 5. self-reflect learnings committed (if any).
 6. Draft PR #504 updated to ready with the template: User impact first, the
-   defaults taken listed (design §6 items 1–3: allow-list accepted, three
-   accepted facts, form hint declined), the user-visible text not in the
+   five defaults listed **by design §6 number** (1 declined form hint; 2
+   `[cron] allowed_programs` accepted + the three accepted facts; 3 the
+   text-not-in-the-requirements list below; 4 the counter divergence; 5 the
+   empty-state sentence as frozen), the user-visible text not in the
    requirements listed (the lead-in; the cut-off line; `arguments ≤ 1,000`;
    the `~/.seal/` refusal; stderr not stored; output git-committed;
    `Off: the program runs without a session.`; `The program is running.`),
