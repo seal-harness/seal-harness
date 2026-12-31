@@ -3,7 +3,7 @@
 <!-- requirements: docs/superpowers/requirements/2026-12-30-cron-run-program-requirements.md (frozen 2026-12-30) -->
 <!-- design: docs/superpowers/specs/2026-12-30-cron-run-program-design.md (rev 6, design gate PASSED) -->
 <!-- branch: feat/cron-run-program -->
-<!-- drafted: 2026-12-30 (rev 3 — plan gate rounds 1-2 triage applied) -->
+<!-- drafted: 2026-12-30 (rev 4 — plan gate rounds 1-3 triage applied) -->
 
 ## Gate status
 
@@ -20,20 +20,47 @@ hint naming the allow-list is **declined**.
 
 **Plan review gate**: round 1 — feasibility FAIL, completeness FAIL, scope
 FAIL (triaged below, rev 2). Round 2 — **scope PASS**, feasibility FAIL (1
-blocker), completeness FAIL (3 blockers) → triaged below, rev 3; round 3
-re-runs all three reviewers on fresh instances.
+blocker), completeness FAIL (3 blockers) → triaged, rev 3. Round 3 — **scope
+PASS** again, feasibility FAIL (1 blocker), completeness FAIL (3 blockers) →
+triaged below, rev 4; round 4 re-runs the two failing reviewers on fresh
+instances (the scope reviewer is already PASS on rev 3's scope content, which
+rev 4 does not change).
 
-**Recorded operator sign-off (design §6) — all items, defaults taken
-2026-12-31 ("defaults")**: item 1 `[cron] allowed_programs` accepted as
-designed (fail-closed); item 2 the three accepted facts (program output as a
-cron session's first message under gateway autonomy; stdout git-committed into
-`~/.seal/config`; an allow-list entry lets an agent compose argv/workdir/
-cadence for that binary); item 3 the form hint naming the allow-list
-**declined**; **item 4 the `cjLastFire`/`cjRunCount`-on-`Left` divergence
-accepted** (program jobs advance on a failed fire, message jobs keep today's
-no-advance behaviour — the fix for the re-fire-every-tick pathology); **item 5
-the empty-state sentence as frozen** (the message-schedule reading drops "Each
-run opens its own session.").
+## Plan-gate triage (rev 3 → rev 4)
+
+| # | Finding | Reviewer | Rev 4 change |
+|---|---|---|---|
+| 1 | WU-2's `programFailureText :: ProgramExit -> Text` forward-references `ProgramExit`, which WU-3 introduces in another module — WU-2 cannot compile as scoped | Feasibility r3 (1) | **`ProgramExit` (and `ProgramOutcome`) move to WU-2's `Seal.Cron.Program`** (pure data, no executor import); WU-3's `UntrustedIO` imports them from `Seal.Cron.Program`. WU-2 no longer names a type that arrives later; the dependency runs WU-2 → WU-3 only |
+| 2 | The rollback statement is false: `ToJSON` always writes `prompt` and the old decoder reads it (`.:` accepts `""`), so after a rollback a program schedule loads silently as a message schedule with an empty message (not a load error) | Completeness r3 (1) | §Rollback rewritten: a program job loads as a **message schedule with an empty prompt** and would open blank-message sessions; the safeguard is the instruction to delete/re-create program schedules on rollback; message schedules are unaffected |
+| 3 | The sign-off block mis-cites design §6: item 1 is the declined form hint, item 2 is the gate + three facts, item 3 is the text-not-in-requirements list (missing) | Completeness r3 (2) | the "Recorded operator sign-off" block now uses design §6's **actual numbering and wording** (1 declined hint; 2 gate + three facts; 3 the text list; 4 the counter divergence; 5 the empty-state sentence) |
+| 4 | Two sets of record-construction sites unowned: nine test `CronRun` literals (`StoreSpec.hs:45`; `SchedulerSpec.hs:51,182,233,326,359,416,480,492`) and the 13 `CronUpdate` literals (`OperationsSpec.hs:217,228,249,258,267,276,285,294,313,326,341,354,371`) | Completeness r3 (3) | WU-1 DoD 5 names the nine test `CronRun` literals; WU-6 DoD 4 names the 13 `CronUpdate` literals; both files are already in those WUs' scopes |
+| 5 | two user-visible strings not in the frozen list and not in WU-9 DoD 6's enumeration: `Off: the program runs without a session.` and the `The program is running.` row state | Scope r3 (non-blocking) | WU-9 DoD 6 names both, so they reach the PR body |
+
+
+**Recorded operator sign-off — design §6 items, defaults taken 2026-12-31
+("defaults")**, numbered as the design numbers them:
+
+1. **NEW REQUIREMENT declined** — the form hint naming the allow-list is not
+   built.
+2. **Gate surface accepted** — `[cron] allowed_programs` in `security.toml`,
+   fail-closed, as designed; plus the three accepted facts: (a) program output
+   is a cron session's first message under the gateway's autonomy,
+   `cronSpawnBlocklist` unwired; (b) stdout is stored and git-committed into
+   `~/.seal/config`, a tree an agent may commit to; (c) an allow-list entry
+   lets an agent run that binary with agent-chosen arguments, workdir and
+   cadence.
+3. **Text not in the requirements, recorded for the PR body / CHANGELOG** —
+   the `The scheduled program printed:` lead-in; the `… cut off (N characters
+   in all)` line in the session prompt; `arguments ≤ 1,000 chars`; the
+   `~/.seal/` refusal; stderr not stored; run-row output is git-committed;
+   and (rev 4 additions from the scope reviewer) `Off: the program runs
+   without a session.` and `The program is running.`.
+4. **Divergence accepted** — a program job advances `cjLastFire`/`cjRunCount`
+   on a failed fire; a message job keeps today's no-advance behaviour (the fix
+   for the re-fire-every-tick pathology; the frozen text says runs count
+   alike).
+5. **Empty-state sentence as frozen** — the message-schedule reading drops
+   "Each run opens its own session.".
 
 ## Plan-gate triage (rev 2 → rev 3)
 
@@ -76,15 +103,25 @@ run opens its own session.").
 
 ## Rollback
 
-The whole feature is additive behind the `kind` discriminator. Reverting the
-branch restores the pre-change `CronJob`/`CronRun` shapes; job files written
-by this branch with `kind: "program"` will then fail `FromJSON` into the old
-`CronJob` (the old codec requires `prompt` and ignores `kind`), so a rollback
-must delete or re-create any program schedules. Message schedules written by
-this branch carry `kind: "message"` and `prompt` — the old codec reads
-`prompt` and ignores `kind`, so they load unchanged. Each WU is independently
-revertible; the only cross-WU coupling is `cjTask` (WU-1), which later WUs
-depend on.
+The whole feature is additive behind the `kind` discriminator, and each WU
+is independently revertible; the only cross-WU coupling is `cjTask` (WU-1).
+
+**What a rollback does to data** (stated correctly — `ToJSON` always writes
+`prompt`, and the old `FromJSON` reads it with `.:`, which accepts `""`):
+
+- **A message schedule** written by this branch carries `kind: "message"` and
+  `prompt`; the old codec ignores `kind` and reads `prompt` — it loads and
+  fires unchanged.
+- **A program schedule** written by this branch carries `kind: "program"`,
+  `prompt: ""` (when no message was written), and the four program fields the
+  old codec ignores. After a rollback it **loads without error as a message
+  schedule with an empty prompt** — and would then fire on its schedule and
+  open blank-message sessions (the old delegate's leading-`/` guard passes on
+  `""`). So the rollback procedure is: **delete or re-create every program
+  schedule before reverting the branch**, and check `kind` in the stored job
+  files (`~/.seal/config/cron/jobs/*.json`) first. The new run-row fields
+  (`crOutput`, `crOutputChars`) are `.:?` and decode to `Nothing` on the old
+  code — harmless.
 
 ## Why not `uioBinExec` (the simpler alternative, rejected)
 
@@ -183,9 +220,11 @@ leaves the tree compiling and its own tests green.**
    assertions), `ApiPreambleSpec.hs:235,243`, `BroadcastSpec.hs:221,228`.
    (`CronSpec.hs:214` and `BroadcastSpec.hs:233` are `CronFireDelegate`
    lambdas, not `CronJob` constructions → WU-6.) **`CronRun` is constructed
-   in `src/Seal/Cron/Scheduler.hs:153-159`** (`pendingRun`): WU-1 adds
-   `crOutput = Nothing, crOutputChars = Nothing` there (the only `CronRun`
-   construction in `src/`), else `-Wmissing-fields` fails the build.
+   in `src/Seal/Cron/Scheduler.hs:153-159`** (`pendingRun`) and in **nine
+   test literals** (`StoreSpec.hs:45`; `SchedulerSpec.hs:51,182,233,326,359,
+   416,480,492`): WU-1 adds `crOutput = Nothing, crOutputChars = Nothing` to
+   all ten, else `-Wmissing-fields` fails the build. (`CronRun` has no other
+   construction in `src/`.)
 6. A new message job's behaviour is unchanged: `OperationsSpec` +
    `CronSpec` message cases pass untouched (same assertions, `prompt` field).
 
@@ -209,7 +248,11 @@ leaves the tree compiling and its own tests green.**
 
 **Depends on**: WU-1 (types for `CronProgram`)
 **DoD**
-1. `src/Seal/Cron/Program.hs` exports:
+1. `src/Seal/Cron/Program.hs` exports — **including the executor's outcome
+   types** (`ProgramExit (PeExited !Int | PeTimedOut !Int)`, `ProgramOutcome
+   { poExit, poStdout, poStdoutChars }` — pure data, no executor import; WU-3
+   imports them from here, so the dependency runs WU-2 → WU-3 and WU-2 needs
+   nothing from WU-3):
    `splitProgramArgs :: Text -> Either Text [BinArg]`,
    `isAllowedProgram :: Set FilePath -> FilePath -> Bool`,
    `pathInside :: FilePath -> FilePath -> Bool` (segment-wise, on canonical
@@ -254,8 +297,9 @@ leaves the tree compiling and its own tests green.**
 **DoD**
 1. `Seal.Tools.Exec.UntrustedIO` + `UIO.hs` + `UIO/Internal.hs`:
    `ProgramSpec { psProgram :: BinName, psArgs :: [BinArg], psWorkdir ::
-   FilePath, psLimit :: Int }`, `ProgramExit (PeExited !Int | PeTimedOut !Int)`,
-   `ProgramOutcome { poExit, poStdout, poStdoutChars }`,
+   FilePath, psLimit :: Int }` (defined here, next to `BinName`/`BinArg`
+   reuse), `ProgramExit` and `ProgramOutcome` **imported from
+   `Seal.Cron.Program` (WU-2)**,
    `uioProgramRun :: Maybe OutputSink -> ProgramSpec -> IO (Either UntrustedErr ProgramOutcome)`.
    **No new `UntrustedErr` constructor** — spawn failure is `UeIo`, no local
    executor is `UeExec ExecNotImplemented`; `renderUntrustedErr` and
@@ -412,10 +456,12 @@ leaves the tree compiling and its own tests green.**
    `Left "cron programs run on the machine Seal runs on, which this build
    does not have"` without forking.
 4. `Seal.Cron.Operations`: `validateJob :: CronJob -> Either Text CronJob`
-   (pure, the whole-job rules of design D7); `createJob` takes a
-   `NewCronJob` record instead of ten positional arguments; `validateUpdate`
-   ends in `validateJob`; `CronUpdate` gains the four program fields and a
-   `kind` field.
+   (pure, the whole-job rules of design D7); `validateUpdate` ends in
+   `validateJob`; `CronUpdate` gains the four program fields and a `kind`
+   field — **`OperationsSpec`'s 13 `CronUpdate` record literals**
+   (`:217,228,249,258,267,276,285,294,313,326,341,354,371`) gain the new
+   fields (else `-Wmissing-fields`). (`createJob` took the `NewCronJob` record
+   in WU-1.)
 5. `Gateway/API.hs`: `cronEditableJson`/`cronJobSummaryJson`/
    `cronJobDetailJson` gain `kind`, `program`, `args`, `workdir`,
    `message_after`; detail gains `last_run` (from `csListRuns jid 1`;
@@ -554,7 +600,9 @@ leaves the tree compiling and its own tests green.**
    defaults taken listed (design §6 items 1–3: allow-list accepted, three
    accepted facts, form hint declined), the user-visible text not in the
    requirements listed (the lead-in; the cut-off line; `arguments ≤ 1,000`;
-   the `~/.seal/` refusal; stderr not stored; output git-committed), and the
+   the `~/.seal/` refusal; stderr not stored; output git-committed;
+   `Off: the program runs without a session.`; `The program is running.`),
+   and the
    pre-existing issues linked (csNotifyHuman no-op; binAllowList Nothing;
    message-trigger recording gap; csUpdateRun cross-talk; non-atomic
    check-then-exec).
