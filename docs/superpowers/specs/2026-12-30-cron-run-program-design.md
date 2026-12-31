@@ -1,17 +1,43 @@
-# A schedule that runs a program — Design
+# A schedule that runs a program — Design (rev 2)
 
-**Date**: 2026-12-30
+**Date**: 2026-12-30 (rev 2: 2026-12-31, after design review round 1)
 **Requirements**: `docs/superpowers/requirements/2026-12-30-cron-run-program-requirements.md` (frozen 2026-12-30)
 **Branch**: `feat/cron-run-program`
 **Prior art**: Hermes Agent (the only one of three harnesses surveyed with a
 non-agent cron job — `no_agent=True` + `script` path, stdout is the output,
-empty stdout = silent success, mandatory timeout) — see the research synthesis
-in the PR conversation. OpenClaw's cron payload is a closed
-`systemEvent | agentTurn` union; OpenCode has no scheduler.
+empty stdout = silent success, mandatory timeout). OpenClaw's cron payload is
+a closed `systemEvent | agentTurn` union; OpenCode has no scheduler.
 
 > **This document is the design, not the requirements.** User-facing behaviour
 > is fixed by the requirements document; this design says how it is built and
 > what bounds it.
+
+### What changed in rev 2 (review round 1)
+
+| # | Finding | Fix in this revision |
+|---|---|---|
+| P-B1 / D-B1 | `Last output` never refreshes after a run (run rows announce nothing) | D6c: the program completion write announces `ChangedSchedules`; the row gains an in-flight reading |
+| P-B2 / D-B3 | `Schedule.lastRun` is already the last-fire timestamp | renamed `latestRun` |
+| P-B3 | `trigger` via `fireNow` skips overlap/concurrency | D4: trigger-for-program goes through the guards |
+| P-B4 / C-B1 | routing message `trigger` through `fireNow` changes message schedules (constraint 8) | D4: message trigger path byte-identical; recording gap filed as pre-existing |
+| P-B5 | session message built from the truncated prefix | D5: the prompt says the output was cut (same rule as the page) |
+| P-B6 | "printed nothing" decided on the prefix | D3: the drain skips leading whitespace; emptiness is decided from the total |
+| D-B2 | `Last output` states not enumerated over the status space | D8 enumerates every `last_run` state; row is program-only |
+| D-B4 | `KEYS`/`same`, draft decoders not in D8 | D8 |
+| D-B5 / C-B2 | `NewScheduleEditor.tsx` missing; program schedule uncreatable from the page | D8, D9 |
+| D-B6 | "What it runs" left undecided; kind-switch unspecified | D8: house `role="radiogroup"` tiles; fields kept across a switch |
+| D-B7 | no aria wiring / hint owner for new fields | D8 |
+| D-B8 | `Last output` has no layout | D8: block row, `pre-wrap`, bounded height — not a `KV` cell |
+| D-B9 | `CRON_MANAGE list` wording + machine-readable kind missing | D7 |
+| D-B10 | client-side wording for `arguments`/`workdir` missing | D8 |
+| D-B11 | figures note / head line not stated kind-conditional | D8 |
+| C-B3 | `Seal.Cron.Program` declared pure but does `HOME`/`PATH`/`canonicalizePath` | D2/D9: pure core takes PATH + resolved paths; resolution is IO in the runner |
+| C-B4 | `UeTimeout` does not exist; chars-vs-bytes; `readBounded` closes the pipe | D3: timeout is a `ProgramExit` value (no new `UntrustedErr`); new streaming drain helper, code-point bound; `WorkdirFs` untouched |
+| C-B5 | `Last output` must be program-only | D8 |
+| C-B6 | new `SecurityConfig` field outside the round-trip verifiers; `TemplatesSpec` sample | D2, D9 |
+| C-nonblocking | run rows are git-committed; hardened-build gate not asserted; blast radius; `createJob` arity; lead-in not in requirements; cut-off wording; stderr | D10, D11, D5, D7, D8, §5, §6 |
+| C-small | extract the completion path from `Serve.hs` so it is testable | D5: `Seal.Cron.Runner` (IO, fake runner in tests) |
+| D-new | hint under Program naming the allow-list | **NEW REQUIREMENT — flagged for the operator, default decline** (§6) |
 
 ---
 
@@ -29,24 +55,23 @@ The approach:
 1. **One job record, a variant for what it runs.** `CronJob` keeps its fields
    and gains a `CronTask` variant (`CtMessage Text | CtProgram CronProgram`),
    encoded flat in JSON so existing job files decode unchanged.
-2. **A synchronous-ish fire with an outcome ADT.** `CronFireDelegate` stops
-   returning a session id and returns `Either Text CronFireOutcome`
-   (`CronSessionStarted SessionId | CronProgramStarted`). The program itself
-   runs on a forked thread so the scheduler tick is never blocked by a
-   2-minute program; the completion callback (the gateway's, like the turn
-   completion handler already is) writes the outcome and the output into the
-   run row.
+2. **A fire with an outcome ADT.** `CronFireDelegate` stops returning a
+   session id and returns `Either Text CronFireOutcome`
+   (`CronSessionStarted SessionId | CronProgramStarted`). The program runs on
+   a forked thread so the scheduler tick never blocks on it; the completion
+   (in a new testable `Seal.Cron.Runner`) writes the outcome and the output
+   into the run row.
 3. **One execution seam.** Program execution is a new capability method on
    `UntrustedIO` (local arm only), taking a validated `ProgramSpec`
    (`BinName` + `[BinArg]` + an absolute cwd) and returning bounded output +
-   an exit status. No shell, ever.
+   an exit outcome. No shell, ever.
 4. **Operator gate in `security.toml`.** A new boot-only, human-edited key
    `[cron] allowed_programs`. Absent or empty = nothing may run (fail-closed).
-   The gate is checked at fire time, so it holds for jobs created from the
-   web page and from `CRON_MANAGE` alike.
+   Checked at fire time, so it holds for jobs created from the web page and
+   from `CRON_MANAGE` alike.
 5. **The output lives on the run row.** Two optional fields on `CronRun`
-   (`crOutput`, `crOutputChars`) keep it with the record of the run, and the
-   detail JSON carries a `last_run` object for the page's `Last output` row.
+   (`crOutput`, `crOutputChars`); the detail JSON carries a `last_run` object
+   for the page's `Last output` row.
 
 ---
 
@@ -87,24 +112,27 @@ the job: they apply to a message schedule and to a program schedule whose
   `.:?` with `""` default. `ToJSON` always writes `kind` and `prompt`, so a
   round-trip is stable in both directions.
 - **Why flat, not nested**: `cronEditableJson` (the `version` hash) and the
-  REST body are flat today, and the web form already sends flat keys. Nesting
-  would add a second representation to keep in sync for no gain.
-- **`version`** (`itemVersion (cronEditableJson j)`): the four new keys join
-  `cronEditableJson`, so changing kind or program makes an open edit stale, as
-  should be. (Side effect, accepted: every stored job's version hash changes
-  once when this ships, so a draft open across the upgrade is refused as
-  stale and offered the conflict chooser.)
+  REST body are flat today. Nesting would add a second representation to keep
+  in sync for no gain.
+- **`version`** (`itemVersion (cronEditableJson j)`): the five new keys join
+  `cronEditableJson`. Side effect, accepted and stated: every stored job's
+  version hash changes once when this ships, so a draft open across the
+  upgrade is refused as stale and offered the conflict chooser.
+- **A stored `prompt` on a program schedule stays stored.** Ticking *Message
+  the agent after the run* off hides the message field; the text remains in
+  the record and comes back when the box is ticked again. Nothing is erased by
+  toggling.
 
 ### D2 — The operator gate: `[cron] allowed_programs` in `security.toml`
 
-**Fact the design must state plainly**: the requirements' "operator's existing
+**Fact the design states plainly**: the requirements' "operator's existing
 command allow-list" has a *type* but no *configuration* today. `SecurityPolicy
 { spAllowedCommands :: AllowList CommandName, spAutonomy }` exists
 (`src/Seal/Security/Policy.hs`) and `isCommandAllowed` reads it, but the only
-construction in production is `SecurityPolicy AllowAll autonomy`
+production construction is `SecurityPolicy AllowAll autonomy`
 (`TurnEngine.hs:417`, `:1949`), and `binExecOp`'s `binAllowList` is wired
-`Nothing` (`TurnEngine.hs:418` = "permit any binary"). So a gate must be
-introduced, and it must be operator-owned.
+`Nothing` (`TurnEngine.hs:418` = "permit any binary"). A gate must therefore
+be introduced, operator-owned.
 
 ```toml
 # ~/.seal/security.toml — boot-only, agent-immutable, human-edited
@@ -113,37 +141,46 @@ allowed_programs = ["/Users/zoe/bin/check-mail", "~/bin/rotate-logs"]
 ```
 
 - **Where it lives**: `security.toml` (`SecurityConfig`), beside
-  `untrusted_execution` and `[gateway]`. It is boot-only and no opcode or
-  route can read or write it — the same file that decides where untrusted
-  code may run. Hand edit + restart, exactly like `allow_localhost`.
+  `untrusted_execution` and `[gateway]`. Boot-only; no opcode or route can
+  read or write it. Hand edit + restart, exactly like `allow_localhost`.
 - **Default**: no `[cron]` table, or an empty list → **nothing may run**.
-  Every program run fails `not allowed: <program>`, which is a failed run in
-  the requirements' sense (counts towards auto-disable). Fail-closed is the
-  only safe default for an unattended executable.
+  Every program run fails `not allowed: <program>` (a failed run; counts
+  towards auto-disable).
 - **Entry grammar**: each entry is an absolute path or `~/…`. Anything else
   (a bare name, a relative path) is **ignored** — ignoring narrows the list —
   and the gateway logs one warning at boot naming the entry.
-- **Match rule**: the fire-time check canonicalizes the candidate (resolve
-  `~/`, join a relative-with-slash to the working directory, search `PATH`
-  for a bare name, then `canonicalizePath` — symlinks resolved) to an
-  absolute path and tests membership against the entries canonicalized the
-  same way at boot. So a symlink whose target is allow-listed passes and a
-  symlink pointing elsewhere does not, and `PATH` order cannot change what is
-  allowed.
+- **Match rule** (pure, in `Seal.Cron.Program`): both sides are compared as
+  canonical absolute paths. The *runner* (§D5) resolves the candidate: `~/`
+  expansion, join a relative-with-slash to the working directory, search the
+  inherited `PATH` for a bare name (first hit), then `canonicalizePath`
+  (symlinks resolved). The entries are canonicalized the same way once at
+  boot (IO) into `Set FilePath`. `isAllowedProgram :: Set FilePath ->
+  FilePath -> Bool` is then a pure membership test. Consequences: a symlink
+  whose target is allow-listed passes, one pointing elsewhere does not, and
+  `PATH` order cannot change what is allowed.
 - **Also refused, always**: a program path, or a working directory, that is
   or resolves inside the Seal home (`~/.seal/`) — the project rule that no
   agent-driven path may touch `~/.seal/`. A cron job can be created by an
   agent through `CRON_MANAGE`; this keeps that path closed even if the
   operator allow-listed something under it.
 - **Checked at fire time only.** Write time validates shape, not permission:
-  the list can change between write and fire (or the file can be replaced),
-  and an agent creating a job via `CRON_MANAGE` must hit the same gate.
+  the list can change between write and fire, and an agent creating a job via
+  `CRON_MANAGE` hits the same gate.
+- **Round-trip verifiers**: the three narrow writers in `Seal.Config.Security`
+  (`updateAccessControlSection`, `updateVaultKeySection`,
+  `updateAllowLocalhostSection`) re-decode and assert the *other* sections
+  unchanged. Each gains a `scCron` comparison, so a codec regression that drops
+  the new section is refused, not committed. `TemplatesSpec`'s
+  "security.toml mentions every leaf key" gate derives its key list from
+  `sampleSecurityConfig` — that sample gains the `scCron` field, and the
+  commented-header list gains `# [cron]`.
+- **Sign-off needed (flagged, §6)**: the name and shape of this new
+  human-edited surface.
 
 ### D3 — Where the program runs, and through which seam
 
-- **This machine only.** The program runs on the machine `seal serve` runs
-  on; the requirements exclude remote machines. So the run uses the **local**
-  arm of the executor and ignores machines entirely.
+- **This machine only** (requirements exclude remote machines). The run uses
+  the **local** arm and ignores machines.
 - **A new capability method**, not an opcode:
 
   ```haskell
@@ -151,58 +188,69 @@ allowed_programs = ["/Users/zoe/bin/check-mail", "~/bin/rotate-logs"]
   uioProgramRun :: Maybe OutputSink -> ProgramSpec -> IO (Either UntrustedErr ProgramOutcome)
 
   data ProgramSpec = ProgramSpec
-    { psProgram :: !BinName      -- ^ validated, never raw Text
-    , psArgs    :: ![BinArg]     -- ^ validated argv words
-    , psWorkdir :: !FilePath     -- ^ absolute, exists, not under ~/.seal
-    , psLimit   :: !Int          -- ^ seconds, from ToolTimeoutConfig
+    { psProgram :: !BinName    -- ^ validated, never raw Text
+    , psArgs    :: ![BinArg]   -- ^ validated argv words
+    , psWorkdir :: !FilePath   -- ^ absolute, exists, not under ~/.seal
+    , psLimit   :: !Int        -- ^ seconds, from ToolTimeoutConfig
     }
 
+  data ProgramExit
+    = PeExited  !Int   -- ^ 0 = success
+    | PeTimedOut !Int  -- ^ seconds it was given; it was stopped
+    deriving stock (Eq, Show)
+
   data ProgramOutcome = ProgramOutcome
-    { poExit      :: !Int          -- ^ 0 = success
-    , poStdout    :: !Text         -- ^ first 4,000 characters printed
-    , poStdoutLen :: !Int          -- ^ characters printed in all
+    { poExit        :: !ProgramExit
+    , poStdout      :: !Text   -- ^ first 4,000 code points of what it printed
+    , poStdoutChars :: !Int    -- ^ code points printed in all
     }
   ```
 
-  The **local arm** implements it with `withManagedProcess` (process group +
-  kill-on-cleanup, already the house pattern in `Seal.Tools.Exec.Proc`),
-  `proc` (RawCommand, no shell), the working directory, the inherited
-  environment, and a **single-attempt** timeout: `race` the run against a
-  `threadDelay`; the loser is cancelled, which trips the bracket cleanup's
-  process-group kill. It returns `UeTimeout` when the clock wins.
-  **No retry** — `runWithTimeoutAbortRetry` retries on `ToolTimeout`, which
-  is the opposite of what requirement constraint 4 wants ("at the time limit
-  it is stopped and the run fails"). One attempt.
+  **No new `UntrustedErr` constructor**: a timeout is an outcome, not an
+  executor error, so `renderUntrustedErr` and `WorkdirFs`'s match are
+  untouched. `UntrustedErr` is only for "could not run it at all" (spawn
+  failed → `UeIo`; no local executor → `UeExec ExecNotImplemented`).
 
-  The **remote arm** and the stub return a reason
-  (`"cron programs run on the machine Seal runs on, which this executor does
-  not have"`); under `-f remote-only-untrusted` the local arm does not exist
-  and the gateway's fire path is CPP-gated to return a `Left` with that
-  message, like the other `REMOTE_ONLY_UNTRUSTED` arms.
+  The **local arm** runs it with `withManagedProcess` (process group +
+  kill-on-cleanup, the house pattern in `Seal.Tools.Exec.Proc`), `proc`
+  (RawCommand, no shell), the working directory, the inherited environment,
+  and a **single-attempt** timeout: `race` the run against `threadDelay
+  psLimit`; the loser is cancelled, which trips the bracket cleanup's
+  process-group kill. **No retry** — `runWithTimeoutAbortRetry` retries on
+  `ToolTimeout`, the opposite of requirement constraint 4. One attempt.
 
-- **Why a capability method and not `uioBinExec`**: `uioBinExec` folds exit
-  status into formatted text (`formatExitResult`), discards stderr on
-  success, and offers file capture instead of a bounded in-memory prefix —
-  none of which gives "exit status N" + "the first 4,000 chars and the total"
-  cleanly. A typed outcome is what the run row needs.
+  The **remote arm** and the stub return
+  `UeExec ExecNotImplemented`; the gateway additionally refuses before
+  forking under `-f remote-only-untrusted` (D5).
+
+- **Why a new method and not `uioBinExec`** (the rejected alternative is
+  recorded here so it is not re-litigated): `uioBinExec` does carry the exit
+  code (`eoCode`), but (a) its plain path caps at 50,000 **bytes** with no
+  count of the total, and (b) `readBounded` closes the pipe at the cap,
+  SIGPIPEing the child (`Proc.hs:220`). Done-when 5 needs *prefix **and** exact
+  total*, and Done-when 3 needs the child not killed by its own output. The
+  alternative — a new `CaptureOutput` variant plus a `crTotalChars` on
+  `CaptureResult` — would change `BIN_EXEC`'s capture semantics for every
+  live session. Rejected: strictly larger.
+- **The drain** (`Seal.Tools.Exec.Proc`, new `drainCharsBounded :: Int ->
+  Handle -> IO (Text, Int)`): reads chunks to EOF; counts **code points**
+  (decode each chunk leniently; a multi-byte character split across a chunk
+  boundary is carried over, not counted twice); keeps the first N code
+  points; **discards leading whitespace before keeping** (so a program that
+  prints 5,000 spaces then text still reports the text, and `poStdoutChars`
+  stays the true total); never closes the pipe (the child is not
+  SIGPIPEed). Memory is O(N); time is bounded by the timeout. stderr is
+  drained and **discarded** (not stored — stated in §D6).
 - **Arguments**: `CronProgram.cpArgs` is split on whitespace by a pure
   `splitProgramArgs :: Text -> Either Text [BinArg]`, each word through
   `mkBinArg` (rejects NUL). No quoting, no shell; `a;b`, `$HOME`, `*` are
-  argv bytes like any other. The split is done at **fire time** from the
-  stored text, so the text the person typed round-trips exactly.
-- **Timeout**: `ToolTimeoutConfig.ttcDefaultSeconds` from
-  `[tool_timeout] default_seconds` (120 unless the operator changed it),
-  clamped to `ttcMaxSeconds`. A cron run has no model to pick a
-  per-call `timeout`, so there is no per-call choice.
-- **Output bound**: the drain counts characters to EOF (so `poStdoutLen` is
-  exact) while keeping only the first 4,000. Memory is O(4,000) regardless of
-  how much the program prints; time is bounded by the timeout. The stored
-  prefix is `renderOutputPrefix` (pure, in `Seal.Cron.Program`): 4,000 chars
-  and a boolean "was cut".
+  argv bytes like any other. Split at **fire time** from the stored text, so
+  what the person typed round-trips exactly. Stored text limit: 1,000 chars.
+- **Timeout**: `ToolTimeoutConfig.ttcDefaultSeconds` (`[tool_timeout]
+  default_seconds`, 120 unless the operator changed it), clamped to
+  `ttcMaxSeconds`. A cron run has no model to pick a per-call timeout.
 
-### D4 — The fire path: one function, an outcome ADT, a forked program
-
-The signature moves:
+### D4 — The fire path: one outcome ADT; the clock and trigger share the guards
 
 ```haskell
 -- src/Seal/ISA/Ops/Cron.hs
@@ -213,188 +261,320 @@ data CronFireOutcome
 type CronFireDelegate = CronJob -> UTCTime -> IO (Either Text CronFireOutcome)
 ```
 
-`UTCTime` is the **start time** of the run, i.e. the `crStartedAt` of the
-pending row. Everything downstream identifies the run by (job id, start
-time).
+`UTCTime` is the **start time**, i.e. the `crStartedAt` of the pending row.
+Everything downstream identifies the run by (job id, start time).
 
-`Seal.Cron.Scheduler` exports one function that both the clock and
-`CRON_MANAGE trigger` call:
+`Seal.Cron.Scheduler` gains:
 
 ```haskell
-fireNow :: CronStore -> CronFireDelegate -> UTCTime -> CronJob -> IO (Either Text CronFireOutcome)
+fireNow :: CronStore -> CronFireDelegate -> UTCTime -> CronJob
+        -> IO (Either Text CronFireOutcome)
 ```
 
 It does what `fireJob` does today — record the Pending row, call the delegate,
 then on `Right` stamp `markRunning`, advance `cjLastFire`/`cjRunCount` and
 switch a one-shot off; on `Left` move the pending row to Failed and run
-`checkAutoDisable` — plus two changes a program job needs:
+`checkAutoDisable` — plus two program-only changes:
 
-- **`CronSessionStarted sid`** → `markRunning sid now` (unchanged).
-- **`CronProgramStarted`** → `markRunning "" now` — the row stays `Running`
+- **`CronProgramStarted`** → `markRunning "" now`: the row stays `Running`
   while the program runs, so `isRunActive` holds and the existing overlap
-  protection and concurrency budget cover it with no new code.
-- **A program job advances `cjLastFire`/`cjRunCount` on `Left` too.** For a
-  message job a fire-time failure leaves `lastFire` alone (the next tick
-  retries it, which is today's behaviour and out of scope). For a program
-  job a failing program is the normal case, and not advancing `lastFire`
-  would fire it again on the very next tick, burning the five-failure budget
-  in five minutes instead of five scheduled runs.
-- **`CRON_MANAGE trigger` now writes a run row.** Today `handleTrigger` calls
-  the delegate directly and records nothing, so its completions vanish
-  (the 2026-11-15 lifecycle fix noted it but only for sessions). Routing
-  trigger through `fireNow` fixes that for both kinds and is a one-call
-  change in `src/Seal/ISA/Ops/Cron.hs`.
+  protection and the concurrency budget cover it with no new code.
+- **A program job advances `cjLastFire`/`cjRunCount` on `Left` too.** A
+  failing program is the normal case; not advancing would fire it again on
+  the very next tick, burning the five-failure budget in five minutes instead
+  of five scheduled runs. (A message job keeps today's behaviour: `Left`
+  leaves `lastFire` alone.)
 
-**The delegate forks; the scheduler does not block.** `tick` iterates jobs
-with `mapM_`, so a delegate that waited for a program would stall every other
-job for up to the time limit. The delegate returns `Right CronProgramStarted`
-as soon as the gate has passed and the run is forked.
+**Who calls what**
 
-### D5 — The gateway delegate (`Seal.Command.Serve.cronFireDelegate`)
+| Path | Behaviour |
+|---|---|
+| Scheduler `tick` → `fireIfDue` → `fireJob` | unchanged flow; `fireJob` body becomes `fireNow` (with today's overlap + concurrency checks staying in `fireIfDue`) |
+| `CRON_MANAGE trigger`, **program** job | runs the same guards `fireIfDue` applies (overlap check, `countActiveRuns < csMaxConcurrent`) and then `fireNow` — the requirements say trigger fires a program schedule "exactly as the clock would" |
+| `CRON_MANAGE trigger`, **message** job | **unchanged**: calls the delegate directly, writes no run row, advances nothing. Constraint 8 ("a message schedule is touched by none of this") outranks the pre-existing gap that trigger records nothing for message jobs (filed as an issue, §D11). |
+
+`fireNow` takes the guard result as a precondition the caller checks
+(`fireGuarded`), so the message and program paths cannot accidentally share a
+change. The delegate **forks** (`tick` iterates jobs with `mapM_`; a delegate
+that waited for a program would stall every other job for up to the time
+limit) and returns `Right CronProgramStarted` as soon as the gate has passed
+and the run is forked.
+
+### D5 — The runner: gate, fork, completion — testable (`Seal.Cron.Runner`)
+
+The gate + fork + completion logic is **moved out of `Serve.hs`** into a new
+IO module `Seal.Cron.Runner`, so the whole path can be driven in a test with a
+fake program runner and a fake "open a session" callback. `Serve.hs` keeps
+only wiring (build the record, pass it in), matching what `ServeWiringSpec`
+documents.
+
+```haskell
+data RunnerDeps = RunnerDeps
+  { rdAllowed   :: !(Set FilePath)             -- ^ canonical allow-list (D2)
+  , rdHome      :: !FilePath                   -- ^ user home (for ~/ and default cwd)
+  , rdSealHome  :: !FilePath                   -- ^ refusal root (D2)
+  , rdPathEnv   :: ![FilePath]                 -- ^ the PATH to search
+  , rdLimitSecs :: !Int                        -- ^ from ToolTimeoutConfig
+  , rdResolve   :: !(FilePath -> IO (Maybe FilePath))   -- ^ existence + canonicalize
+  , rdRun       :: !(ProgramSpec -> IO (Either Text ProgramOutcome))  -- ^ local executor
+  , rdWriteRun  :: !(CronJobId -> (CronRun -> CronRun) -> IO ())       -- ^ csUpdateRun
+  , rdAnnounce  :: !(IO ())                    -- ^ ChangedSchedules broadcast
+  , rdOpenSession :: !(CronJob -> Text -> IO (Either Text SessionId))  -- ^ today's session start + handleSend
+  }
+
+data StartOutcome
+  = StartedRefused !Text       -- ^ gate/validation refusal, recorded by fireNow
+  | StartedFork                -- ^ the program is running; completion will write the row
+  | StartedSession !SessionId  -- ^ message schedule (unchanged path)
+```
+
+**Program start** (`startProgram :: RunnerDeps -> CronJob -> UTCTime -> IO
+(Either Text StartOutcome)`), synchronous, before any fork;
+
+1. resolve the program path (D2): `~/` expand; relative-with-slash join the
+   working directory; bare name search `rdPathEnv`; then `rdResolve`
+   (exists + canonical). missing → `Left "not found: <program>"`.
+2. refuse a program path under `rdSealHome` → `Left "not allowed: <program>"`.
+3. `rdAllowed` membership → `Left "not allowed: <program>"`.
+4. workdir: `Nothing` → `rdHome`; `~/…` expand; must be an existing directory
+   else `Left "working directory not found: <dir>"`; under `rdSealHome` →
+   `Left "working directory not allowed: <dir>"`.
+5. `splitProgramArgs` → `Left` on a bad word.
+6. `forkIO` the completion; return `Right StartedFork`.
+
+**Completion** (on the forked thread):
+
+- run `rdRun spec`.
+- `PeTimedOut n` → row `CrFailed`, error `stopped after N seconds`.
+- `PeExited 0` → remember the output; decide whether a session opens.
+- `PeExited n` (n ≠ 0) → row `CrFailed`, error `exited with status n`.
+- On a failure: `rdWriteRun` (guarded by start time) then the auto-disable
+  check (`checkAutoDisable`, whose notify callback is today a no-op — §D10).
+- `PeExited 0` and **`cpMessageAfter` and something was printed**
+  (`poStdoutChars > 0` and the kept prefix is non-blank): build the prompt
+  (`renderSessionPrompt`, below), `rdOpenSession`. On `Right sid` the row
+  stays `Running` with `crSessionId` set and the existing turn-complete
+  handler ends it; on `Left e` the row is `CrFailed` with `e`.
+- `PeExited 0` and **nothing printed, or the box is off**: row `CrCompleted`,
+  output fields set, `crSessionId` stays `""`.
+- Every completion write goes through the guarded transformation:
+  `\r -> if crStartedAt r == startedAt then <change> else r`, then
+  `rdAnnounce` — so the open page re-reads the detail and `Last output`
+  refreshes (the round-1 finding).
+- The stored output is `renderOutputPrefix` (pure, `Seal.Cron.Program`)
+  applied to `(poStdout, poStdoutChars)`: up to 4,000 code points and a
+  boolean "was cut".
+
+**Session prompt** (`renderSessionPrompt :: Text -> Text -> Text`, pure):
 
 ```
-cronFireDelegate job startedAt
-  | message job   ->  today's body, unchanged, returning Right (CronSessionStarted sid)
-  | program job   ->  1. resolve program path (D2): ~/, PATH search, relative join; canonicalize
-                     2. refuse under ~/.seal; refuse missing workdir
-                     3. check the allow-list (security.toml, boot-loaded ref)
-                     4. any refusal -> Left "<reason>"        (fireNow records the refusal)
-                     5. parse args (splitProgramArgs); on error -> Left
-                     6. forkIO: run uioProgramRun; on completion:
-                          - stamp the row (start time match) with outcome + output
-                          - if exit /= 0: CrFailed, error "exited with status N",
-                            checkAutoDisable
-                          - if exit == 0 and no session will open: CrCompleted
-                          - if exit == 0 and messageAfter and output non-blank:
-                            open the session (today's agent/provider/model resolution,
-                            channel "cron"), stamp crSessionId, leave the row Running —
-                            the existing turn-complete handler finishes it
-                     7. return Right CronProgramStarted
+The scheduled program printed:
+
+<kept prefix>
+… cut off (12,340 characters in all)      <- only when it was cut
+
+<the written message, if any>
 ```
 
-- **A refusal the delegate answers synchronously** (`not allowed: …`, `not
-  found: …`, `working directory not found: …`) is a `Left` from the delegate:
-  `fireNow` records Failed with that text, advances the counters and runs
-  `checkAutoDisable`. No session, no fork.
-- **The completion write is a guarded `csUpdateRun`**: the transformation
-  returns the row untouched unless `crStartedAt r == startedAt`. That makes a
-  late callback unable to touch a later run and keeps `applyRunOutcome`'s
-  terminal-respect rule intact.
-- **Session prompt** when `cpMessageAfter` and the output is non-blank
-  (`renderSessionPrompt :: Text -> Text -> Text`, pure):
-
-  ```
-  The scheduled program printed:
-
-  <output>
-
-  <the written message, if any>
-  ```
-
-  The fixed lead-in matters mechanically, not cosmetically: a bare `/cmd` at
+- The fixed lead-in matters mechanically, not cosmetically: a bare `/cmd` at
   the start of a prompt is routed by `handleSend` to the slash-command path,
-  which never starts a turn — so the existing delegate refuses `/`-leading
+  which never starts a turn — the existing delegate refuses `/`-leading
   prompts, and program output beginning with `/` would hit that. The lead-in
   makes the composed prompt unable to start with `/` whatever the program
   printed. (The written message is still refused a `/` start at write time,
-  as today; one rule, two kinds.)
-- **Empty output** means `T.null (T.strip out)` → no session; the run is
-  Completed with `crOutput = Just ""`, `crOutputChars = Just 0`.
-- **`crSessionId`** stays `""` for a program run that opened no session.
+  as today: one rule, two kinds.)
+- **The session is told when the output was cut**, with the same line the
+  page shows — the session must not mistake a prefix for the whole output.
+- The written message may be empty: output alone is message enough.
+- User-visible text not in the frozen requirements → recorded in the PR body
+  and CHANGELOG (§6).
 
 ### D6 — Run rows carry the output
 
 ```haskell
 data CronRun = CronRun
   { ... today's fields ...
-  , crOutput      :: !(Maybe Text)  -- ^ first 4,000 chars of what the program printed
-  , crOutputChars :: !(Maybe Int)   -- ^ characters printed in all
+  , crOutput      :: !(Maybe Text)  -- ^ first 4,000 code points of what the program printed
+  , crOutputChars :: !(Maybe Int)   -- ^ code points printed in all
   }
 ```
 
-- Both optional (`.:?`) so existing `runs/<job>.jsonl` rows decode unchanged;
-  a message run leaves them `Nothing`.
-- Stored on the newest row only (each run writes its own row; the store's
-  100-row cap trims as today). The job file does not grow by 4 KB per fire.
-- **UI sees it via the detail JSON** (D7): `GET /api/cron/:id` gains a
-  `last_run` object built from `csListRuns jid 1`:
+- Both optional (`.:?`): existing `runs/<job>.jsonl` rows decode unchanged; a
+  message run leaves them `Nothing`.
+- **stderr is not stored** (D3) — only the exit status or timeout reason.
+- Stored on the newest row only; the store's 100-row cap trims as today.
+- **Accepted consequence, stated**: run rows are git-committed on each write
+  (`Store.hs:143-159`), so up to 4 KB of program output per fire accumulates
+  in the config git history. The 100-row cap bounds the JSONL file, not the
+  history. Recorded in the PR body; bounding the history is not this feature.
+- **UI sees it via the detail JSON**: `GET /api/cron/:id` gains a `last_run`
+  object from `csListRuns jid 1`:
 
   ```json
   "last_run": { "status": "completed", "error": null,
                 "output": "…", "output_chars": 12340, "ended_at": "…" }
   ```
 
-  (`null` when the job never ran.) The list summary is unchanged except for
-  the kind fields — it has no run rows.
+  (`null` when the job never ran.) `last_fire` is unchanged — a different
+  fact (the job's last start time) and stays where it is.
+- **Announcement**: the completion write calls `broadcastChanged broker
+  ChangedSchedules`, so an open Schedules page re-reads the detail. The
+  broadcast is a no-op when no page is open.
 
-### D7 — REST and `CRON_MANAGE` carry the four program fields
+### D7 — REST and `CRON_MANAGE` carry the program fields
 
 - `cronJobSummaryJson` / `cronJobDetailJson` / `cronEditableJson` add `kind`,
-  `program`, `args`, `workdir`, `message_after`; detail adds `last_run`.
+  `program`, `args`, `workdir`, `message_after`; detail adds `last_run`
+  (its type changes from pure in `(job, nextFire)` to take the newest run;
+  its four call sites in `API.hs` update).
 - `parseCronCreateInput` / `parseCronUpdateInput` accept the same keys into
-  `CronCreateInput` / `CronUpdate`; nothing new is mass-assignable
-  (`created_at`, `run_count`, `last_run` are still not inputs).
+  `CronCreateInput` / `CronUpdate`; `created_at`, `run_count`, `last_fire`
+  remain non-inputs (as today).
 - `CRON_MANAGE`: `kind`, `program`, `args`, `workdir`, `message_after` join
-  the input schema; `create` requires `{name, schedule}` plus `prompt` (kind
-  message) or `program` (kind program); `update` accepts them; `read` and
-  `list` render the kind (`runs a program` / `message`) and program fields;
-  `trigger` reports the session id for a session, or
-  `triggered job 'x' — program …` for a program job.
+  the input schema. `create` requires `{name, schedule}` plus `prompt` (kind
+  message) or `program` (kind program). `update` accepts them.
+  - `read` renders (program job):
+    ```
+    id: <id>
+    name: <name>
+    kind: program
+    schedule: <expr>
+    timezone: (host local)|<tz>
+    program: <program>
+    args: <args, or (none)>
+    workdir: <dir, or (home directory)>
+    message_after: true|false
+    provider: … | model: …
+    prompt: <message, or (none)>
+    enabled: … / one_shot: … / run_count: … / consecutive_failures: …
+    ```
+    A message job keeps today's `renderJob` exactly (no new lines).
+  - `list` prose line gains the kind for program jobs:
+    `id [enabled] — name — expr — runs a program` (message rows unchanged);
+    the structured half gains `"kinds": {"<id>": "program"|"message"}` (all
+    jobs) so an agent reading the JSON can tell.
+  - `trigger` reply: `triggered job '<id>', program '<program>'` for a
+    program job; today's `triggered job '<id>', session: <sid>` unchanged for
+    message jobs.
 - **Validation moves to a whole-job check.** `Seal.Cron.Operations` gains
-  `validateJob :: CronJob -> Either Text CronJob` (pure), and `createJob`
-  and `validateUpdate` both end in it, instead of validating each supplied
-  field in isolation. Rules that need the whole job:
+  `validateJob :: CronJob -> Either Text CronJob` (pure); `createJob` and
+  `validateUpdate` both end in it. `createJob` stops taking ten positional
+  arguments and takes a `NewCronJob` record (the call sites are `API.hs:1260`
+  and `Ops/Cron.hs:100`). Rules that need the whole job:
   - kind message → `prompt` 1–4000 chars, not starting with `/` (today's rule);
   - kind program → `program` 1–255 chars, no NUL/newline, shape name | `/abs` | `~/…`;
     `args` ≤ 1000 chars; `workdir`, if set, `/abs` or `~/…`, not under
     `~/.seal/`; `prompt` may be empty; if non-empty, 1–4000 and not `/`-leading;
+    `program` not under `~/.seal/` (shape check only — the fire-time canonical
+    check is authoritative);
   - switching kind through an update is validated on the resulting job, so
     message→program needs a program and program→message needs a prompt.
 
 ### D8 — Web form (`frontend/src/{core,ui}/automation`)
 
-- **Core** (`core/api/schedules.ts`, `core/automation/schedules.ts`):
-  `Schedule` gains `kind: 'message' | 'program'`, `program`, `args`,
-  `workdir: string | null`, `messageAfter`, and
-  `lastRun?: { status, error, output, outputChars, endedAt } | null`;
-  `ScheduleFields`, `EMPTY_NEW`, `changeFrom` and the wire encoders carry
-  them. `fieldProblems` becomes kind-aware: `Add a program to run.` when
-  Program is empty, the message rules only where a message is required.
-- **Form** (`ScheduleFormFields.tsx`): a **What it runs** control (two radio
-  options or a select — `Message an agent` / `Run a program`); when program:
-  Program, Arguments, Working directory (hint `Empty: your home directory.
-  The program runs on the machine Seal runs on.`), and the *Message the agent
-  after the run* checkbox; Agent, Provider, Model and Message show only for
-  a message schedule or when the checkbox is ticked (hint text from the
-  requirements).
-- **Editor** (`ScheduleEditor.tsx`): head line `Runs a program on a schedule`
-  vs today's; `ConflictNotice` rows for the new fields; the "Not saved. Fix
-  the …" reason list.
-- **Figures** (`ScheduleFigures.tsx`): note `Each run runs this program. Times
-  are in this browser's time zone.`; a `Last output` row with the three
-  states from the requirements (`Not run yet`, `The last run printed nothing`,
-  the cut-off prefix, `The program failed: <error>`).
-- **List** (`SchedulesPage.tsx`): row meta `${scheduleWords} · runs a
-  program`; empty-state text from the requirements.
+**Core** — `core/api/schedules.ts`:
+- `Schedule` gains `kind: 'message' | 'program'`, `program`, `args`,
+  `workdir: string | null`, `messageAfter`, and `latestRun?: { status,
+  error, output, outputChars, endedAt } | null` — **named `latestRun`**:
+  `lastRun` already holds the last-fire timestamp and is untouched.
+- `NewSchedule` and the wire encoders carry the same five fields
+  (`kind`, `program`, `args`, `workdir` → `workdir`, `messageAfter` →
+  `message_after`).
+
+`core/automation/schedules.ts`:
+- `ScheduleFields` gains `kind`, `program`, `args`, `workdir`, `messageAfter`;
+  `EMPTY_NEW` has `kind: 'message'`; `fieldsOf`, `changeFrom`, `KEYS`, `same`,
+  `scheduleFields` and `newScheduleFields` (the strict `obj` decoders that
+  re-read drafts from tab storage) all gain the five. **`KEYS`/`same` is what
+  makes a kind-only edit a draft** — omitting it would leave *Save changes*
+  disabled with no explanation.
+- `fieldProblems(f)` becomes kind-aware and returns problems for:
+  - `program`: `Add a program to run.` when empty; `Up to 255 characters. This
+    has N.`; `A program can't be in Seal's own folder (~/.seal).`; and a
+    shape line — `Use a name, an absolute path, or one starting with ~/.`
+  - `args`: `Up to 1,000 characters. This has N.`
+  - `workdir`: `Use an absolute path or one starting with ~/.` and
+    `Seal's own folder can't be used.` (same `~/.seal` rule)
+  - `message`: only where a message is required — kind message (existing
+    rules verbatim) or kind program with `messageAfter` ticked (may be empty;
+    when non-empty the ≤4000 and no-`/` rules).
+- `scheduleWords(s)` takes `Pick<Schedule, 'schedule' | 'kind'>` and returns
+  `${described or text} · runs a program` for a program schedule, unchanged
+  for a message one.
+
+**Form** — `ScheduleFormFields.tsx`:
+- **What it runs**: a labelled `role="radiogroup"` of the house
+  `label.option` tiles (`Message an agent` / `Run a program`), matching
+  `NewChannelEditor.tsx` / `AgentForm.tsx`. Not a bare `<select>`.
+- Kind program shows: **Program** (placeholder `~/bin/check-mail`),
+  **Arguments**, **Working directory** (hint verbatim: `Empty: your home
+  directory. The program runs on the machine Seal runs on.`), and the
+  *Message the agent after the run* checkbox. Ids `scProgram`,
+  `scArgs`, `scWorkdir`, `scMsgAfter`, each with `aria-invalid` /
+  `aria-describedby` on its error/hint id like the existing fields.
+- **Who owns the message-fields hint**: the checkbox — `aria-describedby`
+  points at it, and it shows whenever the box is ticked (verbatim: `A run
+  that prints something starts a session with what was printed, then your
+  message. A run that prints nothing starts no session.`). The unticked
+  checkbox carries its own short hint, `Off: the program runs without a
+  session.` — the off state must not be unexplained.
+- Agent / Provider / Model / Message show for a message schedule always, and
+  for a program schedule only when the box is ticked. Fields keep their typed
+  values across a kind switch; toggling the box off hides, never erases.
+- `ScheduleEditor.tsx`: head line uses the program sentence when kind is
+  program and no blocked-draft note; the existing blocked-draft note keeps
+  precedence as today. The "Not saved. Fix the …" reason list gains the
+  `program` / `args` / `workdir` arms. `ConflictNotice` rows gain Program,
+  Arguments, Working directory, What it runs, Message-after (message row
+  shows `(none)` rather than an empty cell when empty).
+- `NewScheduleEditor.tsx`: `typed`, `missing` and `why` become kind-aware —
+  program schedules need a **program**, not a message
+  (`Add a name, schedule and program.`), so Create is reachable.
+- `ScheduleFigures.tsx`:
+  - note is kind-conditional: program → `Each run runs this program. Times
+    are in this browser's time zone.`; message → today's sentence verbatim.
+  - a **`Last output` block row** (not a `KV` cell — 4,000 characters do not
+    fit one `1fr` and the odd/even label rule breaks): the label on its own
+    line, the text below in a `whiteSpace: 'pre-wrap', overflowWrap:
+    'anywhere'` block with a bounded `maxHeight` and `overflow: 'auto'` (the
+    house constant from `ConflictNotice.tsx`). **Program schedules only** —
+    a message schedule renders no such row.
+  - every state, enumerated over `status`:
+    | `latestRun` | Row reads |
+    |---|---|
+    | absent/null | `Not run yet` |
+    | `pending` or `running` | `The program is running.` |
+    | `completed`, output blank / `output_chars` 0 | `The last run printed nothing` |
+    | `completed`, not cut | the text |
+    | `completed`, cut | the text, then a line ending `… cut off (12,340 characters in all)` — the number is `outputChars.toLocaleString('en')`, never `output.length` |
+    | `failed` | `The program failed: <error>` (the printed text, if any, is not shown for a failed run) |
+- `SchedulesPage.tsx`: row meta uses the widened `scheduleWords`; empty-state
+  text is the frozen sentence verbatim (`A schedule sends a message to an
+  agent, or runs a program, at set times, such as every morning at 08:00.`).
 
 ### D9 — Files and wiring
 
 | File | Change |
 |---|---|
 | `src/Seal/Cron/Types.hs` | `CronTask`, `CronProgram`; `CronJob.cjTask`; `CronRun.crOutput`,`crOutputChars`; JSON encode/decode (flat, backward compatible) |
-| `src/Seal/Cron/Program.hs` (new) | pure: `splitProgramArgs`, program-path resolution, `isAllowedProgram`, `renderOutputPrefix`, `renderSessionPrompt`, `programFailureText` |
-| `src/Seal/Cron/Operations.hs` | `validateJob`; `createJob`/`validateUpdate` accept the program fields; `CronUpdate` gains them |
-| `src/Seal/Cron/Scheduler.hs` | `csFireDelegate` new signature; `fireNow` exported; `fireJob` delegates to it; program jobs advance counters on `Left` |
-| `src/Seal/ISA/Ops/Cron.hs` | `CronFireOutcome`; schema/parse/render the new fields; `handleTrigger` through `fireNow`; create/update validation |
-| `src/Seal/Tools/Exec/UntrustedIO.hs`, `UIO.hs`, `UIO/Internal.hs` | `ProgramSpec`, `ProgramOutcome`, `uioProgramRun` (local arm real, remote/stub reason) |
-| `src/Seal/Config/Security.hs` | `[cron] allowed_programs` codec + accessor (`allowedProgramsFromSecurity`) |
+| `src/Seal/Cron/Program.hs` (new, **pure**) | `splitProgramArgs`, `isAllowedProgram :: Set FilePath -> FilePath -> Bool`, `renderOutputPrefix`, `renderSessionPrompt`, `programFailureText`, `programPathShape` |
+| `src/Seal/Cron/Runner.hs` (new, **IO**) | `RunnerDeps`, `StartOutcome`, `startProgram`, the completion path (D5) — testable with fakes |
+| `src/Seal/Cron/Operations.hs` | `validateJob`; `NewCronJob` record for `createJob`; `CronUpdate` gains the program fields |
+| `src/Seal/Cron/Scheduler.hs` | `csFireDelegate` new signature; `fireNow`/`fireGuarded` exported; program jobs advance counters on `Left` |
+| `src/Seal/ISA/Ops/Cron.hs` | `CronFireOutcome`; schema/parse/render; `handleTrigger` (program → guarded `fireNow`; message → unchanged); create/update validation |
+| `src/Seal/Tools/Exec/UntrustedIO.hs`, `UIO.hs`, `UIO/Internal.hs` | `ProgramSpec`, `ProgramExit`, `ProgramOutcome`, `uioProgramRun` (local arm real, remote/stub `UeExec ExecNotImplemented`) |
+| `src/Seal/Tools/Exec/Proc.hs` | `drainCharsBounded` (D3) |
+| `src/Seal/Config/Security.hs` | `[cron] allowed_programs` codec, `allowedProgramsFromSecurity`, and the three round-trip verifiers gain `scCron` |
 | `config/templates/security.toml` | commented `[cron] allowed_programs` with the fail-closed note |
-| `src/Seal/Command/Serve.hs` | `cronFireDelegate` program branch (gate, fork, completion), CPP-gated for `remote-only-untrusted`; reads `secRef` + `toolTimeoutConfig` |
-| `src/Seal/Gateway/API.hs` | the five wire keys in the three JSON builders; `last_run`; create/update parsers |
+| `src/Seal/Command/Serve.hs` | wires `RunnerDeps` into `cronFireDelegate` (program branch → `startProgram`); CPP-gated refusal under `-f remote-only-untrusted`; `secRef`, `toolTimeoutConfig`, the allow-list canonicalized at boot |
+| `src/Seal/Gateway/API.hs` | the five wire keys in the three JSON builders; `last_run`; `cronJobDetailJson` signature; create/update parsers; `createJob` call site |
 | `src/Seal/Core/Backends.hs` | `bCronFire :: Maybe CronFireDelegate` (signature only) |
-| `frontend/src/core/api/schedules.ts`, `core/automation/schedules.ts`, `ui/automation/{ScheduleFormFields,ScheduleEditor,ScheduleFigures,SchedulesPage}.tsx` | D8 |
-| tests | see §4 |
-| `seal-harness.cabal`, `test/Main.hs` | `Seal.Cron.Program`, `test/Seal/Cron/ProgramSpec.hs` |
+| `frontend/src/core/api/schedules.ts`, `core/automation/schedules.ts`, `ui/automation/{ScheduleFormFields,NewScheduleEditor,ScheduleEditor,ScheduleFigures,SchedulesPage}.tsx` | D8 |
+| tests | §4 |
+| `seal-harness.cabal`, `test/Main.hs` | `Seal.Cron.Program`, `Seal.Cron.Runner`, `test/Seal/Cron/ProgramSpec.hs`, `test/Seal/Cron/RunnerSpec.hs` |
+| `test/Seal/Config/TemplatesSpec.hs` | `sampleSecurityConfig` gains `scCron`; commented-header list gains `# [cron]` |
+| `test/Seal/Tools/Exec/HardenedBuildSpec.hs` | a source assertion that the program-run entry is CPP-gated under `REMOTE_ONLY_UNTRUSTED` |
+| existing tests that construct `CronJob` / `csFireDelegate` | mechanical: `TypesSpec.hs:244`, `StoreSpec.hs:31`, `SchedulerSpec.hs:37` + 11 delegate lambdas, `OperationsSpec.hs:242,364`, `ApiPreambleSpec.hs:235,243`, `BroadcastSpec.hs:233`, `CronSpec.hs:214` |
 
 ### D10 — Security analysis
 
@@ -406,22 +586,23 @@ gateway, with no per-call human approval**. What bounds it:
 | Command injection through arguments | argv-only `proc`; `splitProgramArgs` + `mkBinArg`; no shell, no quoting, no expansion — `a;b`, `$HOME`, `*` are literal bytes |
 | Running an arbitrary program | operator allow-list in `security.toml` (boot-only, agent-immutable), matched on the canonical absolute path; empty list = nothing runs |
 | An agent creating a job to run something | same fire-time gate as the web page; program path and workdir refused under `~/.seal/` |
-| PATH/symlink confusion | PATH searched by us to an absolute path, then `canonicalizePath`; entries canonicalized at boot |
-| Runaway process | single-attempt timeout from `ttcDefaultSeconds`, process-group kill on cancel (the `withManagedProcess` bracket) |
-| Output explosion in the run store | only the first 4,000 chars stored; the drain counts without keeping |
-| Secrets in output | nothing extra is injected into the environment (the inherited env, as any subprocess); the run's output is stored in `~/.seal/config/cron/runs/`, the same store as job metadata — the operator's own program's output, not a vault value |
+| PATH/symlink confusion | PATH searched to an absolute path by us, then `canonicalizePath`; entries canonicalized once at boot |
+| Runaway process | single-attempt timeout from `ttcDefaultSeconds`; process-group kill on cancel (the `withManagedProcess` bracket) |
+| Output explosion in the run store | first 4,000 code points kept; the drain counts without keeping; the pipe is never closed on the child |
+| Secrets in output | nothing extra is injected into the environment (the inherited env, as any subprocess); output is the operator's own program's output, stored in `~/.seal/config/cron/runs/` and git-committed there (D6) |
 | Prompt injection into the session | the composed message is the operator's own program's output plus the operator's own message; the session runs the same opcode registry, approvals and cron blocklist as any cron session today |
 
-Stated and **not** fixed here (pre-existing): `csNotifyHuman` in `Serve.hs` is
-`\_ -> pure ()` and the turn-complete failure path passes `(\_ -> pure ())`,
-so "tell the operator" on auto-disable is a no-op for message jobs too. The
-program path calls the same `checkAutoDisable` and inherits that gap; it is
-not this feature's to close.
+Stated and **not** fixed here (pre-existing, each filed as an issue):
 
-Also pre-existing and worth an issue, not a fix here: `binExecOp`'s
-`binAllowList` is `Nothing` in production, so the operator allow-list the
-requirements name exists in `SecurityPolicy` but is configured nowhere for
-`BIN_EXEC` either.
+1. `csNotifyHuman` in `Serve.hs` is `\_ -> pure ()` and the turn-complete
+   failure path passes `(\_ -> pure ())`, so "tell the operator" on
+   auto-disable is a no-op for message jobs too. The program path calls the
+   same `checkAutoDisable` and inherits it.
+2. `binExecOp`'s `binAllowList` is `Nothing` in production, so the operator
+   allow-list the requirements named existed in `SecurityPolicy` but is
+   configured nowhere for `BIN_EXEC` either.
+3. `CRON_MANAGE trigger` records no run row for message jobs (unchanged by
+   this design, per D4).
 
 ### D11 — Out of scope restated
 
@@ -433,23 +614,24 @@ output; non-clock triggers; message schedules.
 
 ## 3. Behavioural notes the implementation must not get wrong
 
-1. **The tick must not block** on a program (fork in the delegate; `tick`
-   stays a fast loop).
-2. **The pending row is written before the fork** — the ACK-before-execute
-   principle the existing fire path follows, so a crash mid-program leaves a
-   `Pending` row that `reconcileStaleRuns` repairs at startup.
+1. **The tick must not block** on a program (fork in the runner; `tick` stays
+   a fast loop).
+2. **The pending row is written before the fork** — ACK-before-execute, so a
+   crash mid-program leaves a `Pending` row that `reconcileStaleRuns` repairs
+   at startup.
 3. **A program job advances `cjLastFire` and `cjRunCount` whether the program
-   succeeded or failed** (D4); a failed fire records `CrFailed`, whose error
-   text is the requirements' reason (`exited with status 2`, `not found: …`,
-   `not allowed: …`, `stopped after N seconds`).
+   succeeded or failed** (D4); the failure text is the requirements' reason
+   (`exited with status 2`, `not found: …`, `not allowed: …`, `stopped after
+   N seconds`).
 4. **One-shot** switches off after its first *started* run, as today.
-5. **The session opens only when `cpMessageAfter` is on, the exit status is
-   0, and the stripped output is non-empty.** The run row then stays
+5. **The session opens only when `cpMessageAfter` is on, the exit is
+   `PeExited 0`, and something was printed** (D5). The row then stays
    `Running` with the session id and the existing turn-complete handler ends
-   it — so a failed session makes the run `Failed`, as the requirements'
-   table says.
-6. **A pre-existing message schedule** loads, shows, fires and validates
-   exactly as before.
+   it — so a failed session makes the run `Failed`.
+6. **A pre-existing message schedule** loads, shows, fires, triggers and
+   validates exactly as before.
+7. **Every completion write announces `ChangedSchedules`** so an open page
+   shows the new `Last output` without a reload.
 
 ---
 
@@ -461,44 +643,85 @@ TDD per work unit; the red test first.
   - `splitProgramArgs`: spaces/tabs split; `a;b`, `&&`, `$HOME`, `*`, quotes
     are single words passed through; empty/whitespace → `[]`; a word with NUL
     is refused; `prop`: no word changes when joined and re-split.
-  - path resolution: `~/x` expands; bare name searched on a test `PATH`;
-    relative-with-slash joins the workdir; missing → `not found`.
-  - `isAllowedProgram`: exact canonical match; symlink to an allow-listed
-    target passes; symlink elsewhere refused; `..` cannot escape; empty set
-    refuses everything (`prop`: never allowed without a matching entry).
-  - `renderOutputPrefix`: 3,999 chars → as-is, `wasCut = False`; 4,000 →
-    as-is; 4,001 → 4,000 + cut, total 4,001.
+  - `isAllowedProgram`: membership of canonical paths; empty set refuses
+    everything (`prop`); a `..`-containing path is refused unless it
+    canonicalizes to an allowed entry.
+  - `renderOutputPrefix`: 3,999 → as-is; 4,000 → as-is; 4,001 → 4,000 + cut
+    with total 4,001; `prop`: length ≤ 4,000 and the total is preserved.
   - `renderSessionPrompt`: never starts with `/` for any output (QuickCheck
-    with outputs beginning `/`, `#`, whitespace); output then message; empty
-    message → output only.
+    with outputs beginning `/`, `#`, whitespace); cut line present only when
+    cut; message omitted when empty.
+  - `programFailureText`: `exited with status 2`, `stopped after 120
+    seconds`.
+- **Drain (`Seal.Tools.Exec.Proc`, IO with a pipe)**: a program printing
+  5,000 spaces then `hi` → prefix `hi`, total 5,002; a multi-byte character
+  straddling the 4,000 boundary is counted once; a program printing 100 KB
+  does not fail with a broken pipe; stderr is drained.
+- **Runner (`Seal.Cron.Runner`, fakes)**: refusal cases (`not found`, `not
+  allowed`, workdir missing) each recorded as a failed fire; success with no
+  message → Completed, no session callback; success with output + box on →
+  session callback receives the composed prompt, row stays Running;
+  `PeTimedOut` → Failed `stopped after N seconds`; `PeExited 1` → Failed
+  `exited with status 2`-shaped text; completion for an older start time
+  leaves a newer row alone; completion announces.
 - **Types (`TypesSpec`)**: round-trip a message job and a program job; decode
   a pre-change job file (no `kind`, `prompt` present) as `CtMessage`; decode
   a run row without the output fields.
 - **Operations (`OperationsSpec`)**: `validateJob` matrix — empty program,
   bad workdir, workdir under `~/.seal`, program under `~/.seal`, kind
-  switch without the required field.
-- **Scheduler (`SchedulerSpec`)**: `fireNow` with a program delegate —
-  pending row recorded, `Running` after `CronProgramStarted`, counters
-  advanced on success and on `Left`; completion matching by `crStartedAt`;
-  five failures → disabled; one-shot off; overlap protection while `Running`.
-- **API (`ApiPreambleSpec` or a new `CronApiSpec`)**: POST/PUT with the
-  program fields; `last_run` in the detail JSON; refusal text.
+  switch without the required field, args over the limit.
+- **Scheduler (`SchedulerSpec`)**: `fireNow`/`fireGuarded` with a program
+  delegate — pending row recorded, `Running` after `CronProgramStarted`,
+  counters advanced on success and on `Left`; five failures → disabled;
+  one-shot off; overlap protection while `Running`; concurrency budget.
 - **Opcode (`CronSpec`)**: create/read/list/update/trigger with kind
-  program; `read` renders the program fields; trigger writes a run row.
-- **Frontend (vitest)**: `fieldProblems` per kind; `changeFrom`; the
-  schedule decoder on a program job and on one without `kind`; `lastRun`
-  wiring; `ScheduleFigures` output states; list meta suffix.
-- **Not unit-testable**: the fork-and-complete path in `Serve.hs`. Its
-  cover is the scheduler/completion tests plus a manual run (below); the
-  design says so rather than implying coverage.
+  program; `read` renders the program lines and a message job renders none
+  of them; `list` prose + `kinds` JSON; program trigger is guarded; message
+  trigger unchanged.
+- **API**: POST/PUT with the program fields; `last_run` in the detail JSON;
+  refused bodies; `TemplatesSpec` gate with the new `scCron` leaf;
+  `SecuritySpec` round-trip.
+- **Frontend (vitest)**: `fieldProblems` per kind (each new message);
+  `changeFrom` + `KEYS`/`same` for a kind-only edit; the schedule decoder on
+  a program job and on one without `kind`; `latestRun` wiring; every
+  `Last output` state; the list meta suffix; `NewScheduleEditor` allows a
+  program schedule; a message schedule renders no `Last output` row and its
+  figures note is unchanged.
+- **Not unit-testable**: the `Serve.hs` wiring itself (building `RunnerDeps`
+  from the gateway's refs). Its cover is `RunnerSpec` plus the manual run
+  (§5); the design says so rather than implying coverage.
+- **`make hardened`** joins the gate for this change (it is not part of
+  `make check`), with the `HardenedBuildSpec` assertion.
 
 ## 5. Verification (a human must run it)
 
-After implementation, on this machine: create a program schedule in the
-Schedules page whose program is `printf` with an argument (allow-listed in
-`security.toml`), set it to `* * * * *`, and watch: no session appears;
-`Last output` shows the text; an empty-output program shows nothing-printed
-and opens no session; a program exiting 1 shows the failed line; with
-*Message the agent after the run* ticked a printing program opens one session
-whose first message is the lead-in + output. Also a `CRON_MANAGE` create and
-trigger from the TUI.
+On this machine: allow-list `printf` in `security.toml` and restart; create a
+program schedule in the Schedules page (`printf` with an argument, `* * * *
+*`), and watch: no session appears; `Last output` shows the text **without a
+reload**; an empty-output program shows `The last run printed nothing` and
+opens no session; a program exiting 1 shows `The program failed: exited with
+status 1`; with *Message the agent after the run* ticked a printing program
+opens one session whose first message is the lead-in + output. Also a
+`CRON_MANAGE` create, read, list and trigger from the TUI. Plus `make check`
+and `make hardened`.
+
+## 6. Open items for the operator (not reviewers)
+
+1. **NEW REQUIREMENT (designer round 1) — default DECLINE**: a hint under
+   Program on the form saying the program must be listed in
+   `[cron] allowed_programs` in `security.toml` (boot-only, hand-edited).
+   Without it a schedule saved without the entry fails `not allowed: …` at
+   each scheduled time up to five runs, then switches itself off, and the
+   first explanation the person sees is `Last output` days later. Accepting
+   changes user-facing copy the frozen requirements do not contain.
+2. **Sign-off on the gate surface (CTO round 1)**: the name and shape of
+   `[cron] allowed_programs` in `security.toml` — a new human-edited security
+   surface that flagged decision 4 assumed would not be needed (the "existing
+   allow-list" is not configured anywhere today, D2).
+3. **Text not in the requirements, recorded for the PR body / CHANGELOG**:
+   the `The scheduled program printed:` lead-in; the `… cut off (N characters
+   in all)` line in the session prompt; `arguments ≤ 1,000 chars`; the
+   `~/.seal/` refusal; stderr not stored; run-row output is git-committed.
+4. **Empty-state sentence**: the frozen copy drops "Each run opens its own
+   session." from the message-schedule reading — implemented as frozen, noted
+   so it is a seen consequence.
