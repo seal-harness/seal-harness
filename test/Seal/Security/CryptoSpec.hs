@@ -22,8 +22,6 @@ spec = describe "Seal.Security.Crypto" $ do
     it "known-answer vector for empty input" $
       sha256Hash "" `shouldBe`
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    it "is stable (same output for same input)" $
-      sha256Hash "test" `shouldBe` sha256Hash "test"
     it "differs for different inputs" $
       sha256Hash "a" `shouldNotBe` sha256Hash "b"
     it "returns a 64-byte hex string" $

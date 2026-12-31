@@ -384,14 +384,3 @@ spec = describe "Seal.Analyze.Render" $ do
           parent = row CatModel 0 1000
           out = renderReport (input [parent, sub])
       out `shouldSatisfy` T.isInfixOf "sub-agent"
-
-  describe "determinism (design §7, test 18)" $ do
-
-    it "renders the same rows to the same text twice" $ do
-      let rs = [row CatModel 0 1000, row CatTool 0 2000]
-      renderReport (input rs) `shouldBe` renderReport (input rs)
-
-    it "orders equal-duration groups stably by opcode" $ do
-      let a = (row CatTool 0 1000) { prOpcode = Just "AAA" }
-          b = (row CatTool 0 1000) { prOpcode = Just "BBB" }
-      renderReport (input [b, a]) `shouldBe` renderReport (input [b, a])

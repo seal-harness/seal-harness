@@ -110,9 +110,6 @@ spec = do
       slugify "!!!" `shouldBe` "job"
       slugify "---" `shouldBe` "job"
 
-    it "is deterministic" $
-      slugify "Daily Code Review" `shouldBe` slugify "Daily Code Review"
-
   describe "computeNextFire" $ do
     it "computes next fire for every-minute schedule" $ do
       let expr = case mkCronExpr "* * * * *" of Right e -> e; Left _ -> error "unreachable"
@@ -174,9 +171,6 @@ spec = do
                && not ("." `T.isInfixOf` txt)
                && not (".." `T.isInfixOf` txt)
           Left _ -> True
-
-    it "slugify is deterministic" $
-      property $ \(name :: Text) -> slugify name == slugify name
 
     it "slugify result contains only [a-z0-9-] or is 'job'" $
       property $ \(name :: Text) ->

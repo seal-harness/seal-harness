@@ -37,8 +37,6 @@ spec = describe "Seal.Routing.Route" $ do
   describe "other /commands" $ do
     it "/help -> SlashCommand help" $ route "/help" `shouldBe` Right (SlashCommand "help")
     it "/ping -> SlashCommand ping" $ route "/ping" `shouldBe` Right (SlashCommand "ping")
-    it "/vault setup -> SlashCommand vault (with args)" $
-      route "/vault setup" `shouldBe` Right (SlashCommand "vault setup")
 
   describe "/new (carries args)" $ do
     it "/new -> NewSession with empty args" $

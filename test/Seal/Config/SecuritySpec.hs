@@ -15,7 +15,6 @@ import System.Posix.Files (getFileStatus, fileMode)
 import Toml qualified
 
 import Test.Hspec
-import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (Gen, elements, forAll, oneof)
 
 import Seal.Config.Security
@@ -510,16 +509,6 @@ spec = describe "Seal.Config.Security" $ do
                (const (Right (VaultKeyFields "age1new" "/keys/new.identity" "x25519")))
         loaded <- loadSecurityConfig path
         fmap scGateway loaded `shouldBe` Right (Just partial)
-
-  -- Design §9.6: "no value of RuntimeConfig affects selectExecBackend's
-  -- remote-only arm." Since the untrusted_execution fields live in
-  -- SecurityConfig (not RuntimeConfig), the resolution is a pure function of
-  -- SecurityConfig alone. This property asserts determinism: the same
-  -- SecurityConfig always yields the same UntrustedExecConfig, and the
-  -- resolution never touches RuntimeConfig (it cannot — the field is absent).
-  prop "untrustedExecConfigFromSecurity is a pure function of SecurityConfig (unaffected by RuntimeConfig)" $
-    forAll genSecurityConfig $ \sc ->
-      untrustedExecConfigFromSecurity sc == untrustedExecConfigFromSecurity sc
 
 -- | Generator for arbitrary SecurityConfig values (for the QuickCheck property).
 genSecurityConfig :: Gen SecurityConfig
