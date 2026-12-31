@@ -36,6 +36,19 @@ export function siteUrl(root: string, rel: string): string {
 }
 
 /**
+ * Whether a file name is a page the preview origin serves as HTML: `.html`
+ * or `.htm`, any case — the same closed table the gateway types with, which
+ * matches the final suffix only and refuses a name that is nothing but the
+ * suffix (`.html` is a dotfile, not a page).
+ */
+export function isSitePage(name: string): boolean {
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0) return false
+  const ext = name.slice(dot + 1).toLowerCase()
+  return ext === 'html' || ext === 'htm'
+}
+
+/**
  * What pressing Preview site does, from the folder's listing.
  *
  * A folder has a site iff its listing names `index.html` — exact and

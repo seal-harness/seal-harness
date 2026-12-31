@@ -238,3 +238,86 @@ the CSP literal and the iframe element.
 gateway URLs as images/stylesheets (blind — it cannot read them without
 script), and a link navigates the pane. Both are stated limitations, not
 defects.
+
+---
+
+## A6 — a page opens on the preview origin, in a tab of its own
+
+**Approved**: 2026-12-28 by the operator, in these words: *"Yes, let's make
+that amendment. And go ahead and add the missing control. It should appear for
+any `.html` file and it should open that file in a new tab."*
+
+**Original text.**
+
+- Decided 5: "Where the preview lives. Default: **in the Files page**, in the
+  pane a file is shown in … there is no standalone address for it and **no new
+  tab**."
+- **A2 §2**: "**A link to another site simply shows that site.** … The preview
+  does not open tabs and cannot promise the preview stays on Seal."
+- Out of scope: "Rendering HTML in the single-file view (clicking `index.html`
+  keeps showing its source)."
+
+**Why it changed.** A1 made the in-pane preview scriptless, which was right for
+the gateway's own origin — but a real static site that ships a script renders
+dead there. The branch already grew the answer: a **preview origin**, a second
+listener on an ephemeral port, where script and internet resources are allowed
+because the origin is not the gateway's (a port is part of an origin, the
+mutation guard refuses another loopback port as the operator's, and no CORS
+header is ever sent). That half was reachable only by `POST
+/api/files/site-preview` — no control at all. A capability with no affordance
+is not a feature, and the frozen "no new tab" line was written before the
+second origin existed.
+
+**What changed.**
+
+1. **A page gets an *Open in new tab* control.** On the Files page, a shown
+   file named `*.html` or `*.htm` (any case) gets it in the file pane's
+   header, beside **Download** and **Copy path**. It is a real link
+   (`target="_blank" rel="noopener noreferrer"`), so the browser opens the tab
+   itself — no script, no popup blocker.
+2. **The link is the file's own page on the preview origin.** It is a minted
+   URL: `POST /api/files/site-preview` with the page's FOLDER as the root and
+   the file's name, and the answer's `url`. The folder is pinned server-side
+   and the URL carries only a token, so one URL can address exactly one page
+   of one folder.
+3. **The file's folder is the site root**, as for the in-pane preview. A
+   folder whose page is `about/index.html` mints `root = <folder>/about`,
+   `file = index.html`.
+4. **Where the preview cannot be minted, the control is absent** — the
+   preview listener did not bind (503), the file explorer is off, or an older
+   gateway. Never a link that does not answer.
+5. **The in-pane preview is unchanged.** A1's scriptless preview, **Preview
+   site**, **Done** and the "no index.html" message all stand as A1–A5 left
+   them. *Open in new tab* sits beside them; the two are not alternatives.
+
+**What did not change.** The confinement and every refusal: `../`, a blocked
+name, a symlink and a missing file are refused on the preview origin exactly as
+on the gateway origin, because it is the same serving code with the same
+`siteRelPath` and canonical-equality checks. A minted `file` is validated by
+that same `siteRelPath`, and a path that fails it opens the folder's
+`index.html` instead. Nothing runs on the execution machine, no port is
+forwarded to it, and the token store is in memory only (a token dies with the
+process).
+
+**Security, restated for this half.** The previewed page CAN run script and
+CAN reach the internet — that is the point of it, and it is what A1 forbids on
+the gateway's origin. The isolation is the origin boundary, not the absence of
+script: no CORS header is sent, so a scripted page cannot read a gateway
+response; the mutation guard refuses the preview port's `Origin`, so it cannot
+mutate the gateway; and its URL names only a token, so it can reach only the
+folder that token pins.
+
+**Consequences a reviewer should not re-open.**
+
+- The new tab is a SEPARATE document in a separate origin: it gets no Seal
+  chrome, no session, no API. Closing it loses nothing.
+- A page opened this way is read once, when the tab loads — **Refresh** in the
+  tab re-reads it; there is no live reload.
+- A4's limitation stands here too: the preview origin serves the site under
+  `/s/<token>/…` and nothing else, so a page whose asset URLs are
+  root-absolute (`/style.css`) resolves them to the preview origin outside the
+  token and they 404 — exactly as they fail on the gateway origin. Relative
+  URLs work on both.
+- The token is in the URL in the browser's address bar. It is a capability for
+  one folder while the gateway lives; the operator can see it, and nobody
+  else does.

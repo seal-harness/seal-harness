@@ -19,7 +19,7 @@ const FOLDERS: Record<string, FileEntry[]> = {
   '/home/user/docs': [],
   '/srv': [dir('app')],
   '/srv/app': [],
-  '/srv/www': [file('index.html'), file('style.css')],
+  '/srv/www': [file('index.html'), file('style.css'), file('notes.txt')],
   '/srv/nosite': [file('style.css')],
 }
 
@@ -31,6 +31,7 @@ function host() {
     const url = new URL(req.path, 'http://x')
     const path = url.searchParams.get('path') ?? '/home/user'
     if (url.pathname === '/api/files/content') return { status: 200, body: { path, content: 'text\n', truncated: false, linesRead: 1, isBinary: false } }
+    if (url.pathname === '/api/files/site-preview') return { status: 200, body: { url: `https://h:57289/s/tok/${(req.body as { file?: string }).file ?? 'index.html'}`, token: 'tok', origin: 'https://h:57289' } }
     const entries = FOLDERS[path]
     // A file is not a folder: the gateway answers 400 to listing it.
     return entries ? { status: 200, body: { path, entries, truncated: false, warning: null } } : { status: 400, body: { error: 'not a directory' } }
@@ -171,6 +172,40 @@ it('the preview replaces the file view while open; Done restores the file', asyn
   await flush()
   expect(screen.queryByTitle('Preview of /srv/www')).toBeNull()
   expect(screen.getByRole('region', { name: 'File index.html' })).toBeInTheDocument()
+})
+
+it('an .html file gets an Open in new tab link to its page on the preview origin', async () => {
+  const f = host()
+  mount(f.ports, '/srv/www/index.html')
+  await flush()
+  const link = screen.getByRole('link', { name: 'Open index.html in a new tab' })
+  expect(link).toHaveAttribute('href', 'https://h:57289/s/tok/index.html')
+  expect(link).toHaveAttribute('target', '_blank')
+})
+
+it('a file that is not a page gets no such link, and nothing is minted for it', async () => {
+  const f = host()
+  const minted: unknown[] = []
+  const answer = f.ports.http
+  f.ports.http = async (req) => {
+    if (req.path === '/api/files/site-preview') minted.push(req.body)
+    return answer(req)
+  }
+  mount(f.ports, '/srv/www/notes.txt')
+  await flush()
+  expect(screen.queryByRole('link', { name: /in a new tab/ })).toBeNull()
+  expect(minted).toEqual([])
+})
+
+it('no link is offered when the server cannot mint one (the preview origin is not running)', async () => {
+  const f = host()
+  const answer = f.ports.http
+  f.ports.http = async (req) => (req.path === '/api/files/site-preview'
+    ? { status: 503, body: { error: 'the preview origin is not running' } }
+    : answer(req))
+  mount(f.ports, '/srv/www/index.html')
+  await flush()
+  expect(screen.queryByRole('link', { name: /in a new tab/ })).toBeNull()
 })
 
 it('Done puts the focus back on the Preview site button', async () => {

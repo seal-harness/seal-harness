@@ -4794,7 +4794,7 @@ handleMintSitePreview deps body
   | not (adFileExplorerEnabled deps) = pure siteDisabledResponse
   | otherwise = case decodeSitePreviewRequest body of
       Nothing -> pure (errJson status400 "a folder path is required")
-      Just rawRoot -> case validateFilePath rawRoot of
+      Just (rawRoot, mFile) -> case validateFilePath rawRoot of
         Left err -> pure (errJson status400 err)
         Right root -> case adPreviewOrigin deps of
           Nothing -> pure (errJson status503 "the preview origin is not running")
@@ -4804,20 +4804,43 @@ handleMintSitePreview deps body
               Nothing -> pure (errJson status503 "the preview origin is not running")
               Just origin -> do
                 tok <- mintPreviewSite h root
+                let rel = siteRelSegments mFile
                 pure (jsonOk (object
-                  [ "url"    .= (origin <> previewOriginUrl tok ["index.html"])
+                  [ "url"    .= (origin <> previewOriginUrl tok rel)
                   , "token"  .= tok
                   , "origin" .= origin
                   ]))
 
--- | The request body of a site-preview mint: @{"root": "/srv/www"}@.
-decodeSitePreviewRequest :: BL.ByteString -> Maybe Text
+-- | The request body of a site-preview mint: @{"root": "/srv/www"}@, and
+-- optionally @{"file": "about/index.html"}@ — a path RELATIVE to that root,
+-- naming the page the browser tab should open. Without it the site's
+-- @index.html@ is opened.
+--
+-- @file@ is a relative path, never a root: the root stays the only thing
+-- pinned to the token, so a page named here can never reach outside the
+-- folder — the same 'siteRelPath' validation decides what it may say.
+decodeSitePreviewRequest :: BL.ByteString -> Maybe (Text, Maybe Text)
 decodeSitePreviewRequest raw = do
   A.Object o <- A.decode raw
   t <- KeyMap.lookup "root" o
   case t of
-    A.String s -> Just s
+    A.String s -> Just (s, fileField o)
     _          -> Nothing
+  where
+    fileField o = case KeyMap.lookup "file" o of
+      Just (A.String f) | not (T.null f) -> Just f
+      _ -> Nothing
+
+-- | The relative segments a minted site opens at.
+--
+-- The @file@ in the mint body is a path relative to the pinned root, and
+-- 'siteRelPath' is what validates it: it refuses @..@, any segment carrying
+-- @/@ or @\\@, a control character, and every blocked name. A file that
+-- does not survive that validation opens the site's @index.html@ instead —
+-- a refusal, never a way out of the folder the token pins.
+siteRelSegments :: Maybe Text -> [Text]
+siteRelSegments Nothing = ["index.html"]
+siteRelSegments (Just f) = fromRight ["index.html"] (siteRelPath (T.splitOn "/" f))
 
 -- | How one site is served: which folder its files come from, how that
 -- folder is named in a refusal, what URL a relative path resolves against,

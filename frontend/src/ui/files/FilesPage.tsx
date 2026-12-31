@@ -3,6 +3,7 @@ import { openFilesBrowser } from '../../core/files/browser'
 import { createChunkedDownload } from '../../core/files/chunked'
 import { normalise } from '../../core/files/paths'
 import { IDLE, startPreview, type SiteState } from '../../core/files/site'
+import { openSiteTab } from '../../core/files/siteTab'
 import { openFolderTree } from '../../core/files/tree'
 import { usePorts, useStore } from '../bind/core'
 import { useFeature } from '../bind/live'
@@ -33,7 +34,9 @@ export function FilesPage({ path }: { path?: string }) {
   const [tree] = useState(() => openFolderTree(ports))
   const [treeOpen, setTreeOpen] = useState(false)
   const [site, setSite] = useState<SiteState>(IDLE)
+  const [siteTab] = useState(() => openSiteTab(ports))
   const siteFeature = useFeature('site-preview')
+  const siteTabState = useStore(siteTab)
   useEffect(() => browser.go(path), [browser, path])
   useEffect(() => tree.start(), [tree])
   // Leaving the page stops a download; nothing half-fetched is saved.
@@ -88,6 +91,14 @@ export function FilesPage({ path }: { path?: string }) {
     setShownFolder(folder.path)
     setSite(IDLE)
   }
+  // The shown file's page on the preview origin: asked for when the file
+  // changes, so the link in the file's header is a real address by the time
+  // anyone can press it (an <a href> a browser can open with no popup
+  // blocker and no script). A file that is not a page, or a gateway that
+  // does not offer the preview, asks for nothing.
+  const pagePath = file && file.phase !== 'link' ? file.path : null
+  useEffect(() => { siteTab.ask(siteFeature ? pagePath : null) }, [siteTab, siteFeature, pagePath])
+  const siteUrl = file && siteTabState.phase === 'ready' && siteTabState.path === file.path ? siteTabState.url : undefined
   // The Preview site control is offered when the server offers the preview,
   // the listing loaded, and it did not fail (the explorer's own gate lands
   // there — 'file explorer disabled').
@@ -115,7 +126,7 @@ export function FilesPage({ path }: { path?: string }) {
             ? <SitePreview root={site.root} url={site.url} warning={folder.phase === 'ready' ? folder.warning : null} onDone={closePreview} />
             : site.phase === 'no-index'
             ? <SitePreviewNoIndex root={site.root} onDone={closePreview} />
-            : file ? <FileView key={file.path} file={file} download={download} onDownload={startDownload} />
+            : file ? <FileView key={file.path} file={file} download={download} onDownload={startDownload} siteUrl={siteUrl} />
             : folder.phase === 'loading' && folder.path === null && !folder.previous ? <EditorLoading text="Loading your home folder…" />
             : <EditorEmpty text={folder.phase === 'failed' ? '' : 'Choose a file to see it here.'} />}
         </div>

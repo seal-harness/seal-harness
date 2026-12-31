@@ -11,7 +11,9 @@ no new-tab rule; the gate is `file_explorer_enabled`; root-absolute asset URLs
 are a stated limitation). **A5 (2026-12-25)**: the previewed document is
 same-origin and scriptless — `sandbox allow-same-origin`, no `allow-scripts` —
 because an opaque-origin document's own stylesheet and image requests carry no
-session cookie and fail.
+session cookie and fail. **A6 (2026-12-28)**: an `.html` file gets an **Open in
+new tab** control that opens that file on the preview origin — the second
+listener, a different origin, where script and internet resources are allowed.
 **Scope**: the Files page can show a folder on the execution machine as a
 rendered website — its `index.html` and the pages, stylesheets, scripts,
 images and fonts it links to — without a web server or port forwarding.
@@ -47,8 +49,9 @@ outside the folder.
    folder chosen — there is no "start at this file" path.
 5. **Where the preview lives.** Default: **in the Files page**, in the pane a
    file is shown in, with its own Back and Done (**Amended A2**: Done only —
-   no Back); there is no standalone
-   address for it and no new tab. Clicking an `.html` file in the folder list
+   no Back); ~~there is no standalone address for it and no new tab~~
+   (**Amended A6**: a page also opens on the preview origin, in a tab of its
+   own, from **Open in new tab**). Clicking an `.html` file in the folder list
    still shows its source as today — only Preview site renders a page.
    *Consequence:* you cannot bookmark the preview or give it the whole
    window; external links open in a new browser tab.

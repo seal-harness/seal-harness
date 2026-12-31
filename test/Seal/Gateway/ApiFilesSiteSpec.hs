@@ -261,6 +261,55 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         resp <- postMint deps0 (A.object ["root" .= tmp])
         responseStatus resp `shouldBe` status503
 
+    it "opens the named file, not index.html, when the body names one" $
+      withSite $ \tmp deps0 -> do
+        h <- newPreviewOrigin
+        deps <- withPreviewOriginOn deps0 h
+        resp <- postMint deps (A.object ["root" .= tmp, "file" .= ("about/index.html" :: Text)])
+        responseStatus resp `shouldBe` status200
+        body <- responseBodyText resp
+        -- the URL ends at the named page, inside the same minted token
+        body `shouldSatisfy` T.isInfixOf "/s/"
+        body `shouldSatisfy` T.isInfixOf "/about/index.html"
+        -- still no folder in the URL: the token is the confinement
+        body `shouldSatisfy` (not . T.isInfixOf (T.pack tmp))
+        let tok = fieldOf (fromMaybe (A.Object mempty) (decodeObject body)) "token"
+        pinned <- resolvePreviewSite h tok
+        pinned `shouldBe` Just tmp
+
+    it "a file that would climb out of the folder opens the site root instead" $
+      withSite $ \tmp deps0 -> do
+        h <- newPreviewOrigin
+        deps <- withPreviewOriginOn deps0 h
+        resp <- postMint deps (A.object ["root" .= tmp, "file" .= ("../../etc/passwd" :: Text)])
+        responseStatus resp `shouldBe` status200
+        body <- responseBodyText resp
+        -- siteRelPath refuses ".."; the answer is the site's index.html
+        body `shouldSatisfy` T.isInfixOf "/index.html"
+        body `shouldSatisfy` (not . T.isInfixOf "passwd")
+        body `shouldSatisfy` (not . T.isInfixOf "..")
+
+    it "a blocked name in the file opens the site root, never the blocked file" $
+      withSite $ \tmp deps0 -> do
+        h <- newPreviewOrigin
+        deps <- withPreviewOriginOn deps0 h
+        resp <- postMint deps (A.object ["root" .= tmp, "file" .= (".env" :: Text)])
+        responseStatus resp `shouldBe` status200
+        body <- responseBodyText resp
+        body `shouldSatisfy` T.isInfixOf "/index.html"
+        body `shouldSatisfy` (not . T.isInfixOf ".env")
+
+    it "a page in a subfolder and the site root are different URLs of one minted site" $
+      withSite $ \tmp deps0 -> do
+        h <- newPreviewOrigin
+        deps <- withPreviewOriginOn deps0 h
+        a <- responseBodyText =<< postMint deps (A.object ["root" .= tmp, "file" .= ("about/index.html" :: Text)])
+        b <- responseBodyText =<< postMint deps (A.object ["root" .= tmp, "file" .= ("index.html" :: Text)])
+        let urlOf t = fieldOf (fromMaybe (A.Object mempty) (decodeObject t)) "url"
+        urlOf a `shouldSatisfy` T.isInfixOf "/about/index.html"
+        urlOf b `shouldSatisfy` T.isInfixOf "/index.html"
+        urlOf a `shouldNotBe` urlOf b
+
     it "answers 400 when the body names no folder" $
       withSite $ \_ deps0 -> do
         h <- newPreviewOrigin
