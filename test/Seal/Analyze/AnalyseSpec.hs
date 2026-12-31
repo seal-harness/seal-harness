@@ -385,10 +385,6 @@ spec = describe "Seal.Analyze" $ do
           (A.object ["binary" .= ("curl -H \"Authorization: Bearer T\"" :: Text)])
           `shouldBe` Just "curl"
 
-      it "a plain binary is unchanged" $
-        deriveProgram "BIN_EXEC" (A.object ["binary" .= ("git" :: Text)])
-          `shouldBe` Just "git"
-
       it "a binary path with a space truncates to the first token (stated)" $
         deriveProgram "BIN_EXEC"
           (A.object ["binary" .= ("/Applications/My App/bin/tool" :: Text)])

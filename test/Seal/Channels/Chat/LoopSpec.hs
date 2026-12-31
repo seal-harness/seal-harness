@@ -21,6 +21,9 @@ import Data.Text qualified as T
 import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
 import Data.Vector qualified as V
 import Network.HTTP.Client (Manager, newManager, defaultManagerSettings)
+import Network.HTTP.Types (status200, status404)
+import Network.Wai (Application, pathInfo, responseLBS)
+import Network.Wai.Handler.Warp (testWithApplication)
 import Test.Hspec (Spec, describe, it, shouldBe, shouldReturn, shouldSatisfy, expectationFailure)
 
 import Seal.Channels.Chat.Class (ChatChannel (..), QuestionOption (..), ProgressStyle (..))
@@ -32,6 +35,7 @@ import Seal.Channels.Chat.HttpClient
 import Seal.Channels.Chat.RateLimit (defaultStreamProgressConfig)
 import Seal.Channels.Chat.Types
   ( ChatMessageId (..)
+  , GatewayConfig (..)
   , ReceivedAttachment (..)
   , SessionMap
   , PendingAskKind (..)
@@ -2146,6 +2150,48 @@ spec = do
       handleInbound cfg chan sessions wsConns pendingAsks bg tabTracker watchState thinkingTabs injectKey "/6"
       sends <- getSends chan
       sends `shouldSatisfy` any ("focus" `T.isInfixOf`)
+  describe "sessionDisplayTitle" $ do
+    it "uses autoSummary when there is no description" $
+      sessionDisplayTitle
+        (A.object [ "id" .= ("s1" :: Text)
+                  , "autoSummary" .= ("Own Chosen Title" :: Text) ])
+        `shouldBe` "Own Chosen Title"
+
+    it "prefers the description over autoSummary" $
+      sessionDisplayTitle
+        (A.object [ "id" .= ("s1" :: Text)
+                  , "description" .= ("Mine" :: Text)
+                  , "autoSummary" .= ("Own Chosen Title" :: Text) ])
+        `shouldBe` "Mine"
+
+  describe "sendWatchNotification" $ do
+    it "the header names the session by its own title (autoSummary)" $ do
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      let sidText = "20260719-120000-007"
+          sid = mkSid sidText
+          jsonResp v = responseLBS status200
+            [ ("Content-Type", "application/json") ] (A.encode v)
+          app :: Application
+          app req respond = case pathInfo req of
+            ["api", "tabs"] -> respond (jsonResp
+              [ A.object [ "index" .= (0 :: Int)
+                         , "session_id" .= sidText
+                         , "kind" .= ("provider" :: Text) ] ])
+            ["api", "sessions"] -> respond (jsonResp
+              [ A.object [ "id" .= sidText
+                         , "autoSummary" .= ("Own Chosen Title" :: Text) ] ])
+            _ -> respond (responseLBS status404 [] "not found")
+      testWithApplication (pure app) $ \port -> do
+        let gw = defaultGatewayConfig
+              { gcApiBase = "http://127.0.0.1:" <> T.pack (show port) <> "/api" }
+            cfg = (defaultChatChannelConfig mgr gw)
+              { cccGetTranscript = \_mgr _apiBase _sid -> pure (Right []) }
+        sendWatchNotification cfg chan sid
+        sends <- getSends chan
+        sends `shouldSatisfy` any (T.isInfixOf "Tab 0 (Own Chosen Title)")
+        sends `shouldSatisfy` any (T.isInfixOf "finished thinking")
+
   describe "watch-all-tabs" $ do
     it "/watch toggles watch mode on and sends a confirmation" $ do
       chan <- mkMockChan

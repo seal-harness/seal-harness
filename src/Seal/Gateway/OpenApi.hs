@@ -90,7 +90,6 @@ openApiMeta = \case
   RouteTabsDestroy -> api (match "tabs" ./ capture oaTabIndex ./ match "destroy" ./ end) qend bodyless (resp (one ffBody)) M.post
   RouteLists -> api (match "lists" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionsList -> api (match "sessions" ./ end) qend bodyless (resp (one ffBody)) M.get
-  RouteSessionsArchived -> api (match "sessions" ./ match "archived" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionTranscript -> api (match "sessions" ./ capture oaSessionId ./ match "transcript" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionToolResult -> api (match "sessions" ./ capture oaSessionId ./ match "transcript" ./ match "tool-result" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionSend -> api (match "sessions" ./ capture oaSessionId ./ match "send" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
@@ -98,7 +97,6 @@ openApiMeta = \case
   RouteSessionSetupRepo -> api (match "sessions" ./ capture oaSessionId ./ match "setup-repo" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteSessionAgents -> api (match "sessions" ./ capture oaSessionId ./ match "agents" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionDescription -> api (match "sessions" ./ capture oaSessionId ./ match "description" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
-  RouteSessionArchived -> api (match "sessions" ./ capture oaSessionId ./ match "archived" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionPrompt -> api (match "sessions" ./ capture oaSessionId ./ match "prompt" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionAgent -> api (match "sessions" ./ capture oaSessionId ./ match "agent" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionQuestions -> api (match "sessions" ./ capture oaSessionId ./ match "questions" ./ end) qend bodyless (resp (one ffBody)) M.get

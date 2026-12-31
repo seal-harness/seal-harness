@@ -13,9 +13,7 @@ module Seal.Session.Store
   , saveSessionMetaAt
   , saveChildSessionMeta
   , listSessions
-  , listArchivedSessions
   , listChildSessions
-  , updateSessionArchived
   , updateSessionMark
   , reactivateForMessage
   , defaultSessionSelection
@@ -32,7 +30,7 @@ module Seal.Session.Store
   , SessionRuntime (..)
   ) where
 
-import Control.Monad (filterM, forM, forM_, unless, when)
+import Control.Monad (filterM, forM, forM_, when)
 import Data.Aeson (ToJSON, encode)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef)
@@ -46,7 +44,7 @@ import Data.Time
   ( UTCTime (..), defaultTimeLocale, diffTimeToPicoseconds, formatTime, getCurrentTime )
 import System.Directory
   ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist
-  , listDirectory, removeFile, renameFile )
+  , listDirectory, renameFile )
 import System.FilePath ((</>), takeBaseName, takeDirectory)
 import System.IO
   ( hClose, openBinaryTempFile )
@@ -57,7 +55,7 @@ import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText, mkA
 import Seal.Config.File (RuntimeConfig (..))
 import Seal.Config.Paths
   ( SealPaths, SessionLocation (..)
-  , locateSession, sessionArchivedMarkerPath, sessionDir, sessionMetaPath
+  , locateSession, sessionDir, sessionMetaPath
   , sessionsRoot )
 import Seal.Session.Mark (SessionMark (..), readSessionMark, writeSessionMark)
 import Seal.Core.Types (ModelId (..), SessionId, mkSessionId, sessionIdText)
@@ -201,11 +199,10 @@ writeJsonFileAtomic path value = do
   setFileMode tmp 0o600
   renameFile tmp path
 
--- | All non-archived sessions, newest 'smLastActive' first. Corrupt/undecodable
+-- | All sessions on disk, newest 'smLastActive' first. Corrupt/undecodable
 -- session.json files are silently skipped (a partial write never breaks the
--- list). A session is archived when an @archived@ marker file exists in its
--- session directory (see 'sessionArchivedMarkerPath'); archived sessions are
--- returned by 'listArchivedSessions' instead.
+-- list). A stray marker file left by an old version is ignored, so a session
+-- that carries one is listed like any other.
 listSessions :: SealPaths -> IO [SessionMeta]
 listSessions paths = do
   let root = sessionsRoot paths
@@ -217,32 +214,8 @@ listSessions paths = do
       dirs    <- filterM (doesDirectoryExist . (root </>)) entries
       metas   <- forM dirs $ \e -> do
         let mp = root </> e </> "session.json"
-            marker = root </> e </> "archived"
         ok <- doesFileExist mp
-        archived <- doesFileExist marker
-        if not ok || archived then pure Nothing else decodeFileStrict mp
-      pure (sortOn (Down . smLastActive) (catMaybes metas))
-
--- | All archived sessions (those with an @archived@ marker file), newest
--- 'smLastActive' first. Corrupt/undecodable session.json files are silently
--- skipped. The marker file's presence is the source of truth; a missing
--- session.json with a marker is also skipped (defensive against a stale
--- marker left by an out-of-band delete).
-listArchivedSessions :: SealPaths -> IO [SessionMeta]
-listArchivedSessions paths = do
-  let root = sessionsRoot paths
-  exists <- doesDirectoryExist root
-  if not exists
-    then pure []
-    else do
-      entries <- listDirectory root
-      dirs    <- filterM (doesDirectoryExist . (root </>)) entries
-      metas   <- forM dirs $ \e -> do
-        let mp = root </> e </> "session.json"
-            marker = root </> e </> "archived"
-        ok <- doesFileExist mp
-        archived <- doesFileExist marker
-        if not ok || not archived then pure Nothing else decodeFileStrict mp
+        if not ok then pure Nothing else decodeFileStrict mp
       pure (sortOn (Down . smLastActive) (catMaybes metas))
 
 -- | Enumerate all child (sub-agent) sessions across every parent session:
@@ -277,33 +250,13 @@ listChildSessions paths = do
                   ]
       pure (concat children)
 
--- | Set or clear the archived flag on a session by creating/removing the
--- @archived@ marker file. Returns 'False' when the session's @session.json@
--- can't be found (the caller surfaces a 404); 'True' on success. The
--- transcript and session.json are never touched — archiving is a pure UI
--- hint. Idempotent: archiving an already-archived session (or unarchiving a
--- non-archived one) is a no-op success.
-updateSessionArchived :: SealPaths -> SessionId -> Bool -> IO Bool
-updateSessionArchived paths sid archived = do
-  let mp = sessionMetaPath paths sid
-      marker = sessionArchivedMarkerPath paths sid
-  exists <- doesFileExist mp
-  if not exists
-    then pure False
-    else do
-      markerExists <- doesFileExist marker
-      if archived
-        then unless markerExists (writeFile marker "")
-        else when markerExists (removeFile marker)
-      pure True
-
 -- | Set or clear a session's mark by writing/removing the @mark@ marker file
 -- (see 'Seal.Session.Mark'). Returns 'False' when the session's
 -- @session.json@ is not on disk (the caller surfaces a 404); 'True' on
 -- success.
 --
 -- /The meta is never decoded/, so a corrupt @session.json@ cannot block a
--- mark change — the same property 'updateSessionArchived' has. The transcript
+-- mark change — the same property the mark writer has. The transcript
 -- and @session.json@ are never touched: the mark is a filing hint.
 --
 -- No lock, and none is needed: this is the only writer of the marker file, so

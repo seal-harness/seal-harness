@@ -7,7 +7,7 @@ import { DoneStep } from './DoneStep'
 import { stubMatchMedia, withPorts } from './testing'
 
 beforeEach(stubMatchMedia)
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const ollama = (default_model: string | null): ProviderCard => ({
   id: 'ollama', label: 'ollama', configured: true, isDefault: true, default_model,

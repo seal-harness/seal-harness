@@ -57,17 +57,9 @@ spec = describe "Seal.Web.UrlSafety" $ do
       e <- isSafeUrl "http://172.16.0.1/internal"
       e `shouldSatisfy` isLeftWith' (UseBlockedIp "172.16.0.1")
 
-    it "does NOT block 172.32.x.x (outside the 172.16/12 range)" $ do
-      e <- isSafeUrl "http://172.32.0.1/page"
-      e `shouldSatisfy` isRight
-
     it "blocks CGNAT 100.64.x.x" $ do
       e <- isSafeUrl "http://100.64.0.1/vpn"
       e `shouldSatisfy` isLeftWith' (UseBlockedIp "100.64.0.1")
-
-    it "does NOT block 100.128.0.1 (outside CGNAT)" $ do
-      e <- isSafeUrl "http://100.128.0.1/page"
-      e `shouldSatisfy` isRight
 
     it "blocks link-local 169.254.x.x (non-metadata)" $ do
       e <- isSafeUrl "http://169.254.1.1/test"

@@ -799,6 +799,7 @@ scriptedRunner recRef canned0 = do
   pure RemoteRunner
     { runRemote = \_sink argv -> recordAndPop recRef qRef (extractCmd argv)
     , runRemoteStdin = \_sink argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteStdinEnv = \_sink _env argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
     , runRemoteEnv = \_sink _env argv -> recordAndPop recRef qRef (extractCmd argv)
     , runRemoteStream = \_argv _action -> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \argv -> do
@@ -817,6 +818,7 @@ scriptedRunnerBytes recRef canned0 = do
   pure RemoteRunner
     { runRemote = \_sink _argv -> pure (Right "")
     , runRemoteStdin = \_sink _argv _stdin -> pure (Right "")
+    , runRemoteStdinEnv = \_sink _env _argv _stdin -> pure (Right "")
     , runRemoteEnv = \_sink _env _argv -> pure (Right "")
     , runRemoteStream = \_argv _action -> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \argv -> do
@@ -865,6 +867,7 @@ scriptedRunnerStream recRef canned0 = do
   pure RemoteRunner
     { runRemote = \_sink _argv -> pure (Right "")
     , runRemoteStdin = \_sink _argv _stdin -> pure (Right "")
+    , runRemoteStdinEnv = \_sink _env _argv _stdin -> pure (Right "")
     , runRemoteEnv = \_sink _env _argv -> pure (Right "")
     , runRemoteStream = \argv action -> do
         modifyIORef' recRef (++ [extractCmd argv])
@@ -894,6 +897,7 @@ streamingPipeRunner :: Int -> IO RemoteRunner
 streamingPipeRunner n = pure RemoteRunner
   { runRemote = \_sink _argv -> pure (Right "")
   , runRemoteStdin = \_sink _argv _stdin -> pure (Right "")
+  , runRemoteStdinEnv = \_sink _env _argv _stdin -> pure (Right "")
   , runRemoteEnv = \_sink _env _argv -> pure (Right "")
   , runRemoteStream = \_argv action -> do
       (_, mOut, _, ph) <-

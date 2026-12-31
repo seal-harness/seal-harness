@@ -7,6 +7,7 @@ module Seal.Command.Tab
   , TabCloseNotifier
   , noTabCloseNotifier
   , terseGrammarSpec
+  , resolveTabName
   ) where
 
 import Data.Text (Text)
@@ -24,6 +25,7 @@ import Seal.Handles.Tab (mkTabIndex, TabIndex, TabKind (..), tabIndexToText)
 import Seal.Routing.Route (terseSynopsis)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (saveSessionMeta)
+import Seal.Session.Title (readOwnTitle)
 import Seal.Tabs (TabsHandle, insertTabH, removeTabH, renameTabH, focusTabH, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (..), tabCount)
 import Seal.Util.StrictIO (decodeFileStrict)
@@ -111,11 +113,13 @@ listCmd paths h = commandAction $ \caps -> do
 -- 1. The tab's user-set label ('tLabel').
 -- 2. The session's user-set description ('smDescription') — the web
 --    frontend's chat-header pencil.
--- 3. The first user message snippet (for session-backed tabs with no
---    label and no description).
+-- 3. The session's own title ('readOwnTitle') — the name the session chose
+--    for itself. The person's description always outranks it.
+-- 4. The first user message snippet (for session-backed tabs with no label,
+--    no description and no own title).
 --
 -- Returns 'Nothing' when no name is available (no label, no description,
--- no transcript, or a harness tab with no label).
+-- no own title, no transcript, or a harness tab with no label).
 resolveTabName :: SealPaths -> Tab -> IO (Maybe Text)
 resolveTabName paths t
   | Just label <- tLabel t = pure (Just label)
@@ -128,7 +132,11 @@ resolveTabName paths t
           mMeta <- decodeFileStrict mp :: IO (Maybe SessionMeta)
           case mMeta >>= smDescription of
             Just desc -> pure (Just desc)
-            Nothing   -> firstUserMessageSnippet paths sid
+            Nothing -> do
+              mOwn <- readOwnTitle paths sid
+              case mOwn of
+                Just title -> pure (Just title)
+                Nothing    -> firstUserMessageSnippet paths sid
   | otherwise = pure Nothing
 
 -- | The /tab new subcommand. The kind argument is informational (a provider

@@ -349,6 +349,19 @@ unset value, a name only you know, a machine-absolute path, or a value derived
 from another key. Seal re-encodes a file when it changes it (a `/provider`
 change, `/vault setup`), and a re-encode does not keep comments.
 
+## Optional VCC compaction and recall
+
+Context compaction defaults to a model-written structured checkpoint. Setting
+`[compaction] vcc = true` in `~/.seal/config/config.toml` switches it to the
+deterministic, model-free VCC compactor ported from
+[sting8k/pi-vcc](https://github.com/sting8k/pi-vcc) (MIT): it extracts
+`[Files And Changes]`, `[Commits]`, optional `[Tracked Commands]` and
+`[User Messages]` sections plus a brief transcript whose `(#N)` refs address
+the session's conversation messages. When VCC is enabled the session also gets
+the trusted read-only `VCC_RECALL` tool to search, page, expand or drill into
+messages from before the summary. Both are off by default; the original work's
+MIT notice is kept in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
 ## Web Access Control (passkeys)
 
 `seal serve` exposes the whole agent surface over HTTP and WebSocket, with

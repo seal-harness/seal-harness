@@ -86,6 +86,7 @@ spec = describe "Seal.Channel.Cli.handlePlain" $
 , aeStopFanoutDone = stopFanoutDoneRef
                     , aeOnToolCall = \_ _ -> pure (), aeOnTextDelta = Nothing
           , aeOnDemandSchemas = False
+          , aeVccCompaction = Nothing
           , aeLogPath = Nothing
            , aeAbortFlag = testAbortFlag
            , aeRepeatTrack = testRepeatTrack

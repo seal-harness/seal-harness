@@ -2,6 +2,33 @@
 
 ## 0.1.0.0 — unreleased
 
+* **Optional deterministic VCC compaction and recall.** A new `[compaction]`
+  section in `config.toml` enables `vcc = true` (off by default) to replace
+  the LLM-written checkpoint with the model-free VCC compactor ported from
+  [sting8k/pi-vcc](https://github.com/sting8k/pi-vcc) (MIT, Copyright (c) 2026
+  sting8k): fixed `[Files And Changes]`, `[Commits]`, `[Tracked Commands]`
+  and `[User Messages]` sections plus a capped brief transcript whose `(#N)`
+  refs point at session-global message indices. A previous VCC summary is
+  merged across compactions, and `keep_user_turns`, `smart_keep_tail` and
+  `track_commands` control tail selection and tracked-command capture.
+
+  With VCC enabled the session registry also offers the trusted, read-only
+  `VCC_RECALL` tool: ranked keyword search, `range`/`expand` reads,
+  `mode:"touched"` file activity, `#N:path` drill-down, paging and a 50 KB
+  result cap over the raw `conversation.jsonl`, including messages dropped by
+  compaction. With the setting absent or false nothing changes: compaction
+  stays on the LLM checkpoint path and `VCC_RECALL` is not offered.
+
+  Switching the setting mid-session starts a fresh summary rather than
+  trying to translate between the two checkpoint formats: switching VCC off
+  after a VCC checkpoint drops the VCC text when the LLM parser cannot read
+  it, and switching VCC on after an LLM checkpoint treats the old text as the
+  previous brief. Both paths remain valid compactions; only cross-format
+  merging is not preserved.
+
+  The original pi-vcc MIT notice and attribution are kept in
+  `THIRD_PARTY_NOTICES.md` and the ported modules' headers.
+
 * **Delegated sessions now honour `config.toml`.** An agent session you hand
   off (or one an agent spawns) used to run on baked-in loop limits — 90 turns,
   3 model retries, a 1-second first retry — no matter what the file said, so a

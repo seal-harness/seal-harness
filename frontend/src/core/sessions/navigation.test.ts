@@ -7,11 +7,10 @@ const s = (id: string, minutesAgo: number): SessionInfo => ({
   lastActive: new Date(Date.parse('2026-11-30T12:00:00Z') - minutesAgo * 60_000).toISOString(), tokensUsed: null, tokensTotal: null, lastEntryId: null, lastEntryAt: null, mark: 'active',
 })
 
-// List order: needs you n1, n2; working w; idle i1, i2; archived x.
+// List order: needs you n1, n2; working w; idle i1, i2.
 const lists: Lists = {
   tabSessions: [],
   recentSessions: [s('i2', 50), s('n2', 20), s('w', 5), s('i1', 30), s('n1', 10)],
-  archivedSessions: [s('x', 1)],
   workingSessionIds: ['w'],
   needsYouSessionIds: ['n1', 'n2'],
 }
@@ -36,9 +35,9 @@ it('next and previous follow the list order and stop at the ends', () => {
   expect(stepSession(lists, 'n1', -1)).toBeUndefined()
 })
 
-it('with no session open, or an archived one, next is the first and previous the last', () => {
+it('with no session open, or one not in the list, next is the first and previous the last', () => {
   expect(stepSession(lists, undefined, 1)).toBe('n1')
-  expect(stepSession(lists, 'x', -1)).toBe('i2')
+  expect(stepSession(lists, 'gone', -1)).toBe('i2')
 })
 
 it('reads Alt with the arrow keys, and nothing with other modifiers', () => {

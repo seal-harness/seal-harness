@@ -277,6 +277,7 @@ recordingRunner :: IORef [[String]] -> RemoteRunner
 recordingRunner ref = RemoteRunner
   { runRemote      = \_sink argv -> record argv >> pure (Right "")
   , runRemoteStdin = \_sink argv _ -> record argv >> pure (Right "")
+  , runRemoteStdinEnv = \_sink _env argv _ -> record argv >> pure (Right "")
   , runRemoteEnv   = \_sink _ argv -> record argv >> pure (Right "")
   , runRemoteStream = \argv _ -> record argv >> pure (Left ExecRemoteUnreachable)
   , runRemoteBytes = \argv -> record argv >> pure (Right ("", False))

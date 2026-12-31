@@ -96,6 +96,7 @@ mkLocalShellRunner :: IORef [([String], Maybe ByteString)] -> RemoteRunner
 mkLocalShellRunner ref = Remote.RemoteRunner
   { Remote.runRemote      = \_sink argv -> runAndRecord argv Nothing
   , Remote.runRemoteStdin = \_sink argv stdin -> runAndRecord argv (Just stdin)
+  , Remote.runRemoteStdinEnv = \_sink _env argv stdin -> runAndRecord argv (Just stdin)
   , Remote.runRemoteEnv   = \_sink _env argv -> runAndRecord argv Nothing
   , Remote.runRemoteBytes = \argv -> do
       r <- runAndRecord argv Nothing

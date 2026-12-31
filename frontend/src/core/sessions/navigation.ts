@@ -1,13 +1,12 @@
 /**
  * Moving between sessions from the keyboard, in the order the session list
- * shows them: Active tabs, then On hold, then Recent (archived sessions are
- * left out; they are hidden in the list until asked for).
+ * shows them: Active tabs, then On hold, then Recent.
  */
 
 import type { Lists, SessionInfo } from '../wire/session'
 import { groupSessions } from './list'
 
-/** The sessions in list order, archived ones left out. */
+/** The sessions in list order. */
 export function listOrder(lists: Lists, isUnread?: (s: SessionInfo) => boolean): string[] {
   const g = groupSessions(lists, isUnread)
   return [...g.active, ...g.onHold, ...g.idle].map((s) => s.id)
@@ -27,8 +26,8 @@ export function nextNeedingYou(lists: Lists, openId: string | undefined): string
 
 /**
  * The session one step down (1) or up (-1) the list from the open one;
- * none past either end. With no session open, or an archived one, down
- * gives the first and up the last.
+ * none past either end. With no session open, down gives the first and up
+ * the last.
  */
 export function stepSession(lists: Lists, openId: string | undefined, step: 1 | -1, isUnread?: (s: SessionInfo) => boolean): string | undefined {
   const ids = listOrder(lists, isUnread)

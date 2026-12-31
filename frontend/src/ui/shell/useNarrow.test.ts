@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { useNarrow, useSlim } from './useNarrow'
 
 /** A window whose width can change; each query matches by its max-width. */
@@ -15,7 +15,7 @@ function fakeWindow(width: number) {
   return { resize(next: number) { width = next; listeners.forEach((fn) => fn()) } }
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 it('is wide from 1100 px, narrow below, and slim below 800 px, following the window', () => {
   const win = fakeWindow(1440)

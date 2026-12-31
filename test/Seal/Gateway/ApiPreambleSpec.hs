@@ -26,12 +26,13 @@ import Seal.Git.Repo (ensureConfigRepo)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Cron.Types (CronJob (..), mkCronJobId)
 import Seal.Core.TurnEngine (buildSessionRegistry)
+import Seal.Agent.VccCompaction (defaultVccConfig)
 import Seal.ISA.Ops.Session (SessionSendDeps (..))
 import Seal.ISA.Registry (lookupOp, registryToolDefs)
 import Seal.Providers.Class (ToolDefinition (..))
 import Seal.Security.Policy qualified as Policy (AutonomyLevel (Full))
 import Seal.TestHelpers.FakeVault (makeFakeVaultRuntime)
-import Seal.Session.Store (saveSessionMeta, updateSessionArchived)
+import Seal.Session.Store (saveSessionMeta)
 import Seal.Handles.Tab (TabKind (KindAi))
 import Seal.Tabs (insertTabH, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (BoundSession), tabCount)
@@ -253,7 +254,7 @@ toolsSpec = describe "the tools list" $ do
         unused what = error ("not needed for tool names: " <> what)
         registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
           (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
-          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True Nothing
         offered = [ n | ToolDefinition (OpName n) _ _ <- registryToolDefs registry ]
     deps <- mkDepsFor fakePaths
     (st, b) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "tools"])
@@ -261,12 +262,24 @@ toolsSpec = describe "the tools list" $ do
     A.decode b `shouldBe` Just (map (\n -> A.object [ "name" .= n ]) offered)
     offered `shouldContain` ["SHELL_EXEC"]
 
+  it "offers VCC_RECALL only when VCC compaction is enabled" $ do
+    let unused :: String -> a
+        unused what = error ("not needed for tool names: " <> what)
+        mk = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
+          (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
+          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+        names r = [ n | ToolDefinition (OpName n) _ _ <- registryToolDefs r ]
+    names (mk Nothing) `shouldNotContain` ["VCC_RECALL"]
+    let on = mk (Just defaultVccConfig)
+    names on `shouldContain` ["VCC_RECALL"]
+    isJust (lookupOp on (OpName "VCC_RECALL")) `shouldBe` True
+
   it "does not offer the harness opcodes: they cannot do anything until the backend ships" $ do
     let unused :: String -> a
         unused what = error ("not needed for tool names: " <> what)
         registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
           (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
-          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True Nothing
         offered = [ n | ToolDefinition (OpName n) _ _ <- registryToolDefs registry ]
     -- HARNESS_START only opens a bare tmux window (it never launches the
     -- tool it is asked for), HARNESS_LIST can only show what HARNESS_START
@@ -283,7 +296,7 @@ toolsSpec = describe "the tools list" $ do
         unused what = error ("not needed for tool names: " <> what)
         registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
           (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
-          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True
+          (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True Nothing
     -- Hiding is not unregistering: 'hideOpcodes' leaves the dispatch map
     -- intact, so an old transcript that called HARNESS_LIST still replays.
     isJust (lookupOp registry (OpName "HARNESS_LIST")) `shouldBe` True
@@ -400,19 +413,19 @@ markSpec = describe "PUT /api/sessions/:id/mark" $ do
       listStatus `shouldBe` 200
       BL.toStrict listBody `shouldSatisfy` not . BS.isInfixOf (TE.encodeUtf8 sidTxt)
 
-  it "succeeds for an already-archived session and leaves it in /api/sessions/archived" $
+  it "succeeds for a session that carries a stray archived marker file" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
       saveSessionMeta paths (markMeta sid)
-      _ <- updateSessionArchived paths sid True
+      writeFile (sessionDir paths sid </> "archived") ""
       deps <- mkDepsFor paths
       let app = apiApp deps
       st <- runAppStatus app =<< testPut ["api", "sessions", sidTxt, "mark"]
         (A.encode (A.object [ "mark" .= ("done" :: T.Text) ]))
       st `shouldBe` 200
-      (archStatus, archBody) <- runAppBody app (testRequest methodGet ["api", "sessions", "archived"])
-      archStatus `shouldBe` 200
-      BL.toStrict archBody `shouldSatisfy` BS.isInfixOf (TE.encodeUtf8 sidTxt)
+      (listStatus, listBody) <- runAppBody app (testRequest methodGet ["api", "sessions"])
+      listStatus `shouldBe` 200
+      BL.toStrict listBody `shouldSatisfy` BS.isInfixOf (TE.encodeUtf8 sidTxt)
 
   it "broadcasts a lists frame" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do

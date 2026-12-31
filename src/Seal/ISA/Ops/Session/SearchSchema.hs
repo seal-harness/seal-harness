@@ -16,8 +16,8 @@
 --
 -- Two policy decisions, stated once:
 --
--- * __Reject versus clamp.__ @from@, @since@, @before@, @sessions@ and
---   @archived@ REJECT a bad value; @limit@ CLAMPS. A clamped limit still
+-- * __Reject versus clamp.__ @from@, @since@, @before@ and @sessions@
+--   REJECT a bad value; @limit@ CLAMPS. A clamped limit still
 --   expresses the caller's intent, but a rejected @from@ cannot silently
 --   widen to @any@ — a model that asked for human text and received
 --   assistant text under a filter it believes is human-only is exactly the
@@ -27,19 +27,9 @@
 --   that lets the agent check a date against the timestamps it is reading.
 --   @since@ is inclusive of the day; @before@ is exclusive, so "on or
 --   before X" is asked for as @before: X+1 day@.
---
--- __The archived scope is NOT part of 'matchesFilters'.__ It cannot be: a
--- session's archived state is a marker file, not a 'SessionMeta' field, so
--- the only way to honour the scope is to enumerate the requested store in
--- the first place. 'matchesFilters' therefore only receives metas the
--- caller already scoped, and the "@sessions@ versus @archived@" interaction
--- is enforced there. 'sfArchived' is deliberately absent rather than
--- carried and ignored — a field that looks load-bearing and is not is how
--- a filter silently stops filtering.
 module Seal.ISA.Ops.Session.SearchSchema
   ( -- * Input
     SessionSearchInput (..)
-  , ArchivedScope (..)
   , parseSearchInput
   , authorizeSearchInput
     -- * Filters
@@ -54,6 +44,7 @@ module Seal.ISA.Ops.Session.SearchSchema
   , searchLimitMax
   , searchQueryMaxChars
   , parseSearchDay
+  , lookupKey
     -- * Shared constants
   , zeroTime
   ) where
@@ -98,23 +89,6 @@ searchQueryMaxChars :: Int
 searchQueryMaxChars = 500
 
 -- ---------------------------------------------------------------------------
--- Archived scope
--- ---------------------------------------------------------------------------
-
--- | Which session store to enumerate.
---
--- The frozen requirement pins the NAME @archived@ and these three values, so
--- the property accepts a string OR the legacy boolean: @handleList@ keeps
--- reading the boolean unchanged, and only @search@ interprets either shape.
--- Renaming the option would have been a scope change on an approved
--- baseline.
-data ArchivedScope
-  = ArchivedActive
-  | ArchivedArchived
-  | ArchivedBoth
-  deriving stock (Eq, Show)
-
--- ---------------------------------------------------------------------------
 -- Input
 -- ---------------------------------------------------------------------------
 
@@ -135,7 +109,6 @@ data SessionSearchInput = SessionSearchInput
   , ssiBefore :: !(Maybe UTCTime)
     -- ^ UTC midnight of the day AFTER the named day, exclusive — so the
     -- named day is included.
-  , ssiArchived :: !ArchivedScope
   , ssiIncludeChildren :: !Bool
   , ssiLimit :: !Int
   } deriving stock (Eq, Show)
@@ -151,7 +124,7 @@ parseSearchInput v = do
   (sessions, sessionsGiven) <- parseSessions v
   since <- parseDayField v "since"
   before <- parseDayField v "before"
-  archived <- parseArchived v
+  refuseArchived v
   repo <- optionalField v "repo"
   channel <- optionalField v "channel"
   agent <- optionalField v "agent"
@@ -167,7 +140,6 @@ parseSearchInput v = do
     , ssiAgent = agent
     , ssiSince = since
     , ssiBefore = fmap (\(UTCTime d _) -> UTCTime (addDays 1 d) 0) before
-    , ssiArchived = archived
     , ssiIncludeChildren = includeChildren == Just True
     , ssiLimit = clampLimit limit
     }
@@ -262,23 +234,15 @@ validDayShape t =
        && s !! 7 == '-'
        && all isDigit (drop 8 s)
 
--- | @archived@ as a string or the legacy boolean.
--- | @archived@ accepts a string OR the legacy boolean, so it is inspected
--- raw: 'optionalField' would insist on one type.
-parseArchived :: Value -> Either Text ArchivedScope
-parseArchived v = case lookupKey v "archived" of
-  Nothing -> Right ArchivedActive
-  Just (String t) -> case t of
-    "active" -> Right ArchivedActive
-    "archived" -> Right ArchivedArchived
-    "both" -> Right ArchivedBoth
-    other -> Left ("search: unknown archived=" <> other
-                    <> " (accepted: active, archived, both)")
-  Just (Bool True) -> Right ArchivedArchived
-  Just (Bool False) -> Right ArchivedActive
-  Just other -> Left ("search: archived must be a string "
-                       <> "(active|archived|both) or a boolean (got "
-                       <> describeValue other <> ")")
+-- | The @archived@ option was removed. An input that still carries the key
+-- is REFUSED rather than ignored: ignoring it would answer a request for
+-- "archived only" with every session, silently inverting the filter. The key
+-- is checked for presence, not truthiness, so a non-boolean value
+-- (@{"archived":"both"}@, @null@) is refused too.
+refuseArchived :: Value -> Either Text ()
+refuseArchived v = case lookupKey v "archived" of
+  Nothing -> Right ()
+  Just _  -> Left "search: the archived option was removed — every session is searched"
 
 clampLimit :: Maybe Int -> Int
 clampLimit Nothing = searchLimitDefault
@@ -288,8 +252,7 @@ clampLimit (Just n) = max 1 (min searchLimitMax n)
 -- Filters
 -- ---------------------------------------------------------------------------
 
--- | The pure narrowing predicate's inputs. See the module header for why
--- the archived scope is not among them.
+-- | The pure narrowing predicate's inputs.
 data SearchFilters = SearchFilters
   { sfFrom :: !AuthorFilter
   , sfSessions :: ![SessionId]
@@ -440,14 +403,6 @@ searchInputProperties =
           <> "UTC midnight of that day — to include a day, pass the next "
           <> "day. A malformed date is REJECTED." :: Text)
       ]
-  , fromText "archived" .= object
-      [ "type" .= ("string" :: Text)
-      , "enum" .= (["active", "archived", "both"] :: [Text])
-      , "description" .= ("Search scope (search): active (default) = live "
-          <> "sessions, archived = archived only, both = both. Also accepts "
-          <> "the legacy boolean: true = archived, false = active. For "
-          <> "list it stays boolean: true = archived sessions." :: Text)
-      ]
   , fromText "include_children" .= object
       [ "type" .= ("boolean" :: Text)
       , "description" .= ("Include sub-agent (child) transcripts (search). "
@@ -500,7 +455,7 @@ expectedShape key
   | key == "include_children" = "a boolean"
   | key == "limit" = "an integer"
   | key == "sessions" = "an array of strings"
-  | key `elem` ["from", "archived", "repo", "channel", "agent", "since", "before"]
+  | key `elem` ["from", "repo", "channel", "agent", "since", "before"]
   = "a string"
   | otherwise = "the documented type"
 

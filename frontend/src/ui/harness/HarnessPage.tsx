@@ -165,7 +165,7 @@ export function HarnessPage({ index, lists }: { index: number; lists: Lists | un
                 </div>
               </div>
             )}
-            <span className="hint">Ends the harness's processes and archives its session (the transcript is kept on disk).</span>
+            <span className="hint">Ends the harness's processes. The session and its transcript stay on disk and remain in the session list.</span>
             {dead ? (
               <>
                 <button type="button" className="btn btn-sm" style={{ alignSelf: 'flex-start' }} disabled={busy} onClick={() => void run('dismiss', tab)}>

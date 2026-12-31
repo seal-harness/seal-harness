@@ -106,34 +106,32 @@ orchestration pipeline is followed regardless of which skill initiated the work.
 
 # Seal Harness — Agent Guide
 
-> Security-first Haskell runtime for AI agents, built on the **SealOp ISA**:
-> every agent action is a typed opcode with a schema, trust classification,
-> and authorization gate. The transcript (append-only, hash-chained) is the
-> audit log; all derived state is rebuilt from transcript replay. Mission:
-> guarantees where guarantees are needed — the insecure path is harder to
-> write than the secure path.
+> Security-first Haskell runtime for AI agents.  Every agent action is a typed
+> opcode with a schema and trust classification. The transcript (append-only)
+> is the audit log; all derived state is rebuilt from transcript replay.
+> Mission: guarantees where guarantees are needed — the insecure path is
+> harder to write than the secure path.
 
 ## The Rules (Non-Negotiable)
 
 1. **Clean-room.** Never copy or reference another proprietary codebase — in
    code, identifiers, comments, commits, PRs, or docs. Port the idea, write
    it fresh, in this repo's own style and `Seal.*` namespace.
-2. **Human authorship.** Issues, design docs, and human-facing prose are
-   written by humans. AI writes code; humans write the rules the code must
-   follow.
 3. **Security-first.** Never commit or log secrets, keys, tokens, or vault
    contents. Secret and proof types stay opaque with unexported constructors
    (`SafePath`, `AuthorizedCommand`). Found a vulnerability? Disclose
-   privately — never a public issue. **No opcode may ever read or write
-   files under `~/.seal/`** — that directory holds security-critical,
-   agent-immutable state (`security.toml`, `exec-known-hosts`, `keys/`,
-   `config/vault/`, `ssh-mux/`). An agent that could modify these could
-   bypass the trust boundary. Only human-driven admin commands may touch
+   privately — never a public issue.
+4. **No untrusted opcode may ever read or write files in `~/.seal`** — that
+   directory holds security-critical, agent-immutable state.  Agents may
+   access things in subdirectories of `~/.seal` (for instance, configs,
+   transcripts, the working directory which defaults to `.seal/cache`, etc).
+   But the top level files are off limits.  An agent that could modify these
+   could bypass the trust boundary. Only human-driven admin commands may touch
    `~/.seal/`; never wire an opcode or agent-driven code path to do so.
-4. **TDD.** Failing test first, then minimal implementation, then commit.
+5. **TDD.** Failing test first, then minimal implementation, then commit.
    Security-critical pure functions get QuickCheck properties.
-5. **No git force pushes. Ever.**
-6. **New feature ⇒ new branch** off `main` (e.g. `git checkout -b <name>`).
+6. **No git force pushes. Ever.**
+7. **New feature ⇒ new branch** off `main` (e.g. `git checkout -b <name>`).
 
 ## Development
 

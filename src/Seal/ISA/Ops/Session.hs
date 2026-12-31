@@ -17,6 +17,8 @@ module Seal.ISA.Ops.Session
     sessionManageOp
     -- * Authorize gate (exported for its own spec)
   , authorizeManage
+  , authorizeRetitle
+  , retitleQuote
     -- * Legacy shims
   , sessionNewOp
   , sessionListOp
@@ -36,6 +38,8 @@ import Data.Aeson
   ( Value (..), object, withObject, (.:), (.:?), (.=) )
 import Data.Aeson qualified as A
 import Data.Aeson.Key (fromText)
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types (Pair, parseMaybe)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
@@ -70,8 +74,9 @@ import Seal.ISA.Registry (secretOpcodes)
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Title (OwnTitleOutcome (..), setOwnTitle)
 import Seal.ISA.Ops.Session.SearchSchema
-  ( ArchivedScope (..), SessionSearchInput (..), authorizeSearchInput
+  ( SessionSearchInput (..), authorizeSearchInput, lookupKey
   , matchesFilters, parseSearchInput, searchFiltersOf, searchInputProperties
   , zeroTime )
 import Seal.Session.Search
@@ -80,7 +85,7 @@ import Seal.Session.Search
   , snippetText )
 import Seal.Providers.Registry (resolveDefaultModelForName)
 import Seal.Session.Store
-  ( defaultSessionSelection, listChildSessions, listSessions, listArchivedSessions
+  ( defaultSessionSelection, listChildSessions, listSessions
   , newSession, saveSessionMeta )
 import Seal.Transcript.ConvIndex (convLineCount, readConvLines)
 import Seal.Util.StrictIO (readFileTextStrict, decodeFileStrict)
@@ -96,6 +101,7 @@ data SessionAction
   | SessGet
   | SessSummarizeOutput
   | SessReadOutput
+  | SessRetitle
 
 parseSessionAction :: Value -> Either Text SessionAction
 parseSessionAction v =
@@ -107,6 +113,7 @@ parseSessionAction v =
       "get"    -> Right SessGet
       "summarize_output" -> Right SessSummarizeOutput
       "read_output" -> Right SessReadOutput
+      "retitle" -> Right SessRetitle
       other    -> Left ("unknown session action: " <> other)
     Nothing -> Left "missing or invalid action field"
 
@@ -420,28 +427,29 @@ handleNew paths v = case parseMachineField v of
     pure (OpResult [TrpText rendered] False recorded)
 
 handleList :: SealPaths -> Value -> App OpResult
-handleList paths v = do
-  let archived = fromMaybe False (boolField v "archived")
-      includeChildren = fromMaybe False (boolField v "include_children")
-  metas <- liftIO (if archived then listArchivedSessions paths else listSessions paths)
-  children <- if includeChildren
-                then liftIO (listChildSessions paths)
-                else pure []
-  let parentLines = map renderSessionMeta metas
-      childLines = [ renderChildSummary parentSid childSid
-                   | (parentSid, childSid) <- children ]
-      allLines = parentLines <> childLines
-      rendered = case allLines of
-        [] -> "(no sessions found)"
-        _ -> T.intercalate "\n" allLines
-      recorded = object
-        [ "count" .= length metas
-        , "archived" .= archived
-        , "include_children" .= includeChildren
-        , "child_count" .= length children
-        , "session_ids" .= fmap (sessionIdText . smId) metas
-        ]
-  pure (OpResult [TrpText rendered] False recorded)
+handleList paths v =
+  case lookupKey v "archived" of
+    Just _  -> pure (OpResult [TrpText "list: the archived option was removed; re-run without it to list every session"] True (object []))
+    Nothing -> do
+      let includeChildren = fromMaybe False (boolField v "include_children")
+      metas <- liftIO (listSessions paths)
+      children <- if includeChildren
+                    then liftIO (listChildSessions paths)
+                    else pure []
+      let parentLines = map renderSessionMeta metas
+          childLines = [ renderChildSummary parentSid childSid
+                       | (parentSid, childSid) <- children ]
+          allLines = parentLines <> childLines
+          rendered = case allLines of
+            [] -> "(no sessions found)"
+            _ -> T.intercalate "\n" allLines
+          recorded = object
+            [ "count" .= length metas
+            , "include_children" .= includeChildren
+            , "child_count" .= length children
+            , "session_ids" .= fmap (sessionIdText . smId) metas
+            ]
+      pure (OpResult [TrpText rendered] False recorded)
 
 -- | Search sessions (design §6.1-§6.5).
 --
@@ -451,7 +459,7 @@ handleList paths v = do
 --
 -- Scope resolution order matters and is §6.2's:
 --
--- 1. enumerate the metas for the requested @archived@ scope;
+-- 1. enumerate the session metas on disk;
 -- 2. apply the metadata filters (which also subtract the lineage, and gate
 --    child sessions on @include_children@);
 -- 3. subtract @sessions@ narrowing — already done by the filter;
@@ -470,7 +478,7 @@ handleSearch searchBackend paths lineage v =
       Left e -> pure (OpResult [TrpText e] True (object []))
       Right si -> do
         let filters = searchFiltersOf si
-        parentMetas <- liftIO (enumerateScope paths (ssiArchived si))
+        parentMetas <- liftIO (listSessions paths)
         -- Child transcripts are not in the parent store at all; they are
         -- enumerated separately and only when asked for.
         children <- if ssiIncludeChildren si
@@ -553,15 +561,6 @@ handleSearch searchBackend paths lineage v =
 isMessageHit :: SessionHits -> Bool
 isMessageHit h = shTotal h > 0
 
--- | The metas the requested archived scope covers.
-enumerateScope :: SealPaths -> ArchivedScope -> IO [SessionMeta]
-enumerateScope paths scope = case scope of
-  ArchivedActive -> listSessions paths
-  ArchivedArchived -> listArchivedSessions paths
-  ArchivedBoth -> (<>)
-    <$> listSessions paths
-    <*> listArchivedSessions paths
-
 -- | A child transcript's synthesised meta, so the same filter and engine
 -- path applies to it. 'smParent' is what marks it a child, so
 -- @include_children = false@ excludes it without a special case.
@@ -573,7 +572,7 @@ childCandidate paths' (parentSid, childSid) = do
   -- Reading through the wrong path would silently fall back to the
   -- synthesised record -- which carries no description, so a child could
   -- never match the agent filter or a description either way -- and, worse,
-  -- would hide a genuinely-archived child's state.
+  -- would hide a child's recorded state.
   let childMetaPath =
         agentSessionDir paths' parentSid childSid </> "session.json"
   exists <- doesFileExist childMetaPath
@@ -775,7 +774,6 @@ renderRecordedFilters :: SessionSearchInput -> Text
 renderRecordedFilters si =
   let pairs =
         [ ("from", renderAuthorFilter (ssiFrom si))
-        , ("archived", renderArchived (ssiArchived si))
         , ("include_children", if ssiIncludeChildren si then "true" else "false")
         ]
   in T.intercalate ", " [ k <> "=" <> v | (k, v) <- pairs ]
@@ -792,7 +790,6 @@ renderFilterEcho si =
         , ("agent", ssiAgent si)
         , ("since", renderDay <$> ssiSince si)
         , ("before", renderDay <$> ssiBefore si)
-        , ("archived", Just (renderArchived (ssiArchived si)))
         , ("sessions", if ssiSessionsGiven si then Just "given" else Nothing)
         , ("include_children",
             if ssiIncludeChildren si then Just "true" else Nothing)
@@ -807,17 +804,11 @@ renderFilterEcho si =
   where
     -- A default is omitted so the echo shows only what NARROWED.
     isDefault "from" v = v == "any"
-    isDefault "archived" v = v == "active"
     isDefault _ _ = False
 
 -- | A UTC day as @YYYY-MM-DD@.
 renderDay :: UTCTime -> Text
 renderDay = T.pack . formatTime defaultTimeLocale "%Y-%m-%d"
-
-renderArchived :: ArchivedScope -> Text
-renderArchived ArchivedActive = "active"
-renderArchived ArchivedArchived = "archived"
-renderArchived ArchivedBoth = "both"
 
 renderAuthorFilter :: AuthorFilter -> Text
 renderAuthorFilter FilterUser = "user"
@@ -1083,6 +1074,82 @@ authorizeManage v =
       SessGet    -> authorizeGet v
       SessSummarizeOutput -> authorizeSummarizeOutput v
       SessReadOutput -> authorizeReadOutput v
+      SessRetitle -> authorizeRetitle v
+
+-- | Authorize gate for @retitle@. Pure, exported for its spec.
+--
+-- The key set is ALLOW-listed: every key of the input object must be in
+-- @{action, title}@. A deny-list of targeting-looking names would leave a
+-- hole (@sessionID@, @sessionId_@, a typo) through which a model believing it
+-- is renaming another session gets a misleading \"title set\" confirmation.
+authorizeRetitle :: Value -> Either Text ()
+authorizeRetitle v = case v of
+  Object o
+    | any (\k -> Key.toText k `notElem` ["action", "title"]) (KeyMap.keys o) ->
+        Left "retitle names only this session and takes no other field"
+    | otherwise -> case KeyMap.lookup (fromText "title") o of
+        Just (String t)
+          | T.null (T.strip t) -> Left "retitle: the title must not be blank"
+          | otherwise -> Right ()
+        _ -> Left "retitle requires {title:string}"
+  _ -> Left "retitle requires {title:string}"
+
+-- | The longest title a @retitle@ reply quotes, ellipsis included. Keeps the
+-- whole applied sentence within 90 characters for the transcript row.
+retitleQuoteMaxChars :: Int
+retitleQuoteMaxChars = 60
+
+-- | Cut a stored title to 'retitleQuoteMaxChars' for the applied reply, with
+-- an ellipsis when it was cut. Pure and exported for its spec.
+retitleQuote :: Text -> Text
+retitleQuote t
+  | T.length t <= retitleQuoteMaxChars = t
+  | otherwise = T.dropWhileEnd (== ' ') (T.take (retitleQuoteMaxChars - 1) t) <> "…"
+
+-- | The result for a retitle with no session record to name (an empty lineage
+-- or a missing @session.json@): a wiring fault, so 'orIsError' is 'True'.
+noSessionRecordResult :: OpResult
+noSessionRecordResult =
+  OpResult [TrpText "retitle: this session has no session record to name"] True (object [])
+
+-- | Handle @retitle@: name THIS session and only this session.
+--
+-- The target is the head of @lineage@ (self first, the 'handleGet'
+-- convention) — the caller. It reads ONLY @title@; 'authorizeRetitle' has
+-- already refused any targeting key. A person-named refusal is not an error
+-- ('orIsError' is 'False') and quotes no title.
+handleRetitle :: SealPaths -> [SessionId] -> Value -> App OpResult
+handleRetitle paths lineage v = case lineage of
+  [] -> pure noSessionRecordResult
+  self : _ -> do
+    let submitted = fromMaybe "" (textField v "title")
+    outcome <- liftIO (setOwnTitle paths self submitted)
+    pure $ case outcome of
+      OwnTitleSet t ->
+        OpResult
+          [TrpText ("Session title set to \"" <> retitleQuote t <> "\".")]
+          False
+          (object [ "session_id" .= sessionIdText self
+                  , "applied" .= True
+                  , "title" .= t
+                  ])
+      OwnTitleRefused ->
+        OpResult
+          [TrpText "Title not changed: the person has named this session. Keep their title."]
+          False
+          (object [ "session_id" .= sessionIdText self
+                  , "applied" .= False
+                  , "reason" .= ("person-named" :: Text)
+                  ])
+      OwnTitleUnreadable ->
+        OpResult
+          [TrpText "retitle: the title had no readable characters."]
+          False
+          (object [ "session_id" .= sessionIdText self
+                  , "applied" .= False
+                  , "reason" .= ("unreadable" :: Text)
+                  ])
+      OwnTitleNoSession -> noSessionRecordResult
 
 -- ---------------------------------------------------------------------------
 -- Consolidated opcode: SESSION_MANAGE
@@ -1101,7 +1168,7 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
       , "properties" .= object
           ([ fromText "action" .= object
               [ "type" .= ("string" :: Text)
-              , "enum" .= (["new", "list", "search", "get", "summarize_output", "read_output"] :: [Text])
+              , "enum" .= (["new", "list", "search", "get", "summarize_output", "read_output", "retitle"] :: [Text])
               , "description" .= ("Operation to perform." :: Text)
               ]
           , fromText "provider" .= object
@@ -1118,15 +1185,15 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
               ]
           , fromText "description" .= object
               [ "type" .= ("string" :: Text)
-              , "description" .= ("Session title (new)." :: Text)
+              , "description" .= ("The person's title for the new session (new) — a different field from title." :: Text)
+              ]
+          , fromText "title" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("The session's own title (retitle). One line, at most 80 characters; refused if the person has named the session." :: Text)
               ]
           , fromText "machine" .= object
               [ "type" .= ("string" :: Text)
               , "description" .= ("Execution machine to run the new session on (new). Omit to follow machines.toml's default; a name here pins the session to that machine for its life." :: Text)
-              ]
-          , fromText "archived" .= object
-              [ "type" .= ("boolean" :: Text)
-              , "description" .= ("List/search archived sessions (list/search). Default: false." :: Text)
               ]
           , fromText "include_children" .= object
               [ "type" .= ("boolean" :: Text)
@@ -1193,6 +1260,7 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
           SessGet    -> handleGet paths lineage v
           SessSummarizeOutput -> handleSummarizeOutput paths lineage v
           SessReadOutput -> handleReadOutput paths lineage v
+          SessRetitle -> handleRetitle paths lineage v
   }
 
 
@@ -1205,7 +1273,7 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
 -- and the query cap.
 manageDescription :: Text
 manageDescription = T.concat
-  [ "Search sessions. Use action to select: new, list, search, get, summarize_output, read_output. For "
+  [ "Search sessions. Use action to select: new, list, search, get, summarize_output, read_output, retitle. For "
   , "search: from=user means text a HUMAN TYPED — it excludes assistant "
   , "prose, tool calls/results, thinking, and harness-injected notices. Use "
   , "from=user when the person asks what they said; use from=any (default) "
@@ -1214,8 +1282,27 @@ manageDescription = T.concat
   , "never returns this session's lineage (itself or ancestors). If "
   , "from=user returns nothing but the reply says other authors matched, "
   , "retry with from=any. limit defaults to 20 sessions (max 50); query is "
-  , "capped at 500 characters. include_children defaults false; archived is "
-  , "active|archived|both." ]
+  , "capped at 500 characters. include_children defaults false." ] <> retitleClause
+
+-- | The @retitle@ clause of 'manageDescription'. A separate binding so the
+-- child registry can drop it in one place ('childManageDescription').
+retitleClause :: Text
+retitleClause = T.concat
+  [ " retitle sets this session's own short name, shown in the session "
+  , "rail; it is refused if the person has already named the session (the "
+  , "person's title always wins). One line, at most 80 characters, and it is "
+  , "shown to people — never put a secret, token or key in it." ]
+
+-- | 'manageDescription' narrowed for a SUB-AGENT: the action list drops
+-- @new@ and @retitle@, and the @retitle@ clause goes with them. The literal
+-- replaced here must track 'manageDescription' — a drift makes 'T.replace' a
+-- silent no-op that would re-advertise the dropped actions.
+childManageDescription :: Text
+childManageDescription =
+  T.replace
+    "action to select: new, list, search, get, summarize_output, read_output, retitle"
+    "action to select: list, search, get, summarize_output, read_output"
+    (T.replace retitleClause "" manageDescription)
 
 -- | The @search@-only opcode a SUB-AGENT may call.
 --
@@ -1230,8 +1317,7 @@ sessionSearchOnlyOp
 sessionSearchOnlyOp paths searchBackend lineage = TrustedOpcode
   { toName = OpName "SESSION_MANAGE"
   , toTrust = Trusted
-  , toDesc = T.replace "action to select: new, list, search, get, summarize_output, read_output"
-               "action to select: list, search, get, summarize_output, read_output" manageDescription
+  , toDesc = childManageDescription
   , toInSchema = object
       [ "type" .= ("object" :: Text)
       , "properties" .= object
@@ -1303,6 +1389,10 @@ sessionSearchOnlyOp paths searchBackend lineage = TrustedOpcode
             [TrpText "SESSION_MANAGE action=new is not available to a sub-agent; \
                      \ask the parent session to create it"]
             True (object []))
+        Right SessRetitle ->
+          pure (OpResult
+            [TrpText "SESSION_MANAGE action=retitle is not available to a sub-agent"]
+            True (object []))
   }
 
 -- | Gate for the narrowed opcode: no @new@, and the search checks still
@@ -1317,6 +1407,8 @@ authorizeSearchOnly v =
     Right SessGet -> authorizeGet v
     Right SessSummarizeOutput -> authorizeSummarizeOutput v
     Right SessReadOutput -> authorizeReadOutput v
+    Right SessRetitle ->
+      Left "SESSION_MANAGE action=retitle is not available to a sub-agent"
 
 -- ---------------------------------------------------------------------------
 -- Legacy shims (backward compatibility)
@@ -1364,15 +1456,11 @@ sessionListOp :: SealPaths -> Opcode
 sessionListOp paths = TrustedOpcode
   { toName = OpName "SESSION_LIST"
   , toTrust = Trusted
-  , toDesc = "List all sessions (newest first). Set archived=true to list archived sessions instead of active ones. (Legacy — prefer SESSION_MANAGE with action=\"list\".)"
+  , toDesc = "List all sessions (newest first). (Legacy — prefer SESSION_MANAGE with action=\"list\".)"
   , toInSchema = object
       [ "type" .= ("object" :: Text)
       , "properties" .= object
-          [ fromText "archived" .= object
-              [ "type" .= ("boolean" :: Text)
-              , "description" .= ("When true, list archived sessions instead of active ones. Default: false." :: Text)
-              ]
-          , fromText "include_children" .= object
+          [ fromText "include_children" .= object
               [ "type" .= ("boolean" :: Text)
               , "description" .= ("Also enumerate child (sub-agent) transcripts nested under sessions/*/agents/. Default: false." :: Text)
               ]
@@ -1397,10 +1485,6 @@ sessionSearchOp paths searchBackend lineage = TrustedOpcode
           [ fromText "query" .= object
               [ "type" .= ("string" :: Text)
               , "description" .= ("The search query (case-insensitive substring match)." :: Text)
-              ]
-          , fromText "archived" .= object
-              [ "type" .= ("boolean" :: Text)
-              , "description" .= ("When true, search archived sessions instead of active ones. Default: false." :: Text)
               ]
           ]
       , "required" .= (["query"] :: [Text])
@@ -1760,7 +1844,8 @@ authorizeSend v = do
 -- | SESSION_SEND: send a plain text message to an existing session by id.
 -- The target session's harness loop wakes (if stopped) or queues the
 -- message (if running). A frontend tab is created unless the session is
--- archived. Returns immediately — does not block on turn completion.
+-- filed (marked on_hold/done/abandoned). Returns immediately — does not
+-- block on turn completion.
 sessionSendOp :: [SessionId] -> SessionSendDeps -> Opcode
 sessionSendOp lineage sendDeps = TrustedOpcode
   { toName = OpName "SESSION_SEND"
@@ -1769,7 +1854,8 @@ sessionSendOp lineage sendDeps = TrustedOpcode
       [ "Send a plain text message to an existing session by id. The target session's"
       , "harness loop wakes (if stopped) or queues the message (if running), exactly as"
       , "if the operator typed it in the web UI. A frontend tab is created for the"
-      , "target session unless it is archived. Returns immediately — does not block on"
+      , "target session unless it is filed (marked on_hold, done or abandoned)."
+      , "Returns immediately — does not block on"
       , "turn completion. Cannot send to the current session or any ancestor (lineage"
       , "guard). No slash commands — the message is always treated as plain text."
       ]

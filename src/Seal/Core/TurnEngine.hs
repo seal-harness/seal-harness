@@ -60,6 +60,7 @@ import Seal.Agent.Def.Types (adSystem, AgentDef (..))
 import Seal.Agent.Env (AgentEnv (..), TurnEnv (..), mkSessionAgentEnv)
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Agent.Loop (runTurnWithCompletions, defaultMaxTokens)
+import Seal.Agent.VccCompaction (VccConfig)
 import Seal.Attachment (AttachmentRef)
 import Seal.Agent.PromptParts (injectAvailableAgents, leafAgentNote, childAutoAnnounceNote)
 import Seal.Agent.Runtime.Delegation
@@ -76,7 +77,8 @@ import Seal.Config.File
   , resolvedAutoloadSkill, resolvedAvailableSkills, resolvedAvailableAgents
   , toolTimeoutConfig, outputTransform
   -- Added by this branch: the [context] threshold the warning reads.
-  , WebConfig (..), providerBaseUrl, defaultRuntimeConfig, resolveContextThreshold )
+  , WebConfig (..), providerBaseUrl, defaultRuntimeConfig, resolveContextThreshold
+  , vccCompactionConfig, vccCompactionEnabled )
 import Seal.Config.Paths
   (SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath,
    sessionConversationIndexPath,
@@ -134,6 +136,7 @@ import Seal.ISA.Ops.Memory
 import Seal.ISA.Ops.Process (processManageOp)
 import Seal.ISA.Ops.Browser (browserManageOp)
 import Seal.ISA.Ops.Registry (opcodeDescribeOp, opcodeListOp)
+import Seal.ISA.Ops.Vcc (vccRecallOp)
 import Seal.ISA.Ops.Repo (parseSetupRepoInput, setupRepoOp)
 import Seal.ISA.Ops.Search (searchFilesOp)
 import Seal.ISA.Ops.Secret (secretManageOp)
@@ -219,6 +222,13 @@ unwrapOpt field webCfg deflt =
 unwrapOptMaybe :: (WebConfig -> Maybe a) -> Maybe WebConfig -> Maybe a
 unwrapOptMaybe = maybe Nothing
 
+-- | The VCC compaction config from a loaded config, or 'Nothing' when the
+-- setting is off (the default) or the config failed to load.
+vccFromConfig :: Either a RuntimeConfig -> Maybe VccConfig
+vccFromConfig = either (const Nothing) pick
+  where
+    pick cfg = if vccCompactionEnabled cfg then Just (vccCompactionConfig cfg) else Nothing
+
 -- | Resolve the system prompt for a session turn. This is the **single**
 -- implementation — used by all four surfaces (Web, TUI, Telegram, Signal).
 --
@@ -286,6 +296,9 @@ resolveSystemPrompt agentDefBackend skillBackend autoloadId injectCatalog
 -- order, with the on-demand introspection tools last: the tools an agent can
 -- be given. Building the registry needs a session's handles, so the names
 -- are listed here; a test builds the registry and checks they are the same.
+-- VCC_RECALL is deliberately absent: it is registered only when the runtime
+-- config turns on @[compaction] vcc@, so the static list (and /api/tools)
+-- cannot know whether a session has it.
 sessionToolNames :: [OpName]
 sessionToolNames = map OpName
   [ "SHOW_HUMAN", "ASK_HUMAN", "SECRET_MANAGE", "MEMORY_MANAGE", "SKILL_MANAGE"
@@ -322,9 +335,10 @@ buildSessionRegistry
   -> Maybe Manager
   -> ChannelCaps
   -> Bool
+  -> Maybe VccConfig
   -> ISA.Registry
 buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorCeiling autonomy webCfg
-                     startWiring handoffDeps sessionSendDeps harnessReg tmuxRunner httpManager caps onDemand =
+                     startWiring handoffDeps sessionSendDeps harnessReg tmuxRunner httpManager caps onDemand vccCfg =
   reg
   where
     baseOps =
@@ -374,7 +388,7 @@ buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorC
       , sessionGetOp paths [sid]
       , sessionManageOp paths (bSessionSearch backends) [sid]
      , sessionSendOp [sid] sessionSendDeps
-      ]
+      ] <> [vccRecallOp paths sid | Just _ <- [vccCfg]]
     introspectionOps = [ opcodeDescribeOp reg, opcodeListOp reg ]
     reg = ISA.hideOpcodes legacyHidden
             (ISA.mkRegistry (baseOps ++ if onDemand then introspectionOps else []))
@@ -697,9 +711,9 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
       -- shows in Active tabs while it runs; with the tab granted only at turn
       -- end that row had no tab id — no chat address, and a /watch
       -- notification reading "Tab ?" — for the whole life of the question.
-      -- Same guard as the post-turn call (shouldAutoTab; the archived/mark
-      -- check lives in ensureTabUnlessClosed), so a /bg or filed session
-      -- still gets none.
+      -- Same guard as the post-turn call (shouldAutoTab; the mark check
+      -- lives in ensureTabUnlessClosed), so a /bg or filed session still
+      -- gets none.
       when (shouldAutoTab meta) $
         ensureTabAndAnnounce (tdBroker td) paths (tdTabsHandle td) KindAi sid
       -- Whether the agent loop's stop branch already fanned out the final
@@ -804,9 +818,9 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
                      throwIO e))
       -- [engine] Auto-tab the session (idempotent; no-op if a tab already
       -- binds sid). Gated on shouldAutoTab so /bg sessions stay headless.
-      -- A closed session (archived, or marked on_hold/done/abandoned) gets no
-      -- tab: a chat message to it still runs and is recorded, but the session
-      -- stays where the operator filed it.
+      -- A filed session (marked on_hold/done/abandoned) gets no tab: a chat
+      -- message to it still runs and is recorded, but the session stays
+      -- where the operator filed it.
       when (shouldAutoTab meta) $
         ensureTabAndAnnounce (tdBroker td) paths (tdTabsHandle td) KindAi sid
       -- [adapter] Post-turn (e.g. /bg lists refresh).
@@ -937,7 +951,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       loopCaps = askAwareCaps
       isaReg = buildSessionRegistry (tdVault td) paths cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                  (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
-                 (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand
+                 (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand (vccFromConfig eCfg)
   itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
   let onEntry = broadcastNewEntries (tdBroker td) paths sid (modelText model) (smCreatedAt meta')
       env = (mkSessionAgentEnv TurnEnv
@@ -961,6 +975,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
               , teApprovals     = tdApprovals td
               , teOnEntry       = onEntry
               , teOnDemand      = onDemand
+              , teVccCompaction = vccFromConfig eCfg
               , teLogPath       = Just (sessionLogPath paths sid)
               , teMaxTurns      = llMaxTurns turnLimits
               , teOnUserMessage = taOnUserMessage adapter meta'
@@ -1518,7 +1533,7 @@ callDispatcher td caps sid channelLabel callOpName val = do
           }
         isaReg = buildSessionRegistry (tdVault td) (tdPaths td) cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                    (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
-                   (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) caps onDemand
+                   (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) caps onDemand (vccFromConfig eCfg)
     itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
     callAbortFlag <- lookupOrCreateAbortFlag (tdAbortReg td) sid
     (res, mRanOn) <- runApp appEnv (dispatchOn isaReg tHandle localBackend uioEnv (either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg) callAbortFlag Nothing callOpName val)
@@ -1766,6 +1781,7 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
     , dwdAutonomy = tdAutonomy td
     , dwdApprovals = tdApprovals td
     , dwdOnDemand = either (const False) onDemandSchemas eCfg
+    , dwdVccCompaction = vccFromConfig eCfg
     , dwdParentDepth = ownDepth
     , dwdResolveProvider = resolveChild
     , dwdResolveProviderOverride = tdResolveProviderOverride td
@@ -1929,7 +1945,7 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
         , sessionSearchOnlyOp (tdPaths td) (bSessionSearch (tdBaseBackends td)) lineage
         , sessionSendOp lineage (tdSessionSend td)
          , nestedAgentStartOp
-        ]
+        ] <> [vccRecallOp (tdPaths td) childSid | Just _ <- [vccFromConfig eCfg]]
       securityPolicy = Policy.SecurityPolicy Policy.AllowAll (tdAutonomy td)
       childWebFetchCfg = WebFetchConfig
         { wfcManager = tdHttpManager td, wfcAllowList = []

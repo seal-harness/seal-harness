@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type WheelEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type WheelEvent } from 'react'
 import { AppLink } from '../kit/AppLink'
 import { groupSessions, sessionKind, type SessionKind } from '../../core/sessions/list'
 import { applyMarks, createMarkRegistry, MARK_LABELS, type MarkRegistry } from '../../core/sessions/mark'
@@ -59,7 +59,7 @@ function RowLine({ s, fields }: { s: SessionInfo; fields: readonly RowField[] })
  */
 function SessionRow({ s, kind, active, unread, count, fields, now, tab, marks, pending, onChoose }: {
   s: SessionInfo; kind: Kind; active: boolean; unread: boolean; count: number; fields: readonly RowField[]; now: number; tab: OpenTab | undefined
-  /** The marks this row's control offers; undefined on a row that carries no control (Recent, Archived). */
+  /** The marks this row's control offers; undefined on a row that carries no control (Recent). */
   marks: readonly SessionMark[] | undefined
   pending: SessionMark | null
   onChoose: (mark: SessionMark) => void
@@ -112,9 +112,9 @@ type RowLook = {
   choose: (id: string, mark: SessionMark) => void
 }
 
-function Group({ label, rows, kind, look, headRef, collapsible, open, onToggle, marks }: {
-  label: string; rows: SessionInfo[]; kind: (s: SessionInfo) => Kind; look: RowLook; headRef?: Ref<HTMLDivElement>
-  /** On hold and Archived have button headings; the rest are plain. */
+function Group({ label, rows, kind, look, collapsible, open, onToggle, marks }: {
+  label: string; rows: SessionInfo[]; kind: (s: SessionInfo) => Kind; look: RowLook
+  /** On hold has a button heading; the rest are plain. */
   collapsible?: boolean
   open?: boolean
   onToggle?: () => void
@@ -128,7 +128,7 @@ function Group({ label, rows, kind, look, headRef, collapsible, open, onToggle, 
     ? <button type="button" className="rail-group" aria-expanded={open} tabIndex={-1} onClick={onToggle}>
         {open ? <ChevronDown /> : <ChevronRight />}<span>{label}</span><span>{rows.length}</span>
       </button>
-    : <div className="rail-group" ref={headRef} tabIndex={-1}><span>{label}</span><span>{rows.length}</span></div>
+    : <div className="rail-group" tabIndex={-1}><span>{label}</span><span>{rows.length}</span></div>
   return (
     <>
       {head}
@@ -240,7 +240,6 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   fields: ReturnType<typeof createRowFields>; style?: CSSProperties
 }) {
   const ports = usePorts()
-  const [archivedOpen, setArchivedOpen] = useState(false)
   // On hold starts expanded: parking a session must not make it feel lost.
   const [onHoldOpen, setOnHoldOpen] = useState(true)
   // Where focus goes after a choose: the control unmounts with the row, so the
@@ -249,15 +248,15 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   // Why the last mark change did not happen. Text only: the requirements ask
   // that the person be told, and retrying is choosing the mark again.
   const [notice, setNotice] = useState<string | null>(null)
+  // Where the list was scrolled to when a mark was chosen. A row moving to
+  // another section is no reason for the rail to move: the position is put back
+  // after the re-render (see the layout effect), and a mark that shortens the
+  // list can only shorten how far it may scroll, never the other way.
+  const keptScroll = useRef<number | null>(null)
   // Created once: the registry is a mutable map, not a value React re-renders.
   const [marks] = useState<MarkRegistry>(() => createMarkRegistry((id) => (m) => setMark(ports, id, m)))
   const root = useRef<HTMLElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
-  const archivedHead = useRef<HTMLDivElement>(null)
-  // Archived opens at the end of the list, out of sight in a long one: bring its heading to the top.
-  useEffect(() => {
-    if (archivedOpen && scroller.current && archivedHead.current) scroller.current.scrollTop = archivedHead.current.offsetTop
-  }, [archivedOpen])
   useStore(record)
   const counts = useStore(countStore ?? EMPTY_STORE)
   const fields = useStore(fieldStore)
@@ -275,6 +274,7 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
       // moves. It must move somewhere — the control unmounts with the row, and
       // focus left unpinned falls to `document.body` (design §6.2).
       setFocusIntent({ id, to: mark })
+      keptScroll.current = scroller.current?.scrollTop ?? null
       void marks.set(id, mark).then((state) => {
         if (state.phase === 'refused' || state.phase === 'failed' || state.phase === 'unknown') {
           setFocusIntent(null)
@@ -287,21 +287,36 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
   // failure-only. Applied after the re-render, when the destination row exists.
   useLayoutEffect(() => {
     if (!focusIntent || !root.current) return
+    // Focus never scrolls: it follows the row wherever the row went, including
+    // off the visible part of the list (design §6.2), and the list stays put.
+    const options = { preventScroll: true }
     const row = root.current.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(focusIntent.id)}"] .srow-main`)
-    if (row) { row.focus(); setFocusIntent(null); return }
+    if (row) { row.focus(options); setFocusIntent(null); return }
     // The destination section is collapsed, so the row has no box: its heading
     // is the fallback (every heading is a focus target).
     const label = focusIntent.to === 'on_hold' ? 'On hold' : 'Recent'
     const head = [...root.current.querySelectorAll<HTMLElement>('.rail-group')]
       .find((h) => h.textContent?.startsWith(label))
-    if (head) { head.focus(); setFocusIntent(null) }
+    if (head) { head.focus(options); setFocusIntent(null) }
+  })
+  // The mark moved the row and may have moved every row after it, and the
+  // browser may have adjusted the scroll while that happened. Put the list back
+  // where the person left it; a list that got shorter only clamps to its end.
+  useLayoutEffect(() => {
+    const list = scroller.current
+    const kept = keptScroll.current
+    if (!list || kept === null) return
+    keptScroll.current = null
+    const end = Math.max(0, list.scrollHeight - list.clientHeight)
+    const top = Math.min(kept, end)
+    if (list.scrollTop !== top) list.scrollTop = top
   })
   if (!shownLists) return <nav className="rail" aria-label="Sessions" style={style}><NewSessionButton current={starting} /></nav>
   const g = groupSessions(shownLists, (s) => record.isUnread(s))
-  const none = g.active.length + g.onHold.length + g.idle.length + g.archived.length + harnessTabs(shownLists).length === 0
+  const none = g.active.length + g.onHold.length + g.idle.length + harnessTabs(shownLists).length === 0
   const kindOf = (s: SessionInfo) => sessionKind(shownLists, s.id)
   const idle = () => 'idle' as const
-  // Only the sessions scroll; the wheel over New session or the Archived button below them scrolls them too.
+  // Only the sessions scroll; the wheel over New session below them scrolls them too.
   const wheel = (e: WheelEvent) => {
     const list = scroller.current
     if (!list || !(e.target instanceof Node) || list.contains(e.target) || (e.target instanceof Element && e.target.closest('.row-fields-panel'))) return
@@ -324,22 +339,9 @@ function RailList({ lists, unread: record, counts: countStore, activeId, startin
             collapsible open={onHoldOpen} onToggle={() => setOnHoldOpen((o) => !o)} />
           <HarnessGroup lists={shownLists} activeIndex={harnessIndex} look={look} />
           <Group label="Recent" rows={g.idle} kind={idle} look={look} />
-          {archivedOpen && <Group label="Archived" rows={g.archived} kind={idle} look={look} headRef={archivedHead} />}
         </div>
       )}
       <div className="rail-foot">
-        {g.archived.length > 0 && (
-          <button
-            type="button"
-            className="srow"
-            style={{ color: 'var(--muted)' }}
-            aria-expanded={archivedOpen}
-            onClick={() => setArchivedOpen((o) => !o)}
-          >
-            <span className="srow-icon">{archivedOpen ? <ChevronDown /> : <ChevronRight />}</span>
-            <span className="grow">Archived ({g.archived.length})</span>
-          </button>
-        )}
         {none ? null : <RowFieldsChooser fields={fields} onChange={(f) => fieldStore.set(f)} />}
       </div>
     </nav>

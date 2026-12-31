@@ -1,11 +1,11 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { HttpRequest, HttpResponse } from '../../core/ports'
 import { PortsProvider } from '../bind/core'
 import { SetupGate } from './SetupGate'
 import { portsAnswering, stubMatchMedia } from './testing'
 
 beforeEach(stubMatchMedia)
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const anthropic = { id: 'anthropic', label: 'anthropic', configured: false, isDefault: false, default_model: null, models: [], requires_base_url: false, requires_name: false }
 

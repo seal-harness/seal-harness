@@ -22,8 +22,8 @@ module Seal.Config.Paths
   , sessionsRoot
   , sessionDir
   , sessionMetaPath
-  , sessionArchivedMarkerPath
   , sessionMarkPath
+  , sessionOwnTitlePath
   , machinesFilePath
   , execKnownHostsPath
   , machineKeysDir
@@ -290,18 +290,33 @@ sessionDir paths sid = sessionsRoot paths </> T.unpack (sessionIdText sid)
 sessionMetaPath :: SealPaths -> SessionId -> FilePath
 sessionMetaPath paths sid = sessionDir paths sid </> "session.json"
 
--- | The session's archived marker: @\<sessionDir\>\/archived@. An empty file
--- whose presence marks the session as archived (a UI hint — the transcript
--- and session.json stay on disk). Absent = not archived.
-sessionArchivedMarkerPath :: SealPaths -> SessionId -> FilePath
-sessionArchivedMarkerPath paths sid = sessionDir paths sid </> "archived"
-
 -- | The session's mark marker: @\<sessionDir\>\/mark@. Holds one of
 -- @on_hold@, @done@ or @abandoned@; absent means @active@ (the session has
--- never been marked). Beside 'sessionArchivedMarkerPath' and used the same
--- way — a UI hint, so the transcript and @session.json@ stay untouched.
+-- never been marked). A UI hint, so the transcript and @session.json@ stay
+-- untouched.
 sessionMarkPath :: SealPaths -> SessionId -> FilePath
 sessionMarkPath paths sid = sessionDir paths sid </> "mark"
+
+-- | The session's own title: @\<sessionDir\>\/own-title@. Holds the
+-- normalized title the session chose for itself (UTF-8, one line, at most 80
+-- characters); absent means the session never named itself.
+--
+-- A file of its own, beside @mark@, for the same reason: @session.json@ has
+-- many whole-record writers, and a field there could be reverted by a stale
+-- snapshot. A file only 'Seal.Session.Title' writes cannot have that race —
+-- and no write of this feature can touch the person's @smDescription@.
+--
+-- Asserts 'isValidSessionId' as defense-in-depth (the constructor is locked
+-- down, and the write path only ever builds a temp file in the directory this
+-- builder derives). 'Seal.Session.Title.readOwnTitle' checks the predicate
+-- first and returns 'Nothing' rather than assert, so one odd id cannot take a
+-- @lists@ snapshot down.
+sessionOwnTitlePath :: SealPaths -> SessionId -> FilePath
+sessionOwnTitlePath paths sid
+  | isValidSessionId (sessionIdText sid) =
+      sessionDir paths sid </> "own-title"
+  | otherwise =
+      error ("sessionOwnTitlePath: invalid session id: " <> T.unpack (sessionIdText sid))
 
 -- | The session's transcript: @\<sessionDir\>\/transcript.jsonl@.
 sessionTranscriptPath :: SealPaths -> SessionId -> FilePath

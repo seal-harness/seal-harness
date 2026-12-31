@@ -173,6 +173,7 @@ spec = do
                   , teApprovals     = approvals
                   , teOnEntry       = pure ()
                   , teOnDemand      = False
+                  , teVccCompaction = Nothing
                   , teLogPath       = Nothing
                   , teMaxTurns      = 90
                   , teOnUserMessage = Nothing

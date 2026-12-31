@@ -22,7 +22,7 @@ const s = (id: string, p: Partial<SessionInfo> = {}): SessionInfo => ({
 const many = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => s(`${prefix}${i}`))
 
 const lists: Lists = {
-  tabSessions: many('tab', 6), recentSessions: many('idle', 14), archivedSessions: many('arch', 12),
+  tabSessions: many('tab', 6), recentSessions: many('idle', 14),
   workingSessionIds: [], needsYouSessionIds: [],
 }
 
@@ -49,7 +49,6 @@ const frame = () => new Promise((r) => requestAnimationFrame(() => r(undefined))
 
 const rail = () => document.querySelector<HTMLElement>('nav.rail')!
 const scroller = () => document.querySelector<HTMLElement>('.rail-scroll')!
-const archivedRow = (n: number) => [...document.querySelectorAll<HTMLElement>('.srow[data-session-id]')].find((r) => r.querySelector('.srow-title')?.textContent === `Session arch${n}`)!
 
 /** Whether the element is drawn inside the visible part of the list. */
 function inView(el: HTMLElement): boolean {
@@ -58,37 +57,29 @@ function inView(el: HTMLElement): boolean {
   return r.top >= view.top - 1 && r.bottom <= Math.min(view.bottom, document.documentElement.clientHeight) + 1
 }
 
-/**
- * Opens Archived with a click, then scrolls with the wheel where the pointer
- * is: on the Archived button, which stays put below the list.
- */
-async function openArchivedAndScroll() {
-  const toggle = page.getByRole('button', { name: /^Archived \(12\)/ })
-  await userEvent.click(toggle)
-  await frame()
-  const firstShown = inView(archivedRow(0))
-  await userEvent.wheel(toggle, { delta: { y: 400 }, times: 10 })
-  await frames(10)
-  return { firstShown, lastShown: inView(archivedRow(11)) }
-}
-
 const frames = async (n: number) => { for (let i = 0; i < n; i++) await frame() }
 
 afterEach(() => cleanup())
 
-describe('opening Archived in a list longer than the window', () => {
-  it('beside the page: shows the archived sessions, and the wheel over the button scrolls down to the last', async () => {
+describe('a list longer than the window', () => {
+  it('beside the page: the wheel over the footer scrolls the sessions', async () => {
     await page.viewport(1280, 720)
     mount()
     expect(scroller().scrollHeight).toBeGreaterThan(scroller().clientHeight)
-    expect(await openArchivedAndScroll()).toEqual({ firstShown: true, lastShown: true })
+    const foot = document.querySelector<HTMLElement>('.rail-foot')!
+    await userEvent.wheel(foot, { delta: { y: 400 }, times: 10 })
+    await frames(10)
+    expect(scroller().scrollTop).toBeGreaterThan(0)
     expect(rail().getBoundingClientRect().bottom).toBeLessThanOrEqual(720)
   })
 
   it('over the page in a narrow window: the same', async () => {
     await page.viewport(900, 700)
     mount({ narrow: true, railOpen: true })
-    expect(await openArchivedAndScroll()).toEqual({ firstShown: true, lastShown: true })
+    const foot = document.querySelector<HTMLElement>('.rail-foot')!
+    await userEvent.wheel(foot, { delta: { y: 400 }, times: 10 })
+    await frames(10)
+    expect(scroller().scrollTop).toBeGreaterThan(0)
   })
 })
 
@@ -206,16 +197,17 @@ describe('the split row', () => {
     expect(getComputedStyle(title).color).toBe(rowStyle.color)
   })
 
-  // Plan Gate finding 73: two other consumers are <button class="srow"> and
-  // rely on the very padding/gap that moved onto the anchors.
-  it('the two other .srow buttons keep their padding and gap', async () => {
+  // Plan Gate finding 73: the other consumer of <button class="srow"> (the
+  // row-details chooser) relies on the very padding/gap that moved onto the
+  // anchors.
+  it('the other .srow button keeps its padding and gap', async () => {
     await page.viewport(1280, 720)
     mount()
     await frame()
-    const archivedBtn = [...document.querySelectorAll<HTMLElement>('button.srow')]
-      .find((b) => /Archived/.test(b.textContent ?? ''))
-    expect(archivedBtn).toBeTruthy()
-    const s = getComputedStyle(archivedBtn!)
+    const otherBtn = [...document.querySelectorAll<HTMLElement>('button.srow')]
+      .find((b) => /Row details/.test(b.textContent ?? ''))
+    expect(otherBtn).toBeTruthy()
+    const s = getComputedStyle(otherBtn!)
     expect(s.paddingLeft).toBe('8px')
     expect(s.paddingTop).toBe('5px')
     expect(s.rowGap || s.gap).toBe('8px')
@@ -280,7 +272,7 @@ describe('the rail reads as one list', () => {
       // On hold must not be the first child of the scroller — the first heading
       // legitimately has no rule above it, which would make the comparison
       // apples-to-oranges.
-      tabSessions: [s('a')], recentSessions: [s('h', { mark: 'on_hold' } as Partial<SessionInfo>), s('r', { mark: 'done' } as Partial<SessionInfo>)], archivedSessions: [],
+      tabSessions: [s('a')], recentSessions: [s('h', { mark: 'on_hold' } as Partial<SessionInfo>), s('r', { mark: 'done' } as Partial<SessionInfo>)],
       workingSessionIds: [], needsYouSessionIds: [], tabs: [tab(2, 'hx')],
     }
     mount({}, l)
@@ -380,5 +372,88 @@ describe('marking a session does not visit it', () => {
     await userEvent.click(title)
     await frame()
     expect(window.location.pathname).toBe('/sessions/tab1')
+  })
+})
+
+// --- a mark never moves the list --------------------------------------------
+
+const longLists: Lists = {
+  tabSessions: many('tab', 12),
+  recentSessions: many('idle', 20),
+  workingSessionIds: [], needsYouSessionIds: [],
+}
+
+const markRows = () => [...document.querySelectorAll<HTMLElement>('.rail-scroll .srow[data-session-id]')]
+  .filter((r) => r.querySelector('.srow-mark-btn'))
+
+/** The first row carrying the control that the person can actually see. */
+function visibleRow(): HTMLElement {
+  const view = scroller().getBoundingClientRect()
+  const row = markRows().find((r) => {
+    const b = r.getBoundingClientRect()
+    return b.top >= view.top && b.bottom <= Math.min(view.bottom, document.documentElement.clientHeight)
+  })
+  expect(row).toBeTruthy()
+  return row!
+}
+
+const mark = async (row: HTMLElement, item: string) => {
+  await userEvent.click(row.querySelector<HTMLElement>('.srow-mark-btn')!)
+  await frame()
+  const label = [...document.querySelectorAll<HTMLElement>('.srow-mark-item')].find((b) => b.textContent === item)!
+  await userEvent.click(label)
+  await frames(4)
+}
+
+/** A row moving to a section that is off screen just disappears: the list
+ * stays exactly where the person left it, at the top, the middle or the end. */
+describe('choosing a mark leaves the list where it was', () => {
+  for (const item of ['On hold', 'Done', 'Abandoned']) {
+    it(`${item}: from the top of the list, the row goes off screen and the list does not move`, async () => {
+      await page.viewport(1280, 720)
+      mount({}, longLists)
+      await frame()
+      expect(scroller().scrollHeight).toBeGreaterThan(scroller().clientHeight)
+      scroller().scrollTop = 0
+      await frame()
+      const row = visibleRow()
+      const id = row.dataset.sessionId
+      await mark(row, item)
+      expect(scroller().scrollTop).toBe(0)
+      const moved = document.querySelector<HTMLElement>(`[data-session-id="${id}"]`)!
+      expect(moved).not.toBeNull()
+      // It went below the visible part, and nothing scrolled to show it.
+      expect(moved.getBoundingClientRect().top).toBeGreaterThan(scroller().getBoundingClientRect().bottom)
+      // Focus still followed the row (design §6.2) without scrolling to it.
+      expect(document.activeElement).toBe(moved.querySelector('.srow-main'))
+    })
+  }
+
+  it('from the middle of the list, the list stays where it was', async () => {
+    await page.viewport(1280, 720)
+    mount({}, longLists)
+    await frame()
+    scroller().scrollTop = 240
+    await frame()
+    const before = scroller().scrollTop
+    expect(before).toBe(240)
+    await mark(visibleRow(), 'Done')
+    expect(scroller().scrollTop).toBe(before)
+  })
+
+  it('from the last row of Active tabs, the list stays where it was', async () => {
+    await page.viewport(1280, 720)
+    mount({}, longLists)
+    await frame()
+    const rows = markRows()
+    const last = rows[rows.length - 1]!
+    // Bring the last row of Active tabs to the top of the list, so the row
+    // below it is in another section and the row marked is far down the list.
+    scroller().scrollTop += last.getBoundingClientRect().top - scroller().getBoundingClientRect().top
+    await frame()
+    const before = scroller().scrollTop
+    expect(before).toBeGreaterThan(100)
+    await mark(visibleRow(), 'Done')
+    expect(scroller().scrollTop).toBe(before)
   })
 })

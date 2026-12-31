@@ -679,6 +679,7 @@ scriptedRunner recRef canned0 = do
   pure RemoteRunner
     { runRemote = \_sink argv -> recordAndPop recRef qRef (extractCmd argv)
     , runRemoteStdin = \_sink argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteStdinEnv = \_sink _env argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
     , runRemoteEnv = \_sink _env argv -> recordAndPop recRef qRef (extractCmd argv)
     , runRemoteStream = \_ _action -> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \_ -> pure (Right ("", False))

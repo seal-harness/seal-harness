@@ -50,6 +50,7 @@ import Seal.Agent.Def.Backend (AgentDefBackend)
 import Seal.Agent.Def.Types (AgentDef (..), agentDefIdText)
 import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.StreamTimeout (StreamTimeoutConfig)
+import Seal.Agent.VccCompaction (VccConfig)
 import Seal.Agent.Loop (ChildStopKind (..), childStopKind, runTurn)
 import Seal.Agent.Runtime.Delegation
   ( AgentWorkerBuilder
@@ -212,6 +213,7 @@ data DelegationWorkerDeps = DelegationWorkerDeps
   , dwdAutonomy     :: AutonomyLevel
   , dwdApprovals    :: ApprovalCache
   , dwdOnDemand     :: Bool
+  , dwdVccCompaction :: Maybe VccConfig
   , dwdParentDepth  :: Int
     -- ^ The parent's delegation depth; the child's depth is this + 1.
   , dwdResolveProvider
@@ -529,6 +531,7 @@ mkDelegateWorker deps agentDef childSid task hooks = do
                         updateActivity deps childDir agentDef childSid (toolActivity name input)
                     , aeOnTextDelta = Nothing
                     , aeOnDemandSchemas = dwdOnDemand deps
+                    , aeVccCompaction = dwdVccCompaction deps
                     -- #398: this was 'Nothing', so 'appendSessionLog' was a
                     -- no-op and NO child session ever wrote a seal.log at any
                     -- depth. A child that died of a provider error left no

@@ -1,4 +1,4 @@
-import { lists, sessionInfo } from './session'
+import { lists, sessionInfo, sessionTitle } from './session'
 
 it('reads a tool-call tally; a missing or malformed one is null, never a throw', () => {
   const base = { ...wire, lastEntryId: null, lastEntryAt: null, tokensTotal: null }
@@ -14,7 +14,7 @@ it('reads a tool-call tally; a missing or malformed one is null, never a throw',
 it('keeps the other sessions when one carries a malformed tally', () => {
   const good = { ...wire, id: 's1', lastEntryId: null, lastEntryAt: null, tokensTotal: null, toolCalls: { ok: 2, failed: 1 } }
   const bad = { ...wire, id: 's2', lastEntryId: null, lastEntryAt: null, tokensTotal: null, toolCalls: { ok: 'x', failed: 1 } }
-  const l = lists({ tabSessions: [], recentSessions: [bad, good], archivedSessions: [], workingSessionIds: [] })
+  const l = lists({ tabSessions: [], recentSessions: [bad, good], workingSessionIds: [] })
   expect(l.recentSessions.map((x) => [x.id, x.toolCalls])).toEqual([['s2', null], ['s1', { ok: 2, failed: 1 }]])
 })
 
@@ -48,7 +48,7 @@ it('reads the machine a session runs on; an older server names none', () => {
   expect(() => sessionInfo({ ...base, machine: 3 }, 'session')).toThrow()
 })
 
-const listsWire = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [] }
+const listsWire = { tabSessions: [], recentSessions: [], workingSessionIds: [] }
 
 it('reads the open tabs of the lists, harness details included', () => {
   const l = lists({ ...listsWire, tabs: [
@@ -71,4 +71,12 @@ it("reads whether Seal adds its guidance; only an explicit false turns it off", 
   expect(sessionInfo({ ...base, sealFrontMatter: false }, 'session').sealFrontMatter).toBe(false)
   expect(sessionInfo({ ...base, sealFrontMatter: true }, 'session').sealFrontMatter).toBe(true)
   expect(sessionInfo(base, 'session').sealFrontMatter).toBe(true)
+})
+
+it('a session that chose its own name shows it; a title the person set still wins', () => {
+  const base = { ...wire, lastEntryId: null, lastEntryAt: null, tokensTotal: null }
+  // The session's own title (autoSummary) is the name when the person has not named it.
+  expect(sessionTitle(sessionInfo({ ...base, description: null, autoSummary: 'Flaky auth test in CI' }, 'session'))).toBe('Flaky auth test in CI')
+  // The person's own title always comes first, even when the session named itself.
+  expect(sessionTitle(sessionInfo({ ...base, description: 'Mine', autoSummary: 'Flaky auth test in CI' }, 'session'))).toBe('Mine')
 })

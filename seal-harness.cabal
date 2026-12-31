@@ -29,6 +29,7 @@ build-type: Simple
 extra-doc-files:
     CHANGELOG.md
     README.md
+    THIRD_PARTY_NOTICES.md
 
 common settings
     default-language: GHC2021
@@ -270,6 +271,7 @@ library
         Seal.Session.Branch
         Seal.Session.Machine
         Seal.Session.Mark
+        Seal.Session.Title
         Seal.Session.Meta
         Seal.Session.Store
         Seal.Session.Workdir
@@ -381,6 +383,8 @@ library
 
         Seal.Agent.ContextUsage
         Seal.Agent.ContextCompaction
+        Seal.Agent.VccCompaction
+        Seal.Agent.VccRecall
         Seal.Agent.Images
         Seal.Agent.PromptParts
         Seal.Agent.Def.Types
@@ -408,6 +412,7 @@ library
          Seal.ISA.Ops.Agent
         Seal.ISA.Ops.Session
         Seal.ISA.Ops.Registry
+        Seal.ISA.Ops.Vcc
         Seal.ISA.Registry
         Seal.ISA.RepeatDetect
         Seal.Memory.Path
@@ -721,6 +726,7 @@ test-suite tests
         Seal.ISA.Ops.Session.SearchFilterSpec
         Seal.ISA.Ops.Session.Wu5Spec
         Seal.ISA.Ops.Session.Wu6Spec
+        Seal.ISA.Ops.Session.OwnTitleSpec
         Seal.ISA.Ops.RegistrySpec
         Seal.Phase6aSpec
         Seal.Phase6bSpec
@@ -809,6 +815,7 @@ test-suite tests
         Seal.Session.BranchSpec
         Seal.Session.MachineSpec
         Seal.Session.MarkSpec
+        Seal.Session.TitleSpec
         Seal.Session.MetaSpec
         Seal.Session.StoreSpec
         Seal.Session.LogSpec
@@ -840,6 +847,7 @@ test-suite tests
          Seal.ISA.Ops.MachineSchemaSpec
          Seal.ISA.Ops.MachinePromptSpec
          Seal.Gateway.MachineDisplaySpec
+         Seal.Gateway.SessionJsonSpec
          Seal.Tools.Exec.MachineProbeSpec
          Seal.Tools.Exec.RemoteSpec
           Seal.Tools.ArgsSpec
@@ -907,6 +915,8 @@ test-suite tests
 
         Seal.Agent.ContextUsageSpec
         Seal.Agent.ContextCompactionSpec
+        Seal.Agent.VccCompactionSpec
+        Seal.Agent.VccRecallSpec
         Seal.Agent.ContextWarningSpec
         Seal.Agent.ImagesSpec
         Seal.ISA.DispatchSpec
