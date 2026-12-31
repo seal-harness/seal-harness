@@ -67,6 +67,24 @@ rev 8 adds the cross-hook statement and test.
 | 25 | WU-5 DoD 4 must extend `TurnEngine.hs:72`'s `import Seal.Channel.Caps (ChannelCaps)` to `AskPrompt (..)` | Feasibility | IN SCOPE | named in WU-5 DoD 4 |
 | 26 | WU-1's "no bare `]`" property collides with the header's own `… input]` and the truncation marker | Feasibility | IN SCOPE | WU-1 DoD 6: the property is scoped to the **peer-supplied fields**, not the harness's own brackets |
 
+## Execution-time notes (WU-4 adversarial review, attempt 1)
+
+| # | Finding | Reviewer | Bucket | Action |
+|---|---|---|---|---|
+| E2 | The first-turn `hasRunningChildren` gate can read False while a just-spawned grandchild is still registering: `spawnCallback` runs inside the forked thread (Delegation.hs:915-918), while the peer's own callback runs from another forked thread (Delegation.hs:973). A peer whose last tool call was `AGENT_MANAGE start` (background) can produce a spurious "is waiting for input" notice | WU-4 adversarial r1 | PRE-EXISTING (the register-in-fork shape predates this change) | **Recorded limitation**: narrow window; the notice says "waiting for input" for a peer with a child that has not registered yet. File an issue; fixing means registering synchronously before the fork returns (Delegation.hs, out of this change's risk budget) |
+| E3 | DoD 5's "exactly one notice line on the real first-turn path" test | WU-4 adversarial r1 | IN SCOPE | **Added** (attempt 2): WorkerSpec drives the real `mkDelegateWorker` top-level first turn through `agentManageOp` and asserts the originator's sidecar has exactly one peer-notice line. Mutation-checked: injecting a second append fails it (`expected: 1, but got: 2`) |
+| E8 | A def-resolution failure (`crChildSession = Nothing`) delivered nothing at all — a regression from attempt 1 (before: `completionMessage` was appended) | WU-4 adversarial r2 | IN SCOPE | `deliverPeer`'s `Nothing` arm appends `completionMessage` (when `notify`) and fires the wake, as before; new test in `AgentHandoffSpec` |
+| E4 | DoD 12 guard missing | WU-4 adversarial r1 | IN SCOPE | `AgentSpec` "AGENT_START child completion is unchanged" added |
+| E5 | `hasRunningChildren` gate untested | WU-4 adversarial r1 | IN SCOPE | `AgentHandoffSpec` "a peer that still has a running child is NOT reported waiting for input" added (mutation-checked: fails when the gate is removed) |
+| E6 | spawn-record `arNotify` untested | WU-4 adversarial r1 | IN SCOPE | WorkerSpec "writeSpawnRecord writes arNotify from ctNotify" added (both True and False) |
+| E7 | Orphaned `exitReasonText` haddock; stale `handleHandoff` / `encodeHandoffSpawnInfos` prose | WU-4 adversarial r1 | IN SCOPE | doc comments restored/updated |
+
+## Execution-time refinement (WU-1 adversarial review, attempt 3)
+
+| # | Finding | Reviewer | Bucket | Action |
+|---|---|---|---|---|
+| E1 | DoD 6's property wording said no peer field can contain a bare `]`, but the reply — per design §3 — keeps its brackets and gets only the `| ` prefix | WU-1 adversarial r3 | CONSTRAINT CORRECTION | wording refined to match design §3: single-line fields are bracket-neutralised; the reply is prefixed per line |
+
 ## Plan-gate triage (rev 2 → rev 3)
 
 | # | Finding | Reviewer | Bucket | Action |
@@ -191,8 +209,11 @@ Why this order:
    no-title form; the no-last-reply form; the gate form (asserts the block
    contains **no** tool JSON and **no** `SESSION_SEND`); both `resultTextFor`
    strings; caps; and a QuickCheck property scoped to the **peer-supplied
-   fields** (title, agent, question, gate opcode, cause, reply lines) — no such
-   field can contain a marker, a bare `]`, or a column-0 line. The harness's own
+   fields** (title, agent, question, gate opcode, cause, reply). Per design §3:
+   the single-line fields (title, agent, question, gate opcode, cause) can
+   contain neither a marker nor a bare `]` nor a column-0 line; the **reply**
+   keeps its newlines and brackets but every line is prefixed `| `, so no reply
+   line begins at column 0 and it cannot forge a harness line. The harness's own
    `… input]` header and the truncation marker are exempt (row 26).
 
 **File scope**
@@ -439,6 +460,10 @@ Unrelated to this feature — `readPeer` catches it here; file an issue instead.
      batch was an `InCompletion` sub-agent completion **does** notify;
    - **provider-resolution failure**: a later turn whose provider cannot resolve
      yields `PeerFailed` in the originator's sidecar;
+   - **the last child finishes** (the WU-4 reviewer's flagged gap): a peer that
+     spawned children keeps silent while they run, and once the last one
+     finishes the peer's idle cleanup notifies the originator (a later turn of
+     the peer, with no running children, appends the notice);
    - **delivery without a wake** (the CLI shape, `Cli.hs:315`): with
      `tdOnIdleCompletion = Nothing` the notice is still written to the
      originator's sidecar — delivery must not depend on the wake;

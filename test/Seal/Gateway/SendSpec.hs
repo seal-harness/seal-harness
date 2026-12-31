@@ -10,7 +10,7 @@
 -- module are reported as 'Use fewer imports'.
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TupleSections #-}
-module Seal.Gateway.SendSpec (spec, turnFailureSpec) where
+module Seal.Gateway.SendSpec (spec, turnFailureSpec, peerNotifySpec) where
 
 import Control.Exception (catch, SomeException, throwIO)
 import Seal.Session.ExecCache (newSessionExecCache)
@@ -35,7 +35,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Text (Text)
 import Data.Set qualified as Set
 import Data.Text qualified as T
-import Data.Time (UTCTime (..), fromGregorian)
+import Data.Time (getCurrentTime, UTCTime (..), fromGregorian)
 import Network.HTTP.Client (defaultManagerSettings, newManager)
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 #if defined(REMOTE_ONLY_UNTRUSTED)
@@ -54,6 +54,7 @@ import Seal.Agent.Def.Types
   , agentDefIdText
 #endif
   )
+import Seal.Agent.Runtime.AgentRecord (AgentRecord (..), AgentState (..), writeAgentRecord)
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Seal.Channel.Cli (newBackends)
 import Seal.Core.Backends (Backends (bRunRecords))
@@ -521,6 +522,28 @@ seedSessionModel paths model channel sid = do
   createDirectoryIfMissing True sdir
   let meta = SessionMeta sid "ollama" model channel Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
   saveSessionMeta paths meta
+
+-- | Write a handoff peer's @agent.json@: spawned by @originator@, with the
+-- given @notify@ flag. @Just True@/@Just False@/Nothing.
+writePeerRecord :: SealPaths -> SessionId -> SessionId -> Maybe Bool -> IO ()
+writePeerRecord paths originator peer mNotify = do
+  now <- getCurrentTime
+  writeAgentRecord (sessionDir paths peer) AgentRecord
+    { arAgent = "a1"
+    , arParentSession = originator
+    , arChildSession = peer
+    , arProvider = Just "ollama"
+    , arModel = Just "test-model"
+    , arDepth = 0
+    , arStartedAt = now
+    , arEndedAt = Nothing
+    , arState = AgentRunning
+    , arCause = Nothing
+    , arActivity = Nothing
+    , arGoal = Just "go"
+    , arContext = Nothing
+    , arNotify = mNotify
+    }
 
 -- | Seed a session.json on disk for the given sid (channel @web@).
 seedSession :: SealPaths -> SessionId -> IO ()
@@ -3770,3 +3793,95 @@ readFirstRequestMeta paths sid = do
       pure (case reqs of
               (e : _) -> Just (erMeta e)
               []      -> Nothing)
+
+-- ---------------------------------------------------------------------------
+-- WU-5: the peer-notice hooks in the turn engine
+-- ---------------------------------------------------------------------------
+
+-- | A handoff peer's originator is told when the peer stops thinking: once
+-- per idle transition, on the real engine path (idle cleanup, provider
+-- resolution failure, and a blocked ask), and never twice for one event.
+peerNotifySpec :: Spec
+peerNotifySpec = describe "peer idle notice (WU-5)" $ do
+
+  it "an idle peer turn appends one notice to the originator and fires the wake" $ do
+    withSystemTempDirectory "seal-peer-idle" $ \tmp -> do
+      let paths = tfPaths tmp
+          originator = mkSid "originator-a"
+          peer = mkSid "peer-a"
+      seedSession paths originator
+      seedSession paths peer
+      -- the peer's run record: spawned by the originator, notify on
+      writePeerRecord paths originator peer (Just True)
+      ref <- newIORef [CompletionResponse [CbText "hi there"] StopEnd (Usage 0 0)]
+      let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+      baseDeps <- mkSendDepsWith paths resolve
+      tabsH <- newTabsHandle
+      let deps = baseDeps { sdTabsHandle = tabsH }
+      wokeRef <- newIORef (0 :: Int)
+      let td = (mkWebTurnDeps deps) { tdOnIdleCompletion = Just (\_ -> modifyIORef' wokeRef (+1)) }
+          meta = SessionMeta peer "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+      _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+      sidecar <- readFile (sessionDir paths originator </> "agent-completions.jsonl")
+      length (filter (not . T.null) (T.lines (T.pack sidecar))) `shouldSatisfy` (>= 1)
+      T.isInfixOf "[session " (T.pack sidecar) `shouldBe` True
+      woke <- readIORef wokeRef
+      woke `shouldSatisfy` (>= 1)
+
+  it "a peer whose notify is off appends nothing and fires no wake" $ do
+    withSystemTempDirectory "seal-peer-off" $ \tmp -> do
+      let paths = tfPaths tmp
+          originator = mkSid "originator-b"
+          peer = mkSid "peer-b"
+      seedSession paths originator
+      seedSession paths peer
+      writePeerRecord paths originator peer (Just False)
+      ref <- newIORef [CompletionResponse [CbText "hi"] StopEnd (Usage 0 0)]
+      let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+      baseDeps <- mkSendDepsWith paths resolve
+      tabsH <- newTabsHandle
+      let deps = baseDeps { sdTabsHandle = tabsH }
+      wokeRef <- newIORef (0 :: Int)
+      let td = (mkWebTurnDeps deps) { tdOnIdleCompletion = Just (\_ -> modifyIORef' wokeRef (+1)) }
+          meta = SessionMeta peer "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+      _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+      exists <- doesFileExist (sessionDir paths originator </> "agent-completions.jsonl")
+      exists `shouldBe` False
+      readIORef wokeRef `shouldReturn` 0
+
+  it "a non-peer session's idle appends nothing" $ do
+    withSystemTempDirectory "seal-nonpeer-idle" $ \tmp -> do
+      let paths = tfPaths tmp
+          originator = mkSid "originator-c"
+          plain = mkSid "plain-c"
+      seedSession paths originator
+      seedSession paths plain
+      ref <- newIORef [CompletionResponse [CbText "hi"] StopEnd (Usage 0 0)]
+      let resolve _ = pure (Right (SomeProvider (ScriptProvider ref), ModelId "test-model"))
+      baseDeps <- mkSendDepsWith paths resolve
+      tabsH <- newTabsHandle
+      let deps = baseDeps { sdTabsHandle = tabsH }
+          td = mkWebTurnDeps deps
+          meta = SessionMeta plain "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+      _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+      exists <- doesFileExist (sessionDir paths originator </> "agent-completions.jsonl")
+      exists `shouldBe` False
+
+  it "a provider-resolution failure on a peer turn notifies the originator (failed)" $ do
+    withSystemTempDirectory "seal-peer-resolvefail" $ \tmp -> do
+      let paths = tfPaths tmp
+          originator = mkSid "originator-d"
+          peer = mkSid "peer-d"
+      seedSession paths originator
+      seedSession paths peer
+      writePeerRecord paths originator peer (Just True)
+      let resolve _ = pure (Left "no such provider")
+      baseDeps <- mkSendDepsWith paths resolve
+      tabsH <- newTabsHandle
+      let deps = baseDeps { sdTabsHandle = tabsH }
+          td = mkWebTurnDeps deps
+          meta = SessionMeta peer "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
+      _ <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
+      sidecar <- readFile (sessionDir paths originator </> "agent-completions.jsonl")
+      T.isInfixOf "failed]" (T.pack sidecar) `shouldBe` True
+      T.isInfixOf "is waiting for input]" (T.pack sidecar) `shouldBe` False

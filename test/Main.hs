@@ -383,6 +383,7 @@ specs = do
   Seal.Gateway.PatIngestionSpec.spec
   Seal.Gateway.SendSpec.spec
   Seal.Gateway.SendSpec.turnFailureSpec
+  Seal.Gateway.SendSpec.peerNotifySpec
   Seal.Gateway.SendPlainSpec.spec
   Seal.Gateway.ServerSpec.spec
   Seal.Gateway.StreamBrokerSpec.spec
