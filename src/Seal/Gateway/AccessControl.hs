@@ -181,6 +181,10 @@ data AuthDecision
     -- ^ @passkey@ mode and no valid session: 401.
   | AuthSetupRequired
     -- ^ @unconfigured@: 403, only the setup screen is served.
+  | AuthPersonOnly
+    -- ^ A person-only path called with the per-run service token: 403. The
+    -- token authenticates the app's own background callers; it must not make a
+    -- bootstrap decision that is the operator's alone.
   deriving stock (Eq, Show)
 
 -- | Who sent a request, as far as how it was authenticated shows. Nothing
@@ -346,11 +350,13 @@ accessControlAuthorize h req = do
           AccessOpen -> AuthAllow
           AccessUnconfigured
             | path `elem` unconfiguredAllow -> AuthAllow
+            | isPersonOnly path && hasServiceToken st req -> AuthPersonOnly
             | hasServiceToken st req && not (isAuthPath path) -> AuthAllow
             | otherwise -> AuthSetupRequired
           AccessPasskey
             | path `elem` passkeyAllow -> AuthAllow
             | isRegisterPath path && isJustSetup st -> AuthAllow
+            | isPersonOnly path && hasServiceToken st req -> AuthPersonOnly
             | hasServiceToken st req && not (isAuthPath path) -> AuthAllow
             | sessionValid now st (sessionKeyFromRequest req) -> AuthAllow
             | otherwise -> AuthUnauthorized
@@ -369,6 +375,17 @@ accessControlCaller h req = do
     AccessPasskey
       | sessionValid now st (tokenKey <$> cookieValue cookieName req) -> CallerSignedIn
       | otherwise -> CallerUnknown
+
+-- | Paths only a person at a browser may call. Checked BEFORE the service-token
+-- arms above: the token authenticates the app's own background callers and must
+-- not make a bootstrap decision that is the operator's alone. The list is
+-- explicit, not a prefix rule: a future person-only setup writer must be added
+-- to it.
+isPersonOnly :: [Text] -> Bool
+isPersonOnly path = path `elem` personOnlyPaths
+
+personOnlyPaths :: [[Text]]
+personOnlyPaths = [["api", "setup", "local-execution"]]
 
 unconfiguredAllow :: [[Text]]
 unconfiguredAllow =
@@ -408,6 +425,8 @@ accessControlMiddleware h inner req respond
                                  "a passkey session is required")
         AuthSetupRequired -> respond (authError status403 "access_control_required"
                                  "access control is not configured yet; finish setup in the browser")
+        AuthPersonOnly -> respond (authError status403 "forbidden"
+                                 "this setup choice is the operator's alone and cannot be made with a service token")
 
 -- ---------------------------------------------------------------------------
 -- Status

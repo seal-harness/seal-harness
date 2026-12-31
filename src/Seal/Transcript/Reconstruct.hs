@@ -35,6 +35,7 @@ module Seal.Transcript.Reconstruct
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson (Value (..), object, (.=))
+import Data.Aeson qualified as A
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -144,7 +145,7 @@ reconstruct conv = go 0 Nothing
           in entry : go end mEnv es
         EKCompaction ->
           let end = erConvLen e
-              entry = toEntry end e Request Nothing Null
+              entry = toEntry end e Request Nothing (compactionPayload e)
           in entry : go end mEnv es
 
 -- | The effective envelope at a request entry. The first request has no
@@ -219,6 +220,29 @@ responsePayload mEnv msgs e = object
   , "durationMs" .= erDurationMs e
   ]
 
+-- | A compaction entry's payload: the rendered checkpoint summary, how many
+-- messages this checkpoint folded, and the conversation index where the
+-- verbatim tail starts. An entry with no valid @checkpoint.*@ metadata (an
+-- older build's entry) stays @Null@.
+compactionPayload :: EntryRecord -> Value
+compactionPayload e =
+  case (summary, folded, keptFrom) of
+    (Just s, Just f, Just k) ->
+      object ["compaction" .= object
+        [ "summary" .= s, "folded" .= f, "keptFrom" .= k ]]
+    _ -> Null
+  where
+    summary = case Map.lookup "checkpoint.summary" (erMeta e) of
+      Just (String t) | not (T.null (T.strip t)) -> Just t
+      _ -> Nothing
+    folded = readInt "checkpoint.folded"
+    keptFrom = readInt "checkpoint.keptFrom"
+    readInt key = case Map.lookup key (erMeta e) of
+      Just v -> case A.fromJSON v of
+        A.Success n -> Just (n :: Int)
+        A.Error _ -> Nothing
+      Nothing -> Nothing
+
 -- | A harness turn's payload: the conversation lines added since the prior
 -- turn (the harness's input/output as messages), plus the harness name and
 -- the opcode metadata. The @op@ field is always included in the base
@@ -265,14 +289,23 @@ harnessPayload msgs e =
       -- would have looked like a failure. (Caught by ApiSpec's
       -- per-entry-timestamps test, which asserts a MEMORY_READ harness entry
       -- is filtered out.)
-      withFailure = case Map.lookup "failure" (erMeta e) of
-        Nothing -> base
-        Just v  -> case base of
-          Object o -> Object (KeyMap.insert (Key.fromText "failure") v o)
+      withFailure = attachMeta "failure" base
+      -- Issue #477: the machine and the tool-call id, each attached ONLY when
+      -- erMeta carries one. aeson's @.@ to a @Maybe@ emits @null@, and the
+      -- gateway filter keys on key PRESENCE -- so an unconditional
+      -- @"machine" .= Nothing@ would make every harness entry look like it
+      -- named a machine (and a failure entry already shows the pattern).
+      attachMeta key v = case Map.lookup key (erMeta e) of
+        Nothing -> v
+        Just x  -> case v of
+          Object o -> Object (KeyMap.insert (Key.fromText key) x o)
           other    -> other
+      attachBoth = attachMeta "machine" . attachMeta "callId"
+      withSessionNotice = attachMeta "sessionNotice"
+      withMachineAndCallId = withSessionNotice (attachBoth withFailure)
   in case Map.lookup "approval" (erMeta e) of
-       Nothing -> withFailure
-       Just approvalVal -> object
+       Nothing -> withMachineAndCallId
+       Just approvalVal -> withSessionNotice $ attachBoth $ object
          [ "messages" .= msgs
          , "harness"  .= erHarness e
          , "op"       .= (Map.lookup "op" (erMeta e) :: Maybe Value)
@@ -361,7 +394,7 @@ reconstructStreaming convPath idxPath entries = do
           pure (entry : rest)
         EKCompaction -> do
           let end = erConvLen e
-              entry = toEntry end e Request Nothing Null
+              entry = toEntry end e Request Nothing (compactionPayload e)
           rest <- go hs lc end mEnv es
           pure (entry : rest)
 
@@ -464,7 +497,7 @@ reconstructStreamingPage convPath idxPath entries startEntry limit = do
           pure (entry : rest)
         EKCompaction -> do
           let end = erConvLen e
-              entry = toEntry end e Request Nothing Null
+              entry = toEntry end e Request Nothing (compactionPayload e)
           rest <- go hs lc end mEnv es
           pure (entry : rest)
 

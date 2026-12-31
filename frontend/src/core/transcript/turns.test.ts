@@ -19,7 +19,7 @@ const step = (over: Partial<Step> = {}): Step => ({
 
 const steps = (over: Partial<StepsRow> = {}): StepsRow => ({
   kind: 'steps', key: `st${next()}`, sessionId: 's1', entry: 'e1', at: '2026-11-30T14:02:00Z',
-  streaming: false, steps: [step()], failed: 0, ran: 'make', ms: 1000, ...over,
+  streaming: false, steps: [step()], failed: 0, ran: 'make', ms: 1000, machine: null, ...over,
 })
 
 const decision = (over: Partial<DecisionRow> = {}): DecisionRow => ({

@@ -143,7 +143,10 @@ export function reduce(s: SessionStream, f: Frame): SessionStream {
     case 'entry-update': {
       const text = replyText(f.entry)
       const prev = s.live
-      if (prev !== null && text.startsWith(prev.text)) {
+      // A cleared frame (`text === ''`) is the same reply starting again — a
+      // retried model call drops the text the failed attempt streamed — so it
+      // keeps the reply's key; the next frame's text grows from nothing.
+      if (prev !== null && (text.startsWith(prev.text) || text === '')) {
         if (text === prev.text && f.turnText === prev.turnText) return s
         return { ...s, live: { ...prev, entry: f.entry, text, turnText: f.turnText } }
       }

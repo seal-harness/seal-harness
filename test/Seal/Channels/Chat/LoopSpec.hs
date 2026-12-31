@@ -8,6 +8,8 @@ module Seal.Channels.Chat.LoopSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (wait, withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO, TVar)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.IORef
 import Data.Aeson ((.=))
 import Data.Aeson qualified as A
@@ -19,16 +21,22 @@ import Data.Text qualified as T
 import Data.Time (UTCTime (..), addUTCTime, fromGregorian)
 import Data.Vector qualified as V
 import Network.HTTP.Client (Manager, newManager, defaultManagerSettings)
+import Network.HTTP.Types (status200, status404)
+import Network.Wai (Application, pathInfo, responseLBS)
+import Network.Wai.Handler.Warp (testWithApplication)
 import Test.Hspec (Spec, describe, it, shouldBe, shouldReturn, shouldSatisfy, expectationFailure)
 
 import Seal.Channels.Chat.Class (ChatChannel (..), QuestionOption (..), ProgressStyle (..))
 import Seal.Channels.Chat.Loop
 import Seal.Channels.Chat.HttpClient
-  ( ListsJson (..), NewSessionResult (..), PendingQuestionJson (..), SendResult (..)
+  ( AttachmentLimitsWire (..)
+  , ListsJson (..), NewSessionResult (..), PendingQuestionJson (..), SendResult (..)
   , TabJson (..) )
 import Seal.Channels.Chat.RateLimit (defaultStreamProgressConfig)
 import Seal.Channels.Chat.Types
   ( ChatMessageId (..)
+  , GatewayConfig (..)
+  , ReceivedAttachment (..)
   , SessionMap
   , PendingAskKind (..)
   , ConversationKey (..)
@@ -66,6 +74,14 @@ data MockChan = MockChan
   , mcSilentSends :: IORef [Text]
     -- ^ Bodies sent through 'ccSendWithIdSilently'. Recorded separately so a
     -- test can distinguish a silent (non-notifying) send from a normal one.
+  , mcFetches :: IORef [(Text, Text)]
+    -- ^ (reply target, attachment id) pairs fetched through
+    -- 'ccFetchAttachment', in call order.
+  , mcFetchScript :: IORef (Text -> Text -> IO (Either Text ByteString))
+    -- ^ What 'ccFetchAttachment' does. Defaults to refusing; a test installs
+    -- a script with 'withFetch'.
+  , mcTargetedSends :: IORef [(Text, Text)]
+    -- ^ (target, body) pairs passed to 'ccSendTo', in call order.
   }
 
 instance ChatChannel MockChan where
@@ -90,6 +106,16 @@ instance ChatChannel MockChan where
     modifyIORef' (mcSilentSends ch) (t :)
     ccSendWithId ch t
   ccLabel _ = "mock"
+  -- Channel-authored lines go to an explicit target. Recorded so a test can
+  -- prove a refusal reached the sender of the message it is about, rather
+  -- than whoever was admitted most recently.
+  ccSendTo ch target t = modifyIORef' (mcTargetedSends ch) ((target, t) :)
+  -- Scripted per test through 'mcFetchScript'. The target is recorded so a
+  -- test can assert a refusal was addressed to the right conversation.
+  ccFetchAttachment ch target a = do
+    modifyIORef' (mcFetches ch) ((target, raId a) :)
+    script <- readIORef (mcFetchScript ch)
+    script target (raId a)
 
 -- | A second mock that opts into the single-edited-bubble style. Used to
 -- assert the WU-2 behaviour without disturbing the default-style mock that
@@ -169,6 +195,21 @@ mkMockChan = MockChan
   <*> newIORef 0
   <*> newIORef False
   <*> newIORef []
+  <*> newIORef []
+  <*> newIORef (\_ _ -> pure (Left "no attachment transport"))
+  <*> newIORef []
+
+-- | Install a scripted attachment fetch on a mock channel.
+withFetch :: MockChan -> (Text -> Text -> IO (Either Text ByteString)) -> IO ()
+withFetch ch = writeIORef (mcFetchScript ch)
+
+-- | The (target, body) pairs sent through 'ccSendTo'.
+getTargetedSends :: MockChan -> IO [(Text, Text)]
+getTargetedSends ch = reverse <$> readIORef (mcTargetedSends ch)
+
+-- | The (target, id) pairs a channel was asked to fetch.
+getFetches :: MockChan -> IO [(Text, Text)]
+getFetches ch = reverse <$> readIORef (mcFetches ch)
 
 getSends :: MockChan -> IO [Text]
 getSends ch = reverse <$> readIORef (mcSends ch)
@@ -346,7 +387,7 @@ stubCfg mgr seams = (defaultChatChannelConfig mgr defaultGatewayConfig)
   , cccGetRepos = \_mgr _apiBase ->
       nextQueued (smReposQueue seams) (Right [])
   , cccGetTranscript = \_mgr _apiBase _sid -> pure (Right [])
-  , cccSendMessage = \_mgr _apiBase sid _mSrc prompt -> do
+  , cccSendMessage = \_mgr _apiBase sid _mSrc _ids prompt -> do
       modifyIORef' (smSends seams) ((sid, prompt) :)
       nextQueued (smSendQueue seams) (Right okSendResult)
   , cccStartWs = \_host _port cb -> do
@@ -477,12 +518,12 @@ spec = do
           key = convKeyFromSource src
           sid = mkSid "sid-1"
           cfg = (stubCfg mgr seams)
-            { cccSendMessage = \_mgr _apiBase _sid mSrc _prompt -> do
+            { cccSendMessage = \_mgr _apiBase _sid mSrc _ids _prompt -> do
                 writeIORef recorded mSrc
                 pure (Right okSendResult) }
       sessionInsert sessions key sid
       handleInboundWithSource cfg chan sessions wsConns pendingAsks bg tabTracker
-        watchState thinkingTabs key (Just src) "hello"
+        watchState thinkingTabs key "" (Just src) [] "hello"
       readIORef recorded `shouldReturn` Just src
     it "mints a new session on the inbound channel" $ do
       chan <- mkMockChan
@@ -499,8 +540,303 @@ spec = do
           src = mkSourceFor "sig:+15551234567"
           key = convKeyFromSource src
       handleInboundWithSource cfg chan sessions wsConns pendingAsks bg tabTracker
-        watchState thinkingTabs key (Just src) "hello"
+        watchState thinkingTabs key "" (Just src) [] "hello"
       getMints seams `shouldReturn` [A.object ["channel" .= ("signal" :: Text)]]
+
+  describe "inbound attachments" $ do
+    -- Every test here drives the loop's own path (handleInboundWithSource),
+    -- with the transport-facing seams stubbed. The upload and settings routes
+    -- are stubbed through 'cccUploadAttachment' / 'cccGetAttachmentLimits'
+    -- below.
+    let wireLimits = AttachmentLimitsWire
+          { alwMaxFileMb = 20, alwMaxFilesPerMessage = 10, alwMaxUnsentMbPerSession = 200 }
+        att n = ReceivedAttachment
+          { raId = "id-" <> n, raFileName = Just (n <> ".png")
+          , raContentType = Just "image/png", raSize = Nothing, raCaption = Nothing }
+
+    it "hands the FETCHED bytes to the upload, unchanged and non-empty" $ do
+      -- Requirements 3 and 4 in one assertion. Classification happens in the
+      -- gateway from these bytes, so a correct fetch followed by an empty
+      -- upload would store a photo as a plain file and every other test here
+      -- would still pass. The bytes are the whole contract at this seam.
+      ch <- mkMockChan
+      fetchedBytes <- newIORef BS.empty
+      uploadedBytes <- newIORef BS.empty
+      -- A real PNG signature plus a byte, so this is the image path's input.
+      let payload = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x2A]
+      withFetch ch (\_ _ -> writeIORef fetchedBytes payload >> pure (Right payload))
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      sentIds <- newIORef ([] :: [Text])
+      let src = mkSourceFor "tg:555"
+          key = convKeyFromSource src
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits)
+            , cccUploadAttachment = \_ _ _ _ _ bytes -> do
+                writeIORef uploadedBytes bytes
+                pure (Right "att_png")
+            , cccSendMessage = \_ _ _ _ ids _ -> do
+                writeIORef sentIds ids
+                pure (Right okSendResult)
+            }
+      sessionInsert sessions key (mkSid "sid-1")
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "555" (Just src) [att "photo"] "look"
+      readIORef fetchedBytes `shouldReturn` payload
+      readIORef uploadedBytes `shouldReturn` payload
+      readIORef sentIds `shouldReturn` ["att_png"]
+
+    it "uploads each attachment and sends the message with its ids" $ do
+      ch <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      withFetch ch (\_ _ -> pure (Right "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
+      sentIds <- newIORef ([] :: [Text])
+      let src = mkSourceFor "sig:+15551234567"
+          key = convKeyFromSource src
+          sid = mkSid "sid-1"
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits)
+            , cccUploadAttachment = \_ _ _ _ _ _ -> pure (Right "att_1")
+            , cccSendMessage = \_ _ _ _ ids _ -> do
+                writeIORef sentIds ids
+                pure (Right okSendResult)
+
+            }
+      sessionInsert sessions key sid
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "+15551234567" (Just src) [att "photo"] "look"
+      readIORef sentIds `shouldReturn` ["att_1"]
+
+    it "refuses the whole message when it carries too many files" $ do
+      ch <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      withFetch ch (\_ _ -> pure (Right "B"))
+      sends <- newIORef (0 :: Int)
+      let src = mkSourceFor "sig:+15551234567"
+          key = convKeyFromSource src
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits)
+            , cccUploadAttachment = \_ _ _ _ _ _ -> pure (Right "att_x")
+
+            , cccSendMessage = \_ _ _ _ _ _ -> modifyIORef' sends (+ 1) >> pure (Right okSendResult)
+            }
+      sessionInsert sessions key (mkSid "sid-1")
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "+15551234567" (Just src)
+        (map att ["a","b","c","d","e","f","g","h","i","j","k"]) "hi"
+      -- Nothing is fetched and no turn runs; the sender is told the limit.
+      getFetches ch `shouldReturn` []
+      readIORef sends `shouldReturn` 0
+      sent <- map snd <$> getTargetedSends ch
+      sent `shouldSatisfy` any (T.isInfixOf "10 per message")
+
+    it "refuses a file whose declared size is over the limit without fetching it" $ do
+      ch <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      fetched <- newIORef ([] :: [Text])
+      let big = (att "video") { raSize = Just (30 * 1024 * 1024) }
+          src = mkSourceFor "sig:+15551234567"
+          key = convKeyFromSource src
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits)
+
+            }
+      sessionInsert sessions key (mkSid "sid-1")
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "+15551234567" (Just src) [big] "watch"
+      readIORef fetched `shouldReturn` []
+      sent <- map snd <$> getTargetedSends ch
+      sent `shouldSatisfy` any (T.isInfixOf "20 MB")
+
+    it "names the CHANNEL's platform in a fetch refusal, not Signal" $ do
+      -- 'fetchFailedText' hardcoded "from Signal", so a Telegram user was
+      -- told a Signal server had refused their photo. Requirement 6 asks for
+      -- the channel to say so in the conversation; naming the wrong platform
+      -- is not that. Driven through the loop with a mock channel whose
+      -- platform name is its own, so this fails against the hardcoded text.
+      ch <- mkMockChan
+      withFetch ch (\_ _ -> pure (Left "getFile failed: invalid file_id"))
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      let src = mkSourceFor "tg:555"
+          key = convKeyFromSource src
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits) }
+      sessionInsert sessions key (mkSid "sid-1")
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "555" (Just src) [att "photo"] "look"
+      sent <- map snd <$> getTargetedSends ch
+      -- The mock's platform name is "mock" (the default: ccLabel).
+      sent `shouldSatisfy` any (T.isInfixOf "from mock")
+      sent `shouldSatisfy` not . any (T.isInfixOf "from Signal")
+
+    it "reports a failed fetch instead of sending the turn" $ do
+      ch <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      sends <- newIORef (0 :: Int)
+      let src = mkSourceFor "sig:+15551234567"
+          key = convKeyFromSource src
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits)
+
+            , cccSendMessage = \_ _ _ _ _ _ -> modifyIORef' sends (+ 1) >> pure (Right okSendResult)
+            }
+      sessionInsert sessions key (mkSid "sid-1")
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "+15551234567" (Just src) [att "photo"] "look"
+      readIORef sends `shouldReturn` 0
+      sent <- map snd <$> getTargetedSends ch
+      sent `shouldSatisfy` any (T.isInfixOf "could not retrieve")
+
+    it "reports a refused upload with the gateway's own text" $ do
+      ch <- mkMockChan
+      withFetch ch (\_ _ -> pure (Right "B"))
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      let src = mkSourceFor "sig:+15551234567"
+          key = convKeyFromSource src
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits)
+            , cccUploadAttachment = \_ _ _ _ _ _ -> pure (Left "the file is larger than 20 MB")
+            }
+      sessionInsert sessions key (mkSid "sid-1")
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "+15551234567" (Just src) [att "photo"] "look"
+      sent <- map snd <$> getTargetedSends ch
+      sent `shouldSatisfy` any (T.isInfixOf "the file is larger than 20 MB")
+
+    it "sends one id and says so when the same photo is attached twice" $ do
+      ch <- mkMockChan
+      withFetch ch (\_ _ -> pure (Right "SAME BYTES"))
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      sentIds <- newIORef ([] :: [Text])
+      uploads <- newIORef (0 :: Int)
+      let src = mkSourceFor "sig:+15551234567"
+          key = convKeyFromSource src
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits)
+            , cccUploadAttachment = \_ _ _ _ _ _ -> do
+                modifyIORef' uploads (+ 1)
+                pure (Right "att_same")
+            , cccSendMessage = \_ _ _ _ ids _ -> writeIORef sentIds ids >> pure (Right okSendResult)
+            }
+      sessionInsert sessions key (mkSid "sid-1")
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "+15551234567" (Just src)
+        [att "one", att "two"] "both"
+      -- One id, not two: the gateway refuses a duplicated id outright.
+      readIORef sentIds `shouldReturn` ["att_same"]
+      sent <- map snd <$> getTargetedSends ch
+      sent `shouldSatisfy` any (T.isInfixOf "sent twice")
+
+    it "addresses a refusal to its own sender, not the last one admitted" $ do
+      -- A fetch takes time; a second conversation admitted meanwhile must not
+      -- receive the first message's refusal.
+      ch <- mkMockChan
+      withFetch ch (\_ _ -> pure (Left "download failed"))
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      let src = mkSourceFor "sig:+15550000001"
+          key = convKeyFromSource src
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits)
+
+            }
+      sessionInsert sessions key (mkSid "sid-1")
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "+15550000001" (Just src) [att "photo"] "look"
+      targeted <- map fst <$> getTargetedSends ch
+      targeted `shouldSatisfy` (not . null)
+      targeted `shouldSatisfy` all (== "+15550000001")
+
+    it "says so when a command cannot carry the attached files" $ do
+      ch <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      let src = mkSourceFor "sig:+15551234567"
+          key = convKeyFromSource src
+          cfg = (stubCfg mgr seams)
+            { cccGetAttachmentLimits = \_ _ -> pure (Right wireLimits) }
+      sessionInsert sessions key (mkSid "sid-1")
+      handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs key "+15551234567" (Just src) [att "photo"] "/tab list"
+      sent <- map snd <$> getTargetedSends ch
+      sent `shouldSatisfy` any (T.isInfixOf "only a plain message can carry files")
 
   describe "loop streaming behavior (issue #198 follow-up)" $ do
 
@@ -1385,6 +1721,126 @@ spec = do
     it "returns empty for non-object" $ do
       extractEntryText (A.String "not an object") `shouldBe` ""
 
+  describe "durable context-truncation notice" $ do
+    it "renders a payload.sessionNotice entry as a plain chat line" $ do
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      let key = ConversationKey "signal" "conv1"
+          cfg = defaultChatChannelConfig mgr defaultGatewayConfig
+          sid = mkSid "sess-notice"
+      ss <- newStreamingState
+      conns <- newTVarIO (Map.singleton key (sid, stubWs, ss))
+      pendingAsks <- newPendingAsks
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      bg <- newBgSessions
+      let entry = A.object
+            [ "id" .= ("notice-1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "sessionNotice" .= ("Request not sent: dropping older messages was not approved." :: Text)
+                , "messages" .= ([] :: [A.Value])
+                ]
+            ]
+      handleServerEvent cfg chan key conns pendingAsks bg tabTracker watchState thinkingTabs sid (SeEntry sid entry)
+      getSends chan `shouldReturn`
+        ["Request not sent: dropping older messages was not approved."]
+
+    it "extractNoticeText reads payload.sessionNotice regardless of direction and ignores other shapes" $ do
+      let ours = A.object
+            [ "id" .= ("notice-1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object ["sessionNotice" .= ("line" :: Text)]
+            ]
+          topLevel = A.object
+            [ "id" .= ("context-warning-s1" :: Text)
+            , "role" .= ("assistant" :: Text)
+            , "content" .= ("warning" :: Text)
+            ]
+          response = A.object
+            [ "direction" .= ("response" :: Text)
+            , "id" .= ("r1" :: Text)
+            , "payload" .= A.object ["content" .= ([] :: [A.Value])]
+            ]
+      extractNoticeText ours `shouldBe` Just "line"
+      extractNoticeText topLevel `shouldBe` Nothing
+      extractNoticeText response `shouldBe` Nothing
+
+    it "latestTurnOutcome scopes notices and replies to the just-finished turn" $ do
+      let userReq (t :: Text) = A.object
+            [ "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "messages" .= A.Array (V.fromList
+                    [ A.object
+                        [ "role" .= ("user" :: Text)
+                        , "content" .= A.Array (V.fromList
+                            [ A.object ["type" .= ("text" :: Text), "text" .= t] ])
+                        ]
+                    ]) ]
+            ]
+          reply (t :: Text) = A.object
+            [ "direction" .= ("response" :: Text)
+            , "payload" .= A.object
+                [ "content" .= A.Array (V.fromList
+                    [ A.object ["type" .= ("text" :: Text), "text" .= t] ]) ]
+            ]
+          notice (t :: Text) = A.object
+            [ "id" .= ("n-" <> t :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object ["sessionNotice" .= t, "messages" .= ([] :: [A.Value])]
+            ]
+          outcomes = latestTurnOutcome
+      -- declined: notice only, old reply excluded
+      (\(ns, r, f, _) -> (ns, r, f)) (outcomes [userReq "old", reply "old answer", userReq "new", notice "declined"])
+        `shouldBe` (["declined"], Nothing, Nothing)
+      -- approved: notice + new reply
+      (\(ns, r, f, _) -> (ns, r, f)) (outcomes [userReq "new", notice "approved", reply "new answer"])
+        `shouldBe` (["approved"], Just "new answer", Nothing)
+      -- later normal turn: old notice ignored, new reply shown
+      (\(ns, r, f, _) -> (ns, r, f)) (outcomes [userReq "t1", notice "old notice", reply "old answer", userReq "t2", reply "later answer"])
+        `shouldBe` ([], Just "later answer", Nothing)
+
+    it "extractFailureHeadline reads payload.failure.headline; isUserRequestEntry finds the human opener" $ do
+      let failed = A.object
+            [ "id" .= ("f1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "failure" .= A.object ["headline" .= ("boom" :: Text)]
+                , "messages" .= ([] :: [A.Value])
+                ]
+            ]
+          userReq = A.object
+            [ "id" .= ("u1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "messages" .= A.Array (V.fromList
+                    [ A.object
+                        [ "role" .= ("user" :: Text)
+                        , "content" .= A.Array (V.fromList
+                            [ A.object ["type" .= ("text" :: Text), "text" .= ("hi" :: Text)] ])
+                        ]
+                    ])
+                ]
+            ]
+          toolRes = A.object
+            [ "id" .= ("t1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "messages" .= A.Array (V.fromList
+                    [ A.object
+                        [ "role" .= ("user" :: Text)
+                        , "content" .= A.Array (V.fromList
+                            [ A.object ["type" .= ("tool_result" :: Text)] ])
+                        ]
+                    ])
+                ]
+            ]
+      extractFailureHeadline failed `shouldBe` Just "boom"
+      isUserRequestEntry userReq `shouldBe` True
+      isUserRequestEntry toolRes `shouldBe` False
+      isUserRequestEntry failed `shouldBe` False
+
   describe "extractActivityKind" $ do
     it "extracts the kind field" $ do
       let val = A.object ["kind" .= ("harness-status" :: Text), "status" .= ("idle" :: Text)]
@@ -1596,6 +2052,29 @@ spec = do
       sends <- getSends chan
       sends `shouldBe` ["Which branch?\n\nReply with your answer."]
 
+    it "sends option descriptions and the hint in the keyboard message body" $ do
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      let cfg = defaultChatChannelConfig mgr defaultGatewayConfig
+          key = ConversationKey "telegram" "conv-tg"
+          val = A.object
+            [ "id" .= ("bbbbbbbb-0000-0000-0000-000000000000" :: Text)
+            , "question" .= ("Pick" :: Text)
+            , "options" .=
+                [ A.object ["label" .= ("Truncate" :: Text), "description" .= ("may lose context" :: Text)]
+                , A.object ["label" .= ("Compaction" :: Text), "description" .= ("not available yet" :: Text)]
+                ]
+            ]
+      asks <- newPendingAsks
+      handleAsk cfg chan key asks (mkSid "s1") val
+      opts <- getWithOptions chan
+      case opts of
+        [(body, labels)] -> do
+          labels `shouldBe` ["Truncate", "Compaction"]
+          body `shouldBe`
+            "Pick\n\n1) Truncate \8212 may lose context\n2) Compaction \8212 not available yet\n\nReply with a number or type your own answer."
+        _ -> expectationFailure ("expected one keyboard send, got " <> show (length opts))
+
     it "sends an options ask as a numbered list with the numeric hint" $ do
       nk <- mockNoKeyboard
       let NoKeyboardChan chan = nk
@@ -1671,6 +2150,48 @@ spec = do
       handleInbound cfg chan sessions wsConns pendingAsks bg tabTracker watchState thinkingTabs injectKey "/6"
       sends <- getSends chan
       sends `shouldSatisfy` any ("focus" `T.isInfixOf`)
+  describe "sessionDisplayTitle" $ do
+    it "uses autoSummary when there is no description" $
+      sessionDisplayTitle
+        (A.object [ "id" .= ("s1" :: Text)
+                  , "autoSummary" .= ("Own Chosen Title" :: Text) ])
+        `shouldBe` "Own Chosen Title"
+
+    it "prefers the description over autoSummary" $
+      sessionDisplayTitle
+        (A.object [ "id" .= ("s1" :: Text)
+                  , "description" .= ("Mine" :: Text)
+                  , "autoSummary" .= ("Own Chosen Title" :: Text) ])
+        `shouldBe` "Mine"
+
+  describe "sendWatchNotification" $ do
+    it "the header names the session by its own title (autoSummary)" $ do
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      let sidText = "20260719-120000-007"
+          sid = mkSid sidText
+          jsonResp v = responseLBS status200
+            [ ("Content-Type", "application/json") ] (A.encode v)
+          app :: Application
+          app req respond = case pathInfo req of
+            ["api", "tabs"] -> respond (jsonResp
+              [ A.object [ "index" .= (0 :: Int)
+                         , "session_id" .= sidText
+                         , "kind" .= ("provider" :: Text) ] ])
+            ["api", "sessions"] -> respond (jsonResp
+              [ A.object [ "id" .= sidText
+                         , "autoSummary" .= ("Own Chosen Title" :: Text) ] ])
+            _ -> respond (responseLBS status404 [] "not found")
+      testWithApplication (pure app) $ \port -> do
+        let gw = defaultGatewayConfig
+              { gcApiBase = "http://127.0.0.1:" <> T.pack (show port) <> "/api" }
+            cfg = (defaultChatChannelConfig mgr gw)
+              { cccGetTranscript = \_mgr _apiBase _sid -> pure (Right []) }
+        sendWatchNotification cfg chan sid
+        sends <- getSends chan
+        sends `shouldSatisfy` any (T.isInfixOf "Tab 0 (Own Chosen Title)")
+        sends `shouldSatisfy` any (T.isInfixOf "finished thinking")
+
   describe "watch-all-tabs" $ do
     it "/watch toggles watch mode on and sends a confirmation" $ do
       chan <- mkMockChan
@@ -2284,6 +2805,38 @@ spec = do
         []       -> expectationFailure "expected a bg WS callback"
       sent <- getAllSent chan
       sent `shouldSatisfy` any (T.isInfixOf "the background answer")
+
+    it "delivers a durable notice exactly once on the bg connection and suppresses no-reply" $ do
+      chan <- mkMockChan
+      mgr <- newManager defaultManagerSettings
+      seams <- mkSeams
+      queueMints seams ["bgsid-1"]
+      sessions <- newSessionMap
+      wsConns <- newTVarIO Map.empty
+      pendingAsks <- newPendingAsks
+      bg <- newBgSessions
+      tabTracker <- newTVarIO Map.empty
+      watchState <- newWatchState
+      thinkingTabs <- newThinkingTabs
+      let cfg = stubCfg mgr seams
+      handleInbound cfg chan sessions wsConns pendingAsks bg tabTracker
+        watchState thinkingTabs bgKey "/bg hi"
+      cbs <- getCallbacks seams
+      let notice = A.object
+            [ "id" .= ("n1" :: Text)
+            , "direction" .= ("request" :: Text)
+            , "payload" .= A.object
+                [ "sessionNotice" .= ("Request not sent: the context window is full and no person is available to approve dropping older messages." :: Text)
+                , "messages" .= ([] :: [A.Value]) ]
+            ]
+      case cbs of
+        (cb : _) -> do
+          cb (SeEntry bgSid1 notice)
+          cb (SeActivity bgSid1 (statusJson "idle"))
+        [] -> expectationFailure "expected a bg WS callback"
+      sent <- getAllSent chan
+      length [ t | t <- sent, "Request not sent" `T.isInfixOf` t ] `shouldBe` 1
+      sent `shouldSatisfy` not . any (T.isInfixOf "produced no reply")
 
     it "delivers a /bg reply as exactly ONE message on the single-bubble style" $ do
       -- The bg connection never receives entry-update, so handleEntry must

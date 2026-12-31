@@ -161,7 +161,7 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .access-off { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn); font-size: 14px; font-weight: 600;
   display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; text-decoration: none; }
 .seal .access-off:hover { background: var(--raised); }
-/* Shell: the session list's footer (archived sessions, what each row shows) and a row's unread count. */
+/* Shell: the session list's footer (what each row shows) and a row's unread count. */
 .seal .rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; }
 .seal .row-fields { position: relative; }
 .seal .row-fields-panel { position: absolute; bottom: 100%; left: 0; right: 0; z-index: 5; margin-bottom: 4px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
@@ -226,9 +226,15 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .msg-copy { padding: 0 4px; height: 16px; font-size: 10px; line-height: 16px;
   color: var(--faint); opacity: .65; }
 .seal .msg:hover .msg-copy, .seal .msg-copy:focus-visible { opacity: 1; }
+/* A question asked in the transcript, and the answer the person gave to it. The answer was
+   written by them, so it stands at the far right of the reading column — the same edge their
+   own messages stand at. It is drawn inside the question's row, so the row reaches that edge;
+   the question's own lines keep the 720 px reading column at the left. */
+.seal .msg.is-asked { max-width: none; }
+.seal .msg.is-asked > :not(.is-mine) { max-width: 720px; }
 /* One part of a row that stands on the reader's own side without being a message:
    the answer given to a question asked in the transcript. */
-.seal .msg.is-mine { align-self: flex-end; }
+.seal .msg.is-mine { align-self: flex-end; max-width: min(100%, 720px); }
 .seal .card-row.is-target { background: var(--acc-soft); }
 .seal .row-tools { display: inline-flex; align-items: center; gap: 2px; }
 .seal .row-tools .btn { color: var(--faint); }
@@ -284,6 +290,15 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal button.list-group { display: flex; align-items: center; gap: 6px; width: 100%; padding: 12px 16px 4px; border: 0;
   background: none; font: inherit; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--faint); text-align: left; cursor: pointer; }
 .seal button.list-group:hover { color: var(--text); }
+
+/* The Settings menu's group headings (Connections, Security, Sessions, ...) name the
+   items under them, so they are read first: the house heading size (16 px, weight 600)
+   above the 14 px items. `seal.css` draws `.subnav-group` at 12 px, smaller than the
+   items it heads; that file holds the design tokens and is not edited, so the size is
+   corrected here. The colour is the items' own `--muted`, so hierarchy comes from size
+   and weight rather than from shouting. */
+.seal .subnav-group { padding-top: 16px; font-size: 16px; line-height: 24px; font-weight: 600; color: var(--muted); }
+
 .seal .tool-ticks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 16px; max-height: 320px;
   overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
 
@@ -367,3 +382,26 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
    than the window can hold. min() keeps the house gutter at 390px. */
 .seal .rec-preview { width: min(560px, 100% - 32px); }
 .seal .rec-play { display: block; width: 100%; max-height: 60vh; border-radius: 8px; background: var(--sunken); }
+
+/* The status bar's tool-call counts: one group so the bar's own 16px gap does
+   not fall between the label, the check and the cross. The counts are tight
+   beside their icons, and the group stays together when the bar wraps. */
+.seal .statusbar .tally-group { display: inline-flex; align-items: center; white-space: nowrap; }
+.seal .statusbar .tally { display: inline-flex; align-items: center; gap: 4px; }
+.seal .statusbar .tally-label { color: var(--faint); margin-right: 6px; }
+/* The comma belongs to the count before it, so only the space after it. */
+.seal .statusbar .tally-sep { margin-right: 4px; }
+
+/* The Sub-agents tally: a dot and a number per counter, in a fixed order, with
+   zero-count counters simply not drawn. The dot is decorative — the number and
+   the word are the accessible name, so colour never carries the meaning. */
+.seal .agent-tally { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.seal .agent-tally-count { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
+.seal .agent-tally-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+/* A sub-agent row is a fixed height whatever its state, so the list does not
+   jump as agents start and finish. */
+.seal .agent-row { flex-shrink: 0; }
+.seal .agent-row.is-openable:hover { background: var(--raised); }
+.seal .agent-row .lrow:hover { text-decoration: underline; }
+.seal .agent-row .lrow:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }

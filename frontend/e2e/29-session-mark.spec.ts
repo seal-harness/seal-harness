@@ -49,7 +49,11 @@ test.beforeAll(async ({ browser }) => {
   await page.getByRole('radio', { name: /^ollama \(local\)/i }).check({ timeout: 30_000 })
   await page.getByRole('button', { name: 'Use Ollama (local) and test' }).click()
   await expect(page.getByText('Connected to Ollama (local)')).toBeVisible({ timeout: 20_000 })
-  await page.getByRole('button', { name: 'Finish setup' }).click()
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  // Two optional steps follow: the machine step, then the repository step.
+  await expect(page.getByRole('heading', { level: 1, name: 'Add a machine' })).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Not now' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Add a repository' })).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: 'Not now' }).click()
   await page.getByRole('button', { name: 'Open Seal without sending' }).click()
   await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible({ timeout: 15_000 })
@@ -90,6 +94,48 @@ test('a Done mark survives a reload, a gateway restart, and shows in a second cl
   await second.close()
 })
 
+test('a session read and then marked Done shows as idle, not unread', async () => {
+  const a = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
+  const b = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
+  for (const sid of [a.session_id, b.session_id]) {
+    expect((await page.request.post(`/api/sessions/${sid}/send`, { data: { message: 'hello' } })).ok()).toBe(true)
+  }
+  // Read `a` to the end, so nothing in it is unseen.
+  await page.goto(`/sessions/${a.session_id}`)
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  // Filing it away closes its tab and moves it to Recent; it stays read.
+  await markDone(page, a.session_id)
+  await page.goto(`/sessions/${b.session_id}`)
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 20_000 })
+  await expect(row(page, a.session_id)).toBeVisible({ timeout: 20_000 })
+  await expect(row(page, a.session_id).locator('[aria-label="Idle"]')).toBeVisible()
+  await page.reload()
+  await expect(row(page, a.session_id).locator('[aria-label="Idle"]')).toBeVisible({ timeout: 20_000 })
+})
+
+test('an On hold row carries the control, offering Done and Abandoned only', async () => {
+  const created = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
+  const id = created.session_id as string
+  expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: 'park me' } })).ok()).toBe(true)
+  await page.goto(`/?session=${id}`)
+  await expect(row(page, id)).toBeVisible({ timeout: 20_000 })
+
+  // Park it through the Active tabs control.
+  const control = row(page, id).getByRole('button', { name: /Session status:/ })
+  await control.hover()
+  await page.getByRole('button', { name: 'On hold', exact: true }).click()
+  const onHold = page.locator('.rail-group').filter({ hasText: 'On hold' })
+  await expect(onHold).toBeVisible({ timeout: 20_000 })
+  await expect(row(page, id).getByRole('button', { name: /Session status:/ })).toBeVisible()
+
+  // The same control, and the same drop-down minus the item it already is.
+  await row(page, id).getByRole('button', { name: /Session status:/ }).hover()
+  const panel = row(page, id).locator('.srow-mark-panel')
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('.srow-mark-item')).toHaveText(['Done', 'Abandoned'])
+})
+
 test('a message brings a Done session back to Active tabs with a tab', async () => {
   const created = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
   const id = created.session_id as string
@@ -103,8 +149,8 @@ test('a message brings a Done session back to Active tabs with a tab', async () 
   await page.reload()
   const active = page.locator('.rail-group').filter({ hasText: 'Active tabs' })
   await expect(active).toBeVisible({ timeout: 20_000 })
-  // Not labelled Done any more, it carries the control again (Active-tabs rows
-  // are the only ones that do), and it sits before the Recent heading.
+  // Not labelled Done any more, it carries the control again (Active tabs and
+  // On hold rows do; Recent rows do not), and it sits before the Recent heading.
   await expect(row(page, id)).not.toContainText('Done')
   await expect(row(page, id).getByRole('button', { name: /Session status:/ })).toBeVisible()
   const inActive = await page.evaluate((sid) => {

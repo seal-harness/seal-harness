@@ -74,6 +74,29 @@ debug_model_responses = false
 # A per-call request is clamped down to this.
 max_scan_bytes = 131072
 
+
+# ---------------------------------------------------------------------------
+# Compaction
+# ---------------------------------------------------------------------------
+
+[compaction]
+# When true, when a session nears the model's context window Seal replaces
+# the old history with a deterministic VCC summary (extract-and-format, no
+# model call) and exposes the VCC_RECALL tool instead of a model-written
+# checkpoint. Off by default: the LLM checkpoint path stays in effect.
+vcc = false
+
+# VCC's tail selection: keep the last N user turns verbatim (0 compacts all).
+keep_user_turns = 1
+
+# When true and keep_user_turns is 1, a small tail (<5k tokens) grows to the
+# largest number of user turns that fits in 25k tokens.
+smart_keep_tail = true
+
+# Commands whose shell invocations VCC lists in [Tracked Commands].
+# Example: track_commands = ["ssh", "kubectl", "docker", "gh pr"]
+track_commands = []
+
 # ---------------------------------------------------------------------------
 # Attachments
 # ---------------------------------------------------------------------------
@@ -100,6 +123,18 @@ retry_factor = 2.0
 kill_grace_micros = 5000000
 max_output_bytes = 50000
 abort_poll_micros = 100000
+
+# ---------------------------------------------------------------------------
+# Tool output logs
+# ---------------------------------------------------------------------------
+
+[tool_output]
+# Processors applied in order to each tool call's output before the model sees
+# it. The complete raw output is always kept in the session's tool-output log.
+# An entry is a built-in name or an argv list for an operator command.
+transform = ["truncate"]
+# transform = ["agr"]   # agr runs only when output exceeds max_output_bytes
+# transform = ["agr", ["head", "-n", "200"]]
 
 # ---------------------------------------------------------------------------
 # Provider streaming

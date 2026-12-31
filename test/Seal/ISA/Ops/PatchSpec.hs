@@ -8,6 +8,9 @@ import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (CloneDeps, stubCloneDeps)
 import Data.Aeson (Value (..), object, (.=))
 import Data.ByteString qualified as BS
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -393,3 +396,74 @@ spec = describe "FILE_PATCH" $ do
         orIsError r `shouldBe` False
         bs <- BS.readFile (root </> "a.txt")
         bs `shouldBe` "target\nmarker1\ntarget\nmarker2\nCHANGED\n"
+
+  -- ── Regressions for the in-process applier this replaced ────────────────
+  --
+  -- FILE_PATCH used to read the whole file into this process, splice lines
+  -- with a hand-written applier, and write the result back. Three sessions
+  -- were damaged by that: 20261213-182639-900 (README), 20261213-183559-525
+  -- (gha.rs) and 20261213-155444-239 (scan.rs). These tests pin the behaviour
+  -- that replaced it.
+
+  it "patches a file far larger than the 50 kB transport cap" $
+    withSystemTempDirectory "seal-ws" $ \root -> do
+      -- The old remote path read through a 50 kB-capped pipe, so any file
+      -- above that size was patched from truncated text and written back
+      -- corrupt. 3,000 filler lines puts this well past the cap.
+      let filler = unlines [ "line " <> show n | n <- [1 :: Int .. 3000] ]
+          original = filler <> "target\n"
+          patched  = filler <> "changed\n"
+      BS.writeFile (root </> "big.txt") (TE.encodeUtf8 (T.pack original))
+      let op = filePatchOp (WorkspaceRoot root) []
+          diff = "--- big.txt\n+++ big.txt\n@@ -3000,1 +3000,1 @@\n-target\n+changed\n"
+      r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
+        [ "path" .= ("big.txt" :: String)
+        , "patch" .= (diff :: String)
+        ]))
+      orIsError r `shouldBe` False
+      bs <- BS.readFile (root </> "big.txt")
+      TE.decodeUtf8 bs `shouldBe` T.pack patched
+
+  it "leaves the file untouched when a hunk's context does not match" $
+    withSystemTempDirectory "seal-ws" $ \root -> do
+      -- The failure mode that mattered most: a mismatch must not corrupt.
+      -- GNU patch's default fuzz factor of 2 will apply a hunk with wrong
+      -- context and exit 0, so this also pins --fuzz=0.
+      BS.writeFile (root </> "a.txt") "alpha\nbeta\n"
+      let op = filePatchOp (WorkspaceRoot root) []
+          diff = "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n completely-different\n-beta\n+BETA\n"
+      r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
+        [ "path" .= ("a.txt" :: String)
+        , "patch" .= (diff :: String)
+        ]))
+      orIsError r `shouldBe` True
+      bs <- BS.readFile (root </> "a.txt")
+      bs `shouldBe` "alpha\nbeta\n"
+
+  it "leaves no .orig or .rej files behind after a failed patch" $
+    withSystemTempDirectory "seal-ws" $ \root -> do
+      BS.writeFile (root </> "a.txt") "alpha\nbeta\n"
+      let op = filePatchOp (WorkspaceRoot root) []
+          diff = "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n nope\n-beta\n+BETA\n"
+      _ <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
+        [ "path" .= ("a.txt" :: String)
+        , "patch" .= (diff :: String)
+        ]))
+      names <- listDirectory root
+      names `shouldBe` ["a.txt"]
+
+  it "rejects a patch that touches more than one file" $
+    withSystemTempDirectory "seal-ws" $ \root -> do
+      BS.writeFile (root </> "a.txt") "hello\n"
+      BS.writeFile (root </> "b.txt") "world\n"
+      let op = filePatchOp (WorkspaceRoot root) []
+          diff = "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-hello\n+HELLO\n--- b.txt\n+++ b.txt\n@@ -1 +1 @@\n-world\n+WORLD\n"
+      r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
+        [ "path" .= ("a.txt" :: String)
+        , "patch" .= (diff :: String)
+        ]))
+      orIsError r `shouldBe` True
+      a <- BS.readFile (root </> "a.txt")
+      b <- BS.readFile (root </> "b.txt")
+      a `shouldBe` "hello\n"
+      b `shouldBe` "world\n"

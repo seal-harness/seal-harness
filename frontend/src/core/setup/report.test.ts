@@ -33,7 +33,7 @@ it('names a built-in provider only, and never passes on free text', () => {
 })
 
 it('names the provider step as the wizard names it, and never as the page that no longer exists', () => {
-  // The wizard has four steps and no "Connect it" page: choosing a provider and
+  // The wizard has five steps and no "Connect it" page: choosing a provider and
   // connecting it are one task. A report that named a page nobody can see would
   // send a maintainer looking for it.
   const r = setupReport({ step: 'connect', request: 'POST /api/providers', code: 'vault_locked', at: 0 }, build)

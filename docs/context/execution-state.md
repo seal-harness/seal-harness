@@ -1,59 +1,36 @@
-# Execution State
-<!-- updated: 2026-12-06 (session-mark-408, all units committed) -->
+# Execution State — Setup wizard machine step
+
+<!-- updated: 2026-12-17 (WU-0 .. WU-6 committed; WU-7 in progress) -->
 
 ## Task
-- Issue: #408 — feat(web): session status — On hold, Done, Abandoned in the session rail
-- Branch: feat/session-mark-408 (off main, base 806b950)
-- Requirements (frozen): docs/superpowers/requirements/2026-12-06-session-status-requirements.md
-- Design (gate-approved, Rev 7): docs/superpowers/specs/2026-12-06-session-mark-design.md
-- Plan (gate-approved): docs/superpowers/plans/2026-12-06-session-mark-plan.md
-- Method: Orchestrated Execution (operator choice)
+- Requirements (frozen): `docs/superpowers/requirements/2026-12-17-setup-wizard-machines-step-requirements.md`
+- Design (gate PASSED 5/5): `docs/superpowers/specs/2026-12-17-setup-wizard-machines-step-design.md` (rev 5)
+- Plan (gate PASSED 3/3): `docs/superpowers/plans/2026-12-17-setup-wizard-machines-step-plan.md` (rev 4)
+- Branch: `feat/setup-machines-step`
+- Method: Orchestrated execution (operator choice)
 
-## Current Position
-- All nine units committed.
-- Final comprehensive review: in progress (batched adversarial reviewer over U6-U9;
-  U1-U5 reviewed per-unit, two rounds of findings fixed and pinned).
+## Work Unit Status
+| WU | Status | Commit | Notes |
+|----|--------|--------|-------|
+| WU-0 | COMPLETE | 4e688d3 | UntrustedExecFileConfig 2-field + local_execution_recorded codec |
+| WU-1 | COMPLETE | f38adb9 | reachedMachines, 4th step `machines`, 6 JSON facts, Setup.Build.hardenBuild |
+| WU-2a | COMPLETE | 1f7864f | updateAllowLocalhostSection; migration carries a recorded choice through |
+| WU-2b | COMPLETE | df8b917 | adSecurityConfig IO ref fail-closed; sdRecordLocalExecution; 39 literals |
+| WU-2c | COMPLETE | 6e8a671 | POST /api/setup/local-execution; personOnlyPaths; 6 route tables; 3 codes; promotion |
+| WU-3 | COMPLETE | be340b9 | delete-race restore; promotion tests |
+| WU-4 | COMPLETE | 3f8b3cf | frontend flow + API client (tolerant decode, machines page, setLocalAllowed) |
+| WU-5 | COMPLETE | 01455b3 | the machine page, the local-execution card, 5-step rail/eyebrows/bar, DoneStep Machines row |
+| WU-6 | COMPLETE | c1b91a1 | e2e 43 + walkers; Onb5Machines scene; visual refs are linux-only |
+| WU-7 | COMPLETE | 30d3b56 + 64defa5 + docs | docs, issues (#470, #471, #472), hardened green, PR #474 (draft) |
 
-## Commits
-| Unit | Commit | Content |
-|------|--------|---------|
-| U1-U3 | 466e7fa | Seal.Session.Mark + sessionMarkPath; updateSessionMark/reactivateForMessage; ensureTabUnlessClosed + 4 call sites |
-| U4 | 6c90cfa | PUT /api/sessions/:id/mark + "mark" on sessionInfoJson |
-| U5 | 335e436 | reactivation at all three ingress points |
-| U6 | 28b5482 | SessionMark wire type, setMark, mark.ts, all nine fixtures |
-| U7 | 3c70866 | groupSessions placement (On hold / Recent) + navigation order |
-| U8 | 5480aae | the control, the split row, On hold section, seal.css, notice |
-| U9 | 957d97b | sameFacts group walk fixed; 29-session-mark.spec.ts added |
-| fix | 62c7c16 | mark store uses the real ApiError |
-| docs | f557e6e | TurnEngine auto-tab comment matches ensureTabUnlessClosed |
+## Verified at HEAD (before WU-7)
+- Haskell: 6759 examples, 0 failures; hlint No hints; `make build` green.
+- Frontend: 1517 tests, tsc clean, coverage thresholds pass; oxlint 3 pre-existing
+  errors on main (src/ui/session/AgentsPanel.tsx), none new.
+- e2e: 43-setup-machines (new), 01-setup, 42-setup-repository + 4 walkers (11 tests) pass.
+- Visual: references are Linux-only; this machine is darwin → comparison skipped,
+  re-approval is a Linux/CI step.
 
-## Gate status at HEAD (f557e6e)
-- make check GREEN: 6044 examples / 0 failures / 44 pending, hlint No hints, 201 frontend test files.
-- npm run coverage GREEN (frontend-core 90/76/86/86; mark.ts 94.87/82.35/87.5/91.3).
-- SessionRail.browser.test.tsx 20/20 in a real browser.
-- NOT run by me: `make e2e` (operator instruction), and the design §10 manual checklist.
-
-## Ablations proving the riskiest assertions gate something
-Each was broken on purpose, confirmed to fail, then restored:
-- Control moved before the whole srow-end column -> adjacency test fails (only it).
-- .srow padding rule left unscoped -> "other two .srow buttons" test fails.
-- Anchors without color:inherit/text-decoration:none -> title colour test fails.
-
-## Known pre-existing failure (NOT this change)
-- test:browser Transcript.browser.test.tsx > "remembers the reading place": fails on
-  a clean checkout at 3c70866 too (stash + rerun: identical 70 pass / 2 fail).
-
-## Design decisions honoured (verified, not assumed)
-- The mark is a MARKER FILE. Grep confirms no smMark, no MarkLock, no
-  saveSessionMetaKeepingMark anywhere in src/.
-- TurnEngine's pre-turn save untouched (only the :766 call-site rename).
-
-## Constraints (this session)
-- Never --no-verify; never force-push; no ~/.seal/ writes.
-- git/gh via BIN_EXEC (credential injection), never SHELL_EXEC.
-- No PR unless the operator asks.
-- Requirements FROZEN: a finding that would change user-facing behaviour is a NEW
-  REQUIREMENT needing operator sign-off.
-
-## Blocked / Escalated
-none
+## PRE-EXISTING issues filed
+- #470 repoRow failed read is `bad` on the completion page (deliberately unchanged).
+- #471 machine delete and the setup local-execution write take different locks.

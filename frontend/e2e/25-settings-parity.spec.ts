@@ -80,11 +80,11 @@ test('repositories: a token already in the vault is used instead of pasting it a
     await list.getByRole('button', { name: /Add (a )?repository/ }).first().click()
     await page.getByLabel('Owner').fill('acme')
     await page.getByLabel('Repository', { exact: true }).fill('e2e-shared')
-    await page.getByRole('radio', { name: /Access token/ }).check()
+    await page.getByRole('radio', { name: /Personal Access Token/ }).check()
     await page.getByLabel('Token', { exact: true }).selectOption('E2E_SHARED_PAT')
     await expect(page.getByLabel('Access token', { exact: true })).toHaveCount(0)
     await settings(page).locator('.editor-actions').getByRole('button', { name: 'Add repository', exact: true }).click()
-    await expect(list.getByRole('button', { name: /e2e-shared/ })).toContainText('Access token')
+    await expect(list.getByRole('button', { name: /e2e-shared/ })).toContainText('Personal Access Token')
     await expect(settings(page)).toContainText('E2E_SHARED_PAT')
     const post = changes.find((c) => c.startsWith('POST')) ?? ''
     expect(post).toContain('"vault_key":"E2E_SHARED_PAT"')
@@ -125,17 +125,18 @@ test('machines: with no other default, local shows as the default', async ({ pag
   await expect(useIt).toBeDisabled()
 })
 
-test('machines: a refused Add does not point at a Revert the form does not have', async ({ page }) => {
+test('machines: an Add that cannot be tested does not point at a Revert the form does not have', async ({ page }) => {
   await page.goto('/machines')
   await machines(page).getByRole('button', { name: 'Add machine' }).click()
   await page.getByLabel('Name', { exact: true }).fill(`e2e-loop-${Date.now()}`)
   await page.getByLabel('Host', { exact: true }).fill('localhost')
   await page.getByLabel('User', { exact: true }).fill('seal')
   await page.getByLabel('Workspace', { exact: true }).fill('/srv/seal')
-  await page.getByRole('main', { name: 'Machines' }).getByRole('button', { name: 'Add machine' }).last().click()
-  const card = page.getByRole('alert')
-  await expect(card).toContainText('The machine was not added')
-  await expect(card).not.toContainText('Revert')
+  // The fixture cannot reach a machine, so the Add stays gated on a test it
+  // cannot pass. The form explains why and offers no Revert it does not have.
+  await expect(page.getByRole('main', { name: 'Machines' }).getByRole('button', { name: 'Add machine' }).last()).toBeDisabled()
+  await expect(page.getByText('Test the connection first: Seal will only save a machine it can reach.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Revert' })).toHaveCount(0)
 })
 
 test("providers: Anthropic's address can be set and cleared again", async ({ page }) => {

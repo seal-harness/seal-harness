@@ -551,7 +551,7 @@ remoteListDirectory sshCfg runner _ origPath = do
   case mkShellCommand cmdText of
     Left _ -> pure (Left (FeExec "invalid command (NUL in path?)"))
     Right cmd -> do
-      res <- runRemoteShell runner sshCfg cmd
+      res <- runRemoteShell Nothing runner sshCfg cmd
       case res of
         Left e -> pure (Left (mapRemoteExecError sshCfg e))
         Right out -> do
@@ -586,7 +586,7 @@ remoteReadFile sshCfg runner ceilingBytes origPath = do
   case mkShellCommand cmdText of
     Left _ -> pure (Left (FeExec "invalid command (NUL in path?)"))
     Right cmd -> do
-      res <- runRemoteShell runner sshCfg cmd
+      res <- runRemoteShell Nothing runner sshCfg cmd
       case res of
         Left e -> pure (Left (mapRemoteExecError sshCfg e))
         Right out -> do
@@ -646,7 +646,7 @@ remoteStatFile sshCfg runner origPath = do
   case mkShellCommand cmdText of
     Left _ -> pure (Left (FeExec "invalid command (NUL in path?)"))
     Right cmd -> do
-      res <- runRemoteShell runner sshCfg cmd
+      res <- runRemoteShell Nothing runner sshCfg cmd
       case res of
         Left e -> pure (Left (mapRemoteExecError sshCfg e))
         Right out ->
@@ -711,7 +711,7 @@ remoteResolveHome sshCfg runner ref = do
     Nothing -> case mkShellCommand "echo $HOME" of
       Left _ -> pure (Left (FeExec "invalid command"))
       Right cmd -> do
-        res <- runRemoteShell runner sshCfg cmd
+        res <- runRemoteShell Nothing runner sshCfg cmd
         case res of
           Left e -> pure (Left (mapRemoteExecError sshCfg e))
           Right out -> do
@@ -734,7 +734,7 @@ remoteCanonicalize sshCfg runner origPath = do
   case mkShellCommand cmdText of
     Left _ -> pure (Left (FeExec "invalid command (NUL in path?)"))
     Right cmd -> do
-      res <- runRemoteShell runner sshCfg cmd
+      res <- runRemoteShell Nothing runner sshCfg cmd
       case res of
         Left e -> pure (Left (mapRemoteExecError sshCfg e))
         Right out ->
@@ -903,7 +903,7 @@ remoteListDirectories sshCfg runner _ceiling paths = do
   case mkShellCommand cmdText of
     Left _ -> pure (Left (FeExec "invalid command (NUL in path?)"))
     Right cmd -> do
-      res <- runRemoteShell runner sshCfg cmd
+      res <- runRemoteShell Nothing runner sshCfg cmd
       case res of
         Left e -> pure (Left (mapRemoteExecError sshCfg e))
         Right out -> do

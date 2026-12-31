@@ -31,6 +31,7 @@ import Seal.ISA.Opcode
 import Seal.Providers.Class (ToolResultPart (..))
 import Seal.Security.Policy (SecurityPolicy (..), AutonomyLevel (..))
 import Seal.Tools.Args (BinArg, BinName, mkBinArg, mkBinName)
+import Seal.Tools.Exec.Capture (ExecOutput (..), noCapture)
 import Seal.Tools.Exec.UIO (renderUntrustedErr, uioBinExec)
 
 -- | The action enum — discriminates between browser operations.
@@ -94,10 +95,10 @@ browserManageOp policy = UntrustedOpcode
           case buildBrowserArgs action mSession maxOut of
             Left e -> pure (OpResult [TrpText e] True recorded)
             Right (binName, binArgs) -> do
-              res <- uioBinExec binName binArgs Nothing
+              res <- uioBinExec noCapture binName binArgs Nothing
               pure $ case res of
                 Left err -> OpResult [TrpText (renderUntrustedErr err)] True recorded
-                Right out -> OpResult [TrpText out] False recorded
+                Right out -> OpResult [TrpText (eoInline out)] False recorded
   }
   where
     checkAutonomy = case spAutonomy policy of

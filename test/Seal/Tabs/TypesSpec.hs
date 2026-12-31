@@ -53,12 +53,14 @@ spec = describe "Seal.Tabs.Types" $ do
         Right tl -> insertTab (BoundSession (sid "b")) KindAi Nothing tl `shouldSatisfy` isRight
         Left e   -> expectationFailure ("first insert Left: " <> show e)
 
-  describe "36-slot cap" $ do
-    it "insertTab fails after 36 tabs" $ do
-      let sids = [sid (T.pack (show (n :: Int))) | n <- [0..35]]
-          tl  = foldl (\acc s -> fromRight acc (insertTab (BoundSession s) KindAi Nothing acc)) emptyTabList (take 36 sids)
-      tabCount tl `shouldBe` 36
+  describe "slot cap" $ do
+    it "insertTab fails once every tab id is used" $ do
+      let sids = [sid (T.pack (show (n :: Int))) | n <- [0 .. maxTabCount - 1]]
+          tl  = foldl (\acc s -> fromRight acc (insertTab (BoundSession s) KindAi Nothing acc)) emptyTabList sids
+      tabCount tl `shouldBe` maxTabCount
       insertTab (BoundSession (sid "overflow")) KindAi Nothing tl `shouldSatisfy` isLeft
+    it "has a slot for every addressable tab id" $
+      maxTabCount `shouldBe` maxTabIndex + 1
 
   describe "I3 (cursor survives compaction)" $ do
     it "slotOf finds the slot" $

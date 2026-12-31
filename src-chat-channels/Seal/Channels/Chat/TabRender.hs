@@ -29,7 +29,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 
 import Seal.Channels.Chat.HttpClient (ListsJson (..), TabJson (..))
-import Seal.Gateway.Types.Tab (mkTabIndex, tabIndexToChar)
+import Seal.Gateway.Types.Tab (mkTabIndex, tabIndexToText)
 
 -- | One resolved row of @\/tab list@.
 data TabListRow = TabListRow
@@ -47,11 +47,12 @@ renderTabListRow r =
     activity = if tlrBusy r then "busy" else "idle"
     repoPart = maybe "" (" " <>) (tlrRepo r)
 
--- | Render a tab index the way the terse grammar spells it (0-9, then a-z).
--- An out-of-range index (which the server never emits) falls back to decimals.
+-- | Render a tab index the way the terse grammar spells it (one char 0-9a-z,
+-- else two chars with a digit). An out-of-range index (which the server never
+-- emits) falls back to decimals.
 renderIndex :: Int -> Text
 renderIndex n = case mkTabIndex n of
-  Right i -> T.singleton (tabIndexToChar i)
+  Right i -> tabIndexToText i
   Left _  -> T.pack (show n)
 
 -- | Resolve every tab into a row.

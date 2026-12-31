@@ -59,10 +59,6 @@ export const listProviderModels = (ports: Ports): Promise<Result<ProviderModels[
     arr(obj({ name: str, configured: (v: unknown) => v === true, models: (v, at) => (v == null ? [] : arr(str)(v, at)) })),
   )
 
-/** Archive a session, or bring it back. */
-export const setArchived = (ports: Ports, sessionId: string, archived: boolean): Promise<Result<unknown>> =>
-  request(ports, { method: 'PUT', path: `/api/sessions/${encodeURIComponent(sessionId)}/archived`, body: { archived } }, (v) => v)
-
 /**
  * Set a session's mark. Seal closes the session's tab itself for a non-active
  * mark, so this is the one request.

@@ -20,6 +20,13 @@ export type Activity =
   | { kind: 'turn-error'; headline: string; ref: string; timestamp: string | null }
   | { kind: 'turn'; turnId: string; state: TurnState; outcome: string | null }
   | { kind: 'needs-you'; questions: number; approvals: number }
+  /**
+   * A sub-agent's state changed, keyed on the CHILD's session id. Carries no
+   * state: the record on the server is the one that survives a restart, so the
+   * answer to either kind is to read the list again.
+   */
+  | { kind: 'subagent-changed' }
+  | { kind: 'subagent-settled' }
 
 export type AskOption = { label: string; description?: string }
 export type Ask = { id: string; question: string; options: AskOption[]; kind: string | null }
@@ -29,7 +36,6 @@ export type ListsFrame = {
   type: 'lists'
   tabs: unknown[]
   recentSessions: (Obj & { id: string })[]
-  archivedSessions: (Obj & { id: string })[]
   tabSessions: (Obj & { id: string })[]
   /** Sessions with a turn under way, waiting for a person or not. */
   workingSessionIds: string[]
@@ -54,6 +60,11 @@ export type Frame =
    */
   | { type: 'hello'; serverStartedAt: string; bootId: string | null; features?: string[] }
   | { type: 'heartbeat' }
+  /**
+   * A connect-time liveness/status frame. It is not a full snapshot: the
+   * lists are loaded over REST, so this must not replace them.
+   */
+  | { type: 'lists-status' }
   | ListsFrame
   | ({ type: 'activity'; sessionId: string; activity: Activity } & Seq)
   | ({ type: 'entry'; sessionId: string; entry: WireEntry } & Seq)
@@ -83,7 +94,7 @@ export type Frame =
       totalCount: number | null
       requestBefore: string | null
     }
-  | { type: 'changed'; what: 'agent-defs' | 'skills' | 'repos' | 'access' | 'schedules' | 'attachments' | 'channels' | 'secrets' | 'providers' | 'machines' }
+  | { type: 'changed'; what: 'agent-defs' | 'skills' | 'repos' | 'access' | 'schedules' | 'attachments' | 'context' | 'channels' | 'secrets' | 'providers' | 'machines' }
   | { type: 'overflow' }
   | HealthFrame
   | { type: 'error'; code: string | null; message: string }
@@ -156,6 +167,8 @@ function decodeFrameValue(v: Obj): Decoded<Frame> {
       return ok({ type: 'changed', what: 'channels' })
     case 'attachments-changed':
       return ok({ type: 'changed', what: 'attachments' })
+    case 'context-changed':
+      return ok({ type: 'changed', what: 'context' })
     case 'schedules-changed':
       return ok({ type: 'changed', what: 'schedules' })
     case 'access-changed':
@@ -280,6 +293,9 @@ function decodeActivity(a: unknown): Activity | null {
       if (state !== 'starting' && state !== 'running' && state !== 'stopping' && state !== 'ended') return null
       return { kind: a.kind, turnId, state, outcome }
     }
+    case 'subagent-changed':
+    case 'subagent-settled':
+      return { kind: a.kind }
     case 'needs-you': {
       const { questions, approvals } = a
       return typeof questions === 'number' && typeof approvals === 'number' ? { kind: a.kind, questions, approvals } : null
@@ -309,21 +325,23 @@ function decodeAsk(a: unknown): Ask | null {
   return { id: a.id, question: a.question, options, kind }
 }
 
-function decodeLists(v: Obj): Decoded<ListsFrame> {
+function decodeLists(v: Obj): Decoded<Frame> {
+  // The connect-time frame carries status ids only; the full lists are
+  // loaded over REST and must not be replaced with empty arrays here.
+  if (v.partial === true) return ok({ type: 'lists-status' })
   const sessions = (x: unknown): (Obj & { id: string })[] | null =>
     Array.isArray(x) && x.every((s) => isObj(s) && isNonEmptyString(s.id)) ? (x as (Obj & { id: string })[]) : null
   const recentSessions = sessions(v.recentSessions)
-  const archivedSessions = sessions(v.archivedSessions)
   const tabSessions = sessions(v.tabSessions)
   const working = v.workingSessionIds ?? []
   const failed = v.failedSessionIds ?? []
   const needsYou = v.needsYouSessionIds ?? []
-  if (!Array.isArray(v.tabs) || !recentSessions || !archivedSessions || !tabSessions) return fail('lists')
+  if (!Array.isArray(v.tabs) || !recentSessions || !tabSessions) return fail('lists')
   if (!isStrings(working)) return fail('lists working')
   if (!isStrings(failed)) return fail('lists failed')
   if (!isStrings(needsYou)) return fail('lists needs you')
   return ok({
-    type: 'lists', tabs: v.tabs, recentSessions, archivedSessions, tabSessions,
+    type: 'lists', tabs: v.tabs, recentSessions, tabSessions,
     workingSessionIds: working, failedSessionIds: failed, needsYouSessionIds: needsYou,
   })
 }

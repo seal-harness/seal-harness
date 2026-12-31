@@ -77,16 +77,24 @@ export function stillOpen(open: boolean, before: number, now: number): boolean {
 }
 
 /**
- * The one character a chat channel (Telegram, Signal) uses for the tab at
- * `index`: 0-9, then a-z, as the gateway numbers its 36 tab slots. Null for
- * an index outside them.
+ * The id a chat channel (Telegram, Signal) uses for the tab at `index`: one
+ * character `0-9a-z` for the first 36 (as the gateway numbers its tab slots),
+ * then two characters of which at least one is a digit — `10`..`z9` — so a
+ * tab id can never be mistaken for a `/command`. Null for an index outside
+ * the addressable range (0..655).
  */
 export function tabChar(index: number): string | null {
-  if (!Number.isInteger(index) || index < 0 || index > 35) return null
-  return index < 10 ? String(index) : String.fromCharCode(97 + index - 10)
+  if (!Number.isInteger(index) || index < 0 || index > 655) return null
+  const alphabet = '0123456789abcdefghijklmnopqrstuvwxyz'
+  if (index < 36) return alphabet[index]!
+  const m = index - 36
+  // First character a digit (36 choices of second), else the second one a
+  // digit (10 choices, first is one of 26 letters). Mirrors tabIndexToText.
+  const [a, b] = m < 360 ? [Math.floor(m / 36), m % 36] : [10 + Math.floor((m - 360) / 10), (m - 360) % 10]
+  return alphabet[a]! + alphabet[b]!
 }
 
-/** What a chat message starts with to go to this tab: `/3`. */
+/** What a chat message starts with to go to this tab: `/3`, `/1a`. */
 export function chatAddress(t: OpenTab): string | null {
   const c = tabChar(t.index)
   return c === null ? null : `/${c}`

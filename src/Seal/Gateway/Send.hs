@@ -37,6 +37,7 @@ module Seal.Gateway.Send
   , handleAskCancel
   , cancelSessionQuestions
   , webCallDispatcher
+  , sendSubagentAgain
   , mkWebTurnDeps
   , mkWebTurnDepsFor
   , mkHostKeyAdoptionWeb
@@ -74,6 +75,7 @@ import Network.HTTP.Client (Manager)
 import Network.HTTP.Types (mkStatus, statusCode)
 
 import Seal.Agent.Def.Types (AgentDef)
+import Seal.Agent.Injection (idleWakeText)
 import Seal.Agent.Runtime.Delegation (ChildProviderInfo)
 import Seal.Channels.Chat.RateLimit (StreamProgressConfig (..), shouldEdit)
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
@@ -88,9 +90,16 @@ import Seal.Command.Model (modelCommandSpecForSession, mkModelTranscriptWriter)
 import Seal.Command.Stop (stopCommandSpecForSession, mkStopTranscriptWriter)
 import Seal.Command.Spec (CommandAction (..), CommandName (..), CommandSpec (..), Registry, mkRegistry, registrySpecs)
 import Seal.Config.Paths (SealPaths, configFilePath, sessionLogPath)
+import Seal.Config.File
+  ( defaultRetrievalMaxScanBytes, loadRuntimeConfig, retrievalMaxScanBytes )
+import Seal.Types.Config (defaultConfig)
+import Seal.Types.Env (mkEnv)
+import Seal.Types.App (runApp)
+import Seal.ISA.Opcode (OpResult (..), localBackend, opRun)
 import Seal.Core.TurnEngine
   (TurnDeps (..), TurnAdapter (..), TurnFailureNotice,
-   TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend, shouldAutoTab)
+   TurnOutcome (..), runSessionTurn, runSessionTurnWithAttachments, sessionSkillBackend,
+   shouldAutoTab)
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.ISA.Ops.Session (SessionSendDeps (..))
 import Seal.Core.ChannelKind (ChannelKind (Agent), channelKindFromText)
@@ -105,12 +114,11 @@ import Seal.Handles.AskReply
   , deliverNextAnswerResolvedId, approvalScopeText, parseApprovalScope
   , cancelSessionAsks, pendingForSession, PendingQuestionInfo (..) )
 import Seal.Handles.Transcript (pendingCompletionCount)
-import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToChar)
+import Seal.Handles.Tab (TabKind (KindProvider), tabIndexToText)
 import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
 import Seal.Tabs (TabsHandle, ensureTabForSession, ensureTabUnlessClosed, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabRef (..), lookupByRef)
 import Seal.ISA.Ops.Repo (parseSetupRepoInput)
-import Seal.ISA.Opcode (OpResult (..))
 import Seal.Tools.Args (BranchName, branchNameText)
 import Seal.Providers.Class
   ( SomeProvider, ToolResultPart (..) )
@@ -150,7 +158,7 @@ import qualified Seal.Tools.Exec.HostKeyAdoption as HKA
 import Seal.Tools.Exec.HostKeyAdoption.Internal
   ( AdoptionState, HostKeyAdoptionConfig (..), newHostKeyAdoption )
 import Seal.Tools.Exec.Remote (RemoteRunner)
-import Seal.ISA.Ops.Agent (AgentWorkerBuilder)
+import Seal.ISA.Ops.Agent (AgentWorkerBuilder, agentStartOp)
 import Seal.Logging.Logger (SealLogger)
 import Seal.Logging.Exceptions (forkIOLogged, withExceptionLogging)
 import Seal.Vault.Commands (VaultRuntime (..))
@@ -581,8 +589,13 @@ wakeIdleSession deps sid = loop (0 :: Int)
                       -- the re-check, so a follow-up frame (this loop's
                       -- next iteration, or a concurrent wake) can acquire
                       -- it.
-                      _ <- runSessionTurn td adapter meta Nothing "."
-                             `finally` releaseWake (sdWakeMutex deps) sid
+                      -- [WU-5 DoD 3] The lists broadcast also happens inside
+                      -- the finally: the wake turn is where a session names
+                      -- itself, so subscribers must be told even when the
+                      -- synthetic turn throws.
+                      _ <- runSessionTurn td adapter meta Nothing idleWakeText
+                             `finally` (releaseWake (sdWakeMutex deps) sid
+                                        >> triggerBroadcast deps)
                       globalLogIO DebugS (ls ("[idle-diag] wakeIdleSession: synthetic turn completed for sid=" <> sessionIdText sid))
                       -- A completion that arrived during the synthetic turn
                       -- is still in the sidecar: the nested wake-up that
@@ -980,7 +993,7 @@ handleSendPlain deps tid mode sid mSrc t = do
 -- | Render the current tab for the web send endpoint: @<index>  <kind>  [label]@.
 renderWebTab :: Tab -> Text
 renderWebTab t =
-  T.singleton (tabIndexToChar (tIndex t)) <> "  " <> T.pack (show (tKind t))
+  tabIndexToText (tIndex t) <> "  " <> T.pack (show (tKind t))
     <> maybe "" ("  " <>) (tLabel t)
 
 -- | True for slash commands that own their tab lifecycle (@/tab ...@).
@@ -1077,6 +1090,43 @@ plainTurnAccepted deps tid meta mSrc mStops t attachments = do
   pure (case toError outcome of
           Just err -> Left err
           Nothing  -> Right ())
+
+-- | Start a NEW run of a sub-agent, with the same goal it was given.
+--
+-- Builds the spawn wiring exactly as a turn does ('runTurnBody': 'mkEnv' over
+-- 'defaultConfig', the config loaded from the provider's path, the same
+-- 'buildStartWiring' through the adapter). That is deliberate — a re-run must
+-- pass the same gate and be recorded the same way an agent-driven spawn is, so
+-- reaching it by a second construction would be a second set of rules.
+--
+-- The new run is an ordinary spawn of the PARENT session, so it lands under the
+-- parent the panel reads and appears there like any other child. It gets a
+-- fresh child session; the previous one is history and is not reused.
+sendSubagentAgain
+  :: SendDeps -> SessionId -> Text -> Text
+     -- ^ parent session, agent-def id, goal
+  -> IO (Either Text ())
+sendSubagentAgain deps parentSid agentId goal = do
+  mMeta <- loadSessionMeta (sdPaths deps) parentSid
+  case mMeta of
+    Nothing -> pure (Left "session not found")
+    Just meta -> sendWith meta
+  where
+    sendWith meta = do
+      td <- mkWebTurnDepsFor deps parentSid
+      caps <- webTurnCaps (sdBroker deps) (sdAskReply deps) parentSid Nothing
+      let adapter = mkWebTurnAdapter deps td caps
+      appEnv <- mkEnv (sdLogger deps) defaultConfig
+      eCfg <- loadRuntimeConfig (prConfigPath (sdProvider deps))
+      let operatorCeiling = either (const defaultRetrievalMaxScanBytes) retrievalMaxScanBytes eCfg
+          wiring = taStartWiring adapter (sdBackends deps) parentSid appEnv eCfg operatorCeiling meta
+      r <- runApp appEnv $ opRun (agentStartOp wiring) localBackend (object
+            [ "id" .= agentId
+            , "goal" .= goal
+            ])
+      pure $ if orIsError r
+        then Left (T.intercalate "\n" [ t | TrpText t <- orParts r ])
+        else Right ()
 
 -- | Run a slash command. The output is collected via a 'ChannelCaps' whose
 -- 'ccSend' appends to an MVar-backed list, then returned as the @response@.
@@ -1230,6 +1280,7 @@ webTurnCaps
 webTurnCaps mBroker store sid mTurnId = do
   accRef <- newIORef ("" :: Text)
   respRef <- newIORef LiveResponse { _liveResponse_id = Nothing, _liveResponse_rev = 0, _liveResponse_text = "" }
+  shownRef <- newIORef ("" :: Text)
   lastEditRef <- newIORef (Nothing :: Maybe UTCTime)
   lastLenRef <- newIORef (0 :: Int)
   let caps = def
@@ -1272,21 +1323,66 @@ webTurnCaps mBroker store sid mTurnId = do
                     , _liveReply_rev = _liveResponse_rev live, _liveReply_text = _liveResponse_text live }
                 broadcast broker (BeEntryUpdate sid (streamingEntryJson
                   (_liveResponse_text live) acc (_liveResponse_id live) mTurnId (_liveResponse_rev live)))
+                writeIORef shownRef (_liveResponse_text live)
                 writeIORef lastEditRef (Just now)
                 writeIORef lastLenRef (T.length acc)
         , ccResponseStart = do
             rid <- ("r_" <>) . harnessIdToText <$> newHarnessId
             writeIORef respRef LiveResponse { _liveResponse_id = Just rid, _liveResponse_rev = 0, _liveResponse_text = "" }
+            writeIORef shownRef ""
             for_ mBroker (`clearLiveReply` sid)
             pure (Map.fromList (("responseId", A.String rid) : [ ("turnId", A.String t) | Just t <- [mTurnId] ]))
+        , ccResponseRestart = do
+            -- A retried model call starts its text afresh. Drop what the
+            -- failed attempt streamed from this response's preview and from
+            -- the tail of the turn's text (earlier replies of the turn stay),
+            -- open the edit gate so the retry's first delta shows at once,
+            -- and tell subscribers the preview is empty again — the person
+            -- watching sees one answer, not the dead attempt's text followed
+            -- by the retry's. The response keeps its id: the transcript
+            -- records one entry for the call, under the id 'ccResponseStart'
+            -- returned.
+            r <- readIORef respRef
+            let dead = _liveResponse_text r
+            shown <- readIORef shownRef
+            writeIORef shownRef ""
+            acc <- atomicModifyIORef' accRef (\a ->
+              let a' = if dead `T.isSuffixOf` a then T.dropEnd (T.length dead) a else a
+              in (a', a'))
+            writeIORef respRef r { _liveResponse_text = "" }
+            writeIORef lastEditRef Nothing
+            writeIORef lastLenRef (T.length acc)
+            -- A frame showed the dead attempt's text: tell subscribers it is
+            -- gone. When nothing was shown there is nothing to undo.
+            unless (T.null shown) $ for_ mBroker $ \broker -> do
+              live <- atomicModifyIORef' respRef (\x ->
+                let x' = x { _liveResponse_rev = _liveResponse_rev x + 1 } in (x', x'))
+              for_ ((,) <$> _liveResponse_id live <*> mTurnId) $ \(rid, tid) ->
+                setLiveReply broker sid LiveReply
+                  { _liveReply_responseId = rid, _liveReply_turnId = Just tid
+                  , _liveReply_rev = _liveResponse_rev live, _liveReply_text = "" }
+              broadcast broker (BeEntryUpdate sid (streamingEntryJson
+                "" acc (_liveResponse_id live) mTurnId (_liveResponse_rev live)))
         , ccPrompt = \(AskPrompt q opts kind) -> do
-            let notify = announceAsk mBroker store sid q opts kind
+            askIdRef <- newIORef (Nothing :: Maybe AskId)
+            let notify qid = do
+                  writeIORef askIdRef (Just qid)
+                  announceAsk mBroker store sid q opts kind qid
                 reportNeedsYou = reportSessionAsks mBroker store sid
-            outcome <- (case kind of
+                cleanup = do
+                  mQid <- readIORef askIdRef
+                  for_ mQid $ \qid -> do
+                    _ <- cancelAsk store qid
+                    -- askHumanCore reaps the pending entry on exception before
+                    -- this handler runs, so cancelAsk can return False; dismiss
+                    -- the card unconditionally for the id we recorded.
+                    broadcastAskResolved mBroker sid qid "cancelled"
+            outcome <- ((case kind of
               AkGate -> askGate store sid q Nothing notify
               AkAskHuman -> do
                 r <- askHumanWithOptions store sid q opts notify
                 pure (fmap (AskReply ScopeOnce) r))
+              `onException` cleanup)
               `finally` reportNeedsYou
             pure $ case (kind, outcome) of
               (_, Right ar) -> arText ar

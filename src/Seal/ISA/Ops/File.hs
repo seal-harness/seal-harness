@@ -326,12 +326,17 @@ modeField v = case parseMaybe (withObject "in" (.:? "mode")) v :: Maybe (Maybe T
 filePatchOp :: WorkspaceRoot -> [Selectable] -> Opcode
 filePatchOp _root selectable = UntrustedOpcode
   { uoName = OpName "FILE_PATCH"
-  , uoDesc = "Apply a unified diff to a file (workspace-relative or absolute, atomic write). \
+  , uoDesc = "Apply a unified diff to one file (workspace-relative or absolute). \
              \Input fields are {path: string, patch: string} — the patch field is named \
              \'patch' (not 'diff'). The patch is a standard unified diff as @git diff@ \
              \would emit; both the long hunk header form (@@@ -1,2 +1,2 @@@) and the \
-             \short form (@@@ -1 +1 @@@, length 1 implied) are accepted. No shell is \
-             \invoked — the diff is parsed and applied in-process."
+             \short form (@@@ -1 +1 @@@, length 1 implied) are accepted. One file per \
+             \call: a patch with more than one @--- @ header is rejected. \
+             \Hunks are applied by the system @patch@ tool with fuzz disabled, so a \
+             \hunk whose context lines do not match FAILS and leaves the file \
+             \untouched — it is never applied at a guessed position. Whitespace-only \
+             \differences in context lines are tolerated. Re-read the file and send \
+             \exact context if a patch fails."
   , uoInSchema = filePatchSchema selectable
   , uoOutSchema = object []
   , uoAuthorize = \v ->

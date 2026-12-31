@@ -33,7 +33,6 @@ module Seal.Skills.Backend
   , tripleUnionSkillBackend
   , encodeSkill
   , decodeSkill
-  , listAgentSkillsDir
   , decodeAgentSkill
   , prefixWorkdirSkill
   , skillPath
@@ -685,24 +684,11 @@ deleteSkill dir repo sid0 = do
 -- agentskills.io format support
 ----------------------------------------------------------------------------
 
--- | Enumerate skills in agentskills.io directory format: each subdirectory
--- of the 'WorkdirFs' anchor contains a @SKILL.md@ file with YAML frontmatter
--- (@name@, @description@) + Markdown body. Returns one 'Maybe Skill' per
--- subdirectory ('Nothing' for malformed/missing @SKILL.md@). The skill id
--- is taken from the @name@ frontmatter field (which the spec requires to
--- match the parent directory name). The skill group is set to 'Nothing'
--- (agentskills.io has no group concept; the directory name IS the id).
-listAgentSkillsDir :: WorkdirFs -> IO [Maybe Skill]
-listAgentSkillsDir fs = do
-  subdirs <- listSubdirs fs
-  forM subdirs $ \subdir -> readAgentSkillAt fs subdir Nothing
-
 -- | Read a @\<dir\>\/SKILL.md@ agentskills.io skill relative to a
 -- 'WorkdirFs' anchor, decoding it and stamping 'skGroup' = @mGroup@ when
 -- the frontmatter omitted one (mirrors 'readAndStampGroup' for the native
 -- codec). Returns 'Nothing' when the subdirectory has no @SKILL.md@ or the
--- file fails to decode. Used by both the workdir scanner
--- ('listAgentSkillsDir') and the user-store auto-detection
+-- file fails to decode. Used by the user-store auto-detection
 -- ('listTopLevelAgentSkills' \/ 'listGroupedAgentSkills').
 readAgentSkillAt :: WorkdirFs -> Text -> Maybe Text -> IO (Maybe Skill)
 readAgentSkillAt fs dir mGroup = do

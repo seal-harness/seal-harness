@@ -108,3 +108,30 @@ describe('following and reading', () => {
     expect(c.mode()).toBe('following')
   })
 })
+
+describe('content that shrinks under the reader', () => {
+  it('a position the browser pulled up to a shorter end is not the reader, even with nothing prepared', () => {
+    const c = createScrollController({ mode: 'reading' })
+    // 500 above the end of a 5000px document, 4100 into a row that begins there.
+    c.record(layout(4100, [{ key: 'a', top: 4100, height: 200 }], 5000))
+    // The space standing in for the rows off the page was measured too tall, and
+    // correcting it halves the content. The row above the reader moves up by 2400,
+    // and the browser pulls the position up to the new end, 2200.
+    const shrank = layout(2200, [{ key: 'a', top: 1700, height: 200 }], 2600)
+    // The reader was 500 above the end and stays there: 1700, not the near-top the
+    // clamped position alone would give (2200 - 2400 = -200, i.e. the very top).
+    expect(c.settle(shrank)).toBe(1700)
+  })
+
+  it('a scroll away from the end is still the base when the content shrinks after it', () => {
+    const c = createScrollController({ mode: 'reading' })
+    // Reading well above the end, 1000 into a document 5000 tall, on a row at 900.
+    c.record(layout(1000, [{ key: 'a', top: 900, height: 200 }], 5000))
+    // The content shrinks to 2600 for the same reason, but the position is nowhere
+    // near the new end (2200), so it is the reader's own and is kept as the base.
+    const shrank = layout(1000, [{ key: 'a', top: 700, height: 200 }], 2600)
+    // The row above moved up by 200, so the reader's 1000 goes to 800 — not to the
+    // 4200 a base taken from the last settled position would give.
+    expect(c.settle(shrank)).toBe(800)
+  })
+})

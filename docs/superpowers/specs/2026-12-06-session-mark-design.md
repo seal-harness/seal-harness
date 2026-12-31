@@ -10,6 +10,11 @@ test plan covers what it claimed to. See the revision log for every finding.
 **Operator decision already taken**: the harness-row mark pill I had proposed is
 **dropped** — the baseline puts a mark label only on Recent rows, and the operator
 chose to stay exactly with it (§6.4).
+
+**Amended by the operator (2026-12-17)**: **On hold rows carry the control too**,
+with the same chevron and the same drop-down minus the **On hold** item (a row
+already there offers Done and Abandoned). The requirements baseline was amended
+in the same words. Everything else in this document stands.
 **Date**: 2026-12-06
 **Requirements baseline**: `docs/superpowers/requirements/2026-12-06-session-status-requirements.md`
 (frozen 2026-12-06 — read it first; this document does not restate it)
@@ -785,7 +790,9 @@ to the same place, the same URL, and one navigation behaviour**:
 `RailList` renders, in order:
 
 1. `Active tabs` (unchanged rules; rows carry the control)
-2. **`On hold`** — new, collapsible, expanded on first load, count in the heading
+2. **`On hold`** — new, collapsible, expanded on first load, count in the heading;
+   rows carry the same control, offering **Done** and **Abandoned** only (amended
+   by the operator, 2026-12-17: On hold is where the row already is)
 3. `Harnesses` (unchanged)
 4. **`Recent`** — the existing `Idle` group, **heading renamed only**
 5. `Archived` (unchanged, opened from the footer)
@@ -1103,7 +1110,10 @@ no other close path covers it).
 
 `ui/shell/SessionRail.test.tsx`
 - Headings are `Active tabs`, `On hold`, `Harnesses`, `Recent` in that order.
-- Only Active tabs rows have the control.
+- Active tabs and On hold rows have the control; Recent rows do not. The
+  On hold row's menu offers Done and Abandoned only.
+- Choosing Done on an On hold row moves it to Recent, focus included; a refused
+  mark returns it to On hold with the notice.
 - Choosing **Done** calls the route once with `done`, and the row is in Recent
   **before any server answer**.
 - A refused change returns the row to Active tabs **and shows the reason with Try

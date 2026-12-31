@@ -4,7 +4,7 @@
 -- IO an opcode can perform is the lifted 'UntrustedIO'/'CloneDeps' surface.
 -- NO 'MonadIO' — a bare 'liftIO'\/'IO' action in an opcode body typed
 -- @UIO OpResult@ won't compile. Constructed ONLY by 'mkLocalUIO'/
--- 'mkRemoteUIO'\/'mkUIOStub'; the constructor + 'unUIO' + 'runUIO' +
+-- 'mkUIOStub'; the constructor + 'unUIO' + 'runUIO' +
 -- 'UIOEnv' are unexported. 'runUIOWithEnv' is exported to the dispatcher +
 -- 'WorkdirFs' (NOT to opcode modules — W6 grep check).
 --
@@ -22,7 +22,6 @@ module Seal.Tools.Exec.UIO.Internal
   ( UIO (..)
   , UIOEnv (..)
   , mkLocalUIO
-  , mkRemoteUIO
   , mkUIOStub
   , runUIOWithEnv
   , mkTestUIOEnv
@@ -35,17 +34,15 @@ module Seal.Tools.Exec.UIO.Internal
   , uioProcessList
   , uioProcessKill
   , uioSearchFiles
-  , uioShellExecEnv
-  , uioShellExecGitEnv
   , uioBinExecEnv
   , uioBinExecGitEnv
   , uioLiftIO
   , uioUntrustedIO
+  , uioOutputSink
   , WriteMode (..)
   , UntrustedErr (..)
   , renderUntrustedErr
   , mkLocalUntrustedIO
-  , mkRemoteUntrustedIO
   , mkRemoteUntrustedIOStub
   ) where
 
@@ -62,21 +59,21 @@ import Seal.Tools.Exec.Machine
   ( MachineRouting, mkStaticRouting )
 import Seal.Text.LineFile (LineWindow)
 import Seal.Tools.Args (BinArg, BinName, SearchPattern, ShellCommand)
-import Seal.Tools.Exec.Remote (RemoteRunner)
-import Seal.Tools.Exec.Types (RemotePath, SshConfig)
+import Seal.Tools.Exec.Types (RemotePath)
+import Seal.Tools.OutputLog (OutputSink)
+import Seal.Tools.Exec.Capture (CaptureSpec, ExecOutput)
 import Seal.Tools.Exec.UntrustedIO
   ( UntrustedIO  -- the type only; record fields accessed via UIORec.*
   , WriteMode (..)
   , UntrustedErr (..)
   , renderUntrustedErr
   , mkLocalUntrustedIO
-  , mkRemoteUntrustedIO
   , mkRemoteUntrustedIOStub
   )
 import Seal.Tools.Exec.UntrustedIO qualified as UIORec
   ( uioReadFile, uioWriteFile, uioPatchFile, uioShellExec, uioBinExec
   , uioProcessList, uioProcessKill, uioSearchFiles
-  , uioShellExecEnv, uioShellExecGitEnv, uioBinExecEnv, uioBinExecGitEnv )
+  , uioBinExecEnv, uioBinExecGitEnv )
 
 -- | The restricted monad. Exposes 'Functor', 'Applicative', 'Monad' — and
 -- deliberately **no** 'MonadIO', no 'MonadReader', no 'MonadThrow', no
@@ -95,6 +92,7 @@ data UIOEnv = UIOEnv
   { uieUntrustedIO :: !UntrustedIO
   , uieCloneDeps   :: !CloneDeps
   , uieMachines    :: !MachineRouting
+  , uieOutputSink  :: !(Maybe OutputSink)
     -- ^ The per-call routing table. 'dispatch' resolves the target machine
     -- from the input and builds a per-call copy of this env with
     -- 'uieUntrustedIO' and 'uieCloneDeps' swapped (design §6.2) — so no
@@ -137,7 +135,7 @@ testSessionName =
 -- tests needing two or more machines build routing with 'mkMachineRouting' +
 -- 'seedRouting' and pass it here, so a call naming another machine resolves.
 mkTestUIOEnvWith :: UntrustedIO -> CloneDeps -> MachineRouting -> UIOEnv
-mkTestUIOEnvWith = UIOEnv
+mkTestUIOEnvWith u d r = UIOEnv u d r Nothing
 
 -- ---------------------------------------------------------------------------
 -- Smart constructors (the only way to obtain a 'UIO' execution context)
@@ -149,24 +147,14 @@ mkTestUIOEnvWith = UIOEnv
 mkLocalUIO :: WorkspaceRoot -> CloneDeps -> UIO a -> IO a
 mkLocalUIO wsRoot cloneDeps action =
   let uio = mkLocalUntrustedIO wsRoot
-      env = UIOEnv uio cloneDeps (singletonRoutingFor uio cloneDeps)
-  in runUIOWithEnv env action
-
--- | @mode=remote@: the workdir is a remote workspace path; 'UntrustedIO'
--- is remote (SSH via the 'RemoteRunner'). The runner is shared with
--- 'WorkdirFs' (§3.12, via 'runUIOWithEnv').
-mkRemoteUIO :: SshConfig -> RemoteRunner -> WorkspaceRoot -> CloneDeps
-            -> UIO a -> IO a
-mkRemoteUIO sshCfg runner _wsRoot cloneDeps action =
-  let uio = mkRemoteUntrustedIO sshCfg runner
-      env = UIOEnv uio cloneDeps (singletonRoutingFor uio cloneDeps)
+      env = UIOEnv uio cloneDeps (singletonRoutingFor uio cloneDeps) Nothing
   in runUIOWithEnv env action
 
 -- | Fail-closed: every operation returns 'Left'\/stub. For misconfigured
 -- or unreachable remotes; mirrors 'mkRemoteUntrustedIOStub'.
 mkUIOStub :: CloneDeps -> UIO a -> IO a
 mkUIOStub cloneDeps action =
-  let env = UIOEnv mkRemoteUntrustedIOStub cloneDeps (singletonRoutingFor mkRemoteUntrustedIOStub cloneDeps)
+  let env = UIOEnv mkRemoteUntrustedIOStub cloneDeps (singletonRoutingFor mkRemoteUntrustedIOStub cloneDeps) Nothing
   in runUIOWithEnv env action
 
 -- ---------------------------------------------------------------------------
@@ -198,69 +186,53 @@ uioShellExec :: ShellCommand -> Maybe RemotePath
              -> UIO (Either UntrustedErr Text)
 uioShellExec cmd mCwd = UIO $ do
   env <- ask
-  liftIO' (UIORec.uioShellExec (uieUntrustedIO env) cmd mCwd)
+  liftIO' (UIORec.uioShellExec (uieUntrustedIO env) (uieOutputSink env) cmd mCwd)
 
--- | Run a named binary (no shell, fixed argv) with an optional cwd.
-uioBinExec :: BinName -> [BinArg] -> Maybe RemotePath
-           -> UIO (Either UntrustedErr Text)
-uioBinExec bin bargs mCwd = UIO $ do
+-- | Run a named binary (no shell, fixed argv) with an optional cwd, capturing
+-- the streams the 'CaptureSpec' names.
+uioBinExec :: CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath
+           -> UIO (Either UntrustedErr ExecOutput)
+uioBinExec cs bin bargs mCwd = UIO $ do
   env <- ask
-  liftIO' (UIORec.uioBinExec (uieUntrustedIO env) bin bargs mCwd)
+  liftIO' (UIORec.uioBinExec (uieUntrustedIO env) (uieOutputSink env) cs bin bargs mCwd)
 
 -- | List processes on the untrusted plane (bounded output).
 uioProcessList :: UIO (Either UntrustedErr Text)
 uioProcessList = UIO $ do
   env <- ask
-  liftIO' (UIORec.uioProcessList (uieUntrustedIO env))
+  liftIO' (UIORec.uioProcessList (uieUntrustedIO env) (uieOutputSink env))
 
 -- | Kill a process by PID (validated positive integer) on the untrusted plane.
 uioProcessKill :: Int -> UIO (Either UntrustedErr ())
 uioProcessKill pid = UIO $ do
   env <- ask
-  liftIO' (UIORec.uioProcessKill (uieUntrustedIO env) pid)
+  liftIO' (UIORec.uioProcessKill (uieUntrustedIO env) (uieOutputSink env) pid)
 
 -- | Search workspace files for a pattern (@rg -n -- <pattern> <path>@).
 uioSearchFiles :: SearchPattern -> Maybe RemotePath -> Int
                -> UIO (Either UntrustedErr Text)
 uioSearchFiles pat mPath limit = UIO $ do
   env <- ask
-  liftIO' (UIORec.uioSearchFiles (uieUntrustedIO env) pat mPath limit)
-
--- | Like 'uioShellExec' but with env overrides MERGED over the inherited
--- environment (local arm) / @env VAR=val@-prefixed (remote arm). Used by
--- the git-credential opcodes.
-uioShellExecEnv :: [(String, String)] -> ShellCommand -> Maybe RemotePath
-                -> UIO (Either UntrustedErr Text)
-uioShellExecEnv extras cmd mCwd = UIO $ do
-  env <- ask
-  liftIO' (UIORec.uioShellExecEnv (uieUntrustedIO env) extras cmd mCwd)
-
--- | Like 'uioShellExecEnv' but with an optional @known_hosts@ content
--- payload for the REMOTE deploy-key path. Used by 'cloneWithCredential'
--- + 'runGitCommand' for deploy-key ops.
-uioShellExecGitEnv :: [(String, String)] -> Maybe ByteString -> ShellCommand
-                   -> Maybe RemotePath -> UIO (Either UntrustedErr Text)
-uioShellExecGitEnv extras mKnownHosts cmd mCwd = UIO $ do
-  env <- ask
-  liftIO' (UIORec.uioShellExecGitEnv (uieUntrustedIO env) extras mKnownHosts cmd mCwd)
+  liftIO' (UIORec.uioSearchFiles (uieUntrustedIO env) (uieOutputSink env) pat mPath limit)
 
 -- | Like 'uioBinExec' but with env overrides + an optional cwd. Used by
 -- the PAT clone path.
-uioBinExecEnv :: [(String, String)] -> BinName -> [BinArg] -> Maybe RemotePath
-              -> UIO (Either UntrustedErr Text)
-uioBinExecEnv extras bin bargs mCwd = UIO $ do
+uioBinExecEnv :: [(String, String)] -> CaptureSpec -> BinName -> [BinArg]
+              -> Maybe RemotePath -> UIO (Either UntrustedErr ExecOutput)
+uioBinExecEnv extras cs bin bargs mCwd = UIO $ do
   env <- ask
-  liftIO' (UIORec.uioBinExecEnv (uieUntrustedIO env) extras bin bargs mCwd)
+  liftIO' (UIORec.uioBinExecEnv (uieUntrustedIO env) (uieOutputSink env) extras cs bin bargs mCwd)
 
 -- | Like 'uioBinExecEnv' but with optional @known_hosts@ content for the
 -- REMOTE deploy-key path (mirrors 'uioShellExecGitEnv'). Used by BIN_EXEC
 -- when @binary == "git"@ and the cwd is inside a registered repo with a
 -- deploy-key credential.
-uioBinExecGitEnv :: [(String, String)] -> Maybe ByteString -> BinName -> [BinArg]
-                 -> Maybe RemotePath -> UIO (Either UntrustedErr Text)
-uioBinExecGitEnv extras mKnownHosts bin bargs mCwd = UIO $ do
+uioBinExecGitEnv :: [(String, String)] -> Maybe ByteString -> CaptureSpec
+                 -> BinName -> [BinArg] -> Maybe RemotePath
+                 -> UIO (Either UntrustedErr ExecOutput)
+uioBinExecGitEnv extras mKnownHosts cs bin bargs mCwd = UIO $ do
   env <- ask
-  liftIO' (UIORec.uioBinExecGitEnv (uieUntrustedIO env) extras mKnownHosts bin bargs mCwd)
+  liftIO' (UIORec.uioBinExecGitEnv (uieUntrustedIO env) (uieOutputSink env) extras mKnownHosts cs bin bargs mCwd)
 
 -- | Internal: lift an 'IO' action into the 'ReaderT' carrier. This is the
 -- ONE place 'liftIO' is used in this module — it is NOT exposed to opcode
@@ -288,3 +260,7 @@ uioLiftIO = UIO . liftIO'
 -- surface.
 uioUntrustedIO :: UIO UntrustedIO
 uioUntrustedIO = UIO $ asks uieUntrustedIO
+
+-- | The per-call output sink, if the dispatcher set one.
+uioOutputSink :: UIO (Maybe OutputSink)
+uioOutputSink = UIO $ asks uieOutputSink

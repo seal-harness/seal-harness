@@ -9,6 +9,7 @@ import { DoneStep } from './DoneStep'
 import { vaultClosed, type ConnectState, type RepoStepState } from '../../core/setup/flow'
 import type { ProviderCard } from '../../core/api/setup'
 import { FailCard, Frame, type RailStep } from './parts'
+import { MachineStep } from './MachineStep'
 import { ProviderStep } from './ProviderStep'
 import { RepositoryStep } from './RepositoryStep'
 import { providerName } from './providers'
@@ -61,6 +62,9 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
     repository: s.data.steps.find((st) => st.id === 'repository')?.status === 'ready'
       ? { hint: 'Set up' }
       : { hint: 'Not set up', tone: 'faint' as const },
+    machines: s.data.machine_count > 0
+      ? { hint: s.data.machine_count === 1 ? '1 machine' : `${s.data.machine_count} machines` }
+      : { hint: 'Not set up', tone: 'faint' as const },
   }
 
   // Finished steps can be opened again from the rail. Keyed by id, not by
@@ -68,6 +72,7 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
   const back = (rail: RailStep[]): RailStep[] => rail.map((r) => (r.state !== 'done' ? r
     : r.id === 'provider' ? { ...r, onOpen: flow.toProvider }
     : r.id === 'repository' ? { ...r, onOpen: flow.toRepository }
+    : r.id === 'machines' ? { ...r, onOpen: flow.toMachines }
     : r))
 
   switch (s.page) {
@@ -92,10 +97,18 @@ export function SetupGate({ isProtected, children }: { isProtected: boolean; chi
         state={s.repo} onAdd={(f) => void flow.addRepo(f)} onCheck={() => void flow.checkRepo()}
         onReplace={(t) => void flow.replaceToken(t)} onNext={flow.toDone} onSkip={flow.skipRepo} onAddAnother={flow.addAnother}
         onReopen={() => void flow.reopenForKey()} />
+    case 'machines':
+      return <MachineStep rail={setupRail('machines', done)} step={stepOf(s.data, 'machines')}
+        reach={s.data.reached_machines} allowLocalhost={s.data.allow_localhost}
+        recorded={s.data.local_execution_recorded} hardened={s.data.hardened_build}
+        busy={s.localBusy} failure={s.localFailure} defaultFailed={s.localDefaultFailed} choice={s.localChoice}
+        onRecord={(allow) => void flow.setLocalAllowed(allow)} onStage={flow.stageLocal}
+        onAdded={() => void flow.reload()} onContinue={flow.skipMachines} onSkip={flow.skipMachines}
+        onReopen={() => void flow.reopenForKey()} onReload={() => void flow.reload()} />
     case 'done':
       return <DoneStep rail={back(setupRail('done', done))} data={s.data} isProtected={isProtected} card={card} connect={s.connect}
         repos={s.repos}
-        onOpen={flow.enter} onCheckAgain={() => void flow.recheck()} onFixVault={flow.toVault} onFixProvider={flow.toProvider} onFixRepo={flow.toRepository}
+        onOpen={flow.enter} onCheckAgain={() => void flow.recheck()} onFixVault={flow.toVault} onFixProvider={flow.toProvider} onFixRepo={flow.toRepository} onFixMachines={flow.toMachines}
         onSend={async (text) => {
           const created = await newSession(ports)
           if (!created.ok) return created.error.message

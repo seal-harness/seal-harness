@@ -7,10 +7,10 @@ module Seal.Command.Tab
   , TabCloseNotifier
   , noTabCloseNotifier
   , terseGrammarSpec
+  , resolveTabName
   ) where
 
 import Data.Text (Text)
-import Data.Text qualified as T
 import Options.Applicative
 import System.Directory (doesFileExist)
 
@@ -21,10 +21,11 @@ import Seal.Command.Spec
 import Seal.Config.Paths (SealPaths, sessionMetaPath)
 import Seal.Core.Types (mkSessionId, sessionIdText)
 import Seal.Gateway.Transcript (firstUserMessageSnippet)
-import Seal.Handles.Tab (mkTabIndex, TabIndex, TabKind (..), tabIndexToChar)
+import Seal.Handles.Tab (mkTabIndex, TabIndex, TabKind (..), tabIndexToText)
 import Seal.Routing.Route (terseSynopsis)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (saveSessionMeta)
+import Seal.Session.Title (readOwnTitle)
 import Seal.Tabs (TabsHandle, insertTabH, removeTabH, renameTabH, focusTabH, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (..), tabCount)
 import Seal.Util.StrictIO (decodeFileStrict)
@@ -112,11 +113,13 @@ listCmd paths h = commandAction $ \caps -> do
 -- 1. The tab's user-set label ('tLabel').
 -- 2. The session's user-set description ('smDescription') — the web
 --    frontend's chat-header pencil.
--- 3. The first user message snippet (for session-backed tabs with no
---    label and no description).
+-- 3. The session's own title ('readOwnTitle') — the name the session chose
+--    for itself. The person's description always outranks it.
+-- 4. The first user message snippet (for session-backed tabs with no label,
+--    no description and no own title).
 --
 -- Returns 'Nothing' when no name is available (no label, no description,
--- no transcript, or a harness tab with no label).
+-- no own title, no transcript, or a harness tab with no label).
 resolveTabName :: SealPaths -> Tab -> IO (Maybe Text)
 resolveTabName paths t
   | Just label <- tLabel t = pure (Just label)
@@ -129,7 +132,11 @@ resolveTabName paths t
           mMeta <- decodeFileStrict mp :: IO (Maybe SessionMeta)
           case mMeta >>= smDescription of
             Just desc -> pure (Just desc)
-            Nothing   -> firstUserMessageSnippet paths sid
+            Nothing -> do
+              mOwn <- readOwnTitle paths sid
+              case mOwn of
+                Just title -> pure (Just title)
+                Nothing    -> firstUserMessageSnippet paths sid
   | otherwise = pure Nothing
 
 -- | The /tab new subcommand. The kind argument is informational (a provider
@@ -138,7 +145,7 @@ resolveTabName paths t
 --
 -- The tab is bound to a /real/ session. Ordering matters and mirrors the
 -- gateway's 'handleTabNew': mint an /unsaved/ 'SessionMeta', insert the tab,
--- and only then persist. A failed insert (full 36-slot list, or an I2
+-- and only then persist. A failed insert (full tab list, or an I2
 -- collision) therefore leaves no @session.json@ behind — an orphaned session
 -- would otherwise surface in Recent Sessions with no tab to back it.
 newCmd :: SealPaths -> TabsHandle -> IO SessionMeta -> Maybe Text -> CommandAction
@@ -149,7 +156,7 @@ newCmd paths h mint _mKind = commandAction $ \caps -> do
     Left e  -> ccSend caps ("tab new failed: " <> e)
     Right i -> do
       saveSessionMeta paths meta
-      ccSend caps ("tab " <> T.singleton (tabIndexToChar i) <> " created")
+      ccSend caps ("tab " <> tabIndexToText i <> " created")
 
 -- | The /tab close subcommand. Snapshots the tab's 'TabRef' before removing
 -- it so the close notifier can tell attached channels which tab was closed.
@@ -163,7 +170,7 @@ closeCmd h closeNotifier idx force = commandAction $ \caps -> do
       case r of
         Left e  -> if force then ccSend caps ("force close: " <> e) else ccSend caps ("close failed: " <> e)
         Right _ -> do
-          ccSend caps ("tab " <> T.singleton (tabIndexToChar i) <> " closed")
+          ccSend caps ("tab " <> tabIndexToText i <> " closed")
           maybe (pure ()) closeNotifier mRef
 
 -- | Look up the 'TabRef' at a tab index ('Nothing' if out of range).
@@ -187,7 +194,7 @@ focusCmd h idx = commandAction $ \caps -> do
       r <- focusTabH h i
       case r of
         Left e  -> ccSend caps ("focus failed: " <> e)
-        Right _ -> ccSend caps ("focused tab " <> T.singleton (tabIndexToChar i))
+        Right _ -> ccSend caps ("focused tab " <> tabIndexToText i)
 
 -- | The /tab resume subcommand.
 resumeCmd :: TabsHandle -> Text -> CommandAction
@@ -198,7 +205,7 @@ resumeCmd h sidText = commandAction $ \caps -> do
       r <- insertTabH h (BoundSession s) KindAi Nothing
       case r of
         Left e  -> ccSend caps ("resume failed: " <> e)
-        Right i -> ccSend caps ("tab " <> T.singleton (tabIndexToChar i) <> " resumed")
+        Right i -> ccSend caps ("tab " <> tabIndexToText i <> " resumed")
 
 -- | The /tab rename subcommand.
 renameCmd :: TabsHandle -> Int -> Text -> CommandAction
@@ -209,7 +216,7 @@ renameCmd h idx name = commandAction $ \caps -> do
       r <- renameTabH h i name
       case r of
         Left e  -> ccSend caps ("rename failed: " <> e)
-        Right _ -> ccSend caps ("tab " <> T.singleton (tabIndexToChar i) <> " renamed to " <> name)
+        Right _ -> ccSend caps ("tab " <> tabIndexToText i <> " renamed to " <> name)
 
 -- | One line per tab for /tab list. The display name (label, session
 -- description, or snippet) is resolved by 'resolveTabName' and passed as
@@ -217,7 +224,7 @@ renameCmd h idx name = commandAction $ \caps -> do
 -- names (e.g. @KindProvider@) carry no useful information for the user.
 renderTabLine :: Maybe Text -> Tab -> Text
 renderTabLine mName t =
-  T.singleton (tabIndexToChar (tIndex t)) <> "  "
+  tabIndexToText (tIndex t) <> "  "
     <> maybe "" ("  " <>) mName
     <> "  " <> refText (tRef t)
   where
@@ -232,7 +239,7 @@ kindArg :: Parser Text
 kindArg = strArgument (metavar "KIND" <> help "Tab kind (ai|provider|harness|shell|ssh|tmux)")
 
 tabIndexArg :: Parser Int
-tabIndexArg = argument auto (metavar "N" <> help "Tab index (0-35)")
+tabIndexArg = argument auto (metavar "N" <> help "Tab index (0-655; the terse form is also accepted via /N)")
 
 sessionArg :: Parser Text
 sessionArg = strArgument (metavar "SESSION_ID" <> help "Session id to resume")

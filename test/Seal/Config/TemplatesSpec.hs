@@ -27,10 +27,9 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
-import Language.Haskell.TH (litE, stringL)
-import Language.Haskell.TH qualified as TH (runIO)
+import Seal.TestHelpers.SourceTree qualified as SourceTree
 import System.Directory
-  ( createDirectoryIfMissing, doesFileExist, getCurrentDirectory, getFileSize )
+  ( createDirectoryIfMissing, doesFileExist, getFileSize )
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (fileMode, getFileStatus, intersectFileModes)
@@ -44,13 +43,15 @@ import Seal.Config.File
   , WorkdirConfig (..), defaultMaxModelRetries, defaultMaxTurns
   , defaultModelRetryBaseDelayMs, defaultRetrievalMaxScanBytes
   , defaultRuntimeConfig
-  , loadRuntimeConfig, maxTurnsConfig, onDemandSchemas
+  , loadRuntimeConfig, maxTurnsConfig, onDemandSchemas, outputTransform
+  , CompactionFileConfig (..), vccCompactionConfig
   , resolvedAutoloadSkill, resolvedAvailableAgents
   , resolvedAvailableSkills
   , retrievalMaxScanBytes, runtimeConfigCodec
   , toolTimeoutConfig )
 import Seal.Agent.Runtime.Delegation (fromFileConfig, resolveDelegationConfig)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Tools.OutputTransform (Processor (..), TransformConfig (..), defaultTransform)
 import Seal.Config.Migrate
   ( configHasLegacySecurityFields, migrateSecurityConfig )
 import Seal.Config.Paths
@@ -97,7 +98,8 @@ spec = describe "Seal.Config.Templates" $ do
       $ \(label, path, embedded) ->
           it ("matches " <> path) $
             withSystemTempDirectory "seal-templates" $ \_ -> do
-              onDisk <- TIO.readFile (buildRoot </> path)
+              root <- SourceTree.sourceRootFor "Seal.Config.Templates"
+              onDisk <- TIO.readFile (root </> path)
               if onDisk == embedded
                 then pure ()
                 else expectationFailure
@@ -174,11 +176,13 @@ spec = describe "Seal.Config.Templates" $ do
       maxTurnsConfig tpl `shouldBe` maxTurnsConfig absent
       maxTurnsConfig tpl `shouldBe` defaultMaxTurns
       toolTimeoutConfig tpl `shouldBe` defaultToolTimeoutConfig
+      outputTransform tpl `shouldBe` defaultTransform
       retrievalMaxScanBytes tpl `shouldBe` defaultRetrievalMaxScanBytes
       onDemandSchemas tpl `shouldBe` onDemandSchemas absent
       resolvedAutoloadSkill tpl `shouldBe` resolvedAutoloadSkill absent
       resolvedAvailableSkills tpl `shouldBe` resolvedAvailableSkills absent
       resolvedAvailableAgents tpl `shouldBe` resolvedAvailableAgents absent
+      vccCompactionConfig tpl `shouldBe` vccCompactionConfig absent
 
     it "agrees on the delegation tuple" $ withDecodedTemplate $ \tpl ->
       resolveDelegationConfig (fromFileConfig (rcDelegation tpl))
@@ -329,7 +333,7 @@ sampleRuntimeConfig = RuntimeConfig
   , rcDefaultModel    = Just "claude-opus-4-8"
   , rcDefaultAgent    = Just "sample-agent"
   , rcProviders       = Map.fromList
-      [("sample", ProviderConfig (Just "sample-model") (Just "https://example.com") (Just ["sample-model", "sample-model-2"]))]
+      [("sample", ProviderConfig (Just "sample-model") (Just "https://example.com") (Just ["sample-model", "sample-model-2"]) Nothing)]
   , rcRetrieval       = Just (RetrievalConfig (Just 1024))
   , rcSignal          = Just (SignalConfig (Just "+15551230000") (Just 1998)
                                (AllowOnly (Set.singleton "+15551230001")))
@@ -337,6 +341,8 @@ sampleRuntimeConfig = RuntimeConfig
                                (AllowOnly (Set.singleton "12345")))
   , rcChannels        = Map.empty
   , rcAttachments     = Just (AttachmentsFileConfig (Just 200) (Just 20) (Just 10))
+  , rcContext         = Nothing
+  , rcCompaction      = Just (CompactionFileConfig (Just True) (Just 2) (Just False) (Just ["gh"]))
   , rcDebugSessionTranscript = Just True
   , rcDebugModelResponses    = Just True
   , rcMaxModelRetries        = Just 3
@@ -354,6 +360,7 @@ sampleRuntimeConfig = RuntimeConfig
   , rcSkills          = Just (SkillsConfig (Just "seal-usage") (Just True))
   , rcAgent           = Just (AgentConfig (Just True))
   , rcMaxTurns        = Just 90
+  , rcToolOutput      = Just (TransformConfig [PCommand ["sample-cmd"]])
   , rcToolTimeout     = Just (ToolTimeoutFileConfig (Just 120) (Just 600) (Just 3)
                                (Just 2000000) (Just 2.0) (Just 5000000)
                                (Just 50000) (Just 100000))
@@ -369,7 +376,7 @@ sampleSecurityConfig = SecurityConfig
   , scVaultIdentity  = Just "/identity.txt"
   , scVaultUnlock    = Just "startup"
   , scVaultKeyType   = Just "x25519"
-  , scUntrustedExec  = Just (UntrustedExecFileConfig False)
+  , scUntrustedExec  = Just (UntrustedExecFileConfig False False)
   , scAccessControl  = Just (AccessControlFileConfig (Just "passkey")
                                (Just "https://seal.example.com")
                                (Just "seal.example.com"))
@@ -402,11 +409,6 @@ serveSource, tuiSource, accessControlSource :: Text
 serveSource = TE.decodeUtf8 $(embedFile "src/Seal/Command/Serve.hs")
 tuiSource = TE.decodeUtf8 $(embedFile "src/Seal/Tui.hs")
 accessControlSource = TE.decodeUtf8 $(embedFile "src/Seal/Command/AccessControl.hs")
-
--- | The package root at compile time. Embedding it keeps the staleness checks
--- independent of the test process's working directory (other specs move it).
-buildRoot :: FilePath
-buildRoot = $((litE . stringL) =<< TH.runIO getCurrentDirectory)
 
 -- | Key names of the template's /active/ assignment lines: not a comment, not
 -- a table header.

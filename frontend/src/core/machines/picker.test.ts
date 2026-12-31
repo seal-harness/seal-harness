@@ -18,7 +18,18 @@ it('sends a chosen machine only while it can still be chosen', () => {
   expect(chosenMachine(p, 'builder')).toBe('builder')
   expect(chosenMachine(p, null)).toBeNull()
   expect(chosenMachine(p, 'gone')).toBeNull()
-  expect(chosenMachine(machinePicker(list([m('builder')])), 'builder')).toBeNull()
+})
+
+it('names and sends the only usable machine when the picker is hidden', () => {
+  // With allow_localhost = false and one remote machine, the picker has no
+  // choice to offer. Sending nothing left the session with no machine
+  // (NoMachineSelected), so the sole machine has to be used.
+  const p = machinePicker(list([m('builder')]))
+  expect(p.shown).toBe(false)
+  expect(p.defaultName).toBe('builder')
+  expect(chosenMachine(p, null)).toBe('builder')
+  expect(chosenMachine(machinePicker(list([])), null)).toBeNull()
+  expect(chosenMachine(machinePicker(list([m('local')])), null)).toBe('local')
 })
 
 it('names local as the default when none is stored and local can be used', () => {

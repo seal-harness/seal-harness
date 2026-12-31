@@ -16,6 +16,7 @@ import Seal.Core.Types (ModelId, OpName, SessionId)
 import Seal.Handles.AskReply (ApprovalCache)
 import Seal.Handles.Transcript (IndexedTranscriptHandle (..))
 import Seal.Agent.StreamTimeout (StreamTimeoutConfig)
+import Seal.Agent.VccCompaction (VccConfig)
 import Seal.ISA.Opcode (BackendExec, localBackend)
 import Seal.ISA.Registry (Registry)
 import Seal.ISA.RepeatDetect (RepeatTrack)
@@ -24,6 +25,8 @@ import Seal.Security.Policy (AutonomyLevel)
 import Seal.Tools.Exec.Abort (AbortFlag)
 import Seal.Tools.Exec.UIO.Internal (UIOEnv)
 import Seal.Tools.Timeout (ToolTimeoutConfig)
+import Seal.Tools.OutputLog (OutputLogDir)
+import Seal.Tools.OutputTransform (TransformConfig)
 
 data AgentEnv = AgentEnv
   { aeProvider :: SomeProvider
@@ -68,6 +71,11 @@ data AgentEnv = AgentEnv
     -- never dispatched). Looked up per turn from the process-lifetime
     -- 'Seal.ISA.RepeatDetect.SessionRepeatRegistry' (same journey as
     -- 'aeAbortFlag'), so the window survives across turns.
+  , aeOutputLogDir :: Maybe OutputLogDir
+    -- ^ The session's tool-output directory, or 'Nothing' when output logging
+    -- is disabled (tests / direct env construction).
+  , aeOutputTransform :: TransformConfig
+    -- ^ The operator-configured transform chain applied to logged output.
   , aeToolTimeout :: ToolTimeoutConfig
     -- ^ The per-call timeout/retry config (default 120s, max 600s, 3
     -- retries, 2s base delay, 2.0 backoff, 50KB output cap). Loaded from
@@ -196,6 +204,9 @@ data AgentEnv = AgentEnv
     -- @OPCODE_LIST@ opcodes so the model can fetch full schemas on demand.
     -- 'False' (the default) sends full schemas inline, matching the
     -- pre-flag behavior.
+  , aeVccCompaction :: Maybe VccConfig
+    -- ^ 'Just' enables deterministic VCC compaction in the loop (the config
+    -- setting is off by default; 'Nothing' keeps the LLM checkpoint path).
   , aeLogPath :: Maybe FilePath
     -- ^ When 'Just', turn lifecycle events (start/end/duration) and failures
     -- (exceptions, provider errors) are appended to this per-session log file
@@ -229,6 +240,7 @@ data TurnEnv = TurnEnv
   , teApprovals     :: ApprovalCache
   , teOnEntry       :: IO ()
   , teOnDemand      :: Bool
+  , teVccCompaction :: Maybe VccConfig
   , teLogPath       :: Maybe FilePath
   , teMaxTurns      :: Int
   , teOnUserMessage :: Maybe (IO ())
@@ -249,6 +261,8 @@ data TurnEnv = TurnEnv
     -- process-lifetime registry by 'SessionId' each turn (mirrors
     -- 'teAbortFlag'), so identical session reads across turns count
     -- against the same window.
+  , teOutputLogDir  :: Maybe OutputLogDir
+  , teOutputTransform :: TransformConfig
   , teToolTimeout   :: ToolTimeoutConfig
   , teStreamTimeout :: StreamTimeoutConfig
     -- ^ The provider-stream watchdog windows (see 'aeStreamTimeout').
@@ -288,9 +302,12 @@ mkSessionAgentEnv te = AgentEnv
   , aeOnToolCall = teOnToolCall te
   , aeOnTextDelta = teOnTextDelta te
   , aeOnDemandSchemas = teOnDemand te
+  , aeVccCompaction = teVccCompaction te
   , aeLogPath    = teLogPath te
   , aeAbortFlag  = teAbortFlag te
   , aeRepeatTrack = teRepeatTrack te
+  , aeOutputLogDir = teOutputLogDir te
+  , aeOutputTransform = teOutputTransform te
   , aeToolTimeout = teToolTimeout te
   , aeStreamTimeout = teStreamTimeout te
   }

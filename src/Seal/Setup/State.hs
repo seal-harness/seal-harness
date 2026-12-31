@@ -22,6 +22,7 @@ module Seal.Setup.State
   ( StepStatus (..)
   , SetupStep (..)
   , ProviderCard (..)
+  , LocalExecution (..)
   , SetupState (..)
   , SetupInputs (..)
   , emptySetupInputs
@@ -100,10 +101,26 @@ data ProviderCard = ProviderCard
     -- ^ The address configured for this provider, when one is.
   } deriving stock (Eq, Show)
 
+-- | The one-time local-execution record, as the wizard shows it.
+data LocalExecution = LocalExecution
+  { leRecorded :: Bool
+    -- ^ The marker @local_execution_recorded@ is on disk: the choice was made
+    -- once and the route refuses to change it again.
+  , leAllow    :: Bool
+    -- ^ @allow_localhost@ in force now (True when the section is absent).
+  } deriving stock (Eq, Show)
+
 data SetupState = SetupState
   { ssRequiredComplete :: Bool
   , ssSteps            :: [SetupStep]
   , ssProviders        :: [ProviderCard]
+  , ssMachineCount     :: Int
+    -- ^ Machines registered in @machines.toml@ (never counting @local@).
+  , ssReachedMachines  :: Int
+    -- ^ Machines a Test connection actually reached ('reachedMachines').
+  , ssMachinesUnreadable :: Bool
+  , ssLocalExecution   :: LocalExecution
+  , ssHardenedBuild    :: Bool
   } deriving stock (Eq, Show)
 
 -- | Everything 'deriveSetupState' needs, as values.
@@ -151,6 +168,20 @@ data SetupInputs = SetupInputs
     -- IO failure — so the step says "cannot be read" rather than falsely
     -- saying "none yet". A flag, not a summary: a toml parse error can embed a
     -- source line, and the advice is the same either way.
+  , siMachineCount :: Int
+    -- ^ Machines registered in @machines.toml@ (never counting the implicit
+    -- @local@). The step's Ready/Pending and the completion row count this.
+  , siReachedMachines :: Int
+    -- ^ Machines a Test connection reached ('reachedMachines'). The only fact
+    -- that lets the local-execution choice be turned off.
+  , siMachinesUnreadable :: Bool
+    -- ^ @machines.toml@ could not be decoded.
+  , siLocalExecutionRecorded :: Bool
+    -- ^ The marker in @security.toml@: the choice was recorded once.
+  , siAllowLocalhost :: Bool
+    -- ^ @allow_localhost@ in force now.
+  , siHardenedBuild :: Bool
+    -- ^ @-f remote-only-untrusted@: no local executor exists.
   }
 
 -- | An "empty install": no config files on disk, no handle, no vault, no
@@ -167,6 +198,12 @@ emptySetupInputs paths = SetupInputs
   , siKeyOpensVault = Nothing
   , siRepoCount = 0
   , siRepoProblem = False
+  , siMachineCount = 0
+  , siReachedMachines = 0
+  , siMachinesUnreadable = False
+  , siLocalExecutionRecorded = False
+  , siAllowLocalhost = True
+  , siHardenedBuild = False
   , siConfiguredProviders = pure []
   , siOllamaReadiness = RdPending
   , siHome = takeDirectory (spHome paths)
@@ -180,11 +217,21 @@ deriveSetupState inputs = do
   let readiness = siOllamaReadiness inputs
       provider = classifyProvider inputs configured readiness
       repository = classifyRepository inputs
-      steps = [vault, provider, repository]
+      machines = classifyMachines inputs
+      -- The wizard's order: the machine step is the fourth page, the
+      -- repository the fifth (both optional, so neither gates completion).
+      steps = [vault, provider, machines, repository]
   pure SetupState
     { ssRequiredComplete = all isSatisfied steps
     , ssSteps = steps
     , ssProviders = providerCards inputs configured readiness
+    , ssMachineCount = siMachineCount inputs
+    , ssReachedMachines = siReachedMachines inputs
+    , ssMachinesUnreadable = siMachinesUnreadable inputs
+    , ssLocalExecution = LocalExecution
+        { leRecorded = siLocalExecutionRecorded inputs
+        , leAllow = siAllowLocalhost inputs }
+    , ssHardenedBuild = siHardenedBuild inputs
     }
   where
     -- A future non-required step (chat channels) must not be able to block the
@@ -435,13 +482,48 @@ classifyRepository inputs
       SetupStep repositoryStepId False status code (Just detail)
 
 -- ---------------------------------------------------------------------------
+-- Machines step (optional — design §2.1)
+-- ---------------------------------------------------------------------------
+
+-- | The optional machine step. Never 'stRequired': it can never gate the
+-- wizard. M1/M2 count REGISTERED machines, matching the repository row; the
+-- "reached" count is a separate fact the page uses for the local-execution
+-- choice and the completion row reports both.
+--
+-- Order matters: an unreadable file is reported before the count.
+classifyMachines :: SetupInputs -> SetupStep
+classifyMachines inputs
+  | siMachinesUnreadable inputs =
+      machineStep StepBlocked "machines_unreadable"
+        "Seal could not read its list of machines. Fix it in a terminal: edit \
+        \~/.seal/machines.toml. Optional: press Not now to finish setup."
+        ["recheck"]
+  | siMachineCount inputs > 0 =
+      machineStep StepReady "machines_set_up" "Set up." []
+  | otherwise =
+      machineStep StepPending "no_machines"
+        "Optional: add a remote machine for sessions to run on. You can do \
+        \this later in Settings."
+        ["configure"]
+  where
+    machineStep status code detail actions = SetupStep
+      { stId       = machineStepId
+      , stRequired = False
+      , stStatus   = status
+      , stCode     = code
+      , stDetail   = Just detail
+      , stActions  = actions
+      }
+
+-- ---------------------------------------------------------------------------
 -- Constructors
 -- ---------------------------------------------------------------------------
 
-vaultStepId, providerStepId, repositoryStepId :: Text
+vaultStepId, providerStepId, repositoryStepId, machineStepId :: Text
 vaultStepId = "vault"
 providerStepId = "provider"
 repositoryStepId = "repository"
+machineStepId = "machines"
 
 readyVault :: Text -> Text -> SetupStep
 readyVault code detail = SetupStep vaultStepId True StepReady code (Just detail) []

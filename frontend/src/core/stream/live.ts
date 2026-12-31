@@ -49,6 +49,7 @@
 import type { Ports } from '../ports'
 import { createFrameStore, createStore, type Store, type WritableStore } from '../store'
 import { createStreamSocket, type ConnState, type SocketOptions } from '../connection/socket'
+import { createLogSink, type LogLevel, type LogSend, type LogSink } from '../connection/log'
 import { getTurnRunning } from '../api/sessions'
 import { PREVIEW_BYTES, getTranscript, getWholeTranscript } from '../transcript/load'
 import { focusMessage, type Frame } from '../wire/stream'
@@ -103,8 +104,16 @@ export function createLiveConnection(
   ports: Ports,
   url: string,
   options: Partial<SocketOptions> = {},
+  /** Joins this page's lines into one request per window; the page makes the request. */
+  logSend: LogSend | null = ports.log === undefined ? null : (level, msg) => ports.log?.(level, msg),
 ): LiveConnection {
-  const socket = createStreamSocket(ports, url, options)
+  // One sink for this page, shared with the socket, so a burst that spans
+  // both leaves as a single request.
+  const sink: LogSink | null = logSend === null ? null : createLogSink({ clock: ports.clock, send: logSend })
+  const socket = createStreamSocket(ports, url, options, sink)
+  const say = (level: LogLevel, msg: string) => {
+    sink?.log(level, `[web] live ${msg}`)
+  }
   const sessions = new Map<string, SessionStore>()
   const catchingUp = createStore(false)
   const features = createStore<readonly string[] | null>(null)
@@ -143,6 +152,9 @@ export function createLiveConnection(
     if (!page.ok) return page
     const tail = { ok: true as const, value: page.value.entries }
     if (from === undefined || !page.value.more || tail.value.some((e) => e.id === from)) return tail
+    // The newest page does not reach the anchor: this reads the whole
+    // transcript, the expensive path that the reconnect storm multiplies.
+    say('info', `catchup loading WHOLE transcript session=${id} anchor=${from}`)
     const whole = await getWholeTranscript(ports, id, previews)
     if (!whole.ok) return whole
     const at = whole.value.findIndex((e) => e.id === from)
@@ -158,6 +170,7 @@ export function createLiveConnection(
   /** Loads what the stream missed for `id`, once; a gap seen while loading adds nothing. */
   const reloadGap = (id: string, from: string | undefined) => {
     if (storeFor(id).working().gap === 'loading') return
+    say('info', `catchup start session=${id} from=${from ?? 'none'}`)
     gapFrom.set(id, from)
     setGap(id, 'loading')
     catchUpFns.forEach((fn) => fn(id))
@@ -166,6 +179,7 @@ export function createLiveConnection(
       if (r.ok) update(s, addEntries(s.working(), r.value))
       // No turn runs, so nothing is being written: a reply left over from before is done.
       if (running === false && s.working().live !== null) update(s, { ...s.working(), live: null })
+      say('info', `catchup done session=${id} ok=${r.ok} entries=${r.ok ? r.value.length : 0} running=${String(running)}`)
       setGap(id, r.ok ? 'none' : 'failed')
     })
   }
@@ -201,7 +215,9 @@ export function createLiveConnection(
     const position = focused.seq !== null && bootId !== null ? { bootId, afterSeq: focused.seq }
       : since === undefined ? { bootId, afterSeq: 0 }
       : undefined
-    if (!socket.send(focusMessage(focused.id, since, position, previews ? PREVIEW_BYTES : undefined))) return
+    const sent = socket.send(focusMessage(focused.id, since, position, previews ? PREVIEW_BYTES : undefined))
+    say('info', `focus ${sent ? 'sent' : 'NOT sent'} session=${focused.id} since=${since ?? 'none'} position=${position ? `afterSeq=${position.afterSeq}` : 'none'}`)
+    if (!sent) return
     focusPreviewed = previews
     focused.anchor = since
     focused.caughtUp = false
@@ -217,9 +233,11 @@ export function createLiveConnection(
         bootId = frame.bootId
         f.seq = frame.seq
         f.settling = 'none'
+        say('info', `sync session=${f.id} seq=${frame.seq} resync=${frame.resync}`)
         if (frame.resync) catchUp(f)
         return
       case 'replay-end':
+        say('info', `replay-end session=${f.id} resync=${frame.resync}`)
         if (frame.resync) catchUp(f)
         if (f.settling === 'replay') {
           // Everything before this was replayed from disk; numbers count from the next event.
@@ -233,7 +251,10 @@ export function createLiveConnection(
       f.seq = Math.max(f.seq ?? 0, frame.seq)
       return
     }
-    if (frame.seq > f.seq + 1) reloadGap(f.id, lastEntryId(storeFor(f.id).working()))
+    if (frame.seq > f.seq + 1) {
+      say('info', `seq gap session=${f.id} had=${f.seq} got=${frame.seq}`)
+      reloadGap(f.id, lastEntryId(storeFor(f.id).working()))
+    }
     if (frame.seq > f.seq) f.seq = frame.seq
   }
 
@@ -254,6 +275,7 @@ export function createLiveConnection(
         focusPreviewed = true
       }
       const restarted = bootId !== null && f.bootId !== null && f.bootId !== bootId
+      say('info', `hello bootId=${f.bootId ?? 'none'} features=${(f.features ?? []).join(',')} restarted=${restarted}`)
       if (f.bootId !== null) bootId = f.bootId
       if (restarted && focused) {
         focused.seq = null

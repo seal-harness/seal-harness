@@ -10,6 +10,7 @@
  */
 
 import { createContext, useContext, type CSSProperties, type ReactNode } from 'react'
+import { filesPageHref } from '../../core/markdown/fileLink'
 import { sanitizeHref, type MdAlign, type MdBlock, type MdInline } from '../../core/markdown/parse'
 
 export type MdLinks = 'live' | 'inert'
@@ -18,8 +19,10 @@ export const MarkdownLinks = createContext<MdLinks>('live')
 function Link({ href, children }: { href: string; children: ReactNode }) {
   const links = useContext(MarkdownLinks)
   const safe = links === 'live' ? sanitizeHref(href, window.location.origin) : null
-  if (safe !== null) {
-    return <a href={safe} target="_blank" rel="noopener noreferrer nofollow">{children}</a>
+  // A bare host path opens on the Files page; any other link is drawn as written.
+  const target = safe === null ? null : (filesPageHref(safe) ?? safe)
+  if (target !== null) {
+    return <a href={target} target="_blank" rel="noopener noreferrer nofollow">{children}</a>
   }
   return <span title={href}>{children} <span className="t-meta">({href})</span></span>
 }

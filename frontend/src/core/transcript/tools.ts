@@ -8,7 +8,7 @@
  * of the result, as plain text. A tool that handles secrets shows neither.
  */
 
-import type { WireEntry } from '../wire/entry'
+import type { MachineFate, WireEntry } from '../wire/entry'
 import type { ResultPart } from './fullResult'
 import type { PartRef } from './load'
 import { tryParsePayload } from './rows'
@@ -77,7 +77,20 @@ export function callLabel(name: string, input: unknown): string {
 
 /** A tool use, as the response that asked for it records it. */
 /** `convLen`: the conversation lines up to and including the entry, when known. */
-export type Call = { id: string; name: string; input: unknown; entry: string; at: string; convLen?: number }
+export type Call = {
+  id: string
+  name: string
+  input: unknown
+  entry: string
+  at: string
+  convLen?: number
+  /**
+   * How this call fared on a machine: which one, and whether it ran there.
+   * Absent when the transcript recorded none (an old session, a call that
+   * never dispatched) — never inferred from the tool input.
+   */
+  machine?: MachineFate
+}
 /** A tool result, as the next request records it. */
 export type Result = { id: string; text: string; parts: ResultPart[]; failed: boolean; entry: string; at: string; convLen?: number }
 
@@ -106,11 +119,6 @@ function resultParts(content: unknown): ResultPart[] {
   })
 }
 
-function exitCode(text: string): number | null {
-  const m = /\[exit code:\s*(\d+)\]\s*$/.exec(text)
-  return m ? Number(m[1]) : null
-}
-
 const lines = (e: WireEntry) => (e.convLen !== null ? { convLen: e.convLen } : {})
 
 /** The tool uses a response asked for, in order. */
@@ -136,7 +144,6 @@ export function resultsOf(e: WireEntry): Result[] {
       if (b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') return []
       const parts = resultParts(b.content)
       const text = parts.map((p) => p.text).join('\n')
-      const code = exitCode(text)
-      return [{ id: b.tool_use_id, text, parts, failed: b.is_error === true || (code !== null && code !== 0), entry: e.id, at: e.timestamp, ...lines(e) }]
+      return [{ id: b.tool_use_id, text, parts, failed: b.is_error === true, entry: e.id, at: e.timestamp, ...lines(e) }]
     })
 }

@@ -80,9 +80,14 @@ jobs:
             cp -r gh-pages-current/api/* deploy/api/ 2>/dev/null || true
           fi
 
-          # Overwrite the main coverage report with this build's
-          rm -rf deploy/coverage/main
+          # Overwrite the main coverage report only if this run produced one.
+          # The HPC run moved to nightly.yml (see
+          # docs/superpowers/plans/2026-12-15-ci-speed-plan.md), so the gate's
+          # artifact normally has no new-coverage/ — deleting first and then
+          # finding nothing would wipe the report that nightly published,
+          # every merge to main.
           if [ -d gate-docs/new-coverage ]; then
+            rm -rf deploy/coverage/main
             mkdir -p deploy/coverage/main
             cp -r gate-docs/new-coverage/* deploy/coverage/main/
           fi

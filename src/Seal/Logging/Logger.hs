@@ -20,7 +20,6 @@
 module Seal.Logging.Logger
   ( SealLogger (..)
   , withSealLogger
-  , newSealLogger
   , newSealLoggerWithScribe
   , closeSealLogger
   , testSealLogger
@@ -95,21 +94,6 @@ withSealLogger logLevel mLogFile = bracket makeLogEnv' closeLogEnv'
         , slNamespace = "seal-harness"
         }
     closeLogEnv' logger = void (closeScribes (slLogEnv logger))
-
--- | Build a logger without a bracket (for tests). The caller is responsible
--- for closing the scribe via 'closeSealLogger' (or process exit).
-newSealLogger :: Text -> IO SealLogger
-newSealLogger logLevel = do
-  let sev = fromMaybe InfoS (textToSeverity logLevel)
-  scribe <- mkHandleScribeWithFormatter bracketFormat
-    K.ColorIfTerminal stderr (permitItem sev) K.V2
-  le <- registerScribe "stderr" scribe defaultScribeSettings
-    =<< initLogEnv "seal-harness" "production"
-  pure SealLogger
-    { slLogEnv = le
-    , slContext = mempty
-    , slNamespace = "seal-harness"
-    }
 
 -- | Build a logger with a custom scribe (for tests that capture log output).
 -- The scribe is registered with the given permit severity.

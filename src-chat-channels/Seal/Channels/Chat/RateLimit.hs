@@ -10,7 +10,6 @@
 module Seal.Channels.Chat.RateLimit
   ( StreamProgressConfig (..)
   , defaultStreamProgressConfig
-  , resolveStreamProgressConfig
   , shouldEdit
   , addCursor
   , stripCursor
@@ -39,12 +38,6 @@ defaultStreamProgressConfig = StreamProgressConfig
   , spcBufferThreshold = 80
   , spcCursor = "\x2589"  -- █ left-seven-eighths block
   }
-
--- | Resolve an optional config into a fully-populated one. 'Nothing' returns
--- the default. A present-but-partial config fills missing fields from
--- 'defaultStreamProgressConfig'. Pure.
-resolveStreamProgressConfig :: Maybe StreamProgressConfig -> StreamProgressConfig
-resolveStreamProgressConfig = fromMaybe defaultStreamProgressConfig
 
 -- | Should the manager send an edit now? Returns 'True' when enough time has
 -- passed since the last edit, or the buffer threshold is exceeded. Pure

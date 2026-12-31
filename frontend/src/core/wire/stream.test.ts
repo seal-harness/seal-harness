@@ -25,7 +25,6 @@ it('decodes the frames the gateway sends today', () => {
   expect(
     decodeFrame(
       j({
-        archivedSessions: [],
         recentSessions: [{ id: '20261130-183333-627', model: 'llama3.2' }],
         tabSessions: [],
         tabs: [],
@@ -56,6 +55,7 @@ it('decodes the frames the gateway sends today', () => {
   expect(decodeFrame('{"type":"access-changed"}')).toEqual({ type: 'changed', what: 'access' })
   expect(decodeFrame('{"type":"schedules-changed"}')).toEqual({ type: 'changed', what: 'schedules' })
   expect(decodeFrame('{"type":"attachments-changed"}')).toEqual({ type: 'changed', what: 'attachments' })
+  expect(decodeFrame('{"type":"context-changed"}')).toEqual({ type: 'changed', what: 'context' })
   expect(decodeFrame('{"type":"channels-changed"}')).toEqual({ type: 'changed', what: 'channels' })
   expect(decodeFrame('{"type":"secrets-changed"}')).toEqual({ type: 'changed', what: 'secrets' })
   expect(decodeFrame('{"type":"providers-changed"}')).toEqual({ type: 'changed', what: 'providers' })
@@ -73,7 +73,7 @@ it('ignores unknown and damaged frames without throwing', () => {
     j({ type: 'entry', entry }),
     j({ type: 'entry-update', sessionId: 's1', entry: { ...entry, turnText: 3 } }),
     j({ type: 'entries-chunk', sessionId: 's1', entries: [entry, { id: 1 }], requestBefore: null }),
-    j({ type: 'lists', tabs: [], recentSessions: [{}], archivedSessions: [], tabSessions: [] }),
+    j({ type: 'lists', tabs: [], recentSessions: [{}], tabSessions: [] }),
   ]) {
     expect(decodeFrame(text)).toBeNull()
   }
@@ -142,7 +142,7 @@ it('decodes what the server offers and the health summary', () => {
   expect(decodeFrame(j({ type: 'health', overall: 'unknown', attention: 0, reasons: ['channels_not_checked'] }))).toEqual({
     type: 'health', overall: 'unknown', attention: 0, reasons: ['channels_not_checked'],
   })
-  const lists = { type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], workingSessionIds: [] }
+  const lists = { type: 'lists', tabs: [], recentSessions: [], tabSessions: [], workingSessionIds: [] }
   expect(decodeFrame(j({ ...lists, failedSessionIds: ['s1'] }))).toMatchObject({ failedSessionIds: ['s1'] })
   expect(decodeFrame(j(lists))).toMatchObject({ failedSessionIds: [] })
   // A damaged summary is dropped rather than shown.
@@ -150,10 +150,18 @@ it('decodes what the server offers and the health summary', () => {
   expect(decodeFrame(j({ type: 'hello', serverStartedAt: 't', features: 'fork' }))).toBeNull()
 })
 
+it('a connect-time partial lists frame is status only, not a replacement snapshot', () => {
+  const f = decodeFrame(j({
+    type: 'lists', partial: true, tabs: [], recentSessions: [], tabSessions: [],
+    thinkingSessionIds: ['t'], workingSessionIds: [], needsYouSessionIds: [], failedSessionIds: [],
+  }))
+  expect(f).toEqual({ type: 'lists-status' })
+})
+
 it('keeps which sessions need a person in a lists frame', () => {
-  const f = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [], workingSessionIds: [], needsYouSessionIds: ['s1'] }))
+  const f = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], tabSessions: [], workingSessionIds: [], needsYouSessionIds: ['s1'] }))
   expect(f).toMatchObject({ type: 'lists', needsYouSessionIds: ['s1'] })
-  const old = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], archivedSessions: [], tabSessions: [] }))
+  const old = decodeFrame(JSON.stringify({ type: 'lists', tabs: [], recentSessions: [], tabSessions: [] }))
   expect(old).toMatchObject({ type: 'lists', needsYouSessionIds: [] })
 })
 

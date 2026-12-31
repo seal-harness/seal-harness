@@ -31,14 +31,14 @@ module Seal.Core.TurnEngine
   , LoopLimits (..)
   , loopLimits
   , sessionSkillBackend
-  , loadChannelLabel
   , broadcastNewEntries
   , loadSessionMeta
   , broadcastSessionEntries
+  , announceContextWarning
   ) where
 
 import Control.Exception (SomeException, bracket, catch, throwIO)
-import Control.Monad (unless, void, when)
+import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
 import Data.Aeson qualified as Aeson
 import Data.Foldable (for_)
@@ -60,6 +60,7 @@ import Seal.Agent.Def.Types (adSystem, AgentDef (..))
 import Seal.Agent.Env (AgentEnv (..), TurnEnv (..), mkSessionAgentEnv)
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Agent.Loop (runTurnWithCompletions, defaultMaxTokens)
+import Seal.Agent.VccCompaction (VccConfig)
 import Seal.Attachment (AttachmentRef)
 import Seal.Agent.PromptParts (injectAvailableAgents, leafAgentNote, childAutoAnnounceNote)
 import Seal.Agent.Runtime.Delegation
@@ -74,8 +75,10 @@ import Seal.Config.File
   ( RuntimeConfig, defaultRetrievalMaxScanBytes, defaultMaxTurns, loadRuntimeConfig
   , retrievalMaxScanBytes, onDemandSchemas, maxTurnsConfig, rcWeb, rcDelegation, rcDebugSessionTranscript, rcDebugModelResponses, rcMaxModelRetries, rcRetryBaseDelayMs, defaultMaxModelRetries, defaultModelRetryBaseDelayMs, streamTimeoutConfig
   , resolvedAutoloadSkill, resolvedAvailableSkills, resolvedAvailableAgents
-  , toolTimeoutConfig
-  , WebConfig (..), providerBaseUrl, defaultRuntimeConfig )
+  , toolTimeoutConfig, outputTransform
+  -- Added by this branch: the [context] threshold the warning reads.
+  , WebConfig (..), providerBaseUrl, defaultRuntimeConfig, resolveContextThreshold
+  , vccCompactionConfig, vccCompactionEnabled )
 import Seal.Config.Paths
   (SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath,
    sessionConversationIndexPath,
@@ -93,12 +96,20 @@ import Seal.Core.MessageSource (MessageSource)
 import Seal.Core.Types (ModelId (..), OpName (..), SessionId, mkSessionId, sessionIdText)
 import Seal.Gateway.Broadcast
   (broadcastAgentDefsChanged, broadcastHarnessStatus, broadcastListsSnapshot,
+   broadcastSubagentChanged, broadcastSubagentSettled,
    broadcastReplyDelivered, broadcastTurnEnded, broadcastTurnFailure, broadcastTurnPhase, broadcastTurnStarting,
-   ensureTabAndAnnounce, noteLastTurnOutcome, wrapCapsForAskStatus)
-import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, takeNewEntries)
-import Seal.Gateway.Transcript (readTranscriptEntries, showIso)
+   ensureTabAndAnnounce, contextWarningNotice,
+   noteLastTurnOutcome, wrapCapsForAskStatus)
+
+import Seal.Gateway.StreamBroker (StreamBroker, BrokerEvent (..), TurnEnd (..), TurnPhase (..), broadcast, markContextWarned, takeNewEntries)
+import Seal.Gateway.Transcript (readTranscriptEntries, sessionEntryFactsFast, SessionEntryFacts (..), showIso)
+import Seal.Agent.ContextUsage
+  ( ContextOccupancy (..), contextWarning, renderContextWarning )
+import Seal.Providers.ContextWindow (modelContextWindow)
 import Seal.Handles.AskReply (ApprovalCache)
 import Seal.Handles.Tab (TabKind (KindAi))
+import Seal.Tools.OutputLog (OutputLogDir (..))
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Handles.Transcript
   ( IndexedTranscriptHandle, withIndexedTranscript, itwSetSecretOps, itwReadEntries
   , itwLastFailure
@@ -125,11 +136,14 @@ import Seal.ISA.Ops.Memory
 import Seal.ISA.Ops.Process (processManageOp)
 import Seal.ISA.Ops.Browser (browserManageOp)
 import Seal.ISA.Ops.Registry (opcodeDescribeOp, opcodeListOp)
+import Seal.ISA.Ops.Vcc (vccRecallOp)
 import Seal.ISA.Ops.Repo (parseSetupRepoInput, setupRepoOp)
 import Seal.ISA.Ops.Search (searchFilesOp)
 import Seal.ISA.Ops.Secret (secretManageOp)
 import Seal.ISA.Ops.Shell (shellExecOp)
-import Seal.ISA.Ops.Session (sessionListOp, sessionSearchOp, sessionGetOp, sessionManageOp, sessionSendOp, SessionSendDeps (..))
+import Seal.ISA.Ops.Session
+  ( sessionListOp, sessionSearchOp, sessionSearchOnlyOp, sessionGetOp
+  , sessionManageOp, sessionSendOp, SessionSendDeps (..) )
 import Seal.ISA.Ops.Skills
 import Seal.ISA.Ops.Cron (cronManageOp)
 import Seal.ISA.Opcode (Opcode, OpResult (..), localBackend, opName, orIsError)
@@ -156,8 +170,8 @@ import Seal.Session.Lock
    SessionLocks, tryWithSessionLock, withSessionLock)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store
-  ( autoBindRepoAgentWith, formatSessionId, saveSessionMeta
-  , updateSessionRepo )
+  ( autoBindRepoAgentWith, formatSessionId
+  , saveSessionMeta, updateSessionRepo )
 import Seal.Session.Workdir (SessionExec (..), failClosedSessionExec)
 import Seal.Security.Path (WorkspaceRoot)
 import qualified Seal.Security.Policy as Policy
@@ -182,7 +196,7 @@ import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), snapIsDirectoryAt, snapTopDirs )
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
-import Seal.Tabs (TabsHandle, ensureTabUnlessClosed)
+import Seal.Tabs (TabsHandle)
 import Seal.Tools.Args (branchNameText)
 import Seal.Types.App (runApp)
 import Seal.Types.Config (defaultConfig)
@@ -207,6 +221,13 @@ unwrapOpt field webCfg deflt =
 -- default is 'Nothing'.
 unwrapOptMaybe :: (WebConfig -> Maybe a) -> Maybe WebConfig -> Maybe a
 unwrapOptMaybe = maybe Nothing
+
+-- | The VCC compaction config from a loaded config, or 'Nothing' when the
+-- setting is off (the default) or the config failed to load.
+vccFromConfig :: Either a RuntimeConfig -> Maybe VccConfig
+vccFromConfig = either (const Nothing) pick
+  where
+    pick cfg = if vccCompactionEnabled cfg then Just (vccCompactionConfig cfg) else Nothing
 
 -- | Resolve the system prompt for a session turn. This is the **single**
 -- implementation — used by all four surfaces (Web, TUI, Telegram, Signal).
@@ -275,14 +296,21 @@ resolveSystemPrompt agentDefBackend skillBackend autoloadId injectCatalog
 -- order, with the on-demand introspection tools last: the tools an agent can
 -- be given. Building the registry needs a session's handles, so the names
 -- are listed here; a test builds the registry and checks they are the same.
+-- VCC_RECALL is deliberately absent: it is registered only when the runtime
+-- config turns on @[compaction] vcc@, so the static list (and /api/tools)
+-- cannot know whether a session has it.
 sessionToolNames :: [OpName]
 sessionToolNames = map OpName
   [ "SHOW_HUMAN", "ASK_HUMAN", "SECRET_MANAGE", "MEMORY_MANAGE", "SKILL_MANAGE"
   , "CRON_MANAGE", "AGENT_DEF_MANAGE", "AGENT_MANAGE", "SEARCH_FILES", "FILE_READ"
   , "FILE_WRITE", "FILE_PATCH", "SHELL_EXEC", "SETUP_REPO", "BIN_EXEC"
-  , "PROCESS_MANAGE", "BROWSER_MANAGE", "WEB_FETCH", "WEB_SEARCH", "HARNESS_LIST"
-  , "HARNESS_START", "HARNESS_STOP", "SESSION_MANAGE", "SESSION_SEND", "OPCODE_DESCRIBE", "OPCODE_LIST"
+  , "PROCESS_MANAGE", "BROWSER_MANAGE", "WEB_FETCH", "WEB_SEARCH"
+  , "SESSION_MANAGE", "SESSION_SEND", "OPCODE_DESCRIBE", "OPCODE_LIST"
   ]
+-- The harness opcodes are deliberately absent here and hidden in
+-- 'buildSessionRegistry' ('unusableHidden'): registered, so a transcript
+-- naming one still replays, but not offered, because none of the three can
+-- do its job yet and they cost every session's tool catalog to advertise.
 
 -- | Build the ISA registry for a session turn. This is the **single**
 -- implementation — used by all four surfaces (Web, TUI, Telegram, Signal).
@@ -307,9 +335,10 @@ buildSessionRegistry
   -> Maybe Manager
   -> ChannelCaps
   -> Bool
+  -> Maybe VccConfig
   -> ISA.Registry
 buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorCeiling autonomy webCfg
-                     startWiring handoffDeps sessionSendDeps harnessReg tmuxRunner httpManager caps onDemand =
+                     startWiring handoffDeps sessionSendDeps harnessReg tmuxRunner httpManager caps onDemand vccCfg =
   reg
   where
     baseOps =
@@ -359,7 +388,7 @@ buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorC
       , sessionGetOp paths [sid]
       , sessionManageOp paths (bSessionSearch backends) [sid]
      , sessionSendOp [sid] sessionSendDeps
-      ]
+      ] <> [vccRecallOp paths sid | Just _ <- [vccCfg]]
     introspectionOps = [ opcodeDescribeOp reg, opcodeListOp reg ]
     reg = ISA.hideOpcodes legacyHidden
             (ISA.mkRegistry (baseOps ++ if onDemand then introspectionOps else []))
@@ -372,7 +401,19 @@ buildSessionRegistry rt paths cloneDeps backends wsRoot selectable sid operatorC
       , OpName "AGENT_INSTANCES", OpName "AGENT_START", OpName "AGENT_STATUS"
       , OpName "AGENT_STOP", OpName "AGENT_INTERRUPT"
       , OpName "SESSION_LIST", OpName "SESSION_SEARCH", OpName "SESSION_GET"
-      ]
+      ] <> unusableHidden
+    -- Registered but NOT offered to the model: they stay dispatchable (a
+    -- transcript that calls one still replays) while costing nothing in the
+    -- per-turn tool catalog. The harness group is here because none of the
+    -- three can do its job yet, so they were pure token cost for every
+    -- session, harness owner or not: HARNESS_START opens a bare tmux window
+    -- and never launches the tool it was asked for; HARNESS_LIST can only
+    -- report what HARNESS_START inserted (the reconcile sweep has no
+    -- production caller); HARNESS_STOP kills a fixed window rather than the
+    -- one it was given. Restore them here and in 'sessionToolNames' once the
+    -- backend is wired.
+    unusableHidden = fromList
+      [ OpName "HARNESS_LIST", OpName "HARNESS_START", OpName "HARNESS_STOP" ]
     securityPolicy = Policy.SecurityPolicy Policy.AllowAll autonomy
     binAllowList = Nothing
     webSearchCfg = WebSearchConfig
@@ -665,6 +706,16 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
       -- web + channel paths).
       broadcastHarnessStatus (tdBroker td) sid "thinking"
       globalLogIO K2.DebugS (K2.ls ("[idle-diag] turn start: broadcast thinking for sid=" <> sessionIdText sid))
+      -- [engine] Give the session its tab when the turn STARTS, not only when
+      -- it ends. A turn blocked on an ASK_HUMAN is already "needs you", so it
+      -- shows in Active tabs while it runs; with the tab granted only at turn
+      -- end that row had no tab id — no chat address, and a /watch
+      -- notification reading "Tab ?" — for the whole life of the question.
+      -- Same guard as the post-turn call (shouldAutoTab; the mark check
+      -- lives in ensureTabUnlessClosed), so a /bg or filed session still
+      -- gets none.
+      when (shouldAutoTab meta) $
+        ensureTabAndAnnounce (tdBroker td) paths (tdTabsHandle td) KindAi sid
       -- Whether the agent loop's stop branch already fanned out the final
       -- reply via 'aeOnStop' (see 'Seal.Agent.Loop.notifyStop'). The loop
       -- sets this ONLY in the final-answer stop branch (the normal
@@ -707,6 +758,18 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
             else do
               fanoutLastReply (tdReplies td) (tdBroker td) paths sid
               broadcastReplyDelivered (tdBroker td) sid
+          -- Warn once that the context is nearly full. After the reply (so
+          -- the person sees the answer first) and BEFORE the wake-up hook
+          -- (whose synthetic turn would otherwise take the notice's anchor).
+          -- Never precedes the idle broadcast above: a session-scoped
+          -- broadcast refreshes the thinking stamp, which is only safe once
+          -- idle has cleared the session from the thinking set.
+          -- 'meta' is the turn's own input, already in scope: no re-read is
+          -- needed (and a re-read here would sit OUTSIDE any catch, in a
+          -- bracket release action, where a throw would mask the turn's own
+          -- exception and skip the wake-up hook below).
+          announceContextWarning td meta
+            `catch` \(_ :: SomeException) -> pure ()
           -- [engine] End-of-turn hook (the completion-delivery stranding
           -- fix, plan §3 D2): a completion that arrived while this turn
           -- was in flight has no other delivery scheduled — the idle
@@ -755,11 +818,11 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
                      throwIO e))
       -- [engine] Auto-tab the session (idempotent; no-op if a tab already
       -- binds sid). Gated on shouldAutoTab so /bg sessions stay headless.
-      -- A closed session (archived, or marked on_hold/done/abandoned) gets no
-      -- tab: a chat message to it still runs and is recorded, but the session
-      -- stays where the operator filed it.
+      -- A filed session (marked on_hold/done/abandoned) gets no tab: a chat
+      -- message to it still runs and is recorded, but the session stays
+      -- where the operator filed it.
       when (shouldAutoTab meta) $
-        ensureTabUnlessClosed (tdPaths td) (tdTabsHandle td) KindAi sid
+        ensureTabAndAnnounce (tdBroker td) paths (tdTabsHandle td) KindAi sid
       -- [adapter] Post-turn (e.g. /bg lists refresh).
       taPostTurn adapter sid meta
       pure (TurnOutcome mErr)
@@ -885,13 +948,14 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       -- keeps the web frontend's status indicator correct while the turn
       -- is waiting for human input (not stuck on "thinking").
       askAwareCaps = wrapCapsForAskStatus (tdBroker td) sid (taCaps adapter)
+      loopCaps = askAwareCaps
       isaReg = buildSessionRegistry (tdVault td) paths cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                  (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
-                 (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand
+                 (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand (vccFromConfig eCfg)
   itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
   let onEntry = broadcastNewEntries (tdBroker td) paths sid (modelText model) (smCreatedAt meta')
       env = (mkSessionAgentEnv TurnEnv
-              { teCaps          = askAwareCaps
+              { teCaps          = loopCaps
               , teProvider      = prov
               , teProviderLabel = smProvider meta'
               , teModel         = model
@@ -911,6 +975,7 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
               , teApprovals     = tdApprovals td
               , teOnEntry       = onEntry
               , teOnDemand      = onDemand
+              , teVccCompaction = vccFromConfig eCfg
               , teLogPath       = Just (sessionLogPath paths sid)
               , teMaxTurns      = llMaxTurns turnLimits
               , teOnUserMessage = taOnUserMessage adapter meta'
@@ -923,6 +988,8 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
               , teOnTextDelta   = taOnTextDelta adapter
               , teAbortFlag     = turnAbortFlag
               , teRepeatTrack   = turnRepeatTrack
+              , teOutputLogDir  = Just (OutputLogDir (sessionDir paths sid <> "/tool-output"))
+              , teOutputTransform = either (const defaultTransform) outputTransform eCfg
               , teToolTimeout   = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
               , teStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
               })
@@ -1259,6 +1326,54 @@ fanoutLastReply replies mBroker paths sid = do
         count <- replySubscriberCount replies sid
         when (count > 0) (broadcastReplyDelivered mBroker sid)
 
+-- | Warn the person, once per session, that its context is nearly full.
+--
+-- Called from the turn-end bracket, AFTER the reply has been fanned out and
+-- BEFORE the end-of-turn wake-up hook. That position is load-bearing, and
+-- 'Seal.ContextWarning' in the design states all three reasons; the short
+-- version is that the idle signal must already have cleared the session from
+-- the thinking set, and a wake-up's synthetic turn must not come between this
+-- turn's reply and its warning (the web notice anchors to the newest entry the
+-- client holds, so it would otherwise render after the wrong turn).
+--
+-- Every step logs and skips on failure: a failed warning must never fail the
+-- turn.
+announceContextWarning :: TurnDeps -> SessionMeta -> IO ()
+announceContextWarning td meta =
+  withSessionLockSkipped $ do
+    eCfg <- loadRuntimeConfig (prConfigPath (tdProvider td))
+    case eCfg of
+      Left err -> do
+        -- Do NOT fall back to the default silently: the settings page would
+        -- answer "Seal can't read its settings file" while this quietly used
+        -- 80, and the two would contradict each other.
+        globalLogIO K2.DebugS (K2.ls ("[context-warning] config unreadable: " <> err))
+      Right cfg -> do
+        let (threshold, warns) = resolveContextThreshold cfg
+        forM_ warns (globalLogIO K2.WarningS . K2.ls)
+        -- The gate: without a broker there is nowhere to record the mark, so a
+        -- turn with no broker (every CLI/TUI turn) cannot warn. That is the
+        -- requirements' out-of-scope CLI case, structurally.
+        for_ (tdBroker td) $ \broker -> do
+          let window = modelContextWindow (smModel meta)
+          when (window > 0) $ do
+            facts <- sessionEntryFactsFast (tdPaths td) sid
+            let occ = ContextOccupancy <$> sefTokensUsed facts <*> pure window
+            for_ (contextWarning threshold occ) $ \warning -> do
+              claimed <- markContextWarned broker sid
+              when claimed $ do
+                let sentence = renderContextWarning warning
+                contextWarningNotice (tdBroker td) sid sentence
+                replyFanout (tdReplies td) sid sentence
+  where
+    sid = smId meta
+    -- The warning is a courtesy: any failure here is logged nowhere the person
+    -- can see, and the turn still ends normally.
+    withSessionLockSkipped act =
+      void (act `catch` \(e :: SomeException) ->
+              globalLogIO K2.WarningS (K2.ls
+                ("[context-warning] skipped: " <> T.pack (take 200 (show e)))))
+
 -- | Fan a failure notice out to the chat channels subscribed to this session.
 --
 -- Deliberately separate from 'fanoutLastReply': that function scans for the
@@ -1340,15 +1455,6 @@ retryBaseDelayFromConfig eCfg =
     Right cfg | Just n <- rcRetryBaseDelayMs cfg -> n
     _ -> defaultModelRetryBaseDelayMs
 
--- | Load a session's channel label (e.g. @"telegram"@, @"web"@, @"cli"@)
--- from its @session.json@. Returns 'Nothing' when the session directory or
--- file is missing or undecodable. Used by 'callDispatcher' to stamp
--- channel origin into the SKILL_LOAD transcript entry.
-loadChannelLabel :: SealPaths -> SessionId -> IO (Maybe Text)
-loadChannelLabel paths sid = do
-  mMeta <- loadSessionMeta paths sid
-  pure (smChannel <$> mMeta)
-
 -- | Build a session-aware 'SkillBackend' that includes workdir-discovered
 -- skills (from cloned repos) on top of the user store and built-ins. This
 -- is the same 'tripleUnionSkillBackend' that 'runTurnBody' and
@@ -1427,10 +1533,10 @@ callDispatcher td caps sid channelLabel callOpName val = do
           }
         isaReg = buildSessionRegistry (tdVault td) (tdPaths td) cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                    (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
-                   (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) caps onDemand
+                   (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) caps onDemand (vccFromConfig eCfg)
     itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
     callAbortFlag <- lookupOrCreateAbortFlag (tdAbortReg td) sid
-    (res, mRanOn) <- runApp appEnv (dispatchOn isaReg tHandle localBackend uioEnv (either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg) callAbortFlag callOpName val)
+    (res, mRanOn) <- runApp appEnv (dispatchOn isaReg tHandle localBackend uioEnv (either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg) callAbortFlag Nothing callOpName val)
     case res of
       Right r -> do
         let opNm = case callOpName of OpName n -> n
@@ -1592,6 +1698,11 @@ buildStartWiring td sessionBackends parentSid appEnv eCfg operatorCeiling channe
     , aswParentSession = parentSid
     , aswRunRecords = Just (bRunRecords (tdBaseBackends td))
     , aswOnIdleCompletion = ($ parentSid) <$> tdOnIdleCompletion td
+    -- Live frames for the sub-agent panel. Closed over this turn's broker, so
+    -- the ISA layer stays ignorant of the gateway (the trust split): the opcode
+    -- calls a callback and never learns what a broker is.
+    , aswOnSubagentSpawn = Just (broadcastSubagentChanged (tdBroker td))
+    , aswOnSubagentSettle = Just (broadcastSubagentSettled (tdBroker td))
     }
 
 -- | Mint a fresh 'SessionId' for a forked agent instance (mirrors the three
@@ -1670,6 +1781,7 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
     , dwdAutonomy = tdAutonomy td
     , dwdApprovals = tdApprovals td
     , dwdOnDemand = either (const False) onDemandSchemas eCfg
+    , dwdVccCompaction = vccFromConfig eCfg
     , dwdParentDepth = ownDepth
     , dwdResolveProvider = resolveChild
     , dwdResolveProviderOverride = tdResolveProviderOverride td
@@ -1696,6 +1808,7 @@ buildWorker td sessionBackends parentSid parentLineage appEnv eCfg operatorCeili
       -- own counts.
     , dwdToolTimeout = either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg
     , dwdStreamTimeout = either (const defaultStreamTimeoutConfig) streamTimeoutConfig eCfg
+    , dwdOutputTransform = either (const defaultTransform) outputTransform eCfg
     -- The child's loop limits come from the SAME resolved config the parent
     -- turn uses — both go through 'loopLimits' — so a delegated session
     -- behaves like a top-level one. These were literals in the worker
@@ -1824,9 +1937,15 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
        , sessionListOp (tdPaths td)
         , sessionSearchOp (tdPaths td) (bSessionSearch (tdBaseBackends td)) lineage
         , sessionGetOp (tdPaths td) lineage
-       , sessionSendOp lineage (tdSessionSend td)
-        , nestedAgentStartOp
-        ]
+        -- The child registry gets the SEARCH-ONLY narrowed opcode, not the
+        -- consolidated one: registering sessionManageOp here would also hand
+        -- a sub-agent action=new, because its authorizer returns Right ()
+        -- for SessNew. Both registries now share one search implementation
+        -- (the de-drift goal) without the unrequested capability widening.
+        , sessionSearchOnlyOp (tdPaths td) (bSessionSearch (tdBaseBackends td)) lineage
+        , sessionSendOp lineage (tdSessionSend td)
+         , nestedAgentStartOp
+        ] <> [vccRecallOp (tdPaths td) childSid | Just _ <- [vccFromConfig eCfg]]
       securityPolicy = Policy.SecurityPolicy Policy.AllowAll (tdAutonomy td)
       childWebFetchCfg = WebFetchConfig
         { wfcManager = tdHttpManager td, wfcAllowList = []
@@ -1874,6 +1993,11 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
           , aswParentSession = childSid
           , aswRunRecords = Just (bRunRecords (tdBaseBackends td))
           , aswOnIdleCompletion = ($ childSid) <$> tdOnIdleCompletion td
+          -- A grandchild's spawn must reach a listener too, and it carries no
+          -- parent tool-call to piggyback on, so the nested wiring gets the
+          -- same frames.
+          , aswOnSubagentSpawn = Just (broadcastSubagentChanged (tdBroker td))
+          , aswOnSubagentSettle = Just (broadcastSubagentSettled (tdBroker td))
           }
       nestedWorker = case tdMkWorker td of
         Just stub

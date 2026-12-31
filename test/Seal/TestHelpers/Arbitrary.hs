@@ -50,11 +50,39 @@ instance Arbitrary ModelId where
 genSessionId :: Gen SessionId
 genSessionId = do
   c  <- elements (['a'..'z'] <> ['A'..'Z'] <> ['0'..'9'])
-  cs <- listOf (elements (['a'..'z'] <> ['A'..'Z'] <> ['0'..'9'] <> "_-"))
+  cs <- boundedList (elements (['a'..'z'] <> ['A'..'Z'] <> ['0'..'9'] <> "_-"))
   pure (fromRight (mkSystemSessionId "x") (mkSessionId (pack (c : cs))))
 
+-- | 0-64 printable characters, no newlines.
+--
+-- Bounded on purpose. QuickCheck's size parameter grows with the number of
+-- successful tests (0->100 by default), so a bare 'listOf' makes every
+-- generated value longer as a run proceeds. That is harmless for one string
+-- but not when the string is nested: 'Message' nests lists inside lists, and
+-- the levels multiply. With an unbounded generator a @[Message]@ averaged
+-- 7 MB of text at size 100, which made a one-line property
+-- (@appendMessages written new === written <> new@) take ~6 s and allocate
+-- tens of GB. See docs/test-suite-time-audit-2026-12-14.md.
+--
+-- A 'chooseInt' rather than 'resize' keeps the bound absolute: a spec cannot
+-- reintroduce the blow-up with @resize 200 arbitrary@. Specs that genuinely
+-- need long values ask for them explicitly (e.g. @resize 50 genLines@ in
+-- 'Seal.Text.LineFileSpec').
+genBoundedText :: Gen Text
+genBoundedText = do
+  n <- chooseInt (0, 64)
+  pack <$> vectorOf n (elements (['a'..'z'] <> ['A'..'Z'] <> ['0'..'9'] <> " .,!?" <> "-_"))
+
+-- | 0-8 elements. For the lists that nest inside composite generators, so
+-- that @Message > [ContentBlock] > [ToolResultPart]@ stays small however far
+-- QuickCheck's size parameter grows.
+boundedList :: Gen a -> Gen [a]
+boundedList g = do
+  n <- chooseInt (0, 8)
+  vectorOf n g
+
 instance Arbitrary Text where
-  arbitrary = pack <$> listOf (elements (['a'..'z'] <> ['A'..'Z'] <> ['0'..'9'] <> " .,!?"++"-_"))
+  arbitrary = genBoundedText
 
 -- | 'Seal.Core.Paging.PageParams' under the invariants
 -- (1 <= ppFloor <= ppCeiling, ppCoeff >= 0).
@@ -75,11 +103,11 @@ instance Arbitrary ContentBlock where
   arbitrary = oneof
     [ CbText . pack <$> arbitrary
     , CbToolUse <$> arbitrary <*> arbitrary <*> pure Null
-    , CbToolResult <$> arbitrary <*> arbitrary <*> arbitrary
+    , CbToolResult <$> arbitrary <*> boundedList arbitrary <*> arbitrary
     ]
 
 instance Arbitrary Message where
-  arbitrary = Message <$> arbitrary <*> arbitrary
+  arbitrary = Message <$> arbitrary <*> boundedList arbitrary
 
 instance Arbitrary Usage where
   arbitrary = Usage <$> arbitrary <*> arbitrary
@@ -173,7 +201,7 @@ instance Arbitrary AgentDefId where
 instance (Ord a, Arbitrary a) => Arbitrary (AllowList a) where
   arbitrary = oneof
     [ pure AllowAll
-    , AllowOnly . Set.fromList <$> listOf arbitrary
+    , AllowOnly . Set.fromList <$> boundedList arbitrary
     ]
 
 instance Arbitrary AgentDef where

@@ -34,6 +34,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
 import Seal.Agent.Def.Backend qualified as AgentDefBackend
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.Loop (runTurn)
 import Seal.Agent.Runtime.Delegation
@@ -86,6 +87,7 @@ import Seal.Skills.Backend qualified as SkillBackend
 import Seal.Skills.Types (skBody)
 import Seal.Text.LineFile (maxScanBytes)
 import Seal.Tools.Args (textShellCommand)
+import Seal.Tools.Exec.Capture (ExecOutput (..), emptyCaptureResult)
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
 import Seal.Tools.Exec.Abort (newAbortFlag)
@@ -166,7 +168,7 @@ dispatchOneWith :: Registry.Registry -> UntrustedIO -> OpName -> Value
 dispatchOneWith reg uio name input = do
   (h, _) <- liftIO fakeIndexedTranscript
   abortFlag <- liftIO newAbortFlag
-  dispatch reg h localBackend (mkTestUIOEnv uio stubCloneDeps) defaultToolTimeoutConfig abortFlag name input
+  dispatch reg h localBackend (mkTestUIOEnv uio stubCloneDeps) defaultToolTimeoutConfig abortFlag Nothing name input
 
 right :: Show e => Either e a -> a
 right (Right x) = x
@@ -180,12 +182,12 @@ sid = either (error "sid") id (mkSessionId "s1")
 -- (no real FS write). Other methods are the fail-closed stub.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
-  { uioShellExec = \cmd _cwd -> do
+  { uioShellExec = \_sink cmd _cwd -> do
       modifyIORef' seen (++ [textShellCommand cmd])
       pure (Right canned)
-  , uioBinExec = \_ _ _ -> pure (Right canned)
-  , uioProcessList = pure (Right canned)
-  , uioSearchFiles = \_ _ _ -> do
+  , uioBinExec = \_sink _ _ _ _ -> pure (Right (ExecOutput canned emptyCaptureResult 0))
+  , uioProcessList = \_sink -> pure (Right canned)
+  , uioSearchFiles = \_sink _ _ _ -> do
       pure (Right canned)
   }
 
@@ -259,8 +261,8 @@ spec = describe "Seal.ISA.Integration" $ do
         let env = AgentEnv
                     (SomeProvider (ScriptProvider ref))
                     "ollama" (ModelId "m") Nothing reg h localBackend
-                    (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) abortFlag testRepeatTrack defaultToolTimeoutConfig defaultStreamTimeoutConfig
-                    caps sid 8 "test" Nothing Full approvals Nothing Nothing 3 1000 (pure ()) Nothing Nothing stopFanoutDoneRef (\_ _ -> pure ()) Nothing False Nothing
+                    (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) abortFlag testRepeatTrack Nothing defaultTransform defaultToolTimeoutConfig defaultStreamTimeoutConfig
+                    caps sid 8 "test" Nothing Full approvals Nothing Nothing 3 1000 (pure ()) Nothing Nothing stopFanoutDoneRef (\_ _ -> pure ()) Nothing False Nothing Nothing
         runTestApp (runTurn env "Read the file notes.txt and show me what's in it.")
         sent' <- readIORef sent
         sent' `shouldSatisfy` any ("hello world" `T.isInfixOf`)
@@ -772,6 +774,8 @@ spec = describe "Seal.ISA.Integration" $ do
             , aswParentSession = sid
             , aswRunRecords = Nothing
             , aswOnIdleCompletion = Nothing
+            , aswOnSubagentSpawn = Nothing
+            , aswOnSubagentSettle = Nothing
             }
           op = agentStartOp wiring
           reg = Registry.mkRegistry [op]

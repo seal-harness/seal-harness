@@ -11,23 +11,17 @@
 -- whatever metadata is available.
 module Seal.Logging.ChannelContext
   ( ChannelContext (..)
-  , ctxFromMessageSource
   , ctxFromSession
-  , hashConversationId
   ) where
 
 import Data.Aeson (ToJSON (..), object, (.=))
 import Data.Text (Text)
-import Data.Text qualified as T
-import Data.Text.Encoding qualified as TE
 import GHC.Generics (Generic)
 
 import Katip (LogItem (..), ToObject (..), PayloadSelection (..))
 
 import Seal.Core.ChannelKind (ChannelKind (..), channelKindToText, channelKindFromText)
-import Seal.Core.MessageSource (MessageSource (..), conversationIdText)
 import Seal.Core.Types (sessionIdText)
-import Seal.Security.Crypto (sha256Hash)
 import Seal.Session.Meta (SessionMeta (..))
 
 -- | Structured channel metadata for log entries. Attached to a 'SealLogger'
@@ -59,18 +53,6 @@ instance ToObject ChannelContext
 instance LogItem ChannelContext where
   payloadKeys _ _ = AllKeys
 
--- | Build a 'ChannelContext' from a 'MessageSource' (if available) and an
--- optional 'SessionMeta'. The conversation id is hashed (never logged in
--- full). Used by inbox channels (Telegram, Signal) which have a
--- 'MessageSource'.
-ctxFromMessageSource :: Maybe MessageSource -> Maybe SessionMeta -> ChannelContext
-ctxFromMessageSource mSrc mMeta =
-  ChannelContext
-    { ccChannelKind        = fmap msChannelKind mSrc
-    , ccConversationIdHash = fmap (hashConversationId . conversationIdText . msConversationId) mSrc
-    , ccSessionId          = fmap (sessionIdText . smId) mMeta
-    }
-
 -- | Build a 'ChannelContext' from a 'SessionMeta' alone (no 'MessageSource').
 -- Used by the CLI and web paths which don't have a 'MessageSource' with
 -- channel kind. The channel kind is derived from 'smChannel' if it
@@ -83,10 +65,3 @@ ctxFromSession meta =
     , ccSessionId          = Just (sessionIdText (smId meta))
     }
 
--- | Hash a conversation id to its first 12 hex chars (SHA-256). This is
--- the PII defense: the operator log carries the hash, not the full id.
--- The hash is sufficient for correlation (matching log lines to a
--- conversation) without exposing phone numbers or chat ids.
-hashConversationId :: Text -> Text
-hashConversationId cid =
-  T.take 12 (T.pack (show (sha256Hash (TE.encodeUtf8 cid))))

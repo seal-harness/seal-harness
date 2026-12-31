@@ -5,9 +5,11 @@
 -- tabsHandle → broker → gateway). Parallel to @seal tui@ and @seal signal@.
 module Seal.Command.Serve
   ( runServeMain
+  , gatewayManager
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (withMVar)
 import Control.Exception (SomeException, catch, try)
 import Control.Monad (when, filterM, void, forever)
 import Data.Foldable (for_, forM_)
@@ -22,6 +24,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.X509.CertificateStore
   (CertificateStore, listCertificates, makeCertificateStore, readCertificateStore)
+import Data.Set qualified as Set
 import Network.Connection (TLSSettings (..))
 import Network.HTTP.Client
   ( Manager, ManagerSettings (..), Request (..), defaultManagerSettings
@@ -31,6 +34,7 @@ import Network.HTTP.Client.TLS
 import Network.TLS (ClientParams (..), Shared (..), defaultParamsClient)
 import System.Directory (doesFileExist)
 import System.IO (hIsTerminalDevice, stderr)
+import System.Posix.Process (getParentProcessID, getProcessGroupID, getProcessID)
 import System.Posix.Unistd (getSystemID, nodeName)
 import System.X509 (getSystemCertificateStore)
 
@@ -46,9 +50,10 @@ import Seal.Channels.Chat.Types qualified as ChatTypes
   (GatewayConfig (..), mkGatewayConfig)
 import Seal.Channels.Chat.WsClient qualified as ChatWs (startWsClient)
 import Seal.Channels.Chat.Signal as ChatSignal
-  (withSignalChatChannel, mkRealSignalChatTransport)
+  (withSignalChatChannel, mkRealSignalChatTransportWith, signalCliDefault)
 import Seal.Channels.Chat.Telegram as ChatTelegram
-  (withTelegramChatChannel, mkRealTelegramChatTransport, tgSetCommandsViaApi)
+  (withTelegramChatChannel, mkRealTelegramChatTransport, tgSetCommandsViaApi,
+   telegramApiOrigin)
 import Seal.Channels.Chat.TelegramCommands (registerWithRetry)
 import Seal.Channels.Chat.HttpClient qualified as ChatHttp
 import Seal.Channels.Chat.WatchPersist (saveWatchMap, loadWatchMap)
@@ -64,14 +69,14 @@ import Seal.Channels.Cursor.Persist (loadCursorMap)
 import Seal.Channels.Loop (ChannelDeps (..), newChannelDeps, mkTabCloseNotifier)
 import Seal.Command.Call (callCommandSpec)
 import Seal.Command.Skill (skillCommandSpec)
-import Seal.Core.Types (OpName (..), sessionIdText)
+import Seal.Core.Types (OpName (..), mkSessionId, sessionIdText)
 import Seal.ISA.Dispatch (DispatchError (OpNotFound))
 import Seal.Command.New (NewDeps (..), newCommandSpec)
 import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Command.Model (mkModelTranscriptWriter)
 import Seal.Command.Registry (CoreCommandDeps (..), coreCommandSpecs)
 import Seal.Command.Repo (RepoTestSeam (..))
-import Seal.Command.Shutdown (handleServeInterrupt)
+import Seal.Command.Shutdown (handleServeInterrupt, installSigtermReporter)
 import Seal.Command.Stop (mkStopTranscriptWriter)
 import Seal.Command.Spec (mkRegistry)
 import Seal.Gateway.Attachments (newAttachmentStore)
@@ -80,15 +85,16 @@ import Seal.Gateway.Send
   , newSessionWakeMutex )
 import Seal.Tools.Exec.HostKeyAdoption.Internal (newAdoptionState)
 import Seal.Logging.Logger (SealLogger, logIO)
-import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig)
+import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig, resolveContextThreshold)
 import Seal.Config.Migrate (migrateSecurityConfig)
 import Seal.Config.Templates (ensureConfigTemplates)
 import Seal.Config.BootPlan
   ( BindCoordinates (..), BootPlan (bpOrigin, bpMintGrant), bootPlan, bootRefusalMessage, preflight )
 import Seal.Security.EnrollmentGrant (GrantSource (..))
 import Seal.Config.Security
-  ( AccessControlFileConfig (..), SecurityConfig (..), loadSecurityConfig
-  , allowLocalhostFromSecurity, gatewayConfigFromSecurity )
+  ( AccessControlFileConfig (..), SecurityConfig (..), UntrustedExecFileConfig (..)
+  , LocalExecutionRefusal (..), allowLocalhostFromSecurity, gatewayConfigFromSecurity
+  , loadSecurityConfig, updateAllowLocalhostSection )
 #if defined(REMOTE_ONLY_UNTRUSTED)
 -- Only the hardened boot path runs the check (see its call site), so these are
 -- unused — and unused imports are errors under -Werror — in a default build.
@@ -104,6 +110,8 @@ import Seal.Gateway.AccessControl
   ( NewAccess (..), accessControlCredentialCount, accessControlMode
   , newAccessControlHandle, printAccessControlBannerTo )
 import Seal.Gateway.API (ApiDeps (..))
+import Seal.Gateway.MachineKeys
+  ( machineKeysLock, recoverPendingMachineKeyPromotions, sweepPendingMachineKeys )
 import Seal.Gateway.ProviderIcon (newIconCache)
 import Seal.Gateway.ToolResultPreview (newPartCache)
 import Seal.Gateway.Config
@@ -152,7 +160,9 @@ import Seal.SourceControl.AgentRegistry (AgentRegistryHandle, mkAgentRegistryHan
 import Seal.SourceControl.Registry (RepoRegistryHandle, mkRepoRegistryHandle)
 import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
 import Seal.Session.Store (SessionRuntime (..), initSessionMeta, newSession, resolveDefaultAgent, defaultSessionSelection)
-import Seal.Tabs (newPersistingTabsHandle, insertTabH, seedTabsHandle)
+import Seal.Tabs (newPersistingTabsHandle, insertTabH, seedTabsHandle, ensureTabUnlessClosed)
+import Seal.Transcript.LastTurn (sessionsWithFailedLastTurn)
+import Seal.Transcript.OpenQuestion (sessionsWaitingForAnswer)
 import Seal.Tabs.Persist (loadTabList)
 import Seal.Text.LineFile (maxScanBytes)
 import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (..))
@@ -188,6 +198,14 @@ runServeMain autonomy mCliStaticDir noEnrollToken logger = do
   -- Filled in once the backends exist; 'Nothing' means an interrupt landed
   -- during startup, before there was a runtime to report on.
   runtimeRef <- newIORef Nothing
+  pid <- getProcessID
+  pgid <- getProcessGroupID
+  ppid <- getParentProcessID
+  logIO logger DebugS
+    (ls ("[serve] pid=" <> T.pack (show (fromIntegral pid :: Int))
+         <> " pgid=" <> T.pack (show (fromIntegral pgid :: Int))
+         <> " ppid=" <> T.pack (show (fromIntegral ppid :: Int))))
+  installSigtermReporter logger runtimeRef
   runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef
     `catch` handleServeInterrupt logger runtimeRef
 
@@ -225,6 +243,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       logIO logger WarningS ("could not load config: " <> ls err)
       pure defaultRuntimeConfig
     Right c  -> pure c
+  -- An out-of-range [context] threshold falls back to the default, and the
+  -- operator is told so once, here, before any turn runs. A range problem is
+  -- not a reason to refuse to start; a mistyped value is, and
+  -- 'loadRuntimeConfig' has already reported that above.
+  forM_ (snd (resolveContextThreshold cfg)) (logIO logger WarningS . ls)
   secCfg <- loadSecurityConfig (securityFilePath paths) >>= \case
     Left err -> do
       -- Fail closed. Degrading an unparseable security.toml to the defaults
@@ -234,6 +257,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       ioError (userError ("security.toml could not be parsed; refusing to start. "
                           <> T.unpack err))
     Right c  -> pure c
+  -- The setup wizard records allow_localhost ONCE, through
+  -- sdRecordLocalExecution; this ref is the running gateway's view of the
+  -- file, so the new-machine picker stops offering `local` without a restart.
+  -- Only that one route writes it; a hand edit still needs a restart.
+  secRef <- newIORef (Right secCfg)
   -- The @-f remote-only-untrusted@ startup check (design §8 step 3, WU-16).
   --
   -- __CPP-gated on the flag, and it MUST be.__ A DEFAULT build has the local
@@ -355,6 +383,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   printAccessControlBanner paths access
   mHandle <- tryOpenVault paths secCfg logger
   ref     <- newIORef mHandle
+  -- Finish or undo any promotion a crash interrupted before serving requests.
+  withMVar machineKeysLock $ \_ -> do
+    recoverPendingMachineKeyPromotions paths mHandle
+    sweepPendingMachineKeys paths mHandle
   let rt = VaultRuntime
             { vrPaths      = paths
             , vrConfigPath = cfgPath
@@ -654,6 +686,23 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
     Just tl -> do
       kept <- filterM (sessionTabExists paths) (tlTabs tl)
       seedTabsHandle tabsH (renumberTabs kept)
+  -- Give a tab back to the sessions a person is looking at that have none: a
+  -- session waiting on an answer (or whose last turn failed) shows in Active
+  -- tabs whether or not it holds a tab, so without one its row has no id (no
+  -- chat address) and its /watch notifications read "Tab ?". The turn-start
+  -- and turn-end auto-tab calls prevent this going forward; this repairs what
+  -- was already open when the last process stopped (a question that outlived
+  -- a restart, a turn cut off mid-ask). Best-effort: a failure must not stop
+  -- the gateway.
+  (do
+      openQ <- sessionsWaitingForAnswer (sessionsRoot paths)
+      failed <- sessionsWithFailedLastTurn (sessionsRoot paths)
+      for_ (Set.toList (Set.union openQ failed)) $ \sidTxt ->
+        case mkSessionId sidTxt of
+          Left _ -> pure ()
+          Right sid -> ensureTabUnlessClosed paths tabsH KindAi sid)
+    `catch` (\e -> logIO logger WarningS
+                 (ls ("active tabs: startup repair failed: " <> T.pack (show (e :: SomeException)))))
   -- Persisting cursor store: load + seed so existing Telegram/Signal
   -- conversations re-resolve to their prior sessions (carrying the user's
   -- /model use choice) after a seal serve restart. A cursor pointing at a
@@ -888,6 +937,22 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         -- Test-connection ping actually reaches).
         , adSetup = SetupDeps
             { sdProvision = defaultProvisionDeps paths
+            , sdRecordLocalExecution = \allow -> do
+                let decide secCfg0 = case scUntrustedExec secCfg0 of
+                      Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
+                      _ -> Right allow
+                written <- updateAllowLocalhostSection (securityFilePath paths) decide
+                case written of
+                  Left err -> pure (Left err)
+                  Right (Left refusal) -> pure (Right (Left refusal))
+                  Right (Right value) -> do
+                    -- The running gateway's view, so the new-machine picker
+                    -- stops offering `local` without a restart.
+                    loaded <- loadSecurityConfig (securityFilePath paths)
+                    case loaded of
+                      Right fresh -> writeIORef secRef (Right fresh)
+                      Left _ -> pure ()
+                    pure (Right (Right value))
             , sdResolveProvider = \name model -> do
                 mh' <- readIORef (vrHandleRef rt)
                 cfg' <- loadRuntimeConfig cfgPath
@@ -900,7 +965,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             }
         , adPaths            = paths
         , adWsHealth         = readIORef wsHealthRef
-        , adSecurityConfig   = secCfg
+        , adSecurityConfig   = readIORef secRef
         , adMkSessionExec    = Nothing
         , adAbortReg         = cdAbortReg chanDeps
         , adCronStore        = bCronStore backends
@@ -1166,7 +1231,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
   case resolved of
     ResolvedSignal account chunkLimit allow -> do
       let accountText = Seal.Signal.Config.signalAccountText account
-      eTransport <- ChatSignal.mkRealSignalChatTransport accountText
+      eTransport <- ChatSignal.mkRealSignalChatTransportWith ChatSignal.signalCliDefault accountText
       case eTransport of
         Left err -> logIO logger WarningS
                       ("channel " <> ls cid <> ": signal chat channel: " <> ls err)
@@ -1179,7 +1244,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
                           (\chan -> runChatChannel chanCfg chan watchState)))
     ResolvedTelegram token chunkLimit allow -> do
       let tokenText = Seal.Telegram.Config.telegramTokenText token
-      transport <- ChatTelegram.mkRealTelegramChatTransport tokenText mgr
+      transport <- ChatTelegram.mkRealTelegramChatTransport ChatTelegram.telegramApiOrigin tokenText mgr
       -- Register the bot's command menu (/help on Telegram shows it) from
       -- the gateway's slash-command registry. Forked: the chat listeners are
       -- started before 'runGateway' binds the HTTP port, so an immediate
@@ -1188,7 +1253,7 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
       void (forkIO (do
         eRes <- registerWithRetry 10 1000000
                   (ChatHttp.httpGetCommands gwMgr (ChatTypes.gcApiBase chatGwCfg))
-                  (tgSetCommandsViaApi mgr tokenText)
+                  (tgSetCommandsViaApi mgr ChatTelegram.telegramApiOrigin tokenText)
         case eRes of
           Right () -> pure ()
           Left e   -> logIO logger WarningS

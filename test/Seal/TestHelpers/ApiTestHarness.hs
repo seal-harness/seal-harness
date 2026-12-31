@@ -91,7 +91,8 @@ import Seal.Command.Spec (mkRegistry)
 import Seal.Command.Tab (noTabCloseNotifier)
 import Seal.Config.File (updateRuntimeConfig, DelegationFileConfig (..), rcDelegation, rcMaxTurns)
 import Seal.Config.Paths
-  ( SealPaths (..), machinesFilePath, securityFilePath, sshAgentsDir )
+  ( SealPaths (..), machinesFilePath, securityFilePath
+  , sshAgentsDir )
 import Seal.Config.Security
   ( SecurityConfig (..), UntrustedExecFileConfig (..), defaultSecurityConfig
   , WriteMode (PreserveCredentials), saveSecurityConfig )
@@ -146,8 +147,8 @@ import Seal.Cron.Store (CronStore (..))
 -- "no probe result yet" value and is the one state the frontend renders as an
 -- empty readiness slot, so existing assertions about the auth badge keep
 -- passing unchanged (design test 34).
-noOllamaReadiness :: IO OllamaReadiness
-noOllamaReadiness = pure RdPending
+noOllamaReadiness :: Text -> IO OllamaReadiness
+noOllamaReadiness _ = pure RdPending
 
 -- | A pure 'CronStore' stub for ApiDeps literals that don't exercise cron.
 stubCronStore :: CronStore
@@ -458,7 +459,22 @@ runApiTestRemote mRepoCfg opts body = it "remote" $ do
       -- verified live ssh-to-localhost, because CI runners may have sshd
       -- listening without pubkey auth configured.
       if atoFakeRemoteRunner opts
-        then runBody
+        then do
+          -- Even with the fake runner the fixture must build a machine list,
+          -- and 'selfHostName' can only do that from a non-loopback
+          -- interface. In a network-isolated sandbox (the nix check, unlike
+          -- `cabal test` on a developer machine) the only interface is
+          -- loopback, so it falls back to "localhost", which
+          -- 'isLoopbackHost' correctly refuses as "this machine" — the
+          -- machine lands in regRejected, regMachines is empty, and
+          -- SETUP_REPO fails closed with NoMachineSelected. That is the
+          -- guard doing its job, not a defect in the code under test, so
+          -- pend here rather than assert a 200 the environment cannot
+          -- produce.
+          host <- selfHostName
+          if host == "localhost"
+            then pendingWith "no non-loopback interface; a machine list naming this host is refused"
+            else runBody
         else do
           agentExe <- findExecutable "ssh-agent"
           keyscanExe <- findExecutable "ssh-keyscan"
@@ -572,7 +588,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
   -- which carries the #371 identity triple; this session-meta stub stays as
   -- the plain pair its own callers expect.)
   let resolveStub :: SessionMeta -> IO (Either Text (SomeProvider, ModelId))
-      resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2"))
+      resolveStub _ = pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "test-model"))
 
   -- Repo registry.
   let repos = maybeToList (drRepo <$> mRepo)
@@ -654,9 +670,9 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
             if atoChildOnlyProvider opts
               then Just (\_ -> do
                 nRef <- newIORef 0
-                pure (Right (SomeProvider (ForeverToolProvider nRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))
+                pure (Right (SomeProvider (ForeverToolProvider nRef), ModelId "test-model", ChildProviderInfo "test" Nothing Nothing)))
               else if atoChildProvider opts
-                then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "llama3.2", ChildProviderInfo "test" Nothing Nothing)))
+                then Just (\_ -> pure (Right (SomeProvider (ScriptProvider providerRef), ModelId "test-model", ChildProviderInfo "test" Nothing Nothing)))
                 else Nothing
         }
       deps = ApiDeps
@@ -682,7 +698,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , adWsHealth = pure (StreamHealth "up" 8081)
         , adAbortReg = testAbortReg
         , adCronStore = stubCronStore
-        , adSecurityConfig = secCfg
+        , adSecurityConfig = pure (Right secCfg)
         , adMkSessionExec = Nothing
         , adFileExplorer = mkFailClosedFileExplorer
         , adFileExplorerEnabled = False
@@ -759,9 +775,10 @@ mkSetupRepoFakeRunner markerPath ref = do
           respondGhFake markerPath cloneCredOkRef cmd mStdin
         [] -> pure (Right "")
   pure RemoteRunner
-    { runRemote      = (`record` Nothing)
-    , runRemoteStdin = \argv stdin -> record argv (Just stdin)
-    , runRemoteEnv   = \_env argv -> record argv Nothing
+    { runRemote      = \_sink argv -> record argv Nothing
+    , runRemoteStdin = \_sink argv stdin -> record argv (Just stdin)
+    , runRemoteStdinEnv = \_sink _env argv stdin -> record argv (Just stdin)
+    , runRemoteEnv   = \_sink _env argv -> record argv Nothing
     , runRemoteStream = \argv _action -> record argv Nothing >> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \argv -> record argv Nothing >> pure (Right ("", False))
     }
@@ -869,7 +886,7 @@ ghMarkerLines url effEnv = T.unpack (T.concat
 buildRemoteSecurityConfig :: SecurityConfig
 buildRemoteSecurityConfig =
   defaultSecurityConfig
-    { scUntrustedExec = Just (UntrustedExecFileConfig False) }
+    { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
 
 -- | The @machines.toml@ half of the remote fixture: one machine named
 -- @default@, whose coordinates point at the local sshd the fixture starts.

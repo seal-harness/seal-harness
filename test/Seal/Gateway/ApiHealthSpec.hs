@@ -1,0 +1,71 @@
+{-# LANGUAGE CPP #-}
+{-# LANGUAGE OverloadedStrings #-}
+module Seal.Gateway.ApiHealthSpec (specWith) where
+
+import Data.Aeson qualified as A
+import Data.Text qualified as T
+import Network.HTTP.Types (methodGet)
+import System.IO.Temp (withSystemTempDirectory)
+import Test.Hspec
+import Seal.Config.Paths (SealPaths (..))
+import Seal.Gateway.API
+import Seal.Version (sealCommit, sealSystem, sealVersion)
+import Seal.Gateway.Stream (StreamHealth (..))
+import Seal.Gateway.ApiFixtures
+
+-- | Takes the state dir the aggregate created, so the suite keeps
+-- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
+specWith :: FilePath -> Spec
+specWith sharedStateDir = do
+  let mkPaths = fakePaths { spState = sharedStateDir }
+      mkApp = apiApp <$> mkDepsFor mkPaths
+      mkAppWithHealth health = apiApp <$> mkDepsWithHealth mkPaths health
+
+  it "GET /api/health returns 200" $ do
+    app <- mkApp
+    status <- runAppStatus app (testRequest methodGet ["api", "health"])
+    status `shouldBe` 200
+
+  it "GET /api/health reports the WS status as up when the WS is healthy" $ do
+    app <- mkApp
+    (status, body) <- runAppBody app (testRequest methodGet ["api", "health"])
+    status `shouldBe` 200
+    healthField "wsStatus" (A.decode body) `shouldBe` Just (A.String "up")
+
+  it "GET /api/health reports the WS status as failed when the WS could not bind" $ do
+    -- The regression: the health endpoint used to report the CONFIGURED
+    -- ws_port unconditionally, so a WS that failed to bind (port already
+    -- in use) still advertised the dead port and the frontend connected
+    -- to a non-WebSocket port.
+    app <- mkAppWithHealth (StreamHealth "failed" 9092)
+    (status, body) <- runAppBody app (testRequest methodGet ["api", "health"])
+    status `shouldBe` 200
+    let decoded = A.decode body
+    healthField "wsStatus" decoded `shouldBe` Just (A.String "failed")
+    healthField "wsPort" decoded `shouldBe` Just (A.Number 9092)
+    case healthField "wsMessage" decoded of
+      Just (A.String msg) -> msg `shouldSatisfy` T.isInfixOf "9092"
+      other -> expectationFailure ("expected a wsMessage string, got " <> show other)
+
+  it "GET /api/tabs returns 200" $ do
+    app <- mkApp
+    status <- runAppStatus app (testRequest methodGet ["api", "tabs"])
+    status `shouldBe` 200
+
+  it "GET /api/sessions returns 200" $ do
+    app <- mkApp
+    status <- runAppStatus app (testRequest methodGet ["api", "sessions"])
+    status `shouldBe` 200
+
+  it "GET /api/nonexistent returns 404" $ do
+    app <- mkApp
+    status <- runAppStatus app (testRequest methodGet ["api", "nonexistent"])
+    status `shouldBe` 404
+
+  it "GET /api/version reports this build's version, commit and system" $
+    withSystemTempDirectory "seal-api" $ \stateDir -> do
+      deps <- mkDepsFor fakePaths { spState = stateDir }
+      (status, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "version"])
+      status `shouldBe` 200
+      A.decode body `shouldBe` Just (A.object
+        [ "version" A..= sealVersion, "commit" A..= sealCommit, "system" A..= sealSystem ])

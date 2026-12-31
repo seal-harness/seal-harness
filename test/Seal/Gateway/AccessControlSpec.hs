@@ -189,6 +189,14 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         jsonField body "code" `shouldBe` Just (String "last_credential")
 
   describe "unconfigured" $ do
+    it "refuses the service token on the person-only setup path" $ withHome Nothing $ \paths -> do
+      na <- bootHandle paths Nothing passkeyCreds
+      (st, _, body) <- runApp (gated na)
+        (postReqWith ["api", "setup", "local-execution"]
+           [("Authorization", "Bearer " <> naServiceToken na)])
+      st `shouldBe` status403'
+      jsonField body "code" `shouldBe` Just (String "forbidden")
+
     it "closes the API" $ withHome Nothing $ \paths -> do
       na <- bootHandle paths Nothing Map.empty
       (st, _, _) <- runApp (gated na) (getReq ["api", "sessions"])
@@ -359,6 +367,17 @@ spec = describe "Seal.Gateway.AccessControl" $ do
              [("Authorization", "Bearer " <> naServiceToken na)])
         st `shouldBe` status403'
         jsonField body "code" `shouldBe` Just (String "grant_required")
+
+    -- The setup wizard's one-time local-execution choice is the operator's
+    -- alone: the per-run service token must not make it (D6).
+    it "refuses the service token on the person-only setup path" $
+      withHome (Just passkeySection) $ \paths -> do
+        na <- bootHandle paths (Just passkeySection) passkeyCreds
+        (st, _, body) <- runApp (gated na)
+          (postReqWith ["api", "setup", "local-execution"]
+             [("Authorization", "Bearer " <> naServiceToken na)])
+        st `shouldBe` status403'
+        jsonField body "code" `shouldBe` Just (String "forbidden")
 
     it "authenticates a full WebAuthn login ceremony" $
       withHome Nothing $ \paths -> do

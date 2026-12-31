@@ -22,6 +22,14 @@ it('splits a stored or pasted address into host, owner and name', () => {
   expect(splitAddress('not an address')).toBeNull()
 })
 
+it('a new repository starts on the token sign-in, so the form asks for a token and not for a key', () => {
+  const f = { ...emptyNewRepo(), owner: 'acme', name: 'docs' }
+  expect(f.signIn).toBe('pat')
+  expect(newRepoProblem(f, [])).toBe('Add the access token, or choose a stored secret.')
+  expect(newRepoBody(f, [])).not.toHaveProperty('generate_key')
+  expect(newRepoBody({ ...f, token: 'ghp_x' }, [])).toMatchObject({ credential: { kind: 'pat', vault_key: 'seal-pat-docs' }, token: 'ghp_x' })
+})
+
 it('a new repository whose id is taken is refused, because Seal would replace the old one and its key', () => {
   const f = { host: 'github.com', owner: 'other', name: 'tools', signIn: 'pat' as const, username: '', token: 'ghp_x', id: 'tools', secret: '' }
   expect(newRepoProblem(f, [repo('tools')])).toMatch(/already set up/)

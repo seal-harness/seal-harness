@@ -190,6 +190,11 @@ single-action opcodes (e.g. `MEMORY_WRITE`, `SKILL_LOAD`) still exist for
 backward-compatibility transcript replay but are hidden from the model's
 tool catalog, superseded by the consolidated `*_MANAGE` opcodes.
 
+Three opcodes are registered but withheld from this catalog: `HARNESS_LIST`,
+`HARNESS_START` and `HARNESS_STOP`. They remain dispatchable (a transcript
+that calls one still replays) but are not advertised, because the harness
+backend they drive is not wired yet — see the roadmap's Phase 6.
+
 | Group | Visible Opcodes | Trust |
 |---|---|---|
 | **Memory** | `MEMORY_MANAGE` | Trusted |
@@ -199,7 +204,6 @@ tool catalog, superseded by the consolidated `*_MANAGE` opcodes.
 | **Sessions** | `SESSION_MANAGE`, `SESSION_NEW` | Trusted |
 | **Secrets** | `SECRET_MANAGE` | Trusted |
 | **Human Interaction** | `ASK_HUMAN`, `SHOW_HUMAN` | Trusted |
-| **Harnesses** | `HARNESS_LIST`, `HARNESS_START`, `HARNESS_STOP` | Trusted |
 | **Execution** | `SHELL_EXEC`, `BIN_EXEC`, `PROCESS_MANAGE`, `SETUP_REPO` | Untrusted |
 | **Files** | `FILE_READ`, `FILE_WRITE`, `FILE_PATCH`, `SEARCH_FILES` | Untrusted |
 | **Web** | `WEB_FETCH`, `WEB_SEARCH` | Untrusted |
@@ -344,6 +348,19 @@ everything else is commented out with its default named in the comment — an
 unset value, a name only you know, a machine-absolute path, or a value derived
 from another key. Seal re-encodes a file when it changes it (a `/provider`
 change, `/vault setup`), and a re-encode does not keep comments.
+
+## Optional VCC compaction and recall
+
+Context compaction defaults to a model-written structured checkpoint. Setting
+`[compaction] vcc = true` in `~/.seal/config/config.toml` switches it to the
+deterministic, model-free VCC compactor ported from
+[sting8k/pi-vcc](https://github.com/sting8k/pi-vcc) (MIT): it extracts
+`[Files And Changes]`, `[Commits]`, optional `[Tracked Commands]` and
+`[User Messages]` sections plus a brief transcript whose `(#N)` refs address
+the session's conversation messages. When VCC is enabled the session also gets
+the trusted read-only `VCC_RECALL` tool to search, page, expand or drill into
+messages from before the summary. Both are off by default; the original work's
+MIT notice is kept in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Web Access Control (passkeys)
 

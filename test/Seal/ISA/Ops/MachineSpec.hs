@@ -104,11 +104,12 @@ spec = describe "Seal.ISA.Ops.Machine" $ do
       map renderUnusableReason
         [ UrrMissingHost, UrrMissingUser, UrrMissingWorkspace, UrrLoopbackHost
         , UrrInvalidHost, UrrInvalidWorkspace, UrrInvalidPort
-        , UrrReservedName, UrrInvalidName ]
+        , UrrReservedName, UrrInvalidName, UrrInvalidKey, UrrUnknownAuth ]
         `shouldBe`
         [ "host not configured", "user not configured", "workspace not configured"
         , "its host is this machine", "invalid host", "invalid workspace"
-        , "invalid port", "reserved name", "invalid name" ]
+        , "invalid port", "reserved name", "invalid name"
+        , "its SSH key is not usable", "its authentication method is not recognized" ]
 
   describe "machinePropertySchema" $ do
 

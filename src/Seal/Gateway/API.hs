@@ -12,6 +12,13 @@ module Seal.Gateway.API
   , handleSetupRepoResponse
   , validateMachineInput
   , validateNewMachine
+  , KeygenPlan (..)
+  , machineKeygenPlan
+  , deployKeygenPlan
+  , keygenArgv
+  , generateMachineKey
+  , keyFileAlgorithmFromFile
+  , unreadableSecurityConfig
   ) where
 
 import Data.Aeson (Value (..), object, (.:), (.=), (.:?), withObject)
@@ -26,15 +33,15 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Base64 qualified as B64
 import Data.Char (isControl)
 import Data.ByteString.Lazy qualified as BL
-import Control.Exception (SomeException, try)
-import Control.Monad (filterM, void, replicateM, unless, when, forM_)
+import Control.Exception (IOException, SomeException, try)
+import Control.Monad (filterM, void, unless, when, forM_)
 import Control.Applicative ((<|>))
 import Control.Concurrent (MVar, withMVar, newMVar)
 import System.IO.Unsafe (unsafePerformIO)
 import Data.CaseInsensitive qualified as CI
 import Data.Either (fromRight, isRight)
 import Data.IORef (readIORef)
-import Data.List (isPrefixOf)
+import Data.List (find, isPrefixOf)
 import Data.Foldable (for_)
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Set qualified as Set
@@ -57,11 +64,15 @@ import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
   , queryString, requestMethod, responseLBS, responseStream, remoteHost
   , requestHeaders, requestBodyLength, RequestBodyLength (..), responseStatus )
-import System.Directory (createDirectoryIfMissing, doesFileExist, getFileSize, removeDirectoryRecursive, removeFile)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, getFileSize, removeDirectoryRecursive, removeFile)
+import System.IO (hClose)
+import System.Posix.Files (getFdStatus, isRegularFile, setFileMode)
+import System.Posix.IO
+  ( OpenFileFlags (..), OpenMode (ReadOnly), closeFd, defaultFileFlags
+  , fdToHandle, openFd )
 import System.Exit (ExitCode (..))
 import System.FilePath (joinPath, splitDirectories, takeDirectory, takeFileName, (</>))
 import System.Process (proc, readCreateProcessWithExitCode)
-import System.Random (randomRIO)
 
 import Seal.Agent.Def.Backend
   ( AgentDefBackend (..), workdirAgentDefBackend, unionAgentDefBackend
@@ -83,13 +94,16 @@ import Seal.Skills.Backend (SkillBackend (..))
 import Seal.Skills.Types (Skill (..), SkillId (..), bareSkillIdText, mkSkillId, skillIdText)
 -- SealLogger/logIO removed: audit logging deferred (design §4.4 is SHOULD not MUST)
 import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntimeConfig, loadRuntimeConfig, providerBaseUrl, providerDefaultModel, providerModels, updateRuntimeConfig, upsertProvider, deleteProvider, deleteChannel)
-import Katip (Severity (DebugS), ls)
+import Katip (Severity (DebugS, InfoS, WarningS), ls)
 import Seal.Logging.Global (globalLogIO)
 import Seal.Config.Paths
-  ( SealPaths (..), repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionEntriesPath, sessionMetaPath
-  , sessionTranscriptPath, sessionWorkdir, vaultFilePath, workdirsRoot )
+  ( SealPaths (..), execKnownHostsPath, machineKeysDir, repoKeysDir, securityFilePath, sessionConversationPath, sessionDir, sessionMetaPath
+  , sessionWorkdir, vaultFilePath, workdirsRoot
+  , sessionReadDir, SessionTranscriptFiles (..), sessionTranscriptDir
+  , SessionLocation (Located), locateSession )
 import Seal.Config.Security
-  ( SecurityConfig (scVaultPath) )
+  ( SecurityConfig (..), UntrustedExecFileConfig (..), allowLocalhostFromSecurity
+  , defaultSecurityConfig )
 import Seal.Session.AgentMetaCache
   ( MetaCacheEnv (..), agentMetaCacheDir, rsyncTransferIO )
 
@@ -97,10 +111,14 @@ import Seal.Config.Machines
   ( MachineName, MachineRegistry (..), MachineTarget (..), localMachineName
   , machineNameText, mkMachineName, resolveRegistryForSecurity
   , MachinesConfig(..), MachineFileConfig(..), loadMachinesConfig, saveMachinesConfig
-  , isLoopbackHost, RejectReason(..) )
+  , isLoopbackHost, RejectReason(..)
+  , generatedKeyPath, isBlankKey, machinePassphraseVaultKey, machinePasswordVaultKey, normalizeKeyPath
+  , pendingMachineKeyDir, pendingMachineKeyPath, pendingPassphraseVaultKey
+  , isValidPendingToken )
 import Seal.Session.ExecCache (cachedSessionExec, cachedWorkdirScan)
 import Seal.Session.Workdir
-  ( mkSessionExecFor, remoteSessionWorkdirPath, SessionExec (..) )
+  ( mkSessionExecFor, remoteSessionWorkdirPath, withDirectSecret
+  , withMachineKeyRunner, SessionExec (..) )
 import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..))
 import Seal.SourceControl.Clone (CloneDeps (..))
@@ -111,9 +129,16 @@ import Seal.SourceControl.AgentRegistry (AgentRegistryHandle)
 import Seal.SourceControl.GithubKeys (pinnedGithubKnownHosts)
 import Seal.Tools.Exec.Abort (SessionAbortRegistry, setSessionAbort)
 import Seal.Tools.Exec.Machine (resolveRegistryTarget)
-import Seal.Tools.Exec.Types (SshConfig (..), getSshHost, getSshUser, getRemotePath)
+import Seal.Tools.Exec.Types
+  ( MachineKey (..), SshConfig (..), getSshHost, getSshUser, getRemotePath
+  , mkRemotePath, mkSshHost, mkSshUser )
+import Seal.Tools.Exec.HostKeyAdoption
+  ( HostKeyInfo (..), PinLookup (..), appendKeyToKnownHosts, defaultHostKeyPaths
+  , chooseHostKey, isSelfHostKey, probeHostKeys, queryPinnedHost )
+import Seal.Tools.Exec.MachineProbe
+  ( MachineOs, ctFailure, ctOk, ctOs, osText, probeMachineConnection )
 import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
-import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
+import Seal.Tools.Ssh.Agent (keyFileAlgorithm, mkRealSshAgentHandle)
 import Seal.Session.Lock (sessionTurnInFlight)
 import Seal.Git.Repo (ConfigRepo, gitCommitAll)
 import Seal.Cron.Store (CronStore, csList, csRead)
@@ -122,10 +147,10 @@ import Seal.Cron.Types (CronJob (..), mkCronJobId, cronJobIdText, computeNextFir
 import Seal.Handles.AskReply
   ( askIdText, pendingForSession, PendingQuestionInfo (..) )
 import Seal.Core.Backends (Backends (bRunRecords, bRuntime))
-import Seal.Agent.Runtime.Registry (AgentInstance (..), AgentStatus (..), listAgents)
+import Seal.Agent.Runtime.Registry (AgentInstance (..), AgentStatus (..), listAgents, stopAgent)
 import Seal.Agent.Runtime.RunRecord (cancelRunsForParent)
 import Seal.Gateway.Send
-  ( SendDeps (..), handleSendTurnWithAttachments, parseSendAttachments, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
+  ( SendDeps (..), sendSubagentAgain, handleSendTurnWithAttachments, parseSendAttachments, mkWebMessageSource, newTurnId, parseSendBody, parseSendMode
   , handleAnswerDelivery, handleAnswerTextDelivery, parseAnswerBody
   , handleAskCancel, handleSetupRepo, sendOutcomeJsonForTurn, cancelSessionQuestions )
 import Seal.Gateway.Broadcast (broadcastListsSnapshot, broadcastAgentDefsChanged, broadcastSkillsChanged, broadcastReposChanged, broadcastChanged, broadcastTurnsStopping, broadcastMachinesChanged)
@@ -142,22 +167,32 @@ import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOrigin
 import Seal.Attachment
   ( AttachmentKind (..), AttachmentRef (..), attachmentBytesCeiling, maxImageBytes, uploadNameText )
 import Seal.Gateway.AttachmentSettings (applyAttachmentSettings, attachmentSettingsJson)
+import Seal.Gateway.ContextSettings (applyContextSettings, contextSettingsJson)
 import Seal.Gateway.Attachments
   ( UploadRequest (..), attachmentErrorJson, attachmentErrorStatus, attachmentJson, handleUpload
   , loadAttachmentLimits
   , lookupAttachment )
 import Seal.Gateway.Setup
   ( SetupDeps (..), SetupEnv (..), collectBodyLimited, handleProviderTest, handleSetupState
+  , handleSetupLocalExecution
   , handleVaultCreate, handleVaultReopen, handleVaultStartOver, handleVaultUseKey )
 import Seal.Providers.ListedModels (Listed (..), ListedModels (..))
 import Seal.Gateway.StreamBroker
   ( StreamBroker (..), LiveReply (..), LiveTurn (..), TurnPhase (..), liveTurns, readLiveReply
   , failedSessions, needsYouSessions, thinkingSessions, turnPhaseText, withSessionSendLock, workingSessions )
 import Seal.Gateway.OpenApi (encodeOpenApi)
+import Seal.Gateway.MachineKeys
+  ( commitMachineAuth, machineKeysLock, recoverPendingMachineKeyPromotions
+  , sweepPendingMachineKeys )
 import Seal.Gateway.Health (HealthDeps (..), ProviderOutcome (..), healthJson, providerOutcomeOf, runHealthChecks)
 import Seal.Transcript.TurnFailure (FailureCause)
 import Seal.Version (sealCommit, sealSystem, sealVersion)
+import Seal.Agent.Runtime.AgentRecord
+  ( Activity (..), AgentRecord (..), AgentState (..), readAgentRecord )
+import Seal.Gateway.Subagents
+  ( SubagentList (..), SubagentRow (..), subagentListing )
 import Seal.Gateway.ToolResultPreview (PartCache, PartKey (..), Slice (..), cachedPart, clampPreviewBytes, maxSliceBytes, previewEntry, slicePart, toolResultText)
+import Seal.Tools.OutputLog (isLogFileName)
 import Seal.Gateway.Transcript
   (ReadLimit (..), readTranscriptEntriesTimed, renderServerTiming, setEncodeMs, showIso, ttEntryCount, limitFromMaybe)
 import Seal.Handles.Tab (TabIndex, TabKind (..), mkTabIndex, tabIndexToInt)
@@ -169,10 +204,11 @@ import Seal.Providers.Registry
   , parseProvider, providerLabel, vaultKeyName
   , customProviderNames, configuredCustomProviderNames, validateProviderName
   , providerRequiresBaseUrl, providerRequiresName
+  , kindLabel, resolvedKind, instanceKind
   , vaultKeyNameForName )
 import Seal.Providers.Ollama (defaultOllamaBaseUrl, ollamaNeedsKey)
 import Seal.Providers.OllamaReadiness
-  ( OllamaReadiness (..), readinessWire )
+  ( OllamaHostKind (..), OllamaReadiness (..), hostKindFor, readinessWire )
 import Seal.Security.Adoption
   (AdoptError (..), ConsentChannel, authorizeAdoption)
 import Seal.Session.Machine (machineForSession, renderMachineConfigError)
@@ -186,14 +222,14 @@ import Seal.SourceControl.Registry
 import Seal.Security.Vault (VaultHandle (vhDelete, vhGet, vhList, vhPut))
 import Seal.Security.Vault.Age (VaultError (VaultKeyNotFound, VaultLocked, VaultNotFound))
 import Seal.SourceControl.AccessCheck (accessResultJson, branchesResultJson)
-import Seal.Security.Crypto (sha256Hash)
+import Seal.Security.Crypto (generateToken, getRandomBytes, sha256Hash)
 import Seal.Vault.Commands (VaultRuntime (vrHandleRef))
 import Seal.Session.Branch (forkSession)
 import Seal.Session.Store
-  ( SessionRuntime (..), defaultSessionSelection, listArchivedSessions
+  ( SessionRuntime (..), defaultSessionSelection
   , listSessions, newSession, newSessionMeta, resolveDefaultAgent
   , saveSessionMeta, updateSessionAgent
-  , updateSessionArchived, updateSessionSystemOverride
+  , updateSessionSystemOverride
   , updateSessionMark
   , updateSessionDescription
   , updateSessionSealFrontMatter )
@@ -215,7 +251,7 @@ data ApiDeps = ApiDeps
   , adAgentDefs       :: AgentDefBackend      -- ^ for /api/agents (T11) + /api/agents CRUD
   , adSkills          :: SkillBackend         -- ^ for /api/skills CRUD
   , adProviders       :: IO [KnownProvider]   -- ^ for /api/providers; an action that yields the *configured* provider subset (T11). The handler emits all 'knownProviders', flagging each as @configured@ by membership here.
-  , adOllamaReadiness :: IO OllamaReadiness
+  , adOllamaReadiness :: Text -> IO OllamaReadiness
     -- ^ Ollama's *observed* readiness — the read side of the probe cache
     -- ('Seal.Providers.OllamaReadinessProbe.OllamaProbes.oprReadiness').
     --
@@ -249,7 +285,13 @@ data ApiDeps = ApiDeps
     -- The port lives in this record too, so @\/api\/health@ reports the
     -- port the WS server actually attempted to bind — one source of truth
     -- for both the port and its status, so they can never disagree.
-  , adSecurityConfig   :: SecurityConfig        -- ^ the security config (for mkSessionExec in handleSessionAgents — remote-mode repo-agent discovery)
+  , adSecurityConfig   :: IO (Either Text SecurityConfig)
+    -- ^ The security config, read on each use. An 'IO' read because the setup
+    -- wizard writes @allow_localhost@ once and the running gateway must see it
+    -- without a restart; an 'IORef' seeded at boot and written only by that one
+    -- route. 'Left' is FAIL-CLOSED: the same answer the boot refusal gives,
+    -- never the permissive default. (For mkSessionExec in handleSessionAgents —
+    -- remote-mode repo-agent discovery.)
   , adMkSessionExec    :: Maybe (SessionId -> IO SessionExec)
     -- ^ Test injection seam for 'handleSessionAgents': when 'Just', the
     -- handler calls this instead of the real 'mkSessionExec' (which would
@@ -319,6 +361,23 @@ guardApplies req =
   requestMethod req `elem` [methodPost, methodPut, methodDelete]
     || pathInfo req == ["api", "setup"]
 
+-- | The security config for a site that needs a VALUE. FAIL-CLOSED: a read
+-- that fails yields a config with local execution NOT permitted, so no caller
+-- can turn a broken read into permission to run commands on this machine.
+readSecurityConfigOr :: ApiDeps -> IO SecurityConfig
+readSecurityConfigOr deps = fromRight unreadableSecurityConfig <$> adSecurityConfig deps
+
+-- | What a failed security.toml read stands for: the operator's defaults, with
+-- local execution explicitly refused (the absent section would mean @True@).
+unreadableSecurityConfig :: SecurityConfig
+unreadableSecurityConfig =
+  defaultSecurityConfig { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
+
+-- | May commands run on this machine? FAIL-CLOSED: a security config that
+-- cannot be read answers NO, never the permissive default.
+allowsLocalhost :: ApiDeps -> IO Bool
+allowsLocalhost deps = either (const False) allowLocalhostFromSecurity <$> adSecurityConfig deps
+
 -- | The setup handlers' view of the running gateway. 'adPaths' (not
 -- 'VaultRuntime.vrPaths', which is a test stub) supplies the real paths.
 setupEnv :: ApiDeps -> SetupEnv
@@ -375,6 +434,12 @@ dispatchApi deps req respond =
       r <- handleVaultStartOver (setupEnv deps) req
       for_ (adHealth deps) _healthDeps_changed
       respond r
+    -- POST /api/setup/local-execution -> record the one-time local-execution
+    -- choice. 409 once recorded; the middleware refuses the service token.
+    (m', ["api", "setup", "local-execution"]) | m' == methodPost -> do
+      r <- handleSetupLocalExecution (setupEnv deps) req
+      broadcastMachinesChanged (adBroker deps)
+      respond r
     (m', ["api", "providers", name, "test"]) | m' == methodPost ->
       respond =<< handleProviderTest (setupEnv deps) (providerTested deps) name req
     -- GET /api/commands -> the slash-command menu as
@@ -391,6 +456,17 @@ dispatchApi deps req respond =
     -- reason, summary). Identity (SSH key path) is never exposed.
     (m', ["api", "machines"]) | m' == methodGet ->
       respond =<< handleMachines deps
+    -- POST /api/machines/key/classify -> {key_algorithm} for a typed path.
+    -- Literal "key" precedes the :name capture below.
+    (m', ["api", "machines", "key", "classify"]) | m' == methodPost -> do
+      body <- collectBody req
+      respond =<< handleMachineKeyClassify deps body
+    -- POST /api/machines/:name/key -> mint a pending key (201).
+    (m', ["api", "machines", name, "key"]) | m' == methodPost ->
+      respond =<< handleMachineKeyCreate deps name
+    -- DELETE /api/machines/:name/key/:token -> discard a pending key (204).
+    (m', ["api", "machines", name, "key", token]) | m' == methodDelete ->
+      respond =<< handleMachineKeyDiscard deps name token
     -- GET /api/machines/:name -> full config for one machine. 404 for unknown.
     (m', ["api", "machines", name]) | m' == methodGet ->
       respond =<< handleMachineGet deps name
@@ -412,12 +488,21 @@ dispatchApi deps req respond =
     -- DELETE /api/machines/:name -> delete. 204 idempotent. 400 for "local".
     (m', ["api", "machines", name]) | m' == methodDelete ->
       respond =<< handleMachineDelete deps name
+    -- POST /api/machines/:name/test -> reach the machine, learn its OS, and
+    -- (with a passphrase) store the one for a supplied encrypted key. 404 for
+    -- unknown, 400 for "local". Fields for a machine that is not saved yet may
+    -- be supplied in the body, so the Add form tests exactly what it is about
+    -- to create; those overrides include the key, since a test that ignores the
+    -- key on screen is not a test of the connection the operator is setting up.
+    (m', ["api", "machines", name, "test"]) | m' == methodPost -> do
+      body <- collectBody req
+      respond =<< handleMachineTest deps name body
     (m', ["api", "tabs"]) | m' == methodGet -> do
       tl <- snapshotTabs (adTabsHandle deps)
       let tabsJson = map tabToJson (tlTabs tl)
       respond (jsonLBS status200 (A.encode tabsJson))
     -- GET /api/lists -> the partitioned snapshot (tabs + recentSessions +
-    -- archivedSessions + tabSessions). Mutually exclusive by construction
+    -- tabSessions). Mutually exclusive by construction
     -- via 'partitionSessions'. The bare 'ListsSnapshotWire' (no @type@
     -- field — the WS @lists@ frame wraps it with @{"type": "lists", ...}@).
     -- The frontend's primary source (WS) and REST fallback (this endpoint).
@@ -435,6 +520,15 @@ dispatchApi deps req respond =
     (m', ["api", "health", "checks"]) | m' == methodGet -> case adHealth deps of
       Nothing -> respond (errJson status503 "health checks are not available")
       Just hd -> respond . jsonOk . healthJson =<< runHealthChecks (_healthDeps_sources hd)
+    -- POST /api/client-log -> a line from the browser, written to the
+    -- gateway's log with a [web] prefix. Frontend-only failures (the live
+    -- socket reconnecting, a frame that never arrived) otherwise leave no
+    -- trace on the server, which is where the gateway's own diagnostics
+    -- live. The body is tiny and bounded; the route is behind the same
+    -- access control as every other /api route. It carries no secrets: the
+    -- frontend only sends connection lifecycle facts.
+    (m', ["api", "client-log"]) | m' == methodPost ->
+      respond =<< handleClientLog req
     (m', ["api", "lists"]) | m' == methodGet -> do
       thinkingSids <- case adBroker deps of
         Just broker -> thinkingSessions broker
@@ -444,22 +538,10 @@ dispatchApi deps req respond =
       failedSids <- maybe (pure Set.empty) failedSessions (adBroker deps)
       snap <- buildListsSnapshot (adTabsHandle deps) (srPaths (adSessionRuntime deps)) thinkingSids workingSids needsYouSids failedSids
       respond (jsonLBS status200 (A.encode snap))
-    -- GET /api/sessions -> the recent, non-archived sessions. Archiving is a
-    -- pure UI hint persisted as an @archived@ marker file in the session
-    -- directory (the transcript + session.json stay on disk); 'listSessions'
-    -- filters those out, and 'listArchivedSessions' returns them via
-    -- @/api/sessions/archived@.
+    -- GET /api/sessions -> all sessions on disk, newest first.
     (m', ["api", "sessions"]) | m' == methodGet -> do
       let paths = srPaths (adSessionRuntime deps)
       metas <- listSessions paths
-      machineFallback <- resolveFallbackMachine paths
-      infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
-      respond (jsonLBS status200 (A.encode infos))
-    -- GET /api/sessions/archived -> the archived sessions (those carrying an
-    -- @archived@ marker file). Same shape as /api/sessions.
-    (m', ["api", "sessions", "archived"]) | m' == methodGet -> do
-      let paths = srPaths (adSessionRuntime deps)
-      metas <- listArchivedSessions paths
       machineFallback <- resolveFallbackMachine paths
       infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
       respond (jsonLBS status200 (A.encode infos))
@@ -472,6 +554,10 @@ dispatchApi deps req respond =
     -- result the transcript route sent shortened.
     (m', ["api", "sessions", sid, "transcript", "tool-result"]) | m' == methodGet ->
       respond =<< handleToolResultSlice deps sid req
+    -- GET /api/sessions/:id/tool-output?file=&offset=&limit= -> one slice of a
+    -- tool-output log file, addressed by its six-digit name.
+    (m', ["api", "sessions", sid, "tool-output"]) | m' == methodGet ->
+      respond =<< handleToolOutputSlice deps sid req
     -- POST /api/sessions/:id/send. When the agent-loop plumbing is wired
     -- ('adSend' = 'Just'), route the message through the real agent loop
     -- (slash registry vs plain turn) and return the outcome. When 'adSend'
@@ -580,6 +666,26 @@ dispatchApi deps req respond =
       case mkSessionId sid of
         Left e -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionAgents deps sId
+    -- GET /api/sessions/:id/subagents — the sub-agents this session started,
+    -- as the panel lists them. Read from each child's agent.json, bounded.
+    (m', ["api", "sessions", sid, "subagents"]) | m' == methodGet ->
+      case mkSessionId sid of
+        Left e -> respond (errJson status400 ("invalid session id: " <> e))
+        Right sId -> respond =<< handleSessionSubagents deps sId
+    -- POST /api/sessions/:id/subagents/:child/again — start a new run of the
+    -- same agent with the same goal.
+    (m', ["api", "sessions", sid, "subagents", child, "again"]) | m' == methodPost ->
+      case (mkSessionId sid, mkSessionId child) of
+        (Left e, _) -> respond (errJson status400 ("invalid session id: " <> e))
+        (_, Left e) -> respond (errJson status400 ("invalid child session id: " <> e))
+        (Right sId, Right cId) -> respond =<< handleSubagentAgain deps sId cId
+    -- POST /api/sessions/:id/subagents/:child/stop — stop one sub-agent and
+    -- its descendants, and nothing else.
+    (m', ["api", "sessions", sid, "subagents", child, "stop"]) | m' == methodPost ->
+      case (mkSessionId sid, mkSessionId child) of
+        (Left e, _) -> respond (errJson status400 ("invalid session id: " <> e))
+        (_, Left e) -> respond (errJson status400 ("invalid child session id: " <> e))
+        (Right sId, Right cId) -> respond =<< handleSubagentStop deps sId cId
     -- GET /api/sessions/:id/workdir — returns the session's workdir
     -- absolute path as JSON: {"path": "<path>"}. The path is computed
     -- from the security config: local mode →
@@ -613,21 +719,9 @@ dispatchApi deps req respond =
       case mkSessionId sid of
         Left e  -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionDescription deps sId body
-    -- PUT /api/sessions/:id/archived — set or clear the archive flag. Body:
-    -- {"archived": true|false}. Persists via 'updateSessionArchived' (a marker
-    -- file in the session directory). Returns 200 {ok:true} on success, 404
-    -- when the session has no session.json on disk, 400 on invalid JSON or a
-    -- missing/non-boolean @archived@ field.
-    (m', ["api", "sessions", sid, "archived"]) | m' == methodPut -> do
-      body <- collectBody req
-      case mkSessionId sid of
-        Left e  -> respond (errJson status400 ("invalid session id: " <> e))
-        Right sId -> case parseArchivedFlag body of
-          Nothing       -> respond (errJson status400 "missing or invalid 'archived' field")
-          Just archived -> respond =<< handleSessionArchived deps sId archived
     -- PUT /api/sessions/:id/mark — set or clear the session's mark. Body:
     -- {"mark": "on_hold"|"done"|"abandoned"|"active"}. Persists via
-    -- 'updateSessionMark' (a marker file beside `archived`). Returns 200
+    -- 'updateSessionMark' (a marker file in the session directory). Returns 200
     -- {ok:true}, 404 when the session has no session.json, 400 for a
     -- malformed id or a word outside the closed set. The 400 texts are fixed
     -- and never echo the caller-supplied id.
@@ -896,16 +990,16 @@ dispatchApi deps req respond =
         mh <- readIORef (vrHandleRef (adVault deps))
         customs <- configuredCustomProviderNames mh cfg
         let cfgSet = Set.fromList (map providerLabel configured <> customs)
-            customInfos =
-              [ object
-                  [ "name" .= name
-                  , "type" .= ("openai-compatible" :: Text)
-                  , "configured" .= True
-                  , "models" .= providerModels cfg name
-                  ]
-              | name <- customs
-              ]
-        readiness <- adOllamaReadiness deps
+        customInfos <- mapM (\name -> do
+          r <- adOllamaReadiness deps name
+          pure (object (
+            [ "name" .= name
+            , "type" .= kindLabel cfg name
+            , "configured" .= True
+            , "models" .= providerModels cfg name
+            ] <> readinessFields (Just r) (resolvedKind cfg name == Just OllamaProvider) SnakeCaseKeys)))
+          customs
+        readiness <- adOllamaReadiness deps "ollama"
         pure (jsonLBS status200 (A.encode
           (map (providerInfoJson cfg cfgSet (Just readiness)) knownProviders
             <> customInfos))))
@@ -996,6 +1090,13 @@ dispatchApi deps req respond =
     (m', ["api", "settings", "attachments"]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedAttachments =<< handleAttachmentSettingsPut deps body
+    -- GET /api/settings/context -> the context-warning threshold, its
+    -- default and bounds. PUT changes it (checked; written atomically).
+    (m', ["api", "settings", "context"]) | m' == methodGet ->
+      respond =<< handleContextSettingsGet deps
+    (m', ["api", "settings", "context"]) | m' == methodPut -> do
+      body <- collectBody req
+      respond =<< announceSaved deps ChangedContext =<< handleContextSettingsPut deps body
     (m', ["api", "ui", "state"]) | m' == methodGet -> do
       st <- getUiState (adUiState deps)
       respond (jsonLBS status200 (A.encode (uiStateJson st)))
@@ -1339,6 +1440,34 @@ parseCronUpdateInput v = case parseMaybe parser v of
         , CronOps.cuEnabled = mEnabled, CronOps.cuOneShot = mOneShot }
 
 
+-- | The largest client-log body accepted: enough for a line and a few
+-- fields, small enough that the sink can never be used to buffer anything.
+maxClientLogBytes :: Int
+maxClientLogBytes = 8192
+
+-- | Write one browser log line to the gateway's log. The body is
+-- @{"level": "info"|"warn"|"debug", "msg": "..."}@; the message is capped
+-- and stripped of line breaks so a client cannot forge extra log lines.
+handleClientLog :: Request -> IO Response
+handleClientLog req = do
+  ebody <- collectBodyLimited maxClientLogBytes req
+  case ebody of
+    Left () -> pure (errJson status413 "client log body too large")
+    Right raw -> case A.eitherDecodeStrict' raw :: Either String Value of
+      Right (Object o) -> do
+        let field k = case KeyMap.lookup (Key.fromText k) o of
+              Just (String t) -> Just t
+              _               -> Nothing
+            level = fromMaybe "info" (field "level")
+            severity = case level of
+              "warn"  -> WarningS
+              "debug" -> DebugS
+              _       -> InfoS
+            clean = T.filter (not . isControl) (T.take 2000 (fromMaybe "" (field "msg")))
+        globalLogIO severity (ls ("[web] " <> clean))
+        pure (responseLBS status204 [] "")
+      _ -> pure (errJson status400 "invalid client log")
+
 -- | Read the entire request body (collect chunks until empty).
 collectBody :: Request -> IO BL.ByteString
 collectBody req = go []
@@ -1445,7 +1574,9 @@ parseSetupRepoBody body =
 metaCacheEnvForApi :: ApiDeps -> IO (Maybe MetaCacheEnv)
 metaCacheEnvForApi deps = case adSend deps of
   Just sendDeps | sdIsRemote sendDeps -> do
-    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    eReg <- adSecurityConfig deps >>= \case
+      Left err -> pure (Left err)
+      Right sec -> resolveRegistryForSecurity paths sec
     pure $ case eReg of
       Left _ -> Nothing
       Right reg -> case resolveRegistryTarget reg Nothing of
@@ -1661,13 +1792,17 @@ resolveMachineFromBody :: ApiDeps -> A.Value -> IO (Either Text (Maybe MachineNa
 resolveMachineFromBody deps v = case lookupMachineText v of
   Nothing -> do
     let paths = srPaths (adSessionRuntime deps)
-    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    eReg <- adSecurityConfig deps >>= \case
+      Left err -> pure (Left err)
+      Right sec -> resolveRegistryForSecurity paths sec
     pure $ Right $ case eReg of
       Right reg | Right (nm, _) <- resolveRegistryTarget reg Nothing -> Just nm
       _ -> Nothing
   Just raw -> do
     let paths = srPaths (adSessionRuntime deps)
-    eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+    eReg <- adSecurityConfig deps >>= \case
+      Left err -> pure (Left err)
+      Right sec -> resolveRegistryForSecurity paths sec
     pure $ case eReg of
       Left err -> Left ("could not read machines.toml: " <> err)
       Right reg
@@ -1966,8 +2101,9 @@ machinesWriteLock = unsafePerformIO (newMVar ())
 -- a request that fails in a way the UI cannot render.
 handleMachines :: ApiDeps -> IO Response
 handleMachines deps = do
-  eReg <- resolveRegistryForSecurity (srPaths (adSessionRuntime deps))
-                                     (adSecurityConfig deps)
+  eReg <- adSecurityConfig deps >>= \case
+    Left err -> pure (Left err)
+    Right sec -> resolveRegistryForSecurity (srPaths (adSessionRuntime deps)) sec
   case eReg of
     Left _ -> pure (jsonNoStore status200 (A.encode emptyPayload))
     Right reg -> pure (jsonNoStore status200 (A.encode (payload reg)))
@@ -2051,6 +2187,139 @@ sshUserText sc = getSshUser (scUser sc)
 sshWorkspaceText :: SshConfig -> Text
 sshWorkspaceText sc = getRemotePath (scWorkspace sc)
 
+-- | How a machine request wants its authentication settled. WU-3 understands
+-- @key@, @none@ and @generate@ (with an optional pending token); @password@ is
+-- WU-4's and is not parsed here.
+data MachineAuthIntent
+  = AuthAbsent
+  | AuthKey
+  | AuthNone
+  | AuthGenerate (Maybe Text)
+  | AuthPassword
+  | AuthUnknown !Text
+  deriving stock (Eq, Show)
+
+parseMachineAuthIntent :: A.Value -> MachineAuthIntent
+parseMachineAuthIntent v =
+  case parseMaybe (withObject "machine" (.:? "auth")) v of
+    Just (Just raw) -> case raw of
+      "key"      -> AuthKey
+      "none"     -> AuthNone
+      "generate" -> AuthGenerate (pending >>= nonEmpty)
+      "password" -> AuthPassword
+      other      -> AuthUnknown other
+    _ -> AuthAbsent
+  where
+    pending :: Maybe Text
+    pending = flattenMaybe (parseMaybe (withObject "machine" (.:? "pending_key")) v)
+    nonEmpty t
+      | T.null (T.strip t) = Nothing
+      | otherwise          = Just (T.strip t)
+
+-- | The persisted method selector for an intent. Anything but password is the
+-- historical key mode, which the file spells by omitting @auth@.
+intentAuth :: MachineAuthIntent -> Maybe Text
+intentAuth = \case
+  AuthPassword -> Just "password"
+  _            -> Nothing
+
+vaultClosedText :: Text
+vaultClosedText =
+  "the vault is not open, so Seal cannot store a passphrase. Unlock the "
+    <> "vault and try again."
+
+vaultHandleUsable :: VaultHandle -> IO Bool
+vaultHandleUsable vh = do
+  result <- try (vhList vh) :: IO (Either SomeException (Either VaultError [Text]))
+  pure $ case result of
+    Right (Right _) -> True
+    _               -> False
+
+-- | @POST \/api\/machines\/:name\/key@ — mint a pending keypair without
+-- touching the machine's live key. Returns @201 {pending_key, public_key}@.
+handleMachineKeyCreate :: ApiDeps -> Text -> IO Response
+handleMachineKeyCreate deps name =
+  case mkMachineName name of
+    Left why -> pure (errJson status400 why)
+    Right mn -> withMVar machineKeysLock $ \_ -> do
+      let paths = srPaths (adSessionRuntime deps)
+      mh <- readIORef (vrHandleRef (adVault deps))
+      case mh of
+        Nothing -> pure (errJson status400 vaultClosedText)
+        Just vh -> do
+          usable <- vaultHandleUsable vh
+          if not usable
+            then pure (errJson status400 vaultClosedText)
+            else do
+              recoverPendingMachineKeyPromotions paths (Just vh)
+              sweepPendingMachineKeys paths (Just vh)
+              token <- generateToken 16
+              let pendingKey = pendingMachineKeyPath paths token
+              createDirectoryIfMissing True (pendingMachineKeyDir paths)
+              eGen <- generateMachineKey vh (pendingPassphraseVaultKey token) pendingKey
+                        (machineNameText mn)
+              case eGen of
+                Left why -> pure (errJson status500 ("could not generate a key: " <> why))
+                Right pub -> pure (jsonCreated (object
+                  [ "pending_key" .= token
+                  , "public_key" .= T.strip pub
+                  ]))
+
+-- | @DELETE \/api\/machines\/:name\/key\/:token@ — discard a pending keypair
+-- and its pending passphrase. 204 whether or not it still existed.
+handleMachineKeyDiscard :: ApiDeps -> Text -> Text -> IO Response
+handleMachineKeyDiscard deps name token =
+  case mkMachineName name of
+    Left why -> pure (errJson status400 why)
+    Right _ | not (isValidPendingToken token) ->
+      pure (errJson status400 "that pending key token is not valid")
+    Right _ -> withMVar machineKeysLock $ \_ -> do
+      let paths = srPaths (adSessionRuntime deps)
+          pendingKey = pendingMachineKeyPath paths token
+      mh <- readIORef (vrHandleRef (adVault deps))
+      case mh of
+        Nothing -> pure (errJson status400 vaultClosedText)
+        Just vh -> do
+          usable <- vaultHandleUsable vh
+          if not usable
+            then pure (errJson status400 vaultClosedText)
+            else do
+              ignoringDoesNotExist (removeFile pendingKey)
+              ignoringDoesNotExist (removeFile (pendingKey <> ".pub"))
+              _ <- vhDelete vh (pendingPassphraseVaultKey token)
+              pure noContent
+
+-- | @POST \/api\/machines\/key\/classify@ — report the algorithm of an
+-- operator-supplied key file. Canonicalises both the path and the Seal home
+-- and refuses a path under it; otherwise reads a bounded regular-file prefix
+-- with no subprocess and no vault.
+handleMachineKeyClassify :: ApiDeps -> BL.ByteString -> IO Response
+handleMachineKeyClassify deps body =
+  case A.decode body :: Maybe A.Value of
+    Nothing -> pure (errJson status400 "invalid JSON body")
+    Just v ->
+      case parseMaybe (withObject "classify" (.:? "key")) v :: Maybe (Maybe Text) of
+        Just (Just raw) | not (T.null (T.strip raw)) -> do
+          let paths = srPaths (adSessionRuntime deps)
+              path = T.unpack (T.strip raw)
+          allowed <- classifyPathAllowed paths path
+          if not allowed
+            then pure (errJson status400
+              "the key path must not be inside the Seal home directory")
+            else do
+              alg <- keyFileAlgorithmFromFile path
+              pure (jsonOk (object ["key_algorithm" .= alg]))
+        _ -> pure (errJson status400 "key is required")
+
+classifyPathAllowed :: SealPaths -> FilePath -> IO Bool
+classifyPathAllowed paths path = do
+  eCanon <- try (canonicalizePath path) :: IO (Either IOException FilePath)
+  eHome <- try (canonicalizePath (spHome paths)) :: IO (Either IOException FilePath)
+  pure $ case (eCanon, eHome) of
+    (Right canon, Right home) -> not (isUnder home canon)
+    _                         -> True
+
+
 -- | Handle @GET \/api\/machines\/:name@ — full config for one machine.
 -- Returns 404 for unknown machines. Special-cases @local@ with a synthetic
 -- detail (is_local true, host "this machine", empty user/workspace, port 0).
@@ -2058,7 +2327,9 @@ handleMachineGet :: ApiDeps -> Text -> IO Response
 handleMachineGet deps name
   | name == "local" = do
       let paths = srPaths (adSessionRuntime deps)
-      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+      eReg <- adSecurityConfig deps >>= \case
+        Left err -> pure (Left err)
+        Right sec -> resolveRegistryForSecurity paths sec
       let isDef = case eReg of
             Right reg -> regDefault reg == Just localMachineName
             Left _ -> False
@@ -2072,13 +2343,18 @@ handleMachineGet deps name
           case Map.lookup name (mcMachines cfg) of
             Nothing -> pure (errJson status404 "machine not found")
             Just mfc -> do
-              eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+              eReg <- adSecurityConfig deps >>= \case
+                Left err -> pure (Left err)
+                Right sec -> resolveRegistryForSecurity paths sec
               let isDef = case eReg of
                     Right reg -> case mkMachineName name of
                       Right mn -> regDefault reg == Just mn
                       Left _ -> False
                     Left _ -> False
-              pure (jsonOk (machineDetailJson name mfc isDef False))
+              pub <- machineKeyPublic (mfcKey mfc)
+              alg <- machineKeyAlgorithm (mfcKey mfc)
+              let sealOwned = maybe False (isUnder (machineKeysDir paths)) (mfcKey mfc)
+              pure (jsonOk (machineDetailJson name mfc isDef False pub alg sealOwned))
 
 -- | The synthetic detail for the @local@ machine.
 localDetailJson :: Bool -> Value
@@ -2090,11 +2366,15 @@ localDetailJson isDef = object
   , "workspace" .= ("" :: Text)
   , "is_default" .= isDef
   , "is_local" .= True
+  , "key_algorithm" .= (Nothing :: Maybe Text)
+  , "auth" .= (Nothing :: Maybe Text)
+  , "password_set" .= False
+  , "key_seal_owned" .= False
   ]
 
 -- | Build a machine detail JSON object (the GET /:name and POST/PUT response).
-machineDetailJson :: Text -> MachineFileConfig -> Bool -> Bool -> Value
-machineDetailJson name mfc isDef isLocal = object
+machineDetailJson :: Text -> MachineFileConfig -> Bool -> Bool -> Maybe Text -> Maybe Text -> Bool -> Value
+machineDetailJson name mfc isDef isLocal mPub mKeyAlg sealOwned = object
   [ "name" .= name
   , "host" .= fromMaybe "" (mfcHost mfc)
   , "user" .= fromMaybe "" (mfcUser mfc)
@@ -2102,6 +2382,21 @@ machineDetailJson name mfc isDef isLocal = object
   , "workspace" .= fromMaybe "" (mfcWorkspace mfc)
   , "is_default" .= isDef
   , "is_local" .= isLocal
+  -- The configured value is echoed back so the editor can show what is set.
+  -- An empty string means "generate"; null means "not set".
+  , "key" .= mfcKey mfc
+  -- The PUBLIC key only, and only when Seal can read it without touching the
+  -- private half. Never the passphrase (which lives in the vault) and never
+  -- the private key. Mirrors the @deploy_key_public@ precedent on SourceRepo.
+  , "key_public" .= mPub
+  -- The key file's public-key algorithm, parsed with no passphrase and no
+  -- subprocess. Null when there is no key or it cannot be classified.
+  , "key_algorithm" .= mKeyAlg
+  , "auth" .= mfcAuth mfc
+  , "password_set" .= (mfcAuth mfc == Just "password")
+  , "key_seal_owned" .= sealOwned
+  -- Recorded by Test connection, never typed by the operator. Advisory.
+  , "os" .= mfcOs mfc
   ]
 
 -- | Pure validation of machine input fields (the create path). Returns
@@ -2125,8 +2420,9 @@ validateMachineInput
   -> Text          -- ^ user
   -> Maybe Int     -- ^ port (optional, defaults to 22)
   -> Text          -- ^ workspace
+  -> Maybe FilePath -- ^ key (optional: 'Nothing' = unset, 'Just ""' = generate)
   -> Either Text MachineFileConfig
-validateMachineInput name host user mPort workspace = do
+validateMachineInput name host user mPort workspace mKey = do
   -- 1. Name validation via mkMachineName
   _ <- case mkMachineName name of
     Left e -> Left e
@@ -2161,6 +2457,9 @@ validateMachineInput name host user mPort workspace = do
                         , mfcUser = Just trimmedUser
                         , mfcPort = Just port
                         , mfcIdentity = Nothing
+                        , mfcKey = mKey
+                        , mfcAuth = Nothing
+                        , mfcOs = Nothing
                         , mfcWorkspace = Just trimmedWs
                         }
 
@@ -2174,9 +2473,10 @@ validateNewMachine
   -> Text
   -> Maybe Int
   -> Text
+  -> Maybe FilePath
   -> Either (Status, Text) MachineFileConfig
-validateNewMachine cfg name host user mPort workspace =
-  case validateMachineInput name host user mPort workspace of
+validateNewMachine cfg name host user mPort workspace mKey =
+  case validateMachineInput name host user mPort workspace mKey of
     Left e -> Left (status400, e)
     Right mfc ->
       if Map.member name (mcMachines cfg)
@@ -2196,33 +2496,107 @@ handleMachineCreate deps body =
           mUser = parseMaybe (withObject "machine" (.: "user")) v
           mPort = flattenMaybe $ parseMaybe (withObject "machine" (.:? "port")) v
           mWorkspace = parseMaybe (withObject "machine" (.: "workspace")) v
+          mKey = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key")) v
+          mKeyPassphrase = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase")) v
+          mKeyPassphraseSecret = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase_secret")) v
+          mPassword = flattenMaybe $ parseMaybe (withObject "machine" (.:? "password")) v
+          mAuth = parseMachineAuthIntent v
+          -- An auth-bearing request changes what an empty key field means:
+          -- `{auth:'key'}` on Add means "no key", not "generate".
+          mKeyForValidation = case mAuth of
+            AuthNone        -> Nothing
+            AuthGenerate _  -> Nothing
+            AuthPassword    -> Nothing
+            AuthUnknown _   -> Nothing
+            AuthKey         -> case mKey of
+              Just raw | isBlankKey raw -> Nothing
+              _                         -> mKey
+            AuthAbsent      -> mKey
       case (mName, mHost, mUser, mWorkspace) of
         (Nothing, _, _, _) -> pure (errJson status400 "name is required")
         (_, Nothing, _, _) -> pure (errJson status400 "host is required")
         (_, _, Nothing, _) -> pure (errJson status400 "user is required")
         (_, _, _, Nothing) -> pure (errJson status400 "workspace is required")
         (Just name, Just host, Just user, Just workspace) ->
-          withMVar machinesWriteLock $ \_ -> do
+          withMVar machinesWriteLock $ \_ -> withMVar machineKeysLock $ \_ -> do
             let paths = srPaths (adSessionRuntime deps)
             eCfg0 <- loadMachinesConfig paths
             case eCfg0 of
               Left e -> pure (errJson status500 e)
-              Right cfg0 -> case validateNewMachine cfg0 name host user mPort workspace of
+              Right cfg0 -> case validateNewMachine cfg0 name host user mPort workspace mKeyForValidation of
                 Left (st, msg) -> pure (errJson st msg)
-                Right mfc -> do
-                  let cfg1 = cfg0 { mcMachines = Map.insert name mfc (mcMachines cfg0) }
-                  eRes <- saveMachinesConfig paths cfg1
-                  case eRes of
-                    Left e -> pure (errJson status500 e)
-                    Right () -> do
-                      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
-                      let isDef = case eReg of
-                            Right reg -> case mkMachineName name of
-                              Right mn -> regDefault reg == Just mn
-                              Left _ -> False
-                            Left _ -> False
-                      broadcastMachinesChanged (adBroker deps)
-                      pure (jsonCreated (machineDetailJson name mfc isDef False))
+                Right mfc0 -> case mkMachineName name of
+                  Left why -> pure (errJson status400 why)
+                  Right mn -> do
+                    mh <- readIORef (vrHandleRef (adVault deps))
+                    recoverPendingMachineKeyPromotions paths mh
+                    sweepPendingMachineKeys paths mh
+                    let mPendingToken = case mAuth of
+                          AuthGenerate t -> t
+                          _              -> Nothing
+                    eKey <- case mAuth of
+                      AuthUnknown raw -> pure (Left (KeyRefused
+                        ("unknown authentication method: " <> raw)))
+                      AuthNone -> pure (Right Nothing)
+                      AuthGenerate (Just token)
+                        | not (isValidPendingToken token) ->
+                            pure (Left (KeyRefused
+                              "that pending key token is not valid; press Create key again"))
+                        | otherwise -> pure (Right (Just (generatedKeyPath paths mn)))
+                      AuthGenerate Nothing ->
+                        resolveMachineKeyOnSave deps paths mn (Just "") mKeyPassphrase mKeyPassphraseSecret
+                      AuthPassword -> pure (Right Nothing)
+                      AuthKey -> case mKey of
+                        Nothing -> pure (Right Nothing)
+                        Just raw
+                          | isBlankKey raw -> pure (Right Nothing)
+                          | otherwise -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase mKeyPassphraseSecret
+                      AuthAbsent ->
+                        resolveMachineKeyOnSave deps paths mn mKey mKeyPassphrase mKeyPassphraseSecret
+                    case eKey of
+                      Left kr -> keyRefusalResponse kr
+                      Right mKeyStored -> do
+                        ePass <- case mAuth of
+                          AuthPassword -> case mPassword of
+                            Just pass | not (T.null pass) -> storePassword deps mn pass
+                            _ -> pure (Left (KeyRefused "Enter a password."))
+                          _ -> pure (Right ())
+                        case ePass of
+                          Left kr -> keyRefusalResponse kr
+                          Right () -> do
+                            -- The first machine in a remote-only install becomes
+                            -- the default. Without this there is no default and
+                            -- no local, so every new session fails with
+                            -- NoMachineSelected. An install where local is
+                            -- allowed keeps its implicit local default.
+                            localAllowed <- allowsLocalhost deps
+                            let makeFirstDefault =
+                                  not localAllowed
+                                    && isNothing (mcDefault cfg0)
+                                    && Map.null (mcMachines cfg0)
+                                mfc = mfc0 { mfcKey = mKeyStored
+                                           , mfcAuth = intentAuth mAuth }
+                                cfg1 = cfg0
+                                  { mcMachines = Map.insert name mfc (mcMachines cfg0)
+                                  , mcDefault = if makeFirstDefault
+                                                  then Just name
+                                                  else mcDefault cfg0
+                                  }
+                            eRes <- commitMachineConfig deps paths mn mPendingToken cfg1
+                            case eRes of
+                              Left e -> pure (errJson status400 e)
+                              Right () -> do
+                                eReg <- adSecurityConfig deps >>= \case
+                                  Left err -> pure (Left err)
+                                  Right sec -> resolveRegistryForSecurity paths sec
+                                let isDef = case eReg of
+                                      Right reg -> regDefault reg == Just mn
+                                      Left _ -> False
+                                pub <- machineKeyPublic mKeyStored
+                                alg <- machineKeyAlgorithm mKeyStored
+                                let sealOwned = maybe False (isUnder (machineKeysDir paths)) mKeyStored
+                                broadcastMachinesChanged (adBroker deps)
+                                pure (jsonCreated (machineDetailJson name mfc isDef False pub alg sealOwned))
 
 -- | Handle @PUT \/api\/machines\/:name@ — update an existing machine. Partial
 -- patch semantics: absent fields preserve the existing value. @mfcIdentity@ is
@@ -2231,45 +2605,169 @@ handleMachineCreate deps body =
 handleMachineUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleMachineUpdate deps name body
   | name == "local" = pure (errJson status400 "the \"local\" machine is implicit and cannot be modified")
-  | otherwise =
-      withMVar machinesWriteLock $ \_ -> do
-        let paths = srPaths (adSessionRuntime deps)
-        eCfg0 <- loadMachinesConfig paths
-        case eCfg0 of
-          Left e -> pure (errJson status500 e)
-          Right cfg0 ->
-            case Map.lookup name (mcMachines cfg0) of
-              Nothing -> pure (errJson status404 "machine not found")
-              Just existing -> case A.decode body :: Maybe A.Value of
-                Nothing -> pure (errJson status400 "invalid JSON body")
-                Just v -> do
-                  let mHost = flattenMaybe $ parseMaybe (withObject "machine" (.:? "host")) v
-                      mUser = flattenMaybe $ parseMaybe (withObject "machine" (.:? "user")) v
-                      mPort = flattenMaybe $ parseMaybe (withObject "machine" (.:? "port")) v
-                      mWorkspace = flattenMaybe $ parseMaybe (withObject "machine" (.:? "workspace")) v
-                  case validatePatch mHost mUser mPort mWorkspace of
-                    Left e -> pure (errJson status400 e)
-                    Right () -> do
-                      let merged = MachineFileConfig
-                            { mfcHost = mHost <|> mfcHost existing
-                            , mfcUser = mUser <|> mfcUser existing
-                            , mfcPort = mPort <|> mfcPort existing
-                            , mfcIdentity = mfcIdentity existing
-                            , mfcWorkspace = mWorkspace <|> mfcWorkspace existing
-                            }
-                          cfg1 = cfg0 { mcMachines = Map.insert name merged (mcMachines cfg0) }
-                      eRes <- saveMachinesConfig paths cfg1
-                      case eRes of
-                        Left e -> pure (errJson status500 e)
-                        Right () -> do
-                          eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
-                          let isDef = case eReg of
-                                Right reg -> case mkMachineName name of
-                                  Right mn -> regDefault reg == Just mn
-                                  Left _ -> False
-                                Left _ -> False
-                          broadcastMachinesChanged (adBroker deps)
-                          pure (jsonOk (machineDetailJson name merged isDef False))
+  | otherwise = case mkMachineName name of
+      Left why -> pure (errJson status400 why)
+      Right mn ->
+        withMVar machinesWriteLock $ \_ -> withMVar machineKeysLock $ \_ -> do
+          let paths = srPaths (adSessionRuntime deps)
+          eCfg0 <- loadMachinesConfig paths
+          case eCfg0 of
+            Left e -> pure (errJson status500 e)
+            Right cfg0 ->
+              case Map.lookup name (mcMachines cfg0) of
+                Nothing -> pure (errJson status404 "machine not found")
+                Just existing -> case A.decode body :: Maybe A.Value of
+                  Nothing -> pure (errJson status400 "invalid JSON body")
+                  Just v -> do
+                    let mHost = flattenMaybe $ parseMaybe (withObject "machine" (.:? "host")) v
+                        mUser = flattenMaybe $ parseMaybe (withObject "machine" (.:? "user")) v
+                        mPort = flattenMaybe $ parseMaybe (withObject "machine" (.:? "port")) v
+                        mWorkspace = flattenMaybe $ parseMaybe (withObject "machine" (.:? "workspace")) v
+                        -- @null@ (absent) preserves the stored key; a string
+                        -- replaces it. @"\"\"@ means "generate a new one" only
+                        -- when no auth intent is present.
+                        mKey = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key")) v
+                        mKeyPassphrase = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase")) v
+                        mKeyPassphraseSecret = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase_secret")) v
+                        mPassword = flattenMaybe $ parseMaybe (withObject "machine" (.:? "password")) v
+                        mAuth = parseMachineAuthIntent v
+                        mPendingToken = case mAuth of
+                          AuthGenerate t -> t
+                          _              -> Nothing
+                        reResolveStored = case mfcKey existing of
+                          Nothing -> pure (Right Nothing)
+                          Just k -> resolveMachineKeyOnSave deps paths mn (Just k) mKeyPassphrase mKeyPassphraseSecret
+                        reResolveAbsent = case (mKey, mKeyPassphrase, mKeyPassphraseSecret) of
+                          (Nothing, Nothing, Nothing) -> pure (Right (mfcKey existing))
+                          (Nothing, _, _)  -> reResolveStored
+                          (Just k, _, _)   -> resolveMachineKeyOnSave deps paths mn (Just k) mKeyPassphrase mKeyPassphraseSecret
+                    case validatePatch mHost mUser mPort mWorkspace of
+                      Left e -> pure (errJson status400 e)
+                      Right () -> do
+                        mh <- readIORef (vrHandleRef (adVault deps))
+                        recoverPendingMachineKeyPromotions paths mh
+                        sweepPendingMachineKeys paths mh
+                        eKey <- case mAuth of
+                          AuthUnknown raw -> pure (Left (KeyRefused
+                            ("unknown authentication method: " <> raw)))
+                          -- Clearing is config-first and needs no journal.
+                          AuthNone -> pure (Right Nothing)
+                          -- Password auth wins; the key line is left untouched.
+                          AuthPassword -> pure (Right (mfcKey existing))
+                          AuthGenerate (Just token)
+                            | not (isValidPendingToken token) ->
+                                pure (Left (KeyRefused
+                                  "that pending key token is not valid; press Create key again"))
+                            | otherwise -> pure (Right (Just (generatedKeyPath paths mn)))
+                          AuthGenerate Nothing -> pure (Left (KeyRefused
+                            "there is no pending key to save; press Create key first"))
+                          -- @{auth:'key'} with no path on an existing machine
+                          -- keeps the stored key; an unrelated edit cannot clear it.
+                          AuthKey -> case mKey of
+                            Just raw | not (isBlankKey raw) ->
+                              resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase mKeyPassphraseSecret
+                            Just raw
+                              | isNothing mKeyPassphrase && isNothing mKeyPassphraseSecret ->
+                                  pure (Right (mfcKey existing))
+                              | otherwise -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase mKeyPassphraseSecret
+                            Nothing -> reResolveStored
+                          AuthAbsent -> reResolveAbsent
+                        case eKey of
+                          Left kr -> keyRefusalResponse kr
+                          Right mKeyStored -> do
+                            ePass <- case mAuth of
+                              AuthPassword -> case mPassword of
+                                Just pass | not (T.null pass) -> storePassword deps mn pass
+                                _ | mfcAuth existing == Just "password" -> pure (Right ())
+                                  | otherwise -> pure (Left (KeyRefused "Enter a password."))
+                              _ -> pure (Right ())
+                            case ePass of
+                              Left kr -> keyRefusalResponse kr
+                              Right () -> do
+                                let merged = MachineFileConfig
+                                      { mfcHost = mHost <|> mfcHost existing
+                                      , mfcUser = mUser <|> mfcUser existing
+                                      , mfcPort = mPort <|> mfcPort existing
+                                      , mfcIdentity = mfcIdentity existing
+                                      , mfcKey = mKeyStored
+                                      , mfcAuth = intentAuth mAuth
+                                      -- The OS is an observation, not a setting:
+                                      -- an ordinary edit must never clear it.
+                                      , mfcOs = mfcOs existing
+                                      , mfcWorkspace = mWorkspace <|> mfcWorkspace existing
+                                      }
+                                    cfg1 = cfg0 { mcMachines = Map.insert name merged (mcMachines cfg0) }
+                                eRes <- commitMachineConfig deps paths mn mPendingToken cfg1
+                                case eRes of
+                                  Left e -> pure (errJson status400 e)
+                                  Right () -> do
+                                    -- A successful clear is config-first; only
+                                    -- now remove the Seal-owned files and the
+                                    -- machine's secrets.
+                                    when (mAuth == AuthNone) (clearMachineSecrets deps paths mn existing)
+                                    -- Switching away from password forgets it;
+                                    -- the save still succeeds.
+                                    when (mfcAuth existing == Just "password" && mAuth /= AuthPassword)
+                                      (deleteMachinePassword deps mn)
+                                    eReg <- adSecurityConfig deps >>= \case
+                                      Left err -> pure (Left err)
+                                      Right sec -> resolveRegistryForSecurity paths sec
+                                    let isDef = case eReg of
+                                          Right reg -> regDefault reg == Just mn
+                                          Left _ -> False
+                                    pub <- machineKeyPublic mKeyStored
+                                    alg <- machineKeyAlgorithm mKeyStored
+                                    let sealOwned = maybe False (isUnder (machineKeysDir paths)) mKeyStored
+                                    broadcastMachinesChanged (adBroker deps)
+                                    pure (jsonOk (machineDetailJson name merged isDef False pub alg sealOwned))
+
+-- | Save the config, promoting a pending key as part of the same commit. The
+-- caller holds both locks.
+commitMachineConfig
+  :: ApiDeps -> SealPaths -> MachineName -> Maybe Text -> MachinesConfig
+  -> IO (Either Text ())
+commitMachineConfig deps paths mn mPendingToken cfg = case mPendingToken of
+  Nothing -> saveMachinesConfig paths cfg
+  Just token -> do
+    mh <- readIORef (vrHandleRef (adVault deps))
+    case mh of
+      Nothing -> pure (Left vaultClosedText)
+      Just vh -> commitMachineAuth paths vh mn token cfg
+
+-- | Store (or replace) a machine's login password. Never writes plaintext.
+storePassword :: ApiDeps -> MachineName -> Text -> IO (Either KeyRefusal ())
+storePassword deps mn pass = do
+  mh <- readIORef (vrHandleRef (adVault deps))
+  case mh of
+    Nothing -> pure (Left (KeyRefused vaultClosedText))
+    Just vh -> do
+      ePut <- vhPut vh (machinePasswordVaultKey mn) (TE.encodeUtf8 pass)
+      pure $ case ePut of
+        Left _   -> Left (KeyRefused vaultClosedText)
+        Right () -> Right ()
+
+-- | Forget a machine's password. Best effort: a failure must not fail the save.
+deleteMachinePassword :: ApiDeps -> MachineName -> IO ()
+deleteMachinePassword deps mn = do
+  mh <- readIORef (vrHandleRef (adVault deps))
+  forM_ mh $ \vh -> do
+    _ <- vhDelete vh (machinePasswordVaultKey mn)
+    pure ()
+
+-- | Best-effort deletion of the secrets a cleared machine owned: only a
+-- Seal-owned keyfile (never a user path), the machine passphrase and password.
+clearMachineSecrets :: ApiDeps -> SealPaths -> MachineName -> MachineFileConfig -> IO ()
+clearMachineSecrets deps paths mn existing = do
+  case mfcKey existing of
+    Just keyfile | isUnder (machineKeysDir paths) keyfile -> do
+      ignoringDoesNotExist (removeFile keyfile)
+      ignoringDoesNotExist (removeFile (keyfile <> ".pub"))
+    _ -> pure ()
+  mh <- readIORef (vrHandleRef (adVault deps))
+  forM_ mh $ \vh -> do
+    _ <- vhDelete vh (machinePassphraseVaultKey mn)
+    _ <- vhDelete vh (machinePasswordVaultKey mn)
+    pure ()
 
 -- | Validate the present fields in a partial-patch update. Only non-empty
 -- values are checked; a present-but-empty string is a validation error.
@@ -2293,7 +2791,7 @@ handleMachineDelete :: ApiDeps -> Text -> IO Response
 handleMachineDelete deps name
   | name == "local" = pure (errJson status400 "the \"local\" machine is implicit and cannot be modified")
   | otherwise =
-      withMVar machinesWriteLock $ \_ -> do
+      withMVar machinesWriteLock $ \_ -> withMVar machineKeysLock $ \_ -> do
         let paths = srPaths (adSessionRuntime deps)
         eCfg0 <- loadMachinesConfig paths
         case eCfg0 of
@@ -2303,10 +2801,270 @@ handleMachineDelete deps name
                 cfg2 = if mcDefault cfg0 == Just name
                          then cfg1 { mcDefault = Nothing }
                          else cfg1
+            -- Clean up a keyfile Seal generated, and only one Seal generated.
+            -- The test is a prefix check against Seal's own key directory, not
+            -- a judgement about the path: a user-supplied key can never live
+            -- there, so a machine that pointed at someone's ~/.ssh/id_ed25519 is
+            -- guaranteed to leave it alone. There is no case in which reading
+            -- a config field is grounds for deleting a file we did not create.
+            case Map.lookup name (mcMachines cfg0) >>= mfcKey of
+              Just keyfile
+                | isUnder (machineKeysDir paths) keyfile -> do
+                    ignoringDoesNotExist (removeFile keyfile)
+                    ignoringDoesNotExist (removeFile (keyfile <> ".pub"))
+              _ -> pure ()
             eRes <- saveMachinesConfig paths cfg2
             case eRes of
               Left e -> pure (errJson status500 e)
-              Right () -> broadcastMachinesChanged (adBroker deps) >> pure noContent
+              Right () -> do
+                -- The machine's passphrase is an orphan now; best effort.
+                mh <- readIORef (vrHandleRef (adVault deps))
+                forM_ mh $ \vh -> case mkMachineName name of
+                  Left _ -> pure ()
+                  Right mn -> do
+                    _ <- vhDelete vh (machinePassphraseVaultKey mn)
+                    _ <- vhDelete vh (machinePasswordVaultKey mn)
+                    pure ()
+                broadcastMachinesChanged (adBroker deps)
+                pure noContent
+
+-- | Handle @POST \/api\/machines\/:name\/test@ — Test connection.
+--
+-- Three things happen, in the order a person would do them:
+--
+--   1. __The key is settled first.__ A machine whose key Seal cannot use cannot
+--      be tested, and this is where the operator finds that out — at the field,
+--      not mid-session. A supplied encrypted key gets its passphrase stored here
+--      (the human typed it into this request), which is the same rule as save
+--      time: ask once, while someone is present.
+--   2. __The machine is reached__ ('probeMachineConnection'), which reports
+--      unreachable versus unpinned-host-key versus command-ran distinctly.
+--   3. __The discovered OS is recorded on the machine__, so anything that later
+--      wants the platform does not have to ask again.
+--
+-- Test connection never *silently* trusts a new host key. It reports the
+-- unpinned key with its fingerprint; only a request that echoes the same
+-- fingerprint pins it, so a button labelled "test" cannot adopt a machine
+-- without the human seeing what they are trusting. A changed key is refused.
+handleMachineTest :: ApiDeps -> Text -> BL.ByteString -> IO Response
+handleMachineTest deps name body
+  | name == "local" =
+      pure (errJson status400 "the \"local\" machine is implicit; it runs here, so there is nothing to test")
+  | otherwise =
+      case A.decode body :: Maybe A.Value of
+        Nothing -> pure (errJson status400 "invalid JSON body")
+        Just v -> do
+          let paths = srPaths (adSessionRuntime deps)
+              mKeyPass = flattenMaybe (parseMaybe (withObject "test" (.:? "key_passphrase")) v)
+              mKeyPassSecret = flattenMaybe (parseMaybe (withObject "test" (.:? "key_passphrase_secret")) v)
+              -- Fields for testing a machine that has not been saved yet (the
+              -- Add machine form). When a field is present it wins over what is
+              -- stored, so the operator tests what they are about to add rather
+              -- than what happens to be on disk.
+              mHost = flattenMaybe (parseMaybe (withObject "test" (.:? "host")) v)
+              mUser = flattenMaybe (parseMaybe (withObject "test" (.:? "user")) v)
+              mPort = flattenMaybe (parseMaybe (withObject "test" (.:? "port")) v)
+              mWs   = flattenMaybe (parseMaybe (withObject "test" (.:? "workspace")) v)
+              -- The key is a field the test depends on, so it is merged like the
+              -- rest. Omitting it was why an unsaved machine was tested with
+              -- whatever ssh found by default instead of the key on screen: an
+              -- encrypted key was never exercised, so its passphrase was never
+              -- asked for and the machine "answered" via the agent.
+              mKey  = flattenMaybe (parseMaybe (withObject "test" (.:? "key")) v)
+              mPassword = flattenMaybe (parseMaybe (withObject "test" (.:? "password")) v)
+              mConfirmHostKey = flattenMaybe (parseMaybe (withObject "test" (.:? "confirm_host_key")) v)
+              mAuth = parseMachineAuthIntent v
+          eCfg <- loadMachinesConfig paths
+          case eCfg of
+            Left e -> pure (errJson status500 e)
+            Right cfg -> case mkMachineName name of
+              Left why -> pure (errJson status400 why)
+              Right mn -> do
+                -- What to test: the unsaved fields when given, else the stored row.
+                let mStored = Map.lookup name (mcMachines cfg)
+                case (mHost, mStored) of
+                  (Nothing, Nothing) -> pure (errJson status404 "machine not found")
+                  _ -> do
+                    let base = fromMaybe emptyMachineFile mStored
+                        mfc = base { mfcHost = mHost <|> mfcHost base
+                                   , mfcUser = mUser <|> mfcUser base
+                                   , mfcPort = mPort <|> mfcPort base
+                                   , mfcWorkspace = mWs <|> mfcWorkspace base
+                                   , mfcKey = fmap T.unpack mKey <|> mfcKey base
+                                   , mfcAuth = intentAuth mAuth
+                                   }
+                        unsaved = isNothing mStored
+                        -- The key-based modes keep their existing save-time
+                        -- classification; password and pending were settled above.
+                        resolveStored = do
+                          eKeyPath <- case mfcKey mfc of
+                            Nothing  -> pure (Right Nothing)
+                            Just ""  -> if unsaved
+                                          then pure (Right Nothing)
+                                          else resolveMachineKeyOnSave deps paths mn (Just "") mKeyPass mKeyPassSecret
+                            Just raw -> resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPass mKeyPassSecret
+                          pure $ fmap (\mKeyPath -> (keyFromPath mKeyPath, Nothing)) eKeyPath
+                        keyFromPath = \case
+                          Nothing -> MkNone
+                          Just p
+                            | Just p == Just (generatedKeyPath paths mn) ->
+                                MkGenerated p (machinePassphraseVaultKey mn)
+                            | otherwise ->
+                                MkSupplied p (Just (machinePassphraseVaultKey mn))
+                    ePrepared <- case mAuth of
+                      AuthUnknown raw -> pure (Left (KeyRefused
+                        ("unknown authentication method: " <> raw)))
+                      AuthPassword -> case mPassword of
+                        Just pass | not (T.null pass) ->
+                          pure (Right (MkPassword (machinePasswordVaultKey mn), Just pass))
+                        _ | mfcAuth base == Just "password" ->
+                              pure (Right (MkPassword (machinePasswordVaultKey mn), Nothing))
+                          | otherwise -> pure (Left (KeyRefused "Enter a password."))
+                      AuthGenerate (Just token)
+                        | not (isValidPendingToken token) ->
+                            pure (Left (KeyRefused
+                              "that pending key token is not valid; press Create key again"))
+                        | otherwise -> pure (Right
+                            ( MkGenerated (pendingMachineKeyPath paths token)
+                                          (pendingPassphraseVaultKey token)
+                            , Nothing ))
+                      AuthGenerate Nothing -> pure (Left (KeyRefused
+                        "there is no pending key to test; press Create key first"))
+                      AuthNone -> pure (Right (MkNone, Nothing))
+                      AuthKey -> resolveStored
+                      AuthAbsent -> resolveStored
+                    case ePrepared of
+                      Left kr -> keyRefusalResponse kr
+                      Right (storedKey, mTypedPassword) ->
+                        case buildTestSshConfig paths mfc storedKey of
+                          Left msg     -> pure (errJson status400 msg)
+                          Right sshCfg -> do
+                            ePin <- ensureTestHostKey sshCfg mConfirmHostKey
+                            case ePin of
+                              Left (mInfo, why) -> pure (jsonOk (object
+                                [ "ok" .= False
+                                , "os" .= (Nothing :: Maybe Text)
+                                , "error" .= why
+                                , "host_key" .= fmap hostKeyJson mInfo
+                                ]))
+                              Right () -> do
+                                mVault <- readIORef (vrHandleRef (adVault deps))
+                                eRunner <- case mTypedPassword of
+                                  Just pass -> Right <$> withDirectSecret paths pass mkRealRemoteRunner
+                                  Nothing -> withMachineKeyRunner paths mn mVault sshCfg mkRealRemoteRunner
+                                case eRunner of
+                                  Left why -> pure (errJson status400 why)
+                                  Right runner -> do
+                                    test <- probeMachineConnection runner sshCfg
+                                    -- Only a saved machine can have its OS
+                                    -- recorded; an unsaved one will get it on
+                                    -- the next test after it is added.
+                                    unless unsaved (recordDiscoveredOs paths deps name (ctOs test))
+                                    pure (jsonOk (object
+                                      [ "ok" .= ctOk test
+                                      , "os" .= fmap osText (ctOs test)
+                                      , "error" .= ctFailure test
+                                      , "host_key" .= (Nothing :: Maybe Value)
+                                      ]))
+-- | Whether the host key may be used for this test. An unpinned key is
+-- returned to the UI with its fingerprint; confirming the same fingerprint
+-- pins it in the harness-owned known-hosts file and lets the test run. A key
+-- that changed between the prompt and the confirmation is not pinned.
+--
+-- @ssh-keyscan@ fetches each requested key type over its own connection and
+-- prints them as they answer, so the order of the keys it returns is not
+-- stable. Confirm by matching the human's fingerprint against every presented
+-- key, not against whichever line happened to arrive first.
+ensureTestHostKey
+  :: SshConfig -> Maybe Text -> IO (Either (Maybe HostKeyInfo, Text) ())
+ensureTestHostKey sshCfg mConfirm = do
+  pinned <- queryPinnedHost sshCfg
+  case pinned of
+    Pinned _     -> pure (Right ())
+    LookupFailed -> pure (Right ())
+    NoPins -> do
+      eInfos <- probeHostKeys sshCfg
+      case eInfos of
+        Left why -> pure (Left (Nothing,
+          "the host key of " <> getSshHost (scHost sshCfg)
+            <> " could not be read (" <> why <> "). Nothing was pinned."))
+        Right infos -> case chooseHostKey infos of
+          Nothing -> pure (Left (Nothing,
+            "the host key of " <> getSshHost (scHost sshCfg)
+              <> " could not be read (no keys were presented). Nothing was pinned."))
+          Just shown -> case mConfirm of
+            Nothing -> pure (Left (Just shown,
+              "the host key of " <> getSshHost (scHost sshCfg)
+                <> " is not confirmed yet. Compare the fingerprint and confirm it "
+                <> "to continue."))
+            Just fp -> case find ((== fp) . hkiFingerprint) infos of
+              Nothing -> pure (Left (Just shown,
+                "the host key of " <> getSshHost (scHost sshCfg)
+                  <> " changed since you confirmed it. Nothing was pinned."))
+              Just confirmed -> do
+                self <- isSelfHostKey defaultHostKeyPaths (hkiKeyLine confirmed)
+                if self
+                  then pure (Left (Nothing,
+                    "its host key is this machine's own key, so it is never pinned."))
+                  else do
+                    eAppend <- appendKeyToKnownHosts (scKnownHosts sshCfg) (hkiKeyLine confirmed)
+                    pure $ case eAppend of
+                      Left why' -> Left (Nothing, why')
+                      Right ()  -> Right ()
+
+hostKeyJson :: HostKeyInfo -> Value
+hostKeyJson info = object
+  [ "host" .= hkiHost info
+  , "key_type" .= hkiKeyType info
+  , "fingerprint" .= hkiFingerprint info
+  ]
+
+-- | An empty machine row, for testing fields that are not stored yet.
+emptyMachineFile :: MachineFileConfig
+emptyMachineFile = MachineFileConfig
+  { mfcHost = Nothing, mfcUser = Nothing, mfcPort = Nothing
+  , mfcIdentity = Nothing, mfcKey = Nothing, mfcAuth = Nothing
+  , mfcOs = Nothing, mfcWorkspace = Nothing }
+
+-- | Record an OS discovered by a connection test. Best effort: a failure to
+-- write the config must not turn a working connection into an error.
+recordDiscoveredOs :: SealPaths -> ApiDeps -> Text -> Maybe MachineOs -> IO ()
+recordDiscoveredOs paths deps name mOs = case mOs of
+  Nothing -> pure ()
+  Just o  -> do
+    eCfg <- loadMachinesConfig paths
+    case eCfg of
+      Left _ -> pure ()
+      Right cfg -> do
+        let cfg' = cfg { mcMachines = Map.adjust (\m -> m { mfcOs = Just (osText o) })
+                                            name (mcMachines cfg) }
+        eRes <- saveMachinesConfig paths cfg'
+        when (isRight eRes) (broadcastMachinesChanged (adBroker deps))
+
+-- | Build the 'SshConfig' for a stored machine row, for a connection test.
+--
+-- The same smart constructors and the same known-hosts file as resolution, so a
+-- test reaches the machine exactly the way a session would. 'Left' is a
+-- configuration problem the operator has to fix, phrased for a human.
+buildTestSshConfig :: SealPaths -> MachineFileConfig -> MachineKey -> Either Text SshConfig
+buildTestSshConfig paths mfc key = do
+  host <- maybe (Left "host is not configured") Right (mfcHost mfc)
+  user <- maybe (Left "user is not configured") Right (mfcUser mfc)
+  ws   <- maybe (Left "workspace is not configured") Right (mfcWorkspace mfc)
+  sshHost <- either (Left . ("host is not usable: " <>)) Right (mkSshHost host)
+  sshUser <- either (Left . ("user is not usable: " <>)) Right (mkSshUser user)
+  wsPath  <- either (Left . ("workspace is not usable: " <>)) Right (mkRemotePath ws)
+  let port = fromMaybe 22 (mfcPort mfc)
+  if port < 1 || port > 65535
+    then Left "port must be between 1 and 65535"
+    else Right SshConfig
+      { scHost       = sshHost
+      , scUser       = sshUser
+      , scPort       = port
+      , scKey        = key
+      , scKnownHosts = execKnownHostsPath paths
+      , scWorkspace  = wsPath
+      }
 
 -- | Handle @PUT \/api\/machines\/default@ — set or clear the default machine.
 -- Body: @{"name": "linux-builder"}@ or @{"name": null}@. Validates the name
@@ -2338,7 +3096,9 @@ handleMachineDefault deps body =
                     Left e -> pure (errJson status500 e)
                     Right () -> broadcastMachinesChanged (adBroker deps) >> pure (jsonOk (object ["ok" .= True, "default" .= (Nothing :: Maybe Text)]))
               | otherwise -> do
-                  eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+                  eReg <- adSecurityConfig deps >>= \case
+                    Left err -> pure (Left err)
+                    Right sec -> resolveRegistryForSecurity paths sec
                   case eReg of
                     Left e -> pure (errJson status500 e)
                     Right reg -> do
@@ -2360,29 +3120,13 @@ handleMachineDefault deps body =
                         else pure (errJson status400 ("unknown machine: " <> name))
 
 
--- | Handle PUT /api/sessions/:id/archived. Sets or clears the archive flag
--- via 'updateSessionArchived'; archiving also closes the session's tab.
--- Returns 200 {ok:true} on success, 404 when the session has no
--- @session.json@ on disk.
-handleSessionArchived :: ApiDeps -> SessionId -> Bool -> IO Response
-handleSessionArchived deps sid archived = do
-  ok <- updateSessionArchived (srPaths (adSessionRuntime deps)) sid archived
-  if not ok then pure (errJson status404 "session not found") else do
-    -- Archiving closes the session's own tab, so the client need not look
-    -- it up by position. Attached channels hear of it like any tab close.
-    when archived $ do
-      closed <- closeTabForSession (adTabsHandle deps) sid
-      when closed (adTabCloseNotifier deps (BoundSession sid))
-    triggerBroadcast deps
-    pure (jsonOk (object ["ok" .= True]))
-
 -- | Handle PUT /api/sessions/:id/mark. Body: {"mark": <word>}. Persists via
--- 'updateSessionMark' (a marker file in the session directory, beside
--- @archived@). Returns 200 {ok:true}, 404 when the session has no
+-- 'updateSessionMark' (a marker file in the session directory). Returns 200
+-- {ok:true}, 404 when the session has no
 -- @session.json@, 400 for an invalid id or a word outside the closed set.
 --
--- A non-active mark closes the session's own tab, exactly as archiving does,
--- so the tab slot is freed and attached channels learn the chat address is
+-- A non-active mark closes the session's own tab, so the tab slot is freed
+-- and attached channels learn the chat address is
 -- gone. A running turn is NOT stopped: a mark files a session, it does not
 -- end one.
 handleSessionMark :: ApiDeps -> SessionId -> SessionMark -> IO Response
@@ -2391,8 +3135,8 @@ handleSessionMark deps sid mark = do
   if not ok then pure (errJson status404 "session not found") else do
     -- Only a non-active mark closes the tab. `active` clears the mark and
     -- deliberately does NOT open one: an idle, tabless session stays in
-    -- Recent, exactly as {"archived": false} leaves one without a tab. It is
-    -- not a second way back to Active tabs — a message is (design §5.3).
+    -- Recent. It is not a second way back to Active tabs — a message is
+    -- (design §5.3).
     unless (markAllowsTab mark) $ do
       closed <- closeTabForSession (adTabsHandle deps) sid
       when closed (adTabCloseNotifier deps (BoundSession sid))
@@ -2484,11 +3228,13 @@ handleSessionAgents deps sid = do
         Nothing -> case adSend deps of
           Just sendDeps -> do
             cloneDeps <- cloneDepsForApiDeps deps
-            e <- cachedSessionExec (sdExecCache sendDeps) paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner Nothing mMachine
+            sec <- readSecurityConfigOr deps
+            e <- cachedSessionExec (sdExecCache sendDeps) paths sec sid cloneDeps mkRealRemoteRunner Nothing mMachine
             pure (e, Just (sdExecCache sendDeps))
           Nothing -> do
             cloneDeps <- cloneDepsForApiDeps deps
-            e <- mkSessionExecFor paths (adSecurityConfig deps) sid cloneDeps mkRealRemoteRunner Nothing mMachine
+            sec <- readSecurityConfigOr deps
+            e <- mkSessionExecFor paths sec sid cloneDeps mkRealRemoteRunner Nothing mMachine
             pure (e, Nothing)
       metaEnv <- metaCacheEnvForApi deps
       let wfs = seWorkdirFs exec
@@ -2538,8 +3284,9 @@ sessionExecFor deps sendDeps sid = case adMkSessionExec deps of
     -- The session's recorded machine, so files go where its work is.
     mMachine <- (>>= smMachine) <$> readSessionMeta paths sid
     mAdopt <- traverse ($ sid) (sdHostKeyAdoption sendDeps)
+    sec <- readSecurityConfigOr deps
     cachedSessionExec (sdExecCache sendDeps) paths
-      (adSecurityConfig deps) sid cloneDeps
+      sec sid cloneDeps
       (fromMaybe mkRealRemoteRunner (sdRemoteRunner sendDeps)) mAdopt mMachine
 
 -- | Handle POST /api/sessions/:id/attachments. The file name and the
@@ -2680,7 +3427,9 @@ handleSessionWorkdir deps sid = do
       -- resolver the turn engine uses, so the two cannot disagree about where a
       -- session runs.
       mSessionMeta <- readSessionMeta paths sid
-      eReg <- resolveRegistryForSecurity paths (adSecurityConfig deps)
+      eReg <- adSecurityConfig deps >>= \case
+        Left err -> pure (Left err)
+        Right sec -> resolveRegistryForSecurity paths sec
       let wdPath = case (mSessionMeta, eReg) of
             (Just meta, Right reg) -> case machineForSession reg meta of
               Right (_, MtSsh sshCfg) -> remoteSessionWorkdirPath sshCfg sid
@@ -2690,17 +3439,6 @@ handleSessionWorkdir deps sid = do
             -- where an unusable machine surfaces as an error.
             _ -> T.pack (sessionWorkdir paths sid)
       pure (jsonLBS status200 (A.encode (object ["path" .= wdPath])))
-
--- | Parse the @archived@ boolean field from a PUT /api/sessions/:id/archived
--- body. Returns 'Nothing' when the body is invalid JSON or the field is
--- missing/non-boolean.
-parseArchivedFlag :: BL.ByteString -> Maybe Bool
-parseArchivedFlag body =
-  case A.decode body :: Maybe A.Value of
-    Just (A.Object o) -> case KeyMap.lookup (Key.fromText "archived") o of
-      Just (A.Bool b) -> Just b
-      _               -> Nothing
-    _ -> Nothing
 
 -- | Handle PUT /api/sessions/:id/prompt. Parses the @prompt@ field from
 -- the body (an empty/missing value clears the override), trims it, and
@@ -2771,8 +3509,7 @@ handleSessionSealFrontMatter deps sid body =
 
 -- | Parse the @enabled@ boolean field from a PUT
 -- /api/sessions/:id/seal-front-matter body. Returns 'Nothing' when the
--- body is invalid JSON or the field is missing/non-boolean. Mirrors
--- 'parseArchivedFlag'.
+-- body is invalid JSON or the field is missing/non-boolean.
 parseEnabledFlag :: BL.ByteString -> Maybe Bool
 parseEnabledFlag body =
   case A.decode body :: Maybe A.Value of
@@ -4270,10 +5007,17 @@ handleTranscript deps sidTxt req =
     Right sid -> do
       let paths = srPaths (adSessionRuntime deps)
       active <- readIORef (srActive (adSessionRuntime deps))
+      -- The meta of the session ASKED FOR, wherever it lives: a sub-agent's
+      -- session.json is under the parent that started it. Using the focused
+      -- session's meta here rebuilt every session's transcript with whichever
+      -- tab happened to be active.
+      mOwn <- readSessionMeta paths sid
+      let activeModel = maybe (smModel active) smModel mOwn
+          activeCreated = maybe (smCreatedAt active) smCreatedAt mOwn
       tReadStart <- getCurrentTime
       let mLimit = parseLimitQuery req
       globalLogIO DebugS $ ls $ "[http] handleTranscript: mLimit=" <> show mLimit
-      (entries, tt0) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid (limitFromMaybe mLimit)
+      (entries, tt0) <- readTranscriptEntriesTimed paths activeModel (showIso activeCreated) sid (limitFromMaybe mLimit)
       tEncStart <- getCurrentTime
       -- When a limit was applied, readTranscriptEntriesTimed already
       -- returned only the last N entries. totalCount comes from the
@@ -4317,10 +5061,21 @@ handleToolResultSlice deps sidTxt req =
       let paths = srPaths (adSessionRuntime deps)
           readPart = do
             active <- readIORef (srActive (adSessionRuntime deps))
-            (entries, _) <- readTranscriptEntriesTimed paths (smModel active) (showIso (smCreatedAt active)) sid ReadAll
+            -- Same correction as handleTranscript: the requested session's own
+            -- meta, so a slice of a child's tool result is reconstructed with
+            -- the child's model rather than the focused tab's.
+            mOwn <- readSessionMeta paths sid
+            let model = maybe (smModel active) smModel mOwn
+                created = maybe (smCreatedAt active) smCreatedAt mOwn
+            (entries, _) <- readTranscriptEntriesTimed paths model (showIso created) sid ReadAll
             pure (listToMaybe [ e | e <- entries, entryIdOf e == Just entryId ] >>= toolResultText blockN partN)
+      -- The sizes must come from the directory the read resolves, not from
+      -- sessions/<sid>: for a child the latter are all absent, so every size
+      -- read 0 and the cache could not tell a grown transcript from the one it
+      -- had already sliced.
+      files <- sessionTranscriptDir paths sid
       size <- sum <$> mapM fileSizeOr0
-        [sessionConversationPath paths sid, sessionEntriesPath paths sid, sessionTranscriptPath paths sid]
+        [stfConversation files, stfEntries files, stfLegacy files]
       found <- case adPartCache deps of
         Just cache -> cachedPart cache (PartKey sidTxt entryId blockN partN size) readPart
         Nothing -> readPart
@@ -4346,6 +5101,53 @@ handleToolResultSlice deps sidTxt req =
       if exists then getFileSize path else pure 0
     entryIdOf = \case
       Object o | Just (String i) <- KeyMap.lookup "id" o -> Just i
+      _ -> Nothing
+
+-- | GET /api/sessions/:id/tool-output?file=000008.log&offset=&limit=
+-- One slice of a session's tool-output log file, read through the same
+-- six-digit-name rule as SESSION_MANAGE and the same paging shape as
+-- 'handleToolResultSlice'. 404 when the session or file isn't there.
+handleToolOutputSlice :: ApiDeps -> Text -> Request -> IO Response
+handleToolOutputSlice deps sidTxt req =
+  case mkSessionId sidTxt of
+    Left _ -> pure (errJsonCode status404 ErrSessionNotFound "session not found")
+    Right sid -> case mFile of
+      Nothing -> pure (errJson status400 "file must be a log name such as 000008.log")
+      Just file -> do
+        let paths = srPaths (adSessionRuntime deps)
+        dir <- sessionReadDir paths sid
+        let logDir = dir </> "tool-output"
+            path = logDir </> T.unpack file
+        exists <- doesFileExist path
+        if not exists
+          then pure (errJson status404 "tool output not found")
+          else do
+            eChecked <- try @IOException $ do
+              cd <- canonicalizePath logDir
+              cp <- canonicalizePath path
+              pure (T.pack (cd <> "/") `T.isPrefixOf` T.pack cp)
+            case eChecked of
+              Left _ -> pure (errJson status404 "tool output not found")
+              Right False -> pure (errJson status404 "tool output not found")
+              Right True -> do
+                bytes <- BS.readFile path
+                let txt = TE.decodeUtf8Lenient bytes
+                case slicePart offset limit txt of
+                  Left e -> pure (errJson status400 e)
+                  Right sl -> pure (jsonOk (object
+                    [ "text" .= sliceText sl
+                    , "offset" .= sliceOffset sl
+                    , "nextOffset" .= sliceNext sl
+                    , "totalBytes" .= sliceTotal sl
+                    ]))
+  where
+    limit = maybe maxSliceBytes (max 1 . min maxSliceBytes) (parseNatQuery "limit" req)
+    offset = fromMaybe 0 (parseNatQuery "offset" req)
+    mFile = case lookup "file" (queryString req) of
+      Just (Just bs) | not (BS.null bs), BS.length bs <= 32 ->
+        case TE.decodeUtf8' bs of
+          Right t | isLogFileName t -> Just t
+          _ -> Nothing
       _ -> Nothing
 
 -- | A non-negative whole number from the query string: digits only, at
@@ -4396,6 +5198,165 @@ questionJson info =
         [] -> withMeta
         os -> withMeta ++ ["options" .= os]
   in object withOptions
+
+-- | POST /api/sessions/:id/subagents/:child/stop — stop ONE sub-agent and
+-- everything it started, and nothing else.
+--
+-- Scoped to the child rather than to the parent on purpose: stopping the parent
+-- is @\/stop@ on the parent's own route, and the panel's Stop belongs to the
+-- row it was pressed on. The cascade ("and everything it started") is the run
+-- record registry's existing 'cancelRunsForParent', which walks the same
+-- parent/child linkage the panel renders.
+--
+-- The child is checked to be a descendant of @:id@ first. Without that, any
+-- child id would be stoppable through any parent's path, and the breadcrumb the
+-- page shows would not describe what the request actually did.
+--
+-- Stopping an already-settled child is a no-op SUCCESS: the operator asked for
+-- a state it is already in, and a 404 there would be a lie about the world.
+handleSubagentStop :: ApiDeps -> SessionId -> SessionId -> IO Response
+handleSubagentStop deps parentSid childSid = do
+  let paths = srPaths (adSessionRuntime deps)
+  listing <- subagentListing paths parentSid
+  if not (any ((== childSid) . srRunChild) (slRows listing))
+    then pure (errJson status404 "no such sub-agent under this session")
+    else do
+      now <- getCurrentTime
+      case adSend deps of
+        Nothing -> pure (jsonOk (object ["stopped" .= True, "cascaded" .= (0 :: Int)]))
+        Just sendDeps -> do
+          insts <- listAgents (bRuntime (sdBackends sendDeps))
+          -- Kill the child's own thread(s), if any is still running.
+          let mine = [i | i <- insts, aiSession i == childSid]
+          let stopOne = void . stopAgent (bRuntime (sdBackends sendDeps)) . aiSubagentId
+          mapM_ stopOne mine
+          -- Then cascade to its descendants through the run-record linkage.
+          cancelled <- cancelRunsForParent
+            (bRunRecords (sdBackends sendDeps)) childSid now "stopped"
+          pure (jsonOk (object
+            [ "stopped" .= True
+            , "cascaded" .= length cancelled
+            ]))
+
+-- | POST /api/sessions/:id/subagents/:child/again — start a NEW run of the same
+-- agent with the SAME goal the child was given.
+--
+-- The goal comes from the child's own @agent.json@, which is why that record
+-- carries it. A record written before the field existed has no goal, and this
+-- REFUSES rather than starting a run with an empty task: a button that silently
+-- re-runs an agent with nothing to do is worse than one that says it cannot.
+--
+-- The new run is an ordinary spawn of the parent, so it lands under the parent
+-- the panel is reading and appears there like any other child, with a fresh
+-- child session. The previous session is history and is not reused.
+handleSubagentAgain :: ApiDeps -> SessionId -> SessionId -> IO Response
+handleSubagentAgain deps parentSid childSid = do
+  let paths = srPaths (adSessionRuntime deps)
+  listing <- subagentListing paths parentSid
+  case [ r | r <- slRows listing, srRunChild r == childSid ] of
+    [] -> pure (errJson status404 "no such sub-agent under this session")
+    (row : _) -> do
+      mGoal <- goalOfChild paths parentSid childSid
+      case mGoal of
+        Nothing -> pure (errJson status409
+          "this run recorded no goal (it predates goal capture), so it cannot be sent again")
+        Just goal -> case adSend deps of
+          Nothing -> pure (errJson status503 "spawning is unavailable")
+          Just sendDeps -> do
+            r <- sendSubagentAgain sendDeps parentSid (srRunAgent row) goal
+            pure $ case r of
+              Left err -> errJson status400 err
+              Right () -> jsonOk (object
+                [ "sentAgain" .= True
+                , "agent" .= srRunAgent row
+                ])
+
+-- | The goal a child was given, read from its own @agent.json@.
+goalOfChild :: SealPaths -> SessionId -> SessionId -> IO (Maybe Text)
+goalOfChild paths parentSid childSid = do
+  loc <- locateSession paths parentSid
+  case loc of
+    Located pdir -> do
+      mRec <- readAgentRecord (pdir </> "agents" </> T.unpack (sessionIdText childSid))
+      pure (mRec >>= arGoal)
+    _ -> pure Nothing
+
+-- | GET /api/sessions/:id/subagents — the sub-agents a session started, as the
+-- panel lists them.
+--
+-- Read from disk (each child's @agent.json@), not from the in-memory registry:
+-- the registry is empty after a restart, and a run that finished yesterday must
+-- still be listed. The live registry is joined in only to give a STILL-RUNNING
+-- child the state the registry knows and the disk record cannot (the record is
+-- written at spawn and settled at the end, so between those it says
+-- @running@ — which is right, but a crash that never settled the record would
+-- otherwise read as running forever).
+--
+-- Answers 404 for a session with no @session.json@, matching every other
+-- per-session read. An unknown-but-valid id is not a 404 here: the walk simply
+-- finds no children, which is the honest answer.
+handleSessionSubagents :: ApiDeps -> SessionId -> IO Response
+handleSessionSubagents deps sid = do
+  let paths = srPaths (adSessionRuntime deps)
+  exists <- doesFileExist (sessionMetaPath paths sid)
+  if not exists
+    then pure (errJsonCode status404 ErrSessionNotFound "session not found")
+    else do
+      listing <- subagentListing paths sid
+      liveStates <- case adSend deps of
+        Nothing -> pure []
+        Just sendDeps -> do
+          insts <- listAgents (bRuntime (sdBackends sendDeps))
+          pure [ (aiSession i, aiStatus i) | i <- insts ]
+      pure (jsonOk (object
+        [ "agents" .= map (subagentRowJson (Map.fromList liveStates)) (slRows listing)
+        , "truncated" .= slTruncated listing
+        ]))
+
+-- | One row. @state@ is the projection the requirements' five words come from:
+-- the disk record's state, refined by the live registry when the child is still
+-- running.
+subagentRowJson :: Map.Map SessionId AgentStatus -> SubagentRow -> Value
+subagentRowJson liveStates r = object
+  [ "agent" .= srRunAgent r
+  , "provider" .= srRunProvider r
+  , "model" .= srRunModel r
+  , "childSession" .= sessionIdText (srRunChild r)
+  , "parentSession" .= sessionIdText (srRunParent r)
+  , "depth" .= srRunDepth r
+  , "state" .= stateWord r
+  , "startedAt" .= srRunStartedAt r
+  , "endedAt" .= srRunEndedAt r
+  , "cause" .= srRunCause r
+  , "activity" .= fmap activityJson (srRunActivity r)
+  , "transcript" .= (if srRunTranscript r then ("available" :: Text) else "missing")
+  ]
+  where
+    -- Disk wins once it has settled: a settled record is history, and the
+    -- registry entry it may still have is a leftover of the same run.
+    stateWord :: SubagentRow -> Text
+    stateWord row = case (srRunEndedAt row, Map.lookup (srRunChild row) liveStates) of
+      (Just _, _)        -> settledWord (srRunState row)
+      (Nothing, Just st) -> liveWord st
+      (Nothing, Nothing) -> settledWord (srRunState row)
+    settledWord :: AgentState -> Text
+    settledWord = \case
+      AgentStarting -> "starting"
+      AgentRunning  -> "running"
+      AgentDone     -> "done"
+      AgentFailed   -> "failed"
+      AgentStopped  -> "stopped"
+    liveWord :: AgentStatus -> Text
+    liveWord = \case
+      Starting    -> "starting"
+      Running     -> "running"
+      Idle        -> "running"
+      Stopped     -> "stopped"
+      Interrupted -> "stopped"
+      Crashed _   -> "failed"
+
+activityJson :: Activity -> Value
+activityJson a = object ["tool" .= aTool a, "line" .= aLine a]
 
 -- | GET /api/sessions/:id/state. The turn, the streamed reply and the open
 -- questions are read while the session's send lock is held, so together
@@ -4526,7 +5487,7 @@ providerInfoJson cfg cfgSet mReadiness p =
     , "configured" .= Set.member (providerLabel p) cfgSet
     , "models" .= providerModels cfg (providerLabel p)
     ]
-    <> readinessFields mReadiness (providerLabel p) SnakeCaseKeys
+    <> readinessFields mReadiness (p == OllamaProvider) SnakeCaseKeys
 
 -- | Which casing an endpoint's count key uses. Each endpoint keeps its own
 -- existing convention (design "Wire format"): @\/api\/providers@ is lowercase
@@ -4534,13 +5495,14 @@ providerInfoJson cfg cfgSet mReadiness p =
 -- snake_case.
 data ReadinessKeyCasing = SnakeCaseKeys | CamelCaseKeys
 
--- | The two readiness fields, emitted for **Ollama only**. A non-Ollama row,
--- and a custom OpenAI-compatible instance (@typeId = "openai-compatible"@), emits neither
--- key — absent, not null — so the frontend's absent-field fallback covers them
+-- | The two readiness fields, emitted for an **Ollama-kind** row only
+-- (@isOllama@ is computed by the caller from the instance's kind). A
+-- non-Ollama row, and a generic OpenAI-compatible instance, emits neither key
+-- — absent, not null — so the frontend's absent-field fallback covers them
 -- and no consumer has to distinguish "no readiness" from "readiness is null".
-readinessFields :: Maybe OllamaReadiness -> Text -> ReadinessKeyCasing -> [Pair]
-readinessFields mReadiness name casing = case (name, mReadiness) of
-  (n, Just st) | n == "ollama" ->
+readinessFields :: Maybe OllamaReadiness -> Bool -> ReadinessKeyCasing -> [Pair]
+readinessFields mReadiness isOllama casing = case mReadiness of
+  Just st | isOllama ->
     [ Key.fromText "readiness" .= readinessWire st
     ] <> case st of
       RdReady count -> [ Key.fromText (countKey casing) .= count ]
@@ -4566,9 +5528,18 @@ handleProvidersAll deps = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
   withReadableConfig cfgPath $ \cfg -> do
     mh <- readIORef (vrHandleRef (adVault deps))
-    readiness <- adOllamaReadiness deps
-    details <- mapM (providerDetailJson cfg mh (Just readiness)) knownProviders
-    custom <- mapM (customProviderDetailJson cfg mh Nothing) (customProviderNames cfg)
+    -- Each row gets ITS OWN readiness: asking for one shared value would show
+    -- the built-in's badge on every instance (design §5.3).
+    let readinessFor n = do
+          r <- adOllamaReadiness deps n
+          pure (if resolvedKind cfg n == Just OllamaProvider then Just r else Nothing)
+    details <- mapM (\kp -> case providerLabel kp of
+                       lbl -> do
+                         r <- readinessFor lbl
+                         providerDetailJson cfg mh r kp) knownProviders
+    custom <- mapM (\name -> do
+                      r <- readinessFor name
+                      customProviderDetailJson cfg mh r name) (customProviderNames cfg)
     listed <- lmRecall (sdListedModels (adSetup deps))
     pure (jsonLBS status200 (A.encode (map (withListed listed) (details <> custom))))
 
@@ -4595,11 +5566,12 @@ providerDetailJson cfg mh mReadiness kp =
   where
     lbl = providerLabel kp
 
--- | Build the detailed JSON object for a custom OpenAI-compatible instance.
+-- | Build the detailed JSON object for a named instance. @typeId@ is the
+-- instance's own KIND ('kindLabel'), never a hardcoded "openai-compatible".
 customProviderDetailJson
   :: RuntimeConfig -> Maybe VaultHandle -> Maybe OllamaReadiness -> Text -> IO Value
 customProviderDetailJson cfg mh mReadiness name =
-  providerDetailJsonFor cfg mh mReadiness name "openai-compatible"
+  providerDetailJsonFor cfg mh mReadiness name (kindLabel cfg name)
 
 -- | The shared detail object. @typeId@ is the implementation ("anthropic",
 -- "ollama", "ollama-cloud", "openrouter", "openai", "openai-compatible");
@@ -4631,18 +5603,40 @@ providerDetailJsonFor cfg mh mReadiness name typeId = do
     , "requiresBaseUrl" .= requiresBaseUrl
     , "requiresName" .= requiresName
     ]
-    -- A custom OpenAI-compatible instance must NOT carry readiness (design
-    -- non-goal #1); the name check inside readinessFields already excludes it
-    -- unless the instance is literally named "ollama", hence the typeId guard.
-    <> [ r | typeId /= "openai-compatible" || name == "ollama", r <- readinessFields mReadiness name CamelCaseKeys ]
+    -- Only an Ollama-kind row carries readiness (design §5.5); the gate is
+    -- the instance's KIND, not its name and not the typeId string.
+    <> readinessFields mReadiness (resolvedKind cfg name == Just OllamaProvider) CamelCaseKeys
 
--- | Auth status for an instance name.
+-- | Auth status for an instance name. Kind-aware and PROBE-FIRST (§4.3): an
+-- Ollama instance probes the vault first — a stored key is "api-key" on ANY
+-- host (the key IS sent), and only with no key does the host decide: a
+-- non-cloud address is "keyless", a cloud one "none". An unresolvable kind
+-- (a bad provider_type) is never a usable provider: "none".
 providerAuthStatusByName :: Maybe VaultHandle -> RuntimeConfig -> Text -> IO Text
 providerAuthStatusByName mh cfg name = case parseProvider name of
+  -- a built-in: its own rule, unchanged
   Just kp -> providerAuthStatus mh cfg kp
-  Nothing -> case mh of
-    Nothing -> pure "none"
-    Just vh -> probeVault vh (vaultKeyNameForName name)
+  -- a named instance: ask its KIND
+  Nothing -> case instanceKind cfg name of
+    Left _ -> pure "none"
+    Right OllamaProvider -> instanceAuthStatus mh cfg name
+    -- a generic instance reads ITS OWN name-derived key (Constraint 3)
+    Right _ -> case mh of
+      Nothing -> pure "none"
+      Just vh -> probeVault vh (vaultKeyNameForName name)
+  where
+    instanceAuthStatus mvh c n = do
+      let isCloud = case providerBaseUrl c n of
+            Just u  -> hostKindFor u == OhCloud
+            Nothing -> False
+      case mvh of
+        Nothing -> pure (if isCloud then "none" else "keyless")
+        Just vh -> do
+          eKey <- vhGet vh (vaultKeyNameForName n)
+          case eKey of
+            Right _ -> pure "api-key"
+            Left VaultLocked -> pure "vault-locked"
+            Left _ -> pure (if isCloud then "none" else "keyless")
 
 -- | Determine the auth status for a provider by probing the vault. For
 -- Ollama, a keyless local base URL returns "keyless" without touching the
@@ -4715,10 +5709,15 @@ handleProviderCreate deps body =
             case vaultResult of
               Left r -> pure r
               Right () -> do
-                let seedCfg :: RuntimeConfig -> RuntimeConfig
+                let isOllamaInstance = typeId == "ollama"
+                    seedCfg :: RuntimeConfig -> RuntimeConfig
                     seedCfg cfg1 =
                       let cfg2 = cfg1 { rcDefaultProvider = rcDefaultProvider cfg1 <|> Just lbl }
-                          cfg3 = upsertProvider lbl (\p -> if isJust (pcDefaultModel p)
+                          -- The Ollama shape does NOT seed default_model: the
+                          -- built-in default ("llama3.2") is a name the remote
+                          -- daemon almost certainly does not have, and the model
+                          -- is required at creation (Decisions taken 2).
+                          cfg3 = upsertProvider lbl (\p -> if isOllamaInstance || isJust (pcDefaultModel p)
                                                               then p
                                                               else p { pcDefaultModel = Just (let ModelId t = defModel in t) }) cfg2
                           cfg4 = case mBaseUrl of
@@ -4730,7 +5729,14 @@ handleProviderCreate deps body =
                           cfg6 = case mModels of
                             Just ms -> upsertProvider lbl (\p -> p { pcModels = Just (normalizeModels ms) }) cfg5
                             _ -> cfg5
-                      in cfg6
+                          -- the kind is written ONLY for the Ollama shape: a
+                          -- built-in's name fixes its kind, and a generic
+                          -- instance keeps the absent-means-openai-compatible
+                          -- default (no config migration, Constraint 7).
+                          cfg7 = if isOllamaInstance
+                                   then upsertProvider lbl (\p -> p { pcProviderType = Just "ollama" }) cfg6
+                                   else cfg6
+                      in cfg7
                 eRes <- updateRuntimeConfig cfgPath seedCfg
                 case eRes of
                   Left e -> pure (errJson status500 e)
@@ -4738,7 +5744,7 @@ handleProviderCreate deps body =
                     eCfg <- loadRuntimeConfig cfgPath
                     let cfg = fromRight defaultRuntimeConfig eCfg
                     mh <- readIORef (vrHandleRef (adVault deps))
-                    readiness <- adOllamaReadiness deps
+                    readiness <- adOllamaReadiness deps lbl
                     detail <- providerDetailJsonFor cfg mh (Just readiness) lbl typeId
                     pure (jsonLBS status201 (A.encode detail))
 
@@ -4759,7 +5765,7 @@ resolveCreateTarget cfg name mType mBaseUrl = case parseProvider name of
     | otherwise ->
         Right (providerLabel kp, providerLabel kp, vaultKeyName kp, defaultModelFor kp)
   Nothing
-    | mType /= Just "openai-compatible" ->
+    | mType /= Just "openai-compatible" && mType /= Just "ollama" ->
         Left (status400, "unknown provider: " <> name)
     | otherwise -> case validateProviderName name of
         Left e -> Left (status400, e)
@@ -4768,6 +5774,11 @@ resolveCreateTarget cfg name mType mBaseUrl = case parseProvider name of
               Left (status409, "provider already exists: " <> name)
           | maybe True (T.null . T.strip) mBaseUrl ->
               Left (status400, "base_url is required for an OpenAI-compatible provider")
+          | mType == Just "ollama" ->
+              -- an Ollama instance: its own section, its own vault key, and
+              -- the Ollama default model (a hand-edited section may omit one)
+              Right ( name, "ollama", vaultKeyNameForName name
+                    , defaultModelFor OllamaProvider )
           | otherwise ->
               Right ( name, "openai-compatible", vaultKeyNameForName name
                     , defaultModelFor OpenAICompatibleProvider )
@@ -4779,7 +5790,9 @@ resolveExistingTarget cfg name = case parseProvider name of
   Just kp -> Just (providerLabel kp, providerLabel kp, vaultKeyName kp)
   Nothing
     | name `elem` customProviderNames cfg ->
-        Just (name, "openai-compatible", vaultKeyNameForName name)
+        -- the instance's OWN kind, never the literal "openai-compatible":
+        -- the PUT reply and the frontend's list.put both consume this typeId
+        Just (name, kindLabel cfg name, vaultKeyNameForName name)
     | otherwise -> Nothing
 
 -- | Store a non-empty API key in the vault. An absent/empty key is a no-op.
@@ -4803,8 +5816,8 @@ storeProviderKey deps vKey mApiKey = case mApiKey of
 -- message is the one this reply always had.
 vaultNotOpenJson :: ApiDeps -> IO Response
 vaultNotOpenJson deps = do
-  let path = maybe (vaultFilePath (adPaths deps)) T.unpack
-        (scVaultPath (adSecurityConfig deps))
+  sec <- readSecurityConfigOr deps
+  let path = maybe (vaultFilePath (adPaths deps)) T.unpack (scVaultPath sec)
   exists <- doesFileExist path
   pure $ responseLBS status500 [jsonHeader] $ A.encode $ object
     [ "error" .= ("vault not configured \x2014 run /vault setup" :: Text)
@@ -4856,7 +5869,7 @@ handleProviderUpdate deps name body = do
                 eCfg <- loadRuntimeConfig cfgPath
                 let cfg = fromRight defaultRuntimeConfig eCfg
                 mh <- readIORef (vrHandleRef (adVault deps))
-                readiness <- adOllamaReadiness deps
+                readiness <- adOllamaReadiness deps lbl
                 detail <- providerDetailJsonFor cfg mh (Just readiness) lbl typeId
                 pure (jsonOk detail)
 
@@ -4924,6 +5937,34 @@ handleAttachmentSettingsPut deps body = case A.decode body of
       case eRes of
         Left e -> pure (errJson status500 e)
         Right () -> withReadableConfig cfgPath (pure . jsonOk . attachmentSettingsJson)
+  where
+    cfgPath = srConfigPath (adSessionRuntime deps)
+
+-- | Handle GET /api/settings/context: the threshold in effect, its default
+-- and its bounds ('contextSettingsJson').
+handleContextSettingsGet :: ApiDeps -> IO Response
+handleContextSettingsGet deps =
+  withReadableConfig (srConfigPath (adSessionRuntime deps)) $ \cfg ->
+    pure (jsonOk (contextSettingsJson cfg))
+
+-- | Handle PUT /api/settings/context: set the threshold, or @null@ to go
+-- back to the default. 400 when the value is out of range or not a whole
+-- number, or the key is unknown; nothing is written then.
+--
+-- The response is the full settings JSON, because the page's @save@ shows
+-- what the gateway answered rather than what it sent.
+handleContextSettingsPut :: ApiDeps -> BL.ByteString -> IO Response
+handleContextSettingsPut deps body = case A.decode body of
+  Nothing -> pure (errJson status400 "invalid JSON body")
+  Just v -> withReadableConfig cfgPath $ \cfg0 -> case applyContextSettings v cfg0 of
+    Left e -> pure (errJson status400 e)
+    Right _ -> do
+      -- Re-apply inside the write, so a concurrent change to another section
+      -- (providers, channels, attachments) is kept.
+      eRes <- updateRuntimeConfig cfgPath (\c -> fromRight c (applyContextSettings v c))
+      case eRes of
+        Left e -> pure (errJson status500 e)
+        Right () -> withReadableConfig cfgPath (pure . jsonOk . contextSettingsJson)
   where
     cfgPath = srConfigPath (adSessionRuntime deps)
 
@@ -5538,6 +6579,249 @@ handleSecretDelete deps name = do
         Left e                    -> pure (vaultErrJson e)
         Right _                   -> pure noContent
 
+-- ---------------------------------------------------------------------------
+-- Machine keys (B15)
+-- ---------------------------------------------------------------------------
+
+-- | Classify an existing key file without ever reading its contents into a
+-- place a human can see.
+--
+-- The probe is @ssh-keygen -y -P '' -f <path>@, the only reliable classifier
+-- available: exit 0 means the key parses and needs no passphrase; exit 255 with
+-- "incorrect passphrase" means it parses but is encrypted; anything else means
+-- it is not a usable key.
+--
+-- __The mode is set first, deliberately.__ A key at 0644 makes @ssh-keygen@
+-- print "UNPROTECTED PRIVATE KEY FILE" and exit non-zero, which is
+-- indistinguishable from a parse failure — the permissions error would
+-- masquerade as "not a key". Verified on OpenSSH 10.2p1.
+--
+-- Note this function is about /usability/, not trust: setting the mode is a
+-- repair of something the operator already asked us to use.
+data KeyKind = KeyUnencrypted | KeyEncrypted
+  deriving stock (Eq, Show)
+
+-- | Why a key could not be settled. 'NeedsPassphrase' is the one case the
+-- client must react to by asking the human something, so it is distinguished
+-- rather than being folded into the message text.
+data KeyRefusal = NeedsPassphrase Text | KeyRefused Text
+  deriving stock (Eq, Show)
+
+keyRefusalMessage :: KeyRefusal -> Text
+keyRefusalMessage = \case
+  NeedsPassphrase msg -> msg
+  KeyRefused msg      -> msg
+
+keyRefusalCode :: KeyRefusal -> ApiErrorCode
+keyRefusalCode = \case
+  NeedsPassphrase _ -> ErrKeyPassphraseRequired
+  KeyRefused _      -> ErrBadRequest
+
+-- | The HTTP reply for a key that could not be settled. 400 either way; the
+-- code is what tells the client whether to ask the human for a passphrase.
+keyRefusalResponse :: KeyRefusal -> IO Response
+keyRefusalResponse kr = pure (jsonLBS status400 (A.encode
+  (apiErrorJson (keyRefusalCode kr) (keyRefusalMessage kr))))
+
+classifyKeyFile :: FilePath -> IO (Either Text KeyKind)
+classifyKeyFile path = do
+  isFile <- doesFileExist path
+  if not isFile
+    then pure (Left "not found")
+    else do
+      -- Best effort: if the mode cannot be set the probe below reports the
+      -- truth and we relay it. Not fatal on its own.
+      _ <- try @IOException (setFileMode path 0o600)
+      (ec, _out, err) <- readCreateProcessWithExitCode
+        (proc "ssh-keygen" ["-y", "-P", "", "-f", path]) ""
+      pure $ case ec of
+        ExitSuccess -> Right KeyUnencrypted
+        ExitFailure _
+          | "incorrect passphrase" `T.isInfixOf` T.pack err -> Right KeyEncrypted
+          | otherwise -> Left "not a usable SSH private key"
+
+-- | Read a passphrase from an existing vault secret, named by the human.
+--
+-- The request carries only the secret's NAME — never its value — so the value
+-- is read here, on the server, exactly as a repository's credential names a
+-- vault key. A missing secret is refused at the field rather than being turned
+-- into a bare "needs passphrase": the human chose it, so it should be there.
+readPassphraseSecret :: ApiDeps -> Text -> IO (Either KeyRefusal Text)
+readPassphraseSecret deps secret = do
+  mh <- readIORef (vrHandleRef (adVault deps))
+  case mh of
+    Nothing -> pure (Left (KeyRefused vaultClosedText))
+    Just vh -> do
+      eVal <- vhGet vh secret
+      pure $ case eVal of
+        Left (VaultKeyNotFound _) ->
+          Left (KeyRefused ("the secret \"" <> secret <> "\" is not in the vault"))
+        Left _ -> Left (KeyRefused vaultClosedText)
+        Right bytes ->
+          let pass = TE.decodeUtf8Lenient bytes
+          in if T.null pass
+               then Left (KeyRefused ("the secret \"" <> secret <> "\" is empty"))
+               else Right pass
+
+-- | Resolve the @key@ field of a machine being created or updated.
+--
+-- This is the save-time half of 'resolveKey': it performs the IO the pure
+-- resolver cannot, and it is the ONLY place a keypair is generated. It runs
+-- under the machines write lock, while a human is demonstrably present.
+--
+-- Rules, matching the requirements table:
+--
+--   * Field absent ('Nothing')          → no key. Today's behaviour.
+--   * Field blank (@Just ""@)            → generate.
+--   * Field names a missing path         → generate (per the requirements; the
+--     PR body flags this as the one rule I would reconsider, because it is
+--     indistinguishable from a typo).
+--   * Field names an existing key        → classify. Unencrypted: use directly.
+--     Encrypted: store the supplied passphrase — or the value of the stored
+--     secret the human named — in the vault.
+--   * Field names a non-key file         → refuse with the path, at the field.
+--
+-- __Vault closed is a refusal, never a downgrade.__ Generating requires storing a
+-- passphrase. If the vault is unavailable, this fails rather than writing an
+-- unencrypted private key to disk, which would be the worst available outcome
+-- in a security product.
+resolveMachineKeyOnSave
+  :: ApiDeps
+  -> SealPaths
+  -> MachineName               -- ^ already validated by 'validateMachineInput'
+  -> Maybe FilePath            -- ^ the @key@ field as sent
+  -> Maybe Text                -- ^ a passphrase supplied by the human, if any
+  -> Maybe Text                -- ^ or the name of a stored secret to use as it
+  -> IO (Either KeyRefusal (Maybe FilePath))
+resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass mSuppliedSecret =
+  case mRaw of
+    -- Absent: no key. Today's behaviour, exactly.
+    Nothing -> pure (Right Nothing)
+    Just raw
+      | isBlankKey raw -> generate
+      | otherwise ->
+          case normalizeKeyPath raw of
+            Left why -> pure (Left (KeyRefused ("key is not usable: " <> why)))
+            Right path -> do
+              kind <- classifyKeyFile path
+              case kind of
+                Left why -> pure (Left (KeyRefused ("key \"" <> T.pack path <> "\" is " <> why)))
+                Right KeyUnencrypted -> pure (Right (Just path))
+                Right KeyEncrypted -> storeSuppliedPass path
+  where
+    vaultClosedMsg =
+      "the vault is not open, so Seal cannot store a passphrase. Unlock the "
+        <> "vault and try again."
+
+    withVault act = do
+      stored <- readIORef (vrHandleRef (adVault deps))
+      case stored of
+        Nothing -> pure (Left (KeyRefused vaultClosedMsg))
+        Just vh -> act vh
+
+    -- A supplied encrypted key. A passphrase typed now is stored; a stored
+    -- secret named by the human is read here and stored under the same machine
+    -- key, so the value never leaves the server. Otherwise the one already in
+    -- the vault is reused.
+    --
+    -- Reusing it is not an optimisation, it is required for the machine to work
+    -- at all after it is saved: every later operation on an encrypted key —
+    -- Test connection, a re-save that touched some other field — would otherwise
+    -- demand a passphrase the operator has already given, and there is no
+    -- question on screen for them to answer.
+    storeSuppliedPass path = case (mSuppliedPass, mSuppliedSecret) of
+      (Just _, Just _) ->
+        pure (Left (KeyRefused
+          "supply either a passphrase or a stored secret, not both"))
+      (Just pass, _) | not (T.null pass) -> storePass path pass
+      (_, Just secret) -> do
+        eRead <- readPassphraseSecret deps secret
+        case eRead of
+          Left kr    -> pure (Left kr)
+          Right pass -> storePass path pass
+      -- Nothing typed: accept a passphrase that is already stored for this
+      -- machine, and only ask if there is none.
+      _ -> do
+        stored <- readIORef (vrHandleRef (adVault deps))
+        alreadyHave <- case stored of
+          Nothing -> pure False
+          Just vh -> do
+            eExisting <- vhGet vh (machinePassphraseVaultKey name)
+            pure $ case eExisting of
+              Right bytes -> not (BS.null bytes)
+              Left _      -> False
+        if alreadyHave
+          then pure (Right (Just path))
+          -- An encrypted key with no passphrase anywhere cannot be used by Seal,
+          -- ever. Refusing here, rather than saving and failing at connect time,
+          -- is the whole point of prompting at save time. The refusal is tagged
+          -- so the client can tell "ask the human for a passphrase" apart from
+          -- any other 400 without matching on this sentence.
+          else pure (Left (NeedsPassphrase
+                             ("key \"" <> T.pack path <> "\" is encrypted; its passphrase is required")))
+
+    storePass path pass = withVault $ \vh -> do
+      ePut <- vhPut vh (machinePassphraseVaultKey name) (TE.encodeUtf8 pass)
+      pure $ case ePut of
+        Left _   -> Left (KeyRefused vaultClosedMsg)
+        Right () -> Right (Just path)
+
+    -- Generate. The machine path has its own pinned plan (ecdsa-sha2-nistp384);
+    -- it must never share 'generateDeployKey' and regress to ed25519.
+    generate = withVault $ \vh -> do
+      let keyfile = generatedKeyPath paths name
+      eGen <- generateMachineKey vh (machinePassphraseVaultKey name) keyfile
+                                (machineNameText name)
+      pure $ case eGen of
+        Left why   -> Left (KeyRefused ("could not generate a key: " <> why))
+        Right _pub -> Right (Just keyfile)
+
+-- | The public half of a machine's key, for display. 'Nothing' when the machine
+-- has no key, when it is a user-supplied key (Seal cannot read its public half
+-- without the private one, and will not), or when the file is gone.
+--
+-- Only ever the PUBLIC key. The private key half is never read, returned, or
+-- logged.
+machineKeyPublic :: Maybe FilePath -> IO (Maybe Text)
+machineKeyPublic Nothing = pure Nothing
+machineKeyPublic (Just keyfile) = do
+  let pub = keyfile <> ".pub"
+  exists <- doesFileExist pub
+  if not exists
+    then pure Nothing
+    else do
+      bytes <- try @IOException (BS.readFile pub)
+      pure $ case bytes of
+        Left _     -> Nothing
+        Right body -> Just (T.strip (TE.decodeUtf8Lenient body))
+
+-- | Classify a key file's public-key algorithm from a bounded prefix of a
+-- regular file. Rejects fifos/devices and anything past the cap, so an
+-- operator-supplied path cannot stall a gateway request. No subprocess.
+keyFileAlgorithmFromFile :: FilePath -> IO (Maybe Text)
+keyFileAlgorithmFromFile path = do
+  eRes <- try @IOException $ do
+    -- Open non-blocking first, then fstat the OPEN fd: a stat-then-open would
+    -- let a regular file be swapped for a fifo between the two, and opening a
+    -- fifo with a writer-less read could block a request.
+    fd <- openFd path ReadOnly defaultFileFlags { nonBlock = True }
+    st <- getFdStatus fd
+    if isRegularFile st
+      then do
+        h <- fdToHandle fd
+        bs <- BS.hGet h keyAlgorithmPrefixLimit
+        hClose h
+        pure (keyFileAlgorithm bs)
+      else closeFd fd >> pure Nothing
+  pure (fromRight Nothing eRes)
+
+keyAlgorithmPrefixLimit :: Int
+keyAlgorithmPrefixLimit = 4096
+
+-- | The algorithm for a machine's configured key, if any.
+machineKeyAlgorithm :: Maybe FilePath -> IO (Maybe Text)
+machineKeyAlgorithm Nothing = pure Nothing
+machineKeyAlgorithm (Just p) = keyFileAlgorithmFromFile p
 -- | Extract the @name@ field from a JSON object (the secret name).
 extractSecretName :: A.Value -> Maybe Text
 extractSecretName = parseMaybe (withObject "secret" (.: "name"))
@@ -5546,14 +6830,50 @@ extractSecretName = parseMaybe (withObject "secret" (.: "name"))
 extractSecretValue :: A.Value -> Maybe Text
 extractSecretValue = parseMaybe (withObject "secret" (.: "value"))
 
--- | Generate a new deploy keypair: random 32-byte passphrase (base64) →
--- vhPut the passphrase under the vault key → ssh-keygen -t ed25519 -f
--- <keyfilePath> -N "<passphrase>" -C "seal-deploy-key:<id>" → read the .pub
--- file. Returns 'Just <pubkey>' on success, 'Left <err>' on failure. The
--- encrypted keyfile is ciphertext (stays on the harness disk; the
--- passphrase lives in the vault). The .pub is public data.
+-- | A keypair's fixed recipe: the algorithm argv and the comment prefix
+-- (including its trailing '-'). There is no default constructor and no
+-- "algorithm" argument, so the machine path cannot choose a type by accident.
+data KeygenPlan = KeygenPlan
+  { kpAlgArgs       :: [String]
+  , kpCommentPrefix :: String
+  }
+  deriving stock (Eq, Show)
+
+-- | The machine plan. NIST P-384, never ed25519, never nistp256: @-t ecdsa@
+-- without @-b 384@ silently produces nistp256 (verified on OpenSSH 10.2p1),
+-- which is the trap this line exists to avoid. There is no algorithm
+-- parameter anywhere on the machine path.
+machineKeygenPlan :: KeygenPlan
+machineKeygenPlan = KeygenPlan ["-t", "ecdsa", "-b", "384"] "seal-machine-key-"
+
+-- | The repo-deploy plan. Unchanged algorithm and argv; deploy keys are a
+-- separate compatibility surface (requirements constraint 1).
+deployKeygenPlan :: KeygenPlan
+deployKeygenPlan = KeygenPlan ["-t", "ed25519"] "seal-deploy-key-"
+
+-- | Pure argv projection, exported so a test can assert it byte-for-byte.
+keygenArgv :: KeygenPlan -> FilePath -> Text -> Text -> [String]
+keygenArgv plan keyfile passphrase comment =
+  kpAlgArgs plan
+    <> [ "-f", keyfile
+       , "-N", T.unpack passphrase
+       , "-C", kpCommentPrefix plan <> T.unpack comment
+       ]
+
+-- | Mint a keypair for a MACHINE. No algorithm argument: 'machineKeygenPlan'
+-- is the only place the key type is chosen.
+generateMachineKey :: VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
+generateMachineKey = generateKeypairWith machineKeygenPlan
+
+-- | Mint a REPO DEPLOY keypair (algorithm and argv unchanged).
 generateDeployKey :: VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
-generateDeployKey vh vaultKey keyfilePath repoId = do
+generateDeployKey = generateKeypairWith deployKeygenPlan
+
+-- | The mechanics both share: a CSPRNG 32-byte passphrase (base64) → vhPut →
+-- ssh-keygen → read the .pub. NOT exported; the algorithm lives in the plan,
+-- never in a default, so this primitive cannot mint a key whose type it chose.
+generateKeypairWith :: KeygenPlan -> VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
+generateKeypairWith plan vh vaultKey keyfilePath comment = do
   -- Ensure the parent directory exists (ssh-keygen won't create it).
   let keyfilesDir = takeDirectory keyfilePath
   createDirectoryIfMissing True keyfilesDir
@@ -5564,21 +6884,19 @@ generateDeployKey vh vaultKey keyfilePath repoId = do
   let pubPath = keyfilePath <> ".pub"
   ignoringDoesNotExist $ removeFile keyfilePath
   ignoringDoesNotExist $ removeFile pubPath
-  -- Generate a random 32-byte passphrase, base64-encoded.
-  rawPass <- randomByteString 32
+  -- A CSPRNG passphrase, base64-encoded. (Not randomRIO: a filename and a
+  -- vault key name are exactly the kind of secret-adjacent value this repo
+  -- already generates with system entropy.)
+  rawPass <- getRandomBytes 32
   let passphrase = TE.decodeUtf8Lenient (B64.encode rawPass)
-  -- Store the passphrase in the vault.
   ePut <- vhPut vh vaultKey (TE.encodeUtf8 passphrase)
   case ePut of
     Left ve -> pure (Left ("vault put failed: " <> T.pack (show ve)))
     Right _ -> do
-      -- Run ssh-keygen to write the encrypted keyfile + .pub.
-      let args = ["-t", "ed25519", "-f", keyfilePath, "-N", T.unpack passphrase
-                 , "-C", "seal-deploy-key-" <> T.unpack repoId]
+      let args = keygenArgv plan keyfilePath passphrase comment
       (ec, _out, err) <- readCreateProcessWithExitCode (proc "ssh-keygen" args) ""
       case ec of
         ExitSuccess -> do
-          -- Read the .pub file.
           pubExists <- doesFileExist pubPath
           if pubExists
             then do
@@ -5587,15 +6905,25 @@ generateDeployKey vh vaultKey keyfilePath repoId = do
             else pure (Left "ssh-keygen succeeded but .pub file not found")
         ExitFailure n -> pure (Left ("ssh-keygen failed (exit " <> T.pack (show n) <> "): " <> T.pack err))
 
+-- | Is @child@ inside @parent@? A lexical prefix test on normalised paths,
+-- used to decide whether a keyfile is one Seal created.
+--
+-- Lexical, not canonicalised, on purpose: @canonicalizePath@ on a path that no
+-- longer exists throws, and the file is about to be deleted. The value was
+-- written by Seal itself from a validated machine name, so there is no symlink
+-- to resolve — and if someone has since replaced the directory, the delete
+-- simply fails and is ignored.
+isUnder :: FilePath -> FilePath -> Bool
+isUnder parent child =
+  let p = splitDirectories parent
+      c = splitDirectories child
+  in take (length p) c == p && length c > length p
+
 -- | Remove a file, swallowing 'isDoesNotExistError' so callers don't need
 -- to pre-check existence. Avoids a TOCTOU race between doesFileExist and
 -- removeFile (two processes could both delete the same keyfile).
 ignoringDoesNotExist :: IO () -> IO ()
 ignoringDoesNotExist act = void (try act :: IO (Either SomeException ()))
-
--- | Generate a random ByteString of the given length.
-randomByteString :: Int -> IO ByteString
-randomByteString n = BS.pack <$> replicateM n (randomRIO (0, 255))
 
 ----------------------------------------------------------------------------
 -- CORS headers

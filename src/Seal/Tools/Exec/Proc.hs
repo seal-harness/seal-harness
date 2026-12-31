@@ -30,6 +30,9 @@ module Seal.Tools.Exec.Proc
   , killProcessGroup
   , readBounded
   , readBoundedBytes
+  , readBoundedMaybe
+  , readBoundedBytesMaybe
+  , readToSink
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -46,6 +49,11 @@ import System.Process
 import System.Process.Internals (ProcessHandle__ (..), withProcessHandle)
 import qualified System.Posix.Signals as Posix
 import qualified System.Posix.Types as Posix
+
+import Katip (Severity (..), ls)
+
+import Seal.Logging.Global (globalLogIO)
+import Seal.Tools.OutputLog (OutputSink (..))
 
 -- | The default SIGTERM→SIGKILL grace period (5s). Matches
 -- 'Seal.Tools.Timeout.ttcKillGraceMicros'.
@@ -69,9 +77,15 @@ defaultKillGraceMicros = 5_000_000
 -- The stdin handle is 'Maybe Handle' — 'Nothing' if @std_in = NoStream@,
 -- 'Just' if @std_in = CreatePipe@. The caller is responsible for writing
 -- the payload and closing the stdin handle (so the child sees EOF).
+--
+-- Stdout and stderr are 'Maybe Handle' too. 'Nothing' means the caller supplied
+-- that stream itself with @UseHandle@ — combined capture hands the child one
+-- shared stream so both fds write through a single offset, the only way to
+-- preserve the child's own interleaving — or discarded it with @NoStream@.
+-- Cleanup closes only the handles it received.
 withManagedProcess
   :: CreateProcess
-  -> (ProcessHandle -> Maybe Handle -> Handle -> Handle -> IO a)
+  -> (ProcessHandle -> Maybe Handle -> Maybe Handle -> Maybe Handle -> IO a)
   -> IO a
 withManagedProcess cp action = bracket create cleanup runAction
   where
@@ -85,10 +99,8 @@ withManagedProcess cp action = bracket create cleanup runAction
         OpenHandle pid -> writeIORef pidRef (Just (fromIntegral pid :: Int))
         _              -> pure ()
       mPid <- readIORef pidRef
-      case (mOut, mErr) of
-        (Just hOut, Just hErr) -> pure (ph, mIn, hOut, hErr, mPid)
-        _                      -> error "withManagedProcess: pipe creation failed (unreachable)"
-    cleanup (ph, mIn, hOut, hErr, mPid) = do
+      pure (ph, mIn, mOut, mErr, mPid)
+    cleanup (ph, mIn, mOut, mErr, mPid) = do
       -- Fast path: if the child ALREADY exited (the common success path),
       -- there is nothing to kill. Killing here would (a) tax every
       -- successful exec with the full SIGTERM→SIGKILL grace wait and
@@ -102,18 +114,20 @@ withManagedProcess cp action = bracket create cleanup runAction
         Nothing -> case mPid of
           Nothing   -> pure ()
           Just pid  -> killProcessGroup ph pid defaultKillGraceMicros
-      -- Close the stdin (if open), stdout, stderr handles.
-      case mIn of
-        Nothing -> pure ()
-        Just hIn -> hClose hIn `catch` \(_ :: IOException) -> pure ()
-      hClose hOut `catch` \(_ :: IOException) -> pure ()
-      hClose hErr `catch` \(_ :: IOException) -> pure ()
+      -- Close only the streams we own: a caller-supplied @UseHandle@ is
+      -- already closed by 'createProcess', and double-closing it would throw.
+      let closeIfOpen :: Maybe Handle -> IO ()
+          closeIfOpen Nothing  = pure ()
+          closeIfOpen (Just h) = hClose h `catch` \(_ :: IOException) -> pure ()
+      closeIfOpen mIn
+      closeIfOpen mOut
+      closeIfOpen mErr
       -- Reap the zombie with a BOUNDED wait (non-blocking poll, 1s deadline).
       -- If the child is stuck in an uninterruptible state, don't hang
       -- cleanup forever — the OS init process reaps it eventually.
       reapBounded ph
-    -- Run the action with (ph, mIn, hOut, hErr).
-    runAction (ph, mIn, hOut, hErr, _) = action ph mIn hOut hErr
+    -- Run the action with (ph, mIn, mOut, mErr).
+    runAction (ph, mIn, mOut, mErr, _) = action ph mIn mOut mErr
 
 -- | Reap a zombie with a bounded wait. Polls 'getProcessExitCode' every
 -- 10ms for up to 1s; if the child hasn't exited, gives up (the OS init
@@ -148,6 +162,7 @@ killProcessGroup ph pid graceMicros = do
   -- 'signalProcessGroup' takes a ProcessGroupID; a CPid and ProcessGroupID
   -- are both newtype'd Int, so we coerce via fromIntegral.
   let pgid = fromIntegral pid :: Posix.ProcessGroupID
+  globalLogIO DebugS (ls ("[proc] killProcessGroup pgid=" <> T.pack (show pid)))
   -- SIGTERM the whole group.
   _ <- try @IOException (Posix.signalProcessGroup Posix.sigTERM pgid)
   -- Poll for exit within the grace budget (no blind sleep).
@@ -222,3 +237,46 @@ readBoundedBytes h maxBytes = do
     else do
       hClose h
       pure (BS.take maxBytes bs, True)
+
+-- | 'readBounded' for a stream that may be absent.
+--
+-- 'Nothing' means the caller supplied that stream itself (combined capture)
+-- or discarded it (@NoStream@), so there is nothing to read and the result is
+-- empty. This exists so the six 'withManagedProcess' call sites do not each
+-- spell the same @maybe (pure "")@ out.
+readBoundedMaybe :: Maybe Handle -> Int -> IO Text
+readBoundedMaybe Nothing _        = pure ""
+readBoundedMaybe (Just h) maxBytes = readBounded h maxBytes
+
+-- | 'readBoundedBytes' for a stream that may be absent.
+readBoundedBytesMaybe :: Maybe Handle -> Int -> IO (BS.ByteString, Bool)
+readBoundedBytesMaybe Nothing _          = pure (BS.empty, False)
+readBoundedBytesMaybe (Just h) maxBytes  = readBoundedBytes h maxBytes
+
+-- | Copy a stream to EOF into a sink (when present), keeping at most
+-- @maxBytes@ in memory. Returns the head text and whether the sink was
+-- written. The pipe is never closed at the cap, so the child does not get
+-- EPIPE; the caller's timeout and process-group kill bound the work.
+readToSink :: Maybe OutputSink -> Maybe Handle -> Int -> IO (Text, Bool)
+readToSink Nothing mH maxBytes = do
+  txt <- readBoundedMaybe mH maxBytes
+  pure (txt, False)
+readToSink (Just _sink) Nothing _ = pure ("", False)
+readToSink (Just sink) (Just h) maxBytes = go [] 0 False
+  where
+    marker = "\n[output truncated at " <> T.pack (show maxBytes)
+             <> " bytes — redirect to a file and FILE_READ with pagination for full output]"
+    go chunks !total !wrote = do
+      chunk <- BS.hGetSome h 32768
+      if BS.null chunk
+        then
+          let bs = BS.concat (reverse chunks)
+              content = TE.decodeUtf8With TEE.lenientDecode bs
+          in if total > maxBytes
+               then pure (content <> marker, wrote)
+               else pure (content, wrote)
+        else do
+          sinkWrite sink chunk
+          let room = maxBytes - total
+              kept = [BS.take room chunk | room > 0]
+          go (kept <> chunks) (total + BS.length chunk) True

@@ -90,7 +90,6 @@ openApiMeta = \case
   RouteTabsDestroy -> api (match "tabs" ./ capture oaTabIndex ./ match "destroy" ./ end) qend bodyless (resp (one ffBody)) M.post
   RouteLists -> api (match "lists" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionsList -> api (match "sessions" ./ end) qend bodyless (resp (one ffBody)) M.get
-  RouteSessionsArchived -> api (match "sessions" ./ match "archived" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionTranscript -> api (match "sessions" ./ capture oaSessionId ./ match "transcript" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionToolResult -> api (match "sessions" ./ capture oaSessionId ./ match "transcript" ./ match "tool-result" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionSend -> api (match "sessions" ./ capture oaSessionId ./ match "send" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
@@ -98,7 +97,6 @@ openApiMeta = \case
   RouteSessionSetupRepo -> api (match "sessions" ./ capture oaSessionId ./ match "setup-repo" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteSessionAgents -> api (match "sessions" ./ capture oaSessionId ./ match "agents" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSessionDescription -> api (match "sessions" ./ capture oaSessionId ./ match "description" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
-  RouteSessionArchived -> api (match "sessions" ./ capture oaSessionId ./ match "archived" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionPrompt -> api (match "sessions" ./ capture oaSessionId ./ match "prompt" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionAgent -> api (match "sessions" ./ capture oaSessionId ./ match "agent" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteSessionQuestions -> api (match "sessions" ./ capture oaSessionId ./ match "questions" ./ end) qend bodyless (resp (one ffBody)) M.get
@@ -157,6 +155,7 @@ openApiMeta = \case
   RouteSetupState -> api (match "setup" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteSetupVault -> api (match "setup" ./ match "vault" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteSetupVaultReopen -> api (match "setup" ./ match "vault" ./ match "reopen" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
+  RouteSetupLocalExecution -> api (match "setup" ./ match "local-execution" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteProviderTest -> api (match "providers" ./ capture oaText ./ match "test" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
   RouteCronList -> api (match "cron" ./ end) qend bodyless (resp (one ffBody)) M.get
   RouteCronCreate -> api (match "cron" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
@@ -170,6 +169,9 @@ openApiMeta = \case
   RouteMachineDefault -> api (match "machines" ./ match "default" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteMachineUpdate -> api (match "machines" ./ capture oaText ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.put
   RouteMachineDelete -> api (match "machines" ./ capture oaText ./ end) qend bodyless (resp (one ffBody)) M.delete
+  RouteMachineKeyCreate -> api (match "machines" ./ capture oaText ./ match "key" ./ end) qend bodyless (resp (one ffBody)) M.post
+  RouteMachineKeyDiscard -> api (match "machines" ./ capture oaText ./ match "key" ./ capture oaText ./ end) qend bodyless (resp (one ffBody)) M.delete
+  RouteMachineKeyClassify -> api (match "machines" ./ match "key" ./ match "classify" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
 
 -- | Prefix a path with @match "api"@ so the rendered OpenAPI paths include the
 -- @\/api@ prefix the client sees (the gateway strips it before dispatching to

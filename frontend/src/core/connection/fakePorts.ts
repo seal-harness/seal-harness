@@ -50,6 +50,7 @@ export function createFakePorts() {
   const sockets: FakeSocket[] = []
   const requests: HttpRequest[] = []
   const uploads: UploadRequest[] = []
+  const logs: { level: 'debug' | 'info' | 'warn'; msg: string }[] = []
   let idCount = 0
   // Answers every upload; tests replace it to play the gateway.
   let answerUpload: (req: UploadRequest) => HttpResponse | Promise<HttpResponse> = () => ({ status: 200, body: null })
@@ -107,6 +108,9 @@ export function createFakePorts() {
       return Promise.resolve().then(() => answerUpload(req))
     },
     ids: { next: () => `id-${++idCount}` },
+    log(level, msg) {
+      logs.push({ level, msg })
+    },
     openSocket(url) {
       const s = new FakeSocket(url)
       sockets.push(s)
@@ -145,7 +149,7 @@ export function createFakePorts() {
     answerUpload = fn
   }
   return {
-    ports, changeElsewhere, advance, flushFrames, sockets, lastSocket, requests, answerHttp, uploads, answerUploads,
+    ports, changeElsewhere, advance, flushFrames, sockets, lastSocket, requests, logs, answerHttp, uploads, answerUploads,
     pendingFrames: () => frameQueue.length,
     // What a recorder test needs to see: timers left armed, and anything written
     // to either store. None of these expose a value a page could read.

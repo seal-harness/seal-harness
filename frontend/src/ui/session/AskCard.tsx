@@ -1,7 +1,11 @@
-import { useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import type { ApprovalScope } from '../../core/api/questions'
 import { CANCELLING, type Approval, type OpenAsk } from '../../core/sessions/asks'
-import { Question } from '../kit/icons'
+import { ChevronDown, ChevronRight, Question } from '../kit/icons'
+
+// Read by assistive technology only, never drawn: inline, like the transcript's own UNSEEN
+// object. `hidden`/`display:none` would remove it from assistive technology as well as sight.
+const UNSEEN = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' } as const
 
 const Warn = () => (
   <span className="warn" style={{ display: 'flex' }}>
@@ -23,13 +27,83 @@ function Note({ ask }: { ask: OpenAsk }) {
   return null
 }
 
+/** How a card's header is folded, or null when there is nothing worth folding away. */
+type Fold = { open: boolean; onToggle: () => void } | null
+
+/**
+ * A card's header: who waits, and the one control that folds the card away.
+ *
+ * The card sits in the dock above the message box, outside the part of the page
+ * that scrolls, so a long question leaves very little transcript to read. Folding
+ * it down to this line gives that room back for as long as the person needs it,
+ * without answering, cancelling or otherwise touching the question.
+ *
+ * Folded, the header carries a one-line summary of what it folded away — the
+ * question, or the tool an approval would run. The body that said it is gone, and
+ * the longer the question the likelier the person cannot recall the line they need
+ * while they read. A header saying only "waiting for your answer" would leave them
+ * guessing at the one thing the fold hid.
+ *
+ * The control follows the turn-work row's pattern: a short, stable accessible
+ * name, announced on every press, with what the press does in a description that
+ * flips with the state. A waiting question opens unfolded, because it is the thing
+ * the page is for; the fold is the person's choice, never the default.
+ */
+function AskHead({ icon, title, summary, what, fold, bodyId }: {
+  icon: ReactNode
+  title: string
+  /** What the header says instead of the body it has folded away. */
+  summary: string
+  what: 'question' | 'approval'
+  fold: Fold
+  /** The body this control folds; it is in the page only while the card is open. */
+  bodyId: string
+}) {
+  const id = useId()
+  const says = fold?.open
+    ? `Collapse the ${what} to read the transcript.`
+    : `Expand the ${what} to ${what === 'question' ? 'answer it' : 'decide it'}.`
+  return (
+    <div className="ask-head">
+      {icon}
+      <span className="t-head">{title}</span>
+      {fold?.open === false ? <span className="muted clip grow">{summary}</span> : null}
+      {fold && (
+        <button
+          type="button"
+          className={`icon-btn${fold.open ? ' push' : ''}`}
+          aria-expanded={fold.open}
+          aria-controls={fold.open ? bodyId : undefined}
+          // Distinct from "Cancel the question" and the decision buttons: a voice-control
+          // user says this name alone, and "Question" alone matched two controls.
+          aria-label={`${what === 'question' ? 'Question' : 'Approval'} details`}
+          aria-describedby={id}
+          title={says}
+          onClick={fold.onToggle}
+        >
+          {fold.open ? <ChevronDown /> : <ChevronRight />}
+        </button>
+      )}
+      {fold && <span id={id} style={UNSEEN}>{says}</span>}
+    </div>
+  )
+}
+
 const ALIGN_END = { alignItems: 'flex-end' } as const
 // Grows with its lines (where the browser can), up to a few, then scrolls.
 const GROWS = { fieldSizing: 'content', maxHeight: 200, overflowY: 'auto' } as const
 
-/** The card's own answer field. Its text only ever answers this question. */
-function TypedAnswer({ ask, onAnswer }: { ask: OpenAsk; onAnswer: (text: string) => void }) {
-  const [text, setText] = useState('')
+/**
+ * The card's own answer field. Its text only ever answers this question, and it
+ * lives in the card rather than here so that folding the card away — which takes
+ * this field out of the page — does not throw away an answer half typed.
+ */
+function TypedAnswer({ ask, text, onText, onAnswer }: {
+  ask: OpenAsk
+  text: string
+  onText: (text: string) => void
+  onAnswer: (text: string) => void
+}) {
   const sending = ask.state.phase === 'sending'
   const blank = text.trim() === ''
   const submit = () => { if (!blank && !sending) onAnswer(text.trim()) }
@@ -45,7 +119,7 @@ function TypedAnswer({ ask, onAnswer }: { ask: OpenAsk; onAnswer: (text: string)
           style={GROWS}
           autoComplete="off"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => onText(e.target.value)}
           // Enter sends; Shift+Enter starts a new line. Not while an input method is composing.
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }}
         />
@@ -67,40 +141,56 @@ const DECISIONS: readonly [ApprovalScope, string][] = [
 ]
 
 /** One open approval: the tool that waits to run, its input, and the decisions. */
-function ApprovalCard({ ask, approval, agent, onDecide }: { ask: OpenAsk; approval: Approval; agent: string; onDecide: (scope: ApprovalScope) => void }) {
+function ApprovalCard({ ask, approval, agent, onDecide, fold, bodyId }: {
+  ask: OpenAsk
+  approval: Approval
+  agent: string
+  onDecide: (scope: ApprovalScope) => void
+  fold: Fold
+  bodyId: string
+}) {
   const s = ask.state
   const sending = s.phase === 'sending'
   return (
     <div className="ask" role="region" aria-label="Approval">
-      <div className="ask-head"><Warn /><span className="t-head">{agent} is waiting for your approval</span></div>
-      <div className="card-pad col-12">
-        <div className="t-body">Run <span className="code">{approval.tool}</span>?</div>
-        {approval.input === null
-          ? <span className="t-meta">Its input is not shown.</span>
-          : <pre className="ask-input mono" aria-label="Input">{approval.input}</pre>}
-        {s.phase === 'closed' ? (
-          <span className="t-meta" role="status">This approval is no longer open.</span>
-        ) : (
-          <>
-            <div className="row">
-              {DECISIONS.map(([scope, label]) => (
-                <button
-                  key={scope}
-                  type="button"
-                  className={scope === 'rejected' ? 'btn btn-sm btn-danger' : 'btn btn-sm'}
-                  disabled={sending}
-                  onClick={() => onDecide(scope)}
-                >
-                  {sending && s.answer === scope && <span className="spin" aria-hidden="true" />}
-                  {label}
-                </button>
-              ))}
-            </div>
-            <span className="t-meta">For this session or always: {approval.tool} runs again without asking.</span>
-            <Note ask={ask} />
-          </>
-        )}
-      </div>
+      <AskHead
+        icon={<Warn />}
+        title={`${agent} is waiting for your approval`}
+        summary={`Run ${approval.tool}?`}
+        what="approval"
+        fold={fold}
+        bodyId={bodyId}
+      />
+      {fold?.open !== false && (
+        <div id={bodyId} className="card-pad col-12">
+          <div className="t-body">Run <span className="code">{approval.tool}</span>?</div>
+          {approval.input === null
+            ? <span className="t-meta">Its input is not shown.</span>
+            : <pre className="ask-input mono" aria-label="Input">{approval.input}</pre>}
+          {s.phase === 'closed' ? (
+            <span className="t-meta" role="status">This approval is no longer open.</span>
+          ) : (
+            <>
+              <div className="row">
+                {DECISIONS.map(([scope, label]) => (
+                  <button
+                    key={scope}
+                    type="button"
+                    className={scope === 'rejected' ? 'btn btn-sm btn-danger' : 'btn btn-sm'}
+                    disabled={sending}
+                    onClick={() => onDecide(scope)}
+                  >
+                    {sending && s.answer === scope && <span className="spin" aria-hidden="true" />}
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="t-meta">For this session or always: {approval.tool} runs again without asking.</span>
+              <Note ask={ask} />
+            </>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -109,16 +199,42 @@ function ApprovalCard({ ask, approval, agent, onDecide }: { ask: OpenAsk; approv
  * One open question or approval, pinned above the message box. A question
  * can be cancelled (Cancel, or Esc inside the card) when `onCancel` is given.
  * `hint` says something more about how the answer goes.
+ *
+ * The header folds the card away to that one line, to give the transcript its
+ * room back. The fold stays where the person put it while the question answers,
+ * fails or closes underneath it, and the answer being typed stays with the card.
  */
 export function AskCard({ ask, agent, onAnswer, onDecide, onCancel, hint }: {
   ask: OpenAsk; agent: string; onAnswer: (text: string) => void; onDecide: (scope: ApprovalScope) => void
   onCancel?: () => void
   hint?: string
 }) {
-  if (ask.approval) return <ApprovalCard ask={ask} approval={ask.approval} agent={agent} onDecide={onDecide} />
+  // Folded by the person, or unfolded by us: a question that closed, or an answer that
+  // failed, is news the card owes them, and news inside a folded body is not delivered.
+  const [open, setOpen] = useState(true)
+  const [was, setWas] = useState(ask.state.phase)
+  const phase = ask.state.phase
+  if (phase !== was) {
+    setWas(phase)
+    if (phase === 'failed' || phase === 'unknown' || phase === 'closed') setOpen(true)
+  }
+  // Held here, not in the field: folding the card takes the field out of the page.
+  const [text, setText] = useState('')
+  const bodyId = useId()
+  // A card the server has closed says only that, in one line: there is nothing to
+  // fold, and a fold control beside a single sentence is noise. It is also what
+  // brings the notice back if the card was folded when the question closed.
+  const foldable = ask.state.phase !== 'closed'
+  const fold: Fold = foldable ? { open, onToggle: () => setOpen((o) => !o) } : null
+  if (ask.approval) {
+    return <ApprovalCard ask={ask} approval={ask.approval} agent={agent} onDecide={onDecide} fold={fold} bodyId={bodyId} />
+  }
   const s = ask.state
   const sending = s.phase === 'sending'
-  const cancel = onCancel && s.phase !== 'closed' && !sending ? onCancel : undefined
+  // Only while the card is open: folding puts the cancellation out of sight, and Esc
+  // is the key that dismisses menus and dialogs. Cancelling a question nobody can see
+  // is not what a stray press should do.
+  const cancel = fold?.open !== false && onCancel && s.phase !== 'closed' && !sending ? onCancel : undefined
   return (
     <div
       className="ask is-question"
@@ -126,50 +242,59 @@ export function AskCard({ ask, agent, onAnswer, onDecide, onCancel, hint }: {
       aria-label="Question"
       onKeyDown={(e) => { if (e.key === 'Escape' && cancel) { e.preventDefault(); e.stopPropagation(); cancel() } }}
     >
-      <div className="ask-head"><span className="acc" style={{ display: 'flex' }}><Question /></span><span className="t-head">{agent} is waiting for your answer</span></div>
-      <div className="card-pad col-12">
-        <div className="t-body">{ask.question}</div>
-        {s.phase === 'closed' ? (
-          <span className="t-meta" role="status">This question is no longer open.</span>
-        ) : (
-          <>
-            {ask.options.length > 0 && (ask.options.some((o) => o.description) ? (
-              <div className="col-4">
-                {ask.options.map((o) => (
-                  <div key={o.label} className="row" style={{ alignItems: 'baseline' }}>
-                    <button type="button" className="btn btn-sm" style={{ flexShrink: 0 }} disabled={sending} onClick={() => onAnswer(o.label)}>
+      <AskHead
+        icon={<span className="acc" style={{ display: 'flex' }}><Question /></span>}
+        title={`${agent} is waiting for your answer`}
+        summary={ask.question}
+        what="question"
+        fold={fold}
+        bodyId={bodyId}
+      />
+      {fold?.open !== false && (
+        <div id={bodyId} className="card-pad col-12">
+          <div className="t-body">{ask.question}</div>
+          {s.phase === 'closed' ? (
+            <span className="t-meta" role="status">This question is no longer open.</span>
+          ) : (
+            <>
+              {ask.options.length > 0 && (ask.options.some((o) => o.description) ? (
+                <div className="col-4">
+                  {ask.options.map((o) => (
+                    <div key={o.label} className="row" style={{ alignItems: 'baseline' }}>
+                      <button type="button" className="btn btn-sm" style={{ flexShrink: 0 }} disabled={sending} onClick={() => onAnswer(o.label)}>
+                        {sending && s.answer === o.label && <span className="spin" aria-hidden="true" />}
+                        {o.label}
+                      </button>
+                      {o.description ? <span className="muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{o.description}</span> : null}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="row">
+                  {ask.options.map((o) => (
+                    <button key={o.label} type="button" className="btn btn-sm" disabled={sending} onClick={() => onAnswer(o.label)}>
                       {sending && s.answer === o.label && <span className="spin" aria-hidden="true" />}
                       {o.label}
                     </button>
-                    {o.description ? <span className="muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{o.description}</span> : null}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="row">
-                {ask.options.map((o) => (
-                  <button key={o.label} type="button" className="btn btn-sm" disabled={sending} onClick={() => onAnswer(o.label)}>
-                    {sending && s.answer === o.label && <span className="spin" aria-hidden="true" />}
-                    {o.label}
+                  ))}
+                </div>
+              ))}
+              <TypedAnswer ask={ask} text={text} onText={setText} onAnswer={onAnswer} />
+              {hint && <span className="t-meta">{hint}</span>}
+              {cancel && (
+                <div className="row">
+                  <button type="button" className="btn btn-sm btn-quiet" disabled={sending} onClick={cancel}>
+                    {sending && s.answer === CANCELLING && <span className="spin" aria-hidden="true" />}
+                    Cancel the question
                   </button>
-                ))}
-              </div>
-            ))}
-            <TypedAnswer ask={ask} onAnswer={onAnswer} />
-            {hint && <span className="t-meta">{hint}</span>}
-            {onCancel && (
-              <div className="row">
-                <button type="button" className="btn btn-sm btn-quiet" disabled={sending} onClick={onCancel}>
-                  {sending && s.answer === CANCELLING && <span className="spin" aria-hidden="true" />}
-                  Cancel the question
-                </button>
-                <span className="t-meta">Esc also cancels it. {agent} is told it was cancelled.</span>
-              </div>
-            )}
-            <Note ask={ask} />
-          </>
-        )}
-      </div>
+                  <span className="t-meta">Esc also cancels it. {agent} is told it was cancelled.</span>
+                </div>
+              )}
+              <Note ask={ask} />
+            </>
+          )}
+        </div>
+      )}
     </div>
   )
 }

@@ -5,6 +5,7 @@ import Data.IORef
 import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Agent.Env
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
@@ -85,10 +86,13 @@ spec = describe "Seal.Channel.Cli.handlePlain" $
 , aeStopFanoutDone = stopFanoutDoneRef
                     , aeOnToolCall = \_ _ -> pure (), aeOnTextDelta = Nothing
           , aeOnDemandSchemas = False
+          , aeVccCompaction = Nothing
           , aeLogPath = Nothing
            , aeAbortFlag = testAbortFlag
            , aeRepeatTrack = testRepeatTrack
            , aeToolTimeout = defaultToolTimeoutConfig
+           , aeOutputLogDir = Nothing
+           , aeOutputTransform = defaultTransform
            , aeStreamTimeout = defaultStreamTimeoutConfig
           }
     logger <- testSealLogger

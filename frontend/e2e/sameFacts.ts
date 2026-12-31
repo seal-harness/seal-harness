@@ -29,7 +29,7 @@ export type SessionFacts = {
   origin: string
   /** The page head's buttons, with `(off)` after a disabled one. */
   headButtons: string[]
-  /** Short notes the page head shows (a refused Stop, a failed archive). */
+  /** Short notes the page head shows (a refused Stop). */
   headNotes: string[]
   /** The group the session's row is listed under in the session list, and the row's icon. */
   list: { group: string | null; icon: string | null }
@@ -39,7 +39,7 @@ export type SessionFacts = {
   topLine: string | null
   /** The working line under the transcript ("… is working"). */
   workingLine: string | null
-  /** Notices on the page (archived, disconnected), question and approval cards. */
+  /** Notices on the page (disconnected), question and approval cards. */
   notices: string[]
   cards: { kind: string; head: string; buttons: string[] }[]
   /** The line under the message box, or null when there is none. */
@@ -215,7 +215,6 @@ export async function settled(page: Page): Promise<void> {
 /** The session-list row mark that goes with the page head's pill (null: not in an open group). */
 export function markForPill(pill: string | null): string | null {
   if (pill === null) return 'Idle'
-  if (pill.startsWith('Archived')) return null
   if (pill.startsWith('Waiting for you')) return 'Needs you'
   if (pill.startsWith('Working') || pill.startsWith('Stopping')) return 'Working'
   if (pill.startsWith('Failed')) return 'Failed'

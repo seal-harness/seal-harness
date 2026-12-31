@@ -30,7 +30,7 @@ import Seal.Config.Machines
   , RejectReason (..), localMachineName, mkMachineName )
 import Seal.Command.Machine (renderMachineList)
 import Seal.Tools.Exec.Types
-  ( SshConfig (..), mkRemotePath, mkSshHost, mkSshUser )
+  (MachineKey (..),  SshConfig (..), mkRemotePath, mkSshHost, mkSshUser )
 
 spec :: Spec
 spec = describe "WU-14 /machine list and the ~/.seal guard" $ do
@@ -104,7 +104,7 @@ sshTarget = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "example.com")
   , scUser       = either (error "fixture") id (mkSshUser "seal")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/x/.seal/exec-known-hosts"
   , scWorkspace  = either (error "fixture") id (mkRemotePath "/srv/alpha")
   }

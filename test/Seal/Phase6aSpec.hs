@@ -138,10 +138,10 @@ spec = describe "Seal.Phase6aSpec" $ do
 
 -- | Dispatch one opcode via a one-op registry against a fake transcript.
 dispatchReg :: IndexedTranscriptHandle -> Opcode -> App (Either DispatchError OpResult)
-dispatchReg h op = dispatch (Registry.mkRegistry [op]) h localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag (opName op) (object [])
+dispatchReg h op = dispatch (Registry.mkRegistry [op]) h localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (opName op) (object [])
 
 dispatchOp :: IndexedTranscriptHandle -> Opcode -> Value -> App (Either DispatchError OpResult)
-dispatchOp h op = dispatch (Registry.mkRegistry [op]) h localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag (opName op)
+dispatchOp h op = dispatch (Registry.mkRegistry [op]) h localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (opName op)
 
 testEntry :: HarnessId -> HarnessEntry
 testEntry hid = HarnessEntry

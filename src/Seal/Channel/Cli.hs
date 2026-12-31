@@ -9,8 +9,9 @@ module Seal.Channel.Cli
   , handlePlain
   , resolveSessionProvider
   , mkSessionAgentEnv
+  , cliPromptReply
+  , cliTurnError
   , TurnEnv (..)
-  , untrustedIOFromSecurity
   , Backends (..)
   , newBackends
   ) where
@@ -51,7 +52,7 @@ import Seal.Command.Spec
   ( CommandAction (..), Registry, mkRegistry, registrySpecs )
 import Seal.Config.File (defaultRuntimeConfig, loadRuntimeConfig)
 import Seal.Config.Security
-  ( SecurityConfig, allowLocalhostFromSecurity, loadSecurityConfig )
+  ( allowLocalhostFromSecurity, loadSecurityConfig )
 #if defined(REMOTE_ONLY_UNTRUSTED)
 -- Only the hardened boot path runs the check (see its call site), so these are
 -- unused — and unused imports are errors under -Werror — in a default build.
@@ -67,12 +68,6 @@ import Seal.ISA.Ops.Session (SessionSendDeps (..))
 import qualified Seal.Core.TurnEngine as TurnEngine
 import Seal.Core.Types (SessionId, OpName (..))
 import Seal.Ingest (Disposition (..), PreprocessChain, RawInbound (..), ingest)
-#if !defined(REMOTE_ONLY_UNTRUSTED)
-import Seal.Tools.Exec.UntrustedIO
-  ( mkLocalUntrustedIO, mkRemoteUntrustedIOStub, UntrustedIO )
-#else
-import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub, UntrustedIO)
-#endif
 import Seal.Tools.Exec.HostKeyAdoption (HostKeyAdoption)
 import qualified Seal.Tools.Exec.HostKeyAdoption as HKA
 import Seal.Tools.Exec.HostKeyAdoption.Internal
@@ -83,17 +78,16 @@ import Seal.Agent.Def.Types (agentDefIdText)
 import Seal.Routing.Route qualified
 import Seal.Session.ExecCache (newSessionExecCache)
 import Seal.Session.Lock (SessionLocks, newReplyRegistry)
-import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.SourceControl.Registry (RepoRegistryHandle)
 import Seal.Security.Policy (AutonomyLevel (..))
 import Seal.Tabs (TabsHandle, focusTabH, insertTabH, removeTabH, renameTabH, snapshotTabs)
 import Seal.Tabs.Types (TabSlashCommand (..), ForceMode (..), tabCount, tlTabs, Tab(..), TabRef (..), lookupByRef)
 import Seal.Handles.AskReply
   ( AskKind (..), AskOutcome (..), AskReply (..), ApprovalScope (..), AskReplyStore
-  , deliverNextAnswerResolvedAny
+  , QuestionOption, deliverNextAnswerResolvedAny
   , askGate, askHumanWithOptions, formatQuestionWithOptions, newApprovalCache
-  , sentinelCancelled, sentinelTimedOut )
-import Seal.Handles.Tab (tabIndexToChar, TabKind (..))
+  , resolveOptionIndex, sentinelCancelled, sentinelTimedOut )
+import Seal.Handles.Tab (tabIndexToText, TabKind (..))
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store
   ( SessionRuntime (..), defaultSessionSelection
@@ -113,6 +107,19 @@ import Seal.Harness.Tmux (TmuxRunner)
 -- plain (agent-bound) text; no Haskeline context is required. Routing plain
 -- text through an injected handler keeps this function testable without a live
 -- provider.
+-- | Resolve a foreground prompt line against the offered options: a 1-based
+-- number selects that option's label; anything else (including blank/EOF) is
+-- returned as typed. Pure, exported for tests.
+cliPromptReply :: [QuestionOption] -> Maybe String -> Text
+cliPromptReply opts mLine = resolveOptionIndex (maybe "" T.pack mLine) opts
+
+-- | Format a turn outcome error for the CLI without double-prefixing a
+-- 'TurnFailure' report that already starts with @Turn failed@.
+cliTurnError :: Text -> Text
+cliTurnError msg
+  | "Turn failed" `T.isPrefixOf` msg = msg
+  | otherwise = "turn failed: " <> msg
+
 interpretDisposition :: ChannelCaps -> (Text -> IO ()) -> Disposition -> IO ()
 interpretDisposition caps plainHandler d = do
   mFollowUp <- case d of
@@ -205,7 +212,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
         , ccPrompt       = \(AskPrompt prompt opts _) ->
             runInputT innerSettings $ do
               mLine <- getInputLine (T.unpack (formatQuestionWithOptions prompt opts))
-              pure (maybe "" T.pack mLine)
+              pure (cliPromptReply opts mLine)
         , ccPromptSecret = \prompt ->
             runInputT innerSettings $ do
               mPass <- getPassword (Just '*') (T.unpack prompt)
@@ -428,7 +435,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
         -- Requirement 5: the failure reads the same here as in the web
         -- transcript (headline + cause + reference), and says so -- the
         -- live path previously sent the message bare, with no prefix.
-        for_ (toError outcome) (\msg -> ccSend caps ("turn failed: " <> msg))
+        for_ (toError outcome) (ccSend caps . cliTurnError)
   runInputT hlSettings (loop caps plainHandler tabsH registryWithBg)
   where
     loop :: ChannelCaps -> (Text -> IO ()) -> TabsHandle -> Registry -> InputT IO ()
@@ -463,7 +470,7 @@ runCliTui paths rt repoReg agentReg pr sr registry chain backends tabsH autonomy
             then loop caps plainHandler th reg
             else do
               case Seal.Routing.Route.route (T.pack line) of
-                Right (Seal.Routing.Route.Focus idx) -> liftIO (focusTabH th idx) >>= \r -> liftIO $ ccSend caps (case r of Left e -> "focus: " <> e; Right _ -> "focused tab " <> T.singleton (tabIndexToChar idx))
+                Right (Seal.Routing.Route.Focus idx) -> liftIO (focusTabH th idx) >>= \r -> liftIO $ ccSend caps (case r of Left e -> "focus: " <> e; Right _ -> "focused tab " <> tabIndexToText idx)
                 Right (Seal.Routing.Route.Inject idx payload) -> liftIO $ do
                   _ <- focusTabH th idx
                   plainHandler payload
@@ -518,27 +525,27 @@ handleTabCommand paths caps tabsH mint = \case
       Left e  -> ccSend caps ("tab new failed: " <> e)
       Right i -> do
         saveSessionMeta paths meta
-        ccSend caps ("tab " <> T.singleton (tabIndexToChar i) <> " created")
+        ccSend caps ("tab " <> tabIndexToText i <> " created")
   TabCloseCmd idx force -> do
     r <- removeTabH tabsH idx
     case r of
       Left e  -> ccSend caps (if force == Force then "force close: " <> e else "close failed: " <> e)
-      Right _ -> ccSend caps ("tab " <> T.singleton (tabIndexToChar idx) <> " closed")
+      Right _ -> ccSend caps ("tab " <> tabIndexToText idx <> " closed")
   TabFocusCmd idx -> do
     r <- focusTabH tabsH idx
     case r of
       Left e  -> ccSend caps ("focus failed: " <> e)
-      Right _ -> ccSend caps ("focused tab " <> T.singleton (tabIndexToChar idx))
+      Right _ -> ccSend caps ("focused tab " <> tabIndexToText idx)
   TabResumeCmd sid -> do
     r <- insertTabH tabsH (BoundSession sid) KindAi Nothing
     case r of
       Left e  -> ccSend caps ("resume failed: " <> e)
-      Right i -> ccSend caps ("tab " <> T.singleton (tabIndexToChar i) <> " resumed")
+      Right i -> ccSend caps ("tab " <> tabIndexToText i <> " resumed")
   TabRenameCmd idx name -> do
     r <- renameTabH tabsH idx name
     case r of
       Left e  -> ccSend caps ("rename failed: " <> e)
-      Right _ -> ccSend caps ("tab " <> T.singleton (tabIndexToChar idx) <> " renamed to " <> name)
+      Right _ -> ccSend caps ("tab " <> tabIndexToText idx <> " renamed to " <> name)
 -- | Render one tab as a single line: @<index>  <kind>  [label]@.
 -- | Render one tab line: @\<index\>  \<Kind\>  \<label\>  \<machine\>@.
 --
@@ -550,7 +557,7 @@ handleTabCommand paths caps tabsH mint = \case
 -- as either a blank column or a fabricated name.
 renderTab :: Maybe MachineName -> Tab -> Text
 renderTab mMachine t =
-  T.singleton (tabIndexToChar (tIndex t)) <> "  " <> T.pack (show (tKind t))
+  tabIndexToText (tIndex t) <> "  " <> T.pack (show (tKind t))
     <> maybe "" ("  " <>) (tLabel t)
     <> maybe "" (("  " <>) . machineNameText) mMachine
 
@@ -576,30 +583,6 @@ machineOfSessionRef :: SealPaths -> Tab -> IO (Maybe MachineName)
 machineOfSessionRef paths t = case tRef t of
   BoundHarness _ -> pure Nothing
   BoundSession sid -> machineOfSession paths sid
-
--- | Resolve the untrusted-execution 'UntrustedIO' capability handle from the
--- 'SecurityConfig' and the local workspace root.
---
--- __This only answers the local question now.__ Every remote machine's
--- coordinates live in @machines.toml@, so there is no single remote for this
--- function to build: with @allow_localhost@ on it yields the local executor,
--- and with it off it fail-closes. Callers that need a specific machine go
--- through 'Seal.Session.Workdir.mkSessionExec' (which resolves the registry) or
--- the per-call routing in 'Seal.ISA.Dispatch'.
---
--- Before this feature the off-arm here built the *one* remote from
--- @[untrusted_execution.remote]@. That is what named machines replace.
-untrustedIOFromSecurity :: WorkspaceRoot -> SecurityConfig -> UntrustedIO
-untrustedIOFromSecurity wsRoot cfg
-  | allowLocalhostFromSecurity cfg = defaultHandle
-  | otherwise                      = mkRemoteUntrustedIOStub
-  where
-#if !defined(REMOTE_ONLY_UNTRUSTED)
-    defaultHandle = mkLocalUntrustedIO wsRoot
-#else
-    defaultHandle = mkRemoteUntrustedIOStub  -- local executor absent; fail-closed
-    _ = wsRoot  -- keep wsRoot referenced under the flag (unused when local absent)
-#endif
 
 -- The CLI security policy and bin allow-list are now centralized in
 -- 'Seal.Core.TurnEngine.buildSessionRegistry' (the unified ISA registry

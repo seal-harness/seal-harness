@@ -61,6 +61,7 @@ data ChangedArea
   | ChangedSecrets
   | ChangedChannels
   | ChangedAttachments
+  | ChangedContext
   | ChangedSchedules
   | ChangedAccess
     -- ^ A schedule's run started or ended. Which schedule is not said.
@@ -73,6 +74,7 @@ changedFrameType = \case
   ChangedAccess -> "access-changed"
   ChangedSchedules -> "schedules-changed"
   ChangedAttachments -> "attachments-changed"
+  ChangedContext -> "context-changed"
   ChangedChannels -> "channels-changed"
   ChangedSecrets -> "secrets-changed"
   ChangedProviders -> "providers-changed"

@@ -15,13 +15,14 @@ import Seal.Agent.Env (AgentEnv (..))
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Channel.Caps (ChannelCaps (..))
 import Data.Default (def)
-import Seal.Channel.Cli (interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
+import Seal.Channel.Cli (cliTurnError, interpretDisposition, mkSessionAgentEnv, resolveSessionProvider, TurnEnv (..))
 import Seal.Tools.Exec.UIO.Internal (mkTestUIOEnv)
 import Seal.SourceControl.Clone (stubCloneDeps)
 import Seal.Tools.Exec.Abort (AbortFlag, newAbortFlag)
 import Seal.Tools.Exec.UntrustedIO (mkRemoteUntrustedIOStub)
 import Seal.ISA.RepeatDetect (RepeatTrack, newRepeatTrack)
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import Seal.Tools.OutputTransform (defaultTransform)
 import Seal.Command.Provider (ProviderRuntime (..))
 import Seal.Command.Spec (commandAction)
 import Seal.Config.Paths (SealPaths (..))
@@ -172,6 +173,7 @@ spec = do
                   , teApprovals     = approvals
                   , teOnEntry       = pure ()
                   , teOnDemand      = False
+                  , teVccCompaction = Nothing
                   , teLogPath       = Nothing
                   , teMaxTurns      = 90
                   , teOnUserMessage = Nothing
@@ -182,6 +184,8 @@ spec = do
                   , teOnTextDelta   = Nothing
                   , teAbortFlag     = testAbortFlag
                   , teRepeatTrack   = testRepeatTrack
+                  , teOutputLogDir  = Nothing
+                  , teOutputTransform = defaultTransform
                   , teToolTimeout   = defaultToolTimeoutConfig
                   , teStreamTimeout   = defaultStreamTimeoutConfig
                   }
@@ -191,6 +195,13 @@ spec = do
       aeMaxTurns env `shouldBe` 90
       -- The untrusted-execution environment is threaded into the env.
       aeUIOEnv env `seq` pure ()  -- type-level check: the field exists
+
+  describe "cliTurnError" $ do
+    it "does not double-prefix a TurnFailure report" $ do
+      cliTurnError "Turn failed — boom\n\nCause: x\nReference: r"
+        `shouldBe` "Turn failed — boom\n\nCause: x\nReference: r"
+    it "prefixes an ordinary error" $
+      cliTurnError "boom" `shouldBe` "turn failed: boom"
 
   describe "seal tui smoke (interactive — manual)" $
     it "seal tui launches and shows the > prompt" $

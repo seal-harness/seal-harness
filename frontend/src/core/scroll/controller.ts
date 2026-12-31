@@ -75,11 +75,17 @@ export function createScrollController({ mode = 'following', slack = 2 }: Scroll
     },
     settle(now) {
       const v = now.view
-      // The browser may have pulled the position up to a new, shorter end
-      // while the change was on the page uncorrected; the position read in
-      // prepare() is the real one then. Any other move since was the reader.
-      const clamped = prepared !== null && v.scrollTop < prepared && v.scrollTop >= endOf(v) - 0.5
-      const base = clamped && prepared !== null ? prepared : v.scrollTop
+      // The browser pulls the position up to a shorter end when the content
+      // gets shorter. That move is not the reader, and the position before it
+      // is the real one: the one read in prepare() when a change was prepared
+      // for, else the one recorded when the page was last settled — the
+      // content can also shrink on its own, when the space standing in for the
+      // rows off the page is corrected against the rows now measured. Any
+      // other move was the reader.
+      const atNewEnd = v.scrollTop >= endOf(v) - 0.5
+      const wasBeyond = prepared ?? settledTop
+      const clamped = wasBeyond !== null && v.scrollTop < wasBeyond && atNewEnd
+      const base = clamped ? wasBeyond : v.scrollTop
       if (!clamped) noticeReader(v)
       prepared = null
       if (current === 'following') {

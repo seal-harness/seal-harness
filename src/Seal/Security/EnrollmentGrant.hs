@@ -27,7 +27,6 @@ module Seal.Security.EnrollmentGrant
   , grantToJson
   , grantFromJson
   , grantBody
-  , grantBodyText
   , MintedGrant (..)
   , enrollGrant
   , cancelGrant
@@ -297,9 +296,6 @@ parseGrant = withObject "Grant" $ \o -> do
 -- | The grant as one line of JSON, for the state file.
 grantBody :: Grant -> LBS.ByteString
 grantBody = encode . grantToJson
-
-grantBodyText :: Grant -> Text
-grantBodyText = TE.decodeUtf8 . LBS.toStrict . grantBody
 
 --------------------------------------------------------------------------------
 -- Rendering helpers

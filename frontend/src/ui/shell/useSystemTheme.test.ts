@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { useSystemTheme } from './useSystemTheme'
 
 function fakeSystem(dark: boolean) {
@@ -12,7 +12,7 @@ function fakeSystem(dark: boolean) {
   return { set(next: boolean) { dark = next; listeners.forEach((fn) => fn()) } }
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 it('follows the system setting, including changes while open', () => {
   const system = fakeSystem(false)

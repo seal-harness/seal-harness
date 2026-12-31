@@ -1,4 +1,4 @@
--- | The validated 'TabIndex' (0..35) — the single index type reused
+-- | The validated 'TabIndex' (0..655) — the single index type reused
 -- everywhere (TabList slots, /N routing, /tab close <N>, /tab focus <N>).
 -- Smart-constructed so an out-of-range index fails to compile into any path.
 -- Plus 'TabKind', the closed enumeration of tab kinds.
@@ -11,9 +11,10 @@ module Seal.Handles.Tab
   ( TabIndex (..)
   , mkTabIndex
   , tabIndexToInt
-  , tabIndexToChar
-  , tabIndexFromChar
+  , tabIndexToText
+  , tabIndexFromText
   , maxTabIndex
+  , maxTabCount
   , TabKind (..)
   ) where
 

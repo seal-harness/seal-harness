@@ -36,7 +36,6 @@ module Seal.Tools.Exec.Machine
   , resolveRegistryTarget
   , seedRouting
   , mkStaticRouting
-  , mkFailedRouting
   , MachineSlot (..)
   , MachineError (..)
   , UnreachableReason (..)
@@ -114,12 +113,17 @@ data UnusableReason
   | UrrInvalidPort
   | UrrReservedName
   | UrrInvalidName
+  | UrrInvalidKey
+  | UrrUnknownAuth
   deriving stock (Eq, Show)
 
 -- | Why a connection or bootstrap did not complete. Nullary by construction: a
 -- free-text reason would be the drift hazard typed payloads exist to kill.
 data UnreachableReason
   = UrConnectFailed
+  | UrAuthRejected
+    -- ^ The host answered and refused our key. Separate from a connect
+    -- failure: the fix is on the key, not the network.
   | UrBootstrapFailed
   | UrHostKeyUnknown
   | UrSelfKeyRefused
@@ -130,6 +134,7 @@ data UnreachableReason
 renderUnreachableReason :: UnreachableReason -> Text
 renderUnreachableReason = \case
   UrConnectFailed        -> "could not connect"
+  UrAuthRejected         -> "the machine refused our SSH key"
   UrBootstrapFailed      -> "could not prepare the workspace"
   UrHostKeyUnknown       -> "its host key is not confirmed. Confirm it from an interactive session"
   UrSelfKeyRefused       -> "its host key is this machine's own key"
@@ -276,14 +281,3 @@ mkStaticRouting session entries =
   where
     static = [ (n, (uio, deps)) | (n, uio, deps) <- entries ]
 
-
--- | A routing table whose only (session) machine resolves to a fixed failure.
--- Used by fail-closed session execs so dispatch renders a typed 'MachineError'.
-mkFailedRouting :: MachineName -> MachineError -> MachineRouting
-mkFailedRouting name err = MachineRouting
-  { _mrResolve    = \_ -> pure (Left err)
-  , _mrSession    = name
-  , _mrSelectable =
-      [ if name == localMachineName then SelLocal else SelMachine name ]
-  , _mrSeed       = \_ _ -> pure ()
-  }

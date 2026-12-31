@@ -9,7 +9,7 @@ import Data.Time (UTCTime (..), fromGregorian)
 import Test.Hspec
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
-import System.Directory (doesFileExist)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
 import Seal.Agent.Def.Backend qualified as Def
 import Seal.Command.Registry (mintTabSession)
 import Seal.Config.File (defaultRuntimeConfig)
@@ -19,14 +19,15 @@ import Data.Default (def)
 import Seal.Command.Help (renderHelpIndex)
 import Seal.Command.Parse (parseSlash, ParseOutcome (..))
 import Seal.Command.Spec (CommandAction(..), mkRegistry)
-import Seal.Command.Tab (tabCommandSpec, noTabCloseNotifier, terseGrammarSpec, TabCloseNotifier)
-import Seal.Config.Paths (SealPaths (..), sessionMetaPath)
+import Seal.Command.Tab (tabCommandSpec, noTabCloseNotifier, terseGrammarSpec, TabCloseNotifier, resolveTabName)
+import Seal.Config.Paths (SealPaths (..), sessionConversationPath, sessionDir, sessionMetaPath)
 import Seal.Core.Types (mkSessionId, SessionId)
-import Seal.Handles.Tab (tabIndexToChar, TabKind(..), mkTabIndex, TabIndex)
+import Seal.Handles.Tab (tabIndexToText, TabKind(..), mkTabIndex, maxTabCount, TabIndex)
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (saveSessionMeta)
+import Seal.Session.Title (writeOwnTitle)
 import Seal.Tabs (insertTabH, newTabsHandle, snapshotTabs)
-import Seal.Tabs.Types (Tab (..), TabList(..), TabRef(..), tabCount)
+import Seal.Tabs.Types (Tab (..), TabList(..), TabRef(..), TabStatus (..), tabCount)
 
 -- | A recording ChannelCaps.
 -- | A deterministic mint for the @/tab new@ tests: a valid, real-looking
@@ -115,7 +116,7 @@ spec = describe "Seal.Command.Tab" $ do
       sent <- readIORef ref
       snap <- snapshotTabs h
       case tlTabs snap of
-        (t:_) -> sent `shouldSatisfy` any (T.singleton (tabIndexToChar (tIndex t)) `T.isInfixOf`)
+        (t:_) -> sent `shouldSatisfy` any (tabIndexToText (tIndex t) `T.isInfixOf`)
         []    -> expectationFailure "expected at least one tab"
 
   it "/tab close 0 closes the first tab" $
@@ -213,7 +214,7 @@ spec = describe "Seal.Command.Tab" $ do
       sent <- readIORef ref
       -- No description and no transcript: the tab line should still show
       -- the session ref but no display name.
-      sent `shouldSatisfy` any (T.isInfixOf (T.singleton (tabIndexToChar (mkIdx 0))))
+      sent `shouldSatisfy` any (T.isInfixOf (tabIndexToText (mkIdx 0)))
 
   it "/tab list: tab label takes priority over session description" $
     withSystemTempDirectory "seal-tab" $ \tmp -> do
@@ -279,7 +280,7 @@ spec = describe "Seal.Command.Tab" $ do
             reg = mkRegistry [tabCommandSpec paths h noTabCloseNotifier stubMint]
             pad3 n = let s = show (n :: Int)
                      in T.pack (replicate (3 - length s) '0' <> s)
-            sids = [ mkSid (T.pack "20260719-120000-" <> pad3 n) | n <- [1 .. 36] ]
+            sids = [ mkSid (T.pack "20260719-120000-" <> pad3 n) | n <- [1 .. maxTabCount] ]
         mapM_ (\s -> insertTabH h (BoundSession s) KindAi Nothing) sids
         (ref, caps) <- recordingCaps
         case parseSlash reg "/tab new" of
@@ -355,9 +356,61 @@ spec = describe "Seal.Command.Tab" $ do
         sent <- readIORef ref
         sent `shouldSatisfy` any ("rename failed" `T.isInfixOf`)
 
+  describe "resolveTabName" $ do
+    it "uses the session's own title when there is no description" $
+      withSystemTempDirectory "seal-tab" $ \tmp -> do
+        let paths = dummyPaths tmp
+            sid = mkSid "own-title-only"
+        saveSessionMeta paths (metaWithDescription sid Nothing)
+        writeOwnTitle paths sid "Own Chosen Title"
+        name <- resolveTabName paths (boundTab sid)
+        name `shouldBe` Just "Own Chosen Title"
+
+    it "prefers the session description over the session's own title" $
+      withSystemTempDirectory "seal-tab" $ \tmp -> do
+        let paths = dummyPaths tmp
+            sid = mkSid "both-titles"
+        saveSessionMeta paths (metaWithDescription sid (Just "Person's Name"))
+        writeOwnTitle paths sid "Own Chosen Title"
+        name <- resolveTabName paths (boundTab sid)
+        name `shouldBe` Just "Person's Name"
+
+    -- No session.json: the pre-feature behaviour was Nothing, and it stays
+    -- Nothing — an orphan own-title file in such a directory names nothing.
+    it "is Nothing when the session has no session.json, even with an own-title file" $
+      withSystemTempDirectory "seal-tab" $ \tmp -> do
+        let paths = dummyPaths tmp
+            sid = mkSid "orphan-own-title"
+        createDirectoryIfMissing True (sessionDir paths sid)
+        writeOwnTitle paths sid "Orphan Title"
+        name <- resolveTabName paths (boundTab sid)
+        name `shouldBe` Nothing
+
+    it "falls back to the first user message snippet when neither title is set" $
+      withSystemTempDirectory "seal-tab" $ \tmp -> do
+        let paths = dummyPaths tmp
+            sid = mkSid "snippet-fallback"
+            convPath = sessionConversationPath paths sid
+        saveSessionMeta paths (metaWithDescription sid Nothing)
+        createDirectoryIfMissing True (sessionDir paths sid)
+        writeFile convPath
+          "{\"role\":\"User\",\"content\":[{\"tag\":\"CbText\",\"contents\":\"Fix the login bug\"}]}\n"
+        name <- resolveTabName paths (boundTab sid)
+        name `shouldBe` Just "Fix the login bug"
+
 -- ---------------------------------------------------------------------------
 -- Helpers
 -- ---------------------------------------------------------------------------
+
+-- | A provider tab bound to a session, with no user-set label.
+boundTab :: SessionId -> Tab
+boundTab sid = Tab
+  { tIndex = mkIdx 0
+  , tRef = BoundSession sid
+  , tKind = KindProvider
+  , tLabel = Nothing
+  , tStatus = Live
+  }
 
 mkSid :: Text -> SessionId
 mkSid t = case mkSessionId t of Right s -> s; Left _ -> error "bad sid"

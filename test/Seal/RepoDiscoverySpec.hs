@@ -42,7 +42,7 @@ import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (saveSessionMeta, autoBindRepoAgent)
 import Seal.Text.LineFile (maxScanBytes)
 import Seal.Tools.Exec.Types
-  ( ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
+  (MachineKey (..),  ExecError (..), RemotePath, SshConfig (..), mkRemotePath, mkSshHost, mkSshUser
   )
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs
@@ -987,7 +987,7 @@ runDispatch reg opName input = do
     deps <- liftIO stubCloneDeps
     (h, _) <- liftIO fakeIndexedTranscript
     abortFlag <- liftIO newAbortFlag
-    dispatch reg h localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub deps) defaultToolTimeoutConfig abortFlag opName input
+    dispatch reg h localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub deps) defaultToolTimeoutConfig abortFlag Nothing opName input
 
 cleanup :: FilePath -> IO ()
 cleanup path =
@@ -1005,7 +1005,7 @@ scanSshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
   , scUser       = either (error "fixture") id (mkSshUser "agent")
   , scPort       = 22
-  , scIdentity   = Nothing
+  , scKey   = MkNone
   , scKnownHosts = "/home/agent/.ssh/known_hosts"
   , scWorkspace  = rp "/srv/agent-workspace"
   }
@@ -1026,9 +1026,10 @@ scriptedScanRunner :: IORef [T.Text] -> [Either ExecError T.Text] -> IO RemoteRu
 scriptedScanRunner recRef canned0 = do
   qRef <- newIORef canned0
   pure RemoteRunner
-    { runRemote      = recordAndPop recRef qRef . extractCmd
-    , runRemoteStdin = \argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
-    , runRemoteEnv   = \_env argv -> recordAndPop recRef qRef (extractCmd argv)
+    { runRemote      = \_sink argv -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteStdin = \_sink argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteStdinEnv = \_sink _env argv _stdin -> recordAndPop recRef qRef (extractCmd argv)
+    , runRemoteEnv   = \_sink _env argv -> recordAndPop recRef qRef (extractCmd argv)
     , runRemoteStream = \_ _action -> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \_ -> pure (Right ("", False))
     }

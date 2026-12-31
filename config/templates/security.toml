@@ -59,6 +59,12 @@ vault_unlock = "on_demand"
 # A build made with `-f remote-only-untrusted` has no local executor and
 # therefore refuses to start with allow_localhost = true.
 #
+# The first-run setup wizard asks once where sessions may run and records the
+# answer here as `local_execution_recorded = true` beside allow_localhost; from
+# then on the web app refuses to change it, and changing it is this file plus a
+# restart of `seal serve`. A hand edit of allow_localhost leaves the record
+# untouched.
+#
 # [untrusted_execution]
 # allow_localhost = false
 

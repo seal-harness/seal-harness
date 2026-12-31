@@ -18,7 +18,7 @@
  * one branch (a paste field, a confirm notice) is exactly what a class sweep
  * misses, so every page is rendered in every state it has.
  */
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import type { Repo } from '../../core/api/repos'
 import type { AuthStatus } from '../../core/api/auth'
 import type { PasskeySupport } from '../../core/auth/gate'
@@ -35,7 +35,7 @@ import { VaultStep } from './VaultStep'
 import { stubMatchMedia, withPorts } from './testing'
 
 beforeEach(stubMatchMedia)
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const noop = () => {}
 
@@ -89,7 +89,11 @@ const ollama: ProviderCard = card({ id: 'ollama', label: 'Ollama (local)', readi
 const status: AuthStatus = { state: 'passkey', authenticated: true, origin: 'https://seal.example.dev', rp_id: 'seal.example.dev' } as AuthStatus
 const support = 'ok' as PasskeySupport
 
-const setupData = (steps: SetupStep[]): SetupState => ({ required_complete: false, steps, providers: [card()] })
+const setupData = (steps: SetupStep[]): SetupState => ({
+  required_complete: false, steps, providers: [card()],
+  machine_count: 0, reached_machines: 0, machines_unreadable: false,
+  local_execution_recorded: false, allow_localhost: true, hardened_build: false,
+})
 
 // ---------- the repository step: all ten states ----------
 
@@ -181,7 +185,7 @@ it('the completion page keeps the rule, with and without a failing row', () => {
   const props = {
     rail: [] as never[], data, isProtected: true, card: card({ configured: true, isDefault: true }),
     repos: { phase: 'ready', data: [repo] } as Resource<Repo[]>,
-    onSend: async () => null, onOpen: noop, onCheckAgain: noop, onFixVault: noop, onFixProvider: noop, onFixRepo: noop,
+    onSend: async () => null, onOpen: noop, onCheckAgain: noop, onFixVault: noop, onFixProvider: noop, onFixRepo: noop, onFixMachines: noop,
   }
   check('done/all-ok', (
     <DoneStep {...props} connect={{ phase: 'connected', saved: true, models: 1, verified: true, latencyMs: 5, modelNames: [] }} />

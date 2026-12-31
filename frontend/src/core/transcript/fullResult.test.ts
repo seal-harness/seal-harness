@@ -1,6 +1,7 @@
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest } from '../ports'
-import { appendText, createFullPart } from './fullResult'
+import { appendText, createFullPart, createOutputPart } from './fullResult'
+import { parseReferenceLine } from './outputLog'
 import { PART_BYTES } from './load'
 
 const settle = () => new Promise((r) => setTimeout(r, 0))
@@ -109,4 +110,26 @@ it('holds the text as whole lines and the line still coming in, so a new part on
   expect(second).toEqual(['one\n', 'two\nthree\n', 'fo'])
   expect(second[0]).toBe(first[0])
   expect(appendText(second, 'ur')).toEqual(['one\n', 'two\nthree\n', 'four'])
+})
+
+
+it('parses a tool-output reference line and keeps the body', () => {
+  expect(parseReferenceLine('[output \u2192 000007.log, 212 bytes]\nhello')).toEqual({ file: '000007.log', bytes: 212, body: 'hello' })
+  expect(parseReferenceLine('[output \u2192 000007.log, 0 bytes]')).toEqual({ file: '000007.log', bytes: 0, body: '' })
+  expect(parseReferenceLine('not a reference')).toBeNull()
+})
+
+it('loads a tool-output log through the tool-output route from byte zero', async () => {
+  const full = 'z'.repeat(PART_BYTES + 100)
+  const fake = gatewayWith(full)
+  const part = createOutputPart(fake.ports, 's1', '000007.log', full.length)
+  part.open()
+  await flush()
+  expect(part.get().state).toBe('done')
+  expect(part.get().pieces.join('')).toBe(full)
+  const q = fake.requests.map(query)
+  expect(q.map((x) => [x.get('file'), Number(x.get('offset'))])).toEqual([
+    ['000007.log', 0], ['000007.log', PART_BYTES],
+  ])
+  expect(fake.requests[0]!.path.startsWith('/api/sessions/s1/tool-output?')).toBe(true)
 })

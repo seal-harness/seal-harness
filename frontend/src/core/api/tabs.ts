@@ -23,8 +23,8 @@ export const acknowledgeTab = (ports: Ports, index: number) => post(ports, index
 export const releaseHarness = (ports: Ports, index: number) => post(ports, index, 'release')
 
 /**
- * End the harness's processes and archive its session. An adopted harness
- * is only destroyed with `confirmAdopted`, as Seal did not start it.
+ * End the harness's processes. An adopted harness is only destroyed with
+ * `confirmAdopted`, as Seal did not start it.
  */
 export const destroyHarness = (ports: Ports, index: number, confirmAdopted: boolean) =>
   post(ports, index, 'destroy', { confirm_adopted: confirmAdopted })

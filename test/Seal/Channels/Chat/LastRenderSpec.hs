@@ -39,11 +39,14 @@ import Seal.Channels.Chat.LastRender
   , safeOpLabel
   , viewTag
   )
-import Seal.Gateway.Types.Tab (TabIndex, tabIndexFromChar)
+import Seal.Gateway.Types.Tab (TabIndex, tabIndexFromText)
 
 -- | The tab index a single character denotes (test-only; crashes on invalid).
 mkIdx :: Char -> TabIndex
-mkIdx c = either (error . T.unpack) id (tabIndexFromChar c)
+mkIdx c = either (error . T.unpack) id (tabIndexFromText (T.singleton c))
+
+mkIdxFrom :: T.Text -> TabIndex
+mkIdxFrom t = either (error . T.unpack) id (tabIndexFromText t)
 
 spec :: Spec
 spec = do
@@ -56,6 +59,12 @@ spec = do
 
     it "parses a tab and a count" $
       parseLastArgs "b 3" `shouldBe` Right (LastArgs (Just (mkIdx 'b')) 3)
+
+    it "parses a two-character tab id" $
+      parseLastArgs "1a" `shouldBe` Right (LastArgs (Just (mkIdxFrom "1a")) 1)
+
+    it "parses a two-character tab id with a count" $
+      parseLastArgs "0z 3" `shouldBe` Right (LastArgs (Just (mkIdxFrom "0z")) 3)
 
     it "accepts an upper-case tab and canonicalises it" $
       parseLastArgs "B" `shouldBe` Right (LastArgs (Just (mkIdx 'b')) 1)
@@ -91,7 +100,7 @@ spec = do
         `shouldBe` "last failed: \"foo\" isn't a number \8212 use /last <tab> 1-5"
 
     it "explains a harness tab" $
-      renderLastError (LENoSession 'b')
+      renderLastError (LENoSession "b")
         `shouldBe` "last failed: tab b has no session (harness tab)"
 
     it "reports no current tab" $
@@ -102,11 +111,11 @@ spec = do
       renderLastError LETabs `shouldSatisfy` T.isInfixOf "couldn't read the tab list"
 
     it "names the tab whose transcript failed" $
-      renderLastError (LETranscript 'b')
+      renderLastError (LETranscript "b")
         `shouldSatisfy` T.isInfixOf "couldn't read tab b's transcript"
 
     it "names the tab whose question failed" $
-      renderLastError (LEQuestions 'b')
+      renderLastError (LEQuestions "b")
         `shouldSatisfy` T.isInfixOf "couldn't read tab b's question"
 
     it "flattens newlines in echoed user text (no heading spoofing)" $ do
@@ -432,9 +441,9 @@ leakSpec = describe "constraint 2 (nothing the assistant did not author)" $ do
   it "matches the four requirement error strings byte for byte" $ do
     renderLastError (LENoSuchTab "z")
       `shouldBe` "last failed: no such tab z " <> em <> " /tab list"
-    renderLastError (LENoSession 'b')
+    renderLastError (LENoSession "b")
       `shouldBe` "last failed: tab b has no session (harness tab)"
     renderLastError LENoCurrentTab
       `shouldBe` "last failed: no current tab"
-    renderLastError (LETranscript 'b')
+    renderLastError (LETranscript "b")
       `shouldBe` "last failed: couldn't read tab b's transcript " <> em <> " try again in a moment"

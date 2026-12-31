@@ -205,9 +205,9 @@ fakeSwitchAnswer cmd
 -- (arm, env extras, command text) and answered by 'fakeSwitchAnswer'.
 recordingUio :: IORef [RecordedExec] -> UntrustedIO
 recordingUio seen = mkRemoteUntrustedIOStub
-  { UIORec.uioShellExec = \cmd _mCwd -> record "shell" [] cmd
-  , UIORec.uioShellExecEnv = \extras cmd _mCwd -> record "env" extras cmd
-  , UIORec.uioShellExecGitEnv = \extras _knownHosts cmd _mCwd ->
+  { UIORec.uioShellExec = \_sink cmd _mCwd -> record "shell" [] cmd
+  , UIORec.uioShellExecEnv = \_sink extras cmd _mCwd -> record "env" extras cmd
+  , UIORec.uioShellExecGitEnv = \_sink extras _knownHosts cmd _mCwd ->
       record "gitenv" extras cmd
   }
   where
@@ -526,7 +526,7 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
         -- the output for a non-zero exit code to detect absence.
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
         let checkCmd = case mkShellCommand "command -v codegraph" of Right c -> c; Left _ -> error "bad cmd"
-        checkRes <- UIORec.uioShellExec uio checkCmd Nothing
+        checkRes <- UIORec.uioShellExec uio Nothing checkCmd Nothing
         case checkRes of
           Left _ -> pendingWith "codegraph not installed — skipping"
           Right out

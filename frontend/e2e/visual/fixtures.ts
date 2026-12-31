@@ -17,7 +17,7 @@ function session(id: string, title: string, lastActive: string, extra: Record<st
   }
 }
 
-/** The design's session list: two waiting for an answer, one working, one failed, the rest idle, four archived. */
+/** The design's session list: two waiting for an answer, one working, one failed, the rest idle. */
 export const LISTS = {
   tabSessions: [],
   recentSessions: [
@@ -29,18 +29,12 @@ export const LISTS = {
     session('s-cron', 'Cron predicate tests', at('11:05')),
     session('s-openrouter', 'OpenRouter provider setup', at('09:12'), { repoUrl: null }),
   ],
-  archivedSessions: [
-    session('s-a1', 'Release notes for 0.4', at('10:00', '2026-11-27')),
-    session('s-a2', 'Vault key rotation', at('10:00', '2026-11-26')),
-    session('s-a3', 'Signal channel spike', at('10:00', '2026-11-25')),
-    session('s-a4', 'Tidy the Makefile', at('10:00', '2026-11-24')),
-  ],
   workingSessionIds: ['s-allow'],
   needsYouSessionIds: ['s-cache', 's-utf8'],
   failedSessionIds: ['s-nightly'],
 }
 
-export const NO_SESSIONS = { tabSessions: [], recentSessions: [], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
+export const NO_SESSIONS = { tabSessions: [], recentSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
 
 export const SIGNED_IN = { state: 'open', authenticated: true, origin: null, rp_id: null, usable_credentials: 0, enrollment_via: 'none' }
 export const SETUP_DONE = { required_complete: true, steps: [], providers: [] }
@@ -60,8 +54,21 @@ const ATTACHMENT_LIMITS = {
   bounds: { maxUnsentMbPerSession: { min: 1, max: 2048 }, maxFileMb: { min: 1, max: 200 }, maxFilesPerMessage: { min: 1, max: 50 } },
 }
 
+/**
+ * A session that started no sub-agents: the panel opens with an empty list.
+ * Every scene that shows a session needs this answer, because the page reads
+ * it on mount whether or not the panel is open.
+ */
+export const NO_SUBAGENTS = { agents: [], truncated: false }
+
 export function appApi(lists: unknown = LISTS): Api {
-  return { 'GET /api/auth/status': SIGNED_IN, 'GET /api/setup': SETUP_DONE, 'GET /api/lists': lists, 'GET /api/health/checks': HEALTH_OK, 'GET /api/settings/attachments': ATTACHMENT_LIMITS }
+  return {
+    'GET /api/auth/status': SIGNED_IN, 'GET /api/setup': SETUP_DONE, 'GET /api/lists': lists,
+    'GET /api/health/checks': HEALTH_OK, 'GET /api/settings/attachments': ATTACHMENT_LIMITS,
+    // The page reports its own connection lines to the gateway log; the
+    // gateway answers 204 and the page ignores the body.
+    'POST /api/client-log': { status: 204, body: null },
+  }
 }
 
 export const HELLO = { type: 'hello', serverStartedAt: at('09:00') }
@@ -106,6 +113,7 @@ export const cacheSession: { api: Api; stream: Stream } = {
     'GET /api/sessions/s-cache/questions': [CACHE_ASK],
     // The list here says nothing of its messages, so the setup of an empty session looks up its agents until they load.
     'GET /api/sessions/s-cache/agents': [],
+    'GET /api/sessions/s-cache/subagents': NO_SUBAGENTS,
   },
   stream: {
     open: [HELLO],
@@ -140,6 +148,7 @@ export const failedSession: { api: Api; stream: Stream } = {
     'GET /api/sessions/s-nightly/state': { turn: null, questions: [] },
     'GET /api/sessions/s-nightly/agents': [],
     'GET /api/sessions/s-nightly/questions': [],
+    'GET /api/sessions/s-nightly/subagents': NO_SUBAGENTS,
   },
   stream: {
     open: [HELLO],
@@ -241,6 +250,8 @@ const PROVIDER_READY = { id: 'provider', required: true, status: 'ready', code: 
 
 const setupState = (vault: unknown, provider: unknown, cloudSaved = false) => ({
   required_complete: vault === VAULT_OPEN && provider === PROVIDER_READY, steps: [vault, provider], providers: setupCards(cloudSaved),
+  machine_count: 0, reached_machines: 0, machines_unreadable: false,
+  local_execution_recorded: false, allow_localhost: true, hardened_build: false,
 })
 
 /** Step 2, with creating (or reopening) the vault answered by `failure`. */
@@ -266,5 +277,7 @@ export function connectAnswers(save: { status: number; body: unknown }, test: un
     },
     'PUT /api/providers/default': {},
     'POST /api/providers/ollama-cloud/test': test,
+    // The machine step (step 5) reads its list on entry.
+    'GET /api/machines': { machines: [], default: null },
   }
 }

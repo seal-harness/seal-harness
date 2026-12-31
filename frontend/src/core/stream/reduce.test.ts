@@ -61,6 +61,23 @@ it('the live reply keeps one key while it grows, and the finished entry replaces
   expect(s.live!.key).not.toBe(second)
 })
 
+it('a cleared frame is the same reply starting again, keeping its key', () => {
+  // A retried model call drops the text the failed attempt streamed: the
+  // server sends an empty frame, then the retry's text. The person sees one
+  // reply, not two rows, so the key stays the same across the clear.
+  let s = reduce(emptySession('s1'), update('DEAD'))
+  const key = s.live!.key
+  s = reduce(s, update(''))
+  expect(s.live!.key).toBe(key)
+  expect(s.live!.text).toBe('')
+  s = reduce(s, update('LIVE'))
+  expect(s.live!.key).toBe(key)
+  expect(s.live!.text).toBe('LIVE')
+  // The next response of the turn still starts afresh.
+  s = reduce(s, update('Next'))
+  expect(s.live!.key).not.toBe(key)
+})
+
 it('skips entries it already has and tracks open questions', () => {
   const s = run(emptySession('s1'), [done('0', 'request', 'hi')])
   expect(reduce(s, done('0', 'request', 'hi'))).toBe(s)

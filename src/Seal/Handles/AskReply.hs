@@ -53,11 +53,12 @@ module Seal.Handles.AskReply
   , lookupAskKind
   , deliverAnswer
   , deliverNextAnswer
-  , deliverNextAnswerAny
+
   , deliverNextAnswerResolved
   , deliverNextAnswerResolvedId
   , deliverNextAnswerResolvedAny
-  , findByAskIdPrefix
+  , resolveOptionIndex
+
   , cancelAsk
   , cancelSessionAsks
   , pendingForSession
@@ -610,22 +611,6 @@ deliverNextAnswer store sid ans = do
 sortByCreatedAt :: [PendingAsk] -> [PendingAsk]
 sortByCreatedAt = sortBy (\a b -> compare (paCreatedAt a) (paCreatedAt b))
 
--- | Deliver an inbound line as the answer to the oldest pending ask across
--- /all/ sessions (FIFO by 'paCreatedAt'), routed by kind exactly like
--- 'deliverNextAnswer'. This is the session-agnostic counterpart that serves
--- channels with a single shared input stream answering questions for more
--- than one session (the CLI TUI's REPL, where a @/bg@ turn forks a
--- background session whose confirmation prompts must be answerable from
--- the same @>@ prompt that serves the active session). Returns 'True' if an
--- ask was found and answered, 'False' if none exists (the caller may route
--- the line as a normal turn).
-deliverNextAnswerAny :: AskReplyStore -> Text -> IO Bool
-deliverNextAnswerAny store ans = do
-  mR <- deliverRouted DsButtonless (const True) store ans
-  case mR of
-    Just (_, _, won) -> pure won
-    Nothing          -> pure False
-
 -- | Resolve a 1-based numeric index into the pending ask's 'paOptions'.
 -- If the body (after 'T.strip') is a decimal 'Int' in @[1..length opts]@,
 -- return the indexed option's 'qoLabel'; otherwise return the body as-is.
@@ -633,10 +618,15 @@ deliverNextAnswerAny store ans = do
 resolveOptionIndex :: Text -> [QuestionOption] -> Text
 resolveOptionIndex body opts =
   let stripped = T.strip body
-  in case TR.decimal stripped of
-       Right (n, rest) | T.null rest && n >= 1 && n <= length opts ->
-         qoLabel (opts !! (n - 1))
+  in case TR.decimal stripped :: Either String (Integer, Text) of
+       Right (n, rest) | T.null rest && n >= 1 && n <= fromIntegral (length opts) ->
+         maybe body qoLabel (indexAt (fromInteger n - 1) opts)
        _ -> body
+  where
+    indexAt :: Int -> [a] -> Maybe a
+    indexAt 0 (x : _) = Just x
+    indexAt k (_ : xs) | k > 0 = indexAt (k - 1) xs
+    indexAt _ _ = Nothing
 
 -- | Like 'deliverNextAnswer' but resolves a 1-based numeric index into the
 -- oldest pending ask's 'paOptions' to the indexed option's label. The
@@ -681,8 +671,8 @@ deliverNextAnswerResolvedId store sid body =
             Just (qid, reply, won) -> Just (qid, arText reply, won)
             Nothing                -> Nothing)
 
--- | The session-agnostic counterpart of 'deliverNextAnswerResolved' (mirrors
--- 'deliverNextAnswerAny'). Finds the oldest pending ask across /all/ sessions
+-- | The session-agnostic counterpart of 'deliverNextAnswerResolved'. Finds
+-- the oldest pending ask across /all/ sessions
 -- (FIFO by 'paCreatedAt'), resolves a numeric index to the indexed label
 -- (same 'resolveOptionIndex' logic), delivers, returns @(deliveredText,
 -- accepted)@. Used by the CLI TUI's foreground REPL
@@ -745,18 +735,6 @@ pendingForSession store sid =
               })
   . filter (\pa -> paSession pa == sid)
   . Map.elems <$> readTVarIO (arsPending store)
-
--- | Find a pending ask by an 8-hex prefix of its 'AskId'. Used by the
--- Telegram inbound path: the @callback_data@ is @\"<8hex>:<label>\"@, and
--- this scans the session's pending asks for one whose 'askIdText' starts
--- with the prefix. Returns 'Nothing' if no match (the body was not a
--- callback — fall through to 'deliverNextAnswerResolved').
-findByAskIdPrefix :: AskReplyStore -> SessionId -> Text -> IO (Maybe AskId)
-findByAskIdPrefix store sid prefix = do
-  ps <- pendingForSession store sid
-  pure (case filter (T.isPrefixOf prefix . askIdText . pqiId) ps of
-    [] -> Nothing
-    info : _ -> Just (pqiId info))
 
 -- | Look up a single pending question by id (for the delivery path to
 -- | validate). Returns 'Nothing' if the id is unknown or already answered.

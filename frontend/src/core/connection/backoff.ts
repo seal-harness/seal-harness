@@ -2,7 +2,12 @@
 
 export type BackoffOptions = { baseMs: number; capMs: number }
 
-export const defaultBackoff: BackoffOptions = { baseMs: 250, capMs: 5000 }
+/**
+ * The stream's reconnect delay: half a second for the first try, doubling to
+ * 15 s. A stopped server is picked up again quickly, and one left down
+ * overnight is asked about every 15 s rather than every 5.
+ */
+export const defaultBackoff: BackoffOptions = { baseMs: 500, capMs: 15_000 }
 
 export function backoffDelay(attempt: number, { baseMs, capMs }: BackoffOptions = defaultBackoff): number {
   // The exponent stops growing well past the cap, so a long outage can't overflow it.

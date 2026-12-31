@@ -5,7 +5,7 @@ import type { Readiness } from './setup'
 
 export type NewProvider = {
   name: string
-  type?: 'openai-compatible'
+  type?: 'openai-compatible' | 'ollama'
   api_key?: string
   base_url?: string
   default_model?: string

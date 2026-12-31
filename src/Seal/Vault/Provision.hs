@@ -67,6 +67,7 @@ import Data.Aeson.Types (Parser, parseMaybe, (.!=))
 import Data.ByteString (ByteString)
 import Data.IORef (IORef, writeIORef)
 import Data.Maybe (fromMaybe)
+import Control.Concurrent.MVar (withMVar)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -95,6 +96,8 @@ import Seal.Config.Security
   , updateVaultKeySection )
 import Seal.Security.Path
   ( ensureKeysRoot, getSafeKeyPath, mkSafeKeyPath )
+import Seal.Gateway.MachineKeys
+  ( machineKeysLock, recoverPendingMachineKeyPromotions, sweepPendingMachineKeys )
 import Seal.Security.Vault
   ( UnlockMode (UnlockOnDemand), VaultConfig (..)
   , VaultHandle (..), openVault )
@@ -340,6 +343,9 @@ provisionExistingKey paths handleRef deps keyInput = do
                                   Left err -> pure (Left err)
                                   Right () -> do
                                     writeIORef handleRef (Just h)
+                                    withMVar machineKeysLock $ \_ -> do
+                                      recoverPendingMachineKeyPromotions paths (Just h)
+                                      sweepPendingMachineKeys paths (Just h)
                                     pure (Right
                                       (ProvisionOutcome (recipientText recipient)
                                         (keyTypeFor recipient)))
@@ -593,6 +599,9 @@ initAndPublish paths handleRef key encryptor = do
         Left _ -> pure (Left ProvisionVaultUnreadable)
         Right _ -> do
           writeIORef handleRef (Just h)
+          withMVar machineKeysLock $ \_ -> do
+            recoverPendingMachineKeyPromotions paths (Just h)
+            sweepPendingMachineKeys paths (Just h)
           pure (Right (ProvisionOutcome (rkRecipient key) (rkKeyType key)))
 
 -- | Step 1: refuse before taking any lock or writing anything.

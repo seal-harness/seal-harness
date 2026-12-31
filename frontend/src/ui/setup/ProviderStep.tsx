@@ -44,7 +44,7 @@ export function ProviderStep({ rail, providers, selected, loading, skipFailure, 
   onCheckAgain: () => void
   /** Use a provider that isn't reachable yet, by giving it another address. */
   onOtherAddress: () => void
-  /** Finish setup without a working provider; the chosen one becomes the default. */
+  /** Go on without a working provider; the chosen one becomes the default. */
   onSkip: () => void
 }) {
   const card = providers.find((c) => c.id === selected)
@@ -79,9 +79,9 @@ export function ProviderStep({ rail, providers, selected, loading, skipFailure, 
     // Nothing chosen yet: one disabled primary, and a hint saying what to do.
     ? <button type="button" className="btn btn-primary" disabled>Save and test</button>
     : state.phase === 'connected'
-      ? <button type="button" className="btn btn-primary" onClick={onFinish}>Finish setup</button>
+      ? <button type="button" className="btn btn-primary" onClick={onFinish}>Continue</button>
       : throttled
-        ? <button type="button" className="btn btn-primary" onClick={onFinish}>Finish setup (key not tested)</button>
+        ? <button type="button" className="btn btn-primary" onClick={onFinish}>Continue (key not tested)</button>
         : closed === 'locked'
           ? <button type="button" className="btn btn-primary" onClick={onReopen}>Reopen the vault</button>
           : closed === 'missing'
@@ -117,7 +117,7 @@ export function ProviderStep({ rail, providers, selected, loading, skipFailure, 
         </>
       }
     >
-      <Heading eyebrow="Step 3 of 4" progress={progress(3, failed)} title="Choose a provider">
+      <Heading eyebrow="Step 3 of 5" progress={progress(3, failed)} title="Choose a provider">
         Which service should run the model? Pick one to start. You can add more later.
       </Heading>
       <div className="onb-content">

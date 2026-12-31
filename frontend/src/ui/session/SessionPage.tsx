@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { openAgentsPanel, tally } from '../../core/subagents/panel'
 import { createAction } from '../../core/actions/runner'
-import { getContextWindow, sendMessage, setArchived } from '../../core/api/sessions'
+import { getContextWindow, sendMessage } from '../../core/api/sessions'
 import type { Drafts } from '../../core/drafts/drafts'
 import { boxHasDraft, putBack } from '../../core/drafts/sendAgain'
 import type { Route } from '../../core/routes'
-import { createArchive } from '../../core/sessions/archive'
 import { agentName, providerName } from '../../core/sessions/agentName'
 import { openAsks, type OpenAsk } from '../../core/sessions/asks'
 import { createCommandOutputs, replyEffect, type SendReply } from '../../core/sessions/commands'
@@ -12,7 +12,7 @@ import { followCurrentTool } from '../../core/sessions/currentTool'
 import { modelCommand } from '../../core/sessions/model'
 import { followOrphan } from '../../core/sessions/orphan'
 import { createResource } from '../../core/resources/resource'
-import { isArchived, markListed } from '../../core/sessions/list'
+import { markListed } from '../../core/sessions/list'
 import { sessionTab } from '../../core/harness/tabs'
 import { sendBlock, waitsForTurn } from '../../core/sessions/sending'
 import { createSessionStatus } from '../../core/sessions/status'
@@ -26,12 +26,12 @@ import { findSession, type Lists } from '../../core/wire/session'
 import { usePorts, useStore } from '../bind/core'
 import { useFeature, useLive } from '../bind/live'
 import { navigate } from '../shell/router'
-import { ArchivedNotice } from './ArchivedNotice'
 import { AskCard } from './AskCard'
 import { useTray } from './Attachments'
 import { CommandOutputs } from './CommandOutputs'
 import { Composer } from './Composer'
 import type { Continue, SendAgain } from './FailureRow'
+import { AgentsPanel } from './AgentsPanel'
 import { FilesPanel } from './FilesPanel'
 import { ModelPicker } from './ModelPicker'
 import { OfflineNotice, ShownAsOf, useOfflineSince } from './OfflineNotice'
@@ -56,7 +56,9 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const transcriptHandle = useRef<TranscriptHandle>(null)
   // The fold's inputs, as they are now, for the subscription below (which runs outside React).
   const foldNow = useRef<FoldInput>({ level: level.level, overrides: null, anchor: null, running: false })
-  foldNow.current = { level: level.level, overrides, anchor: null, running: false }
+  const foldView = transcript.get()
+  const foldRunning = foldView.phase === 'ready' && foldView.rows.some((r) => r.streaming)
+  foldNow.current = { level: level.level, overrides, anchor: null, running: foldRunning }
   const [place] = useState(() => readingPlace(ports.tabStore, id))
   const [seen] = useState(() => {
     const record = lastSeenFor(ports.sharedStore)
@@ -90,11 +92,17 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   const [filesOpen, setFilesOpen] = useState(false)
   const filesId = useId()
   const filesButton = useRef<HTMLButtonElement>(null)
-  const [archive] = useState(() => createArchive((to) => setArchived(ports, id, to)))
-  const archiveState = useStore(archive)
-  const listedArchived = lists ? isArchived(lists, id) : false
-  useEffect(() => archive.listed(listedArchived), [archive, listedArchived])
-  const archived = archive.shown(listedArchived)
+  // A second, independent aside. Opening one does not close the other, and
+  // Files stays nearest the conversation when both are open.
+  const [agentsOpen, setAgentsOpen] = useState(false)
+  const agentsId = useId()
+  const agentsButton = useRef<HTMLButtonElement>(null)
+  const [agentsPanel] = useState(() => openAgentsPanel(ports, id))
+  // The button's counters come from the same list the panel shows, so the two
+  // cannot disagree.
+  const agentsState = useStore(agentsPanel)
+  const agentsTally = tally(agentsState.phase === 'ready' ? agentsState.agents : [])
+  useEffect(() => agentsPanel.watch(live), [agentsPanel, live])
   const tray = useTray(id)
   const box = useRef<HTMLTextAreaElement>(null)
   const [sendAgain] = useState<SendAgain>(() => {
@@ -161,7 +169,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   useEffect(() => { box.current?.focus({ preventScroll: true }) }, [])
   const blocked = sendBlock(state, open.length, offlineSince === null)
   const running = waitsForTurn(state)
-  const showOrphan = orphan !== null && open.length === 0 && state.waiting === 0 && !running && !archived
+  const showOrphan = orphan !== null && open.length === 0 && state.waiting === 0 && !running
   const orphanAsk: OpenAsk | null = orphan && {
     id: orphan.id, question: orphan.question, options: orphan.options, approval: null,
     state: orphanState.phase === 'pending' ? { phase: 'sending', answer: '' }
@@ -172,7 +180,7 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
   // so a transcript that is still loading never shows the setup for a moment.
   const idle = state.state.s !== 'working' && state.state.s !== 'stopping'
   const noMessages = session !== undefined && !session.firstMessageSnippet && !session.lastEntryId
-  const setup = !archived && session && noMessages && idle ? <SessionSetupPanel key={id} sessionId={id} session={session} /> : undefined
+  const setup = session && noMessages && idle ? <SessionSetupPanel key={id} sessionId={id} session={session} /> : undefined
   return (
     <main className="main" aria-label="Session">
       <PageHead
@@ -183,14 +191,13 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
         offlineSince={offlineSince}
         onStopped={status.stopRequested}
         files={{ open: filesOpen, panelId: filesId, buttonRef: filesButton, toggle: () => setFilesOpen((o) => !o) }}
-        archive={{ archived, state: archiveState, archive: () => void archive.set(true) }}
+        agents={{ open: agentsOpen, panelId: agentsId, buttonRef: agentsButton, toggle: () => setAgentsOpen((o) => !o), tally: agentsTally }}
         tab={lists ? sessionTab(lists, id) : undefined}
         detail={detail}
       />
-      {archived && <ArchivedNotice state={archiveState} onRestore={() => void archive.set(false)} />}
       <div className="session-split">
         <div className="session-column">
-          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} detail={detail} handle={transcriptHandle} sendAgain={archived ? null : sendAgain} cont={archived || blocked !== null ? null : cont} onFork={canFork ? fork : undefined} empty={setup} origin={originResolver} />
+          <Transcript transcript={transcript} agent={agent} place={place} seen={seen} detail={detail} handle={transcriptHandle} sendAgain={sendAgain} cont={blocked !== null ? null : cont} onFork={canFork ? fork : undefined} empty={setup} origin={originResolver} />
           {offlineSince ? <ShownAsOf since={offlineSince} agent={agent} /> : <WorkingLine agent={agent} status={state} tool={runningTool} />}
           {(open.length > 0 || offlineSince || shownOutputs.length > 0 || showOrphan) && (
             <div className="dock">
@@ -224,11 +231,10 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
             box={box}
             label={agent}
             provider={provider}
-            readOnly={archived}
             blocked={blocked}
             turnRunning={running}
             onReply={onReply}
-            extra={!archived && provider && model ? (
+            extra={provider && model ? (
               <ModelPicker
                 current={{ provider, model }}
                 disabled={changing.phase === 'pending' || running || blocked !== null}
@@ -241,11 +247,20 @@ export function SessionPage({ id, lists, drafts, transcripts }: {
             status={state}
             offlineSince={offlineSince}
             tokensTotal={session?.tokensTotal ?? null}
+            toolCalls={session?.toolCalls ?? null}
             context={session?.tokensUsed != null ? { used: session.tokensUsed, window: contextWindow?.key === modelKey ? contextWindow.window : null } : null}
             createdAt={session?.createdAt ?? null}
           />
         </div>
         {filesOpen ? <FilesPanel sessionId={id} id={filesId} onClose={() => { setFilesOpen(false); filesButton.current?.focus() }} /> : null}
+        {agentsOpen ? (
+          <AgentsPanel
+            panel={agentsPanel}
+            id={agentsId}
+            onClose={() => { setAgentsOpen(false); agentsButton.current?.focus() }}
+            onOpen={(childSession) => navigate({ page: 'child', id, child: childSession })}
+          />
+        ) : null}
       </div>
     </main>
   )

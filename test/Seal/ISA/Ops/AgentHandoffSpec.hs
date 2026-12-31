@@ -89,6 +89,8 @@ mkWiring backend rt pauseFlag = AgentStartWiring
   , aswParentSession = sampleSession
   , aswRunRecords = Nothing
   , aswOnIdleCompletion = Nothing
+  , aswOnSubagentSpawn = Nothing
+  , aswOnSubagentSettle = Nothing
   }
 
 -- | Handoff deps with a stub worker and no tab callback (tests).

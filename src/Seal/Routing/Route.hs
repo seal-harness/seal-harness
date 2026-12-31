@@ -13,11 +13,10 @@ module Seal.Routing.Route
   , terseSynopsis
   ) where
 
-import Data.Char (isDigit, isAsciiLower)
 import Data.Text (Text)
 import Data.Text qualified as T
 
-import Seal.Handles.Tab (TabIndex, tabIndexFromChar)
+import Seal.Handles.Tab (TabIndex, tabIndexFromText)
 import Seal.Tabs.Types (TabSlashCommand (..))
 
 -- | A parse error from the routing grammar.
@@ -43,8 +42,9 @@ data RoutingDecision
 
 -- | Route one inbound line. The Layer-1 terse grammar:
 --
--- * @\/N@          -> 'Focus' N (N is a single char 0-9a-z, at end-of-string
---                   or followed by a space)
+-- * @\/N@          -> 'Focus' N (N is a tab id — one char 0-9a-z, or two
+--                   chars with at least one digit — at end-of-string or
+--                   followed by a space)
 -- * @\/N payload@  -> 'Inject' N payload
 -- * @\/tab@        -> 'CurrentTab' (show the current tab)
 -- * @\/new [args]@ -> 'NewSession' (start a new tab with a fresh session;
@@ -65,22 +65,20 @@ route t
   | T.head t /= '/'      = Right (Plain t)
   | otherwise            =
       let rest = T.drop 1 t  -- drop the leading '/'
-      in case T.uncons rest of
-           Nothing -> Right (Plain "/")  -- a bare "/" — treat as plain
-           Just (c, after)
-              | isTabChar c && (T.null after || T.head after == ' ') ->
-                  -- single-char /N or /N payload (the tab grammar)
-                  case tabIndexFromChar c of
-                    Left e -> Left (ParseError e)
-                    Right idx -> Right (focusOrInject idx after)
-               | rest == "tab" ->
+          (tok, after) = T.break (== ' ') rest
+      in if T.null rest
+           then Right (Plain "/")  -- a bare "/" — treat as plain
+           else case tabIndexFromText tok of
+             Right idx -> Right (focusOrInject idx after)
+             -- Not a tab id: the rest of the grammar, unchanged. A
+             -- two-letter word is never a tab id (a two-char id always
+             -- carries a digit), so no command name can be shadowed.
+             Left _ | rest == "tab" ->
                   Right CurrentTab
                | rest == "new" || T.isPrefixOf "new " rest ->
                   Right (NewSession (stripNewPrefix rest))
                | otherwise ->
                   Right (SlashCommand rest)
-  where
-    isTabChar c = isDigit c || isAsciiLower c
 
 -- | Extract the argument text from the @new@ prefix. @\"new\"@ yields
 -- @\"\"@; @\"new -p anthropic\"@ yields @\"-p anthropic\"@.
@@ -97,9 +95,9 @@ focusOrInject :: TabIndex -> Text -> RoutingDecision
 focusOrInject idx after
   | T.null (T.strip after) = Focus idx
   | otherwise               =
-      let payload = T.drop 1 (snd (T.breakOn " " after))  -- everything after the first space
+      let payload = T.drop 1 after  -- everything after the first space
       in Inject idx payload
 
 -- | The terse-grammar synopsis (for /help). One line.
 terseSynopsis :: Text
-terseSynopsis = "/N [payload]  Switch to tab N (0-9a-z), or inject payload into it"
+terseSynopsis = "/N [payload]  Switch to tab N (0-9a-z, or two chars with a digit), or inject payload into it"

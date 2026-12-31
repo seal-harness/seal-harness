@@ -16,7 +16,7 @@ const call = (name: string, input: unknown): Call => ({ id: `tu-${name}`, name, 
 
 const stepsRow = (steps: Step[]): StepsRow => ({
   kind: 'steps', key: 'st1', sessionId: 's1', entry: 'e1', at: '2026-11-30T14:02:01Z',
-  streaming: false, steps, failed: 0, ran: steps.map((s) => s.label).join(' · '), ms: 1000,
+  streaming: false, steps, failed: 0, ran: steps.map((s) => s.label).join(' · '), ms: 1000, machine: null,
 })
 
 const turnOf = (steps: Step[]) =>

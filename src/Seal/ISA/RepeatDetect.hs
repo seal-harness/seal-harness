@@ -52,18 +52,15 @@ module Seal.ISA.RepeatDetect
 import Control.Concurrent.STM
   ( TVar, atomically, newTVarIO, readTVar, readTVarIO, writeTVar )
 import Data.Aeson (Value)
-import Data.Aeson qualified as A
-import Data.ByteString.Lazy qualified as BL
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
-import Data.Text.Encoding qualified as TE
-import Data.Text.Encoding.Error (lenientDecode)
 
 import Seal.Core.Types (OpName (..), SessionId)
+import Seal.Core.RepeatKey (canonicalKey)
 
 -- | The repeat detector's verdict for one in-scope call.
 data RepeatVerdict
@@ -111,10 +108,8 @@ repeatBlockedMessage (OpName name) =
 -- a raw NUL cannot appear in either half — the pair injectively encodes as
 -- one 'Text'. The decode is lenient so the function is total
 -- (aeson output is always valid UTF-8; leniency is belt-and-braces).
-canonicalKey :: OpName -> Value -> Text
-canonicalKey (OpName name) input =
-  name <> "\0"
-       <> TE.decodeUtf8With lenientDecode (BL.toStrict (A.encode input))
+-- (defined in 'Seal.Core.RepeatKey', re-exported here; see that module for
+-- why it lives outside this STM-importing one)
 
 -- | Push a canonical key onto the window (most recent first), evicting
 -- beyond 'repeatWindowCapacity'. Bounded: the result holds at most

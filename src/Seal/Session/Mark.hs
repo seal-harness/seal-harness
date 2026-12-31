@@ -2,13 +2,13 @@
 -- | The session /mark/: what a person has decided about a session's fate
 -- (@On hold@, @Done@, @Abandoned@), or @active@ for one still in play.
 --
--- Storage is a marker file, @\<sessionDir\>\/mark@, beside @archived@ — not a
--- field of @session.json@. That is deliberate: @session.json@ has a dozen
+-- Storage is a marker file, @\<sessionDir\>\/mark@ — not a field of
+-- @session.json@. That is deliberate: @session.json@ has a dozen
 -- whole-record writers across six threads, any of which could revert a field
 -- with a stale snapshot. A file only this module writes cannot have that race.
 --
 -- 'MarkActive' means /no file/. A session that was never marked carries no
--- extra file, and clearing a mark removes it — exactly how @archived@ works.
+-- extra file, and clearing a mark removes it.
 -- The other three store the word itself, so a human reading the directory can
 -- see it, and a future mark needs no new filename.
 module Seal.Session.Mark

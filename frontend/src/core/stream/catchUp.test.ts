@@ -5,6 +5,12 @@ import { createSessionStatus } from '../sessions/status'
 import { openTranscript } from '../transcript/session'
 import { resetRenderersForTests } from '../transcript/rows'
 import { createLiveConnection } from './live'
+import { defaultSocketOptions } from '../connection/socket'
+import { backoffDelay } from '../connection/backoff'
+
+// How long the socket waits before its first retry, so a reconnect in a test
+// needs no literal that a timing change would leave stale.
+const RETRY1 = backoffDelay(0, defaultSocketOptions.backoff)
 
 const said = (id: number) => ({
   id: String(id),
@@ -89,7 +95,7 @@ it('after a drop and a restart, the page ends up as a freshly opened page shows 
   g.turn = null
   g.questions = [{ id: 'q1', kind: 'ask_human', question: 'Merge?', options: null }]
   g.last = 68
-  fake.advance(250)
+  fake.advance(RETRY1)
   const next = fake.lastSocket()
   next.open()
   next.push({ type: 'hello', serverStartedAt: 'b', bootId: 'b2' })

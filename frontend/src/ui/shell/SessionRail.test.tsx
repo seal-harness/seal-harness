@@ -13,7 +13,7 @@ const s = (id: string, p: Partial<SessionInfo> = {}): SessionInfo => ({
   lastEntryId: '4', lastEntryAt: '2026-11-30T10:00:00Z', machine: 'local', mark: 'active', ...p,
 })
 
-const lists: Lists = { tabSessions: [], recentSessions: [s('a'), s('b')], archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [] }
+const lists: Lists = { tabSessions: [], recentSessions: [s('a'), s('b')], workingSessionIds: [], needsYouSessionIds: [] }
 
 function show(unreadIds: string[] = [], counts: Record<string, number> = {}) {
   const fake = createFakePorts()
@@ -112,7 +112,7 @@ it('Active tabs comes first: what waits for you or finished unseen above what is
   // The working session is the newest, so newest-first alone would put it on top.
   const withTabs: Lists = {
     tabSessions: [s('w', { lastActive: '2026-11-30T10:04:00Z' }), s('u', { lastActive: '2026-11-30T10:01:00Z' }), s('n', { lastActive: '2026-11-30T09:00:00Z' }), s('r', { lastActive: '2026-11-30T10:03:00Z' })],
-    recentSessions: [s('old')], archivedSessions: [], workingSessionIds: ['w', 'n'], needsYouSessionIds: ['n'],
+    recentSessions: [s('old')], workingSessionIds: ['w', 'n'], needsYouSessionIds: ['n'],
     tabs: [tab(0, 'w'), tab(1, 'u'), tab(2, 'n'), tab(3, 'r')],
   }
   render(
@@ -160,7 +160,7 @@ it('a row is a link to its session; Ctrl or Cmd click opens it the browser\'s wa
 // --- U8: the mark control, the On hold section, and what a failure says ------
 
 const withMarks = (rows: SessionInfo[], extra: Partial<Lists> = {}): Lists =>
-  ({ tabSessions: [], recentSessions: rows, archivedSessions: [], workingSessionIds: [], needsYouSessionIds: [], ...extra })
+  ({ tabSessions: [], recentSessions: rows, workingSessionIds: [], needsYouSessionIds: [], ...extra })
 
 const m = (id: string, mark: SessionInfo['mark']): SessionInfo => s(id, { mark })
 
@@ -180,7 +180,6 @@ it('the rail shows Active tabs, On hold, Harnesses and Recent in that order', ()
   const l: Lists = {
     tabSessions: [m('a', 'active')],
     recentSessions: [m('h', 'on_hold'), m('r', 'done')],
-    archivedSessions: [],
     workingSessionIds: [], needsYouSessionIds: [],
     // The harness runs a DIFFERENT session, so it does not suppress the
     // Active-tabs row under test.
@@ -194,12 +193,62 @@ it('the rail shows Active tabs, On hold, Harnesses and Recent in that order', ()
   expect(headings).toEqual(['Active tabs', 'On hold', 'Harnesses', 'Recent'])
 })
 
-it('only Active tabs rows carry the control', () => {
+it('Active tabs and On hold rows carry the control; Recent rows do not', () => {
   showLists(withMarks([m('h', 'on_hold'), m('r', 'done')], { tabSessions: [m('a', 'active')] }))
-  expect(screen.getAllByRole('button', { name: /Session status:/ })).toHaveLength(1)
+  expect(screen.getAllByRole('button', { name: /Session status:/ })).toHaveLength(2)
   expect(within(rowBox('a')).getByRole('button', { name: /Session status:/ })).toBeInTheDocument()
-  expect(within(rowBox('h')).queryByRole('button', { name: /Session status:/ })).toBeNull()
+  expect(within(rowBox('h')).getByRole('button', { name: /Session status:/ })).toBeInTheDocument()
   expect(within(rowBox('r')).queryByRole('button', { name: /Session status:/ })).toBeNull()
+})
+
+it('an On hold row offers Done and Abandoned only: it is already On hold', () => {
+  showLists(withMarks([m('h', 'on_hold')]))
+  const control = within(rowBox('h')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  const panel = screen.getByRole('group', { name: 'Set session status' })
+  expect(Array.from(panel.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Done', 'Abandoned'])
+})
+
+it('choosing Done on an On hold row calls the route once and moves it to Recent before any answer', async () => {
+  const fake = createFakePorts()
+  const calls: string[] = []
+  fake.ports.http = async (req) => {
+    calls.push(`${req.method} ${req.path}`)
+    return new Promise(() => {})
+  }
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={withMarks([m('a', 'active'), m('h', 'on_hold')], { tabSessions: [m('a', 'active')] })} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('h')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(calls).toEqual(['PUT /api/sessions/h/mark'])
+  // The row has left On hold for Recent before Seal answered.
+  const head = Array.from(document.querySelectorAll<HTMLElement>('.rail-group'))
+    .find((h) => h.textContent?.startsWith('Recent'))
+  expect(head).toBeTruthy()
+  // Focus followed it to the moved row.
+  expect(document.activeElement).toBe(document.querySelector('[data-session-id="h"] .srow-main'))
+  await Promise.resolve()
+})
+
+it('a refused mark on an On hold row returns it to On hold and says what went wrong', async () => {
+  const fake = createFakePorts()
+  fake.ports.http = async () => ({ status: 404, body: { error: 'session not found' } })
+  render(
+    <PortsProvider ports={fake.ports}>
+      <SessionRail lists={withMarks([m('h', 'on_hold')])} unread={{ get: () => 0, subscribe: () => () => {}, isUnread: () => false }} now={0} />
+    </PortsProvider>,
+  )
+  const control = within(rowBox('h')).getByRole('button', { name: /Session status:/ })
+  fireEvent.focus(control)
+  fireEvent.click(screen.getByRole('button', { name: 'Abandoned' }))
+  const notice = await screen.findByRole('status')
+  expect(notice).toHaveTextContent(/Could not set Abandoned/)
+  expect(within(rowBox('h')).queryByText('Done')).toBeNull()
+  expect(within(rowBox('h')).queryByText('Abandoned')).toBeNull()
 })
 
 it('the On hold section shows its count, starts expanded, and collapses and re-opens', () => {
@@ -242,7 +291,7 @@ it('harness rows carry no mark pill (the operator dropped it)', () => {
   const tab = (index: number, sessionId: string) =>
     ({ index, kind: 'harness', label: 'hx', status: 'running', sessionId, edited: false, stale: false, origin: null, attachCommand: null })
   const l: Lists = {
-    tabSessions: [], recentSessions: [m('d', 'done')], archivedSessions: [],
+    tabSessions: [], recentSessions: [m('d', 'done')],
     workingSessionIds: [], needsYouSessionIds: [], tabs: [tab(2, 'd')],
   }
   showLists(l)

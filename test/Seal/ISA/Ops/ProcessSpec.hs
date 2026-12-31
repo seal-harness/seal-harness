@@ -36,10 +36,10 @@ runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig;
 -- into an 'IORef' and return canned output.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
-  { uioProcessList = do
+  { uioProcessList = \_sink -> do
       modifyIORef' seen (++ ["ps -o pid=,cmd="])
       pure (Right canned)
-  , uioProcessKill = \pid -> do
+  , uioProcessKill = \_sink pid -> do
       modifyIORef' seen (++ ["kill " <> T.pack (show pid)])
       pure (Right ())
   }

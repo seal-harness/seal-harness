@@ -121,6 +121,31 @@ test('the status bar shows the context use against the window, the token total a
   await expect(page.locator('section.transcript article').last().locator('.msg-meta')).toContainText(/\d+ tokens \(\d+ in, \d+ out\)/)
 })
 
+test('the status bar counts the tool calls that succeeded and failed, and keeps them across a reload', async ({ page }) => {
+  const id = await sessionWithReply(page, `Tool tally ${Date.now()}`)
+  await page.goto(`/sessions/${id}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
+  // The stand-in's `tool:` turn runs HARNESS_LIST (works) and NO_SUCH_TOOL
+  // (fails): one of each, so the counts are 1 and 1 under the Tools label.
+  await box(page).fill('tool: look around')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(page.locator('section.transcript article').last()).toContainText('Tools used', { timeout: 20_000 })
+  const bar = page.locator('.statusbar')
+  await expect(bar.locator('.tally-group')).toContainText('Tools')
+  await expect(bar.locator('.ok.tally')).toHaveText('1')
+  await expect(bar.locator('.bad.tally')).toHaveText('1')
+  await expect(bar.locator('.ok.tally')).toHaveAttribute('aria-label', '1 tool call succeeded')
+  await expect(bar.locator('.bad.tally')).toHaveAttribute('aria-label', '1 tool call failed')
+  // The counts are the session's, not the loaded window's: a reload keeps them.
+  await page.reload()
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await expect(page.locator('.statusbar .tally-group')).toContainText('Tools')
+  await expect(page.locator('.statusbar .ok.tally')).toHaveText('1')
+  await expect(page.locator('.statusbar .bad.tally')).toHaveText('1')
+})
+
 test('the model is changed for the next turns from the message box, and Seal notes it', async ({ page }) => {
   const id = await sessionWithReply(page, `Model change ${Date.now()}`, 'other-model')
   await page.goto(`/sessions/${id}`)

@@ -5,7 +5,6 @@ import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-
 import Seal.Session.Log
 
 spec :: Spec

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { Repo } from '../../core/api/repos'
 import type { SetupStep } from '../../core/api/setup'
 import type { RepoStepState } from '../../core/setup/flow'
@@ -6,7 +6,7 @@ import { RepositoryStep } from './RepositoryStep'
 import { stubMatchMedia, withPorts } from './testing'
 
 beforeEach(stubMatchMedia)
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const repo: Repo = {
   id: 'e2e-readable', url: 'https://github.com/acme/e2e-readable.git', vcsKind: 'github',

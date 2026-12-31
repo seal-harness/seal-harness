@@ -1,13 +1,20 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 module Seal.Providers.RegistrySpec (spec) where
 
-import Data.IORef (IORef, newIORef)
 import Data.Either (isLeft)
 import Data.List (nub)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
+import Data.ByteString qualified as BS
+import Data.CaseInsensitive qualified as CI
+import Data.Text.Encoding qualified as TE
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Network.HTTP.Client (defaultManagerSettings, newManager)
+import Network.HTTP.Types (status200)
+import Network.Wai qualified as Wai
+import Network.Wai.Handler.Warp (testWithApplication)
 import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
 
@@ -15,8 +22,9 @@ import Seal.Config.File (RuntimeConfig (..), ProviderConfig (..), defaultRuntime
 import Seal.Core.Types (ModelId (..), ProviderId (..))
 import Seal.Providers.Anthropic.OAuth (OAuthTokens (..), serializeTokens)
 import Seal.Providers.Class
-  ( CompletionResponse (..), Provider (..), SomeProvider (..)
-  , StopReason (..), Usage (..) )
+  ( CompletionRequest (..), CompletionResponse (..), ContentBlock (..), Message
+  , Provider (..), Role (..), SomeProvider (..), StopReason (..), ToolChoice (..)
+  , Usage (..), pattern Message )
 import Seal.Providers.Registry
   ( KnownProvider (..)
   , completeSome
@@ -24,8 +32,11 @@ import Seal.Providers.Registry
   , configuredCustomProviderNames
   , customProviderNames
   , defaultModelFor
+  , instanceKind
+  , kindLabel
   , knownProviders
   , listSome
+  , resolvedKind
   , parseProvider
   , providerBaseUrlFor
   , providerId
@@ -42,6 +53,36 @@ import Seal.Providers.Ollama (defaultOllamaBaseUrl)
 import Seal.Providers.OpenRouter (defaultOpenRouterBaseUrl)
 import Seal.Security.Secrets (mkBearerToken, mkRefreshToken)
 import Seal.TestHelpers.FakeVault (makeFakeVault, makeLockedVault)
+
+-- | Run a body with a listener on an ephemeral loopback port, recording the
+-- headers of every request it received.
+withListener :: Wai.Application -> (Int -> IORef [Headers] -> IO a) -> IO a
+withListener app body = do
+  seen <- newIORef []
+  testWithApplication (pure (recording seen app)) $ \port -> body port seen
+
+type Headers = [(T.Text, BS.ByteString)]
+
+-- | Every header of every request the listener saw. Names are lowercased the
+-- way the probe spec records them.
+recording :: IORef [Headers] -> Wai.Application -> Wai.Application
+recording seen app req respond = do
+  let hdrs = [(T.toLower (TE.decodeUtf8 (CI.original k)), v)
+             | (k, v) <- Wai.requestHeaders req]
+  modifyIORef' seen (<> [hdrs])
+  app req respond
+
+-- | One answer from the daemon's chat endpoint.
+okChatApp :: Wai.Application
+okChatApp _req respond = respond $
+  Wai.responseLBS status200 []
+    "{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true}"
+
+urlFor :: Int -> T.Text
+urlFor port = "http://127.0.0.1:" <> T.pack (show port)
+
+userMsg :: T.Text -> Message
+userMsg t = Message User [CbText t]
 
 newtype Canned = Canned (Either T.Text CompletionResponse)
 instance Provider Canned where
@@ -70,7 +111,7 @@ ollamaCfg mUrl = defaultRuntimeConfig
   { rcProviders =
       maybe Map.empty
         (\u -> Map.fromList
-          [("ollama", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing })])
+          [("ollama", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing, pcProviderType = Nothing })])
         mUrl
   }
 
@@ -80,7 +121,7 @@ openRouterCfg mUrl = defaultRuntimeConfig
   { rcProviders =
       maybe Map.empty
         (\u -> Map.fromList
-          [("openrouter", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing })])
+          [("openrouter", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing, pcProviderType = Nothing })])
         mUrl
   }
 
@@ -91,7 +132,7 @@ openAICfg mUrl = defaultRuntimeConfig
   { rcProviders =
       maybe Map.empty
         (\u -> Map.fromList
-          [("openai-compatible", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing })])
+          [("openai-compatible", ProviderConfig { pcDefaultModel = Nothing, pcBaseUrl = Just u, pcModels = Nothing, pcProviderType = Nothing })])
         mUrl
   }
 
@@ -100,7 +141,7 @@ customCfg :: T.Text -> Maybe T.Text -> RuntimeConfig
 customCfg name mUrl = defaultRuntimeConfig
   { rcProviders =
       Map.fromList
-        [(name, ProviderConfig { pcDefaultModel = Just "my-model", pcBaseUrl = mUrl, pcModels = Nothing })]
+        [(name, ProviderConfig { pcDefaultModel = Just "my-model", pcBaseUrl = mUrl, pcModels = Nothing, pcProviderType = Nothing })]
   }
 
 spec :: Spec
@@ -372,7 +413,8 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
             { rcProviders = Map.fromList
                 [("openai", ProviderConfig { pcDefaultModel = Nothing
                                            , pcBaseUrl = Just "http://localhost:8000/v1"
-                                           , pcModels = Nothing })] }
+                                           , pcModels = Nothing
+                                           , pcProviderType = Nothing })] }
       r <- resolveProvider (Just vh) mgr cfg OpenAIProvider (ModelId "m") counter
       case r of
         Right _ -> pure ()
@@ -388,7 +430,8 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
             { rcProviders = Map.fromList
                 [("openai", ProviderConfig { pcDefaultModel = Nothing
                                            , pcBaseUrl = Just ""
-                                           , pcModels = Nothing })] }
+                                           , pcModels = Nothing
+                                           , pcProviderType = Nothing })] }
       r <- resolveProvider (Just vh) mgr cfg OpenAIProvider (ModelId "m") counter
       case r of
         Left e  -> e `shouldSatisfy` ("base URL" `T.isInfixOf`)
@@ -405,7 +448,8 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
             { rcProviders = Map.fromList
                 [("ollama-cloud", ProviderConfig { pcDefaultModel = Nothing
                                                  , pcBaseUrl = Just ""
-                                                 , pcModels = Nothing })] }
+                                                 , pcModels = Nothing
+                                                 , pcProviderType = Nothing })] }
       r <- resolveProvider (Just vh) mgr cfg OllamaCloudProvider (ModelId "m") counter
       case r of
         Left e  -> e `shouldSatisfy` ("base URL" `T.isInfixOf`)
@@ -576,7 +620,8 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
             { rcProviders = Map.fromList
                 [ ("ollama", ProviderConfig { pcDefaultModel = Nothing
                                             , pcBaseUrl = Just "https://ollama.com"
-                                            , pcModels = Nothing }) ]
+                                            , pcModels = Nothing
+                                            , pcProviderType = Nothing }) ]
             }
       ps <- configuredProviders (Just vh) cfg
       ps `shouldNotSatisfy` elem OllamaProvider
@@ -587,7 +632,8 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
             { rcProviders = Map.fromList
                 [ ("ollama", ProviderConfig { pcDefaultModel = Nothing
                                             , pcBaseUrl = Just "https://ollama.com"
-                                            , pcModels = Nothing }) ]
+                                            , pcModels = Nothing
+                                            , pcProviderType = Nothing }) ]
             }
       ps <- configuredProviders (Just vh) cfg
       ps `shouldSatisfy` elem OllamaProvider
@@ -670,3 +716,269 @@ spec = describe "Seal.Providers.Registry vocabulary" $ do
         `shouldBe` ModelId "my-model"
       resolveDefaultModelForName defaultRuntimeConfig "local-vllm"
         `shouldBe` defaultModelFor OpenAICompatibleProvider
+
+  describe "instanceKind (design tests 1-4d, 8b) — WU1" $ do
+    -- A custom section whose provider_type is set, else absent.
+    let kindCfg name mType mUrl = defaultRuntimeConfig
+          { rcProviders = Map.fromList
+              [ (name, ProviderConfig { pcDefaultModel = Nothing
+                                      , pcBaseUrl = mUrl
+                                      , pcModels = Nothing
+                                      , pcProviderType = mType }) ] }
+
+    it "1: a built-in name fixes its own kind, whatever provider_type says" $ do
+      instanceKind (kindCfg "ollama" (Just "openai-compatible") Nothing) "ollama"
+        `shouldBe` Right OllamaProvider
+      and [ instanceKind defaultRuntimeConfig (providerLabel p) == Right p
+          | p <- knownProviders ] `shouldBe` True
+
+    it "2: an untyped custom name is an OpenAI-compatible instance" $
+      instanceKind (kindCfg "local-vllm" Nothing (Just "http://localhost:8000/v1")) "local-vllm"
+        `shouldBe` Right OpenAICompatibleProvider
+
+    it "3: provider_type = ollama makes it an Ollama instance" $
+      instanceKind (kindCfg "arrakis-ollama" (Just "ollama") (Just "http://arrakis.local:11434")) "arrakis-ollama"
+        `shouldBe` Right OllamaProvider
+
+    it "4: an unknown provider_type is Left, naming the value, the key and the legal set" $
+      case instanceKind (kindCfg "x" (Just "foo") Nothing) "x" of
+        Right kp -> expectationFailure ("expected Left, got " <> show kp)
+        Left e   -> do
+          e `shouldSatisfy` ("foo" `T.isInfixOf`)
+          e `shouldSatisfy` ("x" `T.isInfixOf`)
+          e `shouldSatisfy` ("ollama" `T.isInfixOf`)
+          e `shouldSatisfy` ("openai-compatible" `T.isInfixOf`)
+
+    it "4b: provider_type = empty string is Left, not absent" $
+      instanceKind (kindCfg "x" (Just "") Nothing) "x" `shouldSatisfy` isLeft
+
+    it "4c: provider_type is compared exactly — wrong case is Left" $
+      instanceKind (kindCfg "x" (Just "Ollama") Nothing) "x" `shouldSatisfy` isLeft
+
+    it "4d: resolvedKind collapses a Left to Nothing" $ do
+      resolvedKind (kindCfg "x" (Just "foo") Nothing) "x" `shouldBe` Nothing
+      resolvedKind (kindCfg "arrakis-ollama" (Just "ollama") Nothing) "arrakis-ollama"
+        `shouldBe` Just OllamaProvider
+
+    it "8b: a section key that fails the name grammar is Left, never a default" $
+      -- my_endpoint is excluded from customProviderNames by the grammar, so a
+      -- raw Map.lookup must not let it fall through to openai-compatible.
+      instanceKind (kindCfg "my_endpoint" (Just "ollama") (Just "http://h:1")) "my_endpoint"
+        `shouldSatisfy` isLeft
+
+    it "kindLabel names the kind, and is unknown for a Left" $ do
+      kindLabel (kindCfg "arrakis-ollama" (Just "ollama") Nothing) "arrakis-ollama"
+        `shouldBe` "ollama"
+      kindLabel (kindCfg "x" (Just "foo") Nothing) "x" `shouldBe` "unknown"
+
+    -- Design §2.4: the kind picks the fallback default model, and a Left
+    -- still returns a ModelId rather than crashing.
+    it "§2.4: an Ollama instance falls back to the Ollama default model" $ do
+      resolveDefaultModelForName (kindCfg "arrakis-ollama" (Just "ollama") Nothing) "arrakis-ollama"
+        `shouldBe` defaultModelFor OllamaProvider
+      resolveDefaultModelForName (kindCfg "local-vllm" Nothing Nothing) "local-vllm"
+        `shouldBe` defaultModelFor OpenAICompatibleProvider
+
+    it "§2.4: a Left (bad provider_type) still returns a ModelId, never a crash" $ do
+      resolveDefaultModelForName (kindCfg "x" (Just "foo") Nothing) "x"
+        `shouldBe` defaultModelFor OpenAICompatibleProvider
+
+    it "§2.4: a configured default model wins over the kind's fallback" $ do
+      let cfg = defaultRuntimeConfig
+            { rcProviders = Map.fromList
+                [ ("arrakis-ollama", ProviderConfig { pcDefaultModel = Just "qwen4"
+                                                    , pcBaseUrl = Nothing
+                                                    , pcModels = Nothing
+                                                    , pcProviderType = Just "ollama" }) ] }
+      resolveDefaultModelForName cfg "arrakis-ollama" `shouldBe` ModelId "qwen4"
+
+  describe "resolveOllamaInstance (design tests 5-9) — WU2" $ do
+    let ollamaInstance name mUrl = defaultRuntimeConfig
+          { rcProviders = Map.fromList
+              [ (name, ProviderConfig { pcDefaultModel = Nothing
+                                      , pcBaseUrl = mUrl
+                                      , pcModels = Nothing
+                                      , pcProviderType = Just "ollama" }) ] }
+        ask mvh mgr cfg name =
+          resolveProviderByName mvh mgr cfg name (ModelId "m") counter
+        completion = CompletionRequest (ModelId "m") Nothing [userMsg "hi"] [] ToolAuto 64
+        authHeaders = map (lookup "authorization")
+
+    it "5: an Ollama instance at a listener with no key resolves and sends no Authorization" $ do
+      withListener okChatApp $ \port seen -> do
+        vh <- makeFakeVault []
+        mgr <- newManager defaultManagerSettings
+        r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" (Just (urlFor port))) "arrakis-ollama"
+        case r of
+          Left e  -> expectationFailure ("expected Right, got Left: " <> show e)
+          Right p -> do
+            _ <- completeSome p completion
+            hs <- readIORef seen
+            -- The request did reach the listener: without this the "no
+            -- Authorization" assertion below would pass on an empty list.
+            length hs `shouldSatisfy` (> 0)
+            authHeaders hs `shouldSatisfy` all (== Nothing)
+
+    it "6: an Ollama instance with no base_url is Left and no request is made" $ do
+      withListener okChatApp $ \_port seen -> do
+        vh <- makeFakeVault []
+        mgr <- newManager defaultManagerSettings
+        r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" Nothing) "arrakis-ollama"
+        case r of
+          Right _ -> expectationFailure "expected Left when no base_url is set"
+          Left e  -> e `shouldSatisfy` ("address" `T.isInfixOf`)
+        hs <- readIORef seen
+        hs `shouldBe` []
+
+    it "6b: a stored key IS sent for a non-cloud instance (Bearer)" $ do
+      withListener okChatApp $ \port seen -> do
+        vh <- makeFakeVault [("PROVIDER_APIKEY_ARRAKIS_OLLAMA", "sk-inst")]
+        mgr <- newManager defaultManagerSettings
+        r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" (Just (urlFor port))) "arrakis-ollama"
+        case r of
+          Left e  -> expectationFailure ("expected Right, got Left: " <> show e)
+          Right p -> do
+            _ <- completeSome p completion
+            hs <- readIORef seen
+            authHeaders hs `shouldSatisfy` elem (Just "Bearer sk-inst")
+
+    it "6d: a cloud host with no usable key is Left" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault []
+      r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" (Just "https://ollama.com")) "arrakis-ollama"
+      case r of
+        Right _ -> expectationFailure "expected Left for a cloud host with no key"
+        Left e  -> e `shouldSatisfy` ("key" `T.isInfixOf`)
+
+    it "6e: a locked vault on a non-cloud address resolves keyless" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeLockedVault
+      r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" (Just "http://127.0.0.1:11434")) "arrakis-ollama"
+      case r of
+        Right _ -> pure ()
+        Left e  -> expectationFailure ("expected Right (keyless), got Left: " <> show e)
+
+    it "8: an Ollama instance reads its OWN vault key, not OLLAMA_API_KEY" $ do
+      withListener okChatApp $ \port seen -> do
+        vh <- makeFakeVault [("OLLAMA_API_KEY", "k-builtin")]
+        mgr <- newManager defaultManagerSettings
+        r <- ask (Just vh) mgr (ollamaInstance "arrakis-ollama" (Just (urlFor port))) "arrakis-ollama"
+        case r of
+          Left e  -> expectationFailure ("expected Right, got Left: " <> show e)
+          Right p -> do
+            _ <- completeSome p completion
+            hs <- readIORef seen
+            length hs `shouldSatisfy` (> 0)
+            authHeaders hs `shouldSatisfy` all (== Nothing)
+
+    -- The DISCRIMINATING form: an EMPTY vault at a host whose name merely
+    -- contains "ollama.com". A hostKindFor (exact host) impl resolves keyless
+    -- -> Right; an ollamaNeedsKey (substring) impl reads it as cloud -> Left
+    -- "needs an API key". With a key seeded, both impls return Right and the
+    -- test could not tell them apart.
+    it "8c: the cloud test is exact host — ollama.com.attacker.tld is NOT cloud" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault []
+      r <- ask (Just vh) mgr
+             (ollamaInstance "arrakis-ollama" (Just "http://ollama.com.attacker.tld:11434"))
+             "arrakis-ollama"
+      case r of
+        Right _ -> pure ()
+        Left e  -> expectationFailure
+          ("expected Right (keyless: the host is not cloud), got Left: " <> show e)
+
+    it "8c (guard): an evil.tld/ollama.com path is NOT cloud either" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault []
+      r <- ask (Just vh) mgr
+             (ollamaInstance "arrakis-ollama" (Just "http://evil.tld/ollama.com:11434"))
+             "arrakis-ollama"
+      case r of
+        Right _ -> pure ()
+        Left e  -> expectationFailure
+          ("expected Right (keyless: the host is not cloud), got Left: " <> show e)
+
+    it "6c: a cloud host with a stored key resolves (the (True, Right) branch)" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault [("PROVIDER_APIKEY_ARRAKIS_OLLAMA", "sk-cloud")]
+      r <- ask (Just vh) mgr
+             (ollamaInstance "arrakis-ollama" (Just "https://ollama.com"))
+             "arrakis-ollama"
+      case r of
+        Right _ -> pure ()
+        Left e  -> expectationFailure
+          ("expected Right with a stored key at a cloud host, got Left: " <> show e)
+
+    it "9: an Ollama instance with a base URL and no key IS configured" $ do
+      vh <- makeFakeVault []
+      withKey <- configuredCustomProviderNames (Just vh)
+        (ollamaInstance "arrakis-ollama" (Just "http://arrakis.local:11434"))
+      withKey `shouldBe` ["arrakis-ollama"]
+
+    it "9: an Ollama instance with no base URL is NOT configured" $ do
+      vh <- makeFakeVault []
+      none <- configuredCustomProviderNames (Just vh)
+        (ollamaInstance "arrakis-ollama" Nothing)
+      none `shouldBe` []
+
+    -- The vault is seeded so the assertion discriminates: were the Left kind
+    -- to fall through to the generic path, that path has BOTH a key and a base
+    -- URL and would report ["x"]. Only the Left branch returns [].
+    it "9: a Left kind is never configured" $ do
+      vh <- makeFakeVault [("PROVIDER_APIKEY_X", "sk-x")]
+      let bad = defaultRuntimeConfig
+            { rcProviders = Map.fromList
+                [ ("x", ProviderConfig { pcDefaultModel = Nothing
+                                       , pcBaseUrl = Just "http://h:1"
+                                       , pcModels = Nothing
+                                       , pcProviderType = Just "foo" }) ] }
+      none <- configuredCustomProviderNames (Just vh) bad
+      none `shouldBe` []
+
+    -- §4.1 / §8: resolveProviderByName's Left dispatch is the ONLY thing that
+    -- refuses a bad provider_type on a chat turn. The vault is seeded and a
+    -- base URL is set, so a Left that fell through to the generic
+    -- OpenAI-compatible path would resolve Right -- this pin fails on the
+    -- Right/Left answer, not on the message wording.
+    it "§4.1: a Left kind is refused by resolveProviderByName (never the generic path)" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault [("PROVIDER_APIKEY_X", "sk-x")]
+      let bad = defaultRuntimeConfig
+            { rcProviders = Map.fromList
+                [ ("x", ProviderConfig { pcDefaultModel = Nothing
+                                       , pcBaseUrl = Just "http://127.0.0.1:11434"
+                                       , pcModels = Nothing
+                                       , pcProviderType = Just "foo" }) ] }
+      r <- ask (Just vh) mgr bad "x"
+      case r of
+        Right _ -> expectationFailure "expected Left for a bad provider_type, got Right"
+        Left e  -> do
+          e `shouldSatisfy` ("foo" `T.isInfixOf`)
+          e `shouldSatisfy` ("provider_type" `T.isInfixOf`)
+
+    -- Design test 7 (guard, Constraint 6): an OpenAI-compatible instance is
+    -- UNCHANGED -- it still requires a key. Discriminates: a dispatch that
+    -- sent every custom name to resolveOllamaInstance would resolve this
+    -- keyless (address present, no key, loopback host) and return Right.
+    it "7: a custom OpenAI-compatible instance still requires a key" $ do
+      mgr <- newManager defaultManagerSettings
+      vh <- makeFakeVault []
+      r <- ask (Just vh) mgr
+             (customCfg "local-vllm" (Just "http://localhost:8000/v1"))
+             "local-vllm"
+      case r of
+        Right _ -> expectationFailure "expected Left (no key) for a generic instance"
+        -- The generic path's own refusal, verbatim shape: named, actionable.
+        Left e  -> e `shouldSatisfy` ("no credential for local-vllm" `T.isInfixOf`)
+
+    -- 6e, the second half: NO vault handle at all on a non-cloud address is
+    -- also keyless, not an error.
+    it "6e: no vault handle at all on a non-cloud address resolves keyless" $ do
+      mgr <- newManager defaultManagerSettings
+      r <- ask Nothing mgr
+             (ollamaInstance "arrakis-ollama" (Just "http://127.0.0.1:11434"))
+             "arrakis-ollama"
+      case r of
+        Right _ -> pure ()
+        Left e  -> expectationFailure
+          ("expected Right (keyless, no vault), got Left: " <> show e)

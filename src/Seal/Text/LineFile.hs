@@ -12,6 +12,7 @@ module Seal.Text.LineFile
   , maxReadChars
   , windowLines
   , readLineWindow
+  , readLineWindowFile
   , renderWindow
   , maxScanBytes
   ) where
@@ -93,7 +94,13 @@ maxScanBytes = 131072   -- 128 KiB
 --      window (O(window) memory).
 readLineWindow :: PageParams -> Int -> Maybe Int -> Int -> SafePath -> IO LineWindow
 readLineWindow params offset mLimit scanBytes safe =
-  withFile (getSafePath safe) ReadMode $ \h -> do
+  readLineWindowFile params offset mLimit scanBytes (getSafePath safe)
+
+-- | Like 'readLineWindow' but for an already-resolved harness-side path
+-- (used by trusted log readers that cannot express the path as a SafePath).
+readLineWindowFile :: PageParams -> Int -> Maybe Int -> Int -> FilePath -> IO LineWindow
+readLineWindowFile params offset mLimit scanBytes path =
+  withFile path ReadMode $ \h -> do
     (total, truncated) <- countLines h scanBytes
     hSeek h AbsoluteSeek 0
     let size  = windowSize params total mLimit

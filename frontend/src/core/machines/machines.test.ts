@@ -1,7 +1,7 @@
 import { createFakePorts } from '../connection/fakePorts'
 import type { HttpRequest, HttpResponse } from '../ports'
 import {
-  createMachinesPage, emptyMachineForm, withLocalDefault, formOfMachine, machineChanged, machineFieldsProblem, machineNameProblem, machinePatch, newMachineBody, newMachineProblem,
+  createMachinesPage, emptyMachineForm, type MachineForm, withLocalDefault, formOfMachine, machineChanged, machineFieldsProblem, machineNameProblem, machinePatch, newMachineBody, newMachineProblem,
 } from './machines'
 
 const tick = () => new Promise((done) => setTimeout(done))
@@ -10,7 +10,10 @@ const wire = (name: string, more: Record<string, unknown> = {}) => ({
   name, host: `${name}.example.test`, user: 'seal', port: 22, workspace: '/srv/seal', is_default: false, is_local: false, selectable: true, reason: null, summary: `${name}.example.test · seal`, ...more,
 })
 const local = { name: 'local', host: null, user: null, port: null, workspace: null, is_default: true, is_local: true, selectable: true, reason: null, summary: 'this machine' }
-const detail = (name: string, more: Record<string, unknown> = {}) => ({ name, host: `${name}.example.test`, user: 'seal', port: 22, workspace: '/srv/seal', is_default: false, is_local: false, ...more })
+const detail = (name: string, more: Record<string, unknown> = {}) => ({
+  name, host: `${name}.example.test`, user: 'seal', port: 22, workspace: '/srv/seal',
+  is_default: false, is_local: false, auth: null, key_algorithm: null, password_set: false, key_seal_owned: false, ...more,
+})
 
 it('a new name follows the rules Seal applies, and is not one already used', () => {
   expect(machineNameProblem('', [])).toBe('Add a name.')
@@ -37,17 +40,66 @@ it('host, user and workspace are needed; the port is empty or 1 to 65535', () =>
 })
 
 it('an empty port is left out: 22 for a new machine, the stored port for a change', () => {
-  const f = { name: ' b ', host: ' h ', user: 'u', port: '', workspace: '/w' }
-  expect(newMachineBody(f)).toEqual({ name: 'b', host: 'h', user: 'u', workspace: '/w' })
-  expect(newMachineBody({ ...f, port: '2222' })).toEqual({ name: 'b', host: 'h', user: 'u', port: 2222, workspace: '/w' })
-  expect(machinePatch(f)).toEqual({ host: 'h', user: 'u', workspace: '/w' })
+  const f = { name: ' b ', host: ' h ', user: 'u', port: '', workspace: '/w', key: '' } as MachineForm
+  expect(newMachineBody(f)).toEqual({ name: 'b', host: 'h', user: 'u', workspace: '/w', auth: 'key' })
+  expect(newMachineBody({ ...f, port: '2222' })).toEqual({ name: 'b', host: 'h', user: 'u', port: 2222, workspace: '/w', auth: 'key' })
+  expect(machinePatch(f)).toEqual({ host: 'h', user: 'u', workspace: '/w', auth: 'key' })
   expect(JSON.stringify(machinePatch(f))).not.toContain('port')
-  expect(machinePatch({ ...f, port: '2222' })).toEqual({ host: 'h', user: 'u', port: 2222, workspace: '/w' })
+  expect(machinePatch({ ...f, port: '2222' })).toEqual({ host: 'h', user: 'u', port: 2222, workspace: '/w', auth: 'key' })
+})
+
+it('asking Seal to make a key survives the body builders, for a new machine and a change', () => {
+  // The regression this guards: "generate" used to be expressed as an empty `key`
+  // string, which both body builders drop as "nothing set". Pressing Make a key
+  // therefore sent no key field at all and Seal made nothing — silently.
+  const f = { name: 'b', host: 'h', user: 'u', port: '', workspace: '/w', key: '' } as MachineForm
+  expect(newMachineBody(f)).not.toHaveProperty('key')
+  expect(machinePatch(f)).not.toHaveProperty('key')
+
+  const asking = { ...f, auth: 'generate' as const }
+  expect(newMachineBody(asking)).toMatchObject({ auth: 'generate' })
+  expect(newMachineBody(asking)).not.toHaveProperty('key')
+  const pending = { ...asking, pendingKey: { token: 'a'.repeat(32), publicKey: 'ssh-ed25519 AAA' } }
+  expect(newMachineBody(pending)).toMatchObject({ auth: 'generate', pending_key: 'a'.repeat(32) })
+  expect(machinePatch(pending)).toMatchObject({ auth: 'generate', pending_key: 'a'.repeat(32) })
+  // And the port is still omitted, so the two behaviours stay independent.
+  expect(newMachineBody(asking)).not.toHaveProperty('port')
+})
+
+it('a passphrase answer is sent as typed once or as a stored secret name', () => {
+  const f = { ...emptyMachineForm(), name: 'b', host: 'h', user: 'u', workspace: '/w', key: '/k' }
+  const typed = machinePatch({ ...f, keyPassphrase: { kind: 'passphrase', value: 'hunter2' } })
+  expect(typed).toMatchObject({ key_passphrase: 'hunter2' })
+  expect(typed).not.toHaveProperty('key_passphrase_secret')
+  const stored = machinePatch({ ...f, keyPassphrase: { kind: 'secret', name: 'MY_PASS' } })
+  expect(stored).toMatchObject({ key_passphrase_secret: 'MY_PASS' })
+  expect(stored).not.toHaveProperty('key_passphrase')
+})
+
+it('Use no key sends the explicit clear spelling, and only that', () => {
+  const f = { ...emptyMachineForm(), name: 'b', host: 'h', user: 'u', workspace: '/w', auth: 'key' as const, key: '', clearKey: true }
+  expect(machinePatch(f)).toMatchObject({ auth: 'none' })
+  expect(machinePatch({ ...f, clearKey: false })).not.toHaveProperty('password')
+  expect(machinePatch({ ...f, clearKey: false })).toMatchObject({ auth: 'key' })
+})
+
+it('a named key file is sent as given, and clears any generate request', () => {
+  const f = { name: 'b', host: 'h', user: 'u', port: '', workspace: '/w', key: '  /home/me/.ssh/id  ' } as MachineForm
+  expect(machinePatch(f)).toHaveProperty('key', '/home/me/.ssh/id')
+  expect(newMachineBody(f)).toHaveProperty('key', '/home/me/.ssh/id')
+  // Typing a path wins over a stale generate flag.
+  expect(machinePatch({ ...f, auth: 'key' })).toHaveProperty('key', '/home/me/.ssh/id')
+})
+
+it('asking for a key counts as a change, and reverting is not', () => {
+  const d = { name: 'b', host: 'h', user: 'u', port: 22, workspace: '/w', isDefault: false, isLocal: false, key: null, keyPublic: null, auth: null, keyAlgorithm: null, passwordSet: false, keySealOwned: false, os: null }
+  expect(machineChanged(d, { ...formOfMachine(d), auth: 'generate', pendingKey: { token: 't', publicKey: 'p' } })).toBe(true)
+  expect(machineChanged(d, formOfMachine(d))).toBe(false)
 })
 
 it('a form is changed only when it says something other than what is stored', () => {
-  const d = { name: 'b', host: 'h', user: 'u', port: 22, workspace: '/w', isDefault: false, isLocal: false }
-  expect(formOfMachine(d)).toEqual({ name: 'b', host: 'h', user: 'u', port: '22', workspace: '/w' })
+  const d = { name: 'b', host: 'h', user: 'u', port: 22, workspace: '/w', isDefault: false, isLocal: false, key: null, keyPublic: null, auth: null, keyAlgorithm: null, passwordSet: false, keySealOwned: false, os: null }
+  expect(formOfMachine(d)).toMatchObject({ name: 'b', host: 'h', user: 'u', port: '22', workspace: '/w', key: '', auth: 'key' })
   expect(machineChanged(d, formOfMachine(d))).toBe(false)
   expect(machineChanged(d, { ...formOfMachine(d), port: '' })).toBe(false)
   expect(machineChanged({ ...d, port: 2222 }, { ...formOfMachine(d), port: '' })).toBe(false)
@@ -85,7 +137,7 @@ it('adds a machine, opens it, and loads the list again; a bad name is never sent
   const g = gateway()
   const page = createMachinesPage(g.fake.ports)
   await tick()
-  const f = { name: 'zeta', host: 'h', user: 'u', port: '', workspace: '/w' }
+  const f = { name: 'zeta', host: 'h', user: 'u', port: '', workspace: '/w', key: '' } as MachineForm
   expect(await page.create(f)).toMatchObject({ ok: false, error: { kind: 'refused', message: 'A machine called zeta already exists.' } })
   expect(g.reqs.filter((r) => r.method === 'POST')).toEqual([])
   g.answerWith((req) => {
@@ -95,7 +147,7 @@ it('adds a machine, opens it, and loads the list again; a bad name is never sent
   })
   const made = await page.create({ ...f, name: 'beta', port: '2222' })
   expect(made.ok).toBe(true)
-  expect(g.reqs.find((r) => r.method === 'POST')).toMatchObject({ path: '/api/machines', body: { name: 'beta', host: 'h', user: 'u', port: 2222, workspace: '/w' } })
+  expect(g.reqs.find((r) => r.method === 'POST')).toMatchObject({ path: '/api/machines', body: { name: 'beta', host: 'h', user: 'u', port: 2222, workspace: '/w', auth: 'key' } })
   expect(page.selection.get()).toEqual({ kind: 'item', id: 'beta' })
   expect((page.list.get().data ?? []).map((m) => m.name)).toContain('beta')
 })
@@ -106,7 +158,7 @@ it("shows Seal's reason when it refuses, and changes nothing", async () => {
   await tick()
   g.answerWith((req) => (req.method === 'PUT' ? { status: 400, body: { error: 'host "localhost" is this machine' } } : null))
   const before = page.list.get()
-  const r = await page.save('zeta', { name: 'zeta', host: 'localhost', user: 'u', port: '22', workspace: '/w' })
+  const r = await page.save('zeta', { name: 'zeta', host: 'localhost', user: 'u', port: '22', workspace: '/w', key: '' } as MachineForm)
   expect(r).toMatchObject({ ok: false, error: { kind: 'refused', message: 'host "localhost" is this machine' } })
   expect(page.list.get()).toBe(before)
 })
@@ -116,8 +168,8 @@ it('saves a change, deletes, and makes a machine the default, each by its own ro
   const page = createMachinesPage(g.fake.ports)
   await tick()
   g.answerWith((req) => (req.method === 'PUT' && req.path === '/api/machines/zeta' ? { status: 200, body: detail('zeta', { user: 'v' }) } : null))
-  expect(await page.save('zeta', { name: 'zeta', host: 'zeta.example.test', user: 'v', port: '', workspace: '/srv/seal' })).toMatchObject({ ok: true, value: { user: 'v' } })
-  expect(g.reqs.find((r) => r.method === 'PUT')).toMatchObject({ method: 'PUT', path: '/api/machines/zeta', body: { host: 'zeta.example.test', user: 'v', workspace: '/srv/seal' } })
+  expect(await page.save('zeta', { name: 'zeta', host: 'zeta.example.test', user: 'v', port: '', workspace: '/srv/seal', key: '' } as MachineForm)).toMatchObject({ ok: true, value: { user: 'v' } })
+  expect(g.reqs.find((r) => r.method === 'PUT')).toMatchObject({ method: 'PUT', path: '/api/machines/zeta', body: { host: 'zeta.example.test', user: 'v', workspace: '/srv/seal', auth: 'key' } })
   page.selection.choose({ kind: 'item', id: 'zeta' })
   g.answerWith((req) => (req.method === 'DELETE' ? { status: 204, body: null } : null))
   expect((await page.remove('zeta')).ok).toBe(true)

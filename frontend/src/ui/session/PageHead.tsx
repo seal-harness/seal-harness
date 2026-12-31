@@ -2,20 +2,19 @@ import { useEffect, useRef, useState, type Ref } from 'react'
 import { createAction } from '../../core/actions/runner'
 import { setDescription } from '../../core/api/sessions'
 import { startedText } from '../../core/sessions/list'
-import type { ArchiveState } from '../../core/sessions/archive'
 import { stopTurn, type SessionStatus } from '../../core/sessions/status'
 import { titleChange } from '../../core/sessions/title'
 import { clockTime } from '../../core/transcript/messages'
 import type { Detail } from '../../core/transcript/detail'
+import type { Tally } from '../../core/subagents/panel'
+import { AgentTally } from './AgentTally'
 import { sessionTitle, type OpenTab, type SessionInfo } from '../../core/wire/session'
 import { ChatAddress } from '../harness/ChatAddress'
 import { usePorts, useStore } from '../bind/core'
 import { copyText } from '../platform/clipboard'
-import { archiveProblem } from './ArchivedNotice'
 import { Question } from '../kit/icons'
 import { DetailControl } from './DetailControl'
 import { ForkedFrom } from './ForkedFrom'
-import { StopArchiveDialog } from './StopArchiveDialog'
 
 const Warn = () => <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5 L15 14 H1 Z" /></svg>
 const Cross = () => (
@@ -24,8 +23,17 @@ const Cross = () => (
 
 export type FilesToggle = { open: boolean; panelId: string; buttonRef: Ref<HTMLButtonElement>; toggle(): void }
 
-/** Whether the session is archived, and the way to archive it. */
-export type ArchiveControl = { archived: boolean; state: ArchiveState; archive(): void }
+/**
+ * The Sub-agents control: whether its panel is open, and the three counters.
+ *
+ * Absent — not drawn disabled or empty — when the session started no agents,
+ * which `tally` decides: every counter zero and no unknown rows draws nothing.
+ * The button sits immediately before Files.
+ */
+export type AgentsToggle = FilesToggle & { tally: Tally }
+
+/** Whether the Sub-agents button is drawn at all: any counter, or an unknown row. */
+const drawn = (t: Tally): boolean => t.running + t.done + t.failed + t.unknown > 0
 
 /**
  * The session's title. Its pencil edits the title the person gives it:
@@ -97,9 +105,7 @@ function CopyId({ sessionId }: { sessionId: string }) {
   )
 }
 
-const Ring = () => <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="5" cy="5" r="4" /></svg>
-
-export function PageHead({ sessionId, session, original, status, offlineSince = null, onStopped, files, archive, tab, detail }: {
+export function PageHead({ sessionId, session, original, status, offlineSince = null, onStopped, files, agents, tab, detail }: {
   sessionId: string
   session: SessionInfo | undefined
   /** The tab the session is in, if any: a chat channel reaches it by its character. */
@@ -111,8 +117,8 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
   offlineSince?: string | null
   onStopped: (turnId: string | null) => void
   files: FilesToggle
-  archive: ArchiveControl
-  /** How much of the transcript to show. A view setting, so it is offered here and used even in an archived session. */
+  agents: AgentsToggle
+  /** How much of the transcript to show. A view setting, so it is offered here. */
   detail: Detail
 }) {
   const ports = usePorts()
@@ -122,19 +128,11 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
     return r
   }))
   const stopping = useStore(stop)
-  const [asking, setAsking] = useState(false)
-  const archiveButton = useRef<HTMLButtonElement>(null)
-  const closeDialog = () => { setAsking(false); archiveButton.current?.focus() }
-  // Archived only once Seal took the Stop.
-  const stopThenArchive = async () => { if ((await stop.start(undefined)).phase === 'done') archive.archive() }
   const { state, waiting } = status
-  const archiving = archive.state.phase === 'pending' && archive.state.to
-  const problem = archiveProblem(archive.state)
   const lastSeen = offlineSince ? ` when last seen, ${clockTime(offlineSince)}` : ''
   const running = state.s === 'working' || state.s === 'stopping'
   const pill =
-    archive.archived ? <span className="pill"><Ring />Archived</span>
-    : offlineSince && (running || waiting > 0) ? <span className="pill pill-warn"><Warn />{waiting > 0 ? 'Waiting for you' : state.s === 'stopping' ? 'Stopping' : 'Working'}{lastSeen}</span>
+    offlineSince && (running || waiting > 0) ? <span className="pill pill-warn"><Warn />{waiting > 0 ? 'Waiting for you' : state.s === 'stopping' ? 'Stopping' : 'Working'}{lastSeen}</span>
     : state.s === 'stopping' ? <span className="pill pill-warn"><Warn />Stopping</span>
     : waiting > 0 ? <span className="pill pill-acc"><Question />Waiting for you</span>
     : state.s === 'working' ? <span className="pill pill-acc"><span className="spin" style={{ width: 12, height: 12 }} />Working</span>
@@ -157,6 +155,21 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
           <span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />Stopping…
         </button>
       )}
+      {drawn(agents.tally)
+        ? (
+            <button
+              ref={agents.buttonRef}
+              type="button"
+              className={['btn btn-sm', files.open ? 'push' : '', agents.open ? 'is-current' : ''].filter(Boolean).join(' ')}
+              aria-expanded={agents.open}
+              aria-controls={agents.open ? agents.panelId : undefined}
+              onClick={agents.toggle}
+            >
+              Sub-agents
+              <AgentTally counts={agents.tally} />
+            </button>
+          )
+        : null}
       <button
         ref={files.buttonRef}
         type="button"
@@ -168,23 +181,8 @@ export function PageHead({ sessionId, session, original, status, offlineSince = 
         Files{files.open ? <span className="t-meta" aria-hidden="true">open</span> : null}
       </button>
       <CopyId sessionId={sessionId} />
-      {!archive.archived && (
-        <button ref={archiveButton} type="button" className="btn btn-sm" disabled={archiving} onClick={() => (state.s === 'working' ? setAsking(true) : archive.archive())}>
-          {archiving && <span className="spin" aria-hidden="true" style={{ width: 12, height: 12 }} />}
-          {archiving ? 'Archiving…' : 'Archive'}
-        </button>
-      )}
-      {problem && <span className="t-meta bad" role="status">{problem}</span>}
       {(stopping.phase === 'refused' || stopping.phase === 'failed' || stopping.phase === 'unknown') && (
         <span className="t-meta bad" role="status">{stopping.error.message}</span>
-      )}
-      {asking && (
-        <StopArchiveDialog
-          title={session ? sessionTitle(session) : 'This session'}
-          onCancel={closeDialog}
-          onStop={() => { closeDialog(); void stop.start(undefined) }}
-          onStopAndArchive={() => { closeDialog(); void stopThenArchive() }}
-        />
       )}
     </div>
   )

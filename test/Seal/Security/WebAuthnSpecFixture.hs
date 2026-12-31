@@ -12,7 +12,6 @@ module Seal.Security.WebAuthnSpecFixture
   , loadFixture
   , fixtureSignature
   , fixturePublicKey
-  , fixtureCredentialId
   ) where
 
 import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.:))
@@ -80,6 +79,3 @@ fixtureSignature = fxSignature loadFixture
 
 fixturePublicKey :: CosePublicKey
 fixturePublicKey = CosePublicKey (fxPublicKey loadFixture)
-
-fixtureCredentialId :: ByteString
-fixtureCredentialId = fxCredentialId loadFixture
