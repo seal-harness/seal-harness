@@ -611,6 +611,7 @@ recorder :: IORef [[(String, String)]] -> RemoteRunner
 recorder seen = RemoteRunner
   { runRemote      = \mSink argv -> runRemoteEnv (recorder seen) mSink [] argv
   , runRemoteStdin = \_sink _argv _stdin -> pure (Right "ok")
+  , runRemoteStdinEnv = \_sink _env _argv _stdin -> pure (Right "ok")
   , runRemoteStream = \_argv _act -> pure (Left ExecRemoteUnreachable)
   , runRemoteEnv   = \_sink env _argv -> modifyIORef' seen (env :) >> pure (Right "ok")
   , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)
@@ -621,6 +622,7 @@ stdinRecorder :: IORef [ByteString] -> RemoteRunner
 stdinRecorder payloads = RemoteRunner
   { runRemote      = \_sink _argv -> pure (Right "ok")
   , runRemoteStdin = \_sink _argv bytes -> modifyIORef' payloads (bytes :) >> pure (Right "ok")
+  , runRemoteStdinEnv = \_sink _env _argv bytes -> modifyIORef' payloads (bytes :) >> pure (Right "ok")
   , runRemoteStream = \_argv _act -> pure (Left ExecRemoteUnreachable)
   , runRemoteEnv   = \_sink _env _argv -> pure (Right "ok")
   , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)
@@ -631,6 +633,7 @@ argvRecorder :: IORef [[String]] -> RemoteRunner
 argvRecorder seen = RemoteRunner
   { runRemote      = \_sink argv -> modifyIORef' seen (argv :) >> pure (Right "ok")
   , runRemoteStdin = \_sink _argv _stdin -> pure (Right "ok")
+  , runRemoteStdinEnv = \_sink _env _argv _stdin -> pure (Right "ok")
   , runRemoteStream = \_argv _act -> pure (Left ExecRemoteUnreachable)
   , runRemoteEnv   = \_sink _env argv -> modifyIORef' seen (argv :) >> pure (Right "ok")
   , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)
@@ -647,6 +650,7 @@ stdinArgvRecorder :: IORef [[String]] -> RemoteRunner
 stdinArgvRecorder seen = RemoteRunner
   { runRemote      = \_sink _argv -> pure (Right "ok")
   , runRemoteStdin = \_sink argv _stdin -> modifyIORef' seen (argv :) >> pure (Right "ok")
+  , runRemoteStdinEnv = \_sink _env argv _stdin -> modifyIORef' seen (argv :) >> pure (Right "ok")
   , runRemoteStream = \_argv _act -> pure (Left ExecRemoteUnreachable)
   , runRemoteEnv   = \_sink _env _argv -> pure (Right "ok")
   , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)

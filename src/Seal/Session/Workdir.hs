@@ -748,7 +748,10 @@ armRunner paths secret runner = do
   pure runner
     { runRemote      = \mSink argv ->
         runRemoteEnv runner mSink (withOverrides []) (allowAskpass argv)
-    , runRemoteStdin = runRemoteStdin runner
+    , runRemoteStdin = \mSink argv stdinBytes ->
+        runRemoteStdinEnv runner mSink (withOverrides []) (allowAskpass argv) stdinBytes
+    , runRemoteStdinEnv = \mSink extra argv stdinBytes ->
+        runRemoteStdinEnv runner mSink (withOverrides extra) (allowAskpass argv) stdinBytes
     , runRemoteEnv   = \mSink extra argv ->
         runRemoteEnv runner mSink (withOverrides extra) (allowAskpass argv)
     , runRemoteBytes = runRemoteBytes runner
