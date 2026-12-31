@@ -24,7 +24,7 @@ import Seal.Gateway.Stream (gatewayFeatures)
 import Seal.Gateway.Types.Stream (ChangedArea (..), changedFrameType)
 import Seal.Git.Repo (ensureConfigRepo)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
-import Seal.Cron.Types (CronJob (..), mkCronJobId)
+import Seal.Cron.Types (CronJob (..), mkCronJobId, jobPrompt)
 import Seal.Core.TurnEngine (buildSessionRegistry)
 import Seal.Agent.VccCompaction (defaultVccConfig)
 import Seal.ISA.Ops.Session (SessionSendDeps (..))
@@ -232,7 +232,7 @@ staleSaveSpec = describe "stale saves" $ do
         st `shouldBe` 409
         bodyCode b `shouldBe` Just "stale_version"
         textAt "prompt" (detailsOf b) `shouldBe` Just "summarize"
-        fmap cjPrompt <$> csRead store cid `shouldReturn` Just "summarize"
+        fmap jobPrompt <$> csRead store cid `shouldReturn` Just "summarize"
 
     it "a schedule saved without a version is saved as before" $
       withSchedule $ \app store jid _ -> do
@@ -240,7 +240,7 @@ staleSaveSpec = describe "stale saves" $ do
         _ <- csModify store cid (\j -> j { cjRunCount = cjRunCount j + 1 })
         (st, _) <- putJob app jid [ "prompt" .= ("mine" :: T.Text) ]
         st `shouldBe` 200
-        fmap cjPrompt <$> csRead store cid `shouldReturn` Just "mine"
+        fmap jobPrompt <$> csRead store cid `shouldReturn` Just "mine"
 
 -- | The tools an agent can be given: the names the model is offered, from
 -- the registry every session builds.

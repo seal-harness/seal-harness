@@ -157,6 +157,8 @@ fireJob scheduler now job = do
         , crEndedAt = Nothing
         , crStatus = CrPending
         , crError = Nothing
+        , crOutput = Nothing
+        , crOutputChars = Nothing
         }
   -- Persist the run BEFORE firing. The dispatcher's ACK-before-execute
   -- principle applies here for the same reason: a completion callback can

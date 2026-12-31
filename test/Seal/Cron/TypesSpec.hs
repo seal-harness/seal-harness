@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Seal.Cron.TypesSpec (spec) where
 
-import Data.Aeson (decode, encode, object, (.=))
+import Data.Aeson (Value (..), decode, encode, object, (.=))
+import Data.Aeson.KeyMap qualified as KM
 import Data.Char (isAsciiLower, isDigit)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -227,6 +228,132 @@ spec = do
           cjModel back `shouldBe` Nothing
           cjAgentDefId back `shouldBe` Nothing
 
+    -- ---- CronTask / CronProgram (a schedule that runs a program) ----
+
+  describe "CronTask / CronProgram" $ do
+    it "a message job round-trips as CtMessage with its prompt" $ do
+      case decode (encode sampleJob) :: Maybe CronJob of
+        Nothing -> expectationFailure "message job did not decode"
+        Just back -> cjTask back `shouldBe` CtMessage "do things"
+
+    it "a program job round-trips whole" $ do
+      case decode (encode programJob) :: Maybe CronJob of
+        Nothing -> expectationFailure "program job did not decode"
+        Just back -> cjTask back `shouldBe` cjTask programJob
+
+    it "a message job is written with kind=message, prompt and the four program keys" $ do
+      case decode (encode sampleJob) :: Maybe Value of
+        Nothing -> expectationFailure "message job did not encode"
+        Just (Object o) -> do
+          KM.lookup "kind" o `shouldBe` Just (String "message")
+          KM.lookup "prompt" o `shouldBe` Just (String "do things")
+          KM.member "program" o `shouldBe` True
+          KM.member "args" o `shouldBe` True
+          KM.member "workdir" o `shouldBe` True
+          KM.member "message_after" o `shouldBe` True
+        Just other -> expectationFailure ("expected an object, got " <> show other)
+
+    it "a pre-change job file (no kind, prompt present) decodes as CtMessage" $ do
+      let legacy = object
+            [ "id" .= ("legacy-job" :: Text)
+            , "name" .= ("Legacy" :: Text)
+            , "schedule" .= ("0 9 * * *" :: Text)
+            , "prompt" .= ("do things" :: Text)
+            , "enabled" .= False
+            , "one_shot" .= False
+            , "created_at" .= sampleTime
+            , "updated_at" .= sampleTime
+            , "run_count" .= (0 :: Int)
+            ]
+      case decode (encode legacy) :: Maybe CronJob of
+        Nothing -> expectationFailure "legacy job did not decode"
+        Just back -> cjTask back `shouldBe` CtMessage "do things"
+
+    it "decodes kind=program from a flat object" $ do
+      let v = object
+            [ "id" .= ("prog" :: Text)
+            , "name" .= ("Prog" :: Text)
+            , "schedule" .= ("* * * * *" :: Text)
+            , "kind" .= ("program" :: Text)
+            , "prompt" .= ("" :: Text)
+            , "program" .= ("/usr/bin/true" :: Text)
+            , "args" .= ("a b" :: Text)
+            , "workdir" .= (Nothing :: Maybe Text)
+            , "message_after" .= False
+            , "enabled" .= True
+            , "one_shot" .= False
+            , "created_at" .= sampleTime
+            , "updated_at" .= sampleTime
+            , "run_count" .= (0 :: Int)
+            ]
+      case decode (encode v) :: Maybe CronJob of
+        Nothing -> expectationFailure "program job did not decode"
+        Just back -> cjTask back `shouldBe`
+          CtProgram CronProgram
+            { cpProgram = "/usr/bin/true", cpArgs = "a b"
+            , cpWorkdir = Nothing, cpMessageAfter = False, cpMessage = "" }
+
+    it "a program job with no prompt, args, workdir or message_after keys decodes with defaults" $ do
+      let v = object
+            [ "id" .= ("prog" :: Text)
+            , "name" .= ("Prog" :: Text)
+            , "schedule" .= ("* * * * *" :: Text)
+            , "kind" .= ("program" :: Text)
+            , "program" .= ("/usr/bin/true" :: Text)
+            , "enabled" .= True
+            , "one_shot" .= False
+            , "created_at" .= sampleTime
+            , "updated_at" .= sampleTime
+            , "run_count" .= (0 :: Int)
+            ]
+      case decode (encode v) :: Maybe CronJob of
+        Nothing -> expectationFailure "program job did not decode"
+        Just back -> case cjTask back of
+          CtProgram p -> do
+            cpArgs p `shouldBe` ""
+            cpWorkdir p `shouldBe` Nothing
+            cpMessageAfter p `shouldBe` False
+          other -> expectationFailure ("expected CtProgram, got " <> show other)
+
+    it "an unknown kind is refused" $ do
+      let v = object
+            [ "id" .= ("prog" :: Text)
+            , "name" .= ("Prog" :: Text)
+            , "schedule" .= ("* * * * *" :: Text)
+            , "kind" .= ("nonsense" :: Text)
+            , "prompt" .= ("x" :: Text)
+            , "enabled" .= True
+            , "one_shot" .= False
+            , "created_at" .= sampleTime
+            , "updated_at" .= sampleTime
+            , "run_count" .= (0 :: Int)
+            ]
+      (decode (encode v) :: Maybe CronJob) `shouldBe` Nothing
+
+  describe "CronRun output fields" $ do
+    it "round-trips output and output_chars" $ do
+      let run = sampleRun { crOutput = Just "hi", crOutputChars = Just 2 }
+      case decode (encode run) :: Maybe CronRun of
+        Nothing -> expectationFailure "run did not decode"
+        Just back -> do
+          crOutput back `shouldBe` Just "hi"
+          crOutputChars back `shouldBe` Just 2
+
+    it "decodes a run row written before the output fields existed" $ do
+      let legacy = object
+            [ "job_id" .= ("sample-job" :: Text)
+            , "session_id" .= ("" :: Text)
+            , "started_at" .= sampleTime
+            , "ended_at" .= (Nothing :: Maybe UTCTime)
+            , "status" .= ("completed" :: Text)
+            , "error" .= (Nothing :: Maybe Text)
+            ]
+      case decode (encode legacy) :: Maybe CronRun of
+        Nothing -> expectationFailure "legacy run did not decode"
+        Just back -> do
+          crOutput back `shouldBe` Nothing
+          crOutputChars back `shouldBe` Nothing
+
 -- ---------------------------------------------------------------------------
 -- Helpers
 -- ---------------------------------------------------------------------------
@@ -241,7 +368,7 @@ sampleJob = CronJob
       Right e -> e
       Left _  -> error "unreachable"
   , cjTimezone = Nothing
-  , cjPrompt = "do things"
+  , cjTask = CtMessage "do things"
   , cjAgentDefId = Nothing
   , cjProvider = Nothing
   , cjModel = Nothing
@@ -252,6 +379,29 @@ sampleJob = CronJob
   , cjLastFire = Nothing
   , cjRunCount = 0
   , cjConsecutiveFailures = 0
+  }
+
+programJob :: CronJob
+programJob = sampleJob
+  { cjTask = CtProgram CronProgram
+      { cpProgram = "~/bin/check-mail"
+      , cpArgs = "--newest 5"
+      , cpWorkdir = Just "/tmp"
+      , cpMessageAfter = True
+      , cpMessage = "look at this"
+      }
+  }
+
+sampleRun :: CronRun
+sampleRun = CronRun
+  { crJobId = cjId sampleJob
+  , crSessionId = ""
+  , crStartedAt = sampleTime
+  , crEndedAt = Nothing
+  , crStatus = CrCompleted
+  , crError = Nothing
+  , crOutput = Nothing
+  , crOutputChars = Nothing
   }
 
 -- | A fixed reference time for the round-trip fixtures.

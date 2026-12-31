@@ -28,7 +28,7 @@ sampleJob = CronJob
       Right e -> e
       Left _ -> error "unreachable"
   , cjTimezone = Nothing
-  , cjPrompt = "Review the code"
+  , cjTask = CtMessage "Review the code"
   , cjAgentDefId = Nothing
   , cjProvider = Nothing
   , cjModel = Nothing
@@ -49,6 +49,8 @@ sampleRun = CronRun
   , crEndedAt = Nothing
   , crStatus = CrPending
   , crError = Nothing
+  , crOutput = Nothing
+  , crOutputChars = Nothing
   }
 
 spec :: Spec

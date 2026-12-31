@@ -143,7 +143,7 @@ import Seal.Session.Lock (sessionTurnInFlight)
 import Seal.Git.Repo (ConfigRepo, gitCommitAll)
 import Seal.Cron.Store (CronStore, csList, csRead)
 import qualified Seal.Cron.Operations as CronOps
-import Seal.Cron.Types (CronJob (..), mkCronJobId, cronJobIdText, computeNextFire)
+import Seal.Cron.Types (CronJob (..), mkCronJobId, cronJobIdText, computeNextFire, jobPrompt)
 import Seal.Handles.AskReply
   ( askIdText, pendingForSession, PendingQuestionInfo (..) )
 import Seal.Core.Backends (Backends (bRunRecords, bRuntime))
@@ -1257,17 +1257,18 @@ handleCronCreate deps body =
     Just v -> case parseCronCreateInput v of
       Left e -> pure (errJson status400 e)
       Right input -> do
-        eJob <- CronOps.createJob
-          (adCronStore deps)
-          (ciName input)
-          (ciSchedule input)
-          (ciTimezone input)
-          (ciPrompt input)
-          (ciAgentDefId input)
-          (ciProvider input)
-          (ciModel input)
-          (ciEnabled input)
-          (ciOneShot input)
+        eJob <- CronOps.createJob (adCronStore deps) CronOps.NewCronJob
+          { CronOps.ncName = ciName input
+          , CronOps.ncSchedule = ciSchedule input
+          , CronOps.ncTimezone = ciTimezone input
+          , CronOps.ncPrompt = ciPrompt input
+          , CronOps.ncAgentDefId = ciAgentDefId input
+          , CronOps.ncProvider = ciProvider input
+          , CronOps.ncModel = ciModel input
+          , CronOps.ncEnabled = ciEnabled input
+          , CronOps.ncOneShot = ciOneShot input
+          , CronOps.ncTask = Nothing
+          }
         case eJob of
           Left e -> pure (errJson status400 e)
           Right job -> do
@@ -1331,7 +1332,7 @@ cronEditableJson j = A.object
   [ "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
-  , "prompt" .= cjPrompt j
+  , "prompt" .= jobPrompt j
   , "agent_def_id" .= cjAgentDefId j
   , "provider" .= cjProvider j
   , "model" .= cjModel j
@@ -1348,7 +1349,7 @@ cronJobSummaryJson j = A.object
   , "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
-  , "prompt" .= cjPrompt j
+  , "prompt" .= jobPrompt j
   , "agent_def_id" .= cjAgentDefId j
   , "provider" .= cjProvider j
   , "model" .= cjModel j
@@ -1369,7 +1370,7 @@ cronJobDetailJson j mNextFire = A.object
   , "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
-  , "prompt" .= cjPrompt j
+  , "prompt" .= jobPrompt j
   , "agent_def_id" .= cjAgentDefId j
   , "provider" .= cjProvider j
   , "model" .= cjModel j

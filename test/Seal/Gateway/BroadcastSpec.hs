@@ -38,7 +38,7 @@ import Seal.Agent.Def.Workdir (AgentDefBackend (..))
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
 import Seal.Cron.Types (CronJob (..), mkCronJobId)
-import Seal.Cron.Operations (createJob)
+import Seal.Cron.Operations (createJob, NewCronJob (..))
 import Seal.Cron.Scheduler (CronScheduler (..), tick)
 import Seal.Gateway.StreamBroker
   (BrokerEvent (..), StreamBroker, newStreamBroker, subscribe, thinkingSessions)
@@ -218,14 +218,14 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       missing <- either (fail . T.unpack) pure (mkCronJobId "gone")
       _ <- csModify (announceCronWrites mBroker base) missing id
       seen `shouldReturn` []
-      job <- either (fail . T.unpack) pure =<< createJob base "Daily" "0 8 * * *" Nothing "hello" Nothing Nothing Nothing True False
+      job <- either (fail . T.unpack) pure =<< createJob base (NewCronJob { ncName = "Daily", ncSchedule = "0 8 * * *", ncTimezone = Nothing, ncPrompt = "hello", ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = True, ncOneShot = False, ncTask = Nothing })
       _ <- csModify (announceCronWrites mBroker base) (cjId job) id
       seen `shouldReturn` [BeChanged ChangedSchedules]
 
     it "a scheduled run through the schedule store open pages follow announces schedules" $ do
       (mBroker, seen) <- changes
       base <- memoryCronStore
-      job <- either (fail . T.unpack) pure =<< createJob base "Every minute" "* * * * *" Nothing "hello" Nothing Nothing Nothing True False
+      job <- either (fail . T.unpack) pure =<< createJob base (NewCronJob { ncName = "Every minute", ncSchedule = "* * * * *", ncTimezone = Nothing, ncPrompt = "hello", ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = True, ncOneShot = False, ncTask = Nothing })
       stop <- newTVarIO False
       let store = announceCronWrites mBroker base
           scheduler = CronScheduler

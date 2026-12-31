@@ -5,6 +5,8 @@
 -- a validation rule added here applies to both paths.
 module Seal.Cron.Operations
   ( createJob
+  , NewCronJob (..)
+  , validateJob
   , updateJob
   , updateJobWhen
   , setJobEnabled
@@ -14,6 +16,7 @@ module Seal.Cron.Operations
   ) where
 
 import Control.Applicative ((<|>))
+import Data.Either (fromRight)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -44,52 +47,62 @@ data CronUpdate = CronUpdate
   , cuOneShot    :: Maybe Bool
   }
 
+-- | The inputs to 'createJob': every field a person can set on a new
+-- schedule. A record rather than ten positional arguments, so that adding a
+-- field (as a program schedule did) is a compiler-checked change at each call
+-- site instead of a silent shift.
+data NewCronJob = NewCronJob
+  { ncName        :: Text
+  , ncSchedule    :: Text
+  , ncTimezone    :: Maybe Text
+  , ncPrompt      :: Text
+    -- ^ A message schedule's message. For a program schedule this is the
+    -- optional message sent after the output (may be empty).
+  , ncAgentDefId  :: Maybe Text
+  , ncProvider    :: Maybe Text
+  , ncModel       :: Maybe Text
+  , ncEnabled     :: Bool
+  , ncOneShot     :: Bool
+  , ncTask        :: Maybe CronProgram
+    -- ^ 'Just' for a program schedule; 'Nothing' for a message schedule (whose
+    -- message is 'ncPrompt').
+  }
+
 -- | Create a new cron job. Slugifies the name, dedups against existing
 -- ids, validates all fields, and defaults @enabled@ to 'False'.
 -- Returns 'Left' with a human-readable error on validation failure.
-createJob
-  :: CronStore
-  -> Text          -- ^ name (1–100 chars)
-  -> Text          -- ^ schedule (5-field cron expression)
-  -> Maybe Text    -- ^ timezone (IANA identifier, validated against tzdb)
-  -> Text          -- ^ prompt (1–4000 chars)
-  -> Maybe Text    -- ^ agent_def_id (validated with 'mkAgentDefId')
-  -> Maybe Text    -- ^ provider (validated with 'isProviderName'; @""@ = absent)
-  -> Maybe Text    -- ^ model (@""@ = absent)
-  -> Bool          -- ^ enabled
-  -> Bool          -- ^ one_shot
-  -> IO (Either Text CronJob)
-createJob store name schedStr mTzStr prompt mAgentDefId mProvider mModel enabled oneShot
-  | T.null name || T.length name > 100 =
+createJob :: CronStore -> NewCronJob -> IO (Either Text CronJob)
+createJob store nj
+  | T.null (ncName nj) || T.length (ncName nj) > 100 =
       pure (Left "name must be 1-100 characters")
-  | T.null prompt || T.length prompt > 4000 =
+  | T.null (ncPrompt nj) || T.length (ncPrompt nj) > 4000 =
       pure (Left "prompt must be 1-4000 characters")
   -- A '/'-leading prompt is routed by the gateway to the slash-command path,
   -- which never starts a plain turn — so a scheduled run could never report
   -- completion and would look permanently in-flight. Reject it at the write
   -- boundary, where the operator gets an immediate, actionable error, instead
   -- of failing invisibly five times at fire time.
-  | "/" `T.isPrefixOf` T.stripStart prompt =
+  | "/" `T.isPrefixOf` T.stripStart (ncPrompt nj) =
       pure (Left "prompt must not start with '/'")
   | otherwise =
-      case mkCronExpr schedStr of
+      case mkCronExpr (ncSchedule nj) of
         Left e -> pure (Left e)
         Right expr -> do
-          mValidTz <- validateTimezone mTzStr
+          mValidTz <- validateTimezone (ncTimezone nj)
           case mValidTz of
             Left e -> pure (Left e)
             Right mTz ->
-              case validateAgentDefId mAgentDefId of
+              case validateAgentDefId (ncAgentDefId nj) of
                 Left e -> pure (Left e)
                 Right mValidAid ->
-                  case validateProvider mProvider of
+                  case validateProvider (ncProvider nj) of
                     Left e -> pure (Left e)
                     Right mValidProv -> do
                       allJobs <- csList store False
                       if length allJobs >= 100
                         then pure (Left "maximum job count (100) reached")
                         else do
-                          let baseSlug = slugify name
+                          let baseSlug = slugify (ncName nj)
                           existingIds <- map (cronJobIdText . cjId) <$> csList store False
                           let slug = dedupSlug baseSlug existingIds
                           case mkCronJobId slug of
@@ -97,14 +110,14 @@ createJob store name schedStr mTzStr prompt mAgentDefId mProvider mModel enabled
                             Right jid -> do
                               now <- getCurrentTime
                               let job = CronJob
-                                    { cjId = jid, cjName = name
+                                    { cjId = jid, cjName = ncName nj
                                     , cjSchedule = expr, cjTimezone = mTz
-                                    , cjPrompt = prompt
+                                    , cjTask = maybe (CtMessage (ncPrompt nj)) CtProgram (ncTask nj)
                                     , cjAgentDefId = mValidAid
                                     , cjProvider = mValidProv
-                                    , cjModel = validateModel mModel
-                                    , cjEnabled = enabled
-                                    , cjOneShot = oneShot
+                                    , cjModel = validateModel (ncModel nj)
+                                    , cjEnabled = ncEnabled nj
+                                    , cjOneShot = ncOneShot nj
                                     , cjCreatedAt = now, cjUpdatedAt = now
                                     , cjLastFire = Nothing
                                     , cjRunCount = 0
@@ -142,12 +155,18 @@ updateJobWhen store jid current upd = do
     Left e -> pure (Left e)
     Right apply -> do
       now <- getCurrentTime
-      found <- csModify store jid (\j -> if current j then apply now j else j)
+      -- The whole-job check is inside the store's transformation, so an
+      -- update that would leave an invalid job is NOT written: 'csModify'
+      -- takes a pure function, and a rejected job is left as it was found.
+      found <- csModify store jid $ \j ->
+        if current j then fromRight j (validateJob (apply now j)) else j
       pure $ case found of
         Nothing -> Left ("cron job not found: " <> cronJobIdText jid)
         Just j
-          | current j -> Right (Right (apply now j))
-          | otherwise -> Right (Left j)
+          | not (current j) -> Right (Left j)
+          | otherwise -> case validateJob (apply now j) of
+              Left e -> Left e
+              Right ok -> Right (Right ok)
 
 -- | Internal: validate all supplied fields and persist the update.
 updateJobValidated :: CronStore -> CronJob -> CronUpdate -> IO (Either Text CronJob)
@@ -157,9 +176,11 @@ updateJobValidated store job upd = do
     Left e -> pure (Left e)
     Right apply -> do
       now <- getCurrentTime
-      let updatedJob = apply now job
-      csSave store updatedJob
-      pure (Right updatedJob)
+      case validateJob (apply now job) of
+        Left e -> pure (Left e)
+        Right updatedJob -> do
+          csSave store updatedJob
+          pure (Right updatedJob)
 
 -- | Validate all supplied fields; on success, the change to make to a job.
 validateUpdate :: CronUpdate -> IO (Either Text (UTCTime -> CronJob -> CronJob))
@@ -221,7 +242,7 @@ applyUpdate job upd mTz mValidAid mValidProv now = job
           Right e -> e
           Left _  -> cjSchedule job
   , cjTimezone = mTz <|> cjTimezone job
-  , cjPrompt   = fromMaybe (cjPrompt job) (cuPrompt upd)
+  , cjTask     = applyTaskUpdate (cjTask job) (cuPrompt upd)
   , cjAgentDefId = mValidAid <|> cjAgentDefId job
   , cjProvider = applyTriState (cjProvider job) (cuProvider upd) mValidProv
   , cjModel    = applyTriState (cjModel job) (cuModel upd)
@@ -230,6 +251,32 @@ applyUpdate job upd mTz mValidAid mValidProv now = job
   , cjOneShot  = fromMaybe (cjOneShot job) (cuOneShot upd)
   , cjUpdatedAt = now
   }
+
+-- | Patch a job's task from an update's @prompt@. In this work unit a job's
+-- kind does not change through an update, so only the message text moves (a
+-- program schedule's optional message is the same text).
+applyTaskUpdate :: CronTask -> Maybe Text -> CronTask
+applyTaskUpdate task mPrompt = case (task, mPrompt) of
+  (CtMessage _, Just p) -> CtMessage p
+  (CtProgram prog, Just p) -> CtProgram prog { cpMessage = p }
+  (t, Nothing) -> t
+
+-- | Whole-job validation, applied to the result of every create or update.
+-- A schedule that passes the per-field rules can still be wrong as a whole
+-- (a kind that needs a field it does not have, after a kind switch), so the
+-- last word is always the whole job. In this work unit the rules are today's:
+-- a message job's prompt is the message.
+validateJob :: CronJob -> Either Text CronJob
+validateJob job = case cjTask job of
+  CtMessage prompt
+    | T.null prompt || T.length prompt > 4000 ->
+        Left "prompt must be 1-4000 characters"
+    | "/" `T.isPrefixOf` T.stripStart prompt ->
+        Left "prompt must not start with '/'"
+    | otherwise -> Right job
+  -- A program job's rules arrive with the program fields (a later work unit);
+  -- until then a program task cannot be produced by any write path.
+  CtProgram _ -> Right job
 
 -- | Resolve one tri-state field. @supplied@ is the raw client value, needed to
 -- tell "key absent" from "@Just \"\"@" (both would otherwise collapse to
