@@ -225,6 +225,14 @@ ensureMuxDirAt d = do
 data RemoteRunner = RemoteRunner
   { runRemote      :: Maybe OutputSink -> [String] -> IO (Either ExecError Text)
   , runRemoteStdin :: Maybe OutputSink -> [String] -> ByteString -> IO (Either ExecError Text)
+  , runRemoteStdinEnv :: Maybe OutputSink -> [(String, String)] -> [String] -> ByteString
+                      -> IO (Either ExecError Text)
+    -- ^ Stdin, plus local env overrides for the @ssh@ process. The sibling of
+    -- 'runRemoteEnv' for the payload-carrying seam: without it a caller that
+    -- needs BOTH (the askpass environment and a stdin payload) had to pick one,
+    -- and the secret-bearing paths picked stdin. See 'armRunner' in
+    -- "Seal.Session.Workdir" — the askpass env is a property of the transport,
+    -- not of the call, so it has to ride whichever seam the call uses.
   , runRemoteEnv   :: Maybe OutputSink -> [(String, String)] -> [String] -> IO (Either ExecError Text)
     -- ^ Run an argv with local env overrides MERGED over the inherited
     -- environment. Used by the deploy-key remote clone path: the local
@@ -247,6 +255,8 @@ mkRealRemoteRunner :: RemoteRunner
 mkRealRemoteRunner = RemoteRunner
   { runRemote      = \mSink -> runReal mSink Nothing []
   , runRemoteStdin = \mSink argv stdinBytes -> runReal mSink (Just stdinBytes) [] argv
+  , runRemoteStdinEnv = \mSink env argv stdinBytes ->
+      runReal mSink (Just stdinBytes) env argv
   , runRemoteStream = runRealStream Nothing []
   , runRemoteEnv   = (`runReal` Nothing)
   , runRemoteBytes = runRealBytes Nothing []
@@ -586,6 +596,7 @@ mkFakeRemoteRunner :: Either ExecError Text -> RemoteRunner
 mkFakeRemoteRunner canned = RemoteRunner
   { runRemote      = \_sink _argv -> pure canned
   , runRemoteStdin = \_sink _argv _stdin -> pure canned
+  , runRemoteStdinEnv = \_sink _env _argv _stdin -> pure canned
   , runRemoteStream = \_argv _action -> pure (Left ExecRemoteUnreachable)
   , runRemoteEnv   = \_sink _env _argv -> pure canned
   , runRemoteBytes = \_argv -> pure $ case canned of
@@ -608,6 +619,9 @@ mkFakeRemoteRunnerRecording ref canned = RemoteRunner
       modifyIORef' ref (++ [(argv, Nothing)])
       pure canned
   , runRemoteStdin = \_sink argv stdin -> do
+      modifyIORef' ref (++ [(argv, Just stdin)])
+      pure canned
+  , runRemoteStdinEnv = \_sink _env argv stdin -> do
       modifyIORef' ref (++ [(argv, Just stdin)])
       pure canned
   , runRemoteStream = \argv _action -> do
