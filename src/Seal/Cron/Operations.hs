@@ -24,6 +24,7 @@ import Data.Time (UTCTime, getCurrentTime)
 
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Seal.Providers.Registry (isProviderName)
+import Seal.Cron.Program (programPathShape)
 import Seal.Cron.Types
 import Seal.Cron.Store
 
@@ -35,6 +36,17 @@ data CronUpdate = CronUpdate
   , cuSchedule   :: Maybe Text
   , cuTimezone   :: Maybe Text
   , cuPrompt     :: Maybe Text
+  , cuKind       :: Maybe Text
+    -- ^ @\"message\"@ or @\"program\"@: the kind the job must have after the
+    -- update. 'Nothing' leaves the kind alone. A switch is validated on the
+    -- whole job, so message->program needs a program and program->message
+    -- needs a prompt.
+  , cuProgram    :: Maybe Text
+  , cuArgs       :: Maybe Text
+  , cuWorkdir    :: Maybe Text
+    -- ^ Three-way like the provider: 'Nothing' = leave it, @Just \"\"@ = clear
+    -- (the home directory), @Just dir@ = set.
+  , cuMessageAfter :: Maybe Bool
   , cuAgentDefId :: Maybe Text
   , cuProvider   :: Maybe Text
     -- ^ 'Nothing' = leave unchanged; 'Just ""' = clear (fall back to the
@@ -45,7 +57,7 @@ data CronUpdate = CronUpdate
     -- ^ Same three-way convention as 'cuProvider'.
   , cuEnabled    :: Maybe Bool
   , cuOneShot    :: Maybe Bool
-  }
+  } deriving stock (Eq, Show)
 
 -- | The inputs to 'createJob': every field a person can set on a new
 -- schedule. A record rather than ten positional arguments, so that adding a
@@ -75,16 +87,18 @@ createJob :: CronStore -> NewCronJob -> IO (Either Text CronJob)
 createJob store nj
   | T.null (ncName nj) || T.length (ncName nj) > 100 =
       pure (Left "name must be 1-100 characters")
-  | T.null (ncPrompt nj) || T.length (ncPrompt nj) > 4000 =
-      pure (Left "prompt must be 1-4000 characters")
-  -- A '/'-leading prompt is routed by the gateway to the slash-command path,
+  -- A message schedule needs a message; a program schedule's message is the
+  -- optional after-run text (rules are in 'validateJob', whole-job). A
+  -- '/'-leading prompt is routed by the gateway to the slash-command path,
   -- which never starts a plain turn — so a scheduled run could never report
-  -- completion and would look permanently in-flight. Reject it at the write
-  -- boundary, where the operator gets an immediate, actionable error, instead
-  -- of failing invisibly five times at fire time.
-  | "/" `T.isPrefixOf` T.stripStart (ncPrompt nj) =
+  -- completion and would look permanently in-flight.
+  | Nothing <- ncTask nj, T.null (ncPrompt nj) || T.length (ncPrompt nj) > 4000 =
+      pure (Left "prompt must be 1-4000 characters")
+  | Nothing <- ncTask nj, "/" `T.isPrefixOf` T.stripStart (ncPrompt nj) =
       pure (Left "prompt must not start with '/'")
-  | otherwise =
+  | otherwise = createWithTask
+  where
+    createWithTask =
       case mkCronExpr (ncSchedule nj) of
         Left e -> pure (Left e)
         Right expr -> do
@@ -122,8 +136,11 @@ createJob store nj
                                     , cjLastFire = Nothing
                                     , cjRunCount = 0
                                     , cjConsecutiveFailures = 0 }
-                              csCreate store job
-                              pure (Right job)
+                              case validateJob job of
+                                Left e -> pure (Left e)
+                                Right ok -> do
+                                  csCreate store ok
+                                  pure (Right ok)
 
 -- | Update an existing cron job, patching only the supplied fields.
 -- Applies the same validation as 'createJob' to each supplied field.
@@ -189,9 +206,13 @@ validateUpdate upd
   | Just name <- cuName upd
   , T.null name || T.length name > 100 =
       pure (Left "name must be 1-100 characters")
-  -- Validate prompt
+  -- Validate prompt: a message must be 1-4000 chars and not start with '/'.
+  -- A program schedule's message is optional, so the whole-job check
+  -- ('validateJob') is what decides whether a given update is allowed to
+  -- leave the message empty — an empty prompt on a message schedule is
+  -- refused there, not here.
   | Just prompt <- cuPrompt upd
-  , T.null prompt || T.length prompt > 4000 =
+  , T.length prompt > 4000 =
       pure (Left "prompt must be 1-4000 characters")
   | Just prompt <- cuPrompt upd
   , "/" `T.isPrefixOf` T.stripStart prompt =
@@ -242,7 +263,7 @@ applyUpdate job upd mTz mValidAid mValidProv now = job
           Right e -> e
           Left _  -> cjSchedule job
   , cjTimezone = mTz <|> cjTimezone job
-  , cjTask     = applyTaskUpdate (cjTask job) (cuPrompt upd)
+  , cjTask     = applyTaskUpdate (cjTask job) upd
   , cjAgentDefId = mValidAid <|> cjAgentDefId job
   , cjProvider = applyTriState (cjProvider job) (cuProvider upd) mValidProv
   , cjModel    = applyTriState (cjModel job) (cuModel upd)
@@ -252,20 +273,44 @@ applyUpdate job upd mTz mValidAid mValidProv now = job
   , cjUpdatedAt = now
   }
 
--- | Patch a job's task from an update's @prompt@. In this work unit a job's
--- kind does not change through an update, so only the message text moves (a
--- program schedule's optional message is the same text).
-applyTaskUpdate :: CronTask -> Maybe Text -> CronTask
-applyTaskUpdate task mPrompt = case (task, mPrompt) of
-  (CtMessage _, Just p) -> CtMessage p
-  (CtProgram prog, Just p) -> CtProgram prog { cpMessage = p }
-  (t, Nothing) -> t
+-- | Patch a job's task from an update: the kind, the program fields and the
+-- message text, in that order.
+--
+-- @cuKind@ is the kind the job must have after the update. A switch carries
+-- the other kind's fields across: message -> program keeps the text as the
+-- optional message and starts from an empty program (the whole-job check
+-- refuses it if no program is supplied by the same update); program ->
+-- message keeps the text as the message (refused if it is empty).
+applyTaskUpdate :: CronTask -> CronUpdate -> CronTask
+applyTaskUpdate task upd = withMessage (withKind task)
+  where
+    withKind t = case (cuKind upd, t) of
+      (Nothing, _) -> t
+      (Just "message", CtMessage m) -> CtMessage m
+      (Just "message", CtProgram p) -> CtMessage (cpMessage p)
+      (Just "program", CtProgram p) -> CtProgram p
+      (Just "program", CtMessage m) -> CtProgram (emptyProgram { cpMessage = m })
+      -- An unknown kind is refused by the parser, not here: leave the task.
+      (Just _, _) -> t
+    emptyProgram = CronProgram
+      { cpProgram = "", cpArgs = "", cpWorkdir = Nothing
+      , cpMessageAfter = False, cpMessage = "" }
+    -- The message text is the same field for both kinds: a message schedule's
+    -- message, or a program schedule's optional after-run message.
+    withMessage t = case t of
+      CtMessage m -> CtMessage (fromMaybe m (cuPrompt upd))
+      CtProgram p -> CtProgram p
+        { cpProgram = fromMaybe (cpProgram p) (cuProgram upd)
+        , cpArgs = fromMaybe (cpArgs p) (cuArgs upd)
+        , cpWorkdir = applyWorkdir (cpWorkdir p) (cuWorkdir upd)
+        , cpMessageAfter = fromMaybe (cpMessageAfter p) (cuMessageAfter upd)
+        , cpMessage = fromMaybe (cpMessage p) (cuPrompt upd)
+        }
 
 -- | Whole-job validation, applied to the result of every create or update.
--- A schedule that passes the per-field rules can still be wrong as a whole
--- (a kind that needs a field it does not have, after a kind switch), so the
--- last word is always the whole job. In this work unit the rules are today's:
--- a message job's prompt is the message.
+-- A schedule that passes the per-field rules can still be wrong as a whole (a
+-- kind that needs a field it does not have, after a kind switch), so the last
+-- word is always the whole job (design D7).
 validateJob :: CronJob -> Either Text CronJob
 validateJob job = case cjTask job of
   CtMessage prompt
@@ -274,9 +319,46 @@ validateJob job = case cjTask job of
     | "/" `T.isPrefixOf` T.stripStart prompt ->
         Left "prompt must not start with '/'"
     | otherwise -> Right job
-  -- A program job's rules arrive with the program fields (a later work unit);
-  -- until then a program task cannot be produced by any write path.
-  CtProgram _ -> Right job
+  CtProgram p
+    -- The program's write-time shape only; whether it may run is the fire-time
+    -- allow-list check (canonical, in the runner).
+    | T.null (T.strip (cpProgram p)) -> Left "program is required"
+    | Left e <- programPathShape (cpProgram p) -> Left e
+    | T.length (cpArgs p) > 1000 -> Left "arguments must be at most 1,000 characters"
+    | Just wd <- cpWorkdir p, Left e <- validateWorkdirField wd -> Left e
+    | Just wd <- cpWorkdir p, inSealHomeText wd ->
+        Left "working directory must not be inside ~/.seal"
+    | inSealHomeText (cpProgram p) ->
+        Left "program must not be inside ~/.seal"
+    | not (T.null (cpMessage p)) && T.length (cpMessage p) > 4000 ->
+        Left "prompt must be 1-4000 characters"
+    | not (T.null (cpMessage p))
+    , "/" `T.isPrefixOf` T.stripStart (cpMessage p) ->
+        Left "prompt must not start with '/'"
+    | otherwise -> Right job
+  where
+    -- Shape only: an absolute path or one starting with ~/. The canonical
+    -- check is the runner's.
+    validateWorkdirField wd
+      | T.null (T.strip wd) = Left "working directory must not be empty"
+      | not ("/" `T.isPrefixOf` wd || "~/" `T.isPrefixOf` wd) =
+          Left "working directory must be an absolute path or one starting with ~/"
+      | otherwise = Right ()
+
+-- | A lexical @~/.seal@ test, for the write-time shape rule only. The runner
+-- canonicalises and refuses on the resolved path — that is the authoritative
+-- check; this one catches the obvious case at write time.
+inSealHomeText :: Text -> Bool
+inSealHomeText t = any (\p -> p == "~/.seal" || ".seal" == p) (T.splitOn "/" (T.strip t))
+
+-- | Patch the working directory: 'Nothing' leaves it, @Just ""@ clears it
+-- (the home directory), @Just dir@ sets it.
+applyWorkdir :: Maybe Text -> Maybe Text -> Maybe Text
+applyWorkdir current supplied = case supplied of
+  Nothing -> current
+  Just raw
+    | T.null (T.strip raw) -> Nothing
+    | otherwise -> Just raw
 
 -- | Resolve one tri-state field. @supplied@ is the raw client value, needed to
 -- tell "key absent" from "@Just \"\"@" (both would otherwise collapse to

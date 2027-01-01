@@ -206,6 +206,7 @@ spec = do
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Just "/new", cuAgentDefId = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuProvider = Nothing, cuModel = Nothing
         , cuEnabled = Nothing, cuOneShot = Nothing })
       eUpdated `shouldSatisfy` isLeft
@@ -219,6 +220,7 @@ spec = do
         , cuSchedule = Nothing
         , cuTimezone = Nothing
         , cuPrompt = Just "new prompt"
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuAgentDefId = Nothing
         , cuProvider = Nothing
         , cuModel = Nothing
@@ -238,6 +240,7 @@ spec = do
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Just "bad-expr", cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuEnabled = Nothing, cuOneShot = Nothing })
       eUpdated `shouldSatisfy` isLeft
 
@@ -247,6 +250,7 @@ spec = do
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Just "Not/AZone"
         , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuEnabled = Nothing, cuOneShot = Nothing })
       eUpdated `shouldSatisfy` isLeft
 
@@ -256,6 +260,7 @@ spec = do
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Just (T.replicate 101 "x"), cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuEnabled = Nothing, cuOneShot = Nothing })
       eUpdated `shouldSatisfy` isLeft
 
@@ -265,6 +270,7 @@ spec = do
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Just (T.replicate 4001 "x"), cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuEnabled = Nothing, cuOneShot = Nothing })
       eUpdated `shouldSatisfy` isLeft
 
@@ -274,6 +280,7 @@ spec = do
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Just ".bad", cuProvider = Nothing, cuModel = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuEnabled = Nothing, cuOneShot = Nothing })
       eUpdated `shouldSatisfy` isLeft
 
@@ -283,6 +290,7 @@ spec = do
       eUpdated <- updateJob store jid (CronUpdate
         { cuName = Just "x", cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuEnabled = Nothing, cuOneShot = Nothing })
       eUpdated `shouldSatisfy` isLeft
 
@@ -300,6 +308,7 @@ spec = do
       e <- updateJobWhen store jid (const True) (CronUpdate
         { cuName = Just "renamed", cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuModel = Nothing, cuEnabled = Nothing, cuOneShot = Nothing })
       e `shouldSatisfy` isLeft
       mJob <- csRead store jid
@@ -312,6 +321,7 @@ spec = do
       e <- updateJobWhen store jid (const True) (CronUpdate
         { cuName = Just "renamed", cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuModel = Nothing, cuEnabled = Nothing, cuOneShot = Nothing })
       e `shouldSatisfy` isRight
       mJob <- csRead store jid
@@ -324,6 +334,7 @@ spec = do
       e <- updateJobWhen store jid (const False) (CronUpdate
         { cuName = Just "renamed", cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuModel = Nothing, cuEnabled = Nothing, cuOneShot = Nothing })
       case e of
         Right (Left current) -> cjName current `shouldBe` "keep"
@@ -346,6 +357,7 @@ spec = do
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Just "renamed", cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuProvider = Nothing, cuModel = Nothing
         , cuEnabled = Nothing, cuOneShot = Nothing })
       case eUpdated of
@@ -359,6 +371,7 @@ spec = do
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuProvider = Just "ollama", cuModel = Just "llama3.2"
         , cuEnabled = Nothing, cuOneShot = Nothing })
       case eUpdated of
@@ -374,6 +387,7 @@ spec = do
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuProvider = Just "", cuModel = Just ""
         , cuEnabled = Nothing, cuOneShot = Nothing })
       case eUpdated of
@@ -387,6 +401,7 @@ spec = do
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuProvider = Just "", cuModel = Nothing
         , cuEnabled = Nothing, cuOneShot = Nothing })
       case eUpdated of
@@ -404,6 +419,7 @@ spec = do
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing
+        , cuKind = Nothing, cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
         , cuProvider = Just "../seal", cuModel = Nothing
         , cuEnabled = Nothing, cuOneShot = Nothing })
       eUpdated `shouldSatisfy` isLeft
@@ -455,6 +471,8 @@ spec = do
       r <- deleteJob store jid
       r `shouldBe` Right ()
 
+  specKindSwitches
+
 -- Helper predicates (avoid importing Data.Either's isLeft/isJull to keep
 -- the module self-contained for the test-suite).
 isLeft :: Either a b -> Bool
@@ -468,3 +486,89 @@ isJust (Just _) = True
 isRight :: Either a b -> Bool
 isRight (Right _) = True
 isRight (Left _) = False
+
+-- ---------------------------------------------------------------------------
+-- WU-6: program schedules and kind switches (whole-job validation)
+-- ---------------------------------------------------------------------------
+programNew :: NewCronJob
+programNew = NewCronJob
+  { ncName = "check-mail", ncSchedule = "0 9 * * *", ncTimezone = Nothing
+  , ncPrompt = "", ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing
+  , ncEnabled = False, ncOneShot = False
+  , ncTask = Just (CronProgram { cpProgram = "/usr/local/bin/check-mail"
+                                , cpArgs = "", cpWorkdir = Nothing
+                                , cpMessageAfter = False, cpMessage = "" }) }
+
+specKindSwitches :: Spec
+specKindSwitches = describe "Seal.Cron.Operations program schedules and kind switches" $ do
+  it "creates a program schedule with an empty message" $ do
+    store <- memoryCronStore
+    e <- createJob store programNew
+    case e of
+      Right job -> do
+        cjTask job `shouldBe` CtProgram (CronProgram "/usr/local/bin/check-mail" "" Nothing False "")
+        jobPrompt job `shouldBe` ""
+      Left err -> expectationFailure (T.unpack err)
+
+  it "refuses a program schedule with no program" $ do
+    store <- memoryCronStore
+    e <- createJob store programNew { ncTask = Just (CronProgram "" "" Nothing False "") }
+    e `shouldSatisfy` isLeft
+
+  it "refuses a program schedule whose program is under ~/.seal" $ do
+    store <- memoryCronStore
+    e <- createJob store programNew
+      { ncTask = Just (CronProgram "~/.seal/keys/x" "" Nothing False "") }
+    e `shouldSatisfy` isLeft
+
+  it "refuses arguments over 1,000 characters" $ do
+    store <- memoryCronStore
+    e <- createJob store programNew
+      { ncTask = Just (CronProgram "/usr/local/bin/check-mail" (T.replicate 1001 "x") Nothing False "") }
+    e `shouldSatisfy` isLeft
+
+  it "refuses a working directory under ~/.seal" $ do
+    store <- memoryCronStore
+    e <- createJob store programNew
+      { ncTask = Just (CronProgram "/usr/local/bin/check-mail" "" (Just "~/.seal/keys") False "") }
+    e `shouldSatisfy` isLeft
+
+  it "refuses a message->program switch with no program" $ do
+    store <- memoryCronStore
+    Right job <- createJob store programNew { ncTask = Nothing, ncPrompt = "hello" }
+    e <- updateJob store (cjId job) (CronUpdate
+      { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
+      , cuPrompt = Nothing, cuKind = Just "program"
+      , cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
+      , cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
+      , cuEnabled = Nothing, cuOneShot = Nothing })
+    e `shouldSatisfy` isLeft
+
+  it "refuses a program->message switch with no prompt" $ do
+    store <- memoryCronStore
+    Right job <- createJob store programNew
+    e <- updateJob store (cjId job) (CronUpdate
+      { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
+      , cuPrompt = Nothing, cuKind = Just "message"
+      , cuProgram = Nothing, cuArgs = Nothing, cuWorkdir = Nothing, cuMessageAfter = Nothing
+      , cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
+      , cuEnabled = Nothing, cuOneShot = Nothing })
+    e `shouldSatisfy` isLeft
+
+  it "persists a valid message->program switch" $ do
+    store <- memoryCronStore
+    Right job <- createJob store programNew { ncTask = Nothing, ncPrompt = "hello" }
+    e <- updateJob store (cjId job) (CronUpdate
+      { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
+      , cuPrompt = Nothing, cuKind = Just "program"
+      , cuProgram = Just "/usr/local/bin/check-mail", cuArgs = Just "--quiet"
+      , cuWorkdir = Just "~/work", cuMessageAfter = Just True
+      , cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
+      , cuEnabled = Nothing, cuOneShot = Nothing })
+    case e of
+      Right updated -> cjTask updated `shouldBe`
+        CtProgram (CronProgram "/usr/local/bin/check-mail" "--quiet" (Just "~/work") True "hello")
+      Left err -> expectationFailure (T.unpack err)
+    mJob <- csRead store (cjId job)
+    fmap cjTask mJob `shouldBe` Just
+      (CtProgram (CronProgram "/usr/local/bin/check-mail" "--quiet" (Just "~/work") True "hello"))

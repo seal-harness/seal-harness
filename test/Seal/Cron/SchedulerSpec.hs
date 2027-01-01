@@ -97,9 +97,9 @@ spec = do
       fireCount <- newIORef (0 :: Int)
       let scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \_job -> do
+            , csFireDelegate = \_job _now -> do
                 modifyIORef' fireCount (+1)
-                pure (Right (mkSystemSessionId "cron-session-1"))
+                pure (Right (CronSessionStarted (mkSystemSessionId "cron-session-1")))
             , csClock = pure sampleTime
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -119,9 +119,9 @@ spec = do
       fireCount <- newIORef (0 :: Int)
       let scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \_job -> do
+            , csFireDelegate = \_job _now -> do
                 modifyIORef' fireCount (+1)
-                pure (Right (mkSystemSessionId "cron-session-1"))
+                pure (Right (CronSessionStarted (mkSystemSessionId "cron-session-1")))
             , csClock = pure sampleTime
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -137,7 +137,7 @@ spec = do
       csCreate store sampleJob
       let scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \_job -> pure (Left "agent def not found")
+            , csFireDelegate = \_job _now -> pure (Left "agent def not found")
             , csClock = pure sampleTime
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -156,7 +156,7 @@ spec = do
       csCreate store sampleJob
       let scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \_job -> pure (Right (mkSystemSessionId "cron-session-42"))
+            , csFireDelegate = \_job _now -> pure (Right (CronSessionStarted (mkSystemSessionId "cron-session-42")))
             , csClock = pure sampleTime
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -195,7 +195,7 @@ spec = do
       notified <- newIORef False
       let scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \_job -> pure (Left "another failure")
+            , csFireDelegate = \_job _now -> pure (Left "another failure")
             , csClock = pure sampleTime
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -217,7 +217,7 @@ spec = do
       csCreate store sampleJob { cjOneShot = True }
       let scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \_job -> pure (Right (mkSystemSessionId "cron-1"))
+            , csFireDelegate = \_job _now -> pure (Right (CronSessionStarted (mkSystemSessionId "cron-1")))
             , csClock = pure sampleTime
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -248,9 +248,9 @@ spec = do
       fireCount <- newIORef (0 :: Int)
       let scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \_job -> do
+            , csFireDelegate = \_job _now -> do
                 modifyIORef' fireCount (+1)
-                pure (Right (mkSystemSessionId "cron-2"))
+                pure (Right (CronSessionStarted (mkSystemSessionId "cron-2")))
             , csClock = pure sampleTime
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -268,10 +268,10 @@ spec = do
       seen <- newIORef ([] :: [CronRunStatus])
       let scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \job -> do
+            , csFireDelegate = \job _now -> do
                 runs <- csListRuns store (cjId job) 1
                 writeIORef seen (map crStatus runs)
-                pure (Right (mkSystemSessionId "cron-1"))
+                pure (Right (CronSessionStarted (mkSystemSessionId "cron-1")))
             , csClock = pure sampleTime
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -286,7 +286,7 @@ spec = do
       csCreate store sampleJob
       let scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \_ -> pure (Right (mkSystemSessionId "cron-1"))
+            , csFireDelegate = \_ _now -> pure (Right (CronSessionStarted (mkSystemSessionId "cron-1")))
             , csClock = pure sampleTime
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -305,9 +305,9 @@ spec = do
       fireCount <- newIORef (0 :: Int)
       let mkSched clock = CronScheduler
             { csStore = store
-            , csFireDelegate = \_ -> do
+            , csFireDelegate = \_ _now -> do
                 modifyIORef' fireCount (+1)
-                pure (Right (mkSystemSessionId "cron-x"))
+                pure (Right (CronSessionStarted (mkSystemSessionId "cron-x")))
             , csClock = clock
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -344,9 +344,9 @@ spec = do
       fireCount <- newIORef (0 :: Int)
       let scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \_ -> do
+            , csFireDelegate = \_ _now -> do
                 modifyIORef' fireCount (+1)
-                pure (Right (mkSystemSessionId "cron-after"))
+                pure (Right (CronSessionStarted (mkSystemSessionId "cron-after")))
             , csClock = pure sampleTime
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -372,9 +372,9 @@ spec = do
       fireCount <- newIORef (0 :: Int)
       let scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \_ -> do
+            , csFireDelegate = \_ _now -> do
                 modifyIORef' fireCount (+1)
-                pure (Right (mkSystemSessionId "cron-healthy"))
+                pure (Right (CronSessionStarted (mkSystemSessionId "cron-healthy")))
             , csClock = pure sampleTime
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -397,13 +397,13 @@ spec = do
             csUpdateRun store sampleJobId (applyRunOutcome sampleTime outcome)
       let mkSched clock = CronScheduler
             { csStore = store
-            , csFireDelegate = \_job -> do
+            , csFireDelegate = \_job _now -> do
                 modifyIORef' fireCount (+1)
                 let sid = mkSystemSessionId "cron-e2e"
                 -- Simulate the turn finishing successfully right after the fire,
                 -- which is what sdTurnComplete does in production.
                 completeRun (Right ())
-                pure (Right sid)
+                pure (Right (CronSessionStarted sid))
             , csClock = clock
             , csTickInterval = 60
             , csStopSignal = error "unused in tick"
@@ -512,3 +512,112 @@ spec = do
         Nothing -> expectationFailure "job missing"
       msgs <- readIORef noticed
       length msgs `shouldBe` 1
+
+  -- -------------------------------------------------------------------------
+  -- WU-6: the guarded fire, shared by the clock and CRON_MANAGE trigger
+  -- -------------------------------------------------------------------------
+  describe "fireGuarded / cronGuardsPass / fireNow" $ do
+    let programJob :: CronJob
+        programJob = sampleJob
+          { cjTask = CtProgram (CronProgram
+              { cpProgram = "/usr/local/bin/check-mail", cpArgs = "", cpWorkdir = Nothing
+              , cpMessageAfter = False, cpMessage = "" }) }
+
+    it "fires a due job and returns the outcome" $ do
+      store <- memoryCronStore
+      csCreate store sampleJob
+      e <- fireGuarded store 5
+             (\_ _ -> pure (Right (CronSessionStarted (mkSystemSessionId "s-1"))))
+             (\_ -> pure ()) sampleTime sampleJob
+      e `shouldBe` Right (CronSessionStarted (mkSystemSessionId "s-1"))
+
+    it "refuses when a previous run is still in flight (overlap)" $ do
+      store <- memoryCronStore
+      csCreate store sampleJob
+      csRecordRun store sampleJobId sampleRun  -- CrRunning at sampleTime
+      called <- newIORef (0 :: Int)
+      e <- fireGuarded store 5
+             (\_ _ -> modifyIORef' called (+1) >> pure (Right (CronSessionStarted (mkSystemSessionId "s"))))
+             (\_ -> pure ()) sampleTime sampleJob
+      e `shouldSatisfy` isLeftSched
+      readIORef called `shouldReturn` 0
+
+    it "refuses when the concurrency budget is full" $ do
+      store <- memoryCronStore
+      csCreate store sampleJob
+      -- Two other jobs each have an active run; budget 2.
+      let other jidText = CronJob
+            { cjId = case mkCronJobId jidText of Right j -> j; Left _ -> error "u"
+            , cjName = jidText, cjSchedule = case mkCronExpr "* * * * *" of Right e -> e; Left _ -> error "u"
+            , cjTimezone = Nothing, cjTask = CtMessage "x", cjAgentDefId = Nothing
+            , cjProvider = Nothing, cjModel = Nothing, cjEnabled = True, cjOneShot = False
+            , cjCreatedAt = createdTime, cjUpdatedAt = createdTime, cjLastFire = Nothing
+            , cjRunCount = 0, cjConsecutiveFailures = 0 }
+          runFor jid = CronRun
+            { crJobId = jid, crSessionId = "s", crStartedAt = sampleTime
+            , crEndedAt = Nothing, crStatus = CrRunning, crError = Nothing
+            , crOutput = Nothing, crOutputChars = Nothing }
+      mapM_ (\t -> do
+               let j = other t
+               csCreate store j
+               csRecordRun store (cjId j) (runFor (cjId j)))
+            ["job-a", "job-b"]
+      called <- newIORef (0 :: Int)
+      e <- fireGuarded store 2
+             (\_ _ -> modifyIORef' called (+1) >> pure (Right (CronSessionStarted (mkSystemSessionId "s"))))
+             (\_ -> pure ()) sampleTime sampleJob
+      e `shouldSatisfy` isLeftSched
+      readIORef called `shouldReturn` 0
+
+    it "a program job's row stays Running with an empty session id, and the counters advance" $ do
+      store <- memoryCronStore
+      csCreate store programJob
+      e <- fireNow store (\_ _ -> pure (Right CronProgramStarted)) (\_ -> pure ()) sampleTime programJob
+      e `shouldBe` Right CronProgramStarted
+      runs <- csListRuns store sampleJobId 1
+      case runs of
+        (r:_) -> do
+          crStatus r `shouldBe` CrRunning
+          crSessionId r `shouldBe` ""
+        [] -> expectationFailure "expected a run row"
+      Just j <- csRead store sampleJobId
+      cjRunCount j `shouldBe` 1
+      cjLastFire j `shouldBe` Just sampleTime
+
+    it "a program job advances lastFire/runCount on a failed fire too" $ do
+      store <- memoryCronStore
+      csCreate store programJob
+      _ <- fireNow store (\_ _ -> pure (Left "not allowed: /usr/local/bin/check-mail"))
+              (\_ -> pure ()) sampleTime programJob
+      Just j <- csRead store sampleJobId
+      cjRunCount j `shouldBe` 1
+      cjLastFire j `shouldBe` Just sampleTime
+
+    it "a message job keeps today's no-advance behaviour on a failed fire" $ do
+      store <- memoryCronStore
+      csCreate store sampleJob
+      _ <- fireNow store (\_ _ -> pure (Left "agent def not found"))
+              (\_ -> pure ()) sampleTime sampleJob
+      Just j <- csRead store sampleJobId
+      cjRunCount j `shouldBe` 0
+      cjLastFire j `shouldBe` Nothing
+
+    it "a one-shot program job switches off only after a started run" $ do
+      store <- memoryCronStore
+      let once = programJob { cjOneShot = True }
+      csCreate store once
+      -- Refused at the gate: stays enabled, so it re-fires at its next time.
+      _ <- fireNow store (\_ _ -> pure (Left "not allowed: /usr/local/bin/check-mail"))
+              (\_ -> pure ()) sampleTime once
+      Just afterRefusal <- csRead store sampleJobId
+      cjEnabled afterRefusal `shouldBe` True
+      -- Let that failed row finish, then fire again: this run starts.
+      csUpdateRun store sampleJobId (applyRunOutcome sampleTime (Left "not allowed: /usr/local/bin/check-mail"))
+      _ <- fireNow store (\_ _ -> pure (Right CronProgramStarted)) (\_ -> pure ()) sampleTime once
+      Just afterStart <- csRead store sampleJobId
+      cjRunCount afterStart `shouldBe` 2
+      cjEnabled afterStart `shouldBe` False
+
+isLeftSched :: Either a b -> Bool
+isLeftSched (Left _) = True
+isLeftSched (Right _) = False

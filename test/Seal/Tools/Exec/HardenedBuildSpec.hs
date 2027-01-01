@@ -166,6 +166,94 @@ spec = describe "the hardened build (-f remote-only-untrusted)" $ do
       ("release-checks: true" `T.isInfixOf` release) `shouldBe` True
       ("release-checks: true" `T.isInfixOf` ci) `shouldBe` False
 
+
+  -- -------------------------------------------------------------------------
+  -- The three source assertions for cron program runs (plan WU-6 DoD 7)
+  -- -------------------------------------------------------------------------
+  describe "cron program runs: the source invariants" $ do
+    it "the program-run entry is CPP-gated under REMOTE_ONLY_UNTRUSTED" $ do
+      -- A cron program runs on the machine Seal runs on. The hardened build has
+      -- no local executor, so its fire delegate must refuse before forking.
+      serve <- readSrc "src/Seal/Command/Serve.hs"
+      -- There is a `#if defined(REMOTE_ONLY_UNTRUSTED)` block whose arm returns
+      -- the refusal text, and the only `startProgram` call sits in the #else
+      -- arm of that same block.
+      let lines' = T.lines serve
+          refusal = any (T.isInfixOf "cron programs run on the machine Seal runs on") lines'
+          startInFlag = startCallUnderFlag lines'
+      refusal `shouldBe` True
+      startInFlag `shouldBe` True
+
+    it "uioProgramRun is reached only from the executor layer and the Serve wiring, never an opcode or route" $ do
+      -- The design names Runner as the only caller (D3), reached through the
+      -- injected rdRun seam; the gateway builds the deps and supplies
+      -- uioProgramRun as rdRun, so Serve.hs is the one production caller. No
+      -- opcode (Seal/ISA) and no route (Seal/Gateway) may mention it at all.
+      files <- collectHsFiles "src"
+      withMention <- filterM' (\f -> do
+                                 src <- readSrc f
+                                 pure (any (T.isInfixOf "uioProgramRun") (T.lines src))) files
+      let names = [ takeFileName' f | f <- withMention ]
+          notAllowed = [ f | f <- withMention
+                           , not ("Seal/Tools/Exec/" `isInfixOfS` f)
+                           , not ("Seal/Command/Serve.hs" `isSuffixOf` f)
+                           , not ("Seal/Cron/Runner.hs" `isSuffixOf` f) ]
+      notAllowed `shouldBe` []
+      -- The production caller is Serve.hs (the wiring), and the seam keeps
+      -- Runner.hs free of the executor: Runner takes rdRun as a parameter, so
+      -- Runner.hs holds no call site (only a comment naming it).
+      ("Serve.hs" `elem` names) `shouldBe` True
+      ("UntrustedIO.hs" `elem` names) `shouldBe` True
+      runner <- readSrc "src/Seal/Cron/Runner.hs"
+      let calls = [ ln | ln <- T.lines runner
+                       , "uioProgramRun " `T.isInfixOf` ln
+                       , not ("--" `T.isPrefixOf` T.strip ln) ]
+      calls `shouldBe` []
+
+    it "pathInside is applied to both the program path and the working directory in Runner.hs" $ do
+      runner <- readSrc "src/Seal/Cron/Runner.hs"
+      let occurrences = length [ () | ln <- T.lines runner
+                                    , "pathInside" `T.isInfixOf` ln
+                                    , not ("--" `T.isPrefixOf` T.strip ln) ]
+      -- Two call sites: the workdir (resolveWorkdir) and the program
+      -- (startProgram). A source assertion, because the property is
+      -- structural: a third path must be checked too.
+      occurrences `shouldSatisfy` (>= 2)
+
+filterM' :: (a -> IO Bool) -> [a] -> IO [a]
+filterM' _ [] = pure []
+filterM' p (x:xs) = do
+  keep <- p x
+  rest <- filterM' p xs
+  pure (if keep then x : rest else rest)
+
+isInfixOfS :: String -> String -> Bool
+isInfixOfS needle hay = any (isPrefixOf needle) (tails' hay)
+  where
+    tails' [] = [[]]
+    tails' xs@(_:rest) = xs : tails' rest
+
+takeFileName' :: FilePath -> String
+takeFileName' = reverse . takeWhile (/= '/') . reverse
+
+
+-- | Does a @startProgram@ CALL appear inside an @#else@ arm of an
+-- @#if defined(REMOTE_ONLY_UNTRUSTED)@ block?
+startCallUnderFlag :: [Text] -> Bool
+startCallUnderFlag = go False
+  where
+    go _ [] = False
+    go inFlag (ln : rest)
+      | "#if defined(REMOTE_ONLY_UNTRUSTED)" `T.isInfixOf` ln = go True rest
+      | "#else" == T.strip ln && inFlag = elseArm rest
+      | "#endif" == T.strip ln = go False rest
+      | otherwise = go inFlag rest
+    elseArm [] = False
+    elseArm (ln : rest)
+      | "#endif" == T.strip ln = False
+      | "startProgram " `T.isInfixOf` ln = True
+      | otherwise = elseArm rest
+
 -- | Alias kept so the assertion below reads as a sentence rather than a
 -- module-qualified call.
 untrustedExecConfigFromSecurity'

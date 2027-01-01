@@ -141,9 +141,9 @@ import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
 import Seal.Tools.Ssh.Agent (keyFileAlgorithm, mkRealSshAgentHandle)
 import Seal.Session.Lock (sessionTurnInFlight)
 import Seal.Git.Repo (ConfigRepo, gitCommitAll)
-import Seal.Cron.Store (CronStore, csList, csRead)
+import Seal.Cron.Store (CronStore, csList, csListRuns, csRead)
 import qualified Seal.Cron.Operations as CronOps
-import Seal.Cron.Types (CronJob (..), mkCronJobId, cronJobIdText, computeNextFire, jobPrompt)
+import Seal.Cron.Types (CronJob (..), CronJobId, CronProgram (..), CronRun (..), CronTask (..), mkCronJobId, cronJobIdText, computeNextFire, jobPrompt)
 import Seal.Handles.AskReply
   ( askIdText, pendingForSession, PendingQuestionInfo (..) )
 import Seal.Core.Backends (Backends (bRunRecords, bRuntime))
@@ -1267,14 +1267,14 @@ handleCronCreate deps body =
           , CronOps.ncModel = ciModel input
           , CronOps.ncEnabled = ciEnabled input
           , CronOps.ncOneShot = ciOneShot input
-          , CronOps.ncTask = Nothing
+          , CronOps.ncTask = createTaskOf input
           }
         case eJob of
           Left e -> pure (errJson status400 e)
           Right job -> do
             now <- getCurrentTime
             mNextFire <- computeNextFire (cjSchedule job) (cjTimezone job) now
-            pure (jsonCreated (cronJobDetailJson job mNextFire))
+            pure (jsonCreated (cronJobDetailJson job mNextFire Nothing))
 
 -- | Read a single cron job by id, including @next_fire@.
 handleCronGet :: ApiDeps -> Text -> IO Response
@@ -1288,7 +1288,8 @@ handleCronGet deps jidText =
         Just job -> do
           now <- getCurrentTime
           mNextFire <- computeNextFire (cjSchedule job) (cjTimezone job) now
-          pure (jsonLBS status200 (A.encode (cronJobDetailJson job mNextFire)))
+          mLastRun <- newestRun (adCronStore deps) (cjId job)
+          pure (jsonLBS status200 (A.encode (cronJobDetailJson job mNextFire mLastRun)))
 
 -- | Update a cron job (partial patch). Validates exactly as create.
 handleCronUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
@@ -1309,10 +1310,12 @@ handleCronUpdate deps jidText body =
             Left e -> pure (errJson status400 e)
             Right (Left current) -> do
               mNextFire <- computeNextFire (cjSchedule current) (cjTimezone current) now
-              pure (staleVersionJson (cronJobDetailJson current mNextFire))
+              mLastRun <- newestRun (adCronStore deps) (cjId current)
+              pure (staleVersionJson (cronJobDetailJson current mNextFire mLastRun))
             Right (Right job) -> do
               mNextFire <- computeNextFire (cjSchedule job) (cjTimezone job) now
-              pure (jsonLBS status200 (A.encode (cronJobDetailJson job mNextFire)))
+              mLastRun <- newestRun (adCronStore deps) (cjId job)
+              pure (jsonLBS status200 (A.encode (cronJobDetailJson job mNextFire mLastRun)))
 
 -- | Delete a cron job. Idempotent (204 whether or not it existed).
 handleCronDelete :: ApiDeps -> Text -> IO Response
@@ -1332,13 +1335,44 @@ cronEditableJson j = A.object
   [ "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
+  , "kind" .= cronKindField j
   , "prompt" .= jobPrompt j
+  , "program" .= cronProgramField j
+  , "args" .= cronArgsField j
+  , "workdir" .= cronWorkdirField j
+  , "message_after" .= cronMessageAfterField j
   , "agent_def_id" .= cjAgentDefId j
   , "provider" .= cjProvider j
   , "model" .= cjModel j
   , "enabled" .= cjEnabled j
   , "one_shot" .= cjOneShot j
   ]
+
+-- | The five program fields, in the flat wire shape (design D1/D7).
+cronKindField :: CronJob -> Text
+cronKindField j = case cjTask j of
+  CtMessage _ -> "message"
+  CtProgram _ -> "program"
+
+cronProgramField :: CronJob -> Text
+cronProgramField j = case cjTask j of
+  CtMessage _ -> ""
+  CtProgram p -> cpProgram p
+
+cronArgsField :: CronJob -> Text
+cronArgsField j = case cjTask j of
+  CtMessage _ -> ""
+  CtProgram p -> cpArgs p
+
+cronWorkdirField :: CronJob -> Maybe Text
+cronWorkdirField j = case cjTask j of
+  CtMessage _ -> Nothing
+  CtProgram p -> cpWorkdir p
+
+cronMessageAfterField :: CronJob -> Bool
+cronMessageAfterField j = case cjTask j of
+  CtMessage _ -> False
+  CtProgram p -> cpMessageAfter p
 
 -- | The list-summary JSON shape: omits @next_fire@, includes
 -- @consecutive_failures@.
@@ -1349,7 +1383,12 @@ cronJobSummaryJson j = A.object
   , "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
+  , "kind" .= cronKindField j
   , "prompt" .= jobPrompt j
+  , "program" .= cronProgramField j
+  , "args" .= cronArgsField j
+  , "workdir" .= cronWorkdirField j
+  , "message_after" .= cronMessageAfterField j
   , "agent_def_id" .= cjAgentDefId j
   , "provider" .= cjProvider j
   , "model" .= cjModel j
@@ -1363,14 +1402,22 @@ cronJobSummaryJson j = A.object
   ]
 
 -- | The detail JSON shape: includes @next_fire@.
-cronJobDetailJson :: CronJob -> Maybe UTCTime -> A.Value
-cronJobDetailJson j mNextFire = A.object
+-- | The detail JSON shape: includes @next_fire@ and @last_run@ (the newest
+-- run row, or null when the job never ran). @last_fire@ stays a different fact:
+-- the job's last start time.
+cronJobDetailJson :: CronJob -> Maybe UTCTime -> Maybe CronRun -> A.Value
+cronJobDetailJson j mNextFire mLastRun = A.object
   [ "id" .= cjId j
   , "version" .= itemVersion (cronEditableJson j)
   , "name" .= cjName j
   , "schedule" .= cjSchedule j
   , "timezone" .= cjTimezone j
+  , "kind" .= cronKindField j
   , "prompt" .= jobPrompt j
+  , "program" .= cronProgramField j
+  , "args" .= cronArgsField j
+  , "workdir" .= cronWorkdirField j
+  , "message_after" .= cronMessageAfterField j
   , "agent_def_id" .= cjAgentDefId j
   , "provider" .= cjProvider j
   , "model" .= cjModel j
@@ -1382,6 +1429,18 @@ cronJobDetailJson j mNextFire = A.object
   , "run_count" .= cjRunCount j
   , "consecutive_failures" .= cjConsecutiveFailures j
   , "next_fire" .= mNextFire
+  , "last_run" .= fmap cronLastRunJson mLastRun
+  ]
+
+-- | The newest run row as the page reads it (design D6/D8). @output@ is the
+-- kept prefix, @output_chars@ the count printed in all.
+cronLastRunJson :: CronRun -> A.Value
+cronLastRunJson r = A.object
+  [ "status" .= crStatus r
+  , "error" .= crError r
+  , "output" .= crOutput r
+  , "output_chars" .= crOutputChars r
+  , "ended_at" .= crEndedAt r
   ]
 
 -- | The create-input record. Dedicated type so a client cannot set
@@ -1390,13 +1449,41 @@ data CronCreateInput = CronCreateInput
   { ciName       :: !Text
   , ciSchedule   :: !Text
   , ciTimezone   :: !(Maybe Text)
+  , ciKind       :: !Text
   , ciPrompt     :: !Text
+  , ciProgram    :: !Text
+  , ciArgs       :: !Text
+  , ciWorkdir    :: !(Maybe Text)
+  , ciMessageAfter :: !Bool
   , ciAgentDefId :: !(Maybe Text)
   , ciProvider   :: !(Maybe Text)
   , ciModel      :: !(Maybe Text)
   , ciEnabled    :: !Bool
   , ciOneShot    :: !Bool
   }
+
+-- | The task a create body asks for: a program schedule when @kind =
+-- \"program\"@, else a message schedule. The whole-job check inside 'createJob'
+-- refuses a program schedule with no program, or a message schedule with no
+-- message.
+createTaskOf :: CronCreateInput -> Maybe CronProgram
+createTaskOf input
+  | ciKind input == "program" = Just CronProgram
+      { cpProgram = ciProgram input
+      , cpArgs = ciArgs input
+      , cpWorkdir = ciWorkdir input
+      , cpMessageAfter = ciMessageAfter input
+      , cpMessage = ciPrompt input }
+  | otherwise = Nothing
+
+-- | The newest run row of a job, if it ever ran (design D6: the detail JSON's
+-- @last_run@).
+newestRun :: CronStore -> CronJobId -> IO (Maybe CronRun)
+newestRun store jid = do
+  runs <- csListRuns store jid 1
+  pure $ case runs of
+    (r : _) -> Just r
+    [] -> Nothing
 
 parseCronCreateInput :: A.Value -> Either Text CronCreateInput
 parseCronCreateInput v = case parseMaybe parser v of
@@ -1407,7 +1494,12 @@ parseCronCreateInput v = case parseMaybe parser v of
       name <- o .: "name"
       sched <- o .: "schedule"
       mTz <- o .:? "timezone"
-      prompt <- o .: "prompt"
+      kind <- fromMaybe "message" <$> o .:? "kind"
+      prompt <- fromMaybe "" <$> o .:? "prompt"
+      program <- fromMaybe "" <$> o .:? "program"
+      args <- fromMaybe "" <$> o .:? "args"
+      mWorkdir <- o .:? "workdir"
+      msgAfter <- fromMaybe False <$> o .:? "message_after"
       mAid <- o .:? "agent_def_id"
       mProv <- o .:? "provider"
       mModel <- o .:? "model"
@@ -1415,7 +1507,9 @@ parseCronCreateInput v = case parseMaybe parser v of
       oneShot <- fromMaybe False <$> o .:? "one_shot"
       pure CronCreateInput
         { ciName = name, ciSchedule = sched, ciTimezone = mTz
-        , ciPrompt = prompt, ciAgentDefId = mAid
+        , ciKind = kind, ciPrompt = prompt, ciProgram = program
+        , ciArgs = args, ciWorkdir = mWorkdir, ciMessageAfter = msgAfter
+        , ciAgentDefId = mAid
         , ciProvider = mProv, ciModel = mModel
         , ciEnabled = enabled, ciOneShot = oneShot }
 
@@ -1429,6 +1523,11 @@ parseCronUpdateInput v = case parseMaybe parser v of
       mSched <- o .:? "schedule"
       mTz <- o .:? "timezone"
       mPrompt <- o .:? "prompt"
+      mKind <- o .:? "kind"
+      mProgram <- o .:? "program"
+      mArgs <- o .:? "args"
+      mWorkdir <- o .:? "workdir"
+      mMessageAfter <- o .:? "message_after"
       mAid <- o .:? "agent_def_id"
       mProv <- o .:? "provider"
       mModel <- o .:? "model"
@@ -1436,7 +1535,10 @@ parseCronUpdateInput v = case parseMaybe parser v of
       mOneShot <- o .:? "one_shot"
       pure CronOps.CronUpdate
         { CronOps.cuName = mName, CronOps.cuSchedule = mSched, CronOps.cuTimezone = mTz
-        , CronOps.cuPrompt = mPrompt, CronOps.cuAgentDefId = mAid
+        , CronOps.cuPrompt = mPrompt, CronOps.cuKind = mKind
+        , CronOps.cuProgram = mProgram, CronOps.cuArgs = mArgs
+        , CronOps.cuWorkdir = mWorkdir, CronOps.cuMessageAfter = mMessageAfter
+        , CronOps.cuAgentDefId = mAid
         , CronOps.cuProvider = mProv, CronOps.cuModel = mModel
         , CronOps.cuEnabled = mEnabled, CronOps.cuOneShot = mOneShot }
 

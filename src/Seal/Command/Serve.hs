@@ -32,7 +32,9 @@ import Network.HTTP.Client
 import Network.HTTP.Client.TLS
   ( mkManagerSettings, newTlsManager, tlsManagerSettings )
 import Network.TLS (ClientParams (..), Shared (..), defaultParamsClient)
-import System.Directory (doesFileExist)
+import System.Directory (canonicalizePath, doesFileExist, doesPathExist)
+import System.Environment (lookupEnv)
+import System.FilePath (splitSearchPath, takeDirectory)
 import System.IO (hIsTerminalDevice, stderr)
 import System.Posix.Process (getParentProcessID, getProcessGroupID, getProcessID)
 import System.Posix.Unistd (getSystemID, nodeName)
@@ -69,7 +71,7 @@ import Seal.Channels.Cursor.Persist (loadCursorMap)
 import Seal.Channels.Loop (ChannelDeps (..), newChannelDeps, mkTabCloseNotifier)
 import Seal.Command.Call (callCommandSpec)
 import Seal.Command.Skill (skillCommandSpec)
-import Seal.Core.Types (OpName (..), mkSessionId, sessionIdText)
+import Seal.Core.Types (OpName (..), SessionId, mkSessionId, sessionIdText)
 import Seal.ISA.Dispatch (DispatchError (OpNotFound))
 import Seal.Command.New (NewDeps (..), newCommandSpec)
 import Seal.Command.Provider (ProviderRuntime (..))
@@ -85,7 +87,7 @@ import Seal.Gateway.Send
   , newSessionWakeMutex )
 import Seal.Tools.Exec.HostKeyAdoption.Internal (newAdoptionState)
 import Seal.Logging.Logger (SealLogger, logIO)
-import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig, resolveContextThreshold)
+import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig, resolveContextThreshold, toolTimeoutConfig)
 import Seal.Config.Migrate (migrateSecurityConfig)
 import Seal.Config.Templates (ensureConfigTemplates)
 import Seal.Config.BootPlan
@@ -93,8 +95,8 @@ import Seal.Config.BootPlan
 import Seal.Security.EnrollmentGrant (GrantSource (..))
 import Seal.Config.Security
   ( AccessControlFileConfig (..), SecurityConfig (..), UntrustedExecFileConfig (..)
-  , LocalExecutionRefusal (..), allowLocalhostFromSecurity, gatewayConfigFromSecurity
-  , loadSecurityConfig, updateAllowLocalhostSection )
+  , LocalExecutionRefusal (..), allowLocalhostFromSecurity, allowedProgramsFromSecurity
+  , gatewayConfigFromSecurity, loadSecurityConfig, updateAllowLocalhostSection )
 #if defined(REMOTE_ONLY_UNTRUSTED)
 -- Only the hardened boot path runs the check (see its call site), so these are
 -- unused — and unused imports are errors under -Werror — in a default build.
@@ -173,15 +175,21 @@ import Seal.Vault.Provision (defaultProvisionDeps)
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickInterval, defaultMaxConcurrent, applyRunOutcome, checkAutoDisable, reconcileStaleRuns)
-import Seal.Cron.Types (CronJob (..), computeNextFire, jobPrompt)
+import Seal.Cron.Types
+  ( CronFireDelegate, CronFireOutcome (..), CronJob (..), CronTask (..)
+  , computeNextFire, jobPrompt )
+import Seal.Cron.Runner (RunnerDeps (..), startProgram)
 import Seal.Cron.Store (CronStore (..))
+import Seal.Tools.Exec.UntrustedIO (mkLocalUntrustedIO, uioProgramRun)
+import Seal.Tools.Exec.UIO (renderUntrustedErr)
+import Seal.Security.Path (WorkspaceRoot (..))
+import Seal.Tools.Timeout (ToolTimeoutConfig (..))
 import Seal.Transcript.InFlight (repairInterruptedTurns)
 import Seal.Gateway.Health
   ( HealthDeps (..), HealthSources (..), ProviderOutcome (..), announceHealthIfChanged, newHealthNotifier
   , providerOutcomeOf, vaultHeld )
 import Seal.Transcript.TurnFailure (TurnFailure (..))
 import Seal.Core.TurnEngine (TurnFailureNotice (..))
-import Seal.ISA.Ops.Cron (CronFireDelegate)
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
 
@@ -262,6 +270,33 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- file, so the new-machine picker stops offering `local` without a restart.
   -- Only that one route writes it; a hand edit still needs a restart.
   secRef <- newIORef (Right secCfg)
+#if !defined(REMOTE_ONLY_UNTRUSTED)
+  -- The cron program gate (design D2): the operator's `[cron]
+  -- allowed_programs`, resolved once at boot the way the runner resolves a
+  -- candidate — `~\/` expanded, canonical when the path exists. An entry that
+  -- is not absolute or `~\/` cannot be allowed, so it is dropped with one
+  -- warning naming it (ignoring only narrows the list). The list is read at
+  -- fire time from this boot snapshot; a hand edit needs a restart.
+  cronAllowedPrograms <- do
+    let sealHome = spHome paths
+        userHome = takeDirectory sealHome
+        entries = allowedProgramsFromSecurity secCfg
+        good e = "/" `T.isPrefixOf` e || "~/" `T.isPrefixOf` e
+        expand t
+          | t == "~" = userHome
+          | "~/" `T.isPrefixOf` t = userHome <> T.unpack (T.drop 1 t)
+          | otherwise = T.unpack t
+    forM_ (filter (not . good) entries) $ \raw ->
+      logIO logger WarningS (ls ("cron: allowed_programs entry ignored (not an absolute path or ~/...): " <> raw))
+    canon <- mapM (\raw -> do
+                    let fp = expand raw
+                    ex <- doesPathExist fp
+                    if ex then canonicalizePath fp else pure fp)
+                  (filter good entries)
+    pure (Set.fromList canon)
+  -- The PATH a bare program name is searched in, read once for the same reason.
+  cronPathEnv <- splitSearchPath . fromMaybe "" <$> lookupEnv "PATH"
+#endif
   -- The @-f remote-only-untrusted@ startup check (design §8 step 3, WU-16).
   --
   -- __CPP-gated on the flag, and it MUST be.__ A DEFAULT build has the local
@@ -519,8 +554,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
           Nothing -> pure ()
           Just h  -> h outcome
   let loadCfgLocal = fromRight defaultRuntimeConfig <$> loadRuntimeConfig cfgPath
-      cronFireDelegate :: CronFireDelegate
-      cronFireDelegate job = do
+      -- Start one cron session and send it @prompt@. Today's path for a
+      -- message schedule, and what a program schedule's "Message the agent
+      -- after the run" uses, with the composed prompt (design D5).
+      openCronSession :: CronJob -> T.Text -> IO (Either T.Text SessionId)
+      openCronSession job prompt = do
         mSendDeps <- readIORef cronSendDepsRef
         case mSendDeps of
           Nothing -> pure (Left "cron fire delegate: sendDeps not yet initialized")
@@ -531,7 +569,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             -- Reject it here, at fire time, as a run failure the operator can
             -- see in the run history and (via checkAutoDisable) get notified
             -- about, rather than silently losing it.
-            | "/" `T.isPrefixOf` T.stripStart (jobPrompt job) ->
+            | "/" `T.isPrefixOf` T.stripStart prompt ->
                 pure (Left "cron prompt must not start with '/': slash commands do not start a turn, so the run could never complete")
             | otherwise -> do
             -- Resolve the agent def id from the job, falling back to the
@@ -569,8 +607,63 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                   checkAutoDisable cronStore (\_ -> pure ()) now job
                 Right _ -> pure ()
               unregisterCronHandler (sessionIdText sid)
-            void (forkIO (void (handleSend sendDeps sid Nothing (jobPrompt job))))
+            void (forkIO (void (handleSend sendDeps sid Nothing prompt)))
             pure (Right sid)
+      -- ---------------------------------------------------------------------
+      -- Program schedules (design D5): the gate, the fork and the completion
+      -- live in 'Seal.Cron.Runner'; this is the wiring.
+      -- ---------------------------------------------------------------------
+#if !defined(REMOTE_ONLY_UNTRUSTED)
+      -- The runner's dependencies: the boot-time allow-list, the home and
+      -- Seal-home paths, the PATH, the time limit, and the local executor.
+      -- The executor is the local arm only: a program runs on the machine
+      -- Seal runs on (requirements constraint 3), never on a remote machine.
+      programRunnerDeps :: CronJob -> RunnerDeps
+      programRunnerDeps job = RunnerDeps
+        { rdAllowed = cronAllowedPrograms
+        , rdHome = takeDirectory (spHome paths)
+        , rdSealHome = spHome paths
+        , rdPathEnv = cronPathEnv
+        , rdLimitSecs = limitSeconds
+        , rdResolve = \fp -> do
+            ex <- doesPathExist fp
+            if ex then Just <$> canonicalizePath fp else pure Nothing
+        , rdRun = \spec -> do
+            -- 'uioProgramRun' ignores the workspace root (the working
+            -- directory travels in the spec), so any root builds the same
+            -- executor; the seal home is passed to keep the argument honest.
+            res <- uioProgramRun (mkLocalUntrustedIO (WorkspaceRoot (spHome paths)))
+                     Nothing spec
+            pure $ case res of
+              Left err -> Left (renderUntrustedErr err)
+              Right outcome -> Right outcome
+        , rdWriteRun = csUpdateRun cronStore
+        , rdAnnounce = broadcastChanged (Just broker) ChangedSchedules
+        , rdOpenSession = openCronSession
+        , rdOnFailed = \now _run -> checkAutoDisable cronStore (\_ -> pure ()) now job
+        }
+      limitSeconds :: Int
+      limitSeconds =
+        let ttc = toolTimeoutConfig cfg
+        in max 1 (min (ttcMaxSeconds ttc) (ttcDefaultSeconds ttc))
+#endif
+      cronFireDelegate :: CronFireDelegate
+      cronFireDelegate job now = case cjTask job of
+        CtMessage _ -> do
+          -- Today's path, byte-identical: the message schedule's run opens a
+          -- session with the job's message.
+          eSid <- openCronSession job (jobPrompt job)
+          pure (fmap CronSessionStarted eSid)
+        CtProgram _ ->
+#if defined(REMOTE_ONLY_UNTRUSTED)
+          -- This build has no local executor; a cron program runs on the
+          -- machine Seal runs on, which it does not have (design D5).
+          pure (Left "cron programs run on the machine Seal runs on, which this build does not have")
+#else
+          do
+            eStarted <- startProgram (programRunnerDeps job) job now
+            pure (fmap (const CronProgramStarted) eStarted)
+#endif
   -- Wire the fire delegate into the backends so CRON_MANAGE action=trigger
   -- (and any other consumer of bCronFire) can fire jobs too, not just the
   -- scheduler. The original backends had bCronFire = Nothing. Shadow the

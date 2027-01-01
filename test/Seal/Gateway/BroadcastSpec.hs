@@ -37,7 +37,7 @@ import Seal.Agent.Def.Backend qualified as Def
 import Seal.Agent.Def.Workdir (AgentDefBackend (..))
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Seal.Cron.Store (CronStore (..), memoryCronStore)
-import Seal.Cron.Types (CronJob (..), mkCronJobId)
+import Seal.Cron.Types (CronFireOutcome (..), CronJob (..), mkCronJobId)
 import Seal.Cron.Operations (createJob, NewCronJob (..))
 import Seal.Cron.Scheduler (CronScheduler (..), tick)
 import Seal.Gateway.StreamBroker
@@ -230,7 +230,7 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       let store = announceCronWrites mBroker base
           scheduler = CronScheduler
             { csStore = store
-            , csFireDelegate = \_ -> pure (Right (mkSid "cron-run"))
+            , csFireDelegate = \_job _now -> pure (Right (CronSessionStarted (mkSid "cron-run")))
             , csClock = pure (addUTCTime 600 (cjCreatedAt job))
             , csTickInterval = 60
             , csStopSignal = stop

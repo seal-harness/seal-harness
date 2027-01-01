@@ -19,6 +19,8 @@ module Seal.Cron.Types
   , jobPrompt
   , CronRun (..)
   , CronRunStatus (..)
+  , CronFireOutcome (..)
+  , CronFireDelegate
   , slugify
   , computeNextFire
   ) where
@@ -37,6 +39,8 @@ import Data.Time
   ( UTCTime (..), toGregorian, DayOfWeek (..), dayOfWeek
   , addUTCTime, utc, utcToLocalTime, localTimeToUTC )
 import GHC.Generics (Generic)
+
+import Seal.Gateway.Types.Core (SessionId)
 
 import System.Cron.Parser (parseCronSchedule)
 import System.Cron.Types (CronSchedule)
@@ -414,6 +418,26 @@ instance FromJSON CronRun where
       , crOutput = mOut
       , crOutputChars = mOutChars
       }
+
+-- ---------------------------------------------------------------------------
+-- The fire delegate and what a fire produced
+-- ---------------------------------------------------------------------------
+
+-- | What a successful fire produced: a session to watch (a message schedule's
+-- run, or a program schedule that messaged the agent), or a program that is
+-- running (design D4).
+data CronFireOutcome
+  = CronSessionStarted !SessionId
+  | CronProgramStarted
+  deriving stock (Eq, Show)
+
+-- | Fire a job at a start time. The 'UTCTime' is the run's @crStartedAt@, which
+-- is what identifies the row downstream.
+--
+-- Lives here, not in 'Seal.ISA.Ops.Cron', because 'Seal.Cron.Scheduler' already
+-- imports this module and the opcode module imports the scheduler's guards: a
+-- delegate type living in the opcode module would be an import cycle.
+type CronFireDelegate = CronJob -> UTCTime -> IO (Either Text CronFireOutcome)
 
 -- ---------------------------------------------------------------------------
 -- Slug

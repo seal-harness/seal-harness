@@ -19,6 +19,9 @@ module Seal.Cron.Scheduler
   , cronStaleAfterSeconds
   , reconcileStaleRuns
   , checkAutoDisable
+  , fireNow
+  , fireGuarded
+  , cronGuardsPass
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -36,7 +39,6 @@ import Seal.Core.Types (OpName (..))
 import Seal.Core.Types qualified as SCT (sessionIdText)
 import Seal.Cron.Types
 import Seal.Cron.Store
-import Seal.ISA.Ops.Cron (CronFireDelegate)
 
 -- | Opcodes removed from cron-spawned session registries.
 -- These are removed via 'filterBlocklistedWith' (ops-list removal, not
@@ -108,12 +110,15 @@ tick scheduler = do
   jobs <- csList (csStore scheduler) True  -- enabled only
   mapM_ (fireIfDue scheduler now) jobs
 
--- | Fire a job if it's due (next_fire <= now) and not overlapping.
--- The next fire time is computed from the job's last fire time (or
--- creation time if never fired), not from @now@ — this is the standard
--- cron pattern: "the scheduled time for the next run has arrived."
--- Computing from @now@ would always return a future time (the next
--- minute boundary after now), so no job would ever be due.
+-- | Fire a job if it's due (next_fire <= now). The next fire time is computed
+-- from the job's last fire time (or creation time if never fired), not from
+-- @now@ — this is the standard cron pattern: "the scheduled time for the next
+-- run has arrived." Computing from @now@ would always return a future time
+-- (the next minute boundary after now), so no job would ever be due.
+--
+-- The overlap and concurrency guards live in 'fireGuarded', so the clock and
+-- @CRON_MANAGE trigger@ (a program schedule fires "exactly as the clock
+-- would") cannot drift apart (design D4).
 fireIfDue :: CronScheduler -> UTCTime -> CronJob -> IO ()
 fireIfDue scheduler now job = do
   let refTime = fromMaybe (cjCreatedAt job) (cjLastFire job)
@@ -122,37 +127,81 @@ fireIfDue scheduler now job = do
     Nothing -> pure ()
     Just nextFire
       | nextFire > now -> pure ()  -- next scheduled fire is still in the future
-      | otherwise -> do
-          -- Check overlap: previous run still pending/running
-          runs <- csListRuns (csStore scheduler) (cjId job) 1
-          case runs of
-            (r:_) | isRunActive now r -> pure ()  -- overlap, skip
-            _ -> do
-              -- Check max concurrent
-              activeCount <- countActiveRuns scheduler now
-              when (activeCount < csMaxConcurrent scheduler) $ do
-                fireJob scheduler now job
+      | otherwise -> void (fireGuarded (csStore scheduler) (csMaxConcurrent scheduler)
+                              (csFireDelegate scheduler) (csNotifyHuman scheduler)
+                              now job)
 
--- | Count currently active runs (Pending or Running) across all jobs.
-countActiveRuns :: CronScheduler -> UTCTime -> IO Int
-countActiveRuns scheduler now = do
-  allJobs <- csList (csStore scheduler) True
+-- | Do the overlap check and the concurrency budget allow this job to fire at
+-- @now@? Pure in the store's contents, so tick and trigger share it.
+--
+-- * overlap: the newest row is still active ('isRunActive');
+-- * budget: fewer than @budget@ runs are active across every enabled job.
+--
+-- @budget@ is the caller's: the scheduler passes 'csMaxConcurrent' and
+-- @CRON_MANAGE trigger@ passes 'defaultMaxConcurrent' (the value @seal serve@
+-- actually uses), so the two paths cannot disagree.
+cronGuardsPass :: CronStore -> Int -> UTCTime -> CronJob -> IO Bool
+cronGuardsPass store budget now job = do
+  runs <- csListRuns store (cjId job) 1
+  case runs of
+    (r:_) | isRunActive now r -> pure False  -- overlap, skip
+    _ -> do
+      activeCount <- countActiveRuns store now
+      pure (activeCount < budget)
+
+-- | Count currently active runs (Pending or Running) across all enabled jobs.
+countActiveRuns :: CronStore -> UTCTime -> IO Int
+countActiveRuns store now = do
+  allJobs <- csList store True
   activeRuns <- mapM countJobActive allJobs
   pure (sum activeRuns)
   where
     countJobActive job = do
-      runs <- csListRuns (csStore scheduler) (cjId job) 10
+      runs <- csListRuns store (cjId job) 10
       pure (length (filter (isRunActive now) runs))
 
--- | Fire a single job: record a Pending run, call the fire delegate,
--- update the run status on completion.
-fireJob :: CronScheduler -> UTCTime -> CronJob -> IO ()
-fireJob scheduler now job = do
+-- | Check the guards, then fire. The guard check is inside, not a caller
+-- precondition, so no caller can skip it.
+fireGuarded
+  :: CronStore
+  -> Int
+  -> CronFireDelegate
+  -> (Text -> IO ())
+  -> UTCTime
+  -> CronJob
+  -> IO (Either Text CronFireOutcome)
+fireGuarded store budget fire notifyHuman now job = do
+  ok <- cronGuardsPass store budget now job
+  if ok
+    then fireNow store fire notifyHuman now job
+    else pure (Left "skipped: a run is still in flight, or the run limit is reached")
+
+-- | Fire a single job: record a Pending run, call the fire delegate, update
+-- the run row and the job's counters.
+--
+-- Both outcomes of a successful fire stamp the row Running (a session to
+-- watch, or a program that is running — the row keeps the overlap protection
+-- and the concurrency budget working for a program run too). A failure moves
+-- the row to Failed and runs 'checkAutoDisable'.
+--
+-- A program schedule advances @cjLastFire@/@cjRunCount@ on a failed fire as
+-- well (design D4, an accepted divergence from a message schedule): a failing
+-- program is the normal case, and not advancing would fire it again on the
+-- very next tick, burning the five-failure budget in five minutes instead of
+-- five scheduled runs.
+fireNow
+  :: CronStore
+  -> CronFireDelegate
+  -> (Text -> IO ())
+  -> UTCTime
+  -> CronJob
+  -> IO (Either Text CronFireOutcome)
+fireNow store fire notifyHuman now job = do
   let jid = cjId job
   -- Record a Pending run
   let pendingRun = CronRun
         { crJobId = jid
-        , crSessionId = ""  -- stamped once the delegate returns a session id
+        , crSessionId = ""
         , crStartedAt = now
         , crEndedAt = Nothing
         , crStatus = CrPending
@@ -165,28 +214,40 @@ fireJob scheduler now job = do
   -- arrive as soon as the turn starts, and it can only update a row that
   -- already exists. (The original code only wrote a row after the delegate
   -- returned, so a fast turn's completion matched nothing and the job wedged.)
-  csRecordRun (csStore scheduler) jid pendingRun
+  csRecordRun store jid pendingRun
   -- Fire the job
-  eResult <- csFireDelegate scheduler job
+  eResult <- fire job now
   case eResult of
     Left err -> do
       -- Fire failed: move the pending row to Failed
-      csUpdateRun (csStore scheduler) jid
+      csUpdateRun store jid
         (applyRunOutcome now (Left err))
+      -- A program schedule counts a failed fire as a run (design D4).
+      when (isProgramJob job) $ updateJobAfterFire store now job
       -- Check consecutive failures for auto-disable
-      checkAutoDisable (csStore scheduler) (csNotifyHuman scheduler) now job
-    Right sessionId -> do
-      -- Fire succeeded: stamp the session id and move Pending -> Running.
-      -- If a completion already landed, markRunning leaves the terminal row
-      -- alone (terminal rows are never regressed).
-      csUpdateRun (csStore scheduler) jid
-        (markRunning (SCT.sessionIdText sessionId) now)
+      checkAutoDisable store notifyHuman now job
+      pure (Left err)
+    Right outcome -> do
+      -- Fire succeeded: stamp the session id (empty for a program) and move
+      -- Pending -> Running. If a completion already landed, markRunning leaves
+      -- the terminal row alone (terminal rows are never regressed).
+      let sid = case outcome of
+            CronSessionStarted s -> SCT.sessionIdText s
+            CronProgramStarted   -> ""
+      csUpdateRun store jid (markRunning sid now)
       -- Update job's lastFire and runCount
-      updateJobAfterFire scheduler now job
-      -- One-shot auto-disable
-      when (cjOneShot job) $ do
-        now' <- csClock scheduler
-        void $ csModify (csStore scheduler) jid $ \j -> j { cjEnabled = False, cjUpdatedAt = now' }
+      updateJobAfterFire store now job
+      -- One-shot auto-disable: only on a fire that actually started
+      when (cjOneShot job) $
+        void $ csModify store jid $ \j -> j { cjEnabled = False, cjUpdatedAt = now }
+      pure (Right outcome)
+
+-- | Is this job a program schedule? (A program run has no session, and its
+-- counters advance on a failed fire too.)
+isProgramJob :: CronJob -> Bool
+isProgramJob job = case cjTask job of
+  CtProgram _ -> True
+  CtMessage _ -> False
 
 -- | Is this run still occupying a concurrency slot at @now@?
 --
@@ -268,9 +329,9 @@ reconcileMessage =
 
 -- | Update job's lastFire and runCount after a successful fire. Only those
 -- fields change, on the job as it is stored now.
-updateJobAfterFire :: CronScheduler -> UTCTime -> CronJob -> IO ()
-updateJobAfterFire scheduler now job =
-  void $ csModify (csStore scheduler) (cjId job) $ \j -> j
+updateJobAfterFire :: CronStore -> UTCTime -> CronJob -> IO ()
+updateJobAfterFire store now job =
+  void $ csModify store (cjId job) $ \j -> j
     { cjLastFire = Just now
     , cjRunCount = cjRunCount j + 1
     , cjUpdatedAt = now

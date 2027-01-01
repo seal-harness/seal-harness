@@ -2,6 +2,8 @@
 module Seal.ISA.Ops.CronSpec (spec) where
 
 import Data.Aeson (object, (.=))
+import Data.Aeson qualified as A
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Text qualified as DT
 import Data.Text (Text)
 import Data.IORef
@@ -211,9 +213,9 @@ spec = describe "Seal.ISA.Ops.Cron" $ do
     it "fires via trigger when a fire delegate is wired" $ do
       store <- memoryCronStore
       fired <- newIORef ([] :: [Text])
-      let delegate _job = do
+      let delegate _job _now = do
             modifyIORef' fired (++ ["fired"])
-            pure (Right (mkSystemSessionId "cron-triggered"))
+            pure (Right (CronSessionStarted (mkSystemSessionId "cron-triggered")))
           op = cronManageOp (Just delegate) store sampleSession
       _ <- runTestApp (opRun op localBackend (object
         [ "action" .= ("create" :: Text)
@@ -260,6 +262,154 @@ spec = describe "Seal.ISA.Ops.Cron" $ do
         [ "action" .= ("update" :: Text)
         , "id" .= ("nonexistent" :: Text)
         , "schedule" .= ("0 10 * * *" :: Text)
+        ]))
+      orIsError r `shouldBe` True
+
+  describe "CRON_MANAGE program schedules" $ do
+    it "creates a program schedule with only a program (no prompt)" $ do
+      store <- memoryCronStore
+      let op = cronManageOp Nothing store sampleSession
+      r <- runTestApp (opRun op localBackend (object
+        [ "action" .= ("create" :: Text)
+        , "name" .= ("Check mail" :: Text)
+        , "schedule" .= ("0 9 * * *" :: Text)
+        , "kind" .= ("program" :: Text)
+        , "program" .= ("/usr/local/bin/check-mail" :: Text)
+        , "args" .= ("--quiet -n 5" :: Text)
+        , "workdir" .= ("~/work" :: Text)
+        , "message_after" .= True
+        ]))
+      orIsError r `shouldBe` False
+      jobs <- csList store False
+      case jobs of
+        [j] -> cjTask j `shouldBe`
+          CtProgram (CronProgram "/usr/local/bin/check-mail" "--quiet -n 5" (Just "~/work") True "")
+        other -> expectationFailure ("expected one job, got " <> show (length other))
+
+    it "refuses a create with neither a prompt nor a program" $ do
+      store <- memoryCronStore
+      let op = cronManageOp Nothing store sampleSession
+      r <- runTestApp (opRun op localBackend (object
+        [ "action" .= ("create" :: Text)
+        , "name" .= ("Bad" :: Text)
+        , "schedule" .= ("0 9 * * *" :: Text)
+        ]))
+      orIsError r `shouldBe` True
+
+    it "authorizes a program-only create" $ do
+      store <- memoryCronStore
+      let op = cronManageOp Nothing store sampleSession
+          input = object [ "action" .= ("create" :: Text)
+                         , "name" .= ("Check mail" :: Text)
+                         , "schedule" .= ("0 9 * * *" :: Text)
+                         , "kind" .= ("program" :: Text)
+                         , "program" .= ("/usr/local/bin/check-mail" :: Text) ]
+      toAuthorize op input `shouldBe` Right ()
+
+    it "reads a program schedule with its kind and program lines" $ do
+      store <- memoryCronStore
+      let op = cronManageOp Nothing store sampleSession
+      _ <- runTestApp (opRun op localBackend (object
+        [ "action" .= ("create" :: Text)
+        , "name" .= ("Check mail" :: Text)
+        , "schedule" .= ("0 9 * * *" :: Text)
+        , "kind" .= ("program" :: Text)
+        , "program" .= ("/usr/local/bin/check-mail" :: Text)
+        , "args" .= ("--quiet" :: Text)
+        ]))
+      r <- runTestApp (opRun op localBackend (object
+        [ "action" .= ("read" :: Text)
+        , "id" .= ("check-mail" :: Text)
+        ]))
+      case orParts r of
+        [TrpText msg] -> do
+          msg `shouldSatisfy` isInText "kind: program"
+          msg `shouldSatisfy` isInText "program: /usr/local/bin/check-mail"
+          msg `shouldSatisfy` isInText "args: --quiet"
+          msg `shouldSatisfy` isInText "workdir: (home directory)"
+          msg `shouldSatisfy` isInText "message_after: false"
+          msg `shouldSatisfy` isInText "prompt: (none)"
+        _ -> expectationFailure "expected TrpText"
+
+    it "leaves a message schedule's read without the program lines" $ do
+      store <- memoryCronStore
+      let op = cronManageOp Nothing store sampleSession
+      _ <- runTestApp (opRun op localBackend (object
+        [ "action" .= ("create" :: Text)
+        , "name" .= ("Test" :: Text)
+        , "schedule" .= ("0 9 * * *" :: Text)
+        , "prompt" .= ("hello" :: Text)
+        ]))
+      r <- runTestApp (opRun op localBackend (object
+        [ "action" .= ("read" :: Text)
+        , "id" .= ("test" :: Text)
+        ]))
+      case orParts r of
+        [TrpText msg] -> do
+          msg `shouldSatisfy` isInText "prompt: hello"
+          msg `shouldSatisfy` not . isInText "program:"
+          msg `shouldSatisfy` not . isInText "kind:"
+        _ -> expectationFailure "expected TrpText"
+
+    it "lists a program row with 'runs a program' and a kinds map" $ do
+      store <- memoryCronStore
+      let op = cronManageOp Nothing store sampleSession
+      _ <- runTestApp (opRun op localBackend (object
+        [ "action" .= ("create" :: Text)
+        , "name" .= ("Check mail" :: Text)
+        , "schedule" .= ("0 9 * * *" :: Text)
+        , "kind" .= ("program" :: Text)
+        , "program" .= ("/usr/local/bin/check-mail" :: Text)
+        ]))
+      r <- runTestApp (opRun op localBackend (object
+        [ "action" .= ("list" :: Text) ]))
+      case orParts r of
+        [TrpText msg] -> msg `shouldSatisfy` isInText "runs a program"
+        _ -> expectationFailure "expected TrpText"
+      case orRecorded r of
+        A.Object o -> case KeyMap.lookup "kinds" o of
+          Just _ -> pure ()
+          Nothing -> expectationFailure "expected a kinds map"
+        _ -> expectationFailure "expected an object"
+
+    it "triggers a program schedule through the guarded fire" $ do
+      store <- memoryCronStore
+      started <- newIORef ([] :: [Text])
+      let delegate _job _now = do
+            modifyIORef' started (++ ["started"])
+            pure (Right CronProgramStarted)
+          op = cronManageOp (Just delegate) store sampleSession
+      _ <- runTestApp (opRun op localBackend (object
+        [ "action" .= ("create" :: Text)
+        , "name" .= ("Check mail" :: Text)
+        , "schedule" .= ("0 9 * * *" :: Text)
+        , "kind" .= ("program" :: Text)
+        , "program" .= ("/usr/local/bin/check-mail" :: Text)
+        ]))
+      r <- runTestApp (opRun op localBackend (object
+        [ "action" .= ("trigger" :: Text)
+        , "id" .= ("check-mail" :: Text)
+        ]))
+      orIsError r `shouldBe` False
+      readIORef started `shouldReturn` ["started"]
+      case orParts r of
+        [TrpText msg] -> msg `shouldSatisfy` isInText "program '/usr/local/bin/check-mail'"
+        _ -> expectationFailure "expected TrpText"
+      -- A run row was recorded and left Running (the program is in flight).
+      runs <- csListRuns store (case mkCronJobId "check-mail" of Right j -> j; Left _ -> error "u") 1
+      case runs of
+        (run:_) -> crStatus run `shouldBe` CrRunning
+        [] -> expectationFailure "expected a run row"
+
+    it "rejects an unknown kind" $ do
+      store <- memoryCronStore
+      let op = cronManageOp Nothing store sampleSession
+      r <- runTestApp (opRun op localBackend (object
+        [ "action" .= ("create" :: Text)
+        , "name" .= ("Test" :: Text)
+        , "schedule" .= ("0 9 * * *" :: Text)
+        , "kind" .= ("shell" :: Text)
+        , "prompt" .= ("x" :: Text)
         ]))
       orIsError r `shouldBe` True
 
