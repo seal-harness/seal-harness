@@ -101,12 +101,16 @@ it('an approval folds to its header too, and its input stops taking room', () =>
 
 it('the rendered / raw switch is a target a person can hit, and the formatted question keeps the card the same width', () => {
   const markdown = 'Which **colour** should the badge be?\n\n- blue\n- green\n- `#1B6CB0`'
-  const { card } = mount(ask({ question: markdown, options: [] }))
+  const { card, head } = mount(ask({ question: markdown, options: [] }))
   const rendered = screen.getByRole('button', { name: 'Rendered' })
   const raw = screen.getByRole('button', { name: 'Raw' })
-  // The app's own 32 px secondary control (`seal.css`, .chip), in the card's body above the question.
+  // The app's own 32 px secondary control (`seal.css`, .chip), in the card's header.
+  expect(head).toContainElement(rendered)
   expect(rendered.getBoundingClientRect().height).toBe(32)
   expect(raw.getBoundingClientRect().height).toBe(32)
+  // Beside the fold control, not in a column of their own: one line, the same height as the header with no switch.
+  expect(rendered.getBoundingClientRect().top).toBeCloseTo(head.querySelector('button[aria-expanded]')!.getBoundingClientRect().top, 0)
+  expect(rendered.getBoundingClientRect().right).toBeLessThanOrEqual(head.querySelector('button[aria-expanded]')!.getBoundingClientRect().left)
   // Formatted, the question is the transcript's reading style, inside the card's width.
   const para = card.querySelector('p.msg-body') as HTMLElement
   expect(getComputedStyle(para).fontSize).toBe('16px')

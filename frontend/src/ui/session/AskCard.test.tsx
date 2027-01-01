@@ -41,9 +41,15 @@ it('shows the question formatted, with a switch to the text as written and back'
   expect(card).not.toHaveTextContent('**colour**')
 })
 
-it('the switch names what it changes and which of the two is showing', () => {
+it('the switch names what it changes, which of the two is showing, and lives in the header', () => {
   render(<AskCard ask={ask({ question: MD, options: [] })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  const head = card.querySelector('.ask-head')!
   const group = screen.getByRole('group', { name: 'Show the question as' })
+  // In the header, where a person looks for the card's own controls — not a row of its
+  // own at the top of the body, where it cost the question a line the dock cannot spare.
+  expect(head).toContainElement(group)
+  expect(card.querySelector('.card-pad')).not.toContainElement(group)
   // Both ways of reading the question are a real button, so either is one press away by keyboard or touch.
   expect(within(group).getByRole('button', { name: 'Rendered' })).toHaveAttribute('aria-pressed', 'true')
   expect(within(group).getByRole('button', { name: 'Raw' })).toHaveAttribute('aria-pressed', 'false')

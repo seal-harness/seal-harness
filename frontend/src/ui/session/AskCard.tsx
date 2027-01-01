@@ -51,7 +51,7 @@ type Fold = { open: boolean; onToggle: () => void } | null
  * flips with the state. A waiting question opens unfolded, because it is the thing
  * the page is for; the fold is the person's choice, never the default.
  */
-function AskHead({ icon, title, summary, what, fold, bodyId }: {
+function AskHead({ icon, title, summary, what, fold, bodyId, extra }: {
   icon: ReactNode
   title: string
   /** What the header says instead of the body it has folded away. */
@@ -60,6 +60,8 @@ function AskHead({ icon, title, summary, what, fold, bodyId }: {
   fold: Fold
   /** The body this control folds; it is in the page only while the card is open. */
   bodyId: string
+  /** More controls for the header, before the fold: a question's view switch. */
+  extra?: ReactNode
 }) {
   const id = useId()
   const says = fold?.open
@@ -70,10 +72,14 @@ function AskHead({ icon, title, summary, what, fold, bodyId }: {
       {icon}
       <span className="t-head">{title}</span>
       {fold?.open === false ? <span className="muted clip grow">{summary}</span> : null}
+      {/* The header's own controls: the card's view switch, when it has one, then the
+          fold. While the card is open they are pushed to the right; folded, the summary
+          beside the title has taken the room instead. */}
+      {extra !== undefined && <div className={`row${fold?.open !== false ? ' push' : ''}`}>{extra}</div>}
       {fold && (
         <button
           type="button"
-          className={`icon-btn${fold.open ? ' push' : ''}`}
+          className={`icon-btn${fold.open && extra === undefined ? ' push' : ''}`}
           aria-expanded={fold.open}
           aria-controls={fold.open ? bodyId : undefined}
           // Distinct from "Cancel the question" and the decision buttons: a voice-control
@@ -108,9 +114,15 @@ const VIEWS: readonly [QuestionView, string][] = [
  * rendered page and its source: a question is often a list or a table, and one
  * that reads badly formatted can be checked against the text it came from.
  *
+ * It sits in the card's header, beside the fold control: in the body it took a
+ * row of its own above the question, and the card sits above the message box
+ * where every row costs the transcript one.
+ *
  * Shown only when the two views would read differently (`formatsMarkdown`): a
  * one-line question formats to itself, and a control that cannot change what is
- * read is noise on a card that takes the transcript's room while it waits.
+ * read is noise on a card that takes the transcript's room while it waits. And
+ * only while the card is open: folded, the question is not on the page for the
+ * switch to change.
  */
 function QuestionViewSwitch({ view, onView }: { view: QuestionView; onView: (view: QuestionView) => void }) {
   return (
@@ -296,14 +308,10 @@ export function AskCard({ ask, agent, onAnswer, onDecide, onCancel, hint }: {
         what="question"
         fold={fold}
         bodyId={bodyId}
+        extra={switchable && fold?.open !== false ? <QuestionViewSwitch view={view} onView={setView} /> : undefined}
       />
       {fold?.open !== false && (
         <div id={bodyId} className="card-pad col-12">
-          {switchable && (
-            <div className="row" style={{ justifyContent: 'flex-end' }}>
-              <QuestionViewSwitch view={view} onView={setView} />
-            </div>
-          )}
           {view === 'rendered'
             ? <Markdown text={ask.question} />
             : <div className="t-body" style={RAW}>{ask.question}</div>}

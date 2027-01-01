@@ -31,6 +31,20 @@ a "no markers" example. `Is 2 * 3 = 6 still true?` is.
 
 ## 2. Where the switch lives, and what it must not do
 
+- **In the header** (`AskHead`'s new `extra` slot), beside the fold control —
+  not at the top of the card body. The first version put it in the body as a
+  right-aligned row of its own, and that cost the dock one more 32 px row on a
+  card that already folds itself away for lack of room. Header controls are
+  already where the card's own actions live. The slot is `undefined` for an
+  approval (no switch) so its header DOM is exactly as before.
+- The switch is shown only while the card is **open**: folded, the question is
+  not on the page for it to change, and a third control beside the summary and
+  the chevron only crowds the one-line header.
+- The header's title now shares its line with up to two 32 px controls (the
+  switch and the fold), so at narrow widths (420 px) it wraps to two or three
+  lines and the header grows from 56 to 96 px. That is the same wrap the
+  approval header already takes at that width (72 px); there is no horizontal
+  overflow. Widths of 600 px and up are unchanged at one line.
 - Held in `AskCard`'s state, like the half-typed answer — folding the card takes
   the field out of the page, and the view choice must survive that.
 - Not drawn on a `phase: 'closed'` card, whose rule is "says only that, in one
