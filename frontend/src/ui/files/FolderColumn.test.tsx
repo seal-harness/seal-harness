@@ -72,3 +72,18 @@ it('a folder that is gone links to the home folder', () => {
   render(<FolderColumn state={state} browser={openFilesBrowser(createFakePorts().ports)} />)
   expect(screen.getByRole('link', { name: 'Go to your home folder' })).toHaveAttribute('href', '/files')
 })
+
+it('a folder the execution machine could not answer for offers Try again, and is not called off limits', () => {
+  const onRefresh = vi.fn()
+  const state: BrowserState = {
+    folder: { phase: 'failed', path: '/srv', problem: { kind: 'machine', text: "Seal couldn't reach the execution machine." } },
+    file: null,
+    showHidden: false,
+  }
+  render(<FolderColumn state={state} browser={openFilesBrowser(createFakePorts().ports)} onRefresh={onRefresh} />)
+  const alert = screen.getByRole('alert')
+  expect(alert).toHaveTextContent("Seal couldn't reach the execution machine.")
+  expect(alert.textContent).not.toMatch(/doesn't show this location|isn't allowed/)
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(onRefresh).toHaveBeenCalled()
+})

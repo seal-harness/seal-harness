@@ -9,7 +9,7 @@ import Test.Hspec (Spec, describe, it, shouldBe)
 
 import Seal.Channels.Chat.HttpClient (ListsJson (..), TabJson (..))
 import Seal.Channels.Chat.TabRender
-  ( TabListRow (..), renderTabListRow, tabListRows )
+  ( TabListRow (..), nameOf, renderTabListRow, tabListRows )
 
 spec :: Spec
 spec = do
@@ -109,3 +109,33 @@ spec = do
             , ljThinkingSessionIds = []
             }
       in map tlrName (tabListRows lj) `shouldBe` ["harness"]
+
+  describe "nameOf" $ do
+    it "uses the session's autoSummary when there is no description" $
+      let t = TabJson 0 (Just "s1") "session:ai" Nothing Nothing
+          lj = ListsJson
+            { ljTabs = [t]
+            , ljTabSessions =
+                [ A.object
+                    [ "id" .= ("s1" :: String)
+                    , "autoSummary" .= ("Own Chosen Title" :: String)
+                    ]
+                ]
+            , ljThinkingSessionIds = []
+            }
+      in nameOf lj t `shouldBe` Just "Own Chosen Title"
+
+    it "prefers the session description over autoSummary" $
+      let t = TabJson 0 (Just "s1") "session:ai" Nothing Nothing
+          lj = ListsJson
+            { ljTabs = [t]
+            , ljTabSessions =
+                [ A.object
+                    [ "id" .= ("s1" :: String)
+                    , "description" .= ("Mine" :: String)
+                    , "autoSummary" .= ("Own Chosen Title" :: String)
+                    ]
+                ]
+            , ljThinkingSessionIds = []
+            }
+      in nameOf lj t `shouldBe` Just "Mine"

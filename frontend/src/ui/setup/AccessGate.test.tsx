@@ -1,11 +1,11 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { getLists } from '../../core/api/sessions'
 import { createGate, type PasskeyDevice } from '../../core/auth/gate'
 import { AccessGate } from './AccessGate'
 import { portsAnswering, stubMatchMedia, withPorts } from './testing'
 
 beforeEach(stubMatchMedia)
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const device: PasskeyDevice = { support: () => 'ok', create: async () => ({ ok: true, body: {} }), get: async () => ({ ok: true, body: {} }) }
 

@@ -271,6 +271,7 @@ library
         Seal.Session.Branch
         Seal.Session.Machine
         Seal.Session.Mark
+        Seal.Session.Title
         Seal.Session.Meta
         Seal.Session.Store
         Seal.Session.Workdir
@@ -347,6 +348,9 @@ library
          Seal.Gateway.SessionJson
          Seal.Gateway.ListsSnapshot
          Seal.Gateway.MediaType
+        Seal.Gateway.SitePreview
+        Seal.Gateway.PreviewToken
+        Seal.Gateway.SitePreviewOrigin
          Seal.Gateway.Attachments
          Seal.Gateway.AttachmentSettings
          Seal.Gateway.ContextSettings
@@ -375,6 +379,7 @@ library
         Seal.Agent.Loop
 
         Seal.Agent.Injection
+        Seal.Agent.PeerNotice
         Seal.Agent.StreamTimeout
 
         Seal.Agent.ContextUsage
@@ -637,7 +642,10 @@ test-suite tests
         Seal.Gateway.ApiSessionAgentsSpec
         Seal.Gateway.ApiSendSpec
         Seal.Gateway.ApiFilesSpec
+        Seal.Gateway.ApiFilesSiteSpec
         Seal.Gateway.MediaTypeSpec
+        Seal.Gateway.SitePreviewSpec
+        Seal.Gateway.SitePreviewOriginSpec
         Seal.Gateway.AttachmentsSpec
         Seal.Gateway.AttachmentSettingsSpec
         Seal.Gateway.ContextSettingsSpec
@@ -721,6 +729,7 @@ test-suite tests
         Seal.ISA.Ops.Session.SearchFilterSpec
         Seal.ISA.Ops.Session.Wu5Spec
         Seal.ISA.Ops.Session.Wu6Spec
+        Seal.ISA.Ops.Session.OwnTitleSpec
         Seal.ISA.Ops.RegistrySpec
         Seal.Phase6aSpec
         Seal.Phase6bSpec
@@ -810,6 +819,7 @@ test-suite tests
         Seal.Session.BranchSpec
         Seal.Session.MachineSpec
         Seal.Session.MarkSpec
+        Seal.Session.TitleSpec
         Seal.Session.MetaSpec
         Seal.Session.StoreSpec
         Seal.Session.LogSpec
@@ -841,6 +851,7 @@ test-suite tests
          Seal.ISA.Ops.MachineSchemaSpec
          Seal.ISA.Ops.MachinePromptSpec
          Seal.Gateway.MachineDisplaySpec
+         Seal.Gateway.SessionJsonSpec
          Seal.Tools.Exec.MachineProbeSpec
          Seal.Tools.Exec.RemoteSpec
           Seal.Tools.ArgsSpec
@@ -903,6 +914,7 @@ test-suite tests
         Seal.Agent.LoopSpec
 
         Seal.Agent.InjectionSpec
+        Seal.Agent.PeerNoticeSpec
         Seal.Transcript.ConvIndexReadSpec
         Seal.Agent.StreamTimeoutSpec
 

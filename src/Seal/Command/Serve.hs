@@ -110,6 +110,8 @@ import Seal.Gateway.AccessControl
   ( NewAccess (..), accessControlCredentialCount, accessControlMode
   , newAccessControlHandle, printAccessControlBannerTo )
 import Seal.Gateway.API (ApiDeps (..))
+import Seal.Gateway.PreviewToken (newPreviewOrigin)
+import Seal.Gateway.SitePreviewOrigin (runPreviewOrigin)
 import Seal.Gateway.MachineKeys
   ( machineKeysLock, recoverPendingMachineKeyPromotions, sweepPendingMachineKeys )
 import Seal.Gateway.ProviderIcon (newIconCache)
@@ -160,6 +162,7 @@ import Seal.SourceControl.AgentRegistry (AgentRegistryHandle, mkAgentRegistryHan
 import Seal.SourceControl.Registry (RepoRegistryHandle, mkRepoRegistryHandle)
 import Seal.Tools.Ssh.Agent (mkRealSshAgentHandle)
 import Seal.Session.Store (SessionRuntime (..), initSessionMeta, newSession, resolveDefaultAgent, defaultSessionSelection)
+import Seal.Session.Workdir (mkVaultArmedRunner)
 import Seal.Tabs (newPersistingTabsHandle, insertTabH, seedTabsHandle, ensureTabUnlessClosed)
 import Seal.Transcript.LastTurn (sessionsWithFailedLastTurn)
 import Seal.Transcript.OpenQuestion (sessionsWaitingForAnswer)
@@ -870,6 +873,13 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- (port already in use) still advertised the dead port, so the frontend
   -- connected to a non-WebSocket port and its transcript froze.
   wsHealthRef <- newIORef (StreamHealth "starting" (gcPort gwCfg))
+  -- The preview origin's token store, when the file explorer is on. Its
+  -- listener is forked below, once 'deps' exists; a mint before it binds
+  -- answers 503 rather than a URL that does not answer.
+  previewOrigin <-
+    if fromMaybe True (gcFileExplorerEnabled gwCfg)
+      then Just <$> newPreviewOrigin
+      else pure Nothing
   -- File explorer: enabled by default (file_explorer_enabled = true).
   -- The operator can disable it via [gateway] file_explorer_enabled = false.
   -- The handle is built from the security
@@ -893,13 +903,20 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
     pure $ case eReg of
       Left _ -> Left ()
       Right machReg -> case resolveRegistryTarget machReg Nothing of
-        Right (_, MtSsh sshCfg) -> Right sshCfg
-        _                       -> Left ()
+        Right (nm, MtSsh sshCfg) -> Right (nm, sshCfg)
+        _                        -> Left ()
   fileExplorer <- case mExplorerSsh of
     -- WU-1: split ceilings — viewer reads stay at maxScanBytes (128 KiB),
     -- downloads use a 4 MiB chunk size (full config wiring comes in WU-2).
     Left () -> pure (mkLocalFileExplorer maxScanBytes downloadChunkBytes)
-    Right sshCfg -> mkRemoteFileExplorer sshCfg mkRealRemoteRunner maxScanBytes downloadChunkBytes
+    -- Armed from the vault per call: on a machine whose key has a passphrase an
+    -- unarmed ssh cannot authenticate, and the explorer is the one handle that
+    -- reaches the machine without going through a session's armed exec. The
+    -- vault ref is read on every call, so a vault opened after boot (the setup
+    -- endpoints do exactly that) arms it too.
+    Right (nm, sshCfg) -> mkRemoteFileExplorer sshCfg
+      (mkVaultArmedRunner paths nm (readIORef (vrHandleRef rt)) sshCfg mkRealRemoteRunner)
+      maxScanBytes downloadChunkBytes
   iconCache <- newIconCache
   partCache <- newPartCache
   listedModels <- newListedModels
@@ -971,6 +988,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adCronStore        = bCronStore backends
         , adFileExplorer     = fileExplorer
         , adFileExplorerEnabled = fileExplorerEnabled
+        , adPreviewOrigin = previewOrigin
         , adDownloadPromptBytes = downloadPromptBytes
         , adDownloadChunkBytes  = downloadChunkBytes
         , adDownloadAllowBlocked = downloadAllowBlocked
@@ -1043,6 +1061,17 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- via the 'seal-chat-channels' package. Iterates 'rcChannels' (design
   -- §3.5): each entry is resolved and forked; failures log a warning.
   forkChatChannels logger gwCfg mgr (naServiceToken access) cfg mHandle watchState
+  -- The preview origin: a second listener, on its own ephemeral port, that
+  -- serves a static site from an ORIGIN of its own so script may run there.
+  -- Forked here because it needs 'deps' (the file explorer handle); a bind
+  -- failure is logged and the mint route answers 503 — the gateway still
+  -- serves, it just cannot preview a site on its own origin.
+  for_ previewOrigin $ \h ->
+    void . forkIO $
+      runPreviewOrigin gwCfg deps h
+        `catch` \(e :: SomeException) ->
+          logIO logger WarningS ("site preview origin did not start: "
+            <> ls (T.pack (show e)))
   -- Run the HTTP gateway (blocks). A non-loopback bind is allowed in every
   -- configuration; it is warned about, never refused (see 'runGateway').
   runGateway logger (Just (naHandle access)) gwCfg deps guard broker

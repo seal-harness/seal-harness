@@ -105,6 +105,10 @@ firstHeartbeat conn = go
 
 spec :: Spec
 spec = describe "Seal.Gateway.Stream" $ do
+  describe "gatewayFeatures" $ do
+    it "offers the site preview (the frontend's version gate)" $
+      gatewayFeatures `shouldContain` ["site-preview"]
+
   it "a client connects and receives hello with protocolVersion + serverStartedAt" $ do
     broker <- newStreamBroker 10
     tabsH <- newTabsHandle

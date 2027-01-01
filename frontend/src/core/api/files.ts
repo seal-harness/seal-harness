@@ -44,6 +44,18 @@ export async function downloadFile(ports: Ports, path: string): Promise<Result<{
 /** The address that draws an image file, for an `<img>`; the gateway allows it only for image names. */
 export const inlineImagePath = (path: string): string => `${downloadPath(path)}&inline=1`
 
+/** A minted preview-origin site: the URL one page of it is served at. */
+export type SitePreviewUrl = { url: string; token: string; origin: string }
+
+/**
+ * Mints a preview origin for one folder and answers the URL of the page in
+ * it: `file` is a name inside `root`, never a path of its own — the folder is
+ * pinned server-side, so the URL carries only the token.
+ */
+export const mintSitePreview = (ports: Ports, root: string, file: string): Promise<Result<SitePreviewUrl>> =>
+  request(ports, { method: 'POST', path: '/api/files/site-preview', body: { root, file } },
+    obj({ url: str, token: str, origin: str }), NO_DEADLINE)
+
 /** A file's size, time changed and chunk layout, for a chunked download. */
 export const getManifest = (ports: Ports, path: string): Promise<Result<FileManifest>> =>
   request(ports, { method: 'GET', path: `/api/files/download/manifest?path=${encodeURIComponent(path)}` }, fileManifest, NO_DEADLINE)

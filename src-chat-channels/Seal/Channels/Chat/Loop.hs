@@ -56,6 +56,9 @@ module Seal.Channels.Chat.Loop
   , newPersistingWatchState
   , seedWatchState
   , snapshotWatch
+    -- * Watch notifications and the session display title (for testing)
+  , sessionDisplayTitle
+  , sendWatchNotification
   ) where
 
 import Control.Concurrent (threadDelay)

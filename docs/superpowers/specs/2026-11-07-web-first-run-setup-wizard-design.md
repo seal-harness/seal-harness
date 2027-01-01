@@ -9,6 +9,12 @@
 
 > The revision logs below (v2→v3, v3→v4, v4→v5) are **history**: where any of
 them conflicts with §0 or the v5→v6 log, §0/v6 wins.
+>
+> **Later change (2026-12-27, cf215f1):** the loopback-alias rule no longer
+> accepts *any* port. `sameOriginVerdict` now requires the canonical **port**
+> as well as a loopback host — a second listener on this host is another
+> origin. Every "any port" claim about `sameOriginVerdict` below is the
+> historical rule.
 
 The work is based on `gateway/passkey-access-control` (per the operator), which
 already ships a **WebAuthn access-control layer** for the gateway. It supplies

@@ -387,3 +387,14 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 .seal .agent-row.is-openable:hover { background: var(--raised); }
 .seal .agent-row .lrow:hover { text-decoration: underline; }
 .seal .agent-row .lrow:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* The site preview: an iframe filling the pane. .editor-body pads and scrolls
+   by default; the preview takes neither, so the frame is the whole pane. The
+   header is the house .page-head with .site-preview-head for its own rules. */
+.seal .site-preview { padding: 0; gap: 0; overflow: hidden; }
+.seal .site-preview > .files-warning { padding: 8px 16px; margin: 0; flex-shrink: 0; }
+/* An iframe with no height collapses: flex:1 with min-height 0 lets it fill
+   what is left under the header (and under the warning strip, when there is one). */
+.seal .site-frame { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; display: block; }
+.seal.is-slim .steps .site-preview { flex: 1 1 auto; min-height: 60vh; overflow: hidden; }
+.seal .site-preview-head .wrap { overflow-wrap: anywhere; min-width: 0; }

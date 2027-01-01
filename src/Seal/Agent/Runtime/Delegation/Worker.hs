@@ -988,6 +988,7 @@ writeSpawnRecord deps childDir agentDef task childSid depth = do
     -- place and moment they are known.
     , arGoal          = nonEmpty (ctGoal task)
     , arContext       = ctContext task >>= nonEmpty
+    , arNotify        = Just (ctNotify task)
     }
   where
     modelOf d = let ModelId m = adModel d in if T.null m then Nothing else Just m

@@ -17,7 +17,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Maybe (fromMaybe)
 import Data.Time (UTCTime (..), fromGregorian)
-import Network.HTTP.Types (status200, status400, status403, status404, status413, status500)
+import Network.HTTP.Types (status200, status400, status403, status404, status413, status500, status502)
 import Network.Wai
   ( Application, Request, defaultRequest, pathInfo, queryString
   , requestMethod, requestHeaders, responseHeaders, responseStatus
@@ -495,6 +495,43 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
       (st4, _) <- fetch listing tmp deps
       st4 `shouldBe` status200
 
+    -- The blocked-path check canonicalizes the requested path through the
+    -- explorer's handle. On a remote machine that is an SSH round trip, and it
+    -- can fail for reasons that have nothing to do with the path: a mux that
+    -- will not open another channel, a dropped connection, a rejected key.
+    -- Reporting that as a refusal told the operator "Seal doesn't show this
+    -- location" and offered no retry, when the machine had simply not answered.
+    describe "an unreachable execution machine is not a refusal" $ do
+      let unreachable = (mkLocalFileExplorer 131072 131072)
+            { feCanonicalize = \_ -> pure (Left (FeExec "ExecRemoteUnreachable")) }
+
+      it "answers 502 (not 403 blocked_path) when the path cannot be canonicalized" $ do
+        deps <- mkDeps unreachable True
+        (st, body) <- fetch listing "/srv/app" deps
+        st `shouldBe` status502
+        body `shouldSatisfy` (not . T.isInfixOf "blocked_path")
+
+      it "answers 502 for content and download too, so every file route agrees" $ do
+        deps <- mkDeps unreachable True
+        (stC, bodyC) <- fetch content "/srv/app/x.txt" deps
+        stC `shouldBe` status502
+        bodyC `shouldSatisfy` (not . T.isInfixOf "blocked_path")
+        (stD, _) <- fetch download "/srv/app/x.txt" deps
+        stD `shouldBe` status502
+
+      it "still refuses a genuinely blocked location, where canonicalization works" $
+        withTree $ \tmp deps -> refused listing (tmp </> ".ssh") deps
+
+      it "does not blame the machine for a local I/O error" $ do
+        -- FeIo is the local arm's failure: it keeps its own answer rather than
+        -- being reported as an unreachable execution machine.
+        let ioFail = (mkLocalFileExplorer 131072 131072)
+              { feCanonicalize = \_ -> pure (Left (FeIo "permission denied")) }
+        deps <- mkDeps ioFail True
+        (st, body) <- fetch listing "/srv/app" deps
+        st `shouldBe` status500
+        body `shouldSatisfy` (not . T.isInfixOf "execution machine")
+
 -- ---------------------------------------------------------------------------
 -- Helpers
 -- ---------------------------------------------------------------------------
@@ -551,6 +588,7 @@ mkDepsWithCache cacheRoot fe enabled = do
     , adCronStore = stubCronStore
     , adFileExplorer = fe
     , adFileExplorerEnabled = enabled
+    , adPreviewOrigin = Nothing
 , adDownloadPromptBytes = 268435456
 , adDownloadChunkBytes = 4194304
 , adMediaPreviewBytes = 33554432

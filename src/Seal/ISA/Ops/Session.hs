@@ -17,6 +17,8 @@ module Seal.ISA.Ops.Session
     sessionManageOp
     -- * Authorize gate (exported for its own spec)
   , authorizeManage
+  , authorizeRetitle
+  , retitleQuote
     -- * Legacy shims
   , sessionNewOp
   , sessionListOp
@@ -36,6 +38,8 @@ import Data.Aeson
   ( Value (..), object, withObject, (.:), (.:?), (.=) )
 import Data.Aeson qualified as A
 import Data.Aeson.Key (fromText)
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types (Pair, parseMaybe)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
@@ -70,6 +74,7 @@ import Seal.ISA.Registry (secretOpcodes)
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
 import Seal.Session.Meta (SessionMeta (..))
+import Seal.Session.Title (OwnTitleOutcome (..), setOwnTitle)
 import Seal.ISA.Ops.Session.SearchSchema
   ( SessionSearchInput (..), authorizeSearchInput, lookupKey
   , matchesFilters, parseSearchInput, searchFiltersOf, searchInputProperties
@@ -96,6 +101,7 @@ data SessionAction
   | SessGet
   | SessSummarizeOutput
   | SessReadOutput
+  | SessRetitle
 
 parseSessionAction :: Value -> Either Text SessionAction
 parseSessionAction v =
@@ -107,6 +113,7 @@ parseSessionAction v =
       "get"    -> Right SessGet
       "summarize_output" -> Right SessSummarizeOutput
       "read_output" -> Right SessReadOutput
+      "retitle" -> Right SessRetitle
       other    -> Left ("unknown session action: " <> other)
     Nothing -> Left "missing or invalid action field"
 
@@ -1067,6 +1074,82 @@ authorizeManage v =
       SessGet    -> authorizeGet v
       SessSummarizeOutput -> authorizeSummarizeOutput v
       SessReadOutput -> authorizeReadOutput v
+      SessRetitle -> authorizeRetitle v
+
+-- | Authorize gate for @retitle@. Pure, exported for its spec.
+--
+-- The key set is ALLOW-listed: every key of the input object must be in
+-- @{action, title}@. A deny-list of targeting-looking names would leave a
+-- hole (@sessionID@, @sessionId_@, a typo) through which a model believing it
+-- is renaming another session gets a misleading \"title set\" confirmation.
+authorizeRetitle :: Value -> Either Text ()
+authorizeRetitle v = case v of
+  Object o
+    | any (\k -> Key.toText k `notElem` ["action", "title"]) (KeyMap.keys o) ->
+        Left "retitle names only this session and takes no other field"
+    | otherwise -> case KeyMap.lookup (fromText "title") o of
+        Just (String t)
+          | T.null (T.strip t) -> Left "retitle: the title must not be blank"
+          | otherwise -> Right ()
+        _ -> Left "retitle requires {title:string}"
+  _ -> Left "retitle requires {title:string}"
+
+-- | The longest title a @retitle@ reply quotes, ellipsis included. Keeps the
+-- whole applied sentence within 90 characters for the transcript row.
+retitleQuoteMaxChars :: Int
+retitleQuoteMaxChars = 60
+
+-- | Cut a stored title to 'retitleQuoteMaxChars' for the applied reply, with
+-- an ellipsis when it was cut. Pure and exported for its spec.
+retitleQuote :: Text -> Text
+retitleQuote t
+  | T.length t <= retitleQuoteMaxChars = t
+  | otherwise = T.dropWhileEnd (== ' ') (T.take (retitleQuoteMaxChars - 1) t) <> "…"
+
+-- | The result for a retitle with no session record to name (an empty lineage
+-- or a missing @session.json@): a wiring fault, so 'orIsError' is 'True'.
+noSessionRecordResult :: OpResult
+noSessionRecordResult =
+  OpResult [TrpText "retitle: this session has no session record to name"] True (object [])
+
+-- | Handle @retitle@: name THIS session and only this session.
+--
+-- The target is the head of @lineage@ (self first, the 'handleGet'
+-- convention) — the caller. It reads ONLY @title@; 'authorizeRetitle' has
+-- already refused any targeting key. A person-named refusal is not an error
+-- ('orIsError' is 'False') and quotes no title.
+handleRetitle :: SealPaths -> [SessionId] -> Value -> App OpResult
+handleRetitle paths lineage v = case lineage of
+  [] -> pure noSessionRecordResult
+  self : _ -> do
+    let submitted = fromMaybe "" (textField v "title")
+    outcome <- liftIO (setOwnTitle paths self submitted)
+    pure $ case outcome of
+      OwnTitleSet t ->
+        OpResult
+          [TrpText ("Session title set to \"" <> retitleQuote t <> "\".")]
+          False
+          (object [ "session_id" .= sessionIdText self
+                  , "applied" .= True
+                  , "title" .= t
+                  ])
+      OwnTitleRefused ->
+        OpResult
+          [TrpText "Title not changed: the person has named this session. Keep their title."]
+          False
+          (object [ "session_id" .= sessionIdText self
+                  , "applied" .= False
+                  , "reason" .= ("person-named" :: Text)
+                  ])
+      OwnTitleUnreadable ->
+        OpResult
+          [TrpText "retitle: the title had no readable characters."]
+          False
+          (object [ "session_id" .= sessionIdText self
+                  , "applied" .= False
+                  , "reason" .= ("unreadable" :: Text)
+                  ])
+      OwnTitleNoSession -> noSessionRecordResult
 
 -- ---------------------------------------------------------------------------
 -- Consolidated opcode: SESSION_MANAGE
@@ -1085,7 +1168,7 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
       , "properties" .= object
           ([ fromText "action" .= object
               [ "type" .= ("string" :: Text)
-              , "enum" .= (["new", "list", "search", "get", "summarize_output", "read_output"] :: [Text])
+              , "enum" .= (["new", "list", "search", "get", "summarize_output", "read_output", "retitle"] :: [Text])
               , "description" .= ("Operation to perform." :: Text)
               ]
           , fromText "provider" .= object
@@ -1102,7 +1185,11 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
               ]
           , fromText "description" .= object
               [ "type" .= ("string" :: Text)
-              , "description" .= ("Session title (new)." :: Text)
+              , "description" .= ("The person's title for the new session (new) — a different field from title." :: Text)
+              ]
+          , fromText "title" .= object
+              [ "type" .= ("string" :: Text)
+              , "description" .= ("The session's own title (retitle). One line, at most 80 characters; refused if the person has named the session." :: Text)
               ]
           , fromText "machine" .= object
               [ "type" .= ("string" :: Text)
@@ -1173,6 +1260,7 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
           SessGet    -> handleGet paths lineage v
           SessSummarizeOutput -> handleSummarizeOutput paths lineage v
           SessReadOutput -> handleReadOutput paths lineage v
+          SessRetitle -> handleRetitle paths lineage v
   }
 
 
@@ -1185,7 +1273,7 @@ sessionManageOp paths searchBackend lineage = TrustedOpcode
 -- and the query cap.
 manageDescription :: Text
 manageDescription = T.concat
-  [ "Search sessions. Use action to select: new, list, search, get, summarize_output, read_output. For "
+  [ "Search sessions. Use action to select: new, list, search, get, summarize_output, read_output, retitle. For "
   , "search: from=user means text a HUMAN TYPED — it excludes assistant "
   , "prose, tool calls/results, thinking, and harness-injected notices. Use "
   , "from=user when the person asks what they said; use from=any (default) "
@@ -1194,7 +1282,27 @@ manageDescription = T.concat
   , "never returns this session's lineage (itself or ancestors). If "
   , "from=user returns nothing but the reply says other authors matched, "
   , "retry with from=any. limit defaults to 20 sessions (max 50); query is "
-  , "capped at 500 characters. include_children defaults false." ]
+  , "capped at 500 characters. include_children defaults false." ] <> retitleClause
+
+-- | The @retitle@ clause of 'manageDescription'. A separate binding so the
+-- child registry can drop it in one place ('childManageDescription').
+retitleClause :: Text
+retitleClause = T.concat
+  [ " retitle sets this session's own short name, shown in the session "
+  , "rail; it is refused if the person has already named the session (the "
+  , "person's title always wins). One line, at most 80 characters, and it is "
+  , "shown to people — never put a secret, token or key in it." ]
+
+-- | 'manageDescription' narrowed for a SUB-AGENT: the action list drops
+-- @new@ and @retitle@, and the @retitle@ clause goes with them. The literal
+-- replaced here must track 'manageDescription' — a drift makes 'T.replace' a
+-- silent no-op that would re-advertise the dropped actions.
+childManageDescription :: Text
+childManageDescription =
+  T.replace
+    "action to select: new, list, search, get, summarize_output, read_output, retitle"
+    "action to select: list, search, get, summarize_output, read_output"
+    (T.replace retitleClause "" manageDescription)
 
 -- | The @search@-only opcode a SUB-AGENT may call.
 --
@@ -1209,8 +1317,7 @@ sessionSearchOnlyOp
 sessionSearchOnlyOp paths searchBackend lineage = TrustedOpcode
   { toName = OpName "SESSION_MANAGE"
   , toTrust = Trusted
-  , toDesc = T.replace "action to select: new, list, search, get, summarize_output, read_output"
-               "action to select: list, search, get, summarize_output, read_output" manageDescription
+  , toDesc = childManageDescription
   , toInSchema = object
       [ "type" .= ("object" :: Text)
       , "properties" .= object
@@ -1282,6 +1389,10 @@ sessionSearchOnlyOp paths searchBackend lineage = TrustedOpcode
             [TrpText "SESSION_MANAGE action=new is not available to a sub-agent; \
                      \ask the parent session to create it"]
             True (object []))
+        Right SessRetitle ->
+          pure (OpResult
+            [TrpText "SESSION_MANAGE action=retitle is not available to a sub-agent"]
+            True (object []))
   }
 
 -- | Gate for the narrowed opcode: no @new@, and the search checks still
@@ -1296,6 +1407,8 @@ authorizeSearchOnly v =
     Right SessGet -> authorizeGet v
     Right SessSummarizeOutput -> authorizeSummarizeOutput v
     Right SessReadOutput -> authorizeReadOutput v
+    Right SessRetitle ->
+      Left "SESSION_MANAGE action=retitle is not available to a sub-agent"
 
 -- ---------------------------------------------------------------------------
 -- Legacy shims (backward compatibility)

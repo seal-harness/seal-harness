@@ -30,7 +30,7 @@ import Seal.Agent.Runtime.Delegation
   , runDelegateAsync
   )
 import Seal.Agent.Runtime.Registry
-import Seal.Config.Paths (SealPaths (..))
+import Seal.Config.Paths (SealPaths (..), sessionDir)
 import Seal.Core.Types (SessionId, mkSystemSessionId, ModelId (..), OpName (..))
 import Seal.ISA.Opcode
   ( OpResult (..), localBackend, opAuthorize, opRun )
@@ -39,6 +39,9 @@ import Seal.Providers.Class (ToolResultPart (..))
 import Seal.Security.Policy (AllowList (..))
 import Seal.Types.App (App, runApp)
 import Seal.Types.Config (defaultConfig)
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Seal.Types.Env (mkEnv)
 import Seal.Logging.Logger (testSealLogger)
 
@@ -941,7 +944,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           callback = putMVar resultMVar
           resolver _task = pure (Right ( undefined
                                         , recordingWorker ran))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True)
       eResult <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       case eResult of
         Left err -> expectationFailure ("expected Right but got Left: " <> T.unpack err)
@@ -963,7 +966,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           callback = putMVar resultMVar
           resolver _task = pure (Right ( undefined
                                         , recordingWorker ran))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True)
       _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsCompleted
@@ -976,7 +979,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       let cfg = defaultDelegationConfig
           callback = putMVar resultMVar
           resolver _task = pure (Left "agent def not found: nope")
-          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing Nothing)
+          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing Nothing True)
       _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsError
@@ -990,7 +993,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           crashingWorker :: Del.AgentWorkerBuilder
           crashingWorker _ _ _ _ = ioError (userError "boom")
           resolver _task = pure (Right (undefined, crashingWorker))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True)
       _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsError
@@ -1008,7 +1011,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             threadDelay 31000000  -- 31s, just over the 30s timeout
             pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "child")))
           resolver _task = pure (Right (undefined, slowWorker))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True)
       _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       result <- takeMVar resultMVar
       crStatus result `shouldBe` CsTimeout
@@ -1022,7 +1025,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           dummyWorker :: Del.AgentWorkerBuilder
           dummyWorker _ _ _ _ = pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "child")))
           resolver _task = pure (Right (undefined, dummyWorker))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True)
       eResult <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
       case eResult of
         Left err -> T.isInfixOf "paused" err `shouldBe` True
@@ -1035,7 +1038,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       concurrencyState <- newMVar (0 :: Int, 0 :: Int)
       let cfg = defaultDelegationConfig { dcChildTimeoutSeconds = Just 30 }
           callback = const (pure ())
-          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing Nothing
+          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing Nothing True
           tasks = [mkTask i | i <- [1..5 :: Int]]
           input = DiBatch tasks
           resolver _task = pure (Right (undefined, concurrencyTrackingWorker concurrencyState))
@@ -1083,7 +1086,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           resolver _task = pure (Right ( undefined
                                         , recordingWorker' "foreground done"
                                         , mkSystemSessionId "child"))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True)
       eResult <- runDelegate cfg pauseFlag Nothing 0 input resolver
       case eResult of
         Left err -> expectationFailure ("expected Right but got Left: " <> T.unpack err)
@@ -1099,7 +1102,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           crashingWorker :: Del.AgentWorkerBuilder
           crashingWorker _ _ _ _ = pure (ChildWorkerOutcome (Just "fail") CerError 0 0 Nothing)
           resolver _task = pure (Right (undefined, crashingWorker, mkSystemSessionId "child"))
-          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing)
+          input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True)
       eResult <- runDelegate cfg pauseFlag Nothing 0 input resolver
       case eResult of
         Right [result] -> crStatus result `shouldBe` CsError
@@ -1108,7 +1111,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
     it "batch foreground mode returns results for all children" $ do
       pauseFlag <- newSpawnPauseFlag
       let cfg = defaultDelegationConfig { dcChildTimeoutSeconds = Just 30 }
-          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing Nothing
+          mkTask i = Del.ChildTask "a1" ("task " <> T.pack (show i)) Nothing Nothing False Nothing Nothing True
           tasks = [mkTask i | i <- [1..3 :: Int]]
           input = DiBatch tasks
           resolver _task = pure (Right ( undefined
@@ -1123,7 +1126,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       pauseFlag <- newSpawnPauseFlag
       let cfg = defaultDelegationConfig
           resolver _task = pure (Left "agent def not found: nope")
-          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing Nothing)
+          input = DiSingle (Del.ChildTask "nope" "do the thing" Nothing Nothing False Nothing Nothing True)
       eResult <- runDelegate cfg pauseFlag Nothing 0 input resolver
       case eResult of
         Right [result] -> do
@@ -1227,6 +1230,45 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       ("ALL expected completions" `T.isInfixOf` text) `shouldBe` True
     it "renders the empty list without the anti-polling block" $ do
       encodeSpawnInfos [] `shouldBe` "(no children spawned)"
+
+  describe "AGENT_START child completion is unchanged (DoD 12)" $ do
+    it "an AGENT_START child still appends completionMessage, not a peer notice" $ do
+      withSystemTempDirectory "seal-agentstart-completion" $ \tmp -> do
+        let paths = samplePaths { spState = tmp </> "state" }
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        createDirectoryIfMissing True (sessionDir paths sampleSession)
+        ran <- newIORef (0 :: Int)
+        let wiring = AgentStartWiring
+              { aswDefBackend = backend
+              , aswRuntime = rt
+              , aswConfig = pure defaultDelegationConfig
+              , aswPauseFlag = pauseFlag
+              , aswParentActivity = Nothing
+              , aswMintSession = pure (mkSystemSessionId "agentstart-child")
+              , aswParentDepth = 0
+              , aswWorker = recordingWorker ran
+              , aswGate = gateOpen
+              , aswPaths = paths
+              , aswParentSession = sampleSession
+              , aswRunRecords = Nothing
+              , aswOnIdleCompletion = Nothing
+              , aswOnSubagentSpawn = Nothing
+              , aswOnSubagentSettle = Nothing
+              , aswDefaultAgent = pure Nothing
+              }
+        r <- runTestApp (opRun (agentStartOp wiring) localBackend
+                              (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 200000
+        sidecar <- readFile (sessionDir paths sampleSession </> "agent-completions.jsonl")
+        let txt = T.pack sidecar
+        T.isInfixOf "[subagent " txt `shouldBe` True
+        T.isInfixOf "[session " txt `shouldBe` False
 
   describe "completionMessage — anti-polling text" $ do
     let mkResult = ChildResult

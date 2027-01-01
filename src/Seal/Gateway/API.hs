@@ -4,6 +4,9 @@
 module Seal.Gateway.API
   ( apiApp
   , ApiDeps (..)
+  , SiteServing (..)
+  , serveSiteTree
+  , siteDisabledResponse
   , fileListingJson
   , fileContentJson
   , fileExplorerErrResponse
@@ -55,10 +58,11 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.Read (decimal)
 import Text.Read (readMaybe)
 import Network.HTTP.Client (Manager)
+import Network.HTTP.Types.URI (urlEncode)
 import Network.HTTP.Types
   ( Header, HeaderName, Status, methodDelete, methodGet, methodOptions
   , methodPost, methodPut, statusIsSuccessful
-  , status200, status201, status204, status400, status403, status404, status409, status413, status416, status410, status500, status501, status502, status503 )
+  , status200, status201, status204, status301, status400, status403, status404, status409, status413, status416, status410, status500, status501, status502, status503 )
 import Network.Socket (SockAddr (..), hostAddressToTuple)
 import Network.Wai
   ( Application, Request, Response, StreamingBody, getRequestBodyChunk, pathInfo
@@ -160,8 +164,11 @@ import Seal.Gateway.ProviderIcon
   ( IconCache, IconResult (..), resolveProviderIconBytes, newIconCache )
 import Seal.Gateway.ListsSnapshot (buildListsSnapshot)
 import Seal.Gateway.MediaType (InlineMediaType (..), inlineMediaTypeFor, svgHardeningCsp)
+import Seal.Gateway.SitePreview (siteMediaTypeFor, siteMessageCsp, siteMessagePage, sitePreviewCsp, siteRelPath)
 import Seal.Gateway.SessionJson
   ( resolveFallbackMachine, sessionInfoJsonWithSnippet, tabToJson )
+import Seal.Gateway.PreviewToken
+  ( PreviewOriginHandle, mintPreviewSite, previewOriginBaseUrl, previewOriginUrl )
 import Seal.Gateway.Stream (StreamHealth (..), gatewayFeatures, streamHealthMessage, streamHealthStatus)
 import Seal.Gateway.OriginGuard (GuardVerdict (..), guardHeadersFrom, sameOriginVerdict)
 import Seal.Attachment
@@ -317,6 +324,11 @@ data ApiDeps = ApiDeps
     -- the cron REST endpoints to read and manage cron jobs.
   , adFileExplorer     :: FileExplorerHandle  -- ^ the file explorer capability handle (local or remote)
   , adFileExplorerEnabled :: Bool  -- ^ 'False' when the operator has disabled it via [gateway] file_explorer_enabled = false. Routes return 403.
+  , adPreviewOrigin :: Maybe PreviewOriginHandle
+    -- ^ The preview origin's token store ("Seal.Gateway.PreviewToken"), when
+    -- the preview listener is running. 'Nothing' in tests and when the
+    -- listener failed to bind: @POST \/api\/files\/site-preview@ then answers
+    -- 503, never a URL that does not answer.
   , adDownloadPromptBytes :: Int    -- ^ the size threshold (bytes) above which the frontend prompts the user before downloading (default 256 MiB).
   , adDownloadChunkBytes  :: Int    -- ^ the chunk size for chunked downloads (default 4 MiB). Also the second Int passed to 'mkLocalFileExplorer'/'mkRemoteFileExplorer'.
   , adMediaPreviewBytes   :: Int
@@ -399,6 +411,7 @@ dispatchApi deps req respond =
     (m', ["api", "health"]) | m' == methodGet ->
       do
         wsHealth <- adWsHealth deps
+        previewOrigin <- maybe (pure Nothing) previewOriginBaseUrl (adPreviewOrigin deps)
         respond (jsonOk (object
           [ "status" .= ("ok" :: Text)
           -- The port comes from the WS health state, not from the
@@ -409,6 +422,10 @@ dispatchApi deps req respond =
           , "wsPort" .= shPort wsHealth
           , "wsStatus" .= streamHealthStatus wsHealth
           , "wsMessage" .= streamHealthMessage wsHealth
+          -- The preview origin's origin, or null when its listener is not
+          -- running. Its port is ephemeral, so the frontend learns it here
+          -- rather than from configuration.
+          , "previewOrigin" .= previewOrigin
           , "bootId" .= fmap sbBootId (adBroker deps)
           , "features" .= gatewayFeatures
           ]))
@@ -1184,6 +1201,19 @@ dispatchApi deps req respond =
     -- GET /api/files/download/chunk — a single byte range of a file.
     (m', ["api", "files", "download", "chunk"]) | m' == methodGet ->
       respond =<< handleFileChunk deps req
+    -- GET /api/files/site/:root/*rest — the static-site preview. A
+    -- variable-length arm (the `Rest` RouteSeg in DispatchRoutes.hs), so it
+    -- is a cons pattern rather than a list: :root is the previewed folder and
+    -- :rest is the path inside it (zero or more segments).
+    (m', "api" : "files" : "site" : root : rest) | m' == methodGet ->
+      respond =<< handleSiteFile deps root rest
+    -- POST /api/files/site-preview — mint a preview-origin token for a
+    -- folder. The second listener serves the folder at /s/<token>/… on its
+    -- own origin, where script may run; the folder is pinned HERE, so the
+    -- URL carries only the token.
+    (m', ["api", "files", "site-preview"]) | m' == methodPost -> do
+      body <- collectBody req
+      respond =<< handleMintSitePreview deps body
     (m', ["api", "openapi.json"]) | m' == methodGet ->
       respond (jsonLBS status200 encodeOpenApi)
     (m', ["api", "openapi"]) | m' == methodGet ->
@@ -4693,6 +4723,260 @@ streamPreview deps path total write flush = go 0
                   flush
                   go (off + fromIntegral (BS.length bs))
 
+-- ---------------------------------------------------------------------------
+-- The static-site preview (GET /api/files/site/:root/*rest)
+-- ---------------------------------------------------------------------------
+
+-- | Handle GET @/api/files/site/:root/*rest@ — a folder served as a
+-- website, read-only, through the same file-explorer handle as every other
+-- file route. Design §2.2.
+--
+-- The flow, in order:
+--
+--   1. the explorer gate (@adFileExplorerEnabled@) — the same 403 JSON the
+--      other file routes answer;
+--   2. the bare root (no segments) is a 301 to @<root>\/@ — never a 200,
+--      because a document served at the bare root would resolve @style.css@
+--      against @/api/files/site/@ instead of the site's own root (measured);
+--   3. the directory marker: a URL ending in @\/@ arrives with a trailing
+--      @""@ segment, which is consumed and @index.html@ appended;
+--   4. @siteRelPath@ on the remaining segments — any segment with @\/@,
+--      @\\@, @..@, a control character or a blocked name is the message page;
+--   5. the read: a directory answers 301 to the same URL plus @\/@;
+--   6. the confinement: the candidate is @feCanonicalize@d and must EQUAL
+--      @canonRoot \</\> rel@ (that equality, not a prefix test, is what
+--      refuses a symlink — an in-root link canonicalises elsewhere) and lie
+--      under @canonRoot@; and 'checkBlockedPath' (the same check every file
+--      route uses, with the workdirs exemption) — its @Just _@ is the
+--      message page here, not the 403 JSON 'unlessBlocked' would answer,
+--      because a previewed page must never see a raw error body;
+--   7. @feStatFile@ for the size, then @feReadRange@ in
+--      @adDownloadChunkBytes@ chunks via 'streamPreview' — no ceiling and no
+--      buffering.
+--
+-- Every response carries the header list of design §2.4 — including the
+-- scriptless CSP on images and SVG, because an SVG is a document too — and
+-- no @Content-Disposition@.
+handleSiteFile :: ApiDeps -> Text -> [Text] -> IO Response
+handleSiteFile deps rootSeg rest
+  | not (adFileExplorerEnabled deps) = pure siteDisabledResponse
+  | otherwise = case validateFilePath rootSeg of
+      Left _ -> pure (siteMessagePageResponse rootSeg (joinSegments rest))
+      Right root ->
+        serveSiteTree deps (SiteServing
+          { srvRoot    = root
+          , srvRootSeg = rootSeg
+          , srvUrl     = siteUrlFor root
+          , srvCsp     = sitePreviewCsp
+          , srvMediaType = siteMediaTypeFor
+          }) rest
+
+-- | The 403 both site origins answer when the file explorer is switched off.
+-- The preview origin serves the same folders the explorer serves, so it
+-- refuses for the same reason and with the same body.
+siteDisabledResponse :: Response
+siteDisabledResponse =
+  errJson status403 "file explorer disabled (gateway is not loopback)"
+
+-- | @POST \/api\/files\/site-preview@ — mint a token for one folder, and
+-- answer the URL the preview origin serves it at.
+--
+-- The folder is pinned server-side here, which is the whole point: the
+-- preview origin serves the site at @\/s\/\<token>\/…@, so a document that
+-- can run script cannot name a different folder.
+--
+-- 403 when the file explorer is switched off (the preview's gate is the
+-- explorer's gate); 400 for a body that does not name a usable folder; 503
+-- when the preview listener is not running, since a URL that does not
+-- answer is worse than an honest refusal.
+handleMintSitePreview :: ApiDeps -> BL.ByteString -> IO Response
+handleMintSitePreview deps body
+  | not (adFileExplorerEnabled deps) = pure siteDisabledResponse
+  | otherwise = case decodeSitePreviewRequest body of
+      Nothing -> pure (errJson status400 "a folder path is required")
+      Just (rawRoot, mFile) -> case validateFilePath rawRoot of
+        Left err -> pure (errJson status400 err)
+        Right root -> case adPreviewOrigin deps of
+          Nothing -> pure (errJson status503 "the preview origin is not running")
+          Just h -> do
+            base <- previewOriginBaseUrl h
+            case base of
+              Nothing -> pure (errJson status503 "the preview origin is not running")
+              Just origin -> do
+                tok <- mintPreviewSite h root
+                let rel = siteRelSegments mFile
+                pure (jsonOk (object
+                  [ "url"    .= (origin <> previewOriginUrl tok rel)
+                  , "token"  .= tok
+                  , "origin" .= origin
+                  ]))
+
+-- | The request body of a site-preview mint: @{"root": "/srv/www"}@, and
+-- optionally @{"file": "about/index.html"}@ — a path RELATIVE to that root,
+-- naming the page the browser tab should open. Without it the site's
+-- @index.html@ is opened.
+--
+-- @file@ is a relative path, never a root: the root stays the only thing
+-- pinned to the token, so a page named here can never reach outside the
+-- folder — the same 'siteRelPath' validation decides what it may say.
+decodeSitePreviewRequest :: BL.ByteString -> Maybe (Text, Maybe Text)
+decodeSitePreviewRequest raw = do
+  A.Object o <- A.decode raw
+  t <- KeyMap.lookup "root" o
+  case t of
+    A.String s -> Just (s, fileField o)
+    _          -> Nothing
+  where
+    fileField o = case KeyMap.lookup "file" o of
+      Just (A.String f) | not (T.null f) -> Just f
+      _ -> Nothing
+
+-- | The relative segments a minted site opens at.
+--
+-- The @file@ in the mint body is a path relative to the pinned root, and
+-- 'siteRelPath' is what validates it: it refuses @..@, any segment carrying
+-- @/@ or @\\@, a control character, and every blocked name. A file that
+-- does not survive that validation opens the site's @index.html@ instead —
+-- a refusal, never a way out of the folder the token pins.
+siteRelSegments :: Maybe Text -> [Text]
+siteRelSegments Nothing = ["index.html"]
+siteRelSegments (Just f) = fromRight ["index.html"] (siteRelPath (T.splitOn "/" f))
+
+-- | How one site is served: which folder its files come from, how that
+-- folder is named in a refusal, what URL a relative path resolves against,
+-- and which CSP its responses carry.
+--
+-- Two callers build one. 'handleSiteFile' builds it from the root segment in
+-- the URL and the scriptless 'sitePreviewCsp' — the in-pane preview, served
+-- from the gateway's own origin. The preview origin
+-- ("Seal.Gateway.SitePreviewOrigin") builds it from a minted token's pinned
+-- root and the scripted 'sitePreviewOriginCsp'.
+data SiteServing = SiteServing
+  { srvRoot    :: FilePath
+  , srvRootSeg :: Text
+  , srvUrl     :: [Text] -> Text
+  , srvCsp     :: Text
+  , srvMediaType :: FilePath -> Maybe Text
+    -- ^ what a file name is typed as. The two origins differ here as well as
+    -- in their CSP: the gateway origin's table refuses script and fonts (the
+    -- page cannot run them safely there), while the preview origin serves
+    -- them, because its CSP allows them and its origin is not the gateway's.
+  }
+
+-- | Serve one site path: the directory rules, then the file.
+--
+--   1. the bare root (no relative segments) answers 301 to @<root>/@, so
+--      the document has the site root as its base URL;
+--   2. a trailing @""@ segment is the directory marker: it is consumed and
+--      @index.html@ appended;
+--   3. 'siteRelPath' refuses @..@, a @/@ or @\\@ inside a segment, a control
+--      character and every blocked name — the message page;
+--   4. a path of nothing but @.@ / @""@ segments is the site root again.
+serveSiteTree :: ApiDeps -> SiteServing -> [Text] -> IO Response
+serveSiteTree deps srv rest
+  | null rest = pure (siteRedirect (TE.encodeUtf8 (srvUrl srv [] <> "/")))
+  | otherwise = do
+      let (relSegs, isDir) = case unsnocSegs rest of
+            Just (prefix, "") -> (prefix, True)
+            _                 -> (rest, False)
+          target = if isDir then relSegs <> ["index.html"] else rest
+      case siteRelPath target of
+        Left _ -> pure (siteMessagePageResponse (srvRootSeg srv) (joinSegments rest))
+        -- a path of only "." / "" segments: nothing to serve
+        Right [] -> pure (siteRedirect (TE.encodeUtf8 (srvUrl srv [] <> "/")))
+        Right rel -> serveSiteFile deps srv rel (joinSegments rest)
+
+-- | Serve one file inside the site: confine, stat, then stream.
+-- @rel@ is non-empty (the caller handles the empty case as the bare root).
+serveSiteFile :: ApiDeps -> SiteServing -> [Text] -> Text -> IO Response
+serveSiteFile deps srv rel rawPath = do
+  eCanonRoot <- feCanonicalize (adFileExplorer deps) (srvRoot srv)
+  case eCanonRoot of
+    Left _ -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
+    Right canonRoot -> do
+      let candidate = canonRoot </> joinPath (map T.unpack rel)
+          -- the file's own name: the last segment, and rel is never empty here
+          fileName = case unsnocSegs rel of
+            Just (_, name) -> name
+            Nothing -> ""
+      eCanon <- feCanonicalize (adFileExplorer deps) candidate
+      case eCanon of
+        Left _ -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
+        Right canon
+          -- the equality IS the confinement: a symlink (in-root or escaping)
+          -- canonicalises to somewhere else, so it fails here.
+          | canon /= candidate -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
+          | not (splitDirectories canonRoot `isPrefixOf` splitDirectories canon) ->
+              pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
+          | otherwise -> do
+              mBlocked <- checkBlockedPath deps canon
+              case mBlocked of
+                Just _ -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
+                Nothing -> do
+                  eStat <- feStatFile (adFileExplorer deps) candidate
+                  case eStat of
+                    Left FeIsDirectory ->
+                      pure (siteRedirect (TE.encodeUtf8 (srvUrl srv rel <> "/")))
+                    Left _ -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
+                    Right stat -> do
+                      let size = fsSize stat
+                          typeHdr = maybe
+                            "application/octet-stream" TE.encodeUtf8
+                            (srvMediaType srv (T.unpack fileName))
+                          hdrs =
+                            [ (mkHN "Content-Type", typeHdr)
+                            , (mkHN "X-Content-Type-Options", "nosniff")
+                            , (mkHN "Cache-Control", "no-store")
+                            , (mkHN "Content-Security-Policy", TE.encodeUtf8 (srvCsp srv))
+                            , (mkHN "Referrer-Policy", "no-referrer")
+                            , (mkHN "Content-Length", BC.pack (show size))
+                            ]
+                      pure (responseStream status200 hdrs (streamPreview deps candidate size))
+
+-- | A 301 to @loc@ (already percent-encoded, as the site URL builder
+-- produces it).
+siteRedirect :: BC.ByteString -> Response
+siteRedirect loc =
+  responseLBS status301
+    [ (mkHN "Location", loc), (mkHN "Cache-Control", "no-store") ]
+    ""
+
+-- | The site URL for a root and relative segments, built the way the pane
+-- builds it: the root is ONE percent-encoded segment (splitting it on @/@
+-- would break base-URL resolution for every asset).
+siteUrlFor :: FilePath -> [Text] -> Text
+siteUrlFor root rel =
+  "/api/files/site/" <> encodeSeg (T.pack root) <> mconcat ["/" <> encodeSeg s | s <- rel]
+
+-- | Percent-encode one path segment. 'urlEncode' escapes everything that
+-- could separate or split a segment, including @\/@; the result has no
+-- separator in it, so a root and a relative segment encode the same way.
+encodeSeg :: Text -> Text
+encodeSeg = TE.decodeUtf8 . urlEncode True . TE.encodeUtf8
+
+-- | The message page as a response: the escaped document, the message CSP,
+-- nosniff, no-store.
+siteMessagePageResponse :: Text -> Text -> Response
+siteMessagePageResponse root path =
+  responseLBS status404
+    [ (mkHN "Content-Type", "text/html; charset=utf-8")
+    , (mkHN "X-Content-Type-Options", "nosniff")
+    , (mkHN "Cache-Control", "no-store")
+    , (mkHN "Content-Security-Policy", TE.encodeUtf8 siteMessageCsp)
+    ]
+    (BL.fromStrict (TE.encodeUtf8 (siteMessagePage root path)))
+
+-- | The relative path as one display string (for the message page).
+joinSegments :: [Text] -> Text
+joinSegments = T.intercalate "/"
+
+-- | All but the last element, and the last — total, and without depending on
+-- @Data.List.unsnoc@ (base 4.20, above this package's declared floor).
+unsnocSegs :: [a] -> Maybe ([a], a)
+unsnocSegs xs = case reverse xs of
+  (lastOne : revPrefix) -> Just (reverse revPrefix, lastOne)
+  []                    -> Nothing
+
 -- | Handle GET /api/files/stat — file metadata (size + mtime) for the
 -- chunked download path. Returns JSON @{path, size, mtimeEpoch}@ where
 -- @mtimeEpoch@ is @null@ when unavailable. Enforces SEC-B3 blocked-path
@@ -4878,6 +5162,21 @@ fileStatJson stat = object
 -- @~\/.seal\/cache\/workdirs@ and hold agent output the operator is meant to
 -- retrieve. The exemption is matched on the CANONICAL path, so a symlink in
 -- a workdir that resolves into a blocked location is still refused.
+--
+-- A canonicalization that FAILS is not a refusal. On a remote machine the
+-- check is an SSH round trip, and it fails when the machine cannot be
+-- reached — a mux master that will not open another channel, a dropped
+-- connection, a rejected key. Answering 403 @blocked_path@ for those said
+-- "Seal doesn't show this location" and offered no retry, when nothing was
+-- known about the path at all.
+--
+-- The error decides the answer, which is why it is no longer discarded:
+-- @'FeExec'@ is the remote arm's transport failure, so it becomes 502
+-- "could not reach the execution machine"; anything else keeps its own
+-- response (a local I/O error stays a 500 and is not blamed on a machine).
+-- Every branch still denies — nothing is served without a successful
+-- canonicalization — so the security posture is unchanged. Only the reason
+-- told to the operator is, which is the point.
 checkBlockedPath :: ApiDeps -> FilePath -> IO (Maybe Response)
 checkBlockedPath deps path =
   if adDownloadAllowBlocked deps
@@ -4885,7 +5184,8 @@ checkBlockedPath deps path =
     else do
       eCanon <- feCanonicalize (adFileExplorer deps) path
       case eCanon of
-        Left _ -> pure (Just (errJson status403 "blocked_path"))
+        Left (FeExec _) -> pure (Just (errJson status502 "execution machine unreachable"))
+        Left err        -> pure (Just (fileExplorerErrResponse err))
         Right canon -> case blockedSegment canon of
           -- Fast path: the overwhelming majority of paths carry no blocked
           -- segment, so do not spend a canonicalization on the exemption root.

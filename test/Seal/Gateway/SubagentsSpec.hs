@@ -375,6 +375,7 @@ rec p c agent st depth started = AgentRecord
   , arActivity      = Nothing
   , arGoal          = Just "some goal"
   , arContext       = Nothing
+  , arNotify        = Nothing
   }
 
 -- | A record with no goal, as one written before goal capture would be.

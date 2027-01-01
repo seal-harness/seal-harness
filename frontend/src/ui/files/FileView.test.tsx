@@ -11,9 +11,9 @@ const text = (content: string, more: Partial<FileText> = {}): FileText => ({ pat
 const ready = (name: string, kind: 'text' | 'markdown' | 'json' | 'image', t: FileText | null, size = 10): File =>
   ({ phase: 'ready', path: `/srv/${name}`, name, kind, entry: entry(size), text: t })
 
-function show(file: File) {
+function show(file: File, siteUrl?: string) {
   const download = createChunkedDownload({ ports: createFakePorts().ports, sha256: async () => '', save: () => undefined })
-  return render(<FileView file={file} download={download} />)
+  return render(<FileView file={file} download={download} siteUrl={siteUrl} />)
 }
 
 it('text is shown as written, and a file cut short says so', () => {
@@ -71,6 +71,20 @@ it('an image too large to preview is not requested', () => {
   show(ready('huge.png', 'image', null, 40 * 1024 * 1024))
   expect(screen.queryByRole('img')).toBeNull()
   expect(screen.getByText('Too large to preview (over 32.0 MB). Download it instead.')).toBeInTheDocument()
+})
+
+it('a page gets an Open in new tab link to its preview-origin address; no other file does', () => {
+  const { unmount } = show(ready('index.html', 'text', text('<h1>hi</h1>')), 'https://h:57289/s/tok/index.html')
+  const link = screen.getByRole('link', { name: 'Open index.html in a new tab' })
+  expect(link).toHaveAttribute('href', 'https://h:57289/s/tok/index.html')
+  expect(link).toHaveAttribute('target', '_blank')
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  unmount()
+  // A page with no origin minted yet has no link, and neither has a non-page.
+  show(ready('index.html', 'text', text('<h1>hi</h1>')))
+  expect(screen.queryByRole('link', { name: /in a new tab/ })).toBeNull()
+  show(ready('style.css', 'text', text('body{}')), 'https://h:57289/s/tok/style.css')
+  expect(screen.queryByRole('link', { name: /in a new tab/ })).toBeNull()
 })
 
 it('a binary file and a link say why they are not shown; a link has no Download', () => {

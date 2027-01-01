@@ -374,3 +374,86 @@ describe('marking a session does not visit it', () => {
     expect(window.location.pathname).toBe('/sessions/tab1')
   })
 })
+
+// --- a mark never moves the list --------------------------------------------
+
+const longLists: Lists = {
+  tabSessions: many('tab', 12),
+  recentSessions: many('idle', 20),
+  workingSessionIds: [], needsYouSessionIds: [],
+}
+
+const markRows = () => [...document.querySelectorAll<HTMLElement>('.rail-scroll .srow[data-session-id]')]
+  .filter((r) => r.querySelector('.srow-mark-btn'))
+
+/** The first row carrying the control that the person can actually see. */
+function visibleRow(): HTMLElement {
+  const view = scroller().getBoundingClientRect()
+  const row = markRows().find((r) => {
+    const b = r.getBoundingClientRect()
+    return b.top >= view.top && b.bottom <= Math.min(view.bottom, document.documentElement.clientHeight)
+  })
+  expect(row).toBeTruthy()
+  return row!
+}
+
+const mark = async (row: HTMLElement, item: string) => {
+  await userEvent.click(row.querySelector<HTMLElement>('.srow-mark-btn')!)
+  await frame()
+  const label = [...document.querySelectorAll<HTMLElement>('.srow-mark-item')].find((b) => b.textContent === item)!
+  await userEvent.click(label)
+  await frames(4)
+}
+
+/** A row moving to a section that is off screen just disappears: the list
+ * stays exactly where the person left it, at the top, the middle or the end. */
+describe('choosing a mark leaves the list where it was', () => {
+  for (const item of ['On hold', 'Done', 'Abandoned']) {
+    it(`${item}: from the top of the list, the row goes off screen and the list does not move`, async () => {
+      await page.viewport(1280, 720)
+      mount({}, longLists)
+      await frame()
+      expect(scroller().scrollHeight).toBeGreaterThan(scroller().clientHeight)
+      scroller().scrollTop = 0
+      await frame()
+      const row = visibleRow()
+      const id = row.dataset.sessionId
+      await mark(row, item)
+      expect(scroller().scrollTop).toBe(0)
+      const moved = document.querySelector<HTMLElement>(`[data-session-id="${id}"]`)!
+      expect(moved).not.toBeNull()
+      // It went below the visible part, and nothing scrolled to show it.
+      expect(moved.getBoundingClientRect().top).toBeGreaterThan(scroller().getBoundingClientRect().bottom)
+      // Focus still followed the row (design §6.2) without scrolling to it.
+      expect(document.activeElement).toBe(moved.querySelector('.srow-main'))
+    })
+  }
+
+  it('from the middle of the list, the list stays where it was', async () => {
+    await page.viewport(1280, 720)
+    mount({}, longLists)
+    await frame()
+    scroller().scrollTop = 240
+    await frame()
+    const before = scroller().scrollTop
+    expect(before).toBe(240)
+    await mark(visibleRow(), 'Done')
+    expect(scroller().scrollTop).toBe(before)
+  })
+
+  it('from the last row of Active tabs, the list stays where it was', async () => {
+    await page.viewport(1280, 720)
+    mount({}, longLists)
+    await frame()
+    const rows = markRows()
+    const last = rows[rows.length - 1]!
+    // Bring the last row of Active tabs to the top of the list, so the row
+    // below it is in another section and the row marked is far down the list.
+    scroller().scrollTop += last.getBoundingClientRect().top - scroller().getBoundingClientRect().top
+    await frame()
+    const before = scroller().scrollTop
+    expect(before).toBeGreaterThan(100)
+    await mark(visibleRow(), 'Done')
+    expect(scroller().scrollTop).toBe(before)
+  })
+})

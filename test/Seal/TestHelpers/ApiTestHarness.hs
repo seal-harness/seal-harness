@@ -702,6 +702,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , adMkSessionExec = Nothing
         , adFileExplorer = mkFailClosedFileExplorer
         , adFileExplorerEnabled = False
+        , adPreviewOrigin = Nothing
 , adDownloadPromptBytes = 268435456
 , adDownloadChunkBytes = 4194304
 , adMediaPreviewBytes = 33554432
@@ -777,6 +778,7 @@ mkSetupRepoFakeRunner markerPath ref = do
   pure RemoteRunner
     { runRemote      = \_sink argv -> record argv Nothing
     , runRemoteStdin = \_sink argv stdin -> record argv (Just stdin)
+    , runRemoteStdinEnv = \_sink _env argv stdin -> record argv (Just stdin)
     , runRemoteEnv   = \_sink _env argv -> record argv Nothing
     , runRemoteStream = \argv _action -> record argv Nothing >> pure (Left ExecRemoteUnreachable)
     , runRemoteBytes = \argv -> record argv Nothing >> pure (Right ("", False))

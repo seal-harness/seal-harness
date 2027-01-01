@@ -31,9 +31,12 @@ import qualified Seal.Gateway.ApiIntegrationSpec
 import qualified Seal.Gateway.AgentIntegrationSpec
 import qualified Seal.Gateway.ApiSpec
 import qualified Seal.Gateway.ApiFilesSpec
+import qualified Seal.Gateway.ApiFilesSiteSpec
 import qualified Seal.Gateway.SubagentsSpec
 import qualified Seal.Gateway.ApiTranscriptOwnMetaSpec
 import qualified Seal.Gateway.MediaTypeSpec
+import qualified Seal.Gateway.SitePreviewSpec
+import qualified Seal.Gateway.SitePreviewOriginSpec
 import qualified Seal.Gateway.AttachmentsSpec
 import qualified Seal.Gateway.AttachmentSettingsSpec
 import qualified Seal.Gateway.ContextSettingsSpec
@@ -59,6 +62,7 @@ import qualified Seal.Session.MetaSpec
 import qualified Seal.Session.AgentMetaCacheSpec
 import qualified Seal.Session.ExecCacheSpec
 import qualified Seal.Session.MarkSpec
+import qualified Seal.Session.TitleSpec
 import qualified Seal.Session.StoreSpec
 import qualified Seal.Session.SearchSpec
 import qualified Seal.Session.LogSpec
@@ -145,6 +149,7 @@ import qualified Seal.ISA.Ops.MachineSpec
 import qualified Seal.ISA.Ops.MachineSchemaSpec
 import qualified Seal.ISA.Ops.MachinePromptSpec
 import qualified Seal.Gateway.MachineDisplaySpec
+import qualified Seal.Gateway.SessionJsonSpec
 import qualified Seal.ISA.DispatchMachineSpec
 import qualified Seal.Config.SecuritySpec
 import qualified Seal.Config.SecurityAccessControlSpec
@@ -244,6 +249,7 @@ import qualified Seal.ISA.Ops.SessionSpec
 import qualified Seal.ISA.Ops.Session.SearchFilterSpec
 import qualified Seal.ISA.Ops.Session.Wu5Spec
 import qualified Seal.ISA.Ops.Session.Wu6Spec
+import qualified Seal.ISA.Ops.Session.OwnTitleSpec
 import qualified Seal.ISA.Ops.RegistrySpec
 import qualified Seal.SourceControl.RepoSpec
 import qualified Seal.SourceControl.RegistrySpec
@@ -277,6 +283,7 @@ import qualified Seal.Providers.RegistrySpec
 import qualified Seal.Agent.LoopSpec
 
 import qualified Seal.Agent.InjectionSpec
+import qualified Seal.Agent.PeerNoticeSpec
 import qualified Seal.Transcript.ConvIndexReadSpec
 import qualified Seal.Agent.ImagesSpec
 import qualified Seal.Agent.StreamTimeoutSpec
@@ -368,6 +375,7 @@ specs = do
   Seal.Command.AccessControlSpec.spec
   Seal.Gateway.ApiSpec.spec
   Seal.Gateway.ApiFilesSpec.spec
+  Seal.Gateway.ApiFilesSiteSpec.spec
   -- NOTE: ApiTranscriptSpec exports specWith (it needs a shared state dir)
   -- and is not wired into this runner — a pre-existing gap, unrelated to the
   -- transcript-resolution change. Tracked separately rather than changed here.
@@ -375,6 +383,8 @@ specs = do
   Seal.Gateway.SubagentsSpec.routeSpec
   Seal.Gateway.ApiTranscriptOwnMetaSpec.spec
   Seal.Gateway.MediaTypeSpec.spec
+  Seal.Gateway.SitePreviewSpec.spec
+  Seal.Gateway.SitePreviewOriginSpec.spec
   Seal.Gateway.AttachmentsSpec.spec
   Seal.Gateway.AttachmentSettingsSpec.spec
   Seal.Gateway.ContextSettingsSpec.spec
@@ -386,6 +396,7 @@ specs = do
   Seal.Gateway.PatIngestionSpec.spec
   Seal.Gateway.SendSpec.spec
   Seal.Gateway.SendSpec.turnFailureSpec
+  Seal.Gateway.SendSpec.peerNotifySpec
   Seal.Gateway.SendPlainSpec.spec
   Seal.Gateway.ServerSpec.spec
   Seal.Gateway.StreamBrokerSpec.spec
@@ -403,6 +414,7 @@ specs = do
   Seal.Session.AgentMetaCacheSpec.spec
   Seal.Session.ExecCacheSpec.spec
   Seal.Session.MarkSpec.spec
+  Seal.Session.TitleSpec.spec
   Seal.Session.StoreSpec.spec
   Seal.Session.SearchSpec.spec
   Seal.Session.LogSpec.spec
@@ -487,6 +499,7 @@ specs = do
   Seal.ISA.Ops.MachineSchemaSpec.spec
   Seal.ISA.Ops.MachinePromptSpec.spec
   Seal.Gateway.MachineDisplaySpec.spec
+  Seal.Gateway.SessionJsonSpec.spec
   Seal.ISA.DispatchMachineSpec.spec
   Seal.Config.MigrateSpec.spec
   Seal.Config.MachinesSpec.spec
@@ -588,6 +601,7 @@ specs = do
   Seal.ISA.Ops.Session.SearchFilterSpec.spec
   Seal.ISA.Ops.Session.Wu5Spec.spec
   Seal.ISA.Ops.Session.Wu6Spec.spec
+  Seal.ISA.Ops.Session.OwnTitleSpec.spec
   Seal.ISA.Ops.RegistrySpec.spec
   Seal.SourceControl.RepoSpec.spec
   Seal.SourceControl.RegistrySpec.spec
@@ -621,6 +635,7 @@ specs = do
   Seal.Agent.LoopSpec.spec
 
   Seal.Agent.InjectionSpec.spec
+  Seal.Agent.PeerNoticeSpec.spec
   Seal.Transcript.ConvIndexReadSpec.spec
   Seal.Agent.ImagesSpec.spec
   Seal.Agent.StreamTimeoutSpec.spec

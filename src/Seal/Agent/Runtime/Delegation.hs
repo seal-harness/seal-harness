@@ -353,6 +353,12 @@ data ChildTask = ChildTask
     -- the chat header and @\/tab list@ show as the title (ahead of the
     -- agent's name). 'Nothing' keeps the previous behaviour — the session is
     -- named after its agent. Plain @AGENT_START@ children pass 'Nothing'.
+  , ctNotify :: !Bool
+    -- ^ Whether the spawning session wants a notice when this **handoff
+    -- peer** stops thinking (`AGENT_MANAGE action=handoff`'s @notify@ input).
+    -- 'True' by default; written to the peer's @agent.json@ as @arNotify@ by
+    -- 'writeSpawnRecord'. Only read for a top-level / handoff spawn; plain
+    -- @AGENT_START@ children pass 'True' and never consult it.
   } deriving stock (Eq, Show)
 
 -- | Why a child stopped.

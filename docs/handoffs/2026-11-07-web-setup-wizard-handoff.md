@@ -7,6 +7,10 @@ branches off `gateway/passkey-access-control`
 
 ---
 
+> **Later change (2026-12-27, cf215f1):** the loopback-alias rule below no
+> longer accepts *any* port — `sameOriginVerdict` now requires the canonical
+> port as well as a loopback host.
+
 ## 1. What the operator asked for
 
 A **guided first-run wizard in the web UI**, with two **mandatory** steps:
