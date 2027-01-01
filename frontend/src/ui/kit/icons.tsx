@@ -39,3 +39,13 @@ export const Branch = () => (
 export const Magnifier = () => (
   <svg width="14" height="14" viewBox="0 0 16 16" {...stroke} aria-hidden="true" style={{ flexShrink: 0 }}><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 L14 14" /></svg>
 )
+
+/** Report a bug: a beetle's body, head and legs, at the kit's 12 px glyph size. */
+export const Bug = () => (
+  <svg width="12" height="12" viewBox="0 0 16 16" {...stroke} aria-hidden="true" data-icon="bug" style={{ flexShrink: 0 }}>
+    <ellipse cx="8" cy="9.5" rx="3.5" ry="4.5" />
+    <path d="M8 5 V14.2" />
+    <path d="M4.6 7.5 L2 6 M11.4 7.5 L14 6 M4.4 10.5 L2 11.5 M11.6 10.5 L14 11.5" />
+    <path d="M6.2 5.2 Q8 3 9.8 5.2" />
+  </svg>
+)

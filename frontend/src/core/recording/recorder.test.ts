@@ -1,6 +1,6 @@
 import type { CaptureFacts } from '../bugreport/facts'
 import { createFakePorts } from '../connection/fakePorts'
-import { MAX_RECORDING_MS, createRecorder, note, type Recorder } from './recorder'
+import { MAX_RECORDING_MS, createRecorder, type Recorder } from './recorder'
 import { fakeRecordingDevice, type FakeRecordingDevice } from './testing'
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
@@ -65,8 +65,6 @@ it('says one quiet sentence when the picker is dismissed, and can be pressed aga
   device.refuse('dismissed')
   await rec.start(FACTS)
   expect(rec.get()).toEqual({ s: 'failed', why: 'dismissed' })
-  expect(note(rec.get(), 'http://x')?.text).toBe('Nothing was recorded.')
-  expect(note(rec.get(), 'http://x')?.tone).toBe('plain')
   // Ready again at once, and no timer left behind.
   await rec.start(FACTS)
   expect(rec.get().s).toBe('recording')
@@ -77,7 +75,6 @@ it('says the same sentence for a plain failure, and is retryable', async () => {
   device.refuse('failed')
   await rec.start(FACTS)
   expect(rec.get()).toEqual({ s: 'failed', why: 'failed' })
-  expect(note(rec.get(), 'http://x')).toEqual({ text: 'Nothing was recorded.', tone: 'plain' })
   await rec.start(FACTS)
   expect(rec.get().s).toBe('recording')
 })
@@ -176,22 +173,7 @@ it('never asks the browser to record where it cannot', async () => {
   }
 })
 
-it('words each thing it says, and says nothing while it works', () => {
-  const address = 'http://192.168.1.20:8080'
-  expect(note({ s: 'unavailable', why: 'insecure' }, address)).toEqual({
-    text: `Recording needs https:// or localhost. This page is at ${address}.`,
-    tone: 'warn',
-  })
-  expect(note({ s: 'unavailable', why: 'unsupported' }, address)).toEqual({
-    text: "This browser can't record video.",
-    tone: 'warn',
-  })
-  expect(note({ s: 'failed', why: 'dismissed' }, address)).toEqual({ text: 'Nothing was recorded.', tone: 'plain' })
-  expect(note({ s: 'failed', why: 'failed' }, address)).toEqual({ text: 'Nothing was recorded.', tone: 'plain' })
-  for (const s of [{ s: 'idle' }, { s: 'pick' }] as const) expect(note(s, address)).toBeNull()
-  expect(note({ s: 'recording', startedAt: 0, elapsedMs: 0, stopping: false }, address)).toBeNull()
-  expect(note({ s: 'ready', facts: FACTS, startedAt: 0, ms: 0, type: 'video/webm', bytes: null }, address)).toBeNull()
-})
+
 
 it('reaches no network and writes no stored key, from picking to saving', async () => {
   const { fake, device, rec } = setup()

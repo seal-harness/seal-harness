@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Route } from '../../core/routes'
 import { sessionsReturn, showsSessions } from '../../core/routes'
 import { AppLink } from '../kit/AppLink'
@@ -6,9 +6,15 @@ import { WarnTriangle } from '../kit/icons'
 import { Logo } from '../kit/Logo'
 import { HealthButton } from '../health/HealthButton'
 import { RecorderButton } from '../recording/RecorderButton'
-import { RecorderNote, RecordingPreview } from '../recording/RecordingPreview'
+import { RecorderNote } from '../recording/RecordingPreview'
 import { useRecorder } from '../recording/context'
-import { useStore } from '../bind/core'
+import { usePorts, useStore } from '../bind/core'
+import { BugMenu, type BugChoice } from '../bug/BugMenu'
+import { RegionSelect } from '../bugreport/RegionSelect'
+import { ReportDialog } from '../bugreport/ReportDialog'
+import { createActionRecord } from '../../core/bugreport/action'
+import type { Artifact } from '../../core/bugreport/facts'
+import { getVersion, type BuildInfo } from '../../core/api/version'
 import { useAccess } from './access'
 import { useLayout } from './layout'
 
@@ -67,8 +73,60 @@ function SignOut({ signOut }: { signOut: NonNullable<ReturnType<typeof useAccess
 }
 
 export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark' }) {
-  const { recorder, address } = useRecorder()
+  const ports = usePorts()
+  const { recorder, screenshot, address, facts } = useRecorder()
   const recState = useStore(recorder)
+  const shotState = useStore(screenshot)
+  const [action] = useState(() => createActionRecord())
+  const bugRef = useRef<HTMLButtonElement>(null)
+  const hadDialog = useRef(false)
+  const last = useStore(action).last
+
+  // The one request a report makes: the version row's source, read when the
+  // dialog opens (not at mount), same-origin, carrying nothing of the capture.
+  const ready = recState.s === 'ready' ? 'record' : shotState.s === 'ready' ? 'screenshot' : null
+  const dialogFacts = ready === 'record' && recState.s === 'ready'
+    ? recState.facts
+    : ready === 'screenshot' && shotState.s === 'ready'
+      ? shotState.facts
+      : null
+
+  // On every close — the report dialog dismissed, or a frozen frame cancelled — focus
+  // returns to the bug icon that opened it: the control that had focus unmounts.
+  const frozen = shotState.s === 'frozen'
+  useEffect(() => {
+    if (dialogFacts !== null || frozen) { hadDialog.current = true; return }
+    if (hadDialog.current) { hadDialog.current = false; bugRef.current?.focus() }
+  }, [dialogFacts, frozen])
+  /** The build the dialog last received: the ready state it was read for, and the answer. */
+  const [built, setBuilt] = useState<{ for: string; value: BuildInfo | null } | null>(null)
+  useEffect(() => {
+    if (ready === null) return
+    const forKey = `${ready}:${dialogFacts?.at ?? 0}`
+    let gone = false
+    void getVersion(ports).then((r) => { if (!gone) setBuilt({ for: forKey, value: r.ok ? r.value : null }) })
+    return () => { gone = true }
+  }, [ready, dialogFacts?.at, ports])
+  const build: BuildInfo | null | undefined = built !== null && built.for === `${ready ?? ''}:${dialogFacts?.at ?? 0}`
+    ? built.value
+    : undefined
+
+  const pick = (choice: BugChoice) => {
+    action.set(choice)
+    const f = facts()
+    if (choice === 'record') void recorder.start(f)
+    else void screenshot.start(f)
+  }
+  const overlayUrl = useObjectUrl(shotState.s === 'frozen' ? shotState.frame.image : null)
+  const artifact: Artifact | null = ready === 'record' && recState.s === 'ready'
+    ? (recState.bytes && recState.bytes.size > 0
+      ? { kind: 'video', bytes: recState.bytes, type: recState.type, ms: recState.ms }
+      : null)
+    : ready === 'screenshot' && shotState.s === 'ready'
+      ? (shotState.image.size > 0
+        ? { kind: 'image', bytes: shotState.image, type: shotState.image.type, width: shotState.width, height: shotState.height }
+        : null)
+      : null
   const { narrow } = useLayout()
   const access = useAccess()
   // Sessions leads back to the session open last, as long as this page lives.
@@ -81,7 +139,7 @@ export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark'
   // when protection is off and Sign out is not (Done-when 1).
   const trailing = (
     <span className="push"><span className="row">
-      <RecorderButton />
+      {recState.s === 'recording' ? <RecorderButton /> : <BugMenu onPick={pick} buttonRef={bugRef} />}
       {access.signOut ? <SignOut signOut={access.signOut} /> : null}
     </span></span>
   )
@@ -122,10 +180,35 @@ export function TopBar({ route, theme }: { route: Route; theme: 'light' | 'dark'
       {/* The band is a sibling of the header, not a child of it: the wide bar is a
           52px flex row with no wrap (seal.css:180), so a full-width row inside it
           would clip itself and push the status items past the edge. */}
-      <RecorderNote recorder={recorder} address={address} />
-      {/* The preview is modal, so it is opened here, above the page, rather than by
-          each page that might be showing when a recording ends. */}
-      {recState.s === 'ready' ? <RecordingPreview recorder={recorder} onClose={() => recorder.discard()} /> : null}
+      <RecorderNote recorder={recorder} screenshot={screenshot} action={action} address={address} />
+      {/* The frozen frame and the report dialog are modal, so they are opened here,
+          above the page. */}
+      {shotState.s === 'frozen' && overlayUrl ? (
+        <RegionSelect
+          frame={shotState.frame}
+          url={overlayUrl}
+          onSelect={(rect) => void screenshot.select(rect)}
+          onCancel={() => screenshot.cancel()}
+        />
+      ) : null}
+      {dialogFacts ? (
+        <ReportDialog
+          facts={dialogFacts}
+          artifact={artifact}
+          build={build}
+          onSave={() => (last === 'screenshot' ? screenshot.save() : recorder.save())}
+          onDiscard={() => { if (last === 'screenshot') screenshot.discard(); else recorder.discard() }}
+          onClose={() => { if (last === 'screenshot') screenshot.discard(); else recorder.discard() }}
+        />
+      ) : null}
     </>
   )
+}
+
+
+/** An object URL for a frozen frame, revoked when it changes or the layer closes. */
+function useObjectUrl(bytes: Blob | null): string | null {
+  const url = useMemo(() => (bytes ? URL.createObjectURL(bytes) : null), [bytes])
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
+  return url
 }

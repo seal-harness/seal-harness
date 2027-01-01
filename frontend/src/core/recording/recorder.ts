@@ -48,30 +48,6 @@ export type RecorderState =
   /** A press ended without a recording. */
   | { s: 'failed'; why: 'dismissed' | 'failed' }
 
-/** What the top bar says under the header, or null when it says nothing. */
-export type RecorderNote = { text: string; tone: 'warn' | 'plain' }
-
-/**
- * The sentence for a recorder that cannot record, or a press that ended without
- * one. A pure function, so every piece of user-facing wording is tested without a
- * DOM and lives in exactly one place.
- *
- * `warn` is a standing condition: this page cannot record at all. `plain` is the
- * quiet sentence for a cancel or a refusal, which must not look like a banner.
- */
-export function note(state: RecorderState, address: string): RecorderNote | null {
-  switch (state.s) {
-    case 'unavailable':
-      return state.why === 'insecure'
-        ? { text: `Recording needs https:// or localhost. This page is at ${address}.`, tone: 'warn' }
-        : { text: "This browser can't record video.", tone: 'warn' }
-    case 'failed':
-      return { text: 'Nothing was recorded.', tone: 'plain' }
-    default:
-      return null
-  }
-}
-
 /** What the clock and the writer are; nothing else is reachable from here. */
 export type RecorderDeps = {
   clock: Pick<Ports['clock'], 'now' | 'setTimer'>

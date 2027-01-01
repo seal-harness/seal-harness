@@ -380,8 +380,26 @@ html:has(dialog.lightbox[open]) { overflow: hidden; }
 
 /* The preview: the house dialog, a little wider, with the player never taller
    than the window can hold. min() keeps the house gutter at 390px. */
-.seal .rec-preview { width: min(560px, 100% - 32px); }
-.seal .rec-play { display: block; width: 100%; max-height: 60vh; border-radius: 8px; background: var(--sunken); }
+/* The bug report: the dialog, its artifact, and the region overlay. The dialog
+   keeps the width the recording preview had, and its footer wraps (the house
+   .dialog-actions does not, and the setup report dialog shares it — so the wrap
+   is scoped to this dialog only). */
+.seal .bug-report { width: min(560px, 100% - 32px); }
+.seal .bug-report .dialog-actions { flex-wrap: wrap; }
+.seal .bug-artifact { display: block; width: auto; max-width: 100%; max-height: 60vh; border-radius: 8px; background: var(--sunken); }
+/* The bug menu: the panel reuses .srow-mark-panel/.srow-mark-item (app.css:190), so
+   only its positioning wrapper is new. */
+.seal .bug-menu { position: relative; display: inline-flex; }
+/* The region overlay: a full-window flex layer over the app, with the frozen
+   frame sized to its own intrinsic box (so getBoundingClientRect is the picture). */
+.seal .bug-overlay { position: fixed; inset: 0; z-index: 9; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 12px; background: var(--scrim); cursor: crosshair; }
+.seal .bug-region-card { display: flex; align-items: center; gap: 12px; cursor: default; }
+.seal .bug-region-stage { position: relative; display: inline-flex; max-width: 100%; max-height: 100%; }
+.seal .bug-region-frame { display: block; max-width: 100%; max-height: 100%; }
+.seal .bug-select { position: absolute; border: 1px solid var(--acc); background: var(--acc-soft); pointer-events: none; }
+.seal .bug-size { position: absolute; right: 4px; bottom: 4px; background: var(--overlay); padding: 2px 6px;
+  border-radius: 4px; color: var(--text); pointer-events: none; }
 
 /* The status bar's tool-call counts: one group so the bar's own 16px gap does
    not fall between the label, the check and the cross. The counts are tight
