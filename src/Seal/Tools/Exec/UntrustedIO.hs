@@ -28,6 +28,7 @@
 -- SSH call so a @..@ escape is rejected before the network is touched.
 module Seal.Tools.Exec.UntrustedIO
   ( UntrustedIO (..)
+  , ProgramSpec (..)
   , WriteMode (..)
   , UntrustedErr (..)
   , renderUntrustedErr
@@ -46,8 +47,10 @@ module Seal.Tools.Exec.UntrustedIO
   , redactEnv
   ) where
 
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (race, wait, withAsync)
 import Control.Exception (IOException, bracket, catch, try)
-import Control.Monad (void)
+import Control.Monad (unless, void)
 import Data.ByteString qualified as BS
 import Data.ByteString (ByteString)
 import Data.Map.Strict qualified as Map
@@ -92,7 +95,8 @@ import Seal.Tools.Args
   , mkShellCommand, textBinArg, textBinName, textSearchPattern, textShellCommand
   )
 import Seal.Tools.Exec.Proc
-  ( readToSink, withManagedProcess )
+  ( drainCharsBoundedTo, readToSink, withManagedProcess )
+import Seal.Cron.Program (ProgramExit (..), ProgramOutcome (..))
 import Seal.Tools.OutputLog (OutputSink (..))
 import Seal.Tools.Exec.Capture
   ( CaptureOutput (..), CaptureResult (..), CaptureRole (..), CaptureSpec (..)
@@ -119,6 +123,19 @@ import Katip qualified as K (ls)
 -- the lexical + (local arm) canonical confinement check. The remote arm
 -- uses 'mkSafePathRemote' (lexical-only — the file lives on the remote
 -- machine, so no local 'canonicalizePath').
+-- | A validated program run for a cron schedule: the program, its literal
+-- argv words, an absolute working directory and the time limit in seconds.
+-- Every field is already validated by its smart constructor or by the
+-- runner's own resolution, and the working directory is a canonical
+-- absolute path the operator chose (not a SafePath — the cron runner is the
+-- only caller, and a source assertion in HardenedBuildSpec pins that).
+data ProgramSpec = ProgramSpec
+  { psProgram :: !BinName
+  , psArgs    :: ![BinArg]
+  , psWorkdir :: !FilePath
+  , psLimit   :: !Int
+  } deriving stock (Eq, Show)
+
 data UntrustedIO = UntrustedIO
   { uioReadFile    :: RemotePath -> Int -> IO (Either UntrustedErr LineWindow)
     -- ^ Read a workspace-relative file as a 'LineWindow' (line-oriented,
@@ -229,6 +246,16 @@ data UntrustedIO = UntrustedIO
   , uioReadUpload :: UploadName -> Int -> IO (Either UntrustedErr BS.ByteString)
     -- ^ Read @uploads/<name>@ from the workspace, refusing a file larger
     -- than the given number of bytes with 'UeBounded'.
+
+  , uioProgramRun :: Maybe OutputSink -> ProgramSpec -> IO (Either UntrustedErr ProgramOutcome)
+    -- ^ Run a cron schedule's program: no shell, literal argv, the given
+    -- working directory, a single attempt bounded by 'psLimit' seconds.
+    -- Keeps the first 4,000 code points of stdout and the exact code-point
+    -- total, and reports the exit or the timeout. One caller by design:
+    -- 'Seal.Cron.Runner' (pinned by a source assertion in
+    -- HardenedBuildSpec). The remote arm and the stubs return
+    -- 'UeExec ExecNotImplemented' — a cron program runs on the machine Seal
+    -- runs on, and nowhere else.
   }
 
 -- | Write mode for 'uioWriteFile': truncate + create (@'WMWrite'@, the
@@ -413,6 +440,7 @@ mkLocalUntrustedIO wsRoot =
       uioBinExecEnv (mkLocalUntrustedIO wsRoot) mSink extras cs bin bargs mCwd
   , uioWriteUpload = writeUploadLocal wsRoot
   , uioReadUpload = readUploadLocal wsRoot
+  , uioProgramRun = runLocalProgram
   }
 
 -- | Build the @rg@ command string from a validated 'SearchPattern' + an
@@ -1663,6 +1691,7 @@ mkRemoteUntrustedIOFromRunner sshCfg runner =
                      (cdPart <> remoteEnvPrefix <> cmd))
     , uioWriteUpload = writeUploadRemote sshCfg runner
     , uioReadUpload = readUploadRemote sshCfg runner
+    , uioProgramRun = \_ _ -> pure (Left (UeExec ExecNotImplemented))
    }
 
 -- | A stub remote executor that fails-closed on every method (preserving
@@ -1685,6 +1714,7 @@ mkRemoteUntrustedIOStub = UntrustedIO
   , uioBinExecGitEnv = \_ _ _ _ _ _ _ -> pure (Left (UeExec ExecNotImplemented))
   , uioWriteUpload = \_ _       -> pure (Left (UeExec ExecNotImplemented))
   , uioReadUpload  = \_ _       -> pure (Left (UeExec ExecNotImplemented))
+  , uioProgramRun  = \_ _      -> pure (Left (UeExec ExecNotImplemented))
   }
 
 -- | A fail-closed stub that carries a descriptive reason (instead of the
@@ -1710,6 +1740,7 @@ mkRemoteUntrustedIOStubWithReason reason =
   , uioBinExecGitEnv = \_ _ _ _ _ _ _ -> pure (Left err)
   , uioWriteUpload = \_ _       -> pure (Left err)
   , uioReadUpload  = \_ _       -> pure (Left err)
+  , uioProgramRun  = \_ _      -> pure (Left err)
   }
 
 -- | The workspace root for remote confinement. The 'SshConfig' carries
@@ -1912,3 +1943,69 @@ lineWindowFromText txt =
        , lwHasMore   = False
        , lwTruncated = False
        }
+
+-- ---------------------------------------------------------------------------
+-- The cron program runner (local arm)
+-- ---------------------------------------------------------------------------
+
+-- | Run a cron schedule's program locally: @proc@ (RawCommand — no shell,
+-- literal argv), the given working directory, the inherited environment,
+-- @std_in = NoStream@ (a program that reads stdin gets EOF), and a single
+-- attempt bounded by 'psLimit' seconds.
+--
+-- Three things are deliberate (design D3):
+--
+--   * __stderr is drained on its own thread and discarded__. A sequential
+--     read would block on a full pipe (64 KB) while the child blocks writing
+--     stderr, and the run would die as a timeout instead of succeeding. It is
+--     not stored: only the exit status or the timeout reason is.
+--   * __the timeout is a single attempt__, not a retry: 'race' the run
+--     against @threadDelay psLimit@; the loser is cancelled, which trips the
+--     bracket cleanup's process-group kill. A retry would defeat the time
+--     limit the caller asked for.
+--   * __a timed-out run keeps what it printed__: the stdout drain publishes
+--     its kept prefix and running count into an 'IORef' as it reads, and the
+--     timeout arm reads that after cancelling — so the cancelled thread's
+--     output is not lost.
+runLocalProgram :: Maybe OutputSink -> ProgramSpec -> IO (Either UntrustedErr ProgramOutcome)
+runLocalProgram mSink spec = do
+  inherited <- getEnvironment
+  let program = T.unpack (textBinName (psProgram spec))
+      args    = map (T.unpack . textBinArg) (psArgs spec)
+      cp = (proc program args)
+             { std_in = NoStream, std_out = CreatePipe, std_err = CreatePipe
+             , cwd = Just (psWorkdir spec), env = Just inherited
+             , create_group = True }
+  logExecDebug "[local program]" (program : args) (Just (psWorkdir spec)) []
+  outRef <- newIORef ("", 0 :: Int)
+  res <- try @IOException $
+    withManagedProcess cp $ \ph _mIn mOut mErr -> do
+      withAsync (maybe (pure ()) (drainCharsBoundedTo mSink outRef 4000) mOut) $ \aOut ->
+        withAsync (maybe (pure ()) drainDiscarding mErr) $ \aErr -> do
+          let waited = do
+                ec <- waitForProcess ph
+                wait aOut
+                wait aErr
+                pure ec
+          race (threadDelay (max 0 (psLimit spec) * 1_000_000)) waited
+  case res of
+    Left ioErr -> pure (Left (UeIo (T.pack (show ioErr))))
+    Right outcome -> do
+      (kept, total) <- readIORef outRef
+      pure $ Right $ case outcome of
+        Left () -> ProgramOutcome (PeTimedOut (psLimit spec)) kept total
+        Right ec -> ProgramOutcome (PeExited (exitCodeNumber ec)) kept total
+
+-- | The exit status as the requirements speak of it: 0 for success.
+exitCodeNumber :: ExitCode -> Int
+exitCodeNumber ExitSuccess = 0
+exitCodeNumber (ExitFailure n) = n
+
+-- | Read a stream to end of file and drop it. Never accumulates, never
+-- closes the pipe — so the child is never SIGPIPEed by its own stderr.
+drainDiscarding :: Handle -> IO ()
+drainDiscarding h = go
+  where
+    go = do
+      chunk <- BS.hGetSome h 32768
+      unless (BS.null chunk) go

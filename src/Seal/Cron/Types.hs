@@ -13,6 +13,10 @@ module Seal.Cron.Types
   , cronTimeZoneText
   , validateCronTimeZone
   , CronJob (..)
+  , CronTask (..)
+  , CronProgram (..)
+  , taskPrompt
+  , jobPrompt
   , CronRun (..)
   , CronRunStatus (..)
   , slugify
@@ -20,7 +24,8 @@ module Seal.Cron.Types
   ) where
 
 import Data.Aeson
-  ( FromJSON (..), ToJSON (..), object, withObject, (.:), (.:?), (.=) )
+  ( FromJSON (..), Object, ToJSON (..), object, withObject, (.:), (.:?), (.=) )
+import Data.Aeson.Types (Parser)
 import qualified Data.ByteString.Char8 as BS
 import Data.Char (isAlphaNum, isAscii, isAsciiLower, isDigit, toLower)
 import Data.List.NonEmpty (NonEmpty, toList)
@@ -168,6 +173,87 @@ instance FromJSON CronTimeZone where
       Right tz -> pure tz
 
 -- ---------------------------------------------------------------------------
+-- CronTask / CronProgram — what a schedule runs
+-- ---------------------------------------------------------------------------
+
+-- | What a schedule does on each run: send an agent a message (the original
+-- behaviour) or run a program.
+data CronTask
+  = CtMessage !Text          -- ^ the message to send on each run
+  | CtProgram !CronProgram   -- ^ run a program on each run
+  deriving stock (Eq, Show, Generic)
+
+-- | A program schedule: the program, its literal argv words, the directory it
+-- runs in, and whether a session is opened with what it printed.
+--
+-- 'cpMessage' is the optional message sent after the program's output (may be
+-- empty — the output alone is message enough). It lives here, inside the
+-- program task, so that a stored message survives the *Message the agent after
+-- the run* box being toggled off and back on, and so a round-trip of the flat
+-- JSON shape is stable in both directions.
+data CronProgram = CronProgram
+  { cpProgram      :: !Text          -- ^ name, /abs/path, or ~/… (1-255 chars)
+  , cpArgs         :: !Text          -- ^ words separated by whitespace, no quoting
+  , cpWorkdir      :: !(Maybe Text)  -- ^ /abs/path or ~/…; Nothing = home directory
+  , cpMessageAfter :: !Bool          -- ^ open a session with the output when it printed
+  , cpMessage      :: !Text          -- ^ message sent after the output (may be empty)
+  } deriving stock (Eq, Show, Generic)
+
+-- | The message a task carries: a message schedule's message, or a program
+-- schedule's optional after-run message.
+taskPrompt :: CronTask -> Text
+taskPrompt (CtMessage t) = t
+taskPrompt (CtProgram p) = cpMessage p
+
+-- | The message of a job, whichever kind it is.
+jobPrompt :: CronJob -> Text
+jobPrompt = taskPrompt . cjTask
+
+-- | The wire discriminator: @"message"@ or @"program"@. Every job is written
+-- with it; an absent @kind@ on decode is a message schedule (every job file
+-- written before this change).
+taskKind :: CronTask -> Text
+taskKind (CtMessage _) = "message"
+taskKind (CtProgram _) = "program"
+
+-- | The program-field defaults written for a message job, so the flat JSON
+-- shape is the same for both kinds. Decode reads these keys only when
+-- @kind = "program"@.
+taskProgramField :: CronTask -> Text
+taskProgramField (CtMessage _) = ""
+taskProgramField (CtProgram p) = cpProgram p
+
+taskArgsField :: CronTask -> Text
+taskArgsField (CtMessage _) = ""
+taskArgsField (CtProgram p) = cpArgs p
+
+taskWorkdirField :: CronTask -> Maybe Text
+taskWorkdirField (CtMessage _) = Nothing
+taskWorkdirField (CtProgram p) = cpWorkdir p
+
+taskMessageAfterField :: CronTask -> Bool
+taskMessageAfterField (CtMessage _) = False
+taskMessageAfterField (CtProgram p) = cpMessageAfter p
+
+-- | Decode a job's task from the flat object. An unknown @kind@ is refused
+-- rather than silently becoming a message schedule.
+decodeTask :: Object -> Text -> Parser CronTask
+decodeTask o prompt = do
+  mKind <- o .:? "kind"
+  case mKind :: Maybe Text of
+    Nothing -> pure (CtMessage prompt)
+    Just "message" -> pure (CtMessage prompt)
+    Just "program" -> do
+      prog <- fromMaybe "" <$> o .:? "program"
+      args <- fromMaybe "" <$> o .:? "args"
+      wd <- o .:? "workdir"
+      msgAfter <- fromMaybe False <$> o .:? "message_after"
+      pure (CtProgram CronProgram
+        { cpProgram = prog, cpArgs = args, cpWorkdir = wd
+        , cpMessageAfter = msgAfter, cpMessage = prompt })
+    Just other -> fail ("unknown cron job kind: " <> T.unpack other)
+
+-- ---------------------------------------------------------------------------
 -- CronJob
 -- ---------------------------------------------------------------------------
 
@@ -176,7 +262,8 @@ data CronJob = CronJob
   , cjName        :: !Text
   , cjSchedule    :: !CronExpr
   , cjTimezone    :: !(Maybe CronTimeZone)
-  , cjPrompt      :: !Text
+  , cjTask        :: !CronTask
+    -- ^ What the schedule runs: a message for an agent, or a program.
   , cjAgentDefId  :: !(Maybe Text)
   , cjProvider    :: !(Maybe Text)
     -- ^ Optional provider override. 'Nothing' means "use Seal's configured
@@ -201,7 +288,12 @@ instance ToJSON CronJob where
     , "name" .= cjName j
     , "schedule" .= cjSchedule j
     , "timezone" .= cjTimezone j
-    , "prompt" .= cjPrompt j
+    , "kind" .= taskKind (cjTask j)
+    , "prompt" .= taskPrompt (cjTask j)
+    , "program" .= taskProgramField (cjTask j)
+    , "args" .= taskArgsField (cjTask j)
+    , "workdir" .= taskWorkdirField (cjTask j)
+    , "message_after" .= taskMessageAfterField (cjTask j)
     , "agent_def_id" .= cjAgentDefId j
     , "provider" .= cjProvider j
     , "model" .= cjModel j
@@ -221,7 +313,8 @@ instance FromJSON CronJob where
     name <- o .: "name"
     sched <- o .: "schedule"
     mTz <- o .:? "timezone"
-    prompt <- o .: "prompt"
+    prompt <- fromMaybe "" <$> o .:? "prompt"
+    task <- decodeTask o prompt
     mAgentDefId <- o .:? "agent_def_id"
     mProvider <- o .:? "provider"
     mModel <- o .:? "model"
@@ -237,7 +330,7 @@ instance FromJSON CronJob where
       , cjName = name
       , cjSchedule = sched
       , cjTimezone = mTz
-      , cjPrompt = prompt
+      , cjTask = task
       , cjAgentDefId = mAgentDefId
       , cjProvider = mProvider
       , cjModel = mModel
@@ -281,6 +374,11 @@ data CronRun = CronRun
   , crEndedAt   :: !(Maybe UTCTime)
   , crStatus    :: !CronRunStatus
   , crError     :: !(Maybe Text)
+  , crOutput    :: !(Maybe Text)
+    -- ^ The first 4,000 code points of what a program printed. 'Nothing' for a
+    -- message run, or a refusal that never forked the program.
+  , crOutputChars :: !(Maybe Int)
+    -- ^ Code points printed in all (for the cut-off line).
   } deriving stock (Eq, Show, Generic)
 
 instance ToJSON CronRun where
@@ -291,6 +389,8 @@ instance ToJSON CronRun where
     , "ended_at" .= crEndedAt r
     , "status" .= crStatus r
     , "error" .= crError r
+    , "output" .= crOutput r
+    , "output_chars" .= crOutputChars r
     ]
 
 instance FromJSON CronRun where
@@ -302,6 +402,8 @@ instance FromJSON CronRun where
     mEnded <- o .:? "ended_at"
     status <- o .: "status"
     mErr <- o .:? "error"
+    mOut <- o .:? "output"
+    mOutChars <- o .:? "output_chars"
     pure CronRun
       { crJobId = jid
       , crSessionId = sid
@@ -309,6 +411,8 @@ instance FromJSON CronRun where
       , crEndedAt = mEnded
       , crStatus = status
       , crError = mErr
+      , crOutput = mOut
+      , crOutputChars = mOutChars
       }
 
 -- ---------------------------------------------------------------------------

@@ -36,6 +36,7 @@ module Seal.Tools.Exec.UIO.Internal
   , uioSearchFiles
   , uioBinExecEnv
   , uioBinExecGitEnv
+  , uioProgramRun
   , uioLiftIO
   , uioUntrustedIO
   , uioOutputSink
@@ -62,8 +63,10 @@ import Seal.Tools.Args (BinArg, BinName, SearchPattern, ShellCommand)
 import Seal.Tools.Exec.Types (RemotePath)
 import Seal.Tools.OutputLog (OutputSink)
 import Seal.Tools.Exec.Capture (CaptureSpec, ExecOutput)
+import Seal.Cron.Program (ProgramOutcome)
 import Seal.Tools.Exec.UntrustedIO
   ( UntrustedIO  -- the type only; record fields accessed via UIORec.*
+  , ProgramSpec
   , WriteMode (..)
   , UntrustedErr (..)
   , renderUntrustedErr
@@ -73,7 +76,7 @@ import Seal.Tools.Exec.UntrustedIO
 import Seal.Tools.Exec.UntrustedIO qualified as UIORec
   ( uioReadFile, uioWriteFile, uioPatchFile, uioShellExec, uioBinExec
   , uioProcessList, uioProcessKill, uioSearchFiles
-  , uioBinExecEnv, uioBinExecGitEnv )
+  , uioBinExecEnv, uioBinExecGitEnv, uioProgramRun )
 
 -- | The restricted monad. Exposes 'Functor', 'Applicative', 'Monad' — and
 -- deliberately **no** 'MonadIO', no 'MonadReader', no 'MonadThrow', no
@@ -195,6 +198,13 @@ uioBinExec :: CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath
 uioBinExec cs bin bargs mCwd = UIO $ do
   env <- ask
   liftIO' (UIORec.uioBinExec (uieUntrustedIO env) (uieOutputSink env) cs bin bargs mCwd)
+
+-- | Run a cron schedule's program (no shell, literal argv, bounded by the
+-- spec's time limit). One caller by design: 'Seal.Cron.Runner'.
+uioProgramRun :: ProgramSpec -> UIO (Either UntrustedErr ProgramOutcome)
+uioProgramRun spec = UIO $ do
+  env <- ask
+  liftIO' (UIORec.uioProgramRun (uieUntrustedIO env) (uieOutputSink env) spec)
 
 -- | List processes on the untrusted plane (bounded output).
 uioProcessList :: UIO (Either UntrustedErr Text)

@@ -9,7 +9,7 @@ import Test.Hspec
 
 import Seal.Cron.Types
 import Seal.Cron.Store
-import Seal.Cron.Operations (createJob, updateJob, setJobEnabled, deleteJob, CronUpdate (..))
+import Seal.Cron.Operations (createJob, updateJob, updateJobWhen, setJobEnabled, deleteJob, CronUpdate (..), NewCronJob (..))
 
 sampleTime :: UTCTime
 sampleTime = UTCTime (fromGregorian 2026 10 14) (secondsToDiffTime 0)
@@ -61,11 +61,11 @@ spec = do
   describe "Seal.Cron.Operations.createJob" $ do
     it "slugifies the name and dedups against existing ids" $ do
       store <- memoryCronStore
-      eJob1 <- createJob store "Daily Review" "0 9 * * 1-5" Nothing "Review code" Nothing Nothing Nothing False False
+      eJob1 <- createJob store NewCronJob { ncName = "Daily Review", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "Review code" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       case eJob1 of
         Right job1 -> cronJobIdText (cjId job1) `shouldBe` "daily-review"
         Left e -> expectationFailure (T.unpack e)
-      eJob2 <- createJob store "Daily Review" "0 9 * * 1-5" Nothing "Review code" Nothing Nothing Nothing False False
+      eJob2 <- createJob store NewCronJob { ncName = "Daily Review", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "Review code" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       case eJob2 of
         Right job2 -> cronJobIdText (cjId job2) `shouldBe` "daily-review-2"
         Left e -> expectationFailure (T.unpack e)
@@ -73,52 +73,52 @@ spec = do
     it "rejects a name over 100 chars" $ do
       store <- memoryCronStore
       let longName = T.replicate 101 "x"
-      eJob <- createJob store longName "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = longName, ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isLeft
 
     it "rejects a prompt over 4000 chars" $ do
       store <- memoryCronStore
       let longPrompt = T.replicate 4001 "x"
-      eJob <- createJob store "name" "0 9 * * 1-5" Nothing longPrompt Nothing Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "name", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = longPrompt , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isLeft
 
     it "rejects an invalid cron expression" $ do
       store <- memoryCronStore
-      eJob <- createJob store "name" "not-a-cron-expr" Nothing "prompt" Nothing Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "name", ncSchedule = "not-a-cron-expr", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isLeft
 
     it "rejects a format-invalid timezone" $ do
       store <- memoryCronStore
-      eJob <- createJob store "name" "0 9 * * 1-5" (Just "Not/A/Zone") "prompt" Nothing Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "name", ncSchedule = "0 9 * * 1-5", ncTimezone = Just "Not/A/Zone", ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isLeft
 
     it "rejects a format-valid-but-nonexistent timezone" $ do
       store <- memoryCronStore
-      eJob <- createJob store "name" "0 9 * * 1-5" (Just "Not/AZone") "prompt" Nothing Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "name", ncSchedule = "0 9 * * 1-5", ncTimezone = Just "Not/AZone", ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isLeft
 
     it "rejects an invalid agent_def_id" $ do
       store <- memoryCronStore
-      eJob <- createJob store "name" "0 9 * * 1-5" Nothing "prompt" (Just ".bad") Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "name", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Just ".bad", ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isLeft
 
     it "enforces the 100-job cap" $ do
       store <- memoryCronStore
       -- Create 100 jobs
-      mapM_ (\n -> createJob store (T.pack ("job-" <> show n)) "0 9 * * 1-5" Nothing "p" Nothing Nothing Nothing False False) [(1 :: Int)..100]
-      eJob <- createJob store "overflow" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing False False
+      mapM_ (\n -> createJob store NewCronJob { ncName = T.pack ("job-" <> show n), ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "p" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }) [(1 :: Int)..100]
+      eJob <- createJob store NewCronJob { ncName = "overflow", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isLeft
 
     it "defaults enabled to False" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       case eJob of
         Right job -> cjEnabled job `shouldBe` False
         Left e -> expectationFailure (T.unpack e)
 
     it "accepts a valid timezone" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" (Just "America/New_York") "prompt" Nothing Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Just "America/New_York", ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       case eJob of
         Right job -> cjTimezone job `shouldSatisfy` isJust
         Left e -> expectationFailure (T.unpack e)
@@ -126,8 +126,7 @@ spec = do
   describe "Seal.Cron.Operations.createJob provider + model" $ do
     it "stores a supplied provider and model" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing
-        (Just "anthropic") (Just "claude-opus-4-8") False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Just "anthropic", ncModel = Just "claude-opus-4-8", ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       case eJob of
         Right job -> do
           cjProvider job `shouldBe` Just "anthropic"
@@ -136,8 +135,7 @@ spec = do
 
     it "stores Nothing when neither is supplied" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing
-        Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       case eJob of
         Right job -> do
           cjProvider job `shouldBe` Nothing
@@ -147,8 +145,7 @@ spec = do
     -- An empty form field means "no explicit choice", not a provider named "".
     it "treats an empty provider and model as absent" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing
-        (Just "") (Just "") False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Just "", ncModel = Just "", ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       case eJob of
         Right job -> do
           cjProvider job `shouldBe` Nothing
@@ -157,20 +154,17 @@ spec = do
 
     it "rejects a provider name with path separators" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing
-        (Just "../seal") Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Just "../seal", ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isLeft
 
     it "rejects a provider name with spaces and uppercase" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing
-        (Just "Not A Provider") Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Just "Not A Provider", ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isLeft
 
     it "accepts a syntactically valid custom provider instance name" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing
-        (Just "my-vllm") (Just "some-model") False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Just "my-vllm", ncModel = Just "some-model", ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       case eJob of
         Right job -> cjProvider job `shouldBe` Just "my-vllm"
         Left e -> expectationFailure (T.unpack e)
@@ -179,8 +173,7 @@ spec = do
     -- be used against whatever provider resolves at fire time.
     it "stores a model with no provider" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing
-        Nothing (Just "claude-opus-4-8") False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Just "claude-opus-4-8", ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       case eJob of
         Right job -> do
           cjProvider job `shouldBe` Nothing
@@ -193,27 +186,23 @@ spec = do
     -- and would look permanently in-flight. Rejected at the write boundary.
     it "rejects a create with a '/'-leading prompt" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" Nothing "/new"
-        Nothing Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "/new" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isLeft
 
     it "rejects a '/'-leading prompt even with leading whitespace" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" Nothing "  /skill list"
-        Nothing Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "  /skill list" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isLeft
 
     it "accepts a prompt containing a slash that does not lead" $ do
       store <- memoryCronStore
-      eJob <- createJob store "test" "0 9 * * 1-5" Nothing "check src/main"
-        Nothing Nothing Nothing False False
+      eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "check src/main" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eJob `shouldSatisfy` isRight
 
   describe "Seal.Cron.Operations.updateJob" $ do
     it "rejects an update that would introduce a '/'-leading prompt" $ do
       store <- memoryCronStore
-      Right job <- createJob store "test" "0 9 * * 1-5" Nothing "fine"
-        Nothing Nothing Nothing False False
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "fine" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Just "/new", cuAgentDefId = Nothing
@@ -223,7 +212,7 @@ spec = do
 
     it "patches only supplied fields and leaves the rest alone" $ do
       store <- memoryCronStore
-      Right job <- createJob store "test" "0 9 * * 1-5" Nothing "original prompt" Nothing Nothing Nothing False False
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "original prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       let jid = cjId job
       eUpdated <- updateJob store jid (CronUpdate
         { cuName = Just "new name"
@@ -239,13 +228,13 @@ spec = do
       case eUpdated of
         Right updated -> do
           cjName updated `shouldBe` "new name"
-          cjPrompt updated `shouldBe` "new prompt"
+          jobPrompt updated `shouldBe` "new prompt"
           cronExprText (cjSchedule updated) `shouldBe` "0 9 * * 1-5"
         Left e -> expectationFailure (T.unpack e)
 
     it "rejects an invalid schedule on update" $ do
       store <- memoryCronStore
-      Right job <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing False False
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Just "bad-expr", cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
@@ -254,7 +243,7 @@ spec = do
 
     it "rejects a nonexistent timezone on update" $ do
       store <- memoryCronStore
-      Right job <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing False False
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Just "Not/AZone"
         , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
@@ -263,7 +252,7 @@ spec = do
 
     it "rejects an over-long name on update" $ do
       store <- memoryCronStore
-      Right job <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing False False
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Just (T.replicate 101 "x"), cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
@@ -272,7 +261,7 @@ spec = do
 
     it "rejects an over-long prompt on update" $ do
       store <- memoryCronStore
-      Right job <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing False False
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Just (T.replicate 4001 "x"), cuAgentDefId = Nothing, cuProvider = Nothing, cuModel = Nothing
@@ -281,7 +270,7 @@ spec = do
 
     it "rejects an invalid agent_def_id on update" $ do
       store <- memoryCronStore
-      Right job <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing False False
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eUpdated <- updateJob store (cjId job) (CronUpdate
         { cuName = Nothing, cuSchedule = Nothing, cuTimezone = Nothing
         , cuPrompt = Nothing, cuAgentDefId = Just ".bad", cuProvider = Nothing, cuModel = Nothing
@@ -297,13 +286,57 @@ spec = do
         , cuEnabled = Nothing, cuOneShot = Nothing })
       eUpdated `shouldSatisfy` isLeft
 
+  describe "Seal.Cron.Operations.updateJobWhen" $ do
+    -- The whole-job check must run BEFORE the job is written: a stale-checked
+    -- update that would leave an invalid job must not be saved and then
+    -- reported as refused. A job seeded directly into the store can be
+    -- invalid as a whole while every per-field rule on the update passes.
+    it "does not save an update the whole-job check refuses" $ do
+      store <- memoryCronStore
+      Right seeded <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
+      let broken = seeded { cjTask = CtMessage "" }
+          jid = cjId seeded
+      csSave store broken
+      e <- updateJobWhen store jid (const True) (CronUpdate
+        { cuName = Just "renamed", cuSchedule = Nothing, cuTimezone = Nothing
+        , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing
+        , cuModel = Nothing, cuEnabled = Nothing, cuOneShot = Nothing })
+      e `shouldSatisfy` isLeft
+      mJob <- csRead store jid
+      fmap cjName mJob `shouldBe` Just "test"
+
+    it "saves and reports the update when the whole-job check accepts it" $ do
+      store <- memoryCronStore
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
+      let jid = cjId job
+      e <- updateJobWhen store jid (const True) (CronUpdate
+        { cuName = Just "renamed", cuSchedule = Nothing, cuTimezone = Nothing
+        , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing
+        , cuModel = Nothing, cuEnabled = Nothing, cuOneShot = Nothing })
+      e `shouldSatisfy` isRight
+      mJob <- csRead store jid
+      fmap cjName mJob `shouldBe` Just "renamed"
+
+    it "leaves the job alone (and reports the current job) when the guard does not hold" $ do
+      store <- memoryCronStore
+      Right job <- createJob store NewCronJob { ncName = "keep", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
+      let jid = cjId job
+      e <- updateJobWhen store jid (const False) (CronUpdate
+        { cuName = Just "renamed", cuSchedule = Nothing, cuTimezone = Nothing
+        , cuPrompt = Nothing, cuAgentDefId = Nothing, cuProvider = Nothing
+        , cuModel = Nothing, cuEnabled = Nothing, cuOneShot = Nothing })
+      case e of
+        Right (Left current) -> cjName current `shouldBe` "keep"
+        other -> expectationFailure ("expected Right (Left job), got " <> show other)
+      mJob <- csRead store jid
+      fmap cjName mJob `shouldBe` Just "keep"
+
   describe "Seal.Cron.Operations.updateJob provider + model" $ do
     -- Build a job that already carries a provider+model, so the update tests
     -- can distinguish "left alone" from "cleared".
     let seededJob = do
           store <- memoryCronStore
-          eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing
-            (Just "anthropic") (Just "claude-opus-4-8") False False
+          eJob <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Just "anthropic", ncModel = Just "claude-opus-4-8", ncEnabled = False, ncOneShot = False, ncTask = Nothing }
           case eJob of
             Right job -> pure (store, job)
             Left e    -> expectationFailure (T.unpack e) >> error "unreachable"
@@ -361,7 +394,7 @@ spec = do
           cjProvider updated `shouldBe` Nothing
           cjModel updated `shouldBe` Just "claude-opus-4-8"
           cjName updated `shouldBe` "test"
-          cjPrompt updated `shouldBe` "prompt"
+          jobPrompt updated `shouldBe` "prompt"
         Left e -> expectationFailure (T.unpack e)
 
     -- The update path must apply the same validator as create, or it becomes a
@@ -378,7 +411,7 @@ spec = do
   describe "Seal.Cron.Operations.setJobEnabled" $ do
     it "enables a job" $ do
       store <- memoryCronStore
-      Right job <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing False False
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       eUpdated <- setJobEnabled store (cjId job) True
       case eUpdated of
         Right updated -> cjEnabled updated `shouldBe` True
@@ -386,7 +419,7 @@ spec = do
 
     it "disables a job" $ do
       store <- memoryCronStore
-      Right job <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing True False
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = True, ncOneShot = False, ncTask = Nothing }
       eUpdated <- setJobEnabled store (cjId job) False
       case eUpdated of
         Right updated -> cjEnabled updated `shouldBe` False
@@ -394,7 +427,7 @@ spec = do
 
     it "is idempotent (enabling an already-enabled job)" $ do
       store <- memoryCronStore
-      Right job <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing True False
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = True, ncOneShot = False, ncTask = Nothing }
       e1 <- setJobEnabled store (cjId job) True
       e2 <- setJobEnabled store (cjId job) True
       case (e1, e2) of
@@ -410,7 +443,7 @@ spec = do
   describe "Seal.Cron.Operations.deleteJob" $ do
     it "deletes a job" $ do
       store <- memoryCronStore
-      Right job <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing False False
+      Right job <- createJob store NewCronJob { ncName = "test", ncSchedule = "0 9 * * 1-5", ncTimezone = Nothing, ncPrompt = "prompt" , ncAgentDefId = Nothing, ncProvider = Nothing, ncModel = Nothing, ncEnabled = False, ncOneShot = False, ncTask = Nothing }
       r1 <- deleteJob store (cjId job)
       r1 `shouldBe` Right ()
       mJob <- csRead store (cjId job)

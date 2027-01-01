@@ -34,7 +34,7 @@ sampleJob = CronJob
   , cjName = "Test Job"
   , cjSchedule = case mkCronExpr "* * * * *" of Right e -> e; Left _ -> error "u"
   , cjTimezone = Nothing
-  , cjPrompt = "Run test"
+  , cjTask = CtMessage "Run test"
   , cjAgentDefId = Nothing
   , cjProvider = Nothing
   , cjModel = Nothing
@@ -55,6 +55,8 @@ sampleRun = CronRun
   , crEndedAt = Nothing
   , crStatus = CrRunning
   , crError = Nothing
+  , crOutput = Nothing
+  , crOutputChars = Nothing
   }
 
 spec :: Spec
@@ -186,6 +188,8 @@ spec = do
             , crEndedAt = Just sampleTime
             , crStatus = CrFailed
             , crError = Just "error"
+            , crOutput = Nothing
+            , crOutputChars = Nothing
             }
       replicateM_ 4 (csRecordRun store sampleJobId failedRun)
       notified <- newIORef False
@@ -237,6 +241,8 @@ spec = do
             , crEndedAt = Nothing
             , crStatus = CrRunning
             , crError = Nothing
+            , crOutput = Nothing
+            , crOutputChars = Nothing
             }
       csRecordRun store sampleJobId runningRun
       fireCount <- newIORef (0 :: Int)
@@ -325,7 +331,8 @@ spec = do
       csCreate store sampleJob
       let wedged = [ CronRun { crJobId = sampleJobId, crSessionId = T.pack ("old-" <> show n)
                              , crStartedAt = createdTime, crEndedAt = Nothing
-                             , crStatus = CrRunning, crError = Nothing }
+                             , crStatus = CrRunning, crError = Nothing
+                             , crOutput = Nothing, crOutputChars = Nothing }
                    | n <- [1 .. 5 :: Int] ]
       mapM_ (csRecordRun store sampleJobId) wedged
       fixed <- reconcileStaleRuns store sampleTime
@@ -358,7 +365,8 @@ spec = do
         csCreate store sampleJob { cjId = jid, cjName = "Done", cjEnabled = False }
         csRecordRun store jid CronRun
           { crJobId = jid, crSessionId = "s", crStartedAt = sampleTime
-          , crEndedAt = Just sampleTime, crStatus = CrCompleted, crError = Nothing })
+          , crEndedAt = Just sampleTime, crStatus = CrCompleted, crError = Nothing
+          , crOutput = Nothing, crOutputChars = Nothing })
         [1 .. 5 :: Int]
       csCreate store sampleJob
       fireCount <- newIORef (0 :: Int)
@@ -415,7 +423,8 @@ spec = do
   describe "applyRunOutcome / markRunning" $ do
     let pendingRun = CronRun
           { crJobId = sampleJobId, crSessionId = "", crStartedAt = sampleTime
-          , crEndedAt = Nothing, crStatus = CrPending, crError = Nothing }
+          , crEndedAt = Nothing, crStatus = CrPending, crError = Nothing
+          , crOutput = Nothing, crOutputChars = Nothing }
 
     it "marks success as Completed with an end time" $ do
       let r = applyRunOutcome sampleTime (Right ()) pendingRun
@@ -479,7 +488,8 @@ spec = do
       csSave store sampleJob { cjName = "Renamed" }
       let failed = CronRun
             { crJobId = sampleJobId, crSessionId = "s", crStartedAt = sampleTime
-            , crEndedAt = Just sampleTime, crStatus = CrFailed, crError = Just "e" }
+            , crEndedAt = Just sampleTime, crStatus = CrFailed, crError = Just "e"
+            , crOutput = Nothing, crOutputChars = Nothing }
       mapM_ (const (csRecordRun store sampleJobId failed)) [1 .. 5 :: Int]
       checkAutoDisable store (\_ -> pure ()) sampleTime sampleJob
       mJob <- csRead store sampleJobId
@@ -491,7 +501,8 @@ spec = do
       csCreate store sampleJob
       let failed = CronRun
             { crJobId = sampleJobId, crSessionId = "s", crStartedAt = sampleTime
-            , crEndedAt = Just sampleTime, crStatus = CrFailed, crError = Just "e" }
+            , crEndedAt = Just sampleTime, crStatus = CrFailed, crError = Just "e"
+            , crOutput = Nothing, crOutputChars = Nothing }
       mapM_ (const (csRecordRun store sampleJobId failed)) [1 .. 5 :: Int]
       noticed <- newIORef ([] :: [Text])
       checkAutoDisable store (\m -> modifyIORef' noticed (++ [m])) sampleTime sampleJob

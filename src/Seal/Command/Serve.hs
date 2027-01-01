@@ -176,7 +176,7 @@ import Seal.Vault.Provision (defaultProvisionDeps)
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickInterval, defaultMaxConcurrent, applyRunOutcome, checkAutoDisable, reconcileStaleRuns)
-import Seal.Cron.Types (CronJob (..), computeNextFire)
+import Seal.Cron.Types (CronJob (..), computeNextFire, jobPrompt)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Transcript.InFlight (repairInterruptedTurns)
 import Seal.Gateway.Health
@@ -534,7 +534,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             -- Reject it here, at fire time, as a run failure the operator can
             -- see in the run history and (via checkAutoDisable) get notified
             -- about, rather than silently losing it.
-            | "/" `T.isPrefixOf` T.stripStart (cjPrompt job) ->
+            | "/" `T.isPrefixOf` T.stripStart (jobPrompt job) ->
                 pure (Left "cron prompt must not start with '/': slash commands do not start a turn, so the run could never complete")
             | otherwise -> do
             -- Resolve the agent def id from the job, falling back to the
@@ -572,7 +572,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                   checkAutoDisable cronStore (\_ -> pure ()) now job
                 Right _ -> pure ()
               unregisterCronHandler (sessionIdText sid)
-            void (forkIO (void (handleSend sendDeps sid Nothing (cjPrompt job))))
+            void (forkIO (void (handleSend sendDeps sid Nothing (jobPrompt job))))
             pure (Right sid)
   -- Wire the fire delegate into the backends so CRON_MANAGE action=trigger
   -- (and any other consumer of bCronFire) can fire jobs too, not just the

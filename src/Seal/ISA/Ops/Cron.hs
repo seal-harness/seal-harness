@@ -21,7 +21,7 @@ import Seal.Core.Types (OpName (..), SessionId, TrustLevel (..), sessionIdText)
 import Seal.Types.App (App)
 import Seal.ISA.Opcode
 import Seal.Providers.Class (ToolResultPart (..))
-import Seal.Cron.Operations (createJob, updateJob, setJobEnabled, deleteJob, CronUpdate (..))
+import Seal.Cron.Operations (createJob, updateJob, setJobEnabled, deleteJob, CronUpdate (..), NewCronJob (..))
 import Seal.Cron.Types
 import Seal.Cron.Store
 
@@ -100,7 +100,12 @@ handleCreate store v = do
           oneShot = oneShotField v
           mProv = providerField v
           mModel = modelField v
-      eJob <- liftIO (createJob store name sched mTzStr prompt mAgentDefId mProv mModel enabled oneShot)
+      eJob <- liftIO (createJob store NewCronJob
+        { ncName = name, ncSchedule = sched, ncTimezone = mTzStr
+        , ncPrompt = prompt, ncAgentDefId = mAgentDefId
+        , ncProvider = mProv, ncModel = mModel
+        , ncEnabled = enabled, ncOneShot = oneShot
+        , ncTask = Nothing })
       case eJob of
         Left e -> pure (errResult e)
         Right job -> do
@@ -350,7 +355,7 @@ renderJob j = T.intercalate "\n"
   , "timezone: " <> maybe "(host local)" cronTimeZoneText (cjTimezone j)
   , "provider: " <> fromMaybe "(configured default)" (cjProvider j)
   , "model: " <> fromMaybe "(configured default)" (cjModel j)
-  , "prompt: " <> cjPrompt j
+  , "prompt: " <> jobPrompt j
   , "enabled: " <> (if cjEnabled j then "true" else "false" :: Text)
   , "one_shot: " <> (if cjOneShot j then "true" else "false" :: Text)
   , "run_count: " <> T.pack (show (cjRunCount j))
