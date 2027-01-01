@@ -702,6 +702,7 @@ buildTestEnv tmp isRemoteMode mRepo opts = do
         , adMkSessionExec = Nothing
         , adFileExplorer = mkFailClosedFileExplorer
         , adFileExplorerEnabled = False
+        , adPreviewOrigin = Nothing
 , adDownloadPromptBytes = 268435456
 , adDownloadChunkBytes = 4194304
 , adMediaPreviewBytes = 33554432

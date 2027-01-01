@@ -329,12 +329,13 @@
   Every `POST`/`PUT`/`DELETE` (and `GET /api/setup`) now requires `Origin` to
   match the origin the boot plan resolved for the gateway — the same value
   WebAuthn verifies `clientDataJSON.origin` against. When that origin is
-  loopback, any loopback alias is accepted, on any port: the SPA is reached at
-  `http://127.0.0.1:<port>` in the e2e harness and `http://localhost:5173`
-  behind the vite dev proxy, while the boot plan canonicalises a loopback bind
-  to `http://localhost:<port>`. Clients that send no `Origin` at all (curl, the
-  chat channels, the test suite) are unaffected unless they also declare
-  `Sec-Fetch-Site: cross-site`.
+  loopback, a loopback HOST SPELLING on the same port is accepted
+  (`localhost`, `127.0.0.0/8`, `[::1]` are one server to a browser) — so the
+  SPA reached at `http://127.0.0.1:<port>` still matches the canonical
+  `http://localhost:<port>`. A different loopback **port** is not accepted:
+  another listener on the same host is another origin. Clients that send no
+  `Origin` at all (curl, the chat channels, the test suite) are unaffected
+  unless they also declare `Sec-Fetch-Site: cross-site`.
 
   With `access_control.mode = "none"` on a wildcard bind there is no resolvable
   origin and no gate: mutating requests are allowed from anywhere, as before.

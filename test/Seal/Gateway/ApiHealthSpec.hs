@@ -11,6 +11,7 @@ import Seal.Config.Paths (SealPaths (..))
 import Seal.Gateway.API
 import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.Stream (StreamHealth (..))
+import Seal.Gateway.PreviewToken (newPreviewOrigin, setPreviewOriginBase)
 import Seal.Gateway.ApiFixtures
 
 -- | Takes the state dir the aggregate created, so the suite keeps
@@ -46,6 +47,20 @@ specWith sharedStateDir = do
     case healthField "wsMessage" decoded of
       Just (A.String msg) -> msg `shouldSatisfy` T.isInfixOf "9092"
       other -> expectationFailure ("expected a wsMessage string, got " <> show other)
+
+  it "GET /api/health reports the preview origin as null when its listener is not running" $ do
+    app <- mkApp
+    (_, body) <- runAppBody app (testRequest methodGet ["api", "health"])
+    healthField "previewOrigin" (A.decode body) `shouldBe` Just A.Null
+
+  it "GET /api/health reports the preview origin when its listener is running" $ do
+    deps <- mkDepsFor mkPaths
+    h <- newPreviewOrigin
+    setPreviewOriginBase h "http://localhost:18081"
+    (_, body) <- runAppBody (apiApp deps { adPreviewOrigin = Just h })
+      (testRequest methodGet ["api", "health"])
+    healthField "previewOrigin" (A.decode body)
+      `shouldBe` Just (A.String "http://localhost:18081")
 
   it "GET /api/tabs returns 200" $ do
     app <- mkApp

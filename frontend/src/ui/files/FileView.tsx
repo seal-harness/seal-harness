@@ -5,6 +5,7 @@ import type { ChunkedDownload } from '../../core/files/chunked'
 import { formatFileSize, formatFileTime } from '../../core/files/format'
 import { parent } from '../../core/files/paths'
 import { IMAGE_PREVIEW_LIMIT, prettyJson, TEXT_PREVIEW_LIMIT } from '../../core/files/preview'
+import { isSitePage } from '../../core/files/site'
 import type { RowAttachment } from '../../core/transcript/messages'
 import { useStore } from '../bind/core'
 import { AppLink } from '../kit/AppLink'
@@ -60,12 +61,22 @@ function Body({ file, mode, onDownload }: { file: File; mode: 'rendered' | 'sour
   return <><TextView text={text.content} path={file.path} />{cut}</>
 }
 
-/** The shown file: its name and facts, Download and Copy path, and the file itself in the way that suits it. How a download goes is the page's. */
-export function FileView({ file, download, onDownload = (p) => void download.start(p) }: {
+/**
+ * The shown file: its name and facts, Download and Copy path, and the file
+ * itself in the way that suits it. How a download goes is the page's.
+ *
+ * `siteUrl`, when the page has one, is this file's page on the preview
+ * origin — a real link, so the browser opens it in a tab of its own with no
+ * script and no popup blocker involved. It is absent for a file that is not
+ * a page, and while no origin can be minted (FilesPage decides).
+ */
+export function FileView({ file, download, onDownload = (p) => void download.start(p), siteUrl }: {
   file: File
   download: ChunkedDownload
   /** Starts a download of this file; the page passes its own to know which button asked. */
   onDownload?: (path: string) => void
+  /** This file's page on the preview origin, when it has one. */
+  siteUrl?: string
 }) {
   const { slim } = useLayout()
   const d = useStore(download)
@@ -93,6 +104,7 @@ export function FileView({ file, download, onDownload = (p) => void download.sta
               <button type="button" className={`chip${mode === 'source' ? ' is-active' : ''}`} aria-pressed={mode === 'source'} onClick={() => setMode('source')}>Source</button>
             </span>
           ) : null}
+          {siteUrl && isSitePage(file.name) ? <a className="btn btn-sm" href={siteUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open ${file.name} in a new tab`}>Open in new tab</a> : null}
           {file.phase === 'link' ? null : <button type="button" className="btn btn-sm" disabled={running} onClick={() => onDownload(file.path)}>Download</button>}
           <button type="button" className="btn btn-sm" onClick={() => void copy()}>Copy path</button>
         </span>

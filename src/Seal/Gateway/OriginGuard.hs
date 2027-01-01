@@ -13,8 +13,21 @@
 -- is exact: a browser opened at @http:\/\/127.0.0.1:<port>@ can use the REST API
 -- here but not the live stream. Open the URL the boot banner prints.
 --
--- Pure on purpose: the whole verdict (including the loopback-alias cases that
--- keep @vite dev@ and the e2e harness working) is testable without a socket.
+-- Pure on purpose: the whole verdict (including the loopback-alias cases) is
+-- testable without a socket.
+--
+-- == Loopback aliases: same host spelling is forgiven, a different PORT is not
+--
+-- @localhost@, @127.0.0.0\/8@ and @[::1]@ are one server, and a browser treats
+-- them as one origin. The guard accepts any of those spellings for the
+-- canonical loopback origin, but ONLY on the canonical port: another listener
+-- on the same host is another origin, and must not be able to drive this one.
+--
+-- That matters for the site preview, whose served pages are attacker-controlled
+-- HTML. @vite dev@ no longer needs a different-port exception — its proxy
+-- rewrites the @Origin@ header to the gateway's own
+-- (@frontend\/vite.config.ts@ @presentOwnPage@) — and neither does the e2e
+-- harness, which opens the page at the gateway's own baseURL.
 --
 -- == Residual threats (stated, not claimed away)
 --
@@ -27,6 +40,10 @@
 -- * @mode = "none"@ on a wildcard bind resolves no canonical origin, so the
 --   verdict is @Allowed@ for everything. That is the operator's written
 --   waiver, not an oversight.
+-- * A loopback alias on the canonical port is the same origin by design; a
+--   different loopback PORT is rejected. Without that, a second listener on
+--   the same host (for example a preview served from its own port) would be
+--   trusted as the operator.
 module Seal.Gateway.OriginGuard
   ( GuardHeaders (..)
   , GuardVerdict (..)
@@ -66,12 +83,13 @@ hSecFetchSite = "sec-fetch-site"
 -- wildcard bind with @mode = none@): the operator waived access control and
 -- there is no canonical origin to compare against, so everything is allowed.
 --
--- A loopback canonical origin accepts any loopback alias on any port. That is
--- load-bearing: the boot plan canonicalises a loopback bind to
--- @http:\/\/localhost:\<port\>@, while the SPA is reached at
--- @http:\/\/127.0.0.1:\<port\>@ (the e2e harness) or
--- @http:\/\/localhost:5173@ (the vite dev proxy). Only code already running on
--- the host can serve from a loopback name.
+-- A loopback canonical origin accepts any loopback HOST SPELLING on its own
+-- port: the boot plan canonicalises a loopback bind to
+-- @http:\/\/localhost:\<port\>@, while a browser may be pointed at
+-- @http:\/\/127.0.0.1:\<port\>@ or @http:\/\/[::1]:\<port\>@ — one server, one
+-- origin to a browser. A different loopback PORT is NOT accepted: another
+-- listener on this host is another origin, and must not be trusted to drive
+-- this one (a previewed page served on its own port, for example).
 sameOriginVerdict :: Maybe Text -> GuardHeaders -> GuardVerdict
 sameOriginVerdict Nothing _headers = Allowed
 sameOriginVerdict (Just canonical) headers =
@@ -85,7 +103,8 @@ sameOriginVerdict (Just canonical) headers =
             | identicalOrigin canon origin -> Allowed
             | poScheme canon == poScheme origin
             , isLoopbackHost (poHost canon)
-            , isLoopbackHost (poHost origin) -> Allowed
+            , isLoopbackHost (poHost origin)
+            , poPort canon == poPort origin -> Allowed
             | otherwise ->
                 Rejected ("origin does not match the gateway origin (" <> raw <> ")")
           _ -> Rejected "Origin header is not a well-formed http(s) origin"

@@ -6,6 +6,10 @@
 
 ## Rev 3 changes (from plan-review round 2 — all three reviewers FAILed again)
 
+> **Later change (2026-12-27, cf215f1):** the loopback-alias rule in WU3/WU4
+> no longer accepts *any* port — `sameOriginVerdict` now requires the canonical
+> port too. The "any port" claims below are the historical rule.
+
 1. **Two import cycles were latent in WU1** (feasibility). `Provision` must
    import `Backend` and `Age`; putting the validators in `Provision` forced both
    to import it back. **Decision (design v6):** `mkAgeRecipient` lives in
