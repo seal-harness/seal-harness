@@ -1,6 +1,7 @@
 # Report a bug with a capture — Design
 
-**Status**: Rev 5 — round 4 findings triaged and folded in. Round 4 returned
+**Status**: Rev 6 — one correction after the plan gate (§9: `address` stays the
+origin, not the pathname). Rev 5 folded in round 4. Round 4 returned
 **2 APPROVE (Security, Designer) and 3 NEEDS_REVISION (PM, CTO, Architect)**,
 and every remaining blocker was a one-line wording or rule fix — the
 proportionality signal the gate's own skill calls "stop reviewing and
@@ -394,8 +395,11 @@ States, all enumerated:
   `RecorderState | ShotState`) returns at most one `{ text, tone }`. The old
   `note` export in `core/recording/recorder.ts:55-67` is **removed**;
   `RecordingPreview.test.tsx` moves to `note.test.ts`.
-- **`address` is the pathname alone** — never the fragment, which can carry an
-  enrolment token (`ui/platform/enrolLink.ts:10-12`).
+- **`address` is the origin** (`window.location.origin`, `context.tsx:36`) —
+  scheme, host and port only: no path, no query, no fragment. It is what the
+  sentence needs ("This page is at http://192.168.1.20:8080.") and, being an
+  origin, can carry neither an enrolment token (`ui/platform/enrolLink.ts:10-12`)
+  nor a host path. Unchanged from today.
 - The action names the sentence (Amendment 5): `Screenshot needs https:// or
   localhost. This page is at <address>.` / `This browser can't take a
   screenshot.` / `Nothing was captured.`; recording's sentences unchanged.
