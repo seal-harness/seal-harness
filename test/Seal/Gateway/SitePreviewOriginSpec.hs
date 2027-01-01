@@ -12,10 +12,13 @@ module Seal.Gateway.SitePreviewOriginSpec (spec) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.ByteString.Char8 qualified as BC
+import Data.Aeson ((.=))
+import Data.Aeson qualified as A
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Builder (toLazyByteString)
 import Data.CaseInsensitive qualified as CI
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -38,7 +41,7 @@ import Network.HTTP.Types qualified as HT
 import Network.Wai
   ( Application, Request, defaultRequest, pathInfo, queryString
   , requestHeaders, requestMethod, responseHeaders, responseStatus
-  , responseToStream )
+  , responseToStream, setRequestBodyChunks )
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
 import System.Directory (createDirectoryIfMissing, createFileLink)
 import System.FilePath ((</>))
@@ -51,7 +54,7 @@ import Seal.Config.Paths (SealPaths (..))
 import Seal.Config.Security (defaultSecurityConfig)
 import Seal.Core.Types (mkSessionId)
 import Seal.Cron.Store (CronStore (..))
-import Seal.Gateway.API (ApiDeps (..))
+import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.Setup (stubSetupDeps)
 
 import Seal.Gateway.Config (GatewayConfig (..), defaultGatewayConfig)
@@ -488,6 +491,43 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
           base <- waitForBase h
           base `shouldSatisfy` T.isSuffixOf (":" <> T.pack (show q))
 
+    it "the mint and /api/health carry the bound port on a chosen preview_port (WU-2 DoD 1/2)" $ do
+      p <- Raw.freePort
+      withSite $ \site deps -> do
+        h <- newPreviewOrigin
+        let cfg = defaultGatewayConfig { gcHost = "127.0.0.1", gcPreviewPort = Just p }
+        withAsync (runPreviewOrigin testLogger cfg deps h) $ \_ -> do
+          base <- waitForBase h
+          base `shouldBe` "http://127.0.0.1:" <> T.pack (show p)
+          let deps' = deps { adPreviewOrigin = Just h }
+          mintReq <- mkPostMintReq (T.pack site)
+          mresp <- runAppResp (apiApp deps') mintReq
+          responseStatus mresp `shouldBe` status200
+          mbody <- responseBodyText mresp
+          mbody `shouldSatisfy` T.isInfixOf ("\"url\":\"http://127.0.0.1:" <> T.pack (show p) <> "/s/")
+          mbody `shouldSatisfy` T.isInfixOf ("\"origin\":\"http://127.0.0.1:" <> T.pack (show p) <> "\"")
+          hresp <- runAppResp (apiApp deps') (mkGetReq ["api", "health"])
+          hbody <- responseBodyText hresp
+          hbody `shouldSatisfy` T.isInfixOf ("\"previewOrigin\":\"http://127.0.0.1:" <> T.pack (show p) <> "\"")
+
+    it "the mint names the OS-chosen fallback port when port + 1 is taken (WU-2 DoD 1)" $ do
+      q <- Raw.freePort
+      hold <- bindHold q
+      withSite $ \site deps -> do
+        h <- newPreviewOrigin
+        let cfg = defaultGatewayConfig { gcHost = "127.0.0.1", gcPort = q - 1 }
+            expectedPort = q :: Int
+        withAsync (runPreviewOrigin testLogger cfg deps h) $ \_ -> do
+          base <- waitForBase h
+          base `shouldSatisfy` (not . T.isSuffixOf (":" <> T.pack (show expectedPort)))
+          let deps' = deps { adPreviewOrigin = Just h }
+          mintReq <- mkPostMintReq (T.pack site)
+          mresp <- runAppResp (apiApp deps') mintReq
+          responseStatus mresp `shouldBe` status200
+          mbody <- responseBodyText mresp
+          mbody `shouldSatisfy` T.isInfixOf ("\"url\":\"" <> base <> "/s/")
+      releaseHold hold
+
     it "port = 65535: binds an OS port and never says 'already in use'" $ do
       withSite $ \_ deps -> do
         h <- newPreviewOrigin
@@ -633,6 +673,23 @@ stubCronStore = CronStore
 getPreview :: ApiDeps -> PreviewOriginHandle -> Text -> [Text] -> IO Response
 getPreview deps h tok rel =
   runAppResp (previewOriginApp deps h) (mkGetReq (["s", tok] <> rel))
+
+mkPostMintReq :: Text -> IO Request
+mkPostMintReq root = do
+  -- One-shot body: the first read returns the JSON, the next signals EOF (a
+  -- reader that never returns an empty chunk makes collectBody loop).
+  used <- newIORef False
+  let readChunk = do
+        already <- readIORef used
+        if already then pure BS.empty
+          else writeIORef used True
+                 >> pure (BL.toStrict (A.encode (A.object ["root" .= root])))
+  pure (setRequestBodyChunks readChunk defaultRequest
+    { requestMethod = "POST"
+    , pathInfo = ["api", "files", "site-preview"]
+    , queryString = []
+    , requestHeaders = [("Content-Type", "application/json")]
+    })
 
 mkGetReq :: [Text] -> Request
 mkGetReq segments = defaultRequest
