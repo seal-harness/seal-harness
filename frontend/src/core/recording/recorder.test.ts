@@ -1,8 +1,16 @@
+import type { CaptureFacts } from '../bugreport/facts'
 import { createFakePorts } from '../connection/fakePorts'
 import { MAX_RECORDING_MS, createRecorder, note, type Recorder } from './recorder'
 import { fakeRecordingDevice, type FakeRecordingDevice } from './testing'
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
+
+const FACTS: CaptureFacts = {
+  page: '/sessions/a',
+  at: new Date(2026, 11, 7, 14, 2, 33).getTime(),
+  browser: 'TestAgent/1.0',
+  window: { width: 800, height: 600, dpr: 1, screenWidth: 800, screenHeight: 600 },
+}
 
 function setup(opts: { support?: 'ok' | 'insecure' | 'unsupported' } = {}) {
   const fake = createFakePorts()
@@ -14,7 +22,7 @@ function setup(opts: { support?: 'ok' | 'insecure' | 'unsupported' } = {}) {
 
 /** Start and let the picker settle, so the recorder is recording. */
 async function begin(rec: Recorder, device: FakeRecordingDevice) {
-  const p = rec.start()
+  const p = rec.start(FACTS)
   await tick()
   await p
   await tick()
@@ -25,7 +33,7 @@ it('records after the picker is answered, then previews and saves', async () => 
   const { fake, device, saved, rec } = setup()
   expect(rec.get().s).toBe('idle')
   device.hold()
-  const p = rec.start()
+  const p = rec.start(FACTS)
   await tick()
   expect(rec.get().s).toBe('pick')
   device.answer()
@@ -39,10 +47,15 @@ it('records after the picker is answered, then previews and saves', async () => 
 
   await rec.stop()
   expect(rec.get().s).toBe('ready')
+  const ready = rec.get()
+  expect(ready.s === 'ready' && ready.facts.page).toBe('/sessions/a')
   const name = rec.save()
   expect(name).toMatch(/^seal-recording-\d{4}-\d{2}-\d{2}-\d{6}\.webm$/)
   expect(saved).toHaveLength(1)
   expect(saved[0]!.name).toBe(name)
+  // Save keeps the take: the report dialog stays open so its text can be copied.
+  expect(rec.get().s).toBe('ready')
+  rec.discard()
   expect(rec.get().s).toBe('idle')
   expect(device.stops()).toBe(1)
 })
@@ -50,22 +63,22 @@ it('records after the picker is answered, then previews and saves', async () => 
 it('says one quiet sentence when the picker is dismissed, and can be pressed again', async () => {
   const { device, rec } = setup()
   device.refuse('dismissed')
-  await rec.start()
+  await rec.start(FACTS)
   expect(rec.get()).toEqual({ s: 'failed', why: 'dismissed' })
   expect(note(rec.get(), 'http://x')?.text).toBe('Nothing was recorded.')
   expect(note(rec.get(), 'http://x')?.tone).toBe('plain')
   // Ready again at once, and no timer left behind.
-  await rec.start()
+  await rec.start(FACTS)
   expect(rec.get().s).toBe('recording')
 })
 
 it('says the same sentence for a plain failure, and is retryable', async () => {
   const { device, rec } = setup()
   device.refuse('failed')
-  await rec.start()
+  await rec.start(FACTS)
   expect(rec.get()).toEqual({ s: 'failed', why: 'failed' })
   expect(note(rec.get(), 'http://x')).toEqual({ text: 'Nothing was recorded.', tone: 'plain' })
-  await rec.start()
+  await rec.start(FACTS)
   expect(rec.get().s).toBe('recording')
 })
 
@@ -157,7 +170,7 @@ it('keeps the preview open when the writer throws, and forgets it on discard', a
 it('never asks the browser to record where it cannot', async () => {
   for (const why of ['insecure', 'unsupported'] as const) {
     const { device, rec } = setup({ support: why })
-    await rec.start()
+    await rec.start(FACTS)
     expect(rec.get()).toEqual({ s: 'unavailable', why })
     expect(device.starts()).toBe(0)
   }
@@ -177,7 +190,7 @@ it('words each thing it says, and says nothing while it works', () => {
   expect(note({ s: 'failed', why: 'failed' }, address)).toEqual({ text: 'Nothing was recorded.', tone: 'plain' })
   for (const s of [{ s: 'idle' }, { s: 'pick' }] as const) expect(note(s, address)).toBeNull()
   expect(note({ s: 'recording', startedAt: 0, elapsedMs: 0, stopping: false }, address)).toBeNull()
-  expect(note({ s: 'ready', startedAt: 0, ms: 0, type: 'video/webm', bytes: null }, address)).toBeNull()
+  expect(note({ s: 'ready', facts: FACTS, startedAt: 0, ms: 0, type: 'video/webm', bytes: null }, address)).toBeNull()
 })
 
 it('reaches no network and writes no stored key, from picking to saving', async () => {
@@ -196,10 +209,10 @@ it('reaches no network and writes no stored key, from picking to saving', async 
 it('ignores a second press while the picker is open', async () => {
   const { device, rec } = setup()
   device.hold()
-  const first = rec.start()
+  const first = rec.start(FACTS)
   await tick()
   expect(rec.get().s).toBe('pick')
-  await rec.start()
+  await rec.start(FACTS)
   device.answer()
   await first
   await tick()
@@ -212,7 +225,7 @@ it('ignores start while a preview waits, so the take is not lost', async () => {
   await begin(rec, device)
   await rec.stop()
   expect(rec.get().s).toBe('ready')
-  await rec.start()
+  await rec.start(FACTS)
   expect(rec.get().s).toBe('ready')
   expect(device.starts()).toBe(1)
 })

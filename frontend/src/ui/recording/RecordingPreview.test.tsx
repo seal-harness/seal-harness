@@ -1,10 +1,18 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import type { CaptureFacts } from '../../core/bugreport/facts'
 import { createFakePorts } from '../../core/connection/fakePorts'
 import { createRecorder } from '../../core/recording/recorder'
 import { fakeRecordingDevice } from '../../core/recording/testing'
 import { RecorderNote, RecordingPreview } from './RecordingPreview'
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
+
+const FACTS: CaptureFacts = {
+  page: '/sessions/a',
+  at: new Date(2026, 11, 7, 14, 2, 33).getTime(),
+  browser: 'TestAgent/1.0',
+  window: { width: 800, height: 600, dpr: 1, screenWidth: 800, screenHeight: 600 },
+}
 
 function setup() {
   const fake = createFakePorts()
@@ -19,7 +27,7 @@ function setup() {
 
 /** Record, then stop, so the preview is open on real (fake-device) bytes. */
 async function recordThenStop(rec: ReturnType<typeof createRecorder>, device: ReturnType<typeof fakeRecordingDevice>) {
-  await act(async () => { await rec.start(); await tick() })
+  await act(async () => { await rec.start(FACTS); await tick() })
   await act(async () => { await rec.stop(); await tick() })
   return device
 }
@@ -40,14 +48,14 @@ it('puts focus on Save, the only outcome that keeps the take', async () => {
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Save' }))
 })
 
-it('saves under the name it says, and closes', async () => {
+it('saves under the name it says, and keeps the preview open', async () => {
   const v = setup()
   await recordThenStop(v.rec, v.device)
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); await tick() })
   expect(v.saved).toHaveLength(1)
   expect(v.saved[0]!.name).toMatch(/^seal-recording-.*\.webm$/)
-  expect(v.closed()).toBe(1)
-  expect(v.rec.get().s).toBe('idle')
+  expect(v.closed()).toBe(0)
+  expect(v.rec.get().s).toBe('ready')
 })
 
 it('writes nothing when Discard is pressed, and closes', async () => {
@@ -100,7 +108,7 @@ it('shows a standing warning when it cannot record here, and a quiet line for a 
   const insecure = fakeRecordingDevice({ support: 'insecure' })
   const a = createRecorder(insecure, { clock: fake.ports.clock, save: () => {} })
   const view = render(<RecorderNote recorder={a} address="http://192.168.1.20:8080" />)
-  await act(async () => { await a.start(); await tick() })
+  await act(async () => { await a.start(FACTS); await tick() })
   const warn = screen.getByRole('status')
   expect(warn).toHaveTextContent('Recording needs https:// or localhost. This page is at http://192.168.1.20:8080.')
   expect(warn.className).toContain('is-warn')
@@ -109,7 +117,7 @@ it('shows a standing warning when it cannot record here, and a quiet line for a 
   const b = createRecorder(ok, { clock: fake.ports.clock, save: () => {} })
   ok.refuse('dismissed')
   view.rerender(<RecorderNote recorder={b} address="https://x" />)
-  await act(async () => { await b.start(); await tick() })
+  await act(async () => { await b.start(FACTS); await tick() })
   const plain = screen.getByRole('status')
   expect(plain).toHaveTextContent('Nothing was recorded.')
   // Amendment 1: no banner. No warning treatment, no background class.

@@ -87,7 +87,7 @@ it('offers Record a video with protection off, when Sign out is not there', () =
 
 it('says why it cannot record here, in a band beside the header rather than in it', async () => {
   const v = show({ page: 'start' }, { open: false, signOut: null }, { support: 'insecure', address: 'http://192.168.1.20:8080' })
-  await v.recorder.start()
+  await v.recorder.start({ page: '/', at: 0, browser: 't', window: { width: 800, height: 600, dpr: 1, screenWidth: 800, screenHeight: 600 } })
   // The connection status is a role=status too; this is the note band.
   const band = await screen.findByText(/Recording needs https:\/\/ or localhost/)
   expect(band.getAttribute('role')).toBe('status')

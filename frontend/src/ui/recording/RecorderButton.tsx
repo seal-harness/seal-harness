@@ -19,7 +19,7 @@ const RecordGlyph = () => (
  * exists, and the state is said by its own controls.
  */
 export function RecorderButton() {
-  const { recorder } = useRecorder()
+  const { recorder, facts } = useRecorder()
   const state = useStore(recorder)
   const stopRef = useRef<HTMLButtonElement>(null)
   const recording = state.s === 'recording'
@@ -45,7 +45,7 @@ export function RecorderButton() {
   return (
     <button type="button" className="btn btn-sm" aria-label="Record a video"
       aria-busy={state.s === 'pick'} disabled={state.s === 'pick'}
-      onClick={() => void recorder.start()}>
+      onClick={() => void recorder.start(facts())}>
       <RecordGlyph />Record
     </button>
   )

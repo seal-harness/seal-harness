@@ -1,12 +1,19 @@
 import { createContext, useContext, useState, type ReactNode } from 'react'
+import type { CaptureFacts } from '../../core/bugreport/facts'
 import type { Ports } from '../../core/ports'
 import { createRecorder, type Recorder } from '../../core/recording/recorder'
 import { saveBytes } from '../platform/browserPorts'
 import { browserRecording } from '../platform/recordingDevice'
+import { pageFacts } from '../platform/pageFacts'
 import { usePorts } from '../bind/core'
 
-/** A recorder and the address to name when it cannot record here. */
-export type RecorderEnv = { recorder: Recorder; address: string }
+/** A recorder, this page's address, and the facts a capture starts with. */
+export type RecorderEnv = {
+  recorder: Recorder
+  address: string
+  /** Snapshot where and when a capture starts — read at the click, not at open. */
+  facts(): CaptureFacts
+}
 
 const RecorderContext = createContext<RecorderEnv | null>(null)
 
@@ -33,7 +40,11 @@ export function recorderFor(ports: Ports): Recorder {
 /** Provides a recorder this app made, with this page's address. Used by `App()`. */
 export function RecorderProvider({ children }: { children: ReactNode }) {
   const ports = usePorts()
-  const [env] = useState<RecorderEnv>(() => ({ recorder: recorderFor(ports), address: window.location.origin }))
+  const [env] = useState<RecorderEnv>(() => ({
+    recorder: recorderFor(ports),
+    address: window.location.origin,
+    facts: () => pageFacts(ports.clock.now()),
+  }))
   return <RecorderContext.Provider value={env}>{children}</RecorderContext.Provider>
 }
 
@@ -42,13 +53,23 @@ export function RecorderProvider({ children }: { children: ReactNode }) {
  * tests. Separate from `RecorderProvider` because it must work with no `Ports`
  * at all: the point of the type is that the UI never needs them.
  */
-export function InjectedRecorderProvider({ recorder, address = 'https://seal.test', children }: {
+export function InjectedRecorderProvider({ recorder, address = 'https://seal.test', facts, children }: {
   recorder: Recorder
   address?: string
+  /** Defaults to a stub: the injected provider must work with no `Ports` at all. */
+  facts?: () => CaptureFacts
   children: ReactNode
 }) {
-  return <RecorderContext.Provider value={{ recorder, address }}>{children}</RecorderContext.Provider>
+  return <RecorderContext.Provider value={{ recorder, address, facts: facts ?? stubFacts }}>{children}</RecorderContext.Provider>
 }
+
+/** A fixed page for tests that do not care where they are; overridable with `facts`. */
+export const stubFacts = (): CaptureFacts => ({
+  page: '/',
+  at: 0,
+  browser: 'test-agent',
+  window: { width: 800, height: 600, dpr: 1, screenWidth: 800, screenHeight: 600 },
+})
 
 export function useRecorder(): RecorderEnv {
   const env = useContext(RecorderContext)

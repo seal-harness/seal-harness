@@ -38,7 +38,8 @@ export function RecordingPreview({ recorder, onClose }: { recorder: Recorder; on
   if (!ready) return null
 
   const discard = () => { recorder.discard(); onClose() }
-  const save = () => { if (recorder.save() !== null) onClose() }
+  // Save keeps the take: the dialog stays open (the report dialog takes over in WU-5).
+  const save = () => { recorder.save() }
   const facts = bytes ? `${Math.round(ready.ms / 1000)} seconds · ${formatSize(bytes.size)}` : 'Nothing was captured.'
 
   return (

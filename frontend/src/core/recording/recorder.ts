@@ -1,3 +1,4 @@
+import type { CaptureFacts } from '../bugreport/facts'
 import type { Ports } from '../ports'
 import { createStore, type Store } from '../store'
 import { fileName } from './format'
@@ -41,7 +42,7 @@ export type RecorderState =
   /** `stopping`: stop() is in flight; the elapsed figure is frozen at the cap. */
   | { s: 'recording'; startedAt: number; elapsedMs: number; stopping: boolean }
   /** The preview. `bytes` is null when nothing was captured. */
-  | { s: 'ready'; startedAt: number; ms: number; type: string; bytes: Blob | null }
+  | { s: 'ready'; facts: CaptureFacts; startedAt: number; ms: number; type: string; bytes: Blob | null }
   /** Recording cannot work at this address or in this browser. */
   | { s: 'unavailable'; why: 'insecure' | 'unsupported' }
   /** A press ended without a recording. */
@@ -80,7 +81,7 @@ export type RecorderDeps = {
 
 export type Recorder = Store<RecorderState> & {
   /** Open the browser's picker and start. Does nothing while picking, recording or previewing. */
-  start(): Promise<void>
+  start(facts: CaptureFacts): Promise<void>
   /** Stop now: the Stop button, the cap, or the browser's own end. */
   stop(): Promise<void>
   /** Save the previewed recording; the name it went under, or null when there is none. */
@@ -106,6 +107,8 @@ export function createRecorder(device: RecordingDevice, deps: RecorderDeps): Rec
   let cancelEnd: (() => void) | null = null
   let stopping: Promise<void> | null = null
   let ended = false
+  /** Where and when the current recording started; carried from `start` into `ready`. */
+  let capturedFacts: CaptureFacts | null = null
 
   const clearTimers = () => {
     cancelTick?.()
@@ -154,7 +157,9 @@ export function createRecorder(device: RecordingDevice, deps: RecorderDeps): Rec
       releaseEnd()
       // A capture with no bytes is still the preview: it says nothing was captured.
       const bytes = out && out.bytes.size > 0 ? out.bytes : null
-      store.set({ s: 'ready', startedAt, ms, type: out?.type ?? 'video/webm', bytes })
+      const facts = capturedFacts
+      if (!facts) { store.set({ s: 'idle' }); stopping = null; return }
+      store.set({ s: 'ready', facts, startedAt, ms, type: out?.type ?? 'video/webm', bytes })
       stopping = null
     })()
     return stopping
@@ -164,13 +169,14 @@ export function createRecorder(device: RecordingDevice, deps: RecorderDeps): Rec
     get: store.get,
     subscribe: store.subscribe,
 
-    async start() {
+    async start(facts: CaptureFacts) {
       const now = store.get()
       if (now.s === 'pick' || now.s === 'recording' || now.s === 'ready') return
       const support = device.support()
       if (support !== 'ok') { store.set({ s: 'unavailable', why: support }); return }
       store.set({ s: 'pick' })
       ended = false
+      capturedFacts = facts
       let picked: RecordingHandle
       try {
         picked = await device.start()
@@ -200,7 +206,8 @@ export function createRecorder(device: RecordingDevice, deps: RecorderDeps): Rec
       if (s.s !== 'ready' || !s.bytes) return null
       const name = fileName(s.startedAt, 'video', s.type)
       try { save(name, s.bytes) } catch { return null }
-      store.set({ s: 'idle' })
+      // Save keeps the take: the dialog stays open so the report can still be
+      // copied. Closing is discard() / the dialog's own close.
       return name
     },
 
