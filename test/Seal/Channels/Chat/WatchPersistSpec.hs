@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.WatchPersist' — the watch-state map
--- persistence module (save/load round-trip, missing file, corrupt file).
 module Seal.Channels.Chat.WatchPersistSpec (spec) where
 
 import Data.Map.Strict (Map)
@@ -12,7 +10,6 @@ import Test.Hspec (Spec, describe, it, shouldBe)
 import Seal.Channels.Chat.Types (ConversationKey (..))
 import Seal.Channels.Chat.WatchPersist
 
--- | Run an action with a temp file path, cleaning up afterward.
 withTempFile :: (FilePath -> IO a) -> IO a
 withTempFile action =
   withSystemTempDirectory "watch-persist-test" $ \dir ->

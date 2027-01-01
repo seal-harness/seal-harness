@@ -63,18 +63,15 @@ spec = describe "WEB_SEARCH" $ do
     encoded `shouldSatisfy` ("Title" `T.isInfixOf`)
     encoded `shouldSatisfy` ("example.com" `T.isInfixOf`)
 
-  -- Network-dependent: marked pending (xit) so CI never hits the network.
-  -- Run manually by changing to `it` to verify the Parallel MCP endpoint.
   xit "Parallel MCP returns search results for a simple query" $ do
     mgr <- newTlsManager
     let cfg = defaultTestCfg
           { wscManager = Just mgr
-          , wscEndpoint = ""  -- use the default MCP endpoint
+          , wscEndpoint = ""
           , wscMaxResults = 5
           }
     result <- dispatchSearch mgr cfg "Haskell programming language"
     orIsError result `shouldBe` False
-    -- A real result contains a "url" field; an empty results array would not.
     case orParts result of
       [TrpText t] | "\"url\"" `T.isInfixOf` t -> pure ()
       _ -> expectationFailure ("expected non-empty results with a url, got: " <> show (orParts result))

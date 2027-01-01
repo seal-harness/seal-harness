@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | W-A2 compile-fail fixture: a module that tries to construct 'UIO' or
--- 'UIOEnv' directly (without the smart constructors) fails to compile
--- (constructor + 'unUIO' + 'UIOEnv' not exported from
--- 'Seal.Tools.Exec.UIO'). Mirrors the 'CapabilityScopingFailSpec' pattern.
 module Seal.ISA.Ops.UIOConstructionFailSpec (spec) where
 
 import Test.Hspec

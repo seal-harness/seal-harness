@@ -25,14 +25,10 @@ import Seal.Session.Store (saveSessionMeta)
 import Seal.Util.StrictIO (decodeFileStrict)
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
       mkApp = apiApp <$> mkDepsFor mkPaths
-
-  -- T11: sessions + agents + providers + context-window routes
 
   it "GET /api/sessions returns 200 with a JSON array (empty store)" $ do
     app <- mkApp
@@ -140,16 +136,11 @@ specWith sharedStateDir = do
       saveSessionMeta paths meta
       let convLine :: Message -> BL.ByteString
           convLine m = A.encode m <> "\n"
-          -- Two user turns + one assistant turn so the LAST user message is
-          -- the SECOND request entry, not the first.
           conv = [ Message User [CbText "first question"]
                   , Message Assistant [CbText "first answer"]
                   , Message User [CbText "second question"]
                   ]
       BC.writeFile (sdir </> "conversation.jsonl") (BL.toStrict (mconcat (map convLine conv)))
-      -- entries.jsonl: request / response / request. The most recent
-      -- request entry's timestamp (2026-07-01T12:00:05.000Z) is what
-      -- lastUserMessageAt must return.
       BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
         [ "{\"id\":\"\",\"ts\":\"2026-07-01T12:00:00.100Z\",\"kind\":\"request\",\"convLen\":1}"
         , "{\"id\":\"\",\"ts\":\"2026-07-01T12:00:01.234Z\",\"kind\":\"response\",\"convLen\":2}"
@@ -203,9 +194,6 @@ specWith sharedStateDir = do
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
-      -- Two completed responses; the LAST one's occupancy (400+50) is what the
-      -- status bar must show. A cumulative sum (or a per-window reduce) would
-      -- give a different number.
       BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
         [ "{\"id\":\"\",\"ts\":\"2026-07-01T12:00:00.100Z\",\"kind\":\"request\",\"convLen\":1}"
         , "{\"id\":\"\",\"ts\":\"2026-07-01T12:00:01.234Z\",\"kind\":\"response\",\"convLen\":2,\"usage\":{\"input\":100,\"output\":20}}"
@@ -223,7 +211,6 @@ specWith sharedStateDir = do
             (A.Object m : _) -> m
             _ -> error "first session not an object"
       lookupK "tokensUsed" o `shouldBe` Just (A.Number 450)
-      -- tokensTotal is the whole session's sum: (100+20) + (400+50).
       lookupK "tokensTotal" o `shouldBe` Just (A.Number 570)
 
   it "GET /api/sessions carries the session's tool-call tally, and null when none" $
@@ -238,7 +225,6 @@ specWith sharedStateDir = do
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
-      -- One entry carrying a tally: 3 ok, 1 failed.
       BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
         [ "{\"id\":\"\",\"ts\":\"2026-07-01T12:00:00.100Z\",\"kind\":\"request\",\"convLen\":1,\"meta\":{\"toolCalls\":{\"ok\":3,\"failed\":1}}}"
         ]
@@ -386,7 +372,6 @@ specWith sharedStateDir = do
                   (UTCTime (fromGregorian 2026 7 1) 0)
                   (UTCTime (fromGregorian 2026 7 1) 0) False False
       saveSessionMeta paths meta
-      -- A marker file from an older Seal, ignored now and never deleted.
       writeFile (sdir </> "archived") ""
       deps <- mkDepsFor paths
       let app = apiApp deps
@@ -426,11 +411,8 @@ specWith sharedStateDir = do
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> lookupK "ok" o `shouldBe` Just (A.Bool True)
         other -> error ("unexpected description body: " ++ show other)
-      -- The description was persisted to session.json.
       mMeta <- decodeFileStrict (sessionMetaPath paths sid) :: IO (Maybe SessionMeta)
       smDescription <$> mMeta `shouldBe` Just (Just "my tab name")
-      -- The new label surfaces in the session listing (the sidebar reads
-      -- this — the bug was that the sidebar + a refresh lost the name).
       (_, listingBody) <- runAppBody app (testRequest methodGet ["api", "sessions"])
       let arr = case A.decode listingBody :: Maybe A.Value of
             Just (A.Array v) -> V.toList v

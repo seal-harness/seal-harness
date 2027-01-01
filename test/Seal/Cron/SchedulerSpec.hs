@@ -19,9 +19,6 @@ import Seal.Cron.Scheduler
 sampleTime :: UTCTime
 sampleTime = UTCTime (fromGregorian 2026 10 14) (secondsToDiffTime (9 * 3600))
 
--- | Two minutes before sampleTime. Jobs created at this time with a
--- @* * * * *@ schedule have a next-fire (the minute after creation) that
--- is in the past relative to @sampleTime@, so @tick@ considers them due.
 createdTime :: UTCTime
 createdTime = UTCTime (fromGregorian 2026 10 14) (secondsToDiffTime (9 * 3600 - 120))
 
@@ -72,8 +69,6 @@ spec = do
       Set.member (OpName "SHELL_EXEC") cronSpawnBlocklist `shouldBe` False
 
   describe "untilNextTick" $ do
-    -- Schedules are due on whole minutes, so the scheduler wakes just after
-    -- each one instead of up to a whole interval late.
     let at h m sec = UTCTime (fromGregorian 2026 12 1) (secondsToDiffTime (h * 3600 + m * 60) + sec)
     it "waits until just after the next whole interval" $ do
       untilNextTick 60 (at 9 0 20) `shouldBe` 40_000_000 + tickMargin
@@ -107,7 +102,6 @@ spec = do
       tick scheduler
       count <- readIORef fireCount
       count `shouldBe` 1
-      -- Check run was recorded
       runs <- csListRuns store sampleJobId 10
       length runs `shouldBe` 1
 
@@ -178,7 +172,6 @@ spec = do
     it "auto-disables after consecutive failures" $ do
       store <- memoryCronStore
       csCreate store sampleJob
-      -- Pre-populate 4 failed runs
       let failedRun = CronRun
             { crJobId = sampleJobId
             , crSessionId = ""
@@ -199,12 +192,10 @@ spec = do
             , csNotifyHuman = \_msg -> writeIORef notified True
             }
       tick scheduler
-      -- Job should be disabled
       mJob <- csRead store sampleJobId
       case mJob of
         Just job -> cjEnabled job `shouldBe` False
         Nothing -> False `shouldBe` True
-      -- Operator should be notified
       wasNotified <- readIORef notified
       wasNotified `shouldBe` True
 
@@ -229,7 +220,6 @@ spec = do
     it "skips overlapping job (previous run still running)" $ do
       store <- memoryCronStore
       csCreate store sampleJob
-      -- Pre-populate a Running run
       let runningRun = CronRun
             { crJobId = sampleJobId
             , crSessionId = "prev-session"
@@ -253,7 +243,7 @@ spec = do
             }
       tick scheduler
       count <- readIORef fireCount
-      count `shouldBe` 0  -- should skip due to overlap
+      count `shouldBe` 0
 
   describe "run lifecycle" $ do
     it "persists a Pending row before invoking the delegate" $ do
@@ -291,8 +281,6 @@ spec = do
       runs <- csListRuns store sampleJobId 10
       length runs `shouldBe` 1
 
-    -- The reported bug: the first fire left a permanent CrRunning row, so
-    -- every later tick skipped the job as "overlapping itself".
     it "fires again on the next due tick" $ do
       store <- memoryCronStore
       csCreate store sampleJob
@@ -309,17 +297,10 @@ spec = do
             , csNotifyHuman = \_ -> pure ()
             }
       tick (mkSched (pure sampleTime))
-      -- The delegate returns a session id and the turn then finishes; here the
-      -- completion is simulated directly, because delivery of the real one is
-      -- WU-3's job (startPlainTurn -> sdTurnComplete). Until a run reaches a
-      -- terminal state it is legitimately still "in flight", so overlap
-      -- protection correctly skips the job — that is the behaviour under test.
       csUpdateRun store sampleJobId (applyRunOutcome sampleTime (Right ()))
       tick (mkSched (pure (sampleTime { utctDayTime = utctDayTime sampleTime + 120 })))
       readIORef fireCount `shouldReturn` 2
 
-    -- The second failure mode: five stale rows exhausted the global
-    -- concurrency budget, blocking every job including healthy ones.
     it "resumes firing after startup reconciliation of a wedged store" $ do
       store <- memoryCronStore
       csCreate store sampleJob
@@ -329,8 +310,6 @@ spec = do
                    | n <- [1 .. 5 :: Int] ]
       mapM_ (csRecordRun store sampleJobId) wedged
       fixed <- reconcileStaleRuns store sampleTime
-      -- All five wedged rows are repaired, not just the newest: a store wedged
-      -- by repeated fires has one stuck row per fire.
       fixed `shouldBe` 5
       runs <- csListRuns store sampleJobId 10
       map crStatus runs `shouldSatisfy` all (== CrFailed)
@@ -353,8 +332,6 @@ spec = do
       store <- memoryCronStore
       mapM_ (\i -> do
         let jid = case mkCronJobId (T.pack ("done-" <> show i)) of Right j -> j; Left _ -> error "u"
-        -- Disabled so only the job under test is schedulable: this asserts the
-        -- concurrency budget, not the due-ness of the fixtures.
         csCreate store sampleJob { cjId = jid, cjName = "Done", cjEnabled = False }
         csRecordRun store jid CronRun
           { crJobId = jid, crSessionId = "s", crStartedAt = sampleTime
@@ -377,9 +354,6 @@ spec = do
       readIORef fireCount `shouldReturn` 1
 
 
-  -- End-to-end of the composition the bug lived in: a store, a scheduler, and a
-  -- completion arriving after the fire. This is the assertion the previous
-  -- attempt lacked (it asserted CrRunning, encoding the bug).
   describe "end-to-end: fire -> completion -> CrCompleted -> next fire" $
     it "completes the run and fires again on the next tick" $ do
       store <- memoryCronStore
@@ -392,8 +366,6 @@ spec = do
             , csFireDelegate = \_job -> do
                 modifyIORef' fireCount (+1)
                 let sid = mkSystemSessionId "cron-e2e"
-                -- Simulate the turn finishing successfully right after the fire,
-                -- which is what sdTurnComplete does in production.
                 completeRun (Right ())
                 pure (Right sid)
             , csClock = clock
@@ -474,8 +446,6 @@ spec = do
     it "keeps an edit saved while the failing run was in progress" $ do
       store <- memoryCronStore
       csCreate store sampleJob
-      -- The run captured sampleJob when it started; the user renames the
-      -- job before the run's fifth failure is reported.
       csSave store sampleJob { cjName = "Renamed" }
       let failed = CronRun
             { crJobId = sampleJobId, crSessionId = "s", crStartedAt = sampleTime

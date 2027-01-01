@@ -9,7 +9,7 @@ import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck
 
 import Seal.Handles.Harness
-import Seal.TestHelpers.Arbitrary ()  -- Arbitrary Text instance
+import Seal.TestHelpers.Arbitrary ()
 
 spec :: Spec
 spec = do

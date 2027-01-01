@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the engram embedding backend. These tests verify that the
--- engram backend correctly shells out to the engram CLI (with @--index@
--- and @--json@ support). They are guarded with 'pendingWith' when the
--- engram binary is not available or ollama is not running.
 module Seal.Memory.EngramBackendSpec (spec) where
 
 import Data.Text qualified as T
@@ -39,11 +35,9 @@ spec = describe "Seal.Memory.EngramBackend" $ do
         case mEngram of
           Nothing -> pendingWith "engram binary not found on PATH"
           Just binPath -> do
-            -- Index a file into a custom index
             let backend = engramEmbeddingBackend (T.pack binPath) (root </> "mem.db")
                 filePath = root </> "isolated-test.md"
             ebIndex backend filePath "Haskell beam migration patterns are tricky"
-            -- Search the custom index — should find the file
             results <- ebSearch backend "haskell beam" 10
             case results of
               (r:_) -> srPath r `shouldSatisfy` (T.pack filePath `T.isInfixOf`)
@@ -60,7 +54,6 @@ spec = describe "Seal.Memory.EngramBackend" $ do
             ebIndex backend filePath "Haskell beam migration patterns are tricky"
             ebUnindex backend filePath
             results <- ebSearch backend "haskell beam" 10
-            -- The file should no longer be in results
             all ((/= T.pack filePath) . srPath) results `shouldBe` True
 
     it "backendName is engram" $ do

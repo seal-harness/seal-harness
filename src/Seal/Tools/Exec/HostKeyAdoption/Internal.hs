@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Stateful, injectable host-key adoption (test seams + single-flight).
---
--- Opcode modules may not import this module (capability-scoping guard).
 module Seal.Tools.Exec.HostKeyAdoption.Internal
   ( AdoptionState
   , newAdoptionState
@@ -43,7 +40,6 @@ data AdoptionTables = AdoptionTables
   , tOutcomes :: Map (SessionId, MachineName) AdoptionOutcome
   }
 
--- | Process-lifetime state. Construct once per process and share.
 newtype AdoptionState = AdoptionState { asTables :: MVar AdoptionTables }
 
 type FlightKey = (MachineName, Text, Int)
@@ -51,7 +47,6 @@ type FlightKey = (MachineName, Text, Int)
 newAdoptionState :: IO AdoptionState
 newAdoptionState = AdoptionState <$> newMVar (AdoptionTables Map.empty Map.empty)
 
--- | The medium-supplied callbacks plus the injectable production seams.
 data HostKeyAdoptionConfig = HostKeyAdoptionConfig
   { hkcProbe     :: SshConfig -> IO (Either Text HostKeyInfo)
   , hkcPinLookup :: SshConfig -> IO PinLookup
@@ -60,13 +55,11 @@ data HostKeyAdoptionConfig = HostKeyAdoptionConfig
   , hkcNotify    :: SessionId -> MachineName -> IO ()
   }
 
--- | Build a handle bound to the human-facing session @hsid@.
 newHostKeyAdoption
   :: AdoptionState -> SessionId -> HostKeyAdoptionConfig -> HostKeyAdoption
 newHostKeyAdoption st hsid cfg =
   mkHostKeyAdoptionFromAction (adopt st hsid cfg)
 
--- | The CLI config: real probe/pin/self-key, medium-supplied confirm/notify.
 cliHostKeyAdoptionConfig
   :: (SessionId -> Text -> IO ConfirmOutcome)
   -> (SessionId -> MachineName -> IO ())

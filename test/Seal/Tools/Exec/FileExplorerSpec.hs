@@ -31,10 +31,6 @@ import Seal.Tools.Exec.Types
 spec :: Spec
 spec = describe "Seal.Tools.Exec.FileExplorer" $ do
 
-  --------------------------------------------------------------------------
-  -- Fail-closed stub
-  --------------------------------------------------------------------------
-
   describe "mkFailClosedFileExplorer" $ do
     let fe = mkFailClosedFileExplorer
     it "feListDirectory returns Left FeDisabled" $
@@ -55,10 +51,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
     it "feReadRange returns Left FeDisabled" $
       feReadRange fe "/any/file" 0 1024 `shouldReturn` Left FeDisabled
 
-  --------------------------------------------------------------------------
-  -- Local arm
-  --------------------------------------------------------------------------
-
   describe "mkLocalFileExplorer" $ do
     it "lists a directory with entries, types, sizes" $
       withSystemTempDirectory "seal-fe" $ \root -> do
@@ -76,7 +68,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
                 names = map feName entries
             names `shouldContain` ["subdir"]
             names `shouldContain` ["file.txt"]
-            -- Directories first
             case filter feIsDir entries of
               (d : _) -> feName d `shouldBe` "subdir"
               [] -> expectationFailure "expected a directory entry"
@@ -220,7 +211,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
 
     it "truncates listing at listingEntryLimit entries" $
       withSystemTempDirectory "seal-fe-trunc" $ \root -> do
-        -- Create listingEntryLimit + 1 entries
         let extra = listingEntryLimit + 1
         mapM_ (\i -> BS.writeFile (root </> ("f" <> show i)) "") [1 .. extra]
         let fe = mkLocalFileExplorer 1048576 1048576
@@ -247,10 +237,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
             length (filter feIsSymlink (flEntries listing)) `shouldBe` 1
           Left e -> expectationFailure ("expected Right, got " <> show e)
 
-
-  ------------------------------------------------------------------------
-  -- Local arm: feStatFile, feReadRange, ceiling split
-  ------------------------------------------------------------------------
 
   describe "feStatFile (local)" $ do
     it "returns size and mtime as epoch seconds" $
@@ -326,10 +312,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
           Right bs -> BS.length bs `shouldBe` 2000
           Left e -> expectationFailure ("expected Right, got " <> show e)
 
-  --------------------------------------------------------------------------
-  -- Remote arm
-  --------------------------------------------------------------------------
-
   describe "mkRemoteFileExplorer" $ do
     it "lists directory via SSH (fake runner recording argv)" $ do
       calls <- newIORef []
@@ -343,7 +325,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
           flTruncated listing `shouldBe` False
           let entries = flEntries listing
           length entries `shouldBe` 2
-          -- Directory first
           feName (firstEntry entries) `shouldBe` "subdir"
           feIsDir (firstEntry entries) `shouldBe` True
           feName (entries !! 1) `shouldBe` "file.txt"
@@ -363,7 +344,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
         Right listing -> do
           let entries = flEntries listing
           length entries `shouldBe` 4
-          -- Sorted: dirs first, then non-dirs alphabetically
           feIsDir (firstEntry entries) `shouldBe` True
           feName (firstEntry entries) `shouldBe` "adir"
           feName (entries !! 1) `shouldBe` "afile"
@@ -462,9 +442,7 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
       recorded <- readIORef calls
       case recorded of
         (cmd : _) -> do
-          -- The path should be assigned via p='<path>' (shell-quoted)
           "p=" `T.isInfixOf` cmd `shouldBe` True
-          -- The -- separator should be before "$p"
           "-- \"$p\"" `T.isInfixOf` cmd `shouldBe` True
         [] -> expectationFailure "expected a recorded command"
 
@@ -486,9 +464,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
 
     it "feReadFileBytes returns raw non-UTF-8 bytes without corruption" $ do
       calls <- newIORef []
-      -- Bytes 0xFF 0xFE are invalid UTF-8 — if the transport decodes
-      -- to Text and re-encodes, these would be replaced with U+FFFD.
-      -- With runRemoteBytes, the raw bytes should pass through intact.
       let rawBytes = BS.pack [0xFF, 0xFE, 0x00, 0x41, 0x42]
       runner <- scriptedRunnerBytes calls [Right rawBytes]
       fe <- mkRemoteFileExplorer sshCfg runner 1048576 1048576
@@ -550,7 +525,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
       recorded <- readIORef calls
       case recorded of
         (cmd : _) -> do
-          -- The collapsed path should be /a/c (no ".." in the command)
           "../" `T.isInfixOf` cmd `shouldBe` False
           "/a/c" `T.isInfixOf` cmd `shouldBe` True
         [] -> expectationFailure "expected a recorded command"
@@ -567,8 +541,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
 
     it "detects binary content (NUL byte) in remote read" $ do
       calls <- newIORef []
-      -- A NUL byte encoded as a single char — TE.decodeUtf8 in the
-      -- RemoteRunner preserves it, and TE.encodeUtf8 round-trips it.
       let content = "abc" <> T.singleton (chr 0) <> "def"
       runner <- scriptedRunner calls [Right content]
       fe <- mkRemoteFileExplorer sshCfg runner 1048576 1048576
@@ -580,10 +552,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
           fcLinesRead fc `shouldBe` 0
         Left e -> expectationFailure ("expected Right, got " <> show e)
 
-
-  --------------------------------------------------------------------------
-  -- Batched directory listing (feListDirectories)
-  --------------------------------------------------------------------------
 
   describe "feListDirectories (local)" $ do
     it "lists several directories in one call" $
@@ -645,18 +613,8 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
       _ <- feListDirectories fe ["/a b", "/c;rm -rf /"]
       recorded <- readIORef calls
       let cmd = case recorded of (c : _) -> c; [] -> ""
-      -- The security property: every path reaches the shell single-quoted,
-      -- so the embedded `;` cannot terminate the assignment and start a new
-      -- command. Assert the quoted forms literally.
-      -- `extractCmd` re-joins argv with single spaces, so match the quoted
-      -- path token itself rather than the `p=...` assignment prefix.
-      -- The security property: the path reaches the shell single-quoted, so
-      -- its embedded `;` cannot start a new command. `extractCmd` re-joins
-      -- the argv with single spaces, so assert the quote-delimited prefix and
-      -- that the metacharacter sits INSIDE the quotes.
       T.isInfixOf "p='/a b'" cmd `shouldBe` True
       T.isInfixOf "p='/c;rm -rf " cmd `shouldBe` True
-      -- no unquoted `;rm` (which would mean injection escaped the quoting)
       T.isInfixOf "p=/c;rm" cmd `shouldBe` False
 
     it "reports truncation rather than dropping directories silently" $ do
@@ -666,15 +624,10 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
       fe <- mkRemoteFileExplorer sshCfg runner 1048576 1048576
       r <- feListDirectories fe ["/a", "/b"]
       let ls = fromRight [] r
-      -- only the complete directory is returned; the caller re-requests the rest
       map flPath ls `shouldBe` ["/a"]
       recorded <- readIORef calls
       length recorded `shouldBe` 1
 
-
-  ------------------------------------------------------------------------
-  -- Remote arm: feStatFile, feReadRange
-  ------------------------------------------------------------------------
 
   describe "feStatFile (remote)" $ do
     it "returns size and mtime via one SSH call" $ do
@@ -699,11 +652,7 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
       recorded <- readIORef calls
       case recorded of
         (cmd : _) -> do
-          -- GNU coreutils form first.
           "stat -c '%s %Y' -- \"$p\"" `T.isInfixOf` cmd `shouldBe` True
-          -- BSD/macOS form: ONE -f format. `stat -f%z -f%m` is invalid on
-          -- BSD ("can't use format 'f' with 'f'") and exits 1, which broke
-          -- every remote inline image preview (it stats before reading).
           "stat -f '%z %m' -- \"$p\"" `T.isInfixOf` cmd `shouldBe` True
           "-f%z -f%m" `T.isInfixOf` cmd `shouldBe` False
         [] -> expectationFailure "expected a recorded command"
@@ -730,10 +679,6 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
         Left e -> expectationFailure ("expected Right, got " <> show e)
 
     it "drains the whole chunk when stdout arrives through a pipe" $ do
-      -- A pipe delivers at most one buffer's worth per read (~64 KiB), so a
-      -- single hGetSome returns a fraction of a 4 MiB dd block. The caller
-      -- must drain until the full block is in, or the image/download bytes
-      -- are silently corrupted.
       let n = 4194304
       runner <- streamingPipeRunner n
       fe <- mkRemoteFileExplorer sshCfg runner 1048576 n
@@ -742,42 +687,18 @@ spec = describe "Seal.Tools.Exec.FileExplorer" $ do
         Right bs -> BS.length bs `shouldBe` n
         Left e -> expectationFailure ("expected Right, got " <> show e)
 
--- ---------------------------------------------------------------------------
--- Test helpers
--- ---------------------------------------------------------------------------
-
--- | Safe head for test assertions: returns the first element, failing the
--- test with a clear message if the list is empty. Used instead of the
--- partial @head@ / @!! 0@ (which hlint flags). The caller has already
--- asserted the list's length, so this never actually fails.
 firstEntry :: HasCallStack => [a] -> a
 firstEntry []    = error "firstEntry: empty list (caller should have asserted length first)"
 firstEntry (x:_) = x
 
--- | Like 'scriptedRunner' but the canned results for 'runRemoteBytes'
--- are raw 'ByteString' (not encoded from 'Text'). Used for the
--- non-UTF-8 binary test where 'TE.encodeUtf8' would corrupt the bytes.
-
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
--- | A scripted fake 'RemoteRunner' that records every call's command
--- string (the text after the @--@ separator in the SSH argv) into a
--- recording 'IORef' and returns the next canned result from a mutable
--- queue. Runs out of results → returns @Right ""@. This lets multi-step
--- remote methods be tested under a single in-process runner (no live SSH).
 scriptedRunner :: IORef [Text] -> [Either ExecError Text] -> IO RemoteRunner
 
--- | Construct a 'RemotePath', crashing on invalid input (test fixtures only).
 rp :: Text -> RemotePath
 rp t = case mkRemotePath t of
   Right r -> r
   Left err ->
     error ("FileExplorerSpec: bad remote path: " <> T.unpack err <> ": " <> T.unpack t)
 
--- | Extract the command text (after the @--@ separator) from an SSH argv.
--- Shared by 'scriptedRunner' and 'scriptedRunnerBytes'.
 extractCmd :: [String] -> Text
 extractCmd argv = case dropWhile (/= "--") argv of
   (_sep : rest) -> T.pack (unwords rest)
@@ -785,8 +706,6 @@ extractCmd argv = case dropWhile (/= "--") argv of
 
 
 
--- | Record a command text and pop the next canned result from the queue.
--- Shared by 'scriptedRunner'.
 recordAndPop :: IORef [Text] -> IORef [Either ExecError Text] -> Text
              -> IO (Either ExecError Text)
 recordAndPop recRef' qRef cmdText = do
@@ -831,18 +750,15 @@ scriptedRunnerBytes recRef canned0 = do
     }
 
 
--- | The framing header a batched listing emits before each directory.
 batchHeader :: Text -> Text -> Text
 batchHeader tag p = tag <> p
 
--- | Filename component of a path (tests avoid importing System.FilePath here).
 takeFileName' :: FilePath -> FilePath
 takeFileName' p =
   let r = reverse p
       (name, _) = break (== '/') r
   in reverse name
 
--- | SSH config fixture for tests.
 sshCfg :: SshConfig
 sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
@@ -853,14 +769,9 @@ sshCfg = SshConfig
   , scWorkspace  = rp "/srv/agent-workspace"
   }
 
--- | The truncation marker prefix used by 'readBounded' in the RemoteRunner.
 truncationMarkerText :: Text
 truncationMarkerText = "\n[output truncated at"
 
--- | A scripted fake 'RemoteRunner' whose 'runRemoteStream' delivers
--- canned 'ByteString' payloads through a temp-file Handle to the
--- callback. Records the command into the IORef. Used for 'feReadRange'
--- remote tests and T-STREAM-CAP.
 scriptedRunnerStream :: IORef [Text] -> [Either ExecError ByteString] -> IO RemoteRunner
 scriptedRunnerStream recRef canned0 = do
   qRef <- newIORef canned0
@@ -877,8 +788,6 @@ scriptedRunnerStream recRef canned0 = do
         case result of
           Left e  -> pure (Left e)
           Right bs -> do
-            -- Write the canned bytes to a temp file, then pass the read
-            -- Handle to the callback so BS.hGetSome reads them.
             withSystemTempDirectory "fe-stream" $ \tmp -> do
               let fp = tmp </> "payload.bin"
               BS.writeFile fp bs
@@ -889,10 +798,6 @@ scriptedRunnerStream recRef canned0 = do
     , runRemoteBytes = \_argv -> pure (Right (BS.empty, False))
     }
 
--- | A 'RemoteRunner' whose stream arm spawns a real local process that
--- writes @n@ bytes through a PIPE. Unlike 'scriptedRunnerStream' (a temp
--- file, whose reads always fill the buffer), a pipe short-reads at its
--- buffer size — this is what actually exercises the drain loop.
 streamingPipeRunner :: Int -> IO RemoteRunner
 streamingPipeRunner n = pure RemoteRunner
   { runRemote = \_sink _argv -> pure (Right "")
@@ -907,8 +812,6 @@ streamingPipeRunner n = pure RemoteRunner
         Nothing -> pure (Left ExecRemoteUnreachable)
         Just h -> do
           r <- action h
-          -- Close first: an unread pipe would otherwise block the child
-          -- forever when the caller asks for fewer bytes than it writes.
           hClose h
           ec <- waitForProcess ph
           pure $ case ec of

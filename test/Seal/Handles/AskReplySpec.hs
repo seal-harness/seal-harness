@@ -23,18 +23,14 @@ import Seal.Handles.AskReply
   , deliverNextAnswerResolved, deliverNextAnswerResolvedAny
   , deliverNextAnswerResolvedId, resolveOptionIndex )
 
--- | A valid UUID v4 text for tests that need a pre-known id (not minted).
 dummyUuidText :: Text
 dummyUuidText = "12345678-1234-4234-8234-123456789012"
 
--- | Extract the first pending question (id, text) from a non-empty list,
--- failing the test if the list is empty.
 firstPending :: [PendingQuestionInfo] -> (AskId, Text)
 firstPending ps = case uncons ps of
   Just (info, _) -> (pqiId info, pqiQuestion info)
   Nothing -> error "firstPending: empty list (test invariant violation)"
 
--- | Safe session-id construction for tests (the literal is known-valid).
 testSid :: Text -> CT.SessionId
 testSid t = case mkSessionId t of
   Right s -> s
@@ -77,7 +73,7 @@ spec = describe "Seal.Handles.AskReply" $ do
           Right qid <- pure (parseAskId qidText)
           _ <- deliverAnswer store qid (AskReply ScopeOnce "ok")
           takeMVar done
-        Nothing -> pure ()  -- unreachable: asserted above
+        Nothing -> pure ()
 
   describe "deliverAnswer idempotency" $ do
     it "rejects a second answer to the same question (returns False)" $ do
@@ -104,12 +100,12 @@ spec = describe "Seal.Handles.AskReply" $ do
 
   describe "timeout" $ do
     it "returns Left AoTimedOut when no answer arrives within the timeout" $ do
-      store <- newAskReplyStore 50000  -- 50ms
+      store <- newAskReplyStore 50000
       r <- askHuman store sid "slow?" (\_ -> pure ())
       r `shouldBe` Left AoTimedOut
 
     it "returns Right answer when the answer arrives before the timeout" $ do
-      store <- newAskReplyStore 1000000  -- 1s
+      store <- newAskReplyStore 1000000
       done <- newEmptyMVar
       _ <- forkIO $ do
         r <- askHuman store sid "fast?" (\_ -> pure ())
@@ -133,14 +129,12 @@ spec = describe "Seal.Handles.AskReply" $ do
       store <- newAskReplyStore 0
       started <- newEmptyMVar
       tid <- forkIO $ do
-        -- Announce that the ask is registered, then block forever on it.
         _ <- askHuman store sid "nobody will answer?" (\_qid -> putMVar started ())
         pure ()
       takeMVar started
       ps <- pendingForSession store sid
       length ps `shouldBe` 1
       killThread tid
-      -- The waiter is gone; the ask must be too.
       deadline <- newIORef (0 :: Int)
       let settle = do
             n <- readIORef deadline
@@ -208,7 +202,6 @@ spec = describe "Seal.Handles.AskReply" $ do
       cancelSessionAsks store sid
       ps <- pendingForSession store sid2
       length ps `shouldBe` 1
-      -- Clean up: cancel sid2's question so the forked thread unblocks.
       cancelSessionAsks store sid2
       takeMVar done
 
@@ -260,10 +253,6 @@ spec = describe "Seal.Handles.AskReply" $ do
       d1 <- newEmptyMVar
       d2 <- newEmptyMVar
       d3 <- newEmptyMVar
-      -- Three concurrent asks; their createdAt ordering reflects the
-      -- registration order (each thread registers before blocking). The
-      -- delays (20ms each) ensure the timestamps are far enough apart that
-      -- the sortByCreatedAt is deterministic.
       _ <- forkIO $ do _r <- askHuman store sid "q1?" (\_ -> pure ()); putMVar d1 ()
       threadDelay 20000
       _ <- forkIO $ do _r <- askHuman store sid "q2?" (\_ -> pure ()); putMVar d2 ()
@@ -272,9 +261,6 @@ spec = describe "Seal.Handles.AskReply" $ do
       threadDelay 20000
       ps <- pendingForSession store sid
       length ps `shouldBe` 3
-      -- The questions are all present (the exact order depends on
-      -- getCurrentTime resolution; the FIFO delivery test covers ordering
-      -- via deliverNextAnswer which is the real consumer).
       map pqiQuestion ps `shouldMatchList` ["q1?", "q2?", "q3?"]
       cancelSessionAsks store sid
       _ <- takeMVar d1 :: IO ()
@@ -491,11 +477,6 @@ spec = describe "Seal.Handles.AskReply" $ do
       accepted `shouldBe` False
       delivered `shouldBe` "2"
 
-    -- The gateway's POST /send path resolves a plain reply in one
-    -- transaction AND needs the id of the question it answered, so it can
-    -- broadcast ask_resolved (dismissing the question in the web UI).
-    -- Reading the id first and delivering second would reintroduce the
-    -- TOCTOU race the resolved-delivery design exists to remove.
     it "deliverNextAnswerResolvedId returns the id of the ask it answered" $ do
       store <- newAskReplyStore 0
       registered <- newEmptyMVar
@@ -511,7 +492,6 @@ spec = describe "Seal.Handles.AskReply" $ do
         Just (qid, delivered, accepted) -> do
           accepted `shouldBe` True
           delivered `shouldBe` "develop"
-          -- The returned id is the question that was pending.
           map pqiId pendingBefore `shouldBe` [qid]
         Nothing ->
           expectationFailure "expected the pending ask to be resolved"
@@ -555,9 +535,6 @@ spec = describe "Seal.Handles.AskReply" $ do
       (delivered, accepted) <- deliverNextAnswerResolvedAny store "2"
       accepted `shouldBe` False
       delivered `shouldBe` "2"
-
-  -- ── WU1: ask kinds, the gate delivery grammar, web-surface isolation ──
-  -- (plan: docs/superpowers/plans/2026-11-28-approval-gate-core-fix-plan.md)
 
   describe "askGate / ask kinds" $ do
     it "askGate mints a pending ask tagged AkGate; the reply carries the scope" $ do
@@ -632,10 +609,6 @@ spec = describe "Seal.Handles.AskReply" $ do
       gateDeliveryWord "" `shouldBe` Nothing
 
   describe "web-surface delivery isolation (deliverNextAnswerResolvedId)" $ do
-    -- The web composer is a button surface: NO text ever answers a gate —
-    -- not arbitrary text, not grammar words. Gates resolve via the
-    -- {scope} REST route (approve buttons) or the kind-aware cancel route
-    -- (Reject). Any text still answers a pending ASK_HUMAN.
     it "never delivers any text to a pending gate" $ do
       store <- newAskReplyStore 0
       registered <- newEmptyMVar
@@ -649,13 +622,11 @@ spec = describe "Seal.Handles.AskReply" $ do
       deliverNextAnswerResolvedId store sid "allow once" `shouldReturn` Nothing
       deliverNextAnswerResolvedId store sid "reject" `shouldReturn` Nothing
       deliverNextAnswerResolvedId store sid "yes" `shouldReturn` Nothing
-      -- The gate is still pending, untouched.
       ps <- pendingForSession store sid
       case ps of
         (info : _) -> do
           length ps `shouldBe` 1
           pqiKind info `shouldBe` AkGate
-          -- Unblock the parked thread.
           _ <- deliverAnswer store (pqiId info) (AskReply ScopeRejected "rejected")
           takeMVar done `shouldReturn` Right (AskReply ScopeRejected "rejected")
         [] -> expectationFailure "expected the gate to still be pending"
@@ -683,7 +654,6 @@ spec = describe "Seal.Handles.AskReply" $ do
           delivered `shouldBe` "the blue one"
         Nothing -> expectationFailure "expected the ASK_HUMAN to be answered"
       takeMVar humanDone
-      -- The gate is still pending.
       ps <- pendingForSession store sid
       case [ i | i <- ps, pqiKind i == AkGate ] of
         (info : _) -> do
@@ -692,9 +662,6 @@ spec = describe "Seal.Handles.AskReply" $ do
         [] -> expectationFailure "expected the gate to still be pending"
 
   describe "button-less delivery (deliverNextAnswerResolvedAny grammar)" $ do
-    -- CLI /bg REPL + channel-client surfaces: explicit scope words answer
-    -- the oldest pending gate; any other text answers the oldest pending
-    -- ASK_HUMAN; bare y/yes/no are NOT gate words.
     it "delivers 'allow once' to a pending gate, resolving ScopeOnce" $ do
       store <- newAskReplyStore 0
       registered <- newEmptyMVar
@@ -738,7 +705,6 @@ spec = describe "Seal.Handles.AskReply" $ do
       (d2, a2) <- deliverNextAnswerResolvedAny store "go ahead"
       a2 `shouldBe` False
       d2 `shouldBe` "go ahead"
-      -- Gate still pending.
       ps <- pendingForSession store sid
       case ps of
         (info : _) -> do
@@ -762,12 +728,10 @@ spec = describe "Seal.Handles.AskReply" $ do
         putMVar humanDone ()
       takeMVar gateRegistered
       takeMVar humanRegistered
-      -- Plain text answers the ASK_HUMAN, not the gate.
       (d1, a1) <- deliverNextAnswerResolvedAny store "sure thing"
       a1 `shouldBe` True
       d1 `shouldBe` "sure thing"
       takeMVar humanDone
-      -- Grammar answers the gate.
       (d2, a2) <- deliverNextAnswerResolvedAny store "always"
       a2 `shouldBe` True
       d2 `shouldBe` "always"

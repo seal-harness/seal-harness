@@ -16,11 +16,6 @@ import Seal.Providers.Class
 import Seal.Transcript.Error (TranscriptError (..))
 import Seal.Transcript.TurnFailure
 
--- | The exact exception that motivated this work: a strict UTF-8 decode of
--- untrusted bytes. Produced by actually forcing the decode, so this is the
--- real exception rather than a hand-built lookalike. ('decodeUtf8' is lazy in
--- its result, so the force matters — otherwise the throw lands later and the
--- test would pass for the wrong reason.)
 unicodeEx :: IO SomeException
 unicodeEx = do
   r <- try (evaluate (TE.decodeUtf8 (BS.pack [0xe8]) :: T.Text))
@@ -28,9 +23,6 @@ unicodeEx = do
     Left e  -> pure e
     Right _ -> error "fixture: expected a UnicodeException"
 
--- | An 'IOError' whose rendered message we control, to pin the
--- "resource exhausted" probes. GHC renders ENOSPC/EMFILE as words; the literal
--- tokens never appear in the rendering, so probing them would be dead code.
 ioEx :: String -> SomeException
 ioEx = toException . userError
 
@@ -67,8 +59,6 @@ spec = describe "Seal.Transcript.TurnFailure" $ do
         `shouldBe` CauseTranscriptDead
 
     it "prefers the INNER cause when a TranscriptError wraps one" $ do
-      -- The whole point of carrying the cause up: the outer error says
-      -- "transcript unavailable" (useless); the inner says WHY.
       inner <- unicodeEx
       let outer = toException (TranscriptError "writer died" (Just inner))
       tfCause (classify (Just inner) outer "r") `shouldBe` CauseUnicode
@@ -117,7 +107,6 @@ spec = describe "Seal.Transcript.TurnFailure" $ do
       t `shouldSatisfy` T.isInfixOf "1a2b3c4d"
 
     it "renderForChat is headline + ref only, with no cause line" $ do
-      -- the irreversible egress path carries the least text
       let t = renderForChat f
       t `shouldSatisfy` T.isInfixOf "invalid UTF-8 in tool output"
       t `shouldSatisfy` T.isInfixOf "1a2b3c4d"
@@ -214,5 +203,4 @@ spec = describe "Seal.Transcript.TurnFailure" $ do
       (decode (encode f) :: Maybe TurnFailure) `shouldBe` Just f
 
     it "degrades an unknown wire cause to CauseOther rather than failing" $
-      -- forward compatibility: an older client against a newer server
       parseCause "some-future-cause" `shouldBe` CauseOther "some-future-cause"

@@ -44,10 +44,6 @@ spec = do
         `shouldBe` Right (machineNamed "builder")
 
     it "case 2: a recorded machine that is present but rejected is MachineUnusable, not MachineGone" $ do
-      -- This is the round-1 bug the design records: revision 1 consulted only
-      -- regMachines, so a misconfigured machine was reported with the
-      -- deleted-machine text. Those are very different repairs for the operator:
-      -- fix a field versus restore a machine.
       let reg = registryRejecting "broken" (RrMissingField MissingWorkspace)
       case machineForSession reg (metaWith "broken") of
         Left (MachineUnusable nm reason) -> do
@@ -64,7 +60,7 @@ spec = do
         other -> expectationFailure ("expected MachineUnusable, got " <> show other)
 
     it "case 3: a recorded `local` under allow_localhost = false is MachineNotPermitted" $ do
-      let reg = registryWithoutLocal [] -- local not injected
+      let reg = registryWithoutLocal []
       case machineForSession reg (metaWith "local") of
         Left (MachineNotPermitted nm) -> nm `shouldBe` localMachineName
         other -> expectationFailure ("expected MachineNotPermitted, got " <> show other)
@@ -81,9 +77,6 @@ spec = do
         `shouldBe` Right (machineNamed "builder")
 
     it "case 5b: no default, allow_localhost = false, no machines is NoMachineSelected" $ do
-      -- The only state that produces the requirements' "allow_localhost is
-      -- false and no execution machine is configured" text. Collapsing it into
-      -- MachineDefaultUnset (revision 2) orphaned that string.
       let reg = registryWithoutLocal []
       machineForSession reg metaWithNothing `shouldBe` Left NoMachineSelected
 
@@ -92,8 +85,6 @@ spec = do
       machineForSession reg metaWithNothing `shouldBe` Left MachineDefaultUnset
 
     it "case 5c': no default with only the implicit local is MachineDefaultUnset" $ do
-      -- allow_localhost = true, no file, no default: `local` is selectable but
-      -- nothing names it as the default. The operator is asked to choose.
       let reg = registryWithLocalAnd' Nothing []
       machineForSession reg metaWithNothing `shouldBe` Left MachineDefaultUnset
 
@@ -143,10 +134,6 @@ spec = do
         renderMachineConfigError (machineNamed "b") reason
           `shouldSatisfy` Text.isPrefixOf "machines.toml: "
 
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
-
 allRejectReasons :: [RejectReason]
 allRejectReasons =
   [ RrMissingField MissingHost
@@ -184,7 +171,6 @@ goodFile = MachineFileConfig
   , mfcWorkspace = Just "/srv/seal/workspace"
   }
 
--- | A local-permitting registry with one named machine, which is also the default.
 registryWithLocalAnd :: Text -> MachineRegistry
 registryWithLocalAnd name =
   resolveMachines True testPaths MachinesConfig
@@ -199,7 +185,6 @@ registryWithLocalAnd' def names =
     , mcMachines = Map.fromList [(n, goodFile) | n <- names]
     }
 
--- | allow_localhost = false, so `local` is absent from the registry.
 registryWithoutLocal :: [Text] -> MachineRegistry
 registryWithoutLocal names =
   resolveMachines False testPaths MachinesConfig
@@ -207,11 +192,6 @@ registryWithoutLocal names =
     , mcMachines = Map.fromList [(n, goodFile) | n <- names]
     }
 
--- | A registry where one machine is present but rejected, and local is allowed.
---
--- The machine is removed from 'regMachines': that is what "rejected" means, and
--- leaving it in both maps would make the fixture assert a state the resolver
--- cannot produce.
 registryRejecting :: Text -> RejectReason -> MachineRegistry
 registryRejecting name reason =
   let base = resolveMachines True testPaths MachinesConfig
@@ -222,9 +202,6 @@ registryRejecting name reason =
           , regRejected = Map.fromList [(nameToMachine name, reason)]
           }
 
--- | The session records a machine by name. `local` cannot go through
--- 'mkMachineName' — it is reserved, which is the whole point of the constructor
--- — so the reserved name comes from 'localMachineName'.
 metaWith :: Text -> SessionMeta
 metaWith name = metaWithNothing { smMachine = Just (nameToMachine name) }
 

@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.Signal' — the Signal chat-channel adapter.
 module Seal.Channels.Chat.SignalAdapterSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -59,7 +58,6 @@ import Seal.Gateway.Types.MessageSource
   ( mkConversationId, mkMessageSource, mkUserId, MessageSource, UserId )
 import Seal.Gateway.Types.Stream (ServerEvent (..))
 
--- | Build a MessageSource for a conversation id (test helper).
 mkMessageSourceFor :: T.Text -> MessageSource
 mkMessageSourceFor cid =
   case mkConversationId cid of
@@ -68,11 +66,9 @@ mkMessageSourceFor cid =
       Right ms -> ms
       Left _   -> error "MessageSource construction failed"
 
--- | Test sid helper.
 mkSid :: T.Text -> SessionId
 mkSid t = case mkSessionId t of Right s -> s; Left _ -> error "bad sid"
 
--- | A dummy received message for seeding the last-sender in tests.
 dummyMsg :: ReceivedMessage
 dummyMsg = ReceivedMessage
   { rmConversationId = case mkConversationId "sig:+15551234567" of Right c -> c; Left _ -> error "bad cid"
@@ -85,18 +81,12 @@ dummyMsg = ReceivedMessage
   , rmAttachments = []
   }
 
--- | Wait briefly for the reader thread to process the seed message.
 waitForSeed :: IO ()
-waitForSeed = threadDelay 50000  -- 50ms
+waitForSeed = threadDelay 50000
 
--- | Test backoff: 1ms — keeps the retry test sub-second.
 testBackoff :: Int
 testBackoff = 1000
 
--- | A received message from a chosen sender, replying to a chosen peer.
--- The sender and the reply target are separate fields because Signal's peer
--- id is what every send and edit reads; an unauthorised retarget is only
--- observable when they can differ.
 mkMsg :: Maybe T.Text -> T.Text -> T.Text -> ReceivedMessage
 mkMsg sender peer body = ReceivedMessage
   { rmConversationId = case mkConversationId peer of Right c -> c; Left _ -> error "bad cid"
@@ -109,10 +99,6 @@ mkMsg sender peer body = ReceivedMessage
   , rmAttachments = []
   }
 
--- | Build a 'TQueue' pre-seeded with one message, and a receive action that
--- drains it then reports an empty inbox. Sharing the queue is what makes the
--- message arrive once: a receive that rebuilt its own queue would yield the
--- same message forever and starve the test.
 seedQueue :: [ReceivedMessage] -> IO (IO (Either T.Text ReceivedMessage))
 seedQueue msgs = do
   q <- newTQueueIO
@@ -121,19 +107,14 @@ seedQueue msgs = do
     m <- atomically (tryReadTQueue q)
     pure (maybe (Left "inbox empty") Right m)
 
--- | A bare attachment for wiring tests.
 attachmentFor :: T.Text -> ReceivedAttachment
 attachmentFor aid = ReceivedAttachment
   { raId = aid, raFileName = Just "x.png", raContentType = Just "image/png"
   , raSize = Nothing, raCaption = Nothing }
 
--- | A smart-constructed sender identity.
 uidOf :: T.Text -> UserId
 uidOf t = case mkUserId t of Right u -> u; Left _ -> error "bad uid"
 
--- | Run an action with a bound, defaulting to 'Nothing' on timeout.
--- 'ccReceive' polls while the reader is alive, so asserting that nothing is
--- delivered needs a ceiling rather than a direct call.
 withTimeout :: Int -> IO (Maybe a) -> IO (Maybe a)
 withTimeout us act = fromMaybe Nothing <$> timeout us act
 
@@ -202,8 +183,6 @@ spec = do
 
   describe "edit timestamp parsing" $ do
     it "returns False for a non-numeric timestamp instead of throwing" $ do
-      -- The timestamp reaches a subprocess argument; a partial 'read' would
-      -- throw here rather than failing the edit.
       let transport = SignalChatTransport
             { sctReceive = pure (Left "inbox empty")
             , sctSend = \_c _b -> pure ()
@@ -248,8 +227,6 @@ spec = do
           Nothing -> fail "expected a message after retry"
 
     it "does not die on repeated transient errors" $ do
-      -- Even after multiple consecutive errors, the reader should still
-      -- be alive and deliver a message once one becomes available.
       callCount <- newIORef (0 :: Int)
       let transport = SignalChatTransport
             { sctReceive = do
@@ -273,10 +250,6 @@ spec = do
 
   describe "single-edited-bubble progress (Signal)" $ do
     it "sends a pure-text turn once, with no edits" $ do
-      -- Signal used to run with streaming disabled, so every text segment
-      -- and every tool call was flushed as a NEW message. It now opts into
-      -- the single-bubble style: tool progress goes in one edited bubble, and
-      -- the answer is delivered as its own message so it notifies.
       (transport, getCaptured, getEdits) <- mkMockSignalChatTransport [dummyMsg]
       withSignalChatChannel AllowAll 4000 testBackoff transport $ \ch -> do
         waitForSeed
@@ -304,7 +277,6 @@ spec = do
         fire (SeActivity sid (A.object
           ["kind" .= ("harness-status" :: T.Text), "status" .= ("thinking" :: T.Text)]))
         mapM_ (fire . SeEntryUpdate sid . frame) [1 .. 40]
-        -- The answer comes from the RECORDED entry, not the preview frames.
         fire (SeEntry sid (A.object
           [ "id" .= ("e1" :: T.Text)
           , "direction" .= ("response" :: T.Text)
@@ -317,19 +289,12 @@ spec = do
           ["kind" .= ("harness-status" :: T.Text), "status" .= ("idle" :: T.Text)]))
         edits <- getEdits
         sends <- getCaptured
-        -- A pure-text turn has no tool call, so no progress bubble is
-        -- created and nothing is edited: the answer is delivered once, as its
-        -- own (notifying) message.
         length edits `shouldBe` 0
         length sends `shouldBe` 1
         case reverse sends of
           (final : _) -> final `shouldBe` T.replicate 274 "x"
           [] -> expectationFailure "expected the answer to be delivered"
 
-  -- The inbound allow-list (issue #332), Signal side. sccAllowList was
-  -- assigned in withSignalChatChannel and never read, exactly like Telegram:
-  -- any party who could message the account was processed as an operator, and
-  -- one message permanently retargeted every reply (sccLastSender).
   describe "inbound allow-list enforcement" $ do
     let onlyAlice = AllowOnly (Set.fromList [uidOf "+15550000001"])
 
@@ -350,10 +315,6 @@ spec = do
           Nothing -> fail "an allow-listed sender's message must be delivered"
 
     it "does not let a non-allow-listed sender retarget replies" $ do
-      -- The reply target ('sccLastSender') is what every send and edit reads,
-      -- so the assertion is on the recipient of a real send. Signal has no
-      -- 'ccLastChatId', so a recipient-recording transport is used rather
-      -- than reading the ref directly.
       targets <- newIORef ([] :: [T.Text])
       q <- newTQueueIO
       mapM_ (atomically . writeTQueue q)
@@ -375,7 +336,7 @@ spec = do
       withSignalChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
         mFirst <- withTimeout 500000 (ccReceive ch)
         mFirst `shouldSatisfy` isJust
-        threadDelay 100000   -- let the stranger's message be processed
+        threadDelay 100000
         ccSend ch "reply"
         sent <- readIORef targets
         sent `shouldBe` ["+15550000001"]
@@ -396,11 +357,8 @@ spec = do
           Just (InboundMessage _ body _ _ _) -> body `shouldBe` "hi"
           Nothing -> fail "AllowAll must admit every sender"
 
-  -- Chunked-send ordering, exercised against a fake parallel-executing
-  -- signal-cli (see 'spec_chunkOrdering' below).
   spec_chunkOrdering
 
--- | A streaming @entry-update@ frame carrying @t@ as the accumulated turn text.
 streamingJsonFor :: T.Text -> A.Value
 streamingJsonFor t = A.object
   [ "id" .= ("streaming" :: T.Text)
@@ -411,30 +369,6 @@ streamingJsonFor t = A.object
       ]
   ]
 
--- ---------------------------------------------------------------------------
--- Chunked-send ordering against a parallel-executing signal-cli
--- ---------------------------------------------------------------------------
-
--- | A stand-in @signal-cli@ that reproduces the upstream behaviour this fix
--- exists for, so the ordering contract is asserted against a real subprocess
--- rather than a mock that cannot exhibit the race.
---
--- signal-cli >= 0.12.3 executes JSON-RPC requests /in parallel/ (its CHANGELOG
--- says so; 0.13.16 then added "ensure every sent message gets a unique
--- timestamp" after #1783 reported concurrent sends sharing one and being
--- dropped by the apps). The timestamp it assigns is the message id, so two
--- concurrent sends can commit out of order.
---
--- This fake models that: every @send@ is handled on its own thread, and a send
--- that starts while another is still in flight is recorded as an OVERLAP — the
--- observable symptom of the bug. Recording overlaps, rather than only the final
--- order, is what keeps the assertion non-vacuous: a transport that awaits each
--- response can never produce one, while a fire-and-forget transport produces
--- one per extra chunk.
---
--- The log path is baked into the script because @argv[1]@ is the transport's
--- own @--output=json@ flag. @--version@ is answered so the preflight probe
--- passes; the loop exits when stdin closes.
 signalCliShim :: FilePath -> String
 signalCliShim logPath = unlines
   [ "#!/bin/sh"
@@ -475,13 +409,6 @@ signalCliShim logPath = unlines
   , "wait"
   ]
 
--- | Poll the shim's log until it holds @n@ completed sends (@START@ plus
--- @OVERLAP@ entries are each logged before the corresponding @END@) or the
--- bounded attempt budget runs out, then return whatever is on disk.
---
--- Bounded so a genuinely broken shim fails the assertions quickly instead of
--- hanging the suite; the budget is generous relative to the shim's 50 ms
--- per-send delay.
 waitForSends :: FilePath -> Int -> Int -> IO [String]
 waitForSends logPath n attemptsLeft = do
   present <- doesFileExist logPath
@@ -492,8 +419,6 @@ waitForSends logPath n attemptsLeft = do
     then pure entries
     else threadDelay 5000 >> waitForSends logPath n (attemptsLeft - 1)
 
--- | Write the fake into a temp dir and run @action@ with it first on @PATH@,
--- restoring @PATH@ afterwards so it cannot leak into other specs.
 withSignalCliShim :: (FilePath -> IO a) -> IO a
 withSignalCliShim action = withSystemTempDirectory "seal-sig-shim" $ \dir -> do
   let shimPath = dir </> "signal-cli"
@@ -510,11 +435,6 @@ withSignalCliShim action = withSystemTempDirectory "seal-sig-shim" $ \dir -> do
 spec_chunkOrdering :: Spec
 spec_chunkOrdering = describe "chunked send ordering (real transport)" $ do
   it "sends chunks strictly sequentially, never overlapping" $ do
-    -- The bug: ccSend chunks a long answer and mapM_ walks the chunks. With a
-    -- fire-and-forget sctSend every chunk frame was written back-to-back, so
-    -- signal-cli (parallel since 0.12.3) committed them concurrently, which
-    -- split the answer across messages and delivered the parts out of order.
-    -- Awaiting each response makes that mapM_ a strict sequence.
     mSh <- findExecutable "sh"
     case mSh of
       Nothing -> pendingWith "sh not on PATH"
@@ -525,29 +445,11 @@ spec_chunkOrdering = describe "chunked send ordering (real transport)" $ do
           Right transport ->
             withSignalChatChannel AllowAll 5 testBackoff transport $ \ch -> do
               waitForSeed
-              ccSend ch "abcdefghijklmno"   -- 3 chunks at limit 5
-              -- Wait (bounded) for the shim to finish all three sends.
-              --
-              -- This is load-bearing. With the fix each send is awaited, so
-              -- the log is already complete when ccSend returns. Under the
-              -- bug ccSend returns as soon as the frames are written, while
-              -- the shim's handlers are still running -- reading immediately
-              -- would see an empty log and fail on the START count, which is
-              -- a torn-down-shim artifact rather than the ordering violation
-              -- this test exists to catch. Waiting lets the concurrent
-              -- handlers finish so the OVERLAP assertion is the one that
-              -- fires.
+              ccSend ch "abcdefghijklmno"
               entries <- waitForSends logPath 3 (200 :: Int)
-              -- Non-vacuity: the fake really was driven once per chunk. A
-              -- send is logged as either START (claimed the in-flight slot) or
-              -- OVERLAP (found it taken), so the two together count the sends.
               length (filter (`elem` ["START", "OVERLAP"]) entries) `shouldBe` 3
-              -- The fix: no send began while another was in flight. Under the
-              -- bug this is ["OVERLAP", "OVERLAP"] - the chunks racing.
               filter (== "OVERLAP") entries `shouldBe` []
 
-  -- A signal-cli error must survive as its own message. Collapsing it into
-  -- "no result object" is what made the first real failure unactionable.
   describe "getAttachment error reporting" $ do
     it "surfaces signal-cli's error message" $ do
       recvOnce <- seedQueue [mkMsg (Just "+15550000001") "+15550000001" "photo"]
@@ -564,8 +466,6 @@ spec_chunkOrdering = describe "chunked send ordering (real transport)" $ do
         r `shouldBe` Left "getAttachment failed: Could not find attachment with ID: abc"
 
     it "decodes a JSON-RPC error reply into its message, not 'no result object'" $ do
-      -- extractAttachmentData is pure; the transport's failure path uses it.
-      -- A -32602 account error must read as such.
       let reply = A.object [ "jsonrpc" A..= ("2.0" :: T.Text)
                            , "error" A..= A.object
                                [ "code" A..= (-32602 :: Int)
@@ -580,11 +480,6 @@ spec_chunkOrdering = describe "chunked send ordering (real transport)" $ do
                            , "id" A..= (1 :: Int) ]
       extractAttachmentData reply `shouldBe` Right "aGk="
 
-  -- The transport seam is wired to the channel. This is the defect that let
-  -- a real deployment answer "could not retrieve" for every photo: the
-  -- transport implemented 'sctGetAttachment' but 'SignalChatChannel' never
-  -- overrode 'ccFetchAttachment', so the class default ("attachments are not
-  -- supported") was used and the transport was never called.
   describe "attachment transport wiring" $ do
     it "fetches through the transport, not the class default" $ do
       fetched <- newIORef ([] :: [(T.Text, SignalAttachmentTarget)])
@@ -633,17 +528,13 @@ spec_chunkOrdering = describe "chunked send ordering (real transport)" $ do
             , sctClose = pure ()
             }
       withSignalChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
-        -- Let the reader admit the seed so sccLastSender is set.
         _ <- ccReceive ch
         waitForSeed
         ccSendTo ch "+15550000001" "a refusal"
         readIORef targets `shouldReturn` ["+15550000001"]
 
-  -- Inbound attachments (docs/superpowers/specs/2026-12-09-signal-inbound-attachments-design.md).
   describe "inbound attachments" $ do
     it "delivers a photo with no caption instead of swallowing it" $ do
-      -- The empty-body guard used to drop this before admission: a
-      -- caption-less photo is a complete message, not a malformed one.
       let env = A.object
             [ "envelope" A..= A.object
                 [ "source" A..= ("+15550000001" :: T.Text)
@@ -744,9 +635,6 @@ spec_chunkOrdering = describe "chunked send ordering (real transport)" $ do
         Right rm -> length (rmAttachments rm) `shouldBe` maxParsedAttachments
 
     it "carries the per-message reply target onto the InboundMessage" $ do
-      -- The target must travel with the message: the loop fetches attachment
-      -- bytes after admitting it, and a second sender admitted meanwhile must
-      -- not receive this message's reply.
       (transport, _, _) <- mkMockSignalChatTransport
         [mkMsg (Just "+15550000001") "+15550000001" "hello"]
       withSignalChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
@@ -756,7 +644,6 @@ spec_chunkOrdering = describe "chunked send ordering (real transport)" $ do
           Nothing -> expectationFailure "expected the message"
 
     it "does not fetch an attachment from a non-allow-listed sender" $ do
-      -- DoD 2: the allow-list is checked before any bytes are requested.
       let att = ReceivedAttachment
             { raId = "att-1", raFileName = Just "x.png", raContentType = Nothing
             , raSize = Nothing, raCaption = Nothing }

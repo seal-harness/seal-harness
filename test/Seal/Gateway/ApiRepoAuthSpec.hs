@@ -40,16 +40,7 @@ import Seal.Gateway.ApiFixtures
 spec :: Spec
 spec = do
 
-  -- ── PAT token ingestion (WU-A) ────────────────────────────────────────
-  -- ── PAT token ingestion (WU-A) ────────────────────────────────────────
-  -- The `token` field: a top-level, write-only request field. When present
-  -- and the credential is PAT/MachineUser, the server `vhPut`s it into the
-  -- vault before upserting the repo descriptor (which carries only the vault
-  -- key NAME). The token never appears in repos.toml, the response, or logs.
   describe "PAT token ingestion (WU-A)" $ do
-    -- Build ApiDeps with an UNLOCKED in-memory vault + a real repos.toml in
-    -- a per-test temp dir (so POSTed repos persist and the vault handle is
-    -- queryable). Mirrors the deploy-key test's mkDeps.
     let mkVaultApp :: VaultRuntime -> FilePath -> IO ApiDeps
         mkVaultApp vr tmp = do
           tabsH <- newTabsHandle
@@ -116,15 +107,12 @@ spec = do
             ]))
         (status, body) <- runAppBody app req
         status `shouldBe` 201
-        -- Response has no token value.
         let bodyText = T.pack (BC.unpack (BL.toStrict body))
         "xyz" `T.isInfixOf` bodyText `shouldBe` False
-        -- Vault has the token under the key.
         mh <- readIORef (vrHandleRef vr)
         case mh of
           Just vh -> vhGet vh "seal-pat-patrepo" `shouldReturn` Right "xyz"
           Nothing -> expectationFailure "vault handle missing"
-        -- repos.toml has no token value.
         tomlExists <- doesFileExist (tmp </> "repos.toml")
         tomlExists `shouldBe` True
         tomlBytes <- BL.readFile (tmp </> "repos.toml")
@@ -185,7 +173,6 @@ spec = do
         vr <- makeFakeVaultRuntime [("seal-pat-rot", "xyz")]
         deps <- mkVaultApp vr tmp
         let app = apiApp deps
-        -- Create the repo first (no token — vault pre-seeded).
         createReq <- testPost ["api", "repos"]
           (A.encode (A.object
             [ "id"       .= ("rot" :: T.Text)
@@ -198,7 +185,6 @@ spec = do
             ]))
         (createSt, _) <- runAppBody app createReq
         createSt `shouldBe` 201
-        -- Rotate the token via PUT (same credential kind).
         putReq <- testPut ["api", "repos", "rot"]
           (A.encode (A.object
             [ "url"      .= ("git@github.com:owner/rot.git" :: T.Text)
@@ -211,7 +197,6 @@ spec = do
             ]))
         (st, _) <- runAppBody app putReq
         st `shouldBe` 200
-        -- Vault now has "abc" (overwritten).
         mh <- readIORef (vrHandleRef vr)
         case mh of
           Just vh -> vhGet vh "seal-pat-rot" `shouldReturn` Right "abc"
@@ -234,7 +219,6 @@ spec = do
             ]))
         (createSt, _) <- runAppBody app createReq
         createSt `shouldBe` 201
-        -- PUT without a token (same kind) — vault must be untouched.
         putReq <- testPut ["api", "repos", "keep"]
           (A.encode (A.object
             [ "url"      .= ("git@github.com:owner/keep.git" :: T.Text)
@@ -268,7 +252,6 @@ spec = do
             ]))
         (createSt, _) <- runAppBody app createReq
         createSt `shouldBe` 201
-        -- Change kind PAT → MachineUser, supplying a token.
         putReq <- testPut ["api", "repos", "chg"]
           (A.encode (A.object
             [ "url"      .= ("git@github.com:owner/chg.git" :: T.Text)
@@ -282,7 +265,6 @@ spec = do
             ]))
         (st, _) <- runAppBody app putReq
         st `shouldBe` 200
-        -- Old key deleted, new key has the token.
         mh <- readIORef (vrHandleRef vr)
         case mh of
           Just vh -> do
@@ -331,10 +313,6 @@ spec = do
           Nothing -> expectationFailure "vault handle missing"
 
     describe "a sign-in change that fails partway" $ do
-      -- The repository starts with a PAT stored under its own key; the
-      -- change moves it to a machine user with a new token under a new key.
-      -- Each write is failed in turn: the repository must keep a sign-in
-      -- whose secret is still in the vault.
       let changeBody = A.encode (A.object
             [ "url"      .= ("git@github.com:owner/swap.git" :: T.Text)
             , "vcs_kind" .= ("git" :: T.Text)
@@ -345,9 +323,6 @@ spec = do
                 ]
             , "token"    .= ("new-token" :: T.Text)
             ])
-          -- Make the repository, then run the change with the vault handle
-          -- and registry adjusted; answers the status and, for the
-          -- repository's sign-in afterwards, its vault key and that key's secret.
           change adjustVault adjustRegistry = withSystemTempDirectory "seal-swap" $ \tmp -> do
             vr <- makeFakeVaultRuntime [("seal-pat-swap", "old-token")]
             deps <- mkVaultApp vr tmp
@@ -416,7 +391,6 @@ spec = do
             ]))
         (createSt, _) <- runAppBody app createReq
         createSt `shouldBe` 201
-        -- Change kind PAT → MachineUser, NO token → 400.
         putReq <- testPut ["api", "repos", "chg2"]
           (A.encode (A.object
             [ "url"      .= ("git@github.com:owner/chg2.git" :: T.Text)
@@ -504,7 +478,6 @@ spec = do
         putSt `shouldBe` 200
         let putText = T.pack (BC.unpack (BL.toStrict putBody))
         "abc" `T.isInfixOf` putText `shouldBe` False
-        -- The 200 body has no top-level `token` field.
         case A.decode putBody :: Maybe A.Value of
           Just (A.Object o) -> lookupK "token" o `shouldBe` Nothing
           _ -> expectationFailure "expected JSON object for PUT"

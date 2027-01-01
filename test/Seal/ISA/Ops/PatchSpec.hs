@@ -24,8 +24,6 @@ import Seal.Types.Config
 import Seal.Types.Env
 import Seal.Logging.Logger (testSealLogger)
 
--- | Local replacement for the removed uoRunLegacy: runs the opcode's uoRun
--- in a UIOEnv built from the UntrustedIO + optional CloneDeps.
 runOp :: UntrustedIO -> Maybe CloneDeps -> Opcode -> Value -> App OpResult
 runOp uio mDeps op input =
   liftIO (runUIOWithEnv (mkTestUIOEnv uio (fromMaybe stubCloneDeps mDeps)) (uoRun op input))
@@ -51,11 +49,6 @@ spec = describe "FILE_PATCH" $ do
       bs <- BS.readFile (root </> "a.txt")
       bs `shouldBe` "hello\nworld!\n"
 
-  -- The short form @@@ -1 +1 @@@ is what @git diff@ emits when the hunk has
-  -- length 1 (the @,1@ is omitted). The model produces this naturally; the
-  -- session 20260719-000547-115 transcript shows it being rejected with
-  -- "malformed hunk header numbers". The applier should accept the short
-  -- form and treat the omitted length as 1.
   it "accepts the short hunk header form @@ -1 +1 @@ (length 1 implied)" $
     withSystemTempDirectory "seal-ws" $ \root -> do
       BS.writeFile (root </> "a.txt") "hello\nworld\n"
@@ -141,9 +134,6 @@ spec = describe "FILE_PATCH" $ do
     withSystemTempDirectory "seal-ws" $ \root -> do
       BS.writeFile (root </> "a.txt") "hello\nworld\n"
       let op = filePatchOp (WorkspaceRoot root) []
-          -- Model used the common-but-wrong key 'diff' instead of 'patch';
-          -- patchField accepts 'diff' as a fallback alias so the model's first
-          -- attempt succeeds without a round-trip through OPCODE_DESCRIBE.
           diff = "--- a.txt\n+++ a.txt\n@@ -1,2 +1,2 @@\n hello\n-world\n+world!\n"
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
         [ "path" .= ("a.txt" :: String)
@@ -176,22 +166,10 @@ spec = describe "FILE_PATCH" $ do
       bs <- BS.readFile (root </> "a.txt")
       bs `shouldBe` "hello\nworld\n"
 
-  -- Regression: the production bug from session 20260810-123133-477 —
-  -- "The patch is inserting lines at wrong positions." The applier was
-  -- position-based: after hunk 1 inserts N lines, hunk 2's @@ -oldStart @@
-  -- line number was interpreted against the ALREADY-EXTENDED file instead
-  -- of the original, so hunk 2 landed N lines too late. A content-based
-  -- applier (search for the old/context lines, like OpenCode's `seek` and
-  -- Hermes' `fuzzy_find_and_replace`) does not depend on line numbers at
-  -- all and is immune to this class of bug.
   describe "multi-hunk line-number shift (session 20260810-123133-477 regression)" $ do
 
     it "applies two hunks where hunk 1 inserts lines and hunk 2 edits a later region" $
       withSystemTempDirectory "seal-ws" $ \root -> do
-        -- 10-line file; hunk 1 inserts 3 lines after line 2; hunk 2 changes
-        -- line 8 (originally "l8") to "l8!". With the old position-based
-        -- applier, hunk 2's @@ -8 +8 @@ would land at index 7 of the
-        -- already-extended file (which is now "l5"), corrupting the file.
         BS.writeFile (root </> "a.txt") "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"
         let op = filePatchOp (WorkspaceRoot root) []
             diff = unlines
@@ -215,9 +193,6 @@ spec = describe "FILE_PATCH" $ do
 
     it "applies two hunks where hunk 1 DELETES lines and hunk 2 edits a later region" $
       withSystemTempDirectory "seal-ws" $ \root -> do
-        -- Hunk 1 deletes l3 and l4 (line numbers after shift down by 2);
-        -- hunk 2 edits l8 -> l8!. Position-based applier would land hunk 2
-        -- 2 lines too early.
         BS.writeFile (root </> "a.txt") "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"
         let op = filePatchOp (WorkspaceRoot root) []
             diff = unlines
@@ -247,10 +222,6 @@ spec = describe "FILE_PATCH" $ do
 
     it "applies correctly when the hunk header's oldStart is off by a few lines" $
       withSystemTempDirectory "seal-ws" $ \root -> do
-        -- Real file has the "world" line at position 2, but the model's
-        -- hunk header claims -3 (stale — it last saw the file before a
-        -- line was inserted above). A content-based applier finds "world"
-        -- regardless; a position-based one corrupts line 3.
         BS.writeFile (root </> "a.txt") "hello\nworld\nfoo\n"
         let op = filePatchOp (WorkspaceRoot root) []
             diff = unlines
@@ -301,7 +272,6 @@ spec = describe "FILE_PATCH" $ do
       withSystemTempDirectory "seal-ws" $ \root -> do
         BS.writeFile (root </> "a.txt") "hello\nworld\n"
         let op = filePatchOp (WorkspaceRoot root) []
-            -- context line " hello " (trailing space) vs file "hello"
             diff = unlines
               [ "--- a.txt"
               , "+++ a.txt"
@@ -318,17 +288,12 @@ spec = describe "FILE_PATCH" $ do
         bs <- BS.readFile (root </> "a.txt")
         bs `shouldBe` "hello\nWORLD\n"
 
-  -- Regression: inserting at the very end of the file (no trailing
-  -- context line) must work. The model frequently appends a new block
-  -- after the last existing line; the @@ -N,0 +N,M @@ (or @@ -N +N,M @@)
-  -- form with only "+" lines must land the insert at EOF.
   describe "insert at end of file" $ do
 
     it "appends new lines after the last existing line" $
       withSystemTempDirectory "seal-ws" $ \root -> do
         BS.writeFile (root </> "a.txt") "l1\nl2\nl3\n"
         let op = filePatchOp (WorkspaceRoot root) []
-            -- old length 0 means "insert after line 3"; only + lines.
             diff = unlines
               [ "--- a.txt"
               , "+++ a.txt"
@@ -363,22 +328,10 @@ spec = describe "FILE_PATCH" $ do
         bs <- BS.readFile (root </> "a.txt")
         bs `shouldBe` "first\nsecond\n"
 
-  -- Regression: duplicate context lines (the same context string appears
-  -- multiple times in the file) must apply at the position indicated by
-  -- the hunk header's line number (used as a hint to disambiguate), not at
-  -- the first random match. This is the one place the line number still
-  -- matters: content-based search constrained to start near the claimed
-  -- line number.
   describe "duplicate context disambiguation" $ do
 
     it "uses context lines to disambiguate when the removed line is duplicated" $
       withSystemTempDirectory "seal-ws" $ \root -> do
-        -- "target" appears on lines 1, 3, and 5. The hunk header claims
-        -- -1 (stale — points at the FIRST "target"), but the context
-        -- line " marker2" only appears before line 5's "target". A
-        -- position-based applier blindly trusts -1 and changes line 1
-        -- (corrupting the file); a content-based applier searches for
-        -- "marker2\ntarget" and lands at line 5.
         BS.writeFile (root </> "a.txt") "target\nmarker1\ntarget\nmarker2\ntarget\n"
         let op = filePatchOp (WorkspaceRoot root) []
             diff = unlines
@@ -397,19 +350,8 @@ spec = describe "FILE_PATCH" $ do
         bs <- BS.readFile (root </> "a.txt")
         bs `shouldBe` "target\nmarker1\ntarget\nmarker2\nCHANGED\n"
 
-  -- ── Regressions for the in-process applier this replaced ────────────────
-  --
-  -- FILE_PATCH used to read the whole file into this process, splice lines
-  -- with a hand-written applier, and write the result back. Three sessions
-  -- were damaged by that: 20261213-182639-900 (README), 20261213-183559-525
-  -- (gha.rs) and 20261213-155444-239 (scan.rs). These tests pin the behaviour
-  -- that replaced it.
-
   it "patches a file far larger than the 50 kB transport cap" $
     withSystemTempDirectory "seal-ws" $ \root -> do
-      -- The old remote path read through a 50 kB-capped pipe, so any file
-      -- above that size was patched from truncated text and written back
-      -- corrupt. 3,000 filler lines puts this well past the cap.
       let filler = unlines [ "line " <> show n | n <- [1 :: Int .. 3000] ]
           original = filler <> "target\n"
           patched  = filler <> "changed\n"

@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.Frame' — the bounded line reader on
--- signal-cli's JSON-RPC pipe.
 module Seal.Channels.Chat.FrameSpec (spec) where
 
 import Data.ByteString qualified as BS
@@ -12,8 +10,6 @@ import Test.Hspec (Spec, describe, it, shouldBe, shouldReturn, shouldSatisfy)
 import Seal.Channels.Chat.Frame
   (FrameError (..), FrameReader, isFatalFrameError, newFrameReader, readFrame)
 
--- | The same, with an explicit small limit so over-limit behaviour is
--- reachable without allocating 32 MiB in a test.
 withTinyPipe :: Int -> BS.ByteString -> (FrameReader -> IO a) -> IO a
 withTinyPipe limit input act = withSystemTempFile "frame-src" $ \path h -> do
   hClose h
@@ -62,7 +58,6 @@ spec = do
         (isLeft <$> readFrame r) `shouldReturn` True
 
     it "reads the frame AFTER an over-limit one intact" $
-      -- The point of discarding to the newline: the reader stays aligned.
       withTinyPipe 5 "123456789012\nok\n" $ \r -> do
         bad <- readFrame r
         good <- readFrame r
@@ -83,8 +78,6 @@ spec = do
         (isLeft <$> readFrame r) `shouldReturn` True
 
     it "reports an over-limit frame as non-fatal, EOF as fatal" $ do
-      -- The demux reader must carry on past a frame it refused; only a
-      -- closed pipe or a read error may stop it.
       isFatalFrameError (FrameOverLimit 5) `shouldBe` False
       isFatalFrameError FrameEof `shouldBe` True
       isFatalFrameError (FrameReadFailed "boom") `shouldBe` True

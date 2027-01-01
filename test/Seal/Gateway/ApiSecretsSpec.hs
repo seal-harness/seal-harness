@@ -31,17 +31,10 @@ import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.UiState (newUiStateHandle)
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
 
-  -- ── Vault secrets CRUD ───────────────────────────────────────────────
-  -- The /api/secrets surface: GET (list key names), POST (put, 201),
-  -- GET/:name (read value), PUT/:name (update, 200), DELETE/:name (204).
-  -- Values are returned on GET/:name only; list returns key names only.
-  -- A locked/unconfigured vault surfaces as 500.
   describe "/api/secrets" $ do
     let mkSecretsApp :: VaultRuntime -> IO ApiDeps
         mkSecretsApp vr = do
@@ -131,11 +124,9 @@ specWith sharedStateDir = do
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> lookupK "name" o `shouldBe` Just (A.String "NEW_KEY")
         _ -> expectationFailure "expected JSON object with name"
-      -- Value should NOT be in the response.
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> lookupK "value" o `shouldBe` Nothing
         _ -> pure ()
-      -- List should now include it.
       (_, listBody) <- runAppBody app (testRequest methodGet ["api", "secrets"])
       case A.decode listBody :: Maybe [T.Text] of
         Just ks -> ks `shouldBe` ["NEW_KEY"]
@@ -149,8 +140,6 @@ specWith sharedStateDir = do
         (A.encode (A.object [ "name" .= ("KEY" :: T.Text), "value" .= ("new" :: T.Text) ]))
       (status, _) <- runAppBody app req
       status `shouldBe` 201
-      -- The value is write-only (no GET endpoint); verify the key still
-      -- exists in the list (the upsert did not delete it).
       (_, listBody) <- runAppBody app (testRequest methodGet ["api", "secrets"])
       case A.decode listBody :: Maybe [T.Text] of
         Just ks -> ks `shouldMatchList` ["KEY"]
@@ -188,8 +177,6 @@ specWith sharedStateDir = do
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> lookupK "name" o `shouldBe` Just (A.String "K")
         _ -> expectationFailure "expected JSON object with name"
-      -- The value is write-only (no GET endpoint); verify the key still
-      -- exists in the list after the upsert.
       (_, listBody) <- runAppBody app (testRequest methodGet ["api", "secrets"])
       case A.decode listBody :: Maybe [T.Text] of
         Just ks -> ks `shouldMatchList` ["K"]
@@ -209,7 +196,6 @@ specWith sharedStateDir = do
       let app = apiApp deps
       (status, _) <- runAppBody app (testRequest methodDelete ["api", "secrets", "DOOMED"])
       status `shouldBe` 204
-      -- List should no longer include it.
       (_, listBody) <- runAppBody app (testRequest methodGet ["api", "secrets"])
       case A.decode listBody :: Maybe [T.Text] of
         Just ks -> ks `shouldBe` []

@@ -1,12 +1,5 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | WU5 tests (plan rev 3, tests 18b–33): the setup routes and handlers.
---
--- These drive the real 'apiApp', so the mutation guard and the dispatch table
--- are exercised for real, over a temp-dir seal home. The provisioning core is
--- injected (keygen + encryptor are seams, the config writer is the production
--- narrow writer), which keeps the suite free of @age-keygen@ except for the one
--- end-to-end case, which is @pendingWith@ when the binaries are absent.
 module Seal.Gateway.SetupApiSpec (spec) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
@@ -95,7 +88,6 @@ import Seal.Vault.Provision
 import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Store (CronStore (..))
 
--- | A pure 'CronStore' stub for ApiDeps literals that don't exercise cron.
 stubCronStore :: CronStore
 stubCronStore = CronStore
   { csCreate    = \_ -> error "cron store stub: csCreate"
@@ -120,7 +112,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         postResp <- runApp (hApp h) =<< postJson "/api/setup/vault"
           [origin "https://evil.example"] "{\"backend\":\"local\"}"
         statusCode (responseStatus postResp) `shouldBe` 403
-        -- Nothing ran: no vault file, no security.toml.
         doesFileExist (vaultFilePath (hPaths h)) `shouldReturn` False
         doesFileExist (securityFilePath (hPaths h)) `shouldReturn` False
 
@@ -143,7 +134,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         body `shouldSatisfy` hasField "providers"
         body `shouldSatisfy` contains "\"vault\""
         body `shouldSatisfy` contains "\"provider\""
-        -- Path-free: the temp home never appears in a web-readable body.
         body `shouldSatisfy` (not . contains (T.pack (spHome (hPaths h))))
 
     it "WU-1: reports the machines step and the five local/machine facts" $
@@ -157,8 +147,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         body `shouldSatisfy` contains "\"machines_unreadable\":false"
         body `shouldSatisfy` contains "\"local_execution_recorded\":false"
         body `shouldSatisfy` contains "\"allow_localhost\":true"
-        -- The build flag is the build's own answer: true in a
-        -- remote-only-untrusted build, false in the default one.
         body `shouldSatisfy` contains
           (if hardenBuild then "\"hardened_build\":true" else "\"hardened_build\":false")
 
@@ -168,7 +156,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         statusCode status `shouldBe` 200
         body `shouldSatisfy` contains "\"id\":\"repository\""
         body `shouldSatisfy` contains "\"code\":\"no_repository\""
-        -- Not required: `required_complete` stays driven by the two real steps.
         body `shouldSatisfy` contains "\"required_complete\":false"
 
     it "A2: one registered repository makes the step ready" $
@@ -176,14 +163,11 @@ spec = describe "Seal.Gateway.Setup API" $ do
         (_, _, body) <- runAppBody (hApp h) =<< getReq "/api/setup" []
         body `shouldSatisfy` contains "\"code\":\"repository_set_up\""
         body `shouldSatisfy` contains "\"detail\":\"Set up.\""
-        -- Still not required, so still not gating: vault and provider decide.
         body `shouldSatisfy` contains "\"required_complete\":false"
 
     it "A3: an unreadable registry blocks the row without gating setup" $
       withHarness defaultHarness { hcRepos = Left "repos.toml: line 2" } $ \h -> do
         (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/setup" []
-        -- handleSetupState documents itself as "Never fails", and this endpoint
-        -- is the gate's own probe.
         statusCode status `shouldBe` 200
         body `shouldSatisfy` contains "\"code\":\"repositories_unreadable\""
         body `shouldSatisfy` contains "\"status\":\"blocked\""
@@ -191,17 +175,11 @@ spec = describe "Seal.Gateway.Setup API" $ do
         -- in R0 exactly as in R2.
         body `shouldSatisfy` contains "\"required_complete\":false"
 
-    -- Item 24: asserted PER CARD BY id, not by whole-body substring. The old
-    -- hasBoolField check was a `contains` over the entire body, so
-    -- "requires_base_url":true anywhere satisfied it while the per-provider
-    -- semantics silently inverted - a paired True/False test passes even if
-    -- every card's flag is wrong.
     it "item 24: carries the right requires_base_url/requires_name per card" $
       withHarness defaultHarness $ \h -> do
         (_, _, body) <- runAppBody (hApp h) =<< getReq "/api/setup" []
         let cards = maybe [] cardObjects
                       (A.decodeStrict (BL.toStrict body))
-        -- Every known provider is present exactly once.
         map (cardText "id") cards `shouldBe`
           [ "anthropic", "ollama", "ollama-cloud"
           , "openrouter", "openai", "openai-compatible" ]
@@ -212,9 +190,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
               wantsBoth = i == "openai-compatible"
           cardBool "requires_base_url" c `shouldBe` wantsBoth
           cardBool "requires_name" c `shouldBe` wantsBoth
-        -- Ollama's base URL is optional but must still be OFFERED, so
-        -- requires_base_url is False for it while the field renders: the flag
-        -- means REQUIRED, not VISIBLE (D7).
         let ollamaCard = [ c | c <- cards, cardText "id" c == "ollama" ]
         length ollamaCard `shouldBe` 1
 
@@ -229,24 +204,15 @@ spec = describe "Seal.Gateway.Setup API" $ do
 
   describe "fail-closed on an unreadable security config" $ do
 
-    -- A security config the gateway cannot read must answer as the boot
-    -- refusal does — local execution NOT permitted, the registry unresolved —
-    -- never the permissive default.
     it "GET /api/machines lists no machine (the registry does not resolve)" $
       withHarness defaultHarness { hcSecurityUnreadable = True } $ \h -> do
         (status, _, body) <- runAppBody (hApp h) =<< getReq "/api/machines" []
         statusCode status `shouldBe` 200
         body `shouldSatisfy` contains "\"machines\":[]"
 
-    -- The sites that take a VALUE (session exec, vaultNotOpen) read through
-    -- readSecurityConfigOr, which answers with `local` refused on a failed read:
-    -- never the permissive default. A resolved registry from that value has no
-    -- `local`, so nothing can be offered or run on this machine.
     it "a failed read yields a config that refuses local execution" $
       withHarness defaultHarness { hcSecurityUnreadable = True } $ \_h -> do
         allowLocalhostFromSecurity unreadableSecurityConfig `shouldBe` False
-        -- ...and the default config it is derived from WOULD permit it, so the
-        -- assertion above is not vacuous.
         allowLocalhostFromSecurity defaultSecurityConfig `shouldBe` True
 
   describe "the passkey middleware" $
@@ -256,7 +222,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         createDirectoryIfMissing True (spConfig paths)
         unconfigured <- newAccessControlHandle paths unconfiguredPlan
         app <- harnessApp defaultHarness paths
-        -- AccessUnconfigured: default-deny with the documented error code.
         respU <- runApp (accessControlMiddleware (naHandle unconfigured) app)
           =<< getReq "/api/setup" []
         statusCode (responseStatus respU) `shouldBe` 403
@@ -264,15 +229,10 @@ spec = describe "Seal.Gateway.Setup API" $ do
           r <- runApp (accessControlMiddleware (naHandle unconfigured) app)
                  =<< postJson path [] "{}"
           statusCode (responseStatus r) `shouldBe` 403
-        -- AccessPasskey with no session: unauthenticated.
         passkey <- newAccessControlHandle paths passkeyPlan
         respP <- runApp (accessControlMiddleware (naHandle passkey) app)
           =<< getReq "/api/setup" []
         statusCode (responseStatus respP) `shouldBe` 401
-        -- ...and reachable once the middleware authorises the caller. (The base
-        -- branch admits a passkey session or the per-run service token; the
-        -- token is the one a headless test can mint without a WebAuthn
-        -- ceremony, and both land on the same decision.)
         respOK <- runApp (accessControlMiddleware (naHandle passkey) app)
           =<< getReq "/api/setup" [bearer (naServiceToken passkey)]
         statusCode (responseStatus respOK) `shouldBe` 200
@@ -303,21 +263,17 @@ spec = describe "Seal.Gateway.Setup API" $ do
         statusCode (responseStatus relative) `shouldBe` 400
         notJson <- post "not json"
         statusCode (responseStatus notJson) `shouldBe` 400
-        -- 409: another setup holds the lock.
         let lockPath = securityFilePath (hPaths h) <> ".lock"
         BS.writeFile lockPath ""
         inProgress <- post "{\"backend\":\"local\"}"
         statusCode (responseStatus inProgress) `shouldBe` 409
         removeIfExists lockPath
-        -- 422: the round-trip failed.
         withHarness defaultHarness { hcRoundTripFails = True } $ \h2 -> do
           r <- runApp (hApp h2) =<< postJson "/api/setup/vault" [] "{\"backend\":\"local\"}"
           statusCode (responseStatus r) `shouldBe` 422
-        -- 422: the plugin needs a TTY.
         withHarness defaultHarness { hcYubiNeedsTty = True } $ \h3 -> do
           r <- runApp (hApp h3) =<< postJson "/api/setup/vault" [] "{\"backend\":\"yubikey\"}"
           statusCode (responseStatus r) `shouldBe` 422
-        -- 500: the config write failed.
         withHarness defaultHarness { hcWriteFails = True } $ \h4 -> do
           r <- runApp (hApp h4) =<< postJson "/api/setup/vault" [] "{\"backend\":\"local\"}"
           statusCode (responseStatus r) `shouldBe` 500
@@ -371,7 +327,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         body `shouldSatisfy` contains ".seal/keys"
         body `shouldSatisfy` contains "--touch-policy always"
         body `shouldSatisfy` contains "--pin-policy once"
-        -- No key material, ever.
         body `shouldSatisfy` (not . contains "age1")
 
     it "the local backend end to end" $
@@ -385,9 +340,7 @@ spec = describe "Seal.Gateway.Setup API" $ do
             statusCode status `shouldBe` 201
             body `shouldSatisfy` contains "\"recipient\""
             body `shouldSatisfy` contains "\"key_type\":\"x25519\""
-            -- The identity path is never in a response.
             body `shouldSatisfy` (not . contains "identity")
-            -- ...and the wizard's vault step is now ready.
             (gStatus, _, gBody) <- runAppBody (hApp h) =<< getReq "/api/setup" []
             statusCode gStatus `shouldBe` 200
             gBody `shouldSatisfy` contains "\"ready\""
@@ -396,7 +349,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
   describe "POST /api/setup/local-execution" $ do
 
 #if defined(REMOTE_ONLY_UNTRUSTED)
-    -- A hardened build can only record "no local": allow=true is refused.
     it "200: records allow_localhost false with the marker" $
       withHarness defaultHarness $ \h -> do
         (status, _, body) <- runAppBody (hApp h)
@@ -419,9 +371,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
 #endif
 
 #if defined(REMOTE_ONLY_UNTRUSTED)
-    -- A hardened build has no local executor, so asking for local execution is
-    -- refused outright (belt-and-braces: enforceRemoteOnly refuses boot on
-    -- allow_localhost = true too).
     it "422 hardened_build: allow=true is refused in a hardened build" $
       withHarness defaultHarness $ \h -> do
         (status, _, body) <- runAppBody (hApp h)
@@ -430,8 +379,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         body `shouldSatisfy` contains "\"code\":\"hardened_build\""
 #endif
 
-    -- DoD 7: the running gateway sees the choice without a restart, so the
-    -- new-machine picker stops offering `local`.
     it "the machine list stops offering local in the same process" $
       withHarness defaultHarness $ \h -> do
         (_, _, listBefore) <- runAppBody (hApp h) =<< getReq "/api/machines" []
@@ -442,12 +389,8 @@ spec = describe "Seal.Gateway.Setup API" $ do
         (_, _, listAfter) <- runAppBody (hApp h) =<< getReq "/api/machines" []
         listAfter `shouldSatisfy` (not . contains "\"is_local\":true")
 
-    -- WU-3: turning local execution off with no default makes the reached
-    -- machine the default, in the same request — with no default and no
-    -- `local`, a new session would fail with MachineDefaultUnset.
     it "turning local off with no default names a reached machine the default" $
       withHarness defaultHarness $ \h -> do
-        -- One reached machine, no default.
         writeFile (machinesFilePath (hPaths h)) $ unlines
           [ "[machines.builder]"
           , "host = \"builder.example.com\""
@@ -507,7 +450,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         recordKeyIn h Nothing
         r2 <- runApp (hApp h) =<< postJson "/api/setup/vault/reopen" [] "{}"
         statusCode (responseStatus r2) `shouldBe` 409
-        -- Present but not decryptable by the recorded key.
         BS.writeFile (vaultFilePath (hPaths h)) "ciphertext-from-another-key"
         (status3, _, body3) <- runAppBody (hApp h)
           =<< postJson "/api/setup/vault/reopen" [] "{}"
@@ -537,7 +479,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         okBody `shouldSatisfy` hasBoolField "ok" True
         unknown <- runApp (hApp h) =<< postJson "/api/providers/nope/test" [] "{}"
         statusCode (responseStatus unknown) `shouldBe` 400
-        -- A provider failure is a 200 with ok:false, not an HTTP error.
         withHarness defaultHarness { hcResolverFails = True } $ \h2 -> do
           publishHandle h2
           (s2, _, b2) <- runAppBody (hApp h2)
@@ -629,8 +570,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         body `shouldSatisfy` contains "\"cause\":\"provider-unresolved\""
         body `shouldNotSatisfy` contains "provider refused"
 
-    -- The texts below are what the OpenAI-compatible client says for each
-    -- reply; only a cause code (and its fixed headline) may reach the page.
     forM_
       [ ("the endpoint rejected the API key (HTTP 401) \8212 re-enter it with /provider remove and /provider add for this provider.", "provider-key-rejected")
       , ("the provider is rate limiting this credential (HTTP 429) \8212 wait a moment and retry, or switch models with /model use.", "provider-rate-limited")
@@ -649,8 +588,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
             forM_ ["/provider", "/model", "RAW-BODY", "<html>", "HTTP"] $ \raw ->
               body `shouldNotSatisfy` contains raw
 
-    -- A test is a real call to the provider, so it tells the provider
-    -- health check what happened, just as a finished turn does.
     it "tells the provider health check when the test passed or failed" $ do
       let outcomes h = map (\case ProviderAnswered _ -> Nothing; ProviderFailedWith c _ -> Just c) <$> readIORef (hTested h)
       withHarness defaultHarness { hcAsksProvider = True } $ \h -> do
@@ -665,7 +602,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
           outcomes h `shouldReturn` [Just "provider-key-rejected"]
 
     it "tells the provider health check nothing when the test proved nothing" $ do
-      -- No provider was asked (a built-in list), or the vault was not open.
       withHarness defaultHarness $ \h -> do
         publishHandle h
         _ <- runApp (hApp h) =<< postJson "/api/providers/ollama/test" [] "{}"
@@ -691,14 +627,6 @@ spec = describe "Seal.Gateway.Setup API" $ do
         calls <- readIORef (hCalls h)
         map (modelText . snd) (reverse calls) `shouldBe` ["llama3.2", "llama3.2:70b"]
 
--- ---------------------------------------------------------------------------
--- Harness
--- ---------------------------------------------------------------------------
-
--- | One registered repository, for the cases that need the optional step to
--- report "set up". The smallest valid 'SourceRepo': the count is all the step
--- reads, so the other fields only have to decode. 'RepoId''s constructor is
--- exported, so a fixture needs no 'mkRepoId' unwrap and no partial function.
 oneRepo :: SourceRepo
 oneRepo = SourceRepo
   { srId = RepoId "e2e-readable"
@@ -722,11 +650,8 @@ data HarnessConfig = HarnessConfig
   , hcListed           :: Maybe [Text]
   , hcKeyCheck         :: KeyCheck
   , hcRepos            :: Either Text [SourceRepo]
-    -- ^ What the repo registry handle answers. 'Left' is an unreadable file.
   , hcSecurityUnreadable :: Bool
-    -- ^ The gateway's security config read answers 'Left' (fail-closed test).
   , hcRecordFails :: Bool
-    -- ^ The local-execution writer fails (the 500 test).
   }
 
 defaultHarness :: HarnessConfig
@@ -753,9 +678,7 @@ data Harness = Harness
   , hRef   :: IORef (Maybe VaultHandle)
   , hCalls :: IORef [(Text, ModelId)]
   , hTested :: IORef [ProviderOutcome]
-    -- ^ What the provider health check was told, newest first.
   , hSecRef :: IORef (Either Text SecurityConfig)
-    -- ^ The gateway's view of security.toml, as Serve owns it.
   }
 
 withHarness :: HarnessConfig -> (Harness -> IO a) -> IO a
@@ -869,7 +792,6 @@ harnessAppWith config paths ref calls tested secRef = do
         }
   pure (apiApp deps)
 
--- | Health checks over sources that report nothing.
 stubHealthDeps :: HealthDeps
 stubHealthDeps = HealthDeps
   { _healthDeps_sources = HealthSources
@@ -884,8 +806,6 @@ stubHealthDeps = HealthDeps
   , _healthDeps_providerTested = \_ -> pure ()
   }
 
--- | The provisioning deps the handlers see. Keygen and encryptor are seams;
--- the config writer is the production narrow writer.
 provisionDepsFor :: HarnessConfig -> SealPaths -> ProvisionDeps
 provisionDepsFor config paths
   | hcRealProvisioning config = defaultProvisionDeps paths
@@ -920,12 +840,9 @@ provisionDepsFor config paths
       , pdMoveAside = \_ -> pure (Left "not used in this test")
       }
 
--- | Publish a live handle so the provider-test handler finds an open vault.
 publishHandle :: Harness -> IO ()
 publishHandle h = makeFakeVault [] >>= \handle -> writeIORef (hRef h) (Just handle)
 
--- | Write a vault file the mock encryptor can open, so the reopen path has
--- something real to decrypt.
 writeMockVault :: Harness -> IO ()
 writeMockVault h = do
   handle <- openVault
@@ -934,7 +851,6 @@ writeMockVault h = do
   _ <- vhInit handle
   pure ()
 
--- | Record the vault key on disk, optionally with an unlock mode.
 recordKeyIn :: Harness -> Maybe Text -> IO ()
 recordKeyIn h unlockMode = do
   saveSecurityConfig (securityFilePath (hPaths h))
@@ -945,10 +861,6 @@ recordKeyIn h unlockMode = do
        , scVaultUnlock    = unlockMode
        })
     PreserveCredentials `shouldReturn` Right ()
-
--- ---------------------------------------------------------------------------
--- Access-control plans
--- ---------------------------------------------------------------------------
 
 unconfiguredPlan :: BootPlan
 unconfiguredPlan = BootPlan
@@ -986,10 +898,6 @@ credMap credId key64 = Map.singleton (b64 credId) CredentialFileConfig
 
 b64 :: ByteString -> Text
 b64 = TE.decodeUtf8 . B64Url.encodeUnpadded
-
--- ---------------------------------------------------------------------------
--- Requests
--- ---------------------------------------------------------------------------
 
 canonical :: Text
 canonical = "http://localhost:8080"
@@ -1029,7 +937,6 @@ postJson path hdrs body =
 postWith :: Text -> [Header] -> ByteString -> IO Request
 postWith path hdrs body = request methodPost path hdrs (Just body)
 
--- | A one-shot body request: the first read returns the bytes, the next EOF.
 request :: ByteString -> Text -> [Header] -> Maybe ByteString -> IO Request
 request mth path hdrs mbody = do
   used <- newIORef False
@@ -1069,14 +976,12 @@ runAppBody app req = do
 hasField :: Text -> BL.ByteString -> Bool
 hasField name = contains ("\"" <> name <> "\"")
 
--- | A provider whose model list fails with the given text.
 newtype ListFails = ListFails Text
 
 instance Provider ListFails where
   listModels (ListFails err) = pure (Left err)
   complete (ListFails err) _ = pure (Left err)
 
--- | A provider whose model list is a request to the provider.
 newtype AsksProvider = AsksProvider (IORef [CompletionResponse])
 
 instance Provider AsksProvider where
@@ -1084,8 +989,6 @@ instance Provider AsksProvider where
   complete (AsksProvider s) = complete (ScriptProvider s)
   modelListAsksProvider _ = True
 
--- | A provider with a fixed model list; the flag says whether reading it
--- asks the provider.
 data Lists = Lists !Bool ![ModelId] !KeyCheck
 
 instance Provider Lists where
@@ -1094,8 +997,6 @@ instance Provider Lists where
   modelListAsksProvider (Lists asks _ _) = asks
   checkKey (Lists _ _ check) = pure check
 
--- | A provider row's remembered model names, and whether it says when they
--- were fetched, from a @GET /api/providers/all@ body.
 listedOf :: Text -> BL.ByteString -> Maybe ([Text], Bool)
 listedOf name body = case A.decode body of
   Just (Array rows) -> case [ o | Object o <- foldr (:) [] rows, KeyMap.lookup "name" o == Just (String name) ] of
@@ -1107,7 +1008,6 @@ listedOf name body = case A.decode body of
     [] -> Nothing
   _ -> Nothing
 
--- | The @modelNames@ of a test response, when present.
 modelNamesOf :: BL.ByteString -> Maybe [Text]
 modelNamesOf body = case A.decode body of
   Just (Object o) -> case KeyMap.lookup "modelNames" o of
@@ -1121,9 +1021,6 @@ hasBoolField :: Text -> Bool -> BL.ByteString -> Bool
 hasBoolField name value =
   contains ("\"" <> name <> "\":" <> (if value then "true" else "false"))
 
--- | The @providers@ array of a @GET /api/setup@ body, as objects. Reading the
--- cards out lets a test assert PER CARD; a whole-body substring cannot tell
--- which card a flag belongs to.
 cardObjects :: Value -> [KeyMap.KeyMap Value]
 cardObjects v = case v of
   Object o -> case KeyMap.lookup "providers" o of
@@ -1153,10 +1050,6 @@ removeIfExists path = do
 modelText :: ModelId -> Text
 modelText (ModelId m) = m
 
--- ---------------------------------------------------------------------------
--- Shared fixtures
--- ---------------------------------------------------------------------------
-
 testAbortReg :: SessionAbortRegistry
 testAbortReg = unsafePerformIO newSessionAbortRegistry
 {-# NOINLINE testAbortReg #-}
@@ -1171,8 +1064,6 @@ fakeMeta =
        Nothing
        (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False
 
--- | The real writer, with the failure flag the harness config names: the same
--- shape Serve wires (the recorded check inside the writer's callback).
 recordLocalExecution
   :: HarnessConfig -> SealPaths -> IORef (Either Text SecurityConfig)
   -> Bool -> IO (Either Text (Either LocalExecutionRefusal Bool))
@@ -1193,7 +1084,6 @@ recordLocalExecution config paths secRef allow
             Left _ -> pure ()
           pure (Right (Right value))
 
--- | The answer a build can record: a hardened build refuses @true@.
 #if defined(REMOTE_ONLY_UNTRUSTED)
 firstBody :: ByteString
 firstBody = "{\"allow_localhost\": false}"
@@ -1202,9 +1092,5 @@ firstBody :: ByteString
 firstBody = "{\"allow_localhost\": true}"
 #endif
 
--- | A second, DIFFERENT answer for the 409 case. It is @false@ in BOTH builds:
--- a hardened build cannot even ask for @true@ (422 hardened_build precedes the
--- marker check), and in the default build the first call recorded @true@, so
--- @false@ is still a change the marker must refuse.
 secondBody :: ByteString
 secondBody = "{\"allow_localhost\": false}"

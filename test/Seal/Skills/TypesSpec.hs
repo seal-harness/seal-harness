@@ -14,11 +14,10 @@ import Seal.TestHelpers.Arbitrary ()
 sampleTime :: UTCTime
 sampleTime = UTCTime (fromGregorian 2026 7 5) (secondsToDiffTime 0)
 
--- | A known-good sample skill id, total construction via 'mkSkillId'.
 sampleSkillId :: SkillId
 sampleSkillId = case mkSkillId "s1" of
   Right sid -> sid
-  Left _    -> SkillId "fallback"  -- unreachable; "s1" always validates
+  Left _    -> SkillId "fallback"
 
 sampleSkill :: Skill
 sampleSkill = Skill

@@ -1,30 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The untrusted LOCAL executor (the 'EbLocal' arm of 'ExecBackend').
--- Behind the 'BackendExec' seam, the Untrusted opcode implementations
--- call 'lehExecShell'/'lehExecBin' on this handle. The real
--- implementation uses 'System.Process' (mirrors
--- 'Seal.Harness.Tmux.readTmuxNoInput': fixed argv, no shell interpreter
--- for the program path; @/bin/sh -c@ ONLY for 'SHELL_EXEC' with a validated
--- 'ShellCommand'). 'SafePath' cwd confinement: the cwd is the workspace
--- root; @..@/absolute rejected at the call site.
---
--- This module imports the 'LocalExecHandle' TYPE+CONSTRUCTOR from
--- 'Seal.Tools.Exec.Types' (Haskell requires them co-located) and provides
--- the smart constructor 'mkLocalExecHandle' that wires the real
--- 'System.Process'-backed IO actions.
---
--- = Process-group killing + bounded output (Task 3 + Task 4)
---
--- 'runFixedArgv' uses 'withManagedProcess' instead of 'withCreateProcess'.
--- 'withManagedProcess' spawns the child with @create_group = True@ (so the
--- child is in its own POSIX process group), and on cleanup kills the whole
--- group: SIGTERM → grace period → SIGKILL. This ensures that when the
--- dispatch wrapper ('Seal.Tools.Exec.Timeout.runWithTimeoutAbortRetry')
--- cancels the Haskell worker thread (via 'async'\'s 'cancel'), the bracket
--- cleanup runs and kills the OS process group — no orphans. The zombie reap
--- is bounded (a non-blocking 'getProcessExitCode' poll with a 1s deadline)
--- so cleanup never hangs. Output capture is bounded via 'readBounded'
--- (default 50KB) with a truncation marker.
 module Seal.Tools.Exec.Local
   ( mkLocalExecHandle
   , LocalExecHandle (..)
@@ -48,16 +22,9 @@ import Seal.Tools.Exec.Types
 import Seal.Tools.Exec.Proc
   ( killProcessGroup, readBoundedMaybe, readBoundedBytesMaybe, withManagedProcess )
 
--- | The default bounded-output cap (50KB). Matches
--- 'Seal.Tools.Timeout.ttcMaxOutputBytes'.
 defaultMaxOutputBytes :: Int
 defaultMaxOutputBytes = 50_000
 
--- ('defaultKillGraceMicros' lives in "Seal.Tools.Exec.Proc" with the
--- process-group helpers it belongs to.)
-
--- | The real 'LocalExecHandle': wires 'System.Process' behind the two IO
--- actions. The 'WorkspaceRoot' anchors cwd confinement for the shell exec.
 mkLocalExecHandle :: WorkspaceRoot -> LocalExecHandle
 mkLocalExecHandle wsRoot = LocalExecHandle
   { lehExecShell = \cmd mCwd -> do
@@ -82,30 +49,12 @@ mkLocalExecHandle wsRoot = LocalExecHandle
                Right sp  -> runProgram argv (Just (getSafePath sp))
   }
 
--- | Run a shell command via @/bin/sh -c@. The shell itself always launches
--- (it's at a fixed path), so a non-zero exit — including 127 ("command not
--- found" inside the shell) — is a normal command failure, returned via
--- 'Right' with the output + exit code annotation. Only an IOError (the shell
--- binary itself couldn't launch) becomes 'Left ExecNotImplemented'.
 runShell :: [String] -> Maybe String -> IO (Either ExecError Text)
 runShell = runFixedArgv False
 
--- | Run a named binary (resolved on PATH or by path). A 127 exit
--- here means the binary itself is not on PATH, so it's mapped to
--- 'Left ExecNotImplemented' (the executor is not available). Other non-zero
--- exits are normal failures, returned via 'Right' with the output + exit code.
 runProgram :: [String] -> Maybe String -> IO (Either ExecError Text)
 runProgram = runFixedArgv True
 
--- | Run a fixed-argv program, capturing stdout and stderr as Text. An optional
--- cwd (already 'SafePath'-validated). When @treat127AsMissing@ is True, a 127
--- exit is mapped to 'Left ExecNotImplemented' (the binary is not on PATH).
--- Otherwise (shell mode), 127 is a normal command-not-found failure, returned
--- via 'Right' with the exit code annotation. Any IOError becomes 'Left
--- ExecNotImplemented'.
---
--- Uses 'withManagedProcess' (process-group spawning + kill-on-cleanup) and
--- 'readBounded' (bounded output capture, default 50KB).
 runFixedArgv :: Bool -> [String] -> Maybe String -> IO (Either ExecError Text)
 runFixedArgv treat127AsMissing argv mCwd = do
   let (program, args) = case argv of
@@ -116,25 +65,15 @@ runFixedArgv treat127AsMissing argv mCwd = do
              , cwd = mCwd
              , create_group = True
              }
-      -- ^ @create_group = True@ puts the child in its own POSIX process
-      -- group so 'withManagedProcess' can kill the whole group on cleanup
-      -- (SIGTERM → grace → SIGKILL). This prevents orphans when the
-      -- dispatch wrapper cancels the Haskell worker thread.
   res <- try @IOError
          (withManagedProcess cp $ \ph _mIn mOut mErr -> do
-            -- Both streams are CreatePipe here, so the handles are always
-            -- present; the Maybe shape exists for the capture path's
-            -- caller-supplied combined stream.
             out <- readBoundedMaybe mOut defaultMaxOutputBytes
             err <- readBoundedMaybe mErr defaultMaxOutputBytes
             ec  <- waitForProcess ph
             pure (ec, out, err))
   case res of
-    Left _ioErr                     -> pure (Left ExecNotImplemented)  -- binary missing/launch fail
+    Left _ioErr                     -> pure (Left ExecNotImplemented)
     Right (ExitSuccess, out, _)     -> pure (Right out)
     Right (ExitFailure 127, _, _)
-      | treat127AsMissing            -> pure (Left ExecNotImplemented)  -- binary not on PATH
+      | treat127AsMissing            -> pure (Left ExecNotImplemented)
     Right (ExitFailure n, out, err)  -> pure (Right (formatExitResult n out err))
-
--- | Subprocess primitives — re-exported from "Seal.Tools.Exec.Proc".
---

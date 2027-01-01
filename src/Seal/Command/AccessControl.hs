@@ -1,16 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | @seal access-control@ — the human-driven admin path for the passkey
--- settings in @~\/.seal\/security.toml@.
---
--- This is the terminal escape hatch: @reset@ removes the @[access_control]@
--- table so an operator who lost their only passkey can get back to the setup
--- screen, and @enroll@ mints the one-time authority that adds a new one. It is
--- a CLI command, never an opcode — nothing an agent can invoke reaches
--- @~\/.seal@.
---
--- Every action returns an 'ExitCode' instead of exiting: @exitWith@ stays at
--- the @AppMain.hs@ call site, so @0@ (ok) / @1@ (refusal) / @2@ (usage) are
--- assertable in-process.
 module Seal.Command.AccessControl
   ( runAccessControl
   , runAccessControlWith
@@ -79,26 +67,15 @@ import Seal.Security.TlsCert (generatedCertificateTrustHint)
 import Seal.Types.Command
   ( AccessControlAction (..), ConfigureOptions (..), EnrollOptions (..) )
 
--- | Entry point for @seal access-control@.
 runAccessControl :: AccessControlAction -> IO ExitCode
 runAccessControl action = do
   paths <- getSealPaths
-  -- Scaffold the two config files on first use, exactly as `serve` and `tui` do.
-  -- This is not decorative here: `disable`, `reset` and `migrate-credentials`
-  -- write security.toml, and 'Seal.Config.Security.saveSecurityConfig' creates it
-  -- when absent — so without this a fresh install that runs one of those first
-  -- would keep a comment-free file and never see the template.
   (created, warnings) <- ensureConfigTemplates paths
   forM_ created $ \fp ->
     hPutStrLn stderr ("[seal] wrote a documented config template at " <> fp)
   forM_ warnings $ \w -> hPutStrLn stderr ("[seal] " <> T.unpack w)
   runAccessControlWith paths action
 
--- | 'runAccessControl' against an explicit 'SealPaths'.
---
--- Split out so tests can point the command at a temporary home without
--- mutating @SEAL_HOME@ for the whole process (which every other test in the
--- suite shares).
 runAccessControlWith :: SealPaths -> AccessControlAction -> IO ExitCode
 runAccessControlWith paths action = case action of
   AcStatus                   -> status paths
@@ -108,11 +85,6 @@ runAccessControlWith paths action = case action of
   AcReset                    -> reset paths
   AcMigrateCredentials force -> migrate paths force
 
--- | Say why, on stderr, and report a refusal.
---
--- stdout carries data (the status report, the enrollment token); stderr carries
--- reasons. Keeping them apart is what lets an operator do
--- @seal access-control enroll >token.txt@ and still see what happened.
 refuse :: T.Text -> IO ExitCode
 refuse message = hPutStrLn stderr (T.unpack message) >> pure (ExitFailure 1)
 
@@ -122,10 +94,6 @@ refuse message = hPutStrLn stderr (T.unpack message) >> pure (ExitFailure 1)
 usage :: T.Text -> IO ExitCode
 usage message = hPutStrLn stderr (T.unpack message) >> pure (ExitFailure 2)
 
--- | Refuse to touch the store while a daemon owns this @SEAL_HOME@.
---
--- The probe is the kernel lock, not a pid file: a daemon that crashed leaves no
--- false refusal behind (design §12).
 requireDaemonStopped :: SealPaths -> T.Text -> IO (Either T.Text ())
 requireDaemonStopped paths action = do
   running <- daemonHoldsLock (serveLockPath paths)
@@ -134,8 +102,6 @@ requireDaemonStopped paths action = do
                 <> "  Stop it first — it has the credential store and state files open.")
     else Right ()
 
--- | Print the current mode, the resolved origin/rpId and the enrolled
--- credentials (labels and counters — never key material).
 status :: SealPaths -> IO ExitCode
 status paths = do
   gwCfg <- gatewayConfig paths
@@ -179,11 +145,6 @@ status paths = do
         <> "  " <> (if Just (credRpId cred) == rpId then "usable" else "not usable here")
         <> "  sign_count=" <> T.pack (show (credSignCount cred)))
 
--- | @enroll@: mint the one-time authority that adds a credential.
---
--- stdout carries the token (and nothing else), stderr carries the hints, so
--- @seal access-control enroll > token.txt@ works and still tells the operator
--- what to do with it.
 enroll :: SealPaths -> EnrollOptions -> IO ExitCode
 enroll paths opts
   | eoCancel opts, eoNoToken opts || eoForce opts || isJust (eoTtl opts) =
@@ -212,16 +173,9 @@ enroll paths opts
                     mOrigin <- resolvedOrigin paths
                     announce paths mOrigin result
 
--- | @--no-token@ is authority with no secret, so it is confined to the
--- bootstrap state (design §7.1, §12): a loopback bind, a loopback resolved
--- origin, and nothing enrolled. There is no override — a window on a reachable
--- gateway is anyone's enrollment.
 windowAllowed :: SealPaths -> GrantSource -> IO (Either T.Text ())
 windowAllowed _ CliToken = pure (Right ())
 windowAllowed _ Assertion = pure (Right ())
--- A browser-minted grant is created by the gateway, never by this command, so
--- reaching here would be a bug. Refuse rather than wave it through: the
--- window preflight is what keeps authority-without-a-secret off a reachable port.
 windowAllowed _ UiToken = pure (Left "ui_token grants are minted by the gateway, not by `seal access-control enroll`.")
 windowAllowed paths CliWindow = do
   gwCfg <- gatewayConfig paths
@@ -245,10 +199,6 @@ windowAllowed paths CliWindow = do
         <> "  nothing is enrolled and the gateway is reachable from this machine\n"
         <> "  alone. Mint a token instead: `seal access-control enroll`."
 
--- | Print the minted grant: token on stdout, everything else on stderr.
---
--- @mOrigin@ is the origin the gateway would verify, so the printed link opens
--- the right address. It is 'Nothing' when no origin resolved.
 announce :: SealPaths -> Maybe Text -> MintedGrant -> IO ExitCode
 announce paths mOrigin minted = do
   now <- getCurrentTime
@@ -259,10 +209,6 @@ announce paths mOrigin minted = do
   interactive <- hIsTerminalDevice stderr
   case mgToken minted of
     Just token -> do
-      -- stdout is a machine contract: line 1 is the token and nothing else,
-      -- so `seal access-control enroll | head -1` is exactly the secret.
-      -- Line 2 is the ready-made link, so a tool driving enrollment on the
-      -- operator's behalf never has to reimplement the composition.
       TIO.putStrLn token
       forM_ (enrollUrlFor mOrigin token) TIO.putStrLn
       unless interactive $ do
@@ -271,8 +217,6 @@ announce paths mOrigin minted = do
                             <> enrollmentTokenPath paths <> " (mode 0600), because "
                             <> "stderr is not a terminal.")
     Nothing ->
-      -- A CliWindow presents no secret, so there is nothing a link could
-      -- carry. Saying so keeps line 1 non-empty and self-describing.
       TIO.putStrLn "No token: this is a loopback enrollment window (5 minutes)."
   hPutStrLn stderr (T.unpack (summary now (mgGrant minted)))
   pure ExitSuccess
@@ -329,7 +273,6 @@ disable paths True = do
           TIO.putStrLn "  Credentials are kept. `seal access-control enroll` turns it back on."
           pure ExitSuccess
 
--- | Move credentials out of @security.toml@ and into @credentials.toml@.
 migrate :: SealPaths -> Bool -> IO ExitCode
 migrate paths force = do
   stopped <- requireDaemonStopped paths "migrate credentials"
@@ -353,13 +296,6 @@ migrateWith paths force = do
       TIO.putStrLn "  Restart `seal serve` to pick up the new store."
       pure ExitSuccess
 
--- | Remove the @[access_control]@ table, returning the gateway to the setup
--- screen.
---
--- 'DropCredentials' is correct here and nowhere else on this path: @reset@ is
--- CLI-only and @--yes@ is mandatory, so a human decided to destroy the
--- credential tables rather than be blocked by them. Every other writer keeps
--- 'PreserveCredentials' and is refused instead.
 reset :: SealPaths -> IO ExitCode
 reset paths = do
   stopped <- requireDaemonStopped paths "reset access control"
@@ -379,28 +315,16 @@ resetWith paths = do
       TIO.putStrLn "  To target a hostname other than localhost, run"
       TIO.putStrLn "  `seal access-control configure --origin https://HOST --rp-id HOST`"
       TIO.putStrLn "  before restarting, then open the web UI to enroll a new passkey."
-      -- `reset` is the lost-every-device escape hatch, so it also destroys what
-      -- would otherwise be left half-configured: the store, the outstanding
-      -- grant and its token. The [access_control] section is already gone, so a
-      -- crash from here leaves the loud `unconfigured` state, not a locked-out
-      -- one.
       cancelGrant paths
       removeStoreFile paths
       pure ExitSuccess
 
--- | Delete @credentials.toml@ if it exists. Only @reset --yes@ may do this.
 removeStoreFile :: SealPaths -> IO ()
 removeStoreFile paths = do
   let path = credentialsFilePath paths
   exists <- doesFileExist path
   when exists (removeFile path)
 
--- ---------------------------------------------------------------------------
--- configure: first-run gateway coordinates
--- ---------------------------------------------------------------------------
-
--- | Where @configure@ writes its operator-facing output. The seam exists so
--- tests can capture stdout/stderr without redirecting the process.
 data Outputs = Outputs
   { outLine :: !(Text -> IO ())
   , errLine :: !(Text -> IO ())
@@ -409,8 +333,6 @@ data Outputs = Outputs
 defaultOutputs :: Outputs
 defaultOutputs = Outputs TIO.putStrLn (hPutStrLn stderr . T.unpack)
 
--- | A configure failure. The constructor decides the exit code: malformed
--- flags are usage (2), a state/environment refusal is 1.
 data ConfigureError
   = ConfigureUsage !Text
   | ConfigureRefusal !Text
@@ -426,17 +348,12 @@ configureMessage = \case
   ConfigureUsage m   -> m
   ConfigureRefusal m -> m
 
--- | The validated result: the document to write and the origin/rp_id it
--- resolves to.
 data PlannedConfigure = PlannedConfigure
   { plConfig :: !SecurityConfig
   , plOrigin :: !(Maybe Text)
   , plRpId   :: !(Maybe Text)
   } deriving stock (Eq, Show)
 
--- | Persist the gateway coordinates. Acquires the serve lock so it cannot race
--- a running daemon; a concurrent @tui@/@vault setup@ writer can still race the
--- later write (accepted residual risk, see the plan).
 configureWith
   :: Outputs
   -> (Text -> IO Bool)
@@ -499,11 +416,6 @@ report :: Outputs -> ConfigureError -> IO ExitCode
 report out problem = errLine out (configureMessage problem)
                        >> pure (configureExit problem)
 
--- | Refuse when @config.toml@ still carries pre-split security fields. Running
--- @configure@ then would create a @security.toml@ that makes the next boot's
--- migration take the "security.toml wins" branch and drop the un-migrated
--- vault/execution settings, so we send the operator through one migration boot
--- first instead.
 legacyConfigProblem :: SealPaths -> IO (Maybe ConfigureError)
 legacyConfigProblem paths = do
   let path = configFilePath paths
@@ -579,8 +491,6 @@ printHints out paths plan = do
   errLine out "next: run `seal serve`, then `seal access-control status`."
   errLine out "      Enroll through the origin clients use; changing it later orphans passkeys."
 
--- | Pure planning and validation. No I/O, no filesystem; the handler supplies
--- credentials and runs the resolver/certificate checks.
 planConfigure
   :: SecurityConfig
   -> CredentialsPresence
@@ -832,8 +742,6 @@ emptyAccess = AccessControlFileConfig
   , acfcOrigin = Nothing
   , acfcRpId = Nothing
   }
-
--- ---------------------------------------------------------------------------
 
 gatewayConfig :: SealPaths -> IO GatewayConfig
 gatewayConfig paths = do

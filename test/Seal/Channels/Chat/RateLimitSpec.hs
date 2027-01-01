@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.RateLimit' — the pure rate-limiting
--- functions for streaming text edits.
 module Seal.Channels.Chat.RateLimitSpec (spec) where
 
 import Data.Text (Text)
@@ -18,14 +16,12 @@ import Seal.Channels.Chat.RateLimit
   , stripCursor
   )
 
--- | Arbitrary Text generator that avoids the cursor character.
 genSafeText :: Gen Text
 genSafeText = T.pack <$> listOf1 (elements ['a' .. 'z'])
 
 spec :: Spec
 spec = do
   let cfg = defaultStreamProgressConfig
-      -- spcBufferThreshold = 80, spcEditIntervalMs = 1500
       t0 = read "2024-01-01 00:00:00 UTC" :: UTCTime
 
   describe "shouldEdit" $ do

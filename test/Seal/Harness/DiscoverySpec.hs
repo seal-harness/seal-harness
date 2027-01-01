@@ -12,14 +12,12 @@ import Seal.Harness.Tmux (TmuxRunner (..))
 spec :: Spec
 spec = describe "Seal.Harness.Discovery" $ do
   it "scanDiscoverableIO parses list-windows output, filters managed" $ do
-    -- list-windows -F "#{window_id}:#{window_name}" output.
-    -- Managed harness windows are named "seal-<uuid>"; those are filtered.
     let scripted = "@1:seal-abc-uuid\n@2:claude-code\n@3:bash\n"
     (runner, _) <- mkFakeRunner scripted
     r <- scanDiscoverableIO runner
     case r of
       Right ws -> do
-        length ws `shouldBe` 2  -- @2:claude-code + @3:bash; @1:seal- filtered
+        length ws `shouldBe` 2
         dwTmuxCoord (headSafe ws) `shouldBe` "@2"
         dwFlavourHint (headSafe ws) `shouldBe` Just "claude-code"
         dwTmuxCoord (second ws) `shouldBe` "@3"
@@ -39,7 +37,6 @@ spec = describe "Seal.Harness.Discovery" $ do
     r <- scanDiscoverableIO runner
     r `shouldBe` Left HeTmuxMissing
 
--- | A fake TmuxRunner scripting a single stdout reply.
 mkFakeRunner :: Text -> IO (TmuxRunner, IO [[String]])
 mkFakeRunner scripted = do
   argsRef <- newIORef []

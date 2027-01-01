@@ -14,7 +14,6 @@ import Seal.Command.Help (renderHelpIndex)
 import Seal.Command.Parse (ParseOutcome (..), parseSlash)
 import Seal.Command.Spec (CommandAction (..), mkRegistry)
 
--- | A recording ChannelCaps.
 recordingCaps :: IO (IORef [Text], ChannelCaps)
 recordingCaps = do
   ref <- newIORef []
@@ -22,12 +21,9 @@ recordingCaps = do
     { ccSend = \t -> modifyIORef' ref (t :)
     , ccPrompt = \_ -> pure ""
     , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
     })
 
--- | A BgRunner that records the prompt it was given (no real turn). Used to
--- verify the /bg action delegates the prompt to the channel-supplied runner
--- without running a provider.
 recordingRunner :: IO (IORef [Text], BgRunner)
 recordingRunner = do
   ref <- newIORef []
@@ -59,7 +55,6 @@ spec = describe "Seal.Command.Background" $ do
           void (runCommandAction act caps)
           sent <- readIORef ref
           sent `shouldBe` ["tell me a joke"]
-          -- the caps were not used to send (the runner owns delivery)
           capsSent <- readIORef capsRef
           capsSent `shouldBe` []
         other -> expectationFailure ("expected ParsedAction, got: " <> showPO other)
@@ -106,7 +101,6 @@ spec = describe "Seal.Command.Background" $ do
       sent <- readIORef ref
       sent `shouldBe` ["usage: /bg <prompt>"]
 
--- | Render a ParseOutcome for error messages (no Show instance).
 showPO :: ParseOutcome -> String
 showPO (ParsedAction _)    = "ParsedAction"
 showPO (ParseHelp Nothing) = "ParseHelp Nothing"

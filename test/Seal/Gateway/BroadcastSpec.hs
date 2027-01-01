@@ -46,8 +46,6 @@ import Seal.Gateway.StreamBroker
 mkSid :: Text -> SessionId
 mkSid t = case mkSessionId t of Right s -> s; Left _ -> error "bad sid"
 
--- | Seal paths rooted in a temp dir, so the snapshot builder's session
--- scans read an empty tree instead of the operator's real state.
 tmpPaths :: FilePath -> SealPaths
 tmpPaths root = SealPaths
   { spHome = root
@@ -57,7 +55,6 @@ tmpPaths root = SealPaths
   , spCache = root <> "/cache"
   }
 
--- | The session ids a @lists@ frame names as bound to a tab, in tab order.
 listsTabSids :: BrokerEvent -> Maybe [Text]
 listsTabSids (BeListsSnapshot payload) =
   case payload of
@@ -72,18 +69,15 @@ listsTabSids (BeListsSnapshot payload) =
     boundSid _ = Nothing
 listsTabSids _ = Nothing
 
--- | Every @lists@ frame's bound session ids, oldest first.
 listsAt :: [BrokerEvent] -> [[Text]]
 listsAt = foldr (\e acc -> maybe acc (: acc) (listsTabSids e)) []
 
--- | Subscribe with a no-op close action and collect events into an IORef.
 collectEvents :: StreamBroker -> SessionId -> IO (TVar SessionId, IORef [BrokerEvent])
 collectEvents broker sid = do
   ref <- newIORef ([] :: [BrokerEvent])
   tv <- subscribe broker sid (\e -> modifyIORef' ref (e :)) (pure ())
   pure (tv, ref)
 
--- | Extract the kind string from a BeActivity event payload.
 activityKind :: BrokerEvent -> Maybe Text
 activityKind (BeActivity _ payload) =
   case payload of
@@ -93,17 +87,14 @@ activityKind (BeActivity _ payload) =
     _ -> Nothing
 activityKind _ = Nothing
 
--- | The session id a BeActivity event is keyed on.
 eventSession :: BrokerEvent -> Maybe SessionId
 eventSession (BeActivity sid _) = Just sid
 eventSession _ = Nothing
 
--- | The keys of an object payload, sorted.
 keysOf :: A.Value -> [T.Text]
 keysOf (A.Object o) = sort (map Key.toText (KM.keys o))
 keysOf _ = []
 
--- | Extract the tool name from a BeActivity tool-call event payload.
 activityToolName :: BrokerEvent -> Maybe Text
 activityToolName (BeActivity _ payload) =
   case payload of
@@ -113,7 +104,6 @@ activityToolName (BeActivity _ payload) =
     _ -> Nothing
 activityToolName _ = Nothing
 
--- | Extract the tool input from a BeActivity tool-call event payload.
 activityToolInput :: BrokerEvent -> Maybe Text
 activityToolInput (BeActivity _ payload) =
   case payload of
@@ -123,7 +113,6 @@ activityToolInput (BeActivity _ payload) =
     _ -> Nothing
 activityToolInput _ = Nothing
 
--- | Extract the status string from a BeActivity harness-status event.
 harnessStatusVal :: BrokerEvent -> Maybe Text
 harnessStatusVal (BeActivity _ payload) =
   case payload of
@@ -133,17 +122,13 @@ harnessStatusVal (BeActivity _ payload) =
     _ -> Nothing
 harnessStatusVal _ = Nothing
 
--- | Check whether any collected event carries the given harness status.
 hasStatus :: Text -> [BrokerEvent] -> Bool
 hasStatus expected = any (\e -> harnessStatusVal e == Just expected)
 
--- | Poll an IORef until the predicate holds, or timeout after the given
--- number of microseconds (retrying every 10ms). Avoids flaky timing-based
--- assertions on loaded CI runners.
 waitFor :: Int -> IO a -> (a -> Bool) -> IO Bool
 waitFor totalWaitUs readAction predicate = go totalWaitUs
   where
-    stepUs = 10000  -- 10ms per poll
+    stepUs = 10000
     go remaining
       | remaining <= 0 = pure False
       | otherwise = do
@@ -286,7 +271,7 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       case toolEvents of
         (e : _) -> case activityToolInput e of
           Just inp -> do
-            T.length inp `shouldBe` 123  -- 120 + "..."
+            T.length inp `shouldBe` 123
             "..." `T.isSuffixOf` inp `shouldBe` True
           Nothing -> fail "expected tool input"
         [] -> fail "expected at least one tool-call event"
@@ -294,7 +279,6 @@ spec = describe "Seal.Gateway.Broadcast" $ do
     it "is a no-op when broker is Nothing" $ do
       let sid = mkSid "tool4"
           secretOps = Set.empty :: Set OpName
-      -- Should not throw; just a no-op.
       broadcastToolCall Nothing sid (OpName "SHELL_EXEC") "ls" secretOps
 
   describe "wrapCapsForAskStatus" $ do
@@ -303,10 +287,6 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       broker <- newStreamBroker 10
       let sid = mkSid "s1"
       (_, ref) <- collectEvents broker sid
-      -- An MVar to control when the inner ccPrompt unblocks: the wrapped
-      -- prompt calls the inner prompt, which blocks on the MVar until the
-      -- test fills it. This lets us observe the idle broadcast BEFORE the
-      -- answer arrives.
       unblockMVar <- newEmptyMVar
       let innerCaps = def
             { ccPrompt = \_AskPrompt -> do
@@ -314,26 +294,19 @@ spec = describe "Seal.Gateway.Broadcast" $ do
                 pure "the answer"
             }
           wrapped = wrapCapsForAskStatus (Just broker) sid innerCaps
-      -- Fork the wrapped ccPrompt so we can observe events before + after
       resultMVar <- newEmptyMVar
       _ <- forkIO $ do
         ans <- ccPrompt wrapped (AskPrompt "what?" [] AkAskHuman)
         putMVar resultMVar ans
-      -- Wait for the idle broadcast to fire (poll up to 5 seconds to
-      -- avoid flakiness on loaded CI runners).
       idleSeen <- waitFor 5000000 (readIORef ref) (hasStatus "idle")
       idleSeen `shouldBe` True
-      -- The session should NOT be in the thinking set (it's idle now)
       thinkingBefore <- thinkingSessions broker
       Set.notMember sid thinkingBefore `shouldBe` True
-      -- Now "the human answers" — unblock the inner prompt
       putMVar unblockMVar ()
       ans <- takeMVar resultMVar
       ans `shouldBe` "the answer"
-      -- After ccPrompt returns, the thinking broadcast should have fired
       eventsAfter <- readIORef ref
       hasStatus "thinking" eventsAfter `shouldBe` True
-      -- The session should be back in the thinking set
       thinkingAfter <- thinkingSessions broker
       Set.member sid thinkingAfter `shouldBe` True
 
@@ -359,18 +332,14 @@ spec = describe "Seal.Gateway.Broadcast" $ do
             , ccShowHuman = \t -> modifyIORef' sendRef (("SHOW:" <> t) :)
             }
           wrapped = wrapCapsForAskStatus (Just broker) sid innerCaps
-      -- ccSend works
       ccSend wrapped "hi"
       sends <- readIORef sendRef
       "hi" `elem` sends `shouldBe` True
-      -- ccShowHuman works
       ccShowHuman wrapped "msg"
       sends2 <- readIORef sendRef
       "SHOW:msg" `elem` sends2 `shouldBe` True
-      -- ccPromptSecret works
       secret <- ccPromptSecret wrapped "prompt"
       secret `shouldBe` "secret"
-      -- ccStreaming preserved
       ccStreaming wrapped `shouldBe` False
 
     it "is a no-op when broker is Nothing (no broadcast, passthrough)" $ do
@@ -388,9 +357,6 @@ spec = describe "Seal.Gateway.Broadcast" $ do
             { ccPrompt = \_AskPrompt -> error "boom"
             }
           wrapped = wrapCapsForAskStatus (Just broker) sid innerCaps
-      -- The exception should propagate (the wrapper doesn't swallow it),
-      -- but the thinking broadcast should still fire so the session is
-      -- not stuck in idle after the error.
       _ <- ccPrompt wrapped (AskPrompt "q?" [] AkAskHuman)
         `catch` \(_e :: SomeException) -> pure "caught"
       events <- readIORef ref
@@ -398,10 +364,6 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       hasStatus "thinking" events `shouldBe` True
 
   describe "ensureTabAndAnnounce" $ do
-    -- A handoff (AGENT_MANAGE action=handoff) inserts a tab for the new
-    -- top-level session but used to announce nothing, so an open page kept
-    -- the session invisible until some unrelated state change happened to
-    -- broadcast a `lists` frame. These pin the announce.
 
     it "tells every connection about the new tab, with the session it binds" $
       withSystemTempDirectory "seal-tab-announce" $ \tmp -> do
@@ -430,7 +392,6 @@ spec = describe "Seal.Gateway.Broadcast" $ do
         tabsH <- newTabsHandle
         let sid = mkSid "s-dup"
         ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
-        -- Drop the first frame so only a second announce could be seen.
         _ <- waitFor 5000000 (readIORef ref) (not . null)
         modifyIORef' ref (const [])
         ensureTabAndAnnounce (Just broker) (tmpPaths tmp) tabsH KindAi sid
@@ -460,15 +421,8 @@ spec = describe "Seal.Gateway.Broadcast" $ do
         length (tlTabs tl) `shouldBe` 1
         map tKind (tlTabs tl) `shouldBe` [KindAi]
 
--- ---------------------------------------------------------------------------
--- Sub-agent frames
--- ---------------------------------------------------------------------------
-
   describe "broadcastSubagentChanged / broadcastSubagentSettled" $ do
     it "sends a subagent-changed frame keyed on the CHILD, to a parent-focused subscriber" $ do
-      -- The property the panel depends on: a person watching session A must
-      -- receive a frame about A's child. 'BeActivity' is the one frame the
-      -- broker does not filter by focus, so this is the frame these use.
       broker <- newStreamBroker 10
       let parent = mkSid "parent-1"
           childSid = mkSid "child-1"
@@ -477,7 +431,6 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       threadDelay 100000
       events <- readIORef ref
       map activityKind events `shouldBe` [Just "subagent-changed"]
-      -- And the envelope names the CHILD, not the subscriber's focus.
       map eventSession events `shouldBe` [Just childSid]
 
     it "sends a subagent-settled frame, distinguishable from the spawn frame" $ do
@@ -497,8 +450,6 @@ spec = describe "Seal.Gateway.Broadcast" $ do
       True `shouldBe` True
 
     it "carries no state, only the kind" $ do
-      -- A frame that carried the state would be a second source of truth for
-      -- it; the record is the one that survives a restart. The client re-reads.
       broker <- newStreamBroker 10
       let parent = mkSid "parent-4"
       (_, ref) <- collectEvents broker parent

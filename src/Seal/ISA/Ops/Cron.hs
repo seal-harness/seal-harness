@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The CRON_MANAGE opcode: action-based interface for managing cron jobs.
--- Audited trust level — cron job definitions are persistent, cross-session
--- state.
 module Seal.ISA.Ops.Cron
   ( cronManageOp
   , CronFireDelegate

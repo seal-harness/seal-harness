@@ -45,27 +45,12 @@ import Katip
 import qualified Katip as K
 import Katip.Monadic (logFM)
 
--- | The shared logger handle. Built once at startup, threaded through
--- 'ChannelDeps', 'SendDeps', and 'Env'. Carries its own 'LogEnv' + context
--- + namespace so 'logIO' can emit from 'IO' without a monad stack.
 data SealLogger = SealLogger
   { slLogEnv    :: LogEnv
   , slContext   :: LogContexts
   , slNamespace :: Namespace
   }
 
--- | Bracket the logger's lifetime. Creates the stderr scribe at the given
--- severity level, and optionally a file scribe that mirrors all console
--- output to a log file (e.g. @seal.log@ in the project directory). Runs the
--- action, closes both scribes on exit. Used at the startup site in
--- 'Seal.AppMain.dispatch' (which serves all commands: serve, tui, etc.).
---
--- The file scribe uses 'K.ColorLog False' (no ANSI escape codes) so the log file
--- is plain text and greppable. The file is opened in 'AppendMode' so
--- restarts don't clobber previous logs. If the file cannot be opened
--- (permissions, disk full), a warning is printed to stderr and the logger
--- proceeds with stderr-only output (best-effort — file logging is a
--- diagnostic aid, never a hard requirement).
 withSealLogger :: Text -> Maybe FilePath -> (SealLogger -> IO a) -> IO a
 withSealLogger logLevel mLogFile = bracket makeLogEnv' closeLogEnv'
   where
@@ -95,8 +80,6 @@ withSealLogger logLevel mLogFile = bracket makeLogEnv' closeLogEnv'
         }
     closeLogEnv' logger = void (closeScribes (slLogEnv logger))
 
--- | Build a logger with a custom scribe (for tests that capture log output).
--- The scribe is registered with the given permit severity.
 newSealLoggerWithScribe :: Scribe -> Severity -> IO SealLogger
 newSealLoggerWithScribe scribe _sev = do
   le <- registerScribe "capture" scribe defaultScribeSettings
@@ -107,12 +90,9 @@ newSealLoggerWithScribe scribe _sev = do
     , slNamespace = "seal-harness"
     }
 
--- | Close the logger's scribes (for non-bracket construction).
 closeSealLogger :: SealLogger -> IO ()
 closeSealLogger logger = void (closeScribes (slLogEnv logger))
 
--- | A logger with a no-op scribe (for tests that don't assert log output).
--- Uses a scribe that accepts all items but does nothing with them.
 testSealLogger :: IO SealLogger
 testSealLogger = do
   let noopScribe = Scribe
@@ -133,17 +113,10 @@ logIO logger sev msg =
     (slNamespace logger) (logFM sev (escapeNewlines msg))
   `catch` \(_ :: SomeException) -> pure ()
 
--- | Refine the logger with additional structured context. Returns a new
--- 'SealLogger' whose 'slContext' is the merge
--- @slContext <> liftPayload item@. This is how 'ChannelContext' is
--- attached: the turn code calls @withChannelContext logger ctx@ once, then
--- threads the refined logger through all subsequent 'logIO' calls.
 withChannelContext :: K.LogItem a => SealLogger -> a -> SealLogger
 withChannelContext logger item =
   logger { slContext = slContext logger <> liftPayload item }
 
--- | Escape newlines in a 'LogStr' to prevent log injection. Replaces @\n@
--- with @\\n@ and @\r@ with @\\r@ in the textual representation.
 escapeNewlines :: LogStr -> LogStr
 escapeNewlines = K.ls . escapeText . T.pack . show . unLogStr
   where

@@ -64,7 +64,6 @@ spec = describe "Seal.ISA.Ops.Skills" $ do
         Just s  -> do
           skBody s `shouldBe` "new"
           skDescription s `shouldBe` "greet2"
-          -- provenance (original session) is preserved on update
           skSession s `shouldBe` sampleSession
         Nothing -> expectationFailure "skill not found after update"
 

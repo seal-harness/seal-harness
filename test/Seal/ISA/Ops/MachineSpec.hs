@@ -31,9 +31,6 @@ spec = describe "Seal.ISA.Ops.Machine" $ do
 
   describe "renderMachineError — the frozen separator" $ do
 
-    -- The requirements specify "<OP> failed: <body>" — ONE space, no colon
-    -- after the opcode. The repo's own convention inside error bodies is
-    -- "<OPNAME>: <msg>"; a frozen user-facing string is not paraphrased.
     it "uses a single space after the opcode name, not a colon" $ do
       let rendered = renderMachineError (OpName "SHELL_EXEC")
                        (MachineUnknown "macbook" [])
@@ -60,7 +57,6 @@ spec = describe "Seal.ISA.Ops.Machine" $ do
       let rendered = renderMachineError (OpName "SHELL_EXEC")
                        (MachineUnusable (nm "builder") UrrLoopbackHost)
       rendered `shouldSatisfy` isInfixOfText "its host is this machine"
-      -- No host, address, or path may reach the model.
       rendered `shouldNotSatisfy` isInfixOfText "localhost"
       rendered `shouldNotSatisfy` isInfixOfText "127.0.0.1"
 
@@ -132,8 +128,6 @@ spec = describe "Seal.ISA.Ops.Machine" $ do
 
     it "joins with a comma and space" $
       renderSelectableNames [nm "a", nm "b"] `shouldBe` "a, b"
-
--- Helpers -----------------------------------------------------------------
 
 nm :: String -> MachineName
 nm s = case mkMachineName (T.pack s) of

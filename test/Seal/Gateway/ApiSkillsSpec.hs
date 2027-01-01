@@ -32,14 +32,10 @@ import Seal.Tabs (newTabsHandle)
 import Seal.Web.UiState (newUiStateHandle)
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
       mkApp = apiApp <$> mkDepsFor mkPaths
-
-  -- ── Skill CRUD ───────────────────────────────────────────────────────
 
   it "GET /api/skills returns 200 with a JSON array" $ do
     app <- mkApp
@@ -62,7 +58,6 @@ specWith sharedStateDir = do
         lookupK "description" o `shouldBe` Just (A.String "Coding skill")
         lookupK "body" o `shouldBe` Just (A.String "## Coding\n\nWrite code carefully.")
       _ -> expectationFailure "expected JSON object for POST skill"
-    -- GET it back (same app — the in-memory backend is shared).
     (_, body2) <- runAppBody app (testRequest methodGet ["api", "skills", "coding"])
     case A.decode body2 :: Maybe A.Value of
       Just (A.Object o) -> lookupK "id" o `shouldBe` Just (A.String "coding")
@@ -202,7 +197,6 @@ specWith sharedStateDir = do
           Just (A.String t) -> t `shouldSatisfy` ("2026-01-01" `T.isInfixOf`)
           _ -> expectationFailure "expected created_at string"
       _ -> expectationFailure "expected JSON object for skill rename"
-    -- Old id gone, new id readable.
     (_, bodyOld) <- runAppBody app (testRequest methodGet ["api", "skills", "alpha"])
     case A.decode bodyOld :: Maybe A.Value of
       Just (A.Object o) -> lookupK "error" o `shouldSatisfy` isJust

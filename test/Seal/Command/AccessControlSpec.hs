@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the @seal access-control@ command surface.
---
--- The command returns an 'ExitCode' rather than exiting (design §12), so every
--- code is assertable here without spawning a process.
 module Seal.Command.AccessControlSpec (spec) where
 
 import Control.Exception (finally)
@@ -88,8 +84,6 @@ spec = describe "seal access-control" $ do
         runAccessControlWith paths (AcEnroll enrollToken) `shouldReturn` ExitSuccess
         grant <- loadGrantFile (enrollmentGrantPath paths)
         grant `shouldSatisfy` isJust
-        -- stderr is not a TTY under the test runner, so the plaintext token is
-        -- also on disk at 0600 — and the grant file holds only its digest.
         token <- T.strip <$> TIO.readFile (enrollmentTokenPath paths)
         T.length token `shouldSatisfy` (> 0)
         mode <- fileMode <$> getFileStatus (enrollmentTokenPath paths)
@@ -172,9 +166,6 @@ spec = describe "seal access-control" $ do
       runAccessControlWith paths (AcEnroll enrollWindow) `shouldReturn` ExitFailure 1
       doesFileExist (enrollmentGrantPath paths) `shouldReturn` False
 
-    -- After the [gateway] move, the bind lives in security.toml. The old
-    -- fixture above keeps working through the read-only upgrade fallback; this
-    -- one is the post-migration shape and must refuse for the same reason.
     it "refuses on a non-loopback bind configured in security.toml" $ withHome $ \paths -> do
       writeGateway paths (PartialGatewayConfig
         { pgcPort = Just 8443, pgcHost = Just "0.0.0.0"
@@ -201,10 +192,6 @@ spec = describe "seal access-control" $ do
         , pgcTlsHosts = [] })
       runAccessControlWith paths (AcEnroll enrollWindow) `shouldReturn` ExitSuccess
 
-    -- The fallback exists so `status`/`enroll` stay correct during the upgrade
-    -- window. It must stay read-only: those verbs did not write here before,
-    -- and a pre-upgrade `seal serve` may be running (the security write lock is
-    -- process-local).
     it "writes neither config file on status or enroll" $ withHome $ \paths -> do
       let cfg = "default_provider = \"ollama\"\n"
       TIO.writeFile (configFilePath paths) cfg
@@ -363,11 +350,6 @@ spec = describe "seal access-control" $ do
         configureOpts { coTls = True, coNoTls = True }
         `shouldSatisfy` isConfigureUsage
 
-  -- `enroll` is consumed by automated systems on the operator's behalf, so
-  -- stdout is a contract: line 1 is the token and nothing else, so
-  -- `seal access-control enroll | head -1` yields exactly the secret. Line 2 is
-  -- the ready-made link, so those systems never reimplement the
-  -- "origin + /#enroll=<token>" composition and get it subtly wrong.
   describe "enroll stdout contract" $ do
     it "prints the token, then the link, each on its own line" $
       withHome $ \paths -> do
@@ -400,26 +382,12 @@ spec = describe "seal access-control" $ do
       withHome $ \paths -> do
         (code, out) <- captureStdout (runAccessControlWith paths (AcEnroll enrollWindow))
         code `shouldBe` ExitSuccess
-        -- A CliWindow presents no secret, so there is nothing to put in a link.
         lines (T.unpack out)
           `shouldBe` ["No token: this is a loopback enrollment window (5 minutes)."]
-
--- Helpers ------------------------------------------------------------------
 
 quiet :: Outputs
 quiet = Outputs (\_ -> pure ()) (\_ -> pure ())
 
--- | Run an action with stdout redirected to a file, and return what it wrote.
---
--- The command writes its contract output with 'TIO.putStrLn', so the only way
--- to assert the exact bytes — including which line is which — is to swap the
--- handle underneath it. stderr is left alone so a refusal still reaches the
--- test log.
---
--- The sink is closed before it is read back: macOS refuses a second open of a
--- file that still has a live write handle (ResourceBusy), so holding it open
--- across the read fails for a reason that has nothing to do with the code under
--- test.
 captureStdout :: IO a -> IO (a, T.Text)
 captureStdout action =
   withSystemTempDirectory "seal-ac-stdout" $ \dir -> do

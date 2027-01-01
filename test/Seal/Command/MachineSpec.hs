@@ -50,8 +50,6 @@ spec = describe "WU-14 /machine list and the ~/.seal guard" $ do
     it "lists an unusable machine WITH its reason" $ do
       out <- renderMachineList withRejected
       out `shouldSatisfy` T.isInfixOf "beta"
-      -- The reason text is 'renderMachineConfigError''s, prefixed by
-      -- "machines.toml: " and naming the condition.
       out `shouldSatisfy` T.isInfixOf "workspace not configured"
 
     it "omits the `unusable:` section entirely when nothing is rejected" $ do
@@ -73,10 +71,6 @@ spec = describe "WU-14 /machine list and the ~/.seal guard" $ do
       out `shouldNotSatisfy` T.isInfixOf "example.com"
       out `shouldNotSatisfy` T.isInfixOf "/srv/"
 
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
-
 twoMachines :: MachineRegistry
 twoMachines = MachineRegistry
   { regMachines = Map.fromList
@@ -96,9 +90,6 @@ withRejected = twoMachines
       [ (machine "beta", RrMissingField MissingWorkspace) ]
   }
 
--- | A real target, not a bottom: the renderer must be able to run without
--- touching the coordinates, so the fixture supplies them and the negative
--- assertions below prove they are never printed.
 sshTarget :: SshConfig
 sshTarget = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "example.com")

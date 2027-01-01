@@ -26,16 +26,12 @@ import Seal.Types.Config
 import Seal.Types.Env
 import Seal.Logging.Logger (testSealLogger)
 
--- | Local replacement for the removed uoRunLegacy: runs the opcode's uoRun
--- in a UIOEnv built from the UntrustedIO + optional CloneDeps.
 runOp :: UntrustedIO -> Maybe CloneDeps -> Opcode -> Value -> App OpResult
 runOp uio mDeps op input =
   liftIO (runUIOWithEnv (mkTestUIOEnv uio (fromMaybe stubCloneDeps mDeps)) (uoRun op input))
 runTestApp :: App a -> IO a
 runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig; runApp env act
 
--- | A fake 'UntrustedIO' whose 'uioSearchFiles' records the pattern + path
--- and returns canned output.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
   { uioSearchFiles = \_sink pat _mPath _limit -> do
@@ -90,7 +86,7 @@ spec = describe "Seal.ISA.Ops.Search" $ do
 
     it "result count is bounded by the operator ceiling" $ do
       seen <- newIORef []
-      let uio = fakeUio seen "a:1:x\nb:2:x\nc:3:x\n"  -- 3 results
+      let uio = fakeUio seen "a:1:x\nb:2:x\nc:3:x\n"
           op = searchFilesOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) 2 []
       r <- runTestApp (runOp uio Nothing op (object
         [ "pattern" .= ("x" :: String)
@@ -103,8 +99,6 @@ spec = describe "Seal.ISA.Ops.Search" $ do
         ]
 
     it "a no-match search is a success, says so, and counts zero results" $ do
-      -- rg exits 1 when nothing matched. That is the search succeeding with an
-      -- empty answer, not a failed call.
       seen <- newIORef []
       let uio = fakeUio seen "\n[exit code: 1]"
           op = searchFilesOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) 100 []

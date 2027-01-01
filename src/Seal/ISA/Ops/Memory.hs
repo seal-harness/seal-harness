@@ -1,34 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The Memory opcode group. The consolidated entry point is
--- 'memoryManageOp' (\"MEMORY_MANAGE\"), which dispatches on an @action@
--- field to one of five handlers: @write@, @read@, @list@, @search@,
--- @archive@.
---
--- The legacy opcodes ('memoryWriteOp', 'memoryReadOp', 'memoryListOp',
--- 'memorySearchOp', 'memoryArchiveOp') remain as thin shims that delegate
--- to the same handlers with a pre-set action. This preserves backward
--- compatibility during the transition period — existing call sites, tests,
--- and downstream consumers continue to work unchanged.
---
--- All memory opcodes are 'Trusted' — the dispatcher writes the session
--- transcript; the opcodes operate on the file-based memory store
--- ('Seal.Memory.Store') and the embedding backend ('Seal.Memory.Embedding').
---
--- The memory system is write-once: the @write@ action fails if the path
--- already exists in @active\/@. To update a fact, archive the old memory
--- (@archive@ action) then write the new one. Files are never deleted —
--- archive is a move from @active\/@ to @archived\/@ with a timestamp
--- prefix.
---
--- The @read@ action falls back to @archived\/@ if the file isn't in
--- @active\/@, returning the content with an @archived: true@ flag.
---
--- The @search@ action delegates to the 'EmbeddingBackend'. The null
--- backend returns empty results (not an error), with a substring fallback.
 module Seal.ISA.Ops.Memory
-  ( -- * Consolidated opcode
+  (
     memoryManageOp
-    -- * Legacy shims (delegate to the same handlers)
   , memoryWriteOp
   , memoryReadOp
   , memoryListOp
@@ -53,10 +26,6 @@ import Seal.Memory.Path (MemoryPath, mkMemoryPath, memoryPathText)
 import Seal.Memory.Store (MemoryStore (..))
 import Seal.Providers.Class (ToolResultPart (..))
 
--- ---------------------------------------------------------------------------
--- Action enum
--- ---------------------------------------------------------------------------
-
 data MemoryAction
   = MemWrite
   | MemRead
@@ -76,56 +45,41 @@ parseMemoryAction v =
       other     -> Left ("unknown memory action: " <> other)
     Nothing -> Left "missing or invalid action field"
 
--- ---------------------------------------------------------------------------
--- Field extractors
--- ---------------------------------------------------------------------------
-
--- | Extract the @path@ string field from a JSON object.
 pathField :: Value -> Maybe Text
 pathField = parseMaybe (withObject "in" (.: "path"))
 
--- | Extract the @content@ string field (defaults to empty when absent).
 contentField :: Value -> Text
 contentField v = fromMaybe "" (parseMaybe (withObject "in" (.: "content")) v)
 
--- | Extract the optional @prefix@ string field for LIST.
 prefixField :: Value -> Text
 prefixField v =
   case parseMaybe (withObject "in" (.:? "prefix")) v :: Maybe (Maybe Text) of
     Just (Just t) -> t
     _             -> ""
 
--- | Extract the optional @include_archived@ bool field (defaults to False).
 includeArchivedField :: Value -> Bool
 includeArchivedField v =
   case parseMaybe (withObject "in" (.:? "include_archived")) v :: Maybe (Maybe Bool) of
     Just (Just b) -> b
     _             -> False
 
--- | Extract the optional @query@ string field for SEARCH.
 queryField :: Value -> Maybe Text
 queryField v =
   case parseMaybe (withObject "in" (.:? "query")) v :: Maybe (Maybe Text) of
     Just (Just q) -> Just q
     _             -> Nothing
 
--- | Extract the optional @limit@ integer field for SEARCH (defaults to 10).
 limitField :: Value -> Int
 limitField v =
   case parseMaybe (withObject "in" (.:? "limit")) v :: Maybe (Maybe Int) of
     Just (Just n) | n > 0 -> n
     _                     -> 10
 
--- | Validate and parse the path field into a 'MemoryPath'.
 parsePath :: Value -> Either Text MemoryPath
 parsePath v =
   case pathField v of
     Nothing -> Left "missing path field"
     Just t  -> mkMemoryPath t
-
--- ---------------------------------------------------------------------------
--- Handlers (shared between MEMORY_MANAGE and legacy shims)
--- ---------------------------------------------------------------------------
 
 handleWrite :: MemoryStore -> EmbeddingBackend -> Value -> App OpResult
 handleWrite store embedding v =
@@ -231,10 +185,6 @@ handleArchive store embedding v =
                 ]
           pure (OpResult [TrpText ("archived: " <> memoryPathText archivedPath)] False recorded)
 
--- ---------------------------------------------------------------------------
--- Authorize gate helpers
--- ---------------------------------------------------------------------------
-
 authorizeWrite :: Value -> Either Text ()
 authorizeWrite v =
   case parsePath v of
@@ -257,7 +207,6 @@ authorizeSearch v =
 authorizeArchive :: Value -> Either Text ()
 authorizeArchive = either Left (const (Right ())) . parsePath
 
--- | Authorize gate for MEMORY_MANAGE — dispatches per-action validation.
 authorizeManage :: Value -> Either Text ()
 authorizeManage v =
   case parseMemoryAction v of
@@ -269,16 +218,6 @@ authorizeManage v =
       MemSearch  -> authorizeSearch v
       MemArchive -> authorizeArchive v
 
--- ---------------------------------------------------------------------------
--- Consolidated opcode: MEMORY_MANAGE
--- ---------------------------------------------------------------------------
-
--- | The @path@ field description shared by every memory opcode's input
--- schema. States the convention the validator enforces, so an author sees it
--- where they look rather than only in 'Seal.Memory.Path' (issue #373): the
--- charset, the '/' hierarchy, and the fact that the @.md@ extension is
--- appended by the store (a single trailing @.md@ is accepted and stripped, so
--- both forms work).
 memoryPathSchemaDesc :: Text
 memoryPathSchemaDesc =
   "Memory path relative to active/, '/'-separated (e.g. \"projects/architecture\")."
@@ -287,10 +226,6 @@ memoryPathSchemaDesc =
     <> " store appends it. A single trailing \".md\" is accepted and stripped,"
     <> " so \"notes/bar.md\" and \"notes/bar\" are the same memory."
 
--- | MEMORY_MANAGE: action-based entry point for all memory operations.
--- The @action@ field discriminates between @write@, @read@, @list@,
--- @search@, and @archive@. Per-action required-field validation happens
--- in the authorize gate.
 memoryManageOp :: MemoryStore -> EmbeddingBackend -> Opcode
 memoryManageOp store embedding = TrustedOpcode
   { toName = OpName "MEMORY_MANAGE"
@@ -345,11 +280,6 @@ memoryManageOp store embedding = TrustedOpcode
           MemArchive -> handleArchive store embedding v
   }
 
--- ---------------------------------------------------------------------------
--- Legacy shims (backward compatibility)
--- ---------------------------------------------------------------------------
-
--- | MEMORY_WRITE (legacy shim): delegates to the write handler.
 memoryWriteOp :: MemoryStore -> EmbeddingBackend -> Opcode
 memoryWriteOp store embedding = TrustedOpcode
   { toName = OpName "MEMORY_WRITE"
@@ -375,7 +305,6 @@ memoryWriteOp store embedding = TrustedOpcode
   , toRun = \_ v -> handleWrite store embedding v
   }
 
--- | MEMORY_READ (legacy shim): delegates to the read handler.
 memoryReadOp :: MemoryStore -> Opcode
 memoryReadOp store = TrustedOpcode
   { toName = OpName "MEMORY_READ"
@@ -397,7 +326,6 @@ memoryReadOp store = TrustedOpcode
   , toRun = \_ v -> handleRead store v
   }
 
--- | MEMORY_LIST (legacy shim): delegates to the list handler.
 memoryListOp :: MemoryStore -> Opcode
 memoryListOp store = TrustedOpcode
   { toName = OpName "MEMORY_LIST"
@@ -422,7 +350,6 @@ memoryListOp store = TrustedOpcode
   , toRun = \_ v -> handleList store v
   }
 
--- | MEMORY_SEARCH (legacy shim): delegates to the search handler.
 memorySearchOp :: EmbeddingBackend -> MemoryStore -> Opcode
 memorySearchOp embedding store = TrustedOpcode
   { toName = OpName "MEMORY_SEARCH"
@@ -452,7 +379,6 @@ memorySearchOp embedding store = TrustedOpcode
   , toRun = \_ v -> handleSearch embedding store v
   }
 
--- | MEMORY_ARCHIVE (legacy shim): delegates to the archive handler.
 memoryArchiveOp :: MemoryStore -> EmbeddingBackend -> Opcode
 memoryArchiveOp store embedding = TrustedOpcode
   { toName = OpName "MEMORY_ARCHIVE"

@@ -1,10 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the image-preview allowlist ('Seal.Gateway.MediaType').
---
--- The allowlist is the single security gate deciding which files may be
--- served with a renderable @Content-Type@ instead of the hardened
--- @octet-stream@ default, so every dangerous case gets an explicit
--- negative test.
 module Seal.Gateway.MediaTypeSpec (spec) where
 
 import Test.Hspec
@@ -42,10 +36,6 @@ spec = describe "Seal.Gateway.MediaType" $ do
         `shouldBe` Just "image/png"
 
   describe "inlineMediaTypeFor — SVG is allowed, typed as a document" $ do
-    -- SVG is scriptable, but it is allowed precisely because the response
-    -- also carries 'svgHardeningCsp'. The type must be the SVG MIME type,
-    -- not a raster one: the browser needs to know it is a document to
-    -- render it at all.
     it "types .svg as image/svg+xml" $
       fmap imtContentType (inlineMediaTypeFor "/home/u/logo.svg")
         `shouldBe` Just "image/svg+xml"
@@ -54,9 +44,6 @@ spec = describe "Seal.Gateway.MediaType" $ do
       fmap imtContentType (inlineMediaTypeFor "/home/u/LOGO.SVG")
         `shouldBe` Just "image/svg+xml"
 
-    -- .svgz is gzip-compressed SVG. It cannot be served uncompressed under
-    -- image/svg+xml, and adding Content-Encoding negotiation is out of
-    -- scope, so it stays on the attachment path.
     it "refuses .svgz (compressed; needs Content-Encoding)" $
       inlineMediaTypeFor "/home/u/logo.svgz" `shouldBe` Nothing
 
@@ -81,8 +68,6 @@ spec = describe "Seal.Gateway.MediaType" $ do
       inlineMediaTypeFor "/home/u/.png" `shouldBe` Nothing
 
   describe "inlineMediaTypeFor — extension matching is on the final suffix only" $ do
-    -- `takeExtension` looks at the last suffix, so a compound name resolves
-    -- by its real type rather than an earlier decoy.
     it "matches by the final suffix" $
       fmap imtContentType (inlineMediaTypeFor "/home/u/archive.tar.png")
         `shouldBe` Just "image/png"
@@ -93,9 +78,6 @@ spec = describe "Seal.Gateway.MediaType" $ do
   describe "inlineMediaTypeFor — directory-ish input" $ do
     it "refuses an empty path" $ inlineMediaTypeFor "" `shouldBe` Nothing
 
-  -- The CSP is what makes serving an SVG safe: the file remains reachable as
-  -- a document at its own URL, where scripts WOULD run without it. These
-  -- assertions pin the directives that carry that weight.
   describe "svgHardeningCsp" $ do
     let csp = svgHardeningCsp
         directives = T.splitOn "; " csp
@@ -121,9 +103,6 @@ spec = describe "Seal.Gateway.MediaType" $ do
       directives `shouldSatisfy` elem "form-action 'none'"
       directives `shouldSatisfy` elem "base-uri 'none'"
 
-    -- This one is required for correct RENDERING, not security: without it
-    -- `default-src 'none'` drops the SVG's own <style> block and a
-    -- class-styled drawing renders with default black fills.
     it "permits inline styles so styled SVGs render faithfully" $
       directives `shouldSatisfy` elem "style-src 'unsafe-inline'"
 

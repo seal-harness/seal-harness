@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the @[access_control]@ configuration section, the narrow
--- writer, and the boot matrix.
 module Seal.Config.SecurityAccessControlSpec (spec) where
 
 import Data.ByteString qualified as BS
@@ -49,11 +47,6 @@ spec = describe "Seal.Config.Security access_control" $ do
       decodeSection (Toml.encode securityConfigCodec cfg) `shouldBe` Right Nothing
 
     it "decodes the section out of a credentials-only legacy file" $
-      -- The pre-split shape: no bare [access_control] header, only
-      -- [access_control.credentials.<id>] tables. The section itself must still
-      -- decode (mode/origin absent), and the document must be recognisable as
-      -- legacy — that recognition is what stops the next write dropping it
-      -- (see the hasLegacyLayout cases in Seal.Config.SecuritySpec).
       withSystemTempDirectory "seal-ac" $ \dir -> do
         let path = dir </> "security.toml"
             raw = T.unlines
@@ -137,9 +130,6 @@ spec = describe "Seal.Config.Security access_control" $ do
       credentialAvailability Nothing (Map.fromList [("a", mkCredential "a" "anywhere")])
         `shouldBe` Usable
 
-  -- Design §14 / §1.6. The quantifier is the whole point: "some credential
-  -- differs" is vacuously false on an empty store and permanently true once the
-  -- origin changes, so the flag never cleared and every boot minted a grant.
   describe "rpMismatch" $ do
     it "is false with zero credentials" $ do
       rpMismatch (Just "localhost") Map.empty `shouldBe` False
@@ -186,9 +176,6 @@ spec = describe "Seal.Config.Security access_control" $ do
         Left e -> expectationFailure (T.unpack e)
         Right (_, cred) -> credentialToFile cred `shouldBe` sampleCredential
 
-  -- A passkey's label is display-only, but it is stored in credentials.toml,
-  -- rendered in the web UI and echoed into the audit log, so it is normalised
-  -- once instead of at each reader.
   describe "mkCredentialLabel" $ do
     it "trims surrounding whitespace" $
       mkCredentialLabel "  my laptop \n" `shouldBe` Right "my laptop"
@@ -215,10 +202,6 @@ spec = describe "Seal.Config.Security access_control" $ do
     it "uses the bind host otherwise" $
       canonicalOriginFor "10.0.0.5" 8080 `shouldBe` "http://10.0.0.5:8080"
 
-  -- The link `seal access-control enroll` prints beside the token. It has to be
-  -- the *same* composition the boot banner and the browser-minted grant use
-  -- (origin + "/#enroll=" + token), or the three would drift and a printed link
-  -- would stop being the link the SPA parses.
   describe "enrollUrlFor" $ do
     it "composes the documented #enroll= fragment onto the origin" $
       enrollUrlFor (Just "https://seal.example.com:8443") "abc123"
@@ -234,9 +217,6 @@ spec = describe "Seal.Config.Security access_control" $ do
       enrollUrlFor (Just "https://seal.example.com:8443/") "abc123"
         `shouldBe` Just "https://seal.example.com:8443/#enroll=abc123"
 
-  -- A WebAuthn RP ID must be a domain string. Browsers reject an IP origin with
-  -- `SecurityError` before any ceremony runs, so an IP must be caught at boot
-  -- instead of surfacing as "this address does not match the relying-party id".
   describe "isIpLiteral" $ do
     it "recognises addresses that can never be a relying-party id" $
       map isIpLiteral
@@ -264,17 +244,12 @@ spec = describe "Seal.Config.Security access_control" $ do
           origin `shouldBe` Just "https://seal.lan:8443"
           rpId `shouldBe` Just "seal.lan"
 
--- Helpers ------------------------------------------------------------------
-
 credIdText :: Text
 credIdText = TE.decodeUtf8 (B64Url.encodeUnpadded (BS.replicate 16 0x03))
 
 key64 :: Text
 key64 = TE.decodeUtf8 (B64Url.encodeUnpadded (BS.replicate 64 0x02))
 
--- | A credential created for @rp@, for the availability cases. Only @credRpId@
--- and the id matter to 'credentialAvailability'; the rest is filler that still
--- has to be well-typed.
 mkCredential :: Text -> Text -> Credential
 mkCredential cid rp = Credential
   { credId        = TE.encodeUtf8 cid
@@ -308,7 +283,6 @@ sampleSection = AccessControlFileConfig
   , acfcRpId = Nothing
   }
 
--- | Decode a whole-file encoding back to just the section.
 decodeSection :: Text -> Either Text (Maybe AccessControlFileConfig)
 decodeSection encoded = case Toml.parse encoded of
   Left e -> Left (Toml.unTomlParseError e)

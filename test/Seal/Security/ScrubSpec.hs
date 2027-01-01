@@ -9,13 +9,11 @@ import Test.QuickCheck
 
 import Seal.Security.Scrub
 
--- | A secret value as a vault might hold one: 8 to 40 letters and digits.
 genSecret :: Gen Text
 genSecret = do
   n <- chooseInt (8, 40)
   T.pack <$> vectorOf n (elements (['a' .. 'z'] <> ['A' .. 'Z'] <> ['0' .. '9']))
 
--- | Ordinary error text around the secret: printable ASCII, bounded.
 genFiller :: Int -> Gen Text
 genFiller maxLen = do
   n <- chooseInt (0, maxLen)

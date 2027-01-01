@@ -1,8 +1,5 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | The @seal serve@ startup wiring: build the gateway + broker + API from
--- the existing startup (paths → config → vault → session → backends →
--- tabsHandle → broker → gateway). Parallel to @seal tui@ and @seal signal@.
 module Seal.Command.Serve
   ( runServeMain
   , gatewayManager
@@ -96,8 +93,6 @@ import Seal.Config.Security
   , LocalExecutionRefusal (..), allowLocalhostFromSecurity, gatewayConfigFromSecurity
   , loadSecurityConfig, updateAllowLocalhostSection )
 #if defined(REMOTE_ONLY_UNTRUSTED)
--- Only the hardened boot path runs the check (see its call site), so these are
--- unused — and unused imports are errors under -Werror — in a default build.
 import Seal.Config.Security (untrustedExecConfigFromSecurity)
 import Seal.Tools.Exec.Untrusted (enforceRemoteOnly)
 #endif
@@ -188,18 +183,8 @@ import Seal.ISA.Ops.Cron (CronFireDelegate)
 import Seal.Agent.Def.Types (mkAgentDefId)
 import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
 
--- | Full @seal serve@ startup wiring. Mirrors 'Seal.Tui.runTui': paths →
--- config → vault → session → backends → tabsH → broker → gateway + WS
--- server.
---
--- Ctrl-C is handled here: SIGINT reaches the RTS as a 'UserInterrupt' on the
--- main thread, which 'handleServeInterrupt' turns into a shutdown log line
--- naming the live sub-agents (whose forked threads die with this process)
--- followed by exit 130.
 runServeMain :: AutonomyLevel -> Maybe FilePath -> Bool -> SealLogger -> IO ()
 runServeMain autonomy mCliStaticDir noEnrollToken logger = do
-  -- Filled in once the backends exist; 'Nothing' means an interrupt landed
-  -- during startup, before there was a runtime to report on.
   runtimeRef <- newIORef Nothing
   pid <- getProcessID
   pgid <- getProcessGroupID
@@ -217,20 +202,9 @@ runServeMainInner
 runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   paths <- getSealPaths
   ensureSealDirs paths
-  -- Claim this SEAL_HOME for the life of the process before anything else
-  -- starts listening. The lock is advisory and kernel-held, so a previous
-  -- daemon that crashed does not block this one (design §12).
   _serveLock <- claimSealHome paths
-  -- Probe + sweep the persistent ssh-agent registry: GC dead agents from
-  -- a crashed/killed seal process so their stale entries don't accumulate
-  -- (#88). Live agents are reused (the key is still loaded).
-  -- This handle is THE shared handle for the entire process — threaded
-  -- through ChannelDeps, SendDeps, ApiDeps, and mkRepoTestSeam so all
-  -- git-op call sites share the same arhLive/arhLock/arhCache.
   agentRegH <- mkAgentRegistryHandle (sshAgentsDir paths)
   arProbeAndSweep agentRegH
-  -- GC the content-addressed agent-metadata snapshot cache: keep the
-  -- newest N entries, drop the rest. Best-effort — failures are ignored.
   gcAgentMetaCache (agentMetaCacheDir paths) agentMetaCacheKeepN
   migrateSecurityConfig paths
   -- First-run scaffolding, after the migration so the security template cannot
@@ -246,24 +220,13 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       logIO logger WarningS ("could not load config: " <> ls err)
       pure defaultRuntimeConfig
     Right c  -> pure c
-  -- An out-of-range [context] threshold falls back to the default, and the
-  -- operator is told so once, here, before any turn runs. A range problem is
-  -- not a reason to refuse to start; a mistyped value is, and
-  -- 'loadRuntimeConfig' has already reported that above.
   forM_ (snd (resolveContextThreshold cfg)) (logIO logger WarningS . ls)
   secCfg <- loadSecurityConfig (securityFilePath paths) >>= \case
     Left err -> do
-      -- Fail closed. Degrading an unparseable security.toml to the defaults
-      -- would silently reopen the access-control enrollment window on every
-      -- boot, so the gateway refuses to start and prints the diagnostics.
       logIO logger ErrorS ("could not load security config: " <> ls err)
       ioError (userError ("security.toml could not be parsed; refusing to start. "
                           <> T.unpack err))
     Right c  -> pure c
-  -- The setup wizard records allow_localhost ONCE, through
-  -- sdRecordLocalExecution; this ref is the running gateway's view of the
-  -- file, so the new-machine picker stops offering `local` without a restart.
-  -- Only that one route writes it; a hand edit still needs a restart.
   secRef <- newIORef (Right secCfg)
   -- The @-f remote-only-untrusted@ startup check (design §8 step 3, WU-16).
   --
@@ -281,25 +244,15 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
     Right () -> pure ()
 #endif
 
-  -- Access control is resolved ONCE here, before any channel is forked or any
-  -- port is bound, so the refuse-to-start matrix (design §10) runs first.
   let gwCfgForAccess = gatewayConfigFromSecurity secCfg
   let gwCfgAccess = case mCliStaticDir of
         Just dir -> gwCfgForAccess { gcStaticDir = Just (T.pack dir) }
         Nothing  -> gwCfgForAccess
-  -- TLS is validated before anything binds. A half-configured certificate/key
-  -- pair is a boot refusal rather than a handshake failure on the first
-  -- connection, where the message would be about a cipher, not a typo.
   case tlsConfigError gwCfgAccess of
     Just err -> do
       logIO logger ErrorS ("gateway: " <> ls err)
       ioError (userError (T.unpack err))
     Nothing -> pure ()
-  -- `host` is handed to Warp, so an unusable value is a boot refusal rather
-  -- than a string in a log line: a malformed or unresolvable host used to be
-  -- harmless (it only fed the printed URL) and now aborts inside Warp, after
-  -- the banner. Both halves run here, beside the TLS check, before anything
-  -- binds.
   case gatewayHostError (gcHost gwCfgAccess) of
     Just err -> do
       logIO logger ErrorS ("gateway: " <> ls err)
@@ -310,14 +263,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       logIO logger ErrorS ("gateway: " <> ls err)
       ioError (userError (T.unpack err))
     Nothing -> pure ()
-  -- TLS paths default under keys/tls, so `tls = true` is the whole
-  -- configuration. A missing pair is generated with openssl rather than left
-  -- to the operator; see 'Seal.Security.TlsCert' for why that is not a
-  -- substitute for a trusted certificate.
-  --
-  -- A pair Seal generated at the default paths is Seal's to maintain: it is
-  -- replaced when it cannot serve a browser a legal certificate. A pair the
-  -- operator pointed at with tls_cert/tls_key is never validated or replaced.
   gwCfgTls <- if tlsEnabled gwCfgAccess
     then do
       let (certPath, keyPath) =
@@ -358,7 +303,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       pure gwCfgAccess { gcTlsCert = Just (T.pack certPath)
                         , gcTlsKey  = Just (T.pack keyPath) }
     else pure gwCfgAccess
-  -- The §10 matrix runs here, before any channel is forked or port bound.
   bootInputs <- preflight paths
   let planResult = bootInputs >>= bootPlan (BindCoordinates (gcHost gwCfgAccess)
                                                              (gcPort gwCfgAccess))
@@ -367,18 +311,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       let reason = bootRefusalMessage refusal
       logIO logger ErrorS ("access control: " <> ls reason)
       ioError (userError (T.unpack reason))
-    -- Serving HTTPS makes the https origin authoritative; a verified origin
-    -- that still says http:// would fail every ceremony's origin check.
     Right plan -> case tlsOriginError (tlsEnabled gwCfgAccess) (bpOrigin plan) of
       Just err -> do
         logIO logger ErrorS ("gateway: " <> ls err)
         ioError (userError (T.unpack err))
       Nothing -> do
-        -- @--no-enrollment-token@: the operator asserts the network is
-        -- secured (firewall/VPN), so a 'CliWindow' grant (no secret) is
-        -- minted instead of a 'CliToken' grant. The browser can enroll a
-        -- passkey without pasting a token. Passkey auth stays enabled —
-        -- this is not @mode = "none"@.
         let adjustedPlan = if noEnrollToken
               then plan { bpMintGrant = CliWindow <$ bpMintGrant plan }
               else plan
@@ -386,7 +323,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   printAccessControlBanner paths access
   mHandle <- tryOpenVault paths secCfg logger
   ref     <- newIORef mHandle
-  -- Finish or undo any promotion a crash interrupted before serving requests.
   withMVar machineKeysLock $ \_ -> do
     recoverPendingMachineKeyPromotions paths mHandle
     sweepPendingMachineKeys paths mHandle
@@ -397,32 +333,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             }
   mgr <- newTlsManager
   callCounter <- newIORef 0
-  -- The Ollama readiness cache (design D2.4/D2.5), created before the
-  -- 'ProviderRuntime' that carries its read side and long before
-  -- @let deps = ApiDeps@ / 'runGateway' (DoD 23).
-  --
-  -- The manager is @mgr@, the PROVIDER manager — never 'gatewayManager', which
-  -- installs a @managerModifyRequest@ stamping @Authorization: Bearer
-  -- <gateway service token>@ onto every request. Building the probe on that
-  -- manager would ship the gateway's service token to an operator-set
-  -- @base_url@ (design D2.9).
-  --
-  -- 'pcReadConfig' re-reads config.toml per refresh (design D2.10), mirroring
-  -- the @adProviders@ seam, so an edited @base_url@ takes effect without a
-  -- restart.
   let loadProbeCfg = fromRight defaultRuntimeConfig <$> loadRuntimeConfig cfgPath
-  -- Created here, before the probes, so a change in what Ollama answers can
-  -- tell open pages.
   broker <- newStreamBroker 1024
   probes <- mkOllamaProbes (defaultProbesConfig mgr loadProbeCfg)
     { pcOnChange = broadcastChanged (Just broker) ChangedProviders }
-  -- Warm the cache at startup, non-blocking: 'oprRefresh' forks and returns, so
-  -- the first @\/api\/providers@ is not blank and the HTTP bind is never
-  -- delayed.
   oprRefresh probes
-  -- Ollama cannot tell Seal when it starts, stops or gains a model, so while a
-  -- page is open Seal asks it again once the cached answer is due; a changed
-  -- answer is announced (above), and the pages read it again.
   void (forkIO (forever (do
     threadDelay defaultTtlMicro
     watching <- (> 0) <$> subscriberCount broker
@@ -432,10 +347,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             , prVault       = rt
             , prManager     = mgr
             , prCallCounter = callCounter
-            -- Created earlier and shared with the gateway's ApiDeps. The TUI
-            -- builds its own inline probes; this ProcessRuntime is the
-            -- gateway's, and @\/provider list@ run inside a gateway-hosted CLI
-            -- session can share the cache.
             , prOllamaReadiness = oprReadiness probes
             }
       cfgRoot = spConfig paths
@@ -443,33 +354,13 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   let repo = openConfigRepo cfgRoot
   embedding <- resolveEmbeddingBackend (rcEmbedding cfg) (spHome paths)
   backends0 <- newBackends paths repo embedding
-  -- Publish the sub-agent runtime so an interrupt during the gateway run can
-  -- log exactly which children are being taken down with the process
-  -- ('Seal.Command.Shutdown').
   writeIORef runtimeRef (Just (bRuntime backends0))
-  -- Cron fire delegate: creates a fresh session and runs the job's prompt
-  -- through the web turn path. The delegate closes over an IORef that is
-  -- filled once 'sendDeps' is constructed (below) — this breaks the
-  -- circular dependency (Backends → scheduler → delegate → SendDeps →
-  -- Backends). Until the IORef is filled, the delegate returns an error
-  -- (the scheduler records a Failed run, same as the old stub, but only
-  -- for the brief window before sendDeps exists).
   cronSendDepsRef <- newIORef (Nothing :: Maybe SendDeps)
-  -- The schedule store the scheduler and its run updates write through: each
-  -- saved change (last run, run count, switching off) tells open pages.
   let cronStore = announceCronWrites (Just broker) (bCronStore backends0)
-  -- Cross-session audit log: set up the process-global audit logger.
-  -- Writes monthly-rotated files under @~\/.seal\/audit\/@, capturing the
-  -- config repo's git HEAD hash on each write, and tells open pages when an
-  -- audited agent write changed what they show.
   setAuditLogger ((fileAuditSinkWithGit (auditDir paths) (gitShortHead repo))
     { asOnWrite = announceAudited (Just broker) })
-  -- The last real provider call's outcome, from finished turns and
-  -- provider tests, for the health check. Nothing calls a provider to fill it.
   providerOutcomeVar <- newTVarIO Nothing
-  -- When the scheduler last ticked, for the health check.
   lastTickVar <- newTVarIO Nothing
-  -- What the health checks read: memory and local settings only.
   let healthSources = HealthSources
         { _healthSources_now = getCurrentTime
         , _healthSources_access = do
@@ -489,21 +380,12 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
             either (const Nothing) (Just . Map.size . rcChannels) <$> loadRuntimeConfig cfgPath
         }
   healthNotifier <- newHealthNotifier healthSources broker
-  -- Something a health check reads changed: send the summary if it differs.
   let healthChanged = announceHealthIfChanged healthNotifier
         `catch` \(_ :: SomeException) -> pure ()
-  -- A failed turn that says something about the provider updates its
-  -- health check.
   let noteTurnFailure notice =
         for_ (providerOutcomeOf (tfCause (_turnFailureNotice_failure notice)) (_turnFailureNotice_at notice)) $ \o -> do
           atomically (writeTVar providerOutcomeVar (Just o))
           healthChanged
-  -- Per-fire completion handlers, keyed by the session id the fire minted.
-  -- Keyed rather than a single slot because up to csMaxConcurrent fires can be
-  -- in flight at once. An entry is inserted before the turn is forked and
-  -- removed by the handler after it fires once, so a later turn on the same
-  -- session cannot observe a stale handler. Sessions with no entry (every
-  -- non-cron session) make sdTurnComplete a no-op.
   cronRunHandlers <- newIORef (Map.empty :: Map.Map T.Text (Either T.Text () -> IO ()))
   let lookupCronHandler sid = Map.lookup sid <$> readIORef cronRunHandlers
       unregisterCronHandler sid =
@@ -528,18 +410,9 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         case mSendDeps of
           Nothing -> pure (Left "cron fire delegate: sendDeps not yet initialized")
           Just sendDeps
-            -- A prompt that starts with '/' is routed by handleSend to the
-            -- slash-command path, which never starts a plain turn — so no
-            -- completion would ever be reported and the run would look wedged.
-            -- Reject it here, at fire time, as a run failure the operator can
-            -- see in the run history and (via checkAutoDisable) get notified
-            -- about, rather than silently losing it.
             | "/" `T.isPrefixOf` T.stripStart (cjPrompt job) ->
                 pure (Left "cron prompt must not start with '/': slash commands do not start a turn, so the run could never complete")
             | otherwise -> do
-            -- Resolve the agent def id from the job, falling back to the
-            -- configured default. The job's agent_def_id is a raw Text;
-            -- validate it through the smart constructor.
             cronCfg <- loadCfgLocal
             (mAgent, mProv, mModel) <- resolveDefaultAgent (bAgentDefs backends0) cronCfg
             let (cfgProv, cfgModel) = defaultSessionSelection cronCfg
@@ -548,21 +421,10 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                     Right aid -> Just aid
                     Left _ -> Nothing
                   Nothing -> mAgent
-                -- The job's own provider/model override comes first, then
-                -- the bound agent def's override, then Seal's configured
-                -- default. The two fields are independent: a job that sets
-                -- neither resolves exactly as it did before this feature, and
-                -- a model with no provider applies to whichever provider
-                -- resolves. An absent job field is 'Nothing', so the
-                -- resolution chain is unchanged for every other caller.
                 provider = fromMaybe (fromMaybe cfgProv mProv) (cjProvider job)
                 model = fromMaybe (fromMaybe cfgModel mModel) (cjModel job)
             meta <- newSession paths provider model "cron" mJobAgent Nothing
             let sid = smId meta
-            -- Register the completion handler BEFORE forking the turn: the turn
-            -- can finish (or fail) as soon as it starts, and a completion with
-            -- no registered handler would be dropped, leaving the run looking
-            -- in-flight forever — the bug this all exists to fix.
             registerCronHandler (sessionIdText sid) $ \outcome -> do
               now <- getCurrentTime
               csUpdateRun cronStore (cjId job)
@@ -574,15 +436,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
               unregisterCronHandler (sessionIdText sid)
             void (forkIO (void (handleSend sendDeps sid Nothing (cjPrompt job))))
             pure (Right sid)
-  -- Wire the fire delegate into the backends so CRON_MANAGE action=trigger
-  -- (and any other consumer of bCronFire) can fire jobs too, not just the
-  -- scheduler. The original backends had bCronFire = Nothing. Shadow the
-  -- binding so all downstream consumers (chanDeps, sendDeps, ApiDeps) see
-  -- the wired delegate.
   let backends = backends0 { bCronFire = Just cronFireDelegate }
-      -- What agent turns write through: the same stores, each telling open
-      -- settings pages when a write is saved. The API keeps 'backends', as
-      -- its routes announce their own saves.
       agentBackends = announceAgentWrites (Just broker) backends
   -- Repair run rows left in flight by a previous process, BEFORE the scheduler
   -- forks. A row still Pending/Running at process start cannot belong to this
@@ -601,13 +455,9 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
           <> " was cut off when Seal stopped; recorded it (ref " <> failureRef <> ")")))
     `catch` (\e -> logIO logger WarningS
                  (ls ("interrupted turns: startup repair failed: " <> T.pack (show (e :: SomeException)))))
-  -- Mark the sessions whose last turn failed, the cut-off turns recorded
-  -- above included.
   restoreFailedLastTurns broker (sessionsRoot paths)
     `catch` (\e -> logIO logger WarningS
                  (ls ("failed sessions: startup scan failed: " <> T.pack (show (e :: SomeException)))))
-  -- Mark the sessions still waiting for an answer to a question the last
-  -- process had open.
   restoreOpenQuestions broker (sessionsRoot paths)
     `catch` (\e -> logIO logger WarningS
                  (ls ("open questions: startup scan failed: " <> T.pack (show (e :: SomeException)))))
@@ -623,14 +473,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                       (ls ("cron: startup reconciliation failed: "
                            <> T.pack (show (e :: SomeException))))
                     pure 0)
-  -- Start the cron scheduler (background thread).
   cronStopSignal <- newTVarIO False
   let cronScheduler = CronScheduler
         { csStore = cronStore
         , csFireDelegate = cronFireDelegate
         , csClock = do
-            -- Read once per tick, so it also tells the health check the
-            -- scheduler is alive.
             now <- getCurrentTime
             atomically (writeTVar lastTickVar (Just now))
             pure now
@@ -641,22 +488,8 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         }
   void (forkIO (startCronScheduler cronScheduler))
   wakeMutex <- newSessionWakeMutex
-  -- W4: the source-control repo registry handle (closes over
-  -- repos.toml). Built once at startup and threaded into ApiDeps for
-  -- /api/repos CRUD. The handle's rrhList/rrhMutate re-read the file on
-  -- each call so mutations from other processes are reflected.
   repoRegH <- mkRepoRegistryHandle (reposFilePath paths)
-  -- W5: the /repo slash command's test seam. The ls-remote arm runs real
-  -- git against repoCloneStateDir; the vault-list arm backs the /repo info
-  -- non-blocking vault-key advisory. The vault handle (mHandle) may be
-  -- 'Nothing' if the vault is not configured — in that case /repo test
-  -- surfaces 'vault locked' (fail-closed) and /repo info skips the advisory.
   repoSeam <- mkRepoTestSeam rt repoRegH agentRegH paths
-  -- The repository access check (POST /api/repos/:id/check). It runs here,
-  -- on the control plane, where the vault is: the token never travels to an
-  -- execution machine for a check. The probe uses the PROVIDER manager
-  -- @mgr@, never 'gatewayManager' (which adds Seal's service token to every
-  -- request). One check per repository at a time.
   repoCheckGate <- newSingleFlight
   let repoCheckDeps = AccessCheckDeps
         { _accessCheck_send = httpProbeSend mgr
@@ -669,18 +502,11 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         res <- checkRepoAccess repoCheckDeps sr
         forM_ res (logIO logger InfoS . ls . accessLogLine sr)
         pure res
-  -- The branches New session offers: the same probe, reading further.
   repoBranchesGate <- newSingleFlight
   let repoBranches sr = singleFlight repoBranchesGate (srId sr) $ do
         res <- listRepoBranches repoCheckDeps sr
         forM_ res (logIO logger InfoS . ls . branchesLogLine sr)
         pure res
-  -- W5: persisting tab handle. Load the persisted tab list, drop tabs whose
-  -- session.json is missing on disk (stale), and seed the TVar. Harness tabs
-  -- (BoundHarness) are kept as-is; the periodic reconcile sweep (run later)
-  -- re-resolves their liveness and marks missing windows 'orphaned'. No
-  -- broadcast at boot (no WS client connected yet); the first subscriber's
-  -- broadcast trigger refreshes the sidebar.
   let tabsPath = tabListPath paths
   tabsH <- newPersistingTabsHandle tabsPath
   mPersisted <- loadTabList tabsPath
@@ -706,44 +532,21 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
           Right sid -> ensureTabUnlessClosed paths tabsH KindAi sid)
     `catch` (\e -> logIO logger WarningS
                  (ls ("active tabs: startup repair failed: " <> T.pack (show (e :: SomeException)))))
-  -- Persisting cursor store: load + seed so existing Telegram/Signal
-  -- conversations re-resolve to their prior sessions (carrying the user's
-  -- /model use choice) after a seal serve restart. A cursor pointing at a
-  -- session whose session.json is missing degrades gracefully —
-  -- resolveTabSession returns Nothing and the loop mints a fresh session
-  -- on the next message (exactly as if the cursor were absent). No
-  -- boot-time stale sweep is needed.
   cursorsH <- newPersistingCursorStore (cursorMapPath paths)
   mCursors <- loadCursorMap (cursorMapPath paths)
   for_ mCursors (seedCursorStore cursorsH)
-  -- Persisting watch-state store: load + seed so a conversation's
-  -- watch-all-tabs mode is restored after a @seal serve@ restart.
-  -- Mirrors the cursor-store boot path above.
   watchState <- newPersistingWatchState (saveWatchMap (watchMapPath paths))
   mWatch <- loadWatchMap (watchMapPath paths)
   for_ mWatch (seedWatchState watchState)
   reg     <- newHarnessRegistry
   tmuxR   <- mkRealTmuxRunner
   uiState <- newUiStateHandle paths
-  askReply <- newAskReplyStore 0  -- 0 = block indefinitely (no timeout); a
-                                 -- future phase may surface a configurable
-                                 -- per-session timeout.
+  askReply <- newAskReplyStore 0
   adoptionState <- newAdoptionState
   approvals <- newApprovalCache
-  -- Build an in-memory active session (NOT persisted to disk) so the
-  -- active-session ref has valid provider/model fallbacks. The session
-  -- only lands on disk when the user sends the first message (the web send
-  -- handler writes the transcript to the session dir). This avoids
-  -- polluting the sessions list with an empty session on every `seal serve`.
   sessionMeta <- initSessionMeta paths cfg (bAgentDefs backends) Nothing
   activeRef   <- newIORef sessionMeta
-  -- Build the shared ChannelDeps early so the reply registry + write locks
-  -- can be shared with the web send handler (SendDeps). The cursor store,
-  -- reply registry, and write locks are created inside newChannelDeps.
   let loadCfg = fromRight defaultRuntimeConfig <$> loadRuntimeConfig cfgPath
-      -- The channel CloneDeps need "is the untrusted plane another machine"
-      -- for the deploy-key clone path. allow_localhost = false is exactly that
-      -- state: no local executor, so every call must reach a named machine.
       isRemoteExec = not (allowLocalhostFromSecurity secCfg)
   chanDeps <- newChannelDeps
         paths rt repoRegH agentRegH pr agentBackends autonomy (Just broker)
@@ -754,10 +557,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
              , srConfigPath = cfgPath
              , srActive     = activeRef
              }
-      -- The /new command for the web: mints a fresh session, swaps srActive,
-      -- inserts a new tab into the TabsHandle, swaps srActive to the new
-      -- session, and returns the old sid. When -r/--repo is given, the
-      -- repo is cloned via SETUP_REPO (same as the web "Set up repo").
       newDeps = NewDeps
         { ndPaths = paths
         , ndCfg = loadCfg
@@ -775,14 +574,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , ndMachines =
             resolveRegistryForSecurity paths secCfg
         }
-      -- The slash-command registry is built from the shared
-      -- 'coreCommandSpecs' (the channel-agnostic core: vault, provider,
-      -- session, model, agent, tab, stop, terseGrammar, new, repo) plus
-      -- the web's call/skill placeholders. 'runSlash' rebuilds call/skill
-      -- AND stop per-request via 'replaceCallSkillSpecs' so those commands
-      -- target the request's explicit 'SessionId' (the web is
-      -- multi-session; srActive is not authoritative). The placeholders
-      -- here never run.
       placeholderDispatcher _ _ = pure (Left (OpNotFound (OpName "placeholder")))
       coreDeps = CoreCommandDeps
         { ccdVault       = rt
@@ -836,68 +627,31 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sdIsRemote    = isRemoteExec
         , sdExecCache   = cdExecCache chanDeps
         , sdRemoteRunner = Nothing
-          -- ^ ONE shared instance: turns (web + channels), /call dispatches,
-          -- and GET /api/sessions/:id/agents all hit the same cache.
         , sdAttachments = attachmentStore
         , sdHostKeyAdoption = Just (mkHostKeyAdoptionWeb adoptionState (Just broker) askReply)
-          -- ^ Per-session TOFU adoption over one process-wide state; the
-          -- question is delivered through the session's ask store.
         , sdMkWorker    = Nothing
-          -- ^ Production: always use the real 'buildWorker' →
-          -- 'mkDelegateWorker' path. The 'sdMkWorker' seam is for gateway
-          -- API integration tests only.
         , sdResolveProviderOverride = Nothing
-          -- ^ Production: resolve child providers via the real
-          -- 'resolveChild'. The seam is for gateway API integration tests
-          -- only (orchestrator children running scripted turns).
         , sdMkWorkerStubDepth = 2
         , sdWakeMutex = wakeMutex
         , sdEnableIdleWake = True
-          -- ^ Irrelevant in production ('sdMkWorker' is 'Nothing'); the
-          -- default keeps the depth-conditional stub semantics coherent.
         , sdOnTurnFailure = Just noteTurnFailure
         , sdOnProviderAnswered = Just $ do
             now <- getCurrentTime
             atomically (writeTVar providerOutcomeVar (Just (ProviderAnswered now)))
             healthChanged
         }
-  -- Publish the fully-constructed sendDeps to the cron fire delegate so
-  -- the scheduler can start spawning sessions for due jobs.
   writeIORef cronSendDepsRef (Just sendDeps)
-  -- Build the gateway config (from the [gateway] section or the default)
   let gwCfg = gwCfgTls
-  -- The WS stream server's liveness, published through /api/health. The
-  -- ref is created BEFORE the ApiDeps that reads it and is filled in by
-  -- the WS server thread once it has attempted its bind. Reporting the
-  -- CONFIGURED port unconditionally was the bug: a WS that failed to bind
-  -- (port already in use) still advertised the dead port, so the frontend
-  -- connected to a non-WebSocket port and its transcript froze.
   wsHealthRef <- newIORef (StreamHealth "starting" (gcPort gwCfg))
-  -- The preview origin's token store, when the file explorer is on. Its
-  -- listener is forked below, once 'deps' exists; a mint before it binds
-  -- answers 503 rather than a URL that does not answer.
   previewOrigin <-
     if fromMaybe True (gcFileExplorerEnabled gwCfg)
       then Just <$> newPreviewOrigin
       else pure Nothing
-  -- File explorer: enabled by default (file_explorer_enabled = true).
-  -- The operator can disable it via [gateway] file_explorer_enabled = false.
-  -- The handle is built from the security
-  -- config: local mode → mkLocalFileExplorer, remote mode with SSH →
-  -- mkRemoteFileExplorer, remote mode without SSH → mkFailClosedFileExplorer
-  -- (fail-closed — NOT a local fallback, per architect review).
   let fileExplorerEnabled = fromMaybe True (gcFileExplorerEnabled gwCfg)
       downloadPromptBytes = fromMaybe 268435456 (gcFileDownloadPromptBytes gwCfg)
       downloadChunkBytes  = fromMaybe 4194304 (gcFileDownloadChunkBytes gwCfg)
       downloadAllowBlocked = fromMaybe False (gcFileDownloadAllowBlocked gwCfg)
-      -- Ceiling for an inline image preview. 32 MiB comfortably covers
-      -- camera and phone photos while bounding gateway memory and the
-      -- per-file remote transport.
       mediaPreviewBytes = 33554432
-  -- The explorer follows the session machine, whose coordinates now live in
-  -- machines.toml. WU-6b makes this per-session rather than once-at-boot; until
-  -- then it is built from the registry's session machine at boot, which is the
-  -- same machine every session starts on.
   mExplorerSsh <- do
     eReg <- resolveRegistryForSecurity paths secCfg
     pure $ case eReg of
@@ -906,14 +660,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         Right (nm, MtSsh sshCfg) -> Right (nm, sshCfg)
         _                        -> Left ()
   fileExplorer <- case mExplorerSsh of
-    -- WU-1: split ceilings — viewer reads stay at maxScanBytes (128 KiB),
-    -- downloads use a 4 MiB chunk size (full config wiring comes in WU-2).
     Left () -> pure (mkLocalFileExplorer maxScanBytes downloadChunkBytes)
-    -- Armed from the vault per call: on a machine whose key has a passphrase an
-    -- unarmed ssh cannot authenticate, and the explorer is the one handle that
-    -- reaches the machine without going through a session's armed exec. The
-    -- vault ref is read on every call, so a vault opened after boot (the setup
-    -- endpoints do exactly that) arms it too.
     Right (nm, sshCfg) -> mkRemoteFileExplorer sshCfg
       (mkVaultArmedRunner paths nm (readIORef (vrHandleRef rt)) sshCfg mkRealRemoteRunner)
       maxScanBytes downloadChunkBytes
@@ -928,13 +675,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adAgentDefs       = bAgentDefs backends
         , adSkills          = bSkills backends
         , adProviders       = do
-            -- The configured-provider list is computed on each request so
-            -- newly-added credentials are reflected without a restart. Both
-            -- inputs are re-read: the vault handle from the same ref the
-            -- commands use, and config.toml from disk — a provider whose
-            -- *credential* arrives through the vault, but whose *endpoint*
-            -- (`[providers.openai-compatible] base_url`) arrives through the
-            -- config, is only "configured" once both are visible.
             mh <- readIORef (vrHandleRef rt)
             cfg' <- loadCfg
             configuredProviders mh cfg'
@@ -948,10 +688,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adConfigRepo       = repo
         , adVault            = rt
         , adCanonicalOrigin = naOrigin access
-        -- The setup endpoints' real seams: the provisioning core and a
-        -- provider resolver that re-reads config.toml + the vault handle on
-        -- every call (so a provider saved during setup is what a
-        -- Test-connection ping actually reaches).
         , adSetup = SetupDeps
             { sdProvision = defaultProvisionDeps paths
             , sdRecordLocalExecution = \allow -> do
@@ -963,8 +699,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
                   Left err -> pure (Left err)
                   Right (Left refusal) -> pure (Right (Left refusal))
                   Right (Right value) -> do
-                    -- The running gateway's view, so the new-machine picker
-                    -- stops offering `local` without a restart.
                     loaded <- loadSecurityConfig (securityFilePath paths)
                     case loaded of
                       Right fresh -> writeIORef secRef (Right fresh)
@@ -1005,25 +739,12 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , adPartCache = Just partCache
         , adOllamaReadiness = oprReadiness probes
         }
-  -- The WS stream server is MOUNTED in the HTTP application (same port),
-  -- so there is no second listener and no second port to collide with.
-  --
-  -- The Origin allowlist is the configured list PLUS origins derived from
-  -- the HTTP server's host + port. A wildcard host (0.0.0.0) means "bind all
-  -- interfaces" — the browser may reach the server via any of them, so we
-  -- can't enumerate the allowed origins ahead of time. In that case, pass an
-  -- empty allowlist to the WS guard, which triggers wildcard mode (accept
-  -- any Origin) — overriding even the default loopback origin. For a specific
-  -- host, derive the origin + prepend it to the configured list.
   let isWildcard = gcHost gwCfg == "0.0.0.0" || gcHost gwCfg == "::"
-      -- The scheme has to match what clients actually reach: with TLS on they
-      -- send an https Origin, and an http-only allowlist would reject the
-      -- WebSocket handshake.
       scheme = if tlsEnabled gwCfg then "https" else "http"
       httpOrigins = [ scheme <> "://" <> gcHost gwCfg <> ":" <> T.pack (show (gcPort gwCfg))
                     | not isWildcard ]
       origins = if isWildcard
-                  then []  -- wildcard host → empty allowlist → Stream.hs accepts any
+                  then []
                   else httpOrigins <> gcAllowedOrigins gwCfg
       guard = StreamGuard
         { sgAllowedOrigins = origins
@@ -1033,20 +754,9 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         , sgHeartbeatSeconds = 30
         , sgAccessControl = Just (naHandle access)
         }
-  -- The WS server shares the HTTP listener, so it is up as soon as the
-  -- HTTP server is. Record that in the health state the /api/health
-  -- endpoint publishes.
   writeIORef wsHealthRef (StreamHealth "up" (gcPort gwCfg))
   logIO logger InfoS ("WS stream server mounted on the same port ("
     <> ls (gcHost gwCfg <> ":" <> T.pack (show (gcPort gwCfg))) <> ")")
-  -- Periodically clear stale "thinking" sessions (a safety net for a turn
-  -- that died without its bracket cleanup broadcasting idle). Runs every 5
-  -- minutes and clears only sessions that have been SILENT for 30 minutes
-  -- — every entry/tool-call broadcast refreshes the session's stamp — and
-  -- are not busy (no turn in flight, no running background children). A
-  -- long turn that is still producing output is never cleared: reporting
-  -- it idle mid-turn mis-sorts the sidebar, drops the chat channels'
-  -- /watch state, and closes a /bg connection.
   _ <- forkIO $ forever $ do
     threadDelay (5 * 60 * 1_000_000)
     void (reconcileStaleThinking broker
@@ -1055,34 +765,15 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
               , hasRunningChildren (bRuntime backends) sid
               , isRunningPeer (bRuntime backends) sid ])
             (30 * 60))
-  -- Fork channel listeners for any configured channel. Each channel gets
-  -- its own askReply store; the tab list is shared (passed by the
-  -- listener). The channels connect to the gateway as clients (HTTP + WS)
-  -- via the 'seal-chat-channels' package. Iterates 'rcChannels' (design
-  -- §3.5): each entry is resolved and forked; failures log a warning.
   forkChatChannels logger gwCfg mgr (naServiceToken access) cfg mHandle watchState
-  -- The preview origin: a second listener, on its own ephemeral port, that
-  -- serves a static site from an ORIGIN of its own so script may run there.
-  -- Forked here because it needs 'deps' (the file explorer handle); a bind
-  -- failure is logged and the mint route answers 503 — the gateway still
-  -- serves, it just cannot preview a site on its own origin.
   for_ previewOrigin $ \h ->
     void . forkIO $
       runPreviewOrigin gwCfg deps h
         `catch` \(e :: SomeException) ->
           logIO logger WarningS ("site preview origin did not start: "
             <> ls (T.pack (show e)))
-  -- Run the HTTP gateway (blocks). A non-loopback bind is allowed in every
-  -- configuration; it is warned about, never refused (see 'runGateway').
   runGateway logger (Just (naHandle access)) gwCfg deps guard broker
 
--- | Build the /repo command's 'RepoTestSeam' from the live vault runtime +
--- paths. The 'VaultRuntime' holds the 'IORef' of the (maybe) live
--- 'VaultHandle'; when the vault is unconfigured/locked ('Nothing' in the
--- ref), @rtsLsRemote@ fails closed to 'CloneVaultError VaultLocked' (via
--- 'Clone.resolveVaultHandle') and @rtsVaultList@ returns 'Left VaultLocked'
--- (/repo info shows the locked advisory). Mirrors 'vaultGetByName' in
--- 'Seal.ISA.Ops.Secret'.
 mkRepoTestSeam :: VaultRuntime -> RepoRegistryHandle -> AgentRegistryHandle -> SealPaths -> IO RepoTestSeam
 mkRepoTestSeam rt repoRegH agentRegH paths = do
   pure RepoTestSeam
@@ -1109,12 +800,6 @@ mkRepoTestSeam rt repoRegH agentRegH paths = do
         Just vh -> vhPut vh k v
   }
 
--- | Take the per-@SEAL_HOME@ daemon lock for the life of this process.
---
--- Refuses rather than queueing: two daemons on one @SEAL_HOME@ would fight for
--- the same port and the same transcript directories, and the second one is
--- always a mistake. The returned lock is never released explicitly — process
--- exit is the release.
 claimSealHome :: SealPaths -> IO ServeLock
 claimSealHome paths = do
   locked <- acquireServeLock (serveLockPath paths)
@@ -1122,8 +807,6 @@ claimSealHome paths = do
     Left err -> ioError (userError (T.unpack err))
     Right lock -> pure lock
 
--- | Open the vault if both recipient and identity are configured. Mirrors
--- 'Seal.Tui.tryOpenVault'; duplicated to keep this module standalone.
 tryOpenVault :: SealPaths -> SecurityConfig -> SealLogger -> IO (Maybe VaultHandle)
 tryOpenVault paths fcfg logger =
   case (scVaultRecipient fcfg, scVaultIdentity fcfg) of
@@ -1141,13 +824,6 @@ tryOpenVault paths fcfg logger =
           Just <$> openVault vcfg enc
     _ -> pure Nothing
 
--- ---------------------------------------------------------------------------
--- Channel listener forking
--- ---------------------------------------------------------------------------
-
--- | Does the session.json backing a 'BoundSession' tab exist on disk? Used
--- at boot to drop stale tabs (the session was deleted out-of-band). Harness
--- tabs (BoundHarness) are always kept (the reconcile sweep handles them).
 sessionTabExists :: SealPaths -> Tab -> IO Bool
 sessionTabExists paths t = case tRef t of
   BoundSession sid -> doesFileExist (sessionMetaPath paths sid)
@@ -1165,28 +841,16 @@ renumberTabs ts = TabList (zipWith renumber [0..] ts)
       Right i -> i
       Left _  -> error ("renumberTabs: index out of range (unreachable, n=" <> show n <> ")")
 
--- ---------------------------------------------------------------------------
--- Chat-channel fork functions (gateway-API-client implementation)
--- ---------------------------------------------------------------------------
--- | The address a co-located chat channel uses to reach the gateway. A
--- wildcard bind is not dialable, so it maps to loopback.
 clientHostFor :: Seal.Gateway.Config.GatewayConfig -> T.Text
 clientHostFor gwCfg
   | Seal.Gateway.Config.gcHost gwCfg == "0.0.0.0" = "127.0.0.1"
   | otherwise = Seal.Gateway.Config.gcHost gwCfg
 
--- | The manager every chat channel uses to call the gateway API.
---
--- It carries the process-local service token, so the channel passes the
--- access-control gate without a browser passkey session, and under TLS it
--- trusts the gateway's own PEM certificate: the generated pair is
--- self-signed, so the system store cannot verify it. The token is injected by
--- the manager rather than threaded through every 'HttpClient' call.
 gatewayManager
   :: SealLogger
   -> Seal.Gateway.Config.GatewayConfig
-  -> T.Text   -- ^ Client host
-  -> T.Text   -- ^ Gateway service token
+  -> T.Text
+  -> T.Text
   -> IO Manager
 gatewayManager logger gwCfg clientHost serviceToken = do
   base <- if tlsEnabled gwCfg then tlsSettings else pure defaultManagerSettings
@@ -1217,40 +881,22 @@ gatewayManager logger gwCfg clientHost serviceToken = do
                   { clientShared = (clientShared baseParams) { sharedCAStore = store } }
             pure (mkManagerSettings (TLSSettings params) Nothing)
 
--- | Fork a single resolved chat channel. This is the post-resolution body
--- extracted from the former monolithic @forkNewSignalChatChannel@ /
--- @forkNewTelegramChatChannel@ (design §3.5): resolution has already
--- happened ('resolveChannelConfig' in the caller); this function builds the
--- gateway-client transport and forks 'withSignalChatChannel' or
--- 'withTelegramChatChannel'. The existing library functions are reused
--- unchanged. The 'ChannelId' is used only for diagnostic logging.
 forkResolvedChannel
   :: SealLogger
   -> Seal.Gateway.Config.GatewayConfig
   -> Manager
-    -- ^ Gateway API manager (pinned to the gateway certificate under TLS).
   -> Manager
-    -- ^ Shared manager for Telegram's own API.
   -> T.Text
-    -- ^ Gateway service token (sent on the WS handshake).
   -> ChannelId
   -> ResolvedChannel
   -> WatchState
   -> IO ()
 forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchState = do
   let clientHost = clientHostFor gwCfg
-      -- The WS stream is served on the SAME port as the HTTP API. When the
-      -- gateway serves TLS, the channel client must speak https/wss too and
-      -- trust the gateway's own certificate: plain http against the TLS
-      -- listener fails with 'InsecureConnectionDenied', and the generated
-      -- certificate is self-signed, so the system store cannot verify it.
       chatGwCfg = ChatTypes.mkGatewayConfig clientHost
         (Seal.Gateway.Config.gcPort gwCfg)
         (tlsEnabled gwCfg)
         (Seal.Gateway.Config.gcTlsCert gwCfg)
-      -- The WS handshake also passes the access-control gate, so the
-      -- channel's connection carries the same service token as its HTTP
-      -- calls (which the manager injects).
       chanCfg = (defaultChatChannelConfig gwMgr chatGwCfg)
         { cccStartWs = ChatWs.startWsClient
             (ChatTypes.gcWsSecure chatGwCfg)
@@ -1274,11 +920,6 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
     ResolvedTelegram token chunkLimit allow -> do
       let tokenText = Seal.Telegram.Config.telegramTokenText token
       transport <- ChatTelegram.mkRealTelegramChatTransport ChatTelegram.telegramApiOrigin tokenText mgr
-      -- Register the bot's command menu (/help on Telegram shows it) from
-      -- the gateway's slash-command registry. Forked: the chat listeners are
-      -- started before 'runGateway' binds the HTTP port, so an immediate
-      -- fetch always races the bind — 'registerWithRetry' retries for ~10s.
-      -- Failure is non-fatal (the bot still works; the menu is stale).
       void (forkIO (do
         eRes <- registerWithRetry 10 1000000
                   (ChatHttp.httpGetCommands gwMgr (ChatTypes.gcApiBase chatGwCfg))
@@ -1296,30 +937,16 @@ forkResolvedChannel logger gwCfg gwMgr mgr serviceToken chanId resolved watchSta
                       (\chan -> runChatChannel chanCfg chan watchState)))
 
 
--- ---------------------------------------------------------------------------
--- Access-control boot banner
--- ---------------------------------------------------------------------------
-
--- | Print the boot banner through the gateway's banner module, deciding the TTY
--- case here because only the process knows what its stderr is.
 printAccessControlBanner :: SealPaths -> NewAccess -> IO ()
 printAccessControlBanner paths access = do
   stderrIsTTY <- hIsTerminalDevice stderr
   printAccessControlBannerTo stderrIsTTY (TIO.hPutStrLn stderr) paths access
 
--- | Fork chat-channel listeners for every entry in 'rcChannels' (design
--- §3.5). Each 'ChannelConfig' is resolved via the pure
--- 'resolveChannelConfig'; the caller pre-fetches the vault token for
--- Telegram channels via 'vhGet' + 'telegramVaultKeyFor'. A channel that
--- fails resolution logs a warning rather than crashing serve startup.
--- Replaces the former single-fork @forkNewSignalChatChannel@ /
--- @forkNewTelegramChatChannel@.
 forkChatChannels
   :: SealLogger
   -> Seal.Gateway.Config.GatewayConfig
   -> Manager
   -> T.Text
-    -- ^ Gateway service token.
   -> RuntimeConfig
   -> Maybe VaultHandle
   -> WatchState
@@ -1330,8 +957,6 @@ forkChatChannels logger gwCfg mgr serviceToken cfg mHandle watchState = do
   void (Map.traverseWithKey (forkOne gwMgr) (rcChannels cfg))
   where
     forkOne gwMgr chanId chanCfg = do
-      -- Pre-fetch the vault token for Telegram channels (IO); Signal
-      -- channels pass Nothing (the account lives in config, not the vault).
       mVaultToken <- case (ccKind chanCfg, mHandle) of
         (Telegram, Just vh) -> do
           r <- vhGet vh (telegramVaultKeyFor chanId)

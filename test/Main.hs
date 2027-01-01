@@ -322,9 +322,6 @@ import qualified Seal.Tools.Exec.TimeoutSpec
 main :: IO ()
 main = do
   fmt <- timingFormatter
-  -- Force the profile guards' package root before any spec body runs: several
-  -- specs move (or delete) the process CWD, after which a lazy resolution
-  -- would read the wrong place and the guards would pass vacuously.
   Seal.CapabilityScopingAnalyzeSpec.prime
   withNoLeakedSshAgents $
     hspecWith defaultConfig
@@ -332,21 +329,6 @@ main = do
       , configQuickCheckMaxSize = Just quickCheckMaxSize
       } specs
 
--- | A size ceiling for every QuickCheck property in the suite.
---
--- QuickCheck grows its size parameter from 0 to 100 over a run, and generated
--- values grow with it. Most generators cope, but any composite one built out
--- of bare 'listOf' multiplies per level: an unbounded @Text@ nested two lists
--- deep made a single generated @[Message]@ reach megabytes, turning a one-line
--- property into ~6 s and tens of GB of allocation. That one generator was 27 %
--- of the suite's total execution time.
---
--- The instance-level bounds in "Seal.TestHelpers.Arbitrary" fix the generator
--- that caused it. This is the backstop: a future generator that nests without
--- bounding still cannot make the suite pathologically slow, and the guard
--- spec ("Seal.TestHelpers.ArbitraryGuardSpec") fails loudly at the source.
--- Specs that need larger values ask for them at the call site with 'resize'.
--- See docs/test-suite-time-audit-2026-12-14.md.
 quickCheckMaxSize :: Int
 quickCheckMaxSize = 40
 
@@ -376,9 +358,6 @@ specs = do
   Seal.Gateway.ApiSpec.spec
   Seal.Gateway.ApiFilesSpec.spec
   Seal.Gateway.ApiFilesSiteSpec.spec
-  -- NOTE: ApiTranscriptSpec exports specWith (it needs a shared state dir)
-  -- and is not wired into this runner — a pre-existing gap, unrelated to the
-  -- transcript-resolution change. Tracked separately rather than changed here.
   Seal.Gateway.SubagentsSpec.spec
   Seal.Gateway.SubagentsSpec.routeSpec
   Seal.Gateway.ApiTranscriptOwnMetaSpec.spec

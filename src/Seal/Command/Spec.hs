@@ -49,16 +49,9 @@ data Availability
 -- runs.
 newtype CommandAction = CommandAction { runCommandAction :: ChannelCaps -> IO (Maybe Text) }
 
--- | Construct a 'CommandAction' from an @IO ()@ action that never triggers a
--- follow-up turn. This is the common case — most commands produce output via
--- 'ccSend' and return 'Nothing'. Commands that DO want to trigger a turn
--- (e.g. @\/skill load@) construct 'CommandAction' directly and return
--- @'Just' text@.
 commandAction :: (ChannelCaps -> IO ()) -> CommandAction
 commandAction act = CommandAction (\caps -> void (act caps) >> pure Nothing)
 
--- | Run a 'CommandAction' and return the optional follow-up-turn signal.
--- Convenience alias for 'runCommandAction'.
 runCommandActionMaybe :: CommandAction -> ChannelCaps -> IO (Maybe Text)
 runCommandActionMaybe = runCommandAction
 
@@ -66,21 +59,16 @@ data CommandSpec = CommandSpec
   { csName :: CommandName
   , csAliases :: [CommandName]
   , csGroup :: CommandGroup
-  , csSynopsis :: Text              -- ^ One line for /help index
+  , csSynopsis :: Text
   , csParserInfo :: ParserInfo CommandAction
   , csAvailability :: Availability
   }
 
--- | NOTE: /help is NOT a registered spec — it is a meta-operation handled by
--- Seal.Command.Help / Seal.Command.Parse over the Registry (avoids the
--- registry-needs-itself knot). Feature modules build their own CommandSpec
--- and the startup wiring assembles the Registry.
 newtype Registry = Registry { registrySpecs :: [CommandSpec] }
 
 mkRegistry :: [CommandSpec] -> Registry
 mkRegistry = Registry
 
--- | Case-insensitive lookup by primary name or any alias.
 lookupSpec :: Registry -> CommandName -> Maybe CommandSpec
 lookupSpec (Registry specs) (CommandName needle) =
   find matchesAny specs

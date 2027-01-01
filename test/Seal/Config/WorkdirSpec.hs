@@ -35,8 +35,6 @@ import Seal.Tools.Exec.Remote
 import Seal.Tools.Exec.Types
   (MachineKey (..),  SshConfig (..), ExecError (..), mkSshHost, mkSshUser, mkRemotePath )
 import Seal.Tools.Exec.UIO.Internal (uieUntrustedIO)
--- Whole-module import (repo convention): the two CPP branches below each use a
--- different subset, and an explicit list would be unused in one of them.
 import Seal.Tools.Exec.UntrustedIO
 import Seal.Tools.Exec.WorkdirFs (WorkdirFs (..), WorkdirFsErr (..))
 
@@ -90,12 +88,10 @@ spec = describe "Seal.Session.Workdir" $ do
               , spState = tmp </> "state", spKeys = tmp </> "keys"
               , spCache = tmp </> "cache" }
             sid = mkSystemSessionId "test-004"
-        -- Make cache read-only so mkdir fails
         createDirectoryIfMissing True (spCache paths)
         let cacheDir = spCache paths
-        setFileMode cacheDir 0o444  -- read-only: mkdir inside fails
+        setFileMode cacheDir 0o444
         res <- ensureSessionWorkdir paths sid
-        -- Restore permissions so cleanup works
         setFileMode cacheDir 0o755
         res `shouldSatisfy` \case
           Left (WdMkdirFailed _ _) -> True
@@ -109,12 +105,10 @@ spec = describe "Seal.Session.Workdir" $ do
               , spCache = tmp </> "cache" }
             sid = mkSystemSessionId "test-005"
             wdPath = tmp </> "cache" </> "workdirs" </> "test-005"
-        -- Pre-create the workdir with a marker file
         createDirectoryIfMissing True wdPath
         writeFile (wdPath </> "marker.txt") "stale"
         res <- ensureSessionWorkdir paths sid
         res `shouldSatisfy` isRight
-        -- The marker file should still be there (not cleared)
         doesFileExist (wdPath </> "marker.txt") `shouldReturn` True
 
   describe "cleanupSessionWorkdir" $ do
@@ -168,37 +162,20 @@ spec = describe "Seal.Session.Workdir" $ do
         Left (WdRemoteMkdirFailed _) -> True
         _ -> False
 
-  -- -------------------------------------------------------------------------
-  -- W3: mkSessionExec
-  -- -------------------------------------------------------------------------
-
   withMachineKeyRunnerSpec
 
   describe "mkSessionExec" $ do
 
     it "(a) local mode → local WorkdirFs + local seUIOEnv + local seWorkspaceRoot" $
 #if defined(REMOTE_ONLY_UNTRUSTED)
-      -- Inverted assertion under the hardened flag. The default build proves
-      -- a local session gets a real local handle; this build must prove the
-      -- opposite, because @allow_localhost = true@ is exactly the state the
-      -- flag refuses. Asserting the fail-closed shape here rather than
-      -- skipping keeps the property tested in the configuration where it
-      -- matters (done-when 15) and keeps 'mkSessionExec' used.
       withSystemTempDirectory "seal-wd-exec" $ \tmp -> do
         let paths  = mkPaths tmp
             sid    = mkSystemSessionId "exec-local-001"
         createDirectoryIfMissing True (spCache paths)
         exec <- mkSessionExec paths defaultSecurityConfig sid stubCloneDeps
                    (mkFakeRemoteRunner (Right "")) Nothing
-        -- No local workdir was created, and the root is the fail-closed one.
-        -- The root is the sentinel, and the handle is a stub: those are the
-        -- two things the flag guarantees. (A directory may still exist under
-        -- cache/workdirs — the path is computed before the executor is
-        -- selected, and asserting otherwise would pin an unrelated detail.)
         unWorkspaceRoot (seWorkspaceRoot exec)
           `shouldBe` "/nonexistent-workdir-fail-closed"
-        -- The handle is the fail-closed stub, so a read fails rather than
-        -- reaching the local FS.
         let markerRp = either (error "fixture") id (mkRemotePath "marker.txt")
             uio = uieUntrustedIO (seUIOEnv exec)
         res <- uioReadFile uio markerRp 65536
@@ -211,20 +188,12 @@ spec = describe "Seal.Session.Workdir" $ do
         createDirectoryIfMissing True (spCache paths)
         exec <- mkSessionExec paths secCfg sid stubCloneDeps
                    (mkFakeRemoteRunner (Right "")) Nothing
-        -- The workspace root is the local per-session workdir.
         let expectedWd = tmp </> "cache" </> "workdirs" </> "exec-local-001"
         unWorkspaceRoot (seWorkspaceRoot exec) `shouldBe` expectedWd
-        -- The workdir exists on the local FS.
         doesDirectoryExist expectedWd `shouldReturn` True
-        -- The local WorkdirFs reads the workdir (create a marker file).
         let markerRp = either (error "fixture") id (mkRemotePath "marker.txt")
         writeFile (expectedWd </> "marker.txt") "hello"
         wfsDoesFileExist (seWorkdirFs exec) markerRp `shouldReturn` True
-        -- The UIOEnv's UntrustedIO is NOT the fail-closed stub: it can
-        -- read a file the local arm would find. (We probe by checking
-        -- the stub would fail-closed; here we just assert the handle
-        -- is a distinct value from mkRemoteUntrustedIOStub by reading
-        -- a file and confirming it succeeds.)
         let uio = uieUntrustedIO (seUIOEnv exec)
         res <- uioReadFile uio markerRp 65536
         res `shouldSatisfy` isRight
@@ -239,22 +208,16 @@ spec = describe "Seal.Session.Workdir" $ do
           paths   = mkPathsRemote tmp
       writeRemoteMachinesToml paths
       exec <- mkSessionExec paths secCfg sid stubCloneDeps runner Nothing
-      -- The workspace root is the remote per-session workdir path.
       let expectedRemoteWd =
             "/srv/agent-workspace/workdirs/exec-remote-001"
       unWorkspaceRoot (seWorkspaceRoot exec) `shouldBe` expectedRemoteWd
-      -- A remote WorkdirFs call goes through the shared runner (proves
-      -- WorkdirFs-on-UIO, one transport). The existence check issues
-      -- a `test -f` over SSH.
       let rp = either (error "fixture") id (mkRemotePath "anyfile.txt")
       _ <- wfsDoesFileExist (seWorkdirFs exec) rp
-      -- A UIO operation (shell exec) also goes through the same runner.
       let uio = uieUntrustedIO (seUIOEnv exec)
           cmdShell = case mkShellCommand "echo hi" of
             Right c -> c
             Left _e -> error "fixture: mkShellCommand failed"
       _ <- uioShellExec uio Nothing cmdShell Nothing
-      -- Both calls landed in the SAME IORef (one runner shared).
       recorded <- readIORef callsRef
       recorded `shouldNotBe` []
       length recorded `shouldSatisfy` (> 1)
@@ -265,20 +228,12 @@ spec = describe "Seal.Session.Workdir" $ do
       let runner = mkFakeRemoteRunnerRecording callsRef (Right "")
           paths  = mkPathsRemote tmp
           sid    = mkSystemSessionId "exec-remote-misconfigured-001"
-          -- allow_localhost = false and no machines.toml: there is nothing to
-          -- run on, so this fail-closes rather than silently running locally.
-          -- (Before this feature the equivalent state was "mode=remote with no
-          -- [remote] block"; the coordinates moved to machines.toml, so the
-          -- absent-block case is no longer representable here.)
           secCfg = defaultSecurityConfig
                      { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
       exec <- mkSessionExec paths secCfg sid stubCloneDeps runner Nothing
-      -- Nothing was reached: the fail-closed path returns before any SSH.
       readIORef callsRef `shouldReturn` []
-      -- Both handles are stubs: WorkdirFs yields WfsStub.
       let rp = either (error "fixture") id (mkRemotePath "anyfile.txt")
       wfsReadFile (seWorkdirFs exec) rp `shouldReturn` Left WfsStub
-      -- The workspace root is fail-closed.
       unWorkspaceRoot (seWorkspaceRoot exec) `shouldBe` "/nonexistent-workdir-fail-closed"
 
     it "(c') remote mode + unreachable (mkdir fails) → both stubs" $
@@ -290,7 +245,6 @@ spec = describe "Seal.Session.Workdir" $ do
           paths  = mkPathsRemote tmp
       writeRemoteMachinesToml paths
       exec <- mkSessionExec paths secCfg sid stubCloneDeps runner Nothing
-      -- The mkdir over SSH failed, so both handles are stubs.
       let rp = either (error "fixture") id (mkRemotePath "anyfile.txt")
       wfsReadFile (seWorkdirFs exec) rp `shouldReturn` Left WfsStub
       unWorkspaceRoot (seWorkspaceRoot exec) `shouldBe` "/nonexistent-workdir-fail-closed"
@@ -301,21 +255,16 @@ spec = describe "Seal.Session.Workdir" $ do
             sid    = mkSystemSessionId "exec-local-fail-001"
             secCfg = defaultSecurityConfig
         createDirectoryIfMissing True (spCache paths)
-        setFileMode (spCache paths) 0o444  -- read-only: mkdir inside fails
+        setFileMode (spCache paths) 0o444
         exec <- mkSessionExec paths secCfg sid stubCloneDeps
                    (mkFakeRemoteRunner (Right "")) Nothing
-        setFileMode (spCache paths) 0o755  -- restore for cleanup
-        -- Both handles are stubs.
+        setFileMode (spCache paths) 0o755
         let rp = either (error "fixture") id (mkRemotePath "anyfile.txt")
         wfsReadFile (seWorkdirFs exec) rp `shouldReturn` Left WfsStub
         unWorkspaceRoot (seWorkspaceRoot exec) `shouldBe` "/nonexistent-workdir-fail-closed"
 
     it "(e) mkSessionUntrustedIO ≡ uieUntrustedIO . seUIOEnv <$> mkSessionExec (back-compat)" $
 #if defined(REMOTE_ONLY_UNTRUSTED)
-      -- The equivalence still holds; what changes is that both sides are the
-      -- fail-closed stub in this configuration. Asserting equality of the two
-      -- construction paths is the actual claim, and it is configuration-
-      -- independent — so it stays live rather than being skipped.
       withSystemTempDirectory "seal-wd-exec-bc" $ \tmp -> do
         let paths  = mkPaths tmp
             sid    = mkSystemSessionId "exec-bc-001"
@@ -325,17 +274,11 @@ spec = describe "Seal.Session.Workdir" $ do
                    (mkFakeRemoteRunner (Right "")) Nothing
         let uio2 = uieUntrustedIO (seUIOEnv exec)
             rp   = either (error "fixture") id (mkRemotePath "marker.txt")
-        -- Both are the stub: both fail the read, identically.
         (e1, e2) <- (,) <$> uioReadFile uio1 rp 65536
                          <*> uioReadFile uio2 rp 65536
         e1 `shouldSatisfy` not . isRight
         e2 `shouldSatisfy` not . isRight
         e1 `shouldBe` e2
-        -- Both sides fail with the SAME error, which is the equivalence being
-        -- asserted. Comparing against 'mkRemoteUntrustedIOStub' directly would
-        -- be wrong: 'mkSessionExec' fail-closes with a REASON (why local
-        -- execution is unavailable), which is more informative than the bare
-        -- stub and is what a caller sees.
         e1 `shouldSatisfy` \case
           Left (UeExec (ExecNotImplementedReason _)) -> True
           _                                          -> False
@@ -349,8 +292,6 @@ spec = describe "Seal.Session.Workdir" $ do
         exec <- mkSessionExec paths secCfg sid stubCloneDeps
                    (mkFakeRemoteRunner (Right "")) Nothing
         let uio2 = uieUntrustedIO (seUIOEnv exec)
-        -- Both are local UntrustedIO handles (NOT the stub): they can
-        -- read a marker file. The stub would fail-closed.
         let expectedWd = tmp </> "cache" </> "workdirs" </> "exec-bc-001"
         writeFile (expectedWd </> "marker.txt") "hi"
         let markerRp = either (error "fixture") id (mkRemotePath "marker.txt")
@@ -358,14 +299,9 @@ spec = describe "Seal.Session.Workdir" $ do
         r2 <- uioReadFile uio2 markerRp 65536
         r1 `shouldSatisfy` isRight
         r2 `shouldSatisfy` isRight
-        -- And the stub would NOT read it (proves they are not the stub).
         rStub <- uioReadFile mkRemoteUntrustedIOStub markerRp 65536
         rStub `shouldSatisfy` \case Left _ -> True; Right _ -> False
 #endif
-
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
 
 sshCfg :: SshConfig
 sshCfg = SshConfig
@@ -377,29 +313,15 @@ sshCfg = SshConfig
   , scWorkspace  = either (error "fixture") id (mkRemotePath "/srv/agent-workspace")
   }
 
--- | Run a case in a fresh temp dir, exposing the path it was given.
---
--- 'around' with an argument, rather than a plain @before@: the path has to be
--- visible to the example body, because the runner arms write an askpass helper
--- beneath it.
 withMachineTempDir :: (FilePath -> IO a) -> IO a
 withMachineTempDir = withSystemTempDirectory "seal-wd-machkey"
 
--- | Build 'SealPaths' anchored at a temp dir (local mode). The cache dir
--- is created by the caller.
 mkPaths :: FilePath -> SealPaths
 mkPaths tmp = SealPaths
   { spHome = tmp, spConfig = tmp </> "config"
   , spState = tmp </> "state", spKeys = tmp </> "keys"
   , spCache = tmp </> "cache" }
 
--- | 'SealPaths' for a remote-mode fixture.
---
--- __Per-test, not a fixed shared path.__ The remote workdir itself is created
--- over the (fake) runner, but @machines.toml@ is read from @spHome@ on the local
--- filesystem — so a fixed path would let one test's machine list leak into the
--- next. A test asserting "no machine configured" would then find the machine
--- another test wrote and pass or fail depending on order.
 mkPathsRemote :: FilePath -> SealPaths
 mkPathsRemote tmp = SealPaths
   { spHome = tmp </> "remote-home"
@@ -408,18 +330,10 @@ mkPathsRemote tmp = SealPaths
   , spKeys = tmp </> "remote-keys"
   , spCache = tmp </> "remote-cache" }
 
--- | Local execution off, so the resolver must take its machine from
--- @machines.toml@ — which 'writeRemoteMachinesToml' puts beside it.
 remoteSecurityConfig :: SecurityConfig
 remoteSecurityConfig = defaultSecurityConfig
   { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
 
--- | Write the @machines.toml@ naming one SSH machine whose workspace is the
--- fixture's. The exec's coordinates come from here now, not from
--- @security.toml@.
---
--- @host@ is deliberately not a loopback form: resolution refuses those, and
--- this fixture is about the exec, not the loopback guard.
 writeRemoteMachinesToml :: SealPaths -> IO ()
 writeRemoteMachinesToml paths = do
   let path = machinesFilePath paths
@@ -433,27 +347,11 @@ writeRemoteMachinesToml paths = do
     , "workspace = \"/srv/agent-workspace\""
     ])
 
--- | Unwrap a 'WorkspaceRoot' for test comparisons (the newtype has no
--- 'Show'/'Eq' instances by design).
 unWorkspaceRoot :: WorkspaceRoot -> FilePath
 unWorkspaceRoot (WorkspaceRoot p) = p
 
--- | The askpass wrapper around a 'RemoteRunner': the piece that makes a key held
--- in the vault usable without an ssh-agent.
---
--- Two properties matter here and neither is visible from the argv builder: the
--- passphrase must reach every spawn (not just the env-taking one), and the stdin
--- payload must survive being wrapped. A regression in either is silent — the key
--- simply fails to decrypt, or every remote file write writes nothing.
 withMachineKeyRunnerSpec :: Spec
 withMachineKeyRunnerSpec =
-  -- Each case below gets its own temp dir. Every one of these calls arms the
-  -- runner, which writes an askpass helper under spKeys; this group used to
-  -- pass the literal "/tmp/x" instead, so the suite depended on who else had
-  -- touched that path. A leftover /tmp/x owned by another user --- a nix build
-  -- sandbox, or an earlier run --- left the helper unwritable and the cases
-  -- died with "PermissionDenied": deterministic on a machine that had one,
-  -- invisible on a machine that did not.
   describe "withMachineKeyRunner" $ around withMachineTempDir $ do
 
   it "leaves the runner alone when the machine has no key" $ \wd -> do
@@ -461,7 +359,6 @@ withMachineKeyRunnerSpec =
     let cfg = sshCfg { scKey = MkNone }
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName Nothing cfg (recorder seen))
     runRemote out Nothing ["ssh", "x"] `shouldReturn` Right "ok"
-    -- No key means nothing to decrypt, so no askpass variables are injected.
     readIORef seen `shouldReturn` [[]]
 
   it "carries the passphrase to a plain runRemote call" $ \wd -> do
@@ -474,10 +371,6 @@ withMachineKeyRunnerSpec =
     last envs `shouldContain` [("SEAL_ASKPASS_SECRET", "s3cret")]
     last envs `shouldContain` [("SSH_ASKPASS_REQUIRE", "force")]
 
-  -- The key the operator supplied is recorded by the pure resolver without a
-  -- vault key, because it cannot know whether the file is encrypted. The save
-  -- path stores the passphrase under the machine name; the wrapper has to look
-  -- there, or a saved passphrase-protected key can never authenticate.
   it "finds a supplied key's passphrase under the machine name" $ \wd -> do
     vault <- makeFakeVault [(testVaultKey, "s3cret")]
     seen <- newIORef []
@@ -487,11 +380,6 @@ withMachineKeyRunnerSpec =
     envs <- readIORef seen
     last envs `shouldContain` [("SEAL_ASKPASS_SECRET", "s3cret")]
 
-  -- The bug: ssh does not consult SSH_ASKPASS while BatchMode=yes is set, so
-  -- the passphrase was supplied to a process that would never read it and every
-  -- encrypted key failed as "Permission denied". Turning batch mode off is only
-  -- safe because the auth method is pinned to publickey, so the helper can only
-  -- ever be asked for the key's passphrase, never a login password.
   it "turns off BatchMode for a passphrase-armed spawn and pins publickey auth" $ \wd -> do
     vault <- makeFakeVault [("vk", "s3cret")]
     seen <- newIORef []
@@ -511,24 +399,14 @@ withMachineKeyRunnerSpec =
     runRemote out Nothing ["ssh", "-o", "BatchMode=yes"] `shouldReturn` Right "ok"
     readIORef seen `shouldReturn` [["ssh", "-o", "BatchMode=yes"]]
 
-  -- The file explorer builds its own runner at gateway boot, from a bare
-  -- 'mkRealRemoteRunner'. Unlike every session's exec it was never armed, so on
-  -- a machine whose ssh key has a passphrase the explorer could not
-  -- authenticate — and when the multiplexed master is saturated ssh falls back
-  -- to a direct dial, which is exactly when the passphrase is needed. The
-  -- explorer then reported the failure as a refusal.
   it "arms the explorer's runner from the vault ref, including a vault opened later" $ \wd -> do
     vault <- makeFakeVault [("vk", "s3cret")]
     seen <- newIORef []
     ref <- newIORef (Nothing :: Maybe VaultHandle)
     let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
         runner = mkVaultArmedRunner (mkPaths wd) testMachineName (readIORef ref) cfg (recorder seen)
-    -- Nothing open yet: the call still runs (unarmed), it does not fail.
     runRemote runner Nothing ["ssh", "x"] `shouldReturn` Right "ok"
     readIORef seen `shouldReturn` [[]]
-    -- The vault is opened after the runner was built (as the setup endpoint
-    -- does): the next call is armed, because the ref is read per call.
-    -- The recorder prepends, so the newest call's env is the head.
     writeIORef ref (Just vault)
     runRemote runner Nothing ["ssh", "x"] `shouldReturn` Right "ok"
     envs <- readIORef seen
@@ -599,23 +477,9 @@ withMachineKeyRunnerSpec =
     payloads <- newIORef []
     let cfg = sshCfg { scKey = MkGenerated "/k/gen" "vk" }
     out <- rightRunner (withMachineKeyRunner (mkPaths wd) testMachineName (Just vault) cfg (stdinRecorder payloads))
-    -- Routing this through the env seam instead would drop the payload and
-    -- turn every remote file write into an empty write.
     runRemoteStdin out Nothing ["ssh", "x"] "payload" `shouldReturn` Right "ok"
     readIORef payloads `shouldReturn` ["payload"]
 
-  -- The bug: the askpass wrapper armed only 'runRemote' and 'runRemoteEnv', so
-  -- a secret-bearing call reached ssh unarmed. Every PAT clone and every @gh@
-  -- call on a remote machine is secret-bearing — @GH_TOKEN@ is in
-  -- 'secretEnvKeys', so it routes to the stdin seam — which is why SETUP_REPO
-  -- could fail with "Permission denied" while a plain SHELL_EXEC on the same
-  -- machine worked.
-  --
-  -- The rewrite is what makes an encrypted key usable at all: under
-  -- @BatchMode=yes@ ssh never consults @SSH_ASKPASS@, so the passphrase is
-  -- supplied to a process that will not read it. This pins the rewrite at the
-  -- stdin seam specifically; the same assertion exists for the plain seam
-  -- above, and that one passed while this one did not.
   it "arms the stdin seam: rewrites BatchMode for a passphrase-armed spawn" $ \wd -> do
     vault <- makeFakeVault [("vk", "s3cret")]
     seen <- newIORef []
@@ -639,14 +503,12 @@ rightRunner action = do
     Left why -> expectationFailure ("withMachineKeyRunner refused: " <> T.unpack why)
                   >> error "rightRunner: refused"
 
--- | The machine the runner tests arm keys for.
 testMachineName :: MachineName
 testMachineName = either (error "fixture") id (mkMachineName "builder")
 
 testVaultKey :: T.Text
 testVaultKey = machinePassphraseVaultKey testMachineName
 
--- | A runner that records the env overrides each call carried.
 recorder :: IORef [[(String, String)]] -> RemoteRunner
 recorder seen = RemoteRunner
   { runRemote      = \mSink argv -> runRemoteEnv (recorder seen) mSink [] argv
@@ -657,7 +519,6 @@ recorder seen = RemoteRunner
   , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)
   }
 
--- | A runner that records the stdin payload each stdin call carried.
 stdinRecorder :: IORef [ByteString] -> RemoteRunner
 stdinRecorder payloads = RemoteRunner
   { runRemote      = \_sink _argv -> pure (Right "ok")
@@ -668,7 +529,6 @@ stdinRecorder payloads = RemoteRunner
   , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)
   }
 
--- | A runner that records the argv each call carried (oldest-last).
 argvRecorder :: IORef [[String]] -> RemoteRunner
 argvRecorder seen = RemoteRunner
   { runRemote      = \_sink argv -> modifyIORef' seen (argv :) >> pure (Right "ok")
@@ -679,13 +539,6 @@ argvRecorder seen = RemoteRunner
   , runRemoteBytes = \_argv -> pure (Left ExecRemoteUnreachable)
   }
 
--- | A runner that records the argv each *stdin* call carried (oldest-last).
---
--- Separate from 'argvRecorder', which deliberately records only the plain and
--- env seams: arming the stdin seam is a property of its own, and asserting it
--- needs a recorder that sees that seam at all. The stdin seam is the one a
--- secret-bearing call routes through, so this is the seam where an unarmed ssh
--- turns into a "Permission denied" on a real machine.
 stdinArgvRecorder :: IORef [[String]] -> RemoteRunner
 stdinArgvRecorder seen = RemoteRunner
   { runRemote      = \_sink _argv -> pure (Right "ok")

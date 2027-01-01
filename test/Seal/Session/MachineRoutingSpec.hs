@@ -1,16 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | WU-5 — the session's routing table must reach the dispatcher.
---
--- 'mkSessionRoutingFor' existed and was unit-tested, but nothing called it: a
--- real 'mkSessionExec'/'mkSessionExecFor' built a SINGLETON routing table, so a
--- tool call naming any machine other than the session's own failed with
--- 'MachineUnknown' regardless of what @machines.toml@ said. Done-when 11 ("a
--- second call naming a different machine runs on that one") passed only
--- because 'Seal.ISA.DispatchMachineSpec' injects multi-machine routing
--- directly, bypassing the constructor every production caller uses.
---
--- So these tests drive 'mkSessionExecFor' — the production path — and assert
--- what a caller can actually see: the routing table inside 'seUIOEnv'.
 module Seal.Session.MachineRoutingSpec (spec) where
 
 import Data.Map.Strict qualified as Map
@@ -45,11 +33,7 @@ spec = describe "WU-5 the session's routing reaches the dispatcher" $ do
                  stubCloneDeps (mkFakeRemoteRunner (Right "")) Nothing
                  (Just (machine "alpha"))
       let routing = uieMachines (seUIOEnv exec)
-      -- The recorded machine is the session machine...
       rtSession routing `shouldBe` machine "alpha"
-      -- ...and beta is offered, which is exactly what lets a call name it.
-      -- Before this unit the selectable list held only the session machine,
-      -- so `machine: "beta"` was unreachable no matter the config.
       show (rtSelectable routing) `shouldContain` "beta"
 
   it "the selectable set is the registry's, not a singleton" $
@@ -62,7 +46,6 @@ spec = describe "WU-5 the session's routing reaches the dispatcher" $ do
                  stubCloneDeps (mkFakeRemoteRunner (Right "")) Nothing
                  (Just (machine "alpha"))
       let routing = uieMachines (seUIOEnv exec)
-      -- One entry per selectable machine: alpha and beta here.
       length (rtSelectable routing) `shouldBe` Map.size (regMachines reg)
 
   it "a session whose machine is local still sees the configured machines" $
@@ -72,34 +55,21 @@ spec = describe "WU-5 the session's routing reaches the dispatcher" $ do
                  (Just (machine "alpha"))
       let routing = uieMachines (seUIOEnv exec)
       rtSession routing `shouldBe` machine "alpha"
-      -- Under allow_localhost = true, `local` joins the selectable set.
       show (rtSelectable routing) `shouldContain` "local"
 
   it "a session recorded on local runs on local, not on the configured default" $
     withTwoMachinesLocal $ \paths secCfg -> do
-      -- The fixture's machines.toml has default = "alpha", a remote machine.
-      -- A session that recorded `local` must still run locally: the machine it
-      -- recorded wins over the default.
       exec <- mkSessionExecFor paths secCfg (mkSystemSessionId "s-route-4")
                  stubCloneDeps (mkFakeRemoteRunner (Right "")) Nothing
                  (Just localMachineName)
       rtSession (uieMachines (seUIOEnv exec)) `shouldBe` localMachineName
-      -- Its workspace is the harness-local per-session workdir: not the
-      -- fail-closed sentinel, and not a path on the remote default.
       let WorkspaceRoot root = seWorkspaceRoot exec
       root `shouldBe` (spCache paths </> "workdirs" </> "s-route-4")
 
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
-
--- | A temp home with a two-machine @machines.toml@ and @allow_localhost =
--- false@, so both machines must come from the file.
 withTwoMachines :: (SealPaths -> SecurityConfig -> IO ()) -> IO ()
 withTwoMachines = withMachinesToml twoMachinesToml
   (defaultSecurityConfig { scUntrustedExec = Just (UntrustedExecFileConfig False False) })
 
--- | The same machines with @allow_localhost = true@.
 withTwoMachinesLocal :: (SealPaths -> SecurityConfig -> IO ()) -> IO ()
 withTwoMachinesLocal = withMachinesToml twoMachinesToml
   (defaultSecurityConfig { scUntrustedExec = Just (UntrustedExecFileConfig True False) })
@@ -130,8 +100,6 @@ twoMachinesToml = T.unlines
   , "workspace = \"/srv/beta\""
   ]
 
--- | Behind a helper because 'MachineName''s constructor is deliberately
--- unexported and 'mkMachineName' refuses the reserved @local@ by design.
 machine :: Text -> MachineName
 machine t = case mkMachineName t of
   Right n -> n

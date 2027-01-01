@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the gateway's access-control gate and its auth endpoints.
---
--- The login test is a full ceremony: it generates a P-256 key with crypton,
--- enrolls the public half, then signs a real assertion for the challenge the
--- server issued. That exercises challenge issuance and consumption, origin and
--- rpId checking, signature verification, the sign-counter bump, session
--- minting and the cookie — end to end, without a browser.
 module Seal.Gateway.AccessControlSpec (spec) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
@@ -70,10 +63,6 @@ import Seal.Security.WebAuthn.Types (AccessMode (..), Credential)
 spec :: Spec
 spec = describe "Seal.Gateway.AccessControl" $ do
   describe "the handle is built from its BootPlan" $ do
-    -- The property that makes a mid-flight edit of the store harmless: the
-    -- handle trusts the plan it was constructed with, so replacing
-    -- credentials.toml underneath a running gateway does not change what it
-    -- accepts. A handle that re-read the file would fail this.
     it "serves a credential that is absent from disk, and ignores the file afterwards" $
       withHome Nothing $ \paths -> do
         let plan = BootPlan
@@ -84,7 +73,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
               , bpMintGrant = Nothing
               }
         na <- newAccessControlHandle paths plan
-        -- No credentials.toml exists at all.
         accessControlMode (naHandle na) `shouldReturn` AccessPasskey
         accessControlCredentialCount (naHandle na) `shouldReturn` 1
         -- Replace the store with a different credential; the handle must not
@@ -104,16 +92,12 @@ spec = describe "Seal.Gateway.AccessControl" $ do
   describe "boot and an outstanding grant" $ do
     it "replaces it on every boot while nothing is enrolled, and prints the new code" $
       withHome Nothing $ \paths -> do
-        -- A grant a previous boot (or the CLI) left behind.
         Right previous <- enrollGrant paths CliToken (10 * 60) False
         na <- bootHandle paths Nothing Map.empty
         token <- setupCodeOf na
         case naGrant na of
           Nothing -> expectationFailure "boot reported no grant"
           Just banner -> gbFresh banner `shouldBe` True
-        -- The token printed is the token the store now holds: this is the
-        -- property the whole change exists for, since the plaintext is never
-        -- recoverable from the file.
         loaded <- loadGrantFile (enrollmentGrantPath paths)
         (grId <$> loaded) `shouldSatisfy` (/= Just (grId (mgGrant previous)))
         (grTokenSha <$> loaded) `shouldBe` Just (Just (tokenDigest token))
@@ -122,7 +106,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
       withHome Nothing $ \paths -> do
         first <- bootHandle paths Nothing Map.empty
         firstToken <- setupCodeOf first
-        -- A second run of `seal serve` against the same SEAL_HOME.
         second <- bootHandle paths Nothing Map.empty
         secondToken <- setupCodeOf second
         secondToken `shouldSatisfy` (/= firstToken)
@@ -153,8 +136,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         naGrant na `shouldBe` Nothing
         doesFileExist (enrollmentGrantPath paths) `shouldReturn` False
 
-  -- Design §14 / §2.2. The flag has no storage to go stale: it is computed
-  -- from the credential map on every read.
   describe "rp_mismatch is derived" $ do
     it "is true when every credential is registered for another address" $
       withHome (Just foreignSection) $ \paths -> do
@@ -176,8 +157,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         (_, _, statusAfter) <- runApp (gated na) (getReq ["api", "auth", "status"])
         jsonField statusAfter "rp_mismatch" `shouldBe` Just (Bool False)
 
-    -- Design §9.4: the store is never left with zero usable credentials, even
-    -- though the orphan next to it could not sign in either.
     it "refuses to delete the last usable credential while an orphan remains" $
       withHome Nothing $ \paths -> do
         na <- bootHandle paths (Just openSection) (Map.union orphanCred passkeyCreds)
@@ -241,11 +220,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         jsonField body "challenge" `shouldSatisfy` isNonEmptyValue
         jsonField body "attestation" `shouldBe` Just (String "none")
 
-    -- Regression guard for the browser contract: the SPA lowercases every code
-    -- it submits (`normaliseCode`, auth.ts:58-59, applied to both typed input
-    -- and `#setup=` fragments). `generateToken` emits lowercase hex, so the
-    -- lowercased form is what must match. If that formatter ever changes case,
-    -- this test is what catches it.
     it "accepts the setup code lowercased, as the browser sends it" $
       withHome Nothing $ \paths -> do
         na <- bootHandle paths Nothing Map.empty
@@ -258,19 +232,16 @@ spec = describe "Seal.Gateway.AccessControl" $ do
 
   describe "status payload" $ do
     it "reports the three states with the UI's vocabulary" $ do
-      -- unconfigured
       withHome Nothing $ \paths -> do
         na <- bootHandle paths Nothing Map.empty
         (_, _, body) <- runApp (gated na) (getReq ["api", "auth", "status"])
         jsonField body "state" `shouldBe` Just (String "unconfigured")
-      -- open
       withHome (Just openSection) $ \paths -> do
         na <- bootHandle paths (Just openSection) Map.empty
         (_, _, body) <- runApp (gated na) (getReq ["api", "auth", "status"])
         jsonField body "state" `shouldBe` Just (String "open")
         jsonField body "authenticated" `shouldBe` Just (Bool True)
         jsonField body "setup_required" `shouldBe` Just (Bool False)
-      -- passkey
       withHome (Just passkeySection) $ \paths -> do
         na <- bootHandle paths (Just passkeySection) passkeyCreds
         (_, _, body) <- runApp (gated na) (getReq ["api", "auth", "status"])
@@ -279,10 +250,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         jsonField body "setup_required" `shouldBe` Just (Bool False)
         jsonField body "rp_id" `shouldBe` Just (String "localhost")
 
-  -- POST /api/auth/waive: write mode = "none" to security.toml from the
-  -- browser. Gated on the enrollment token (or a CliWindow grant from
-  -- --no-enrollment-token), so a remote attacker cannot waive without the
-  -- token.
   describe "waive" $ do
     it "writes mode = none with a valid enrollment token" $
       withHome Nothing $ \paths -> do
@@ -292,13 +259,10 @@ spec = describe "Seal.Gateway.AccessControl" $ do
           (postReq ["api", "auth", "waive"] [("X-Seal-Enroll-Token", code)])
         st `shouldBe` status200'
         jsonField body "ok" `shouldBe` Just (Bool True)
-        -- security.toml now says mode = "none"
         loaded <- loadSecurityConfig (securityFilePath paths)
         case loaded of
           Right cfg -> (scAccessControl cfg >>= acfcMode) `shouldBe` Just "none"
           Left _    -> expectationFailure "security.toml did not parse after waive"
-        -- The in-memory mode is updated immediately: the status endpoint
-        -- reports 'open' without a server restart.
         accessControlMode (naHandle na) `shouldReturn` AccessOpen
 
     it "refuses waive without an enrollment token" $
@@ -339,7 +303,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         accessControlCaller (naHandle na) (req [("Cookie", "seal_session=made-up")]) `shouldReturn` CallerUnknown
         accessControlCaller (naHandle na) (req [("Authorization", "Bearer " <> naServiceToken na)])
           `shouldReturn` CallerService
-        -- A cookie next to the service token does not make it a person.
         accessControlCaller (naHandle na)
           (req [("Authorization", "Bearer " <> naServiceToken na), ("Cookie", "seal_session=x")])
           `shouldReturn` CallerService
@@ -381,7 +344,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
 
     it "authenticates a full WebAuthn login ceremony" $
       withHome Nothing $ \paths -> do
-        -- 1. Enroll a credential whose private key we hold.
         (pub, priv) <- generate (getCurveByName SEC_p256r1)
         let credId = BS.replicate 16 0x5a
             key64 = pointBytes (public_q pub)
@@ -394,7 +356,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         na <- bootHandle paths (Just section) (credMap credId key64)
         accessControlMode (naHandle na) `shouldReturn` AccessPasskey
 
-        -- 2. Ask for login options and read the challenge we must sign.
         (stOpts, _, opts) <- runApp (gated na)
           (postReq ["api", "auth", "login", "options"] [])
         stOpts `shouldBe` status200'
@@ -402,7 +363,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
           Just (String c) -> pure c
           _               -> expectationFailure "no challenge" >> pure ""
 
-        -- 3. Build a real assertion for it.
         let clientData = clientDataJSON "webauthn.get" challenge "http://localhost:8080"
             authData = assertionAuthData 2
             message = authData <> sha256Raw clientData
@@ -414,7 +374,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
               , "rawId" .= b64 credId
               ]
 
-        -- 4. Verify: a session cookie comes back.
         verifyReq <- postJson ["api", "auth", "login", "verify"] body
         (stVerify, headers', resp) <- runApp (gated na) verifyReq
         stVerify `shouldBe` status200'
@@ -424,12 +383,9 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         case mCookie of
           Nothing -> expectationFailure "no session cookie"
           Just c -> do
-            -- 5. The cookie opens the API.
             (stAuth, _, _) <- runApp (gated na)
               (getReqWith ["api", "sessions"] [("Cookie", "seal_session=" <> c)])
             stAuth `shouldBe` status200'
-            -- The browser's cookie is a signed-in person; the same token
-            -- presented as a bearer token is not a browser session.
             accessControlCaller (naHandle na)
               (postReqWith ["api", "problems", "p", "resolve"] [("Cookie", "seal_session=" <> c)])
               `shouldReturn` CallerSignedIn
@@ -437,7 +393,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
               (postReqWith ["api", "problems", "p", "resolve"] [("Authorization", "Bearer " <> c)])
               `shouldReturn` CallerUnknown
 
-        -- 6. Signing out clears the cookie and ends the session.
         case mCookie of
           Nothing -> expectationFailure "no session cookie"
           Just c -> do
@@ -454,16 +409,12 @@ spec = describe "Seal.Gateway.AccessControl" $ do
             stAfterOut `shouldBe` status401'
             jsonField bodyAfterOut "code" `shouldBe` Just (String "unauthenticated")
 
-        -- 7. Replaying the same assertion is refused (counter consumed).
         replayReq <- postJson ["api", "auth", "login", "verify"] body
         (stReplay, _, replayBody) <- runApp (gated na) replayReq
         stReplay `shouldBe` status400'
         jsonField replayBody "code" `shouldBe` Just (String "challenge_invalid")
 
 
-  -- Design §8.1 / §16.11-12. The assertion path: a live session proves itself
-  -- with an existing passkey, receives a 120 s grant, and presents it to add a
-  -- second one.
   describe "enroll/* (step-up)" $ do
     it "refuses enroll/options without a session" $
       withHome (Just passkeySection) $ \paths -> do
@@ -523,7 +474,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
           (postReq ["api", "auth", "credentials", "options"]
                    [("X-Seal-Enroll-Token", grantToken)])
         stNoCookie `shouldBe` status403'
-        -- With the session it is.
         (stBound, _, _) <- runApp (gated na)
           (postReqWith ["api", "auth", "credentials", "options"]
                        [("X-Seal-Enroll-Token", grantToken),
@@ -551,22 +501,12 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         grantToken <- case jsonField granted "grant_token" of
           Just (String t) -> pure t
           _               -> expectationFailure "no grant_token" >> pure ""
-        -- Composed from the boot-resolved origin, never from the request.
         jsonField granted "enroll_url" `shouldBe`
           Just (String ("http://localhost:8080/#enroll=" <> grantToken))
-        -- The point of the feature: a *different* client — no cookie, no
-        -- session — redeems it. The assertion grant deliberately cannot do
-        -- this (the test above pins that), which is why the portable mint
-        -- exists at all.
         (stOther, _, _) <- runApp (gated na)
           (postReq ["api", "auth", "credentials", "options"]
                    [("X-Seal-Enroll-Token", grantToken)])
         stOther `shouldBe` status200'
-        -- A ceremony whose OS prompt was dismissed never reaches verify, so
-        -- nothing releases its claim. A fresh options must supersede it, or the
-        -- operator's first accidental dismissal — the likeliest mistake on a
-        -- phone — burns the link for the rest of the challenge window, and the
-        -- SPA discards the token on the grant_invalid that follows.
         (stRetry, _, _) <- runApp (gated na)
           (postReq ["api", "auth", "credentials", "options"]
                    [("X-Seal-Enroll-Token", grantToken)])
@@ -591,9 +531,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         firstToken <- case jsonField granted1 "grant_token" of
           Just (String t) -> pure t
           _               -> expectationFailure "no first grant_token" >> pure ""
-        -- Second step-up. The refusal happens *before* the single-use challenge
-        -- is consumed, so the same assertion can be retried with force at no
-        -- extra WebAuthn prompt.
         (_, _, opts2) <- runApp (gated na)
           (postReqWith ["api", "auth", "enroll", "options"]
                        [("Cookie", "seal_session=" <> cookie)])
@@ -607,8 +544,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         jsonField refused "code" `shouldBe` Just (String "grant_outstanding")
         jsonField refused "minted_via" `shouldBe` Just (String "ui_token")
         jsonField refused "expires_at" `shouldSatisfy` isNonEmptyValue
-        -- force replaces it, and the assertion still works because the refused
-        -- path consumed nothing.
         (stForced, _, replaced) <- runApp (gated na) =<<
           postJsonWith ["api", "auth", "enroll", "verify"]
             (withGrant body2 "portable" (Just True))
@@ -619,9 +554,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
           _               -> expectationFailure "no replacement grant_token" >> pure ""
         secondToken `shouldNotBe` firstToken
 
-    -- Gate round 4, B-1: rev 4 let an absent token fall through to the
-    -- session-held grant, so a stolen cookie could redeem the victim's live
-    -- assertion grant by omitting the header.
     it "a cookie-only client cannot redeem a live assertion grant" $
       withHome (Just passkeySection) $ \paths -> do
         (pub, priv) <- generate (getCurveByName SEC_p256r1)
@@ -638,13 +570,11 @@ spec = describe "Seal.Gateway.AccessControl" $ do
           [("Cookie", "seal_session=" <> cookie)]
         (stVer, _, _) <- runApp (gated na) verifyReq
         stVer `shouldBe` status200'
-        -- Same cookie, no X-Seal-Enroll-Token.
         (st, _, refusal) <- runApp (gated na)
           (postReqWith ["api", "auth", "credentials", "options"]
                        [("Cookie", "seal_session=" <> cookie)])
         st `shouldBe` status403'
         jsonField refusal "code" `shouldBe` Just (String "step_up_required")
-        -- And no credential was created.
         accessControlCredentialCount (naHandle na) `shouldReturn` 1
 
     it "refuses a step-up assertion that names an orphaned credential" $
@@ -687,7 +617,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         grantToken <- case jsonField granted "grant_token" of
           Just (String t) -> pure t
           _               -> expectationFailure "no grant_token" >> pure ""
-        -- Ask for registration options with the grant, then register.
         (stOpts, _, regOpts) <- runApp (gated na)
           (postReqWith ["api", "auth", "credentials", "options"]
                        [("X-Seal-Enroll-Token", grantToken),
@@ -700,7 +629,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         (stReg, _, _) <- runApp (gated na) regReq
         stReg `shouldBe` status200'
         accessControlCredentialCount (naHandle na) `shouldReturn` 2
-        -- The grant is consumed: replaying the same registration is refused.
         replay <- postJsonWith ["api", "auth", "credentials", "verify"]
           (registrationBody regChallenge "http://localhost:8080" newId (public_q newPub))
           [("X-Seal-Enroll-Token", grantToken), ("Cookie", "seal_session=" <> cookie)]
@@ -708,8 +636,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         stReplay `shouldBe` status403'
         accessControlCredentialCount (naHandle na) `shouldReturn` 2
 
-  -- Design §8.1: @open@ mode is fully open, so it administers credentials
-  -- unauthenticated — which is what lets /access work there at all.
   describe "CredentialAdmin" $ do
     it "lets open mode list and delete without a session" $
       withHome (Just openSection) $ \paths -> do
@@ -720,11 +646,9 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         case A.decode body of
           Just (Array xs) -> length xs `shouldBe` 2
           _               -> expectationFailure "credential list is not a JSON array"
-        -- The orphan goes: the usable credential remains.
         (stDel, _, _) <- runApp (gated na)
           (deleteReq ["api", "auth", "credentials", b64 (BS.replicate 16 0x77)] [])
         stDel `shouldBe` status200'
-        -- The last usable one does not, even in open mode (design §9.4).
         (stLast, _, _) <- runApp (gated na)
           (deleteReq ["api", "auth", "credentials", b64 (BS.replicate 16 0x11)] [])
         stLast `shouldBe` toEnum 409
@@ -767,30 +691,22 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         (stA, _, _) <- runApp (gated na) (getReqWith ["api", "sessions"] asA)
         stA `shouldBe` status200'
 
-  -- The label is the only part of a credential the operator names, and renaming
-  -- it is the only credential mutation that cannot lock anyone out — hence no
-  -- last-usable guard, but the same write lock, round-trip check and audit.
   describe "credential rename" $ do
     it "renames a credential, persists it, and audits the change" $
       withHome (Just openSection) $ \paths -> do
         na <- bootHandle paths (Just openSection)
           (Map.union orphanCred passkeyCreds)
-        -- The orphan is unusable here; renaming it must still work, because the
-        -- label takes no part in authentication.
         let cid = b64 (BS.replicate 16 0x77)
         req <- putJson ["api", "auth", "credentials", cid]
                  (object ["label" .= ("  my phone " :: Text)])
         (st, _, body) <- runApp (gated na) req
         st `shouldBe` status200'
-        -- Normalised on the way in, and echoed back.
         jsonField body "label" `shouldBe` Just (String "my phone")
 
-        -- The list the UI reads reflects it...
         (stList, _, listed) <- runApp (gated na) (getReq ["api", "auth", "credentials"])
         stList `shouldBe` status200'
         credentialLabelOf cid listed `shouldBe` Just "my phone"
 
-        -- ...and so does the store on disk.
         saved <- loadCredentials (credentialsFilePath paths)
         case saved of
           Right (Just file) ->
@@ -798,8 +714,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
               `shouldBe` Just "my phone"
           _ -> expectationFailure "the credential store did not load"
 
-        -- A rename is a state change to an agent-immutable file, so it is in the
-        -- audit log with the credential it named.
         logged <- BS.readFile (auditLogPath paths)
         logged `shouldSatisfy` BS.isInfixOf "event=credential_relabeled"
         logged `shouldSatisfy` BS.isInfixOf ("credential_id=" <> TE.encodeUtf8 cid)
@@ -839,8 +753,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         st `shouldBe` status403'
         jsonField body "code" `shouldBe` Just (String "grant_required")
 
-  -- Design §11 / §16.14: the banner's sink and TTY decision are arguments, so
-  -- every branch is assertable without a terminal.
   describe "boot banner" $ do
     it "prints the enrollment URL and the token on a TTY" $
       withHome Nothing $ \paths -> do
@@ -872,8 +784,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         printed `shouldSatisfy` (not . T.isInfixOf "enroll --force")
 
     it "reports a preserved grant's minted_via and remaining TTL" $
-      -- With credentials enrolled but unusable here (rp_mismatch) the grant is
-      -- preserved, which is the state this banner branch reports on.
       withHome (Just foreignSection) $ \paths -> do
         Right _ <- enrollGrant paths CliToken (10 * 60) False
         na <- bootHandle paths (Just foreignSection) passkeyCreds
@@ -893,9 +803,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         jsonField body "orphaned_credentials" `shouldBe` Just (Number 1)
 
   describe "rate limiting" $
-    -- login/options is the ungated challenge source (design §8.1), so it is
-    -- where the issuance budget is observable. Enrollment options bind a grant
-    -- and are one-per-grant by construction.
     it "returns 429 once the challenge budget is spent" $
       withHome (Just passkeySection) $ \paths -> do
         na <- bootHandle paths (Just passkeySection) passkeyCreds
@@ -906,8 +813,6 @@ spec = describe "Seal.Gateway.AccessControl" $ do
         length (filter (== status200') statuses) `shouldBe` 20
         length (filter (== status429') statuses) `shouldBe` 5
 
--- Helpers ------------------------------------------------------------------
-
 status200', status400', status401', status403', status404', status429' :: Status
 status200' = toEnum 200
 status400' = toEnum 400
@@ -916,8 +821,6 @@ status403' = toEnum 403
 status404' = toEnum 404
 status429' = toEnum 429
 
--- | Mirror the production placement: the gate wraps only the @\/api\/*@ branch,
--- so the static bundle is always served.
 gated :: NewAccess -> Application
 gated na req respond =
   case pathInfo req of
@@ -927,7 +830,6 @@ gated na req respond =
 okApp :: Application
 okApp _ respond = respond (responseLBS status200' [] "ok")
 
--- | Run a WAI app and collect status, headers and the full body.
 runApp :: Application -> Request -> IO (Status, [Header], BL.ByteString)
 runApp app req = do
   mv <- newEmptyMVar
@@ -937,7 +839,6 @@ runApp app req = do
     pure ResponseReceived
   takeMVar mv
 
--- | Collect the status, headers and body of a response.
 drainResponse :: Response -> IO (Status, [Header], BL.ByteString)
 drainResponse resp = do
   let (st, hs, withBody) = responseToStream resp
@@ -995,8 +896,6 @@ postReqWith segs hs = (getReqWith segs hs) { requestMethod = methodPost }
 deleteReq :: [Text] -> [(Text, Text)] -> Request
 deleteReq segs hs = (getReqWith segs hs) { requestMethod = methodDelete }
 
--- | A one-shot request body: the chunk source yields the payload, then an empty
--- chunk, exactly as a real WAI server does.
 postJson :: [Text] -> Value -> IO Request
 postJson segs body = do
   ref <- newIORef [BL.toStrict (A.encode body)]
@@ -1005,13 +904,11 @@ postJson segs body = do
         (c:cs) -> (cs, c)
   pure (setRequestBodyChunks nextChunk (postReq segs [("Content-Type", "application/json")]))
 
--- | A @PUT@ with a JSON body: the same one-shot chunk source, different method.
 putJson :: [Text] -> Value -> IO Request
 putJson segs body = do
   req <- postJson segs body
   pure (req { requestMethod = methodPut })
 
--- | The label the credential list reports for @cid@, if it lists it at all.
 credentialLabelOf :: Text -> BL.ByteString -> Maybe Text
 credentialLabelOf cid raw = case A.decode raw of
   Just (Array xs) -> case
@@ -1024,17 +921,10 @@ credentialLabelOf cid raw = case A.decode raw of
       []          -> Nothing
   _ -> Nothing
 
--- | Build a handle the way @seal serve@ does: gather the boot inputs, run the
--- §10 decision, then construct from the plan. Tests that want a handle in a
--- particular state describe that state as (section, credential store) rather
--- than reaching into the handle.
 bootHandle
   :: SealPaths -> Maybe AccessControlFileConfig
   -> Map.Map Text CredentialFileConfig -> IO NewAccess
 bootHandle paths mSection creds = do
-  -- A real boot plan naming credentials can only come from a store on disk, so
-  -- the fixture writes one. (The "plan without a store" case is covered
-  -- separately, because it is what proves the handle does not re-read.)
   unless (Map.null creds) $
     saveCredentials (credentialsFilePath paths)
       (CredentialsFile credentialsVersion creds)
@@ -1064,8 +954,6 @@ writeSection paths section = do
     defaultSecurityConfig { scAccessControl = Just section } PreserveCredentials
     `shouldReturn` Right ()
 
--- | A section whose origin resolves to a different rp id than the fixtures'
--- credentials, which is how a real rp_mismatch is created (design §14).
 foreignSection :: AccessControlFileConfig
 foreignSection = AccessControlFileConfig
   { acfcMode = Just "passkey"
@@ -1073,7 +961,6 @@ foreignSection = AccessControlFileConfig
   , acfcRpId = Just "seal.example.com"
   }
 
--- | @mode = "none"@: access control explicitly off.
 openSection :: AccessControlFileConfig
 openSection = AccessControlFileConfig
   { acfcMode = Just "none"
@@ -1088,13 +975,9 @@ passkeySection = AccessControlFileConfig
   , acfcRpId = Nothing
   }
 
--- | The credential the passkey fixtures hold. Credentials live in
--- credentials.toml now, so a fixture is a section /and/ a store.
 passkeyCreds :: Map.Map Text CredentialFileConfig
 passkeyCreds = credMap (BS.replicate 16 0x11) (BS.replicate 64 0x02)
 
--- | A credential created for a different rpId: enrolled, but unable to sign in
--- here. ('credMap' hardcodes @rp_id = localhost@, which is usable.)
 orphanCred :: Map.Map Text CredentialFileConfig
 orphanCred = Map.singleton (b64 (BS.replicate 16 0x77)) CredentialFileConfig
   { cfcPublicKey = b64 (BS.replicate 64 0x04)
@@ -1105,7 +988,6 @@ orphanCred = Map.singleton (b64 (BS.replicate 16 0x77)) CredentialFileConfig
   , cfcAddedVia = Just "cli_token"
   }
 
--- | The runtime form of 'credMap', which is what a boot plan carries.
 runtimeCreds :: ByteString -> ByteString -> Map.Map Text Credential
 runtimeCreds credId key64 =
   case traverse credentialFromFile (Map.toList (credMap credId key64)) of
@@ -1125,7 +1007,6 @@ credMap credId key64 = Map.singleton (b64 credId) CredentialFileConfig
 
 
 
--- | Collect the banner lines a boot would print.
 captureBanner :: Bool -> SealPaths -> NewAccess -> IO [Text]
 captureBanner stderrIsTTY paths na = do
   ref <- newIORef []
@@ -1133,7 +1014,6 @@ captureBanner stderrIsTTY paths na = do
     (\line -> modifyIORef' ref (<> [line])) paths na
   readIORef ref
 
--- | A credential record for a key the test holds.
 credFor :: ByteString -> ByteString -> CredentialFileConfig
 credFor _credId key64 = CredentialFileConfig
   { cfcPublicKey = b64 key64
@@ -1144,18 +1024,15 @@ credFor _credId key64 = CredentialFileConfig
   , cfcAddedVia = Nothing
   }
 
--- | A credential enrolled for another rp id: present, unusable here.
 orphanCfg :: ByteString -> CredentialFileConfig
 orphanCfg credId = (credFor credId (BS.replicate 64 0x04))
   { cfcLabel = "old key"
   , cfcRpId = "old.example.com"
   }
 
--- | Field lookup on an already-decoded object.
 jsonField' :: KeyMap.KeyMap Value -> Text -> Maybe Value
 jsonField' o k = KeyMap.lookup (Key.fromText k) o
 
--- | 'postJson' with request headers.
 postJsonWith :: [Text] -> Value -> [(Text, Text)] -> IO Request
 postJsonWith segs value hs = do
   ref <- newIORef [BL.toStrict (A.encode value)]
@@ -1164,7 +1041,6 @@ postJsonWith segs value hs = do
         (c:cs) -> (cs, c)
   pure (setRequestBodyChunks nextChunk (postReq segs hs))
 
--- | A signed assertion body for @challenge@, from a key the test holds.
 assertionBody :: Text -> ByteString -> PrivateKey -> Int -> IO Value
 assertionBody challenge credId priv counter = do
   let clientData = clientDataJSON "webauthn.get" challenge "http://localhost:8080"
@@ -1177,8 +1053,6 @@ assertionBody challenge credId priv counter = do
     , "rawId" .= b64 credId
     ])
 
--- | An assertion body with the portable-mint selector added. Kept separate so
--- the assertion path's fixtures stay exactly as they were.
 withGrant :: Value -> Text -> Maybe Bool -> Value
 withGrant body grant mForce = case body of
   Object o -> Object $ case mForce of
@@ -1187,7 +1061,6 @@ withGrant body grant mForce = case body of
                   (KeyMap.insert (Key.fromText "grant") (String grant) o)
   other -> other
 
--- | Run a full login ceremony and return the session cookie value.
 loginSession :: NewAccess -> ByteString -> PrivateKey -> IO Text
 loginSession na credId priv = do
   (stOpts, _, opts) <- runApp (gated na) (postReq ["api", "auth", "login", "options"] [])
@@ -1204,13 +1077,6 @@ challengeOf raw = case jsonField raw "challenge" of
   Just (String c) -> pure c
   _               -> expectationFailure "no challenge" >> pure ""
 
--- | A registration response for @challenge@, built the way a browser builds it.
---
--- The verifier checks internal consistency only (design §3): the challenge is
--- one it issued, rpIdHash matches, the flags are set, rawId agrees with the
--- attested id, and the COSE key is a valid P-256 point. Every one of those is
--- client-produced, so a test can produce them — which is exactly why the
--- enrollment grant, not this ceremony, is the gate.
 registrationBody :: Text -> Text -> ByteString -> Point -> Value
 registrationBody challenge origin credId point = object
   [ "clientDataJSON" .= b64 clientData
@@ -1224,16 +1090,16 @@ registrationBody challenge origin credId point = object
       <> cborText "attStmt" <> cborMap 0
       <> cborText "authData" <> cborBytes authData
     authData = sha256Raw "localhost"
-      <> BS.singleton 0x45              -- user present + user verified + attested data
-      <> beN 4 0                        -- sign count
-      <> BS.replicate 16 0             -- AAGUID
+      <> BS.singleton 0x45
+      <> beN 4 0
+      <> BS.replicate 16 0
       <> beN 2 (toInteger (BS.length credId)) <> credId
       <> coseKey
     (xc, yc) = BS.splitAt 32 (pointBytes point)
     coseKey = cborMap 5
-      <> cborInt 1 <> cborInt 2         -- kty: EC2
-      <> cborInt 3 <> cborInt (-7)      -- alg: ES256
-      <> cborInt (-1) <> cborInt 1      -- crv: P-256
+      <> cborInt 1 <> cborInt 2
+      <> cborInt 3 <> cborInt (-7)
+      <> cborInt (-1) <> cborInt 1
       <> cborInt (-2) <> cborBytes xc
       <> cborInt (-3) <> cborBytes yc
 
@@ -1262,7 +1128,6 @@ pointBytes :: Point -> ByteString
 pointBytes (Point x y) = be32 x <> be32 y
 pointBytes PointO       = BS.replicate 64 0
 
--- | Big-endian, fixed width.
 beN :: Int -> Integer -> ByteString
 beN width n =
   BS.pack [fromIntegral ((n `shiftR` (8 * i)) .&. 0xff) | i <- [width - 1, width - 2 .. 0]]

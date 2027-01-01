@@ -28,11 +28,9 @@ fakeCaps sent reply = def
   , ccShowHuman = \t -> modifyIORef' sent (++ [show t])
   , ccPrompt = \_ -> pure (pack reply)
   , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
   }
 
--- | A 'ChannelCaps' that captures the 'AskPrompt' into an 'IORef' so a test
--- can assert the options reached the channel, then returns the canned reply.
 fakeCapsCapture :: IORef [AskPrompt] -> String -> ChannelCaps
 fakeCapsCapture captured reply = def
   { ccSend = \_ -> pure ()

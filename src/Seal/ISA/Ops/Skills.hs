@@ -1,17 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The Skills opcode group. The consolidated entry point is
--- 'skillManageOp' (\"SKILL_MANAGE\"), which dispatches on an @action@
--- field to one of four handlers: @write@, @load@, @list@, @delete@.
---
--- The legacy opcodes ('skillWriteOp', 'skillLoadOp', 'skillListOp',
--- 'skillDeleteOp') remain as thin shims that delegate to the same handlers.
--- This preserves backward compatibility — all downstream consumers that
--- match on the @SKILL_LOAD@ opcode name (Dispatch.hs, Command/Skill.hs,
--- Gateway/Transcript.hs, frontend) continue to work unchanged.
 module Seal.ISA.Ops.Skills
-  ( -- * Consolidated opcode
+  (
     skillManageOp
-    -- * Legacy shims
   , skillWriteOp
   , skillLoadOp
   , skillListOp
@@ -38,10 +28,6 @@ import Seal.Providers.Class (ToolResultPart (..))
 import Seal.Skills.Backend (SkillBackend (..), ResolveResult (..), resolveSkillEntry)
 import Seal.Skills.Types (Skill (..), SkillId, mkSkillId, skillIdText)
 
--- ---------------------------------------------------------------------------
--- Action enum
--- ---------------------------------------------------------------------------
-
 data SkillAction = SkWrite | SkLoad | SkList | SkDelete
 
 parseSkillAction :: Value -> Either Text SkillAction
@@ -55,15 +41,9 @@ parseSkillAction v =
       other    -> Left ("unknown skill action: " <> other)
     Nothing -> Left "missing or invalid action field"
 
--- | Shared id validator.
 checkSkillId :: Text -> Either Text ()
 checkSkillId t = either (Left . ("invalid skill id: " <>)) (const (Right ())) (mkSkillId t)
 
--- ---------------------------------------------------------------------------
--- Field extractors
--- ---------------------------------------------------------------------------
-
--- | Build a JSON-Schema object with a single required string property.
 singleStringSchema :: Text -> Text -> Value
 singleStringSchema fieldName fieldDesc =
   object
@@ -76,30 +56,21 @@ singleStringSchema fieldName fieldDesc =
     , "required" .= ([fieldName] :: [Text])
     ]
 
--- | Extract the @id@ string field from a JSON object.
 idField :: Value -> Maybe Text
 idField = parseMaybe (withObject "in" (.: "id"))
 
--- | Extract the @description@ string field (defaults to empty when absent).
 descriptionField :: Value -> Text
 descriptionField v = fromMaybe "" (parseMaybe (withObject "in" (.: "description")) v)
 
--- | Extract the @body@ string field (defaults to empty when absent).
 bodyField :: Value -> Text
 bodyField v = fromMaybe "" (parseMaybe (withObject "in" (.: "body")) v)
 
--- | Extract the optional @group@ string field. 'Nothing' when absent or
--- empty (after stripping).
 groupField :: Value -> Maybe Text
 groupField v = do
   raw <- parseMaybe (withObject "in" (.:? "group")) v
   t <- raw
   let t' = T.strip t
   if T.null t' then Nothing else Just t'
-
--- ---------------------------------------------------------------------------
--- Handlers (shared between SKILL_MANAGE and legacy shims)
--- ---------------------------------------------------------------------------
 
 handleSkillWrite :: SkillBackend -> SessionId -> Value -> App OpResult
 handleSkillWrite _backend _session v
@@ -137,8 +108,6 @@ handleSkillWrite backend session v = do
                   }
               , True
               )
-      -- A group kept from the existing skill is checked too: it may come
-      -- from a file's frontmatter rather than from a write.
       case checkOptionalGroup (skGroup skill) of
         Left why -> pure (OpResult [TrpText why] True (object []))
         Right () -> storeSkill sid skill wasNew
@@ -215,20 +184,12 @@ handleSkillDelete backend v = do
           liftIO (sbDelete backend sid)
           pure (OpResult [TrpText "deleted"] False (object ["id" .= skillIdText sid]))
 
--- | Format an ambiguity error for a skill id, listing the fully-qualified
--- ids that matched so the user can disambiguate.
 ambiguousSkillMsg :: SkillId -> [Text] -> Text
 ambiguousSkillMsg sid ids =
   "ambiguous skill id \"" <> skillIdText sid <> "\". Matching ids: "
     <> T.intercalate ", " ids
     <> ". Use the full id to disambiguate."
 
--- ---------------------------------------------------------------------------
--- Authorize gate
--- ---------------------------------------------------------------------------
-
--- | Authorize a skill write: a valid id, and a group (when given) that is a
--- plain name.
 authorizeSkillWrite :: Text -> Value -> Either Text ()
 authorizeSkillWrite label v
   | Just why <- groupFieldProblem v = Left (label <> ": " <> why)
@@ -244,11 +205,6 @@ authorizeSkillManage v =
       SkList   -> Right ()
       SkDelete -> maybe (Left "delete requires {id:string}") checkSkillId . idField $ v
 
--- ---------------------------------------------------------------------------
--- Consolidated opcode: SKILL_MANAGE
--- ---------------------------------------------------------------------------
-
--- | SKILL_MANAGE: action-based entry point for all skill operations.
 skillManageOp :: SkillBackend -> SessionId -> Opcode
 skillManageOp backend session = TrustedOpcode
   { toName = OpName "SKILL_MANAGE"
@@ -294,11 +250,6 @@ skillManageOp backend session = TrustedOpcode
           SkDelete -> handleSkillDelete backend v
   }
 
--- ---------------------------------------------------------------------------
--- Legacy shims (backward compatibility)
--- ---------------------------------------------------------------------------
-
--- | SKILL_WRITE (legacy shim): delegates to the write handler.
 skillWriteOp :: SkillBackend -> SessionId -> Opcode
 skillWriteOp backend session = TrustedOpcode
   { toName = OpName "SKILL_WRITE"
@@ -332,7 +283,6 @@ skillWriteOp backend session = TrustedOpcode
   , toRun = \_ v -> handleSkillWrite backend session v
   }
 
--- | SKILL_LOAD (legacy shim): delegates to the load handler.
 skillLoadOp :: SkillBackend -> Opcode
 skillLoadOp backend = TrustedOpcode
   { toName = OpName "SKILL_LOAD"
@@ -345,7 +295,6 @@ skillLoadOp backend = TrustedOpcode
   , toRun = \_ v -> handleSkillLoad backend v
   }
 
--- | SKILL_LIST (legacy shim): delegates to the list handler.
 skillListOp :: SkillBackend -> Opcode
 skillListOp backend = TrustedOpcode
   { toName = OpName "SKILL_LIST"
@@ -361,7 +310,6 @@ skillListOp backend = TrustedOpcode
   , toRun = \_ _ -> handleSkillList backend
   }
 
--- | SKILL_DELETE (legacy shim): delegates to the delete handler.
 skillDeleteOp :: SkillBackend -> Opcode
 skillDeleteOp backend = TrustedOpcode
   { toName = OpName "SKILL_DELETE"

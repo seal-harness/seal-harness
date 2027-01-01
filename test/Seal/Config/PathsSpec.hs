@@ -173,8 +173,6 @@ spec = describe "Seal.Config.Paths" $ do
           sid = fromRight (error "Invalid session ID") (mkSessionId (pack "20260701-120000-042"))
       sessionWorkdir paths sid `shouldBe` "/h/cache/workdirs/20260701-120000-042"
 
--- | Run an action with SEAL_HOME set to the given path, restoring the
--- previous value (or unsetting) on exit, even if the action throws.
 withSealHomeEnv :: FilePath -> IO a -> IO a
 withSealHomeEnv home act =
   bracket
@@ -186,7 +184,6 @@ withSealHomeEnv home act =
         Just v  -> setEnv "SEAL_HOME" v)
     (const act)
 
--- | Run an action with SEAL_HOME unset, restoring any previous value on exit.
 withoutSealHome :: IO a -> IO a
 withoutSealHome act =
   bracket

@@ -30,12 +30,6 @@ import Seal.Telegram.Config
   ( TelegramConfig (..), defaultTelegramChunkLimit )
 import Seal.TestHelpers.FakeCaps (getSent, makeFakeCaps)
 
--- ---------------------------------------------------------------------------
--- Mock SignalCli
--- ---------------------------------------------------------------------------
-
--- | A mock 'SignalCli' backed by 'IORef's so tests script the outcomes. The
--- register/verify fields assert the phone/captcha/code passed through.
 mkMockCli
   :: Either Text Text
   -> LinkOutcome
@@ -83,13 +77,6 @@ mkMockCli check link register verify accounts receive = do
           (o:rest)   -> writeIORef rReceive rest >> pure o
     }
 
--- ---------------------------------------------------------------------------
--- Mock TelegramBotApi
--- ---------------------------------------------------------------------------
-
--- | A mock 'TelegramBotApi' that returns a scripted 'GetMeOutcome' for every
--- call. Tests script the outcome to exercise the valid-token and
--- invalid-token branches of the wizard.
 mkMockTgApi :: GetMeOutcome -> IO TelegramBotApi
 mkMockTgApi outcome = do
   ref <- newIORef outcome
@@ -97,13 +84,9 @@ mkMockTgApi outcome = do
     { tbaGetMe = \_token -> readIORef ref
     }
 
--- | A 'TelegramBotApi' whose 'tbaGetMe' always fails. Used for Signal-only
--- tests where the Telegram seam is never exercised.
 dummyTgApi :: TelegramBotApi
 dummyTgApi = TelegramBotApi { tbaGetMe = \_ -> pure (GetMeFailed "unused") }
 
--- | A mock 'VaultStore' that accepts all writes and reports as available.
--- Backed by an 'IORef' so tests can inspect what was stored.
 mkMockVaultStore :: IO (VaultStore, IO [(Text, ByteString)])
 mkMockVaultStore = do
   ref <- newIORef []
@@ -116,20 +99,12 @@ mkMockVaultStore = do
        , reverse <$> readIORef ref
        )
 
--- | A 'VaultStore' that is never available (for tests that don't use the
--- Telegram wizard's vault path).
 noVaultStore' :: VaultStore
 noVaultStore' = VaultStore
   { vsStore = \_ _ -> pure (Left "no vault")
   , vsAvailable = pure False
   }
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
--- | Run /channel <args> against a mock runtime in a temp config dir.
--- Returns the messages sent via the channel, in order.
 runChannel :: SignalCli -> TelegramBotApi -> VaultStore -> [String] -> [Text] -> FilePath -> IO [Text]
 runChannel cli tgApi vault argv inputs cfgPath = do
   (fc, caps) <- makeFakeCaps inputs
@@ -141,11 +116,9 @@ runChannel cli tgApi vault argv inputs cfgPath = do
     _           -> expectationFailure ("parse failed: " <> show argv)
   getSent fc
 
--- | Sent messages joined into one block for substring assertions.
 sentBlock :: [Text] -> Text
 sentBlock = T.intercalate "\n"
 
--- | Load the signal section from a config file, failing the test if absent.
 signalSection :: FilePath -> IO (Maybe SignalConfig)
 signalSection cfgPath = do
   eCfg <- loadRuntimeConfig cfgPath
@@ -153,14 +126,10 @@ signalSection cfgPath = do
     Right cfg -> pure (rcSignal cfg)
     Left _    -> expectationFailure "config failed to load" >> pure Nothing
 
--- | Unwrap a 'Just' produced by 'signalSection' after an 'isJust' assertion.
--- The prior 'shouldSatisfy' isJust' guards the partial match; this keeps the
--- pattern checker happy under -Wincomplete-uni-patterns.
 unsafeSig :: Maybe SignalConfig -> SignalConfig
 unsafeSig (Just s) = s
 unsafeSig Nothing  = error "signalSection was Nothing despite isJust check"
 
--- | Load the telegram section from a config file, failing the test if absent.
 telegramSection :: FilePath -> IO (Maybe TelegramConfig)
 telegramSection cfgPath = do
   eCfg <- loadRuntimeConfig cfgPath
@@ -168,15 +137,9 @@ telegramSection cfgPath = do
     Right cfg -> pure (rcTelegram cfg)
     Left _    -> expectationFailure "config failed to load" >> pure Nothing
 
--- | Unwrap a 'Just' produced by 'telegramSection' after an 'isJust'
--- assertion. The prior 'shouldSatisfy' isJust' guards the partial match.
 unsafeTg :: Maybe TelegramConfig -> TelegramConfig
 unsafeTg (Just t) = t
 unsafeTg Nothing  = error "telegramSection was Nothing despite isJust check"
-
--- ---------------------------------------------------------------------------
--- Spec
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = describe "Seal.Command.Channel" $ do
@@ -248,9 +211,6 @@ spec = describe "Seal.Command.Channel" $ do
       withSystemTempDirectory "seal-channel" $ \tmp -> do
         let cfgPath = tmp <> "/config/config.toml"
             testUri = "sgnl://linkdevice?uuid=timeout-test"
-        -- Simulates real signal-cli: URI appears on stdout immediately,
-        -- then the process exits with a timeout error after the user
-        -- doesn't scan in time. The wizard must show the URI first.
         cliBase <- mkMockCli (Right "0.13.0") (LinkFailed "x") [] []
                      (AccountsFailed "x") []
         let cli = cliBase { scLink = \onUri -> onUri testUri >> pure (LinkFailed "Connection closed!") }
@@ -262,8 +222,6 @@ spec = describe "Seal.Command.Channel" $ do
     it "generates a fresh link after a 60s timeout and completes on retry" $
       withSystemTempDirectory "seal-channel" $ \tmp -> do
         let cfgPath = tmp <> "/config/config.toml"
-        -- First scLink call times out, second succeeds. Simulates the user
-        -- needing more than 60s on the first QR but succeeding on the second.
         callCount <- newIORef (0 :: Int)
         cliBase <- mkMockCli (Right "0.13.0") (LinkSucceeded "sgnl://retry-ok") [] []
                      (AccountsFound ["+15559990000"]) [ReceiveSender "+15550000000"]
@@ -401,7 +359,6 @@ spec = describe "Seal.Command.Channel" $ do
         let cfgPath = tmp <> "/config/config.toml"
             secPath = tmp <> "/security.toml"
         System.Directory.createDirectoryIfMissing True (System.FilePath.takeDirectory cfgPath)
-        -- Seed security.toml with a vault recipient (now lives there, not config.toml).
         saveSecurityConfig secPath (defaultSecurityConfig { scVaultRecipient = Just "age1xxx" })
           PreserveCredentials `shouldReturn` Right ()
         cli <- mkMockCli
@@ -412,20 +369,14 @@ spec = describe "Seal.Command.Channel" $ do
           (AccountsFound ["+15550000000"])
           [ReceiveSender "+15550000000"]
         _sent <- runChannel cli dummyTgApi noVaultStore' ["signal"] ["1"] cfgPath
-        -- security.toml must be unchanged by the signal config write.
         eSec <- loadSecurityConfig secPath
         case eSec of
           Right sc -> scVaultRecipient sc `shouldBe` Just "age1xxx"
           Left _ -> expectationFailure "security.toml failed to load"
-        -- config.toml now has [signal].
         eCfg <- loadRuntimeConfig cfgPath
         case eCfg of
           Right cfg -> rcSignal cfg `shouldSatisfy` isJust
           Left _ -> expectationFailure "config failed to load"
-
-  -- ---------------------------------------------------------------------
-  -- Telegram wizard tests
-  -- ---------------------------------------------------------------------
 
   describe "/channel telegram — valid token" $
     it "validates the token via getMe, stores in vault, writes [telegram] config" $
@@ -440,13 +391,12 @@ spec = describe "Seal.Command.Channel" $ do
         sentBlock sent `shouldSatisfy` ("Connected! Bot username: @MySealBot" `T.isInfixOf`)
         sentBlock sent `shouldSatisfy` ("Telegram configured!" `T.isInfixOf`)
         sentBlock sent `shouldSatisfy` ("stored in vault" `T.isInfixOf`)
-        -- Token is stored in the vault, NOT in config.toml
         stored <- getStored
         map fst stored `shouldContain` ["TELEGRAM_BOT_TOKEN"]
         mTg <- telegramSection cfgPath
         mTg `shouldSatisfy` isJust
         let tg = unsafeTg mTg
-        tcToken tg `shouldBe` Nothing  -- token is in the vault, not config
+        tcToken tg `shouldBe` Nothing
         tcTextChunkLimit tg `shouldBe` Just defaultTelegramChunkLimit
         tcAllowFrom tg `shouldBe` AllowAll
 
@@ -518,10 +468,6 @@ spec = describe "Seal.Command.Channel" $ do
           Right cfg -> rcTelegram cfg `shouldSatisfy` isJust
           Left _ -> expectationFailure "config failed to load"
 
-  -- ---------------------------------------------------------------------
-  -- Parser tests
-  -- ---------------------------------------------------------------------
-
   describe "/channel — unknown subcommand" $
     it "optparse rejects /channel discord" $
       withSystemTempDirectory "seal-channel" $ \tmp -> do
@@ -548,6 +494,6 @@ spec = describe "Seal.Command.Channel" $ do
                                 , crVaultStore = noVaultStore' }
         case execParserPure defaultPrefs (csParserInfo (channelCommandSpec rt))
                              ["--help"] of
-          Failure _       -> pure ()  -- optparse emits help as a Failure
+          Failure _       -> pure ()
           Success _       -> expectationFailure "expected --help to render, not succeed"
           CompletionInvoked _ -> expectationFailure "unexpected completion"

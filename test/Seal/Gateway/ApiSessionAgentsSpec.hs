@@ -53,24 +53,6 @@ spec :: Spec
 spec = do
 
   describe "/api/sessions/:id/agents (session-scoped agent defs)" $ do
-    -- Build a session.json + a workdir with a repo carrying
-    -- .agents/agents.md + a sub-agent, plus a user agent-def backend with
-    -- one def. @mDefault@ sets the configured default_agent (Nothing = none).
-    -- Returns an Application ready to query. The caller owns @tmp@ and
-    -- brackets it with 'withSystemTempDirectory', so concurrent suite
-    -- processes cannot collide.
-    --
-    -- This used to build a FIXED @/tmp/seal-api-session-agents-test@ and
-    -- @removeDirectoryRecursive@ it on every call. Two things then went
-    -- wrong under concurrency: a second suite process deleted the first
-    -- one's workdir mid-test (discovery returned no defs, so "marks
-    -- agents-md as default" intermittently saw @[]@), and the tests in THIS
-    -- process re-created the same tree under each other. Blanking a
-    -- well-known path in the shared temp tree is also a blast radius worth
-    -- avoiding.
-    --
-    -- Compiled out under the hardened flag, where the tests that use it are
-    -- gated (they need a local workdir this build has no executor for).
 #if !defined(REMOTE_ONLY_UNTRUSTED)
     let mkSessionAgentsApp :: FilePath -> Maybe T.Text -> IO (Application, T.Text)
         mkSessionAgentsApp tmp mDefault = do
@@ -82,10 +64,8 @@ spec = do
           createDirectoryIfMissing True sessionRoot
           let sidTxt = "20260809-120000-sag"
               sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
-          -- Persist a session.json so the 404 check passes.
           let meta = fakeMeta { smId = sid }
           saveSessionMeta (fakePaths { spState = stateRoot, spCache = cacheRoot }) meta
-          -- Build the workdir with a repo carrying .agents/ (protocol).
           let wd = cacheRoot </> "workdirs" </> T.unpack sidTxt
               repoDir = wd </> "my-repo"
           createDirectoryIfMissing True (repoDir </> ".agents" </> "agents" </> "foo-agent")
@@ -93,7 +73,6 @@ spec = do
             "---\nkind: agents\n---\nProject guidelines.\n"
           writeFile (repoDir </> ".agents" </> "agents" </> "foo-agent" </> "agent.md")
             "---\nname: Foo\nprovider: ollama\n---\nYou are foo.\n"
-          -- A user agent-def backend with one def "user-agent".
           userAdb <- noneBackend
           case mkAgentDefId "user-agent" of
             Right uid -> adbUpdate userAdb (AgentDef
@@ -106,7 +85,6 @@ spec = do
               , adUpdatedAt = UTCTime (fromGregorian 2026 1 1) 0
               , adSession = mkSystemSessionId "manual" })
             Left _ -> expectationFailure "invalid user-agent id"
-          -- Build ApiDeps with the user backend + the configured default.
           tabsH <- newTabsHandle
           reg <- newHarnessRegistry
           uiState <- newUiStateHandle fakePaths
@@ -145,10 +123,6 @@ spec = do
 
     it "returns 200 + the unioned agent list (workdir ⊕ user) for a known session with .agents/" $
 #if defined(REMOTE_ONLY_UNTRUSTED)
-      -- This fixture seeds a LOCAL session workdir and expects repo agent defs
-      -- discovered from it. The hardened artifact has no local untrusted
-      -- executor, so the session's exec is fail-closed and no workdir exists.
-      -- The remote-workdir variant below is the one that applies there.
       pendingWith "-f remote-only-untrusted has no local workdir"
 #else
       withSystemTempDirectory "seal-api-session-agents" $ \tmp -> do
@@ -159,7 +133,6 @@ spec = do
           Just (A.Array xs) -> do
             let names = [ n | A.Object o <- V.toList xs
                             , Just (A.String n) <- [KeyMap.lookup (Key.fromText "name") o] ]
-            -- Workdir defs: my-repo--agents-md, my-repo--foo-agent. User def: user-agent.
             names `shouldContain` ["my-repo--agents-md", "my-repo--foo-agent", "user-agent"]
           _ -> expectationFailure "expected a JSON array"
 #endif
@@ -179,7 +152,6 @@ spec = do
                          , Just (A.String n) <- [KeyMap.lookup (Key.fromText "name") o]
                          , Just (A.Bool isDef) <- [KeyMap.lookup (Key.fromText "isDefault") o]
                          ]
-            -- Exactly one entry is marked default: my-repo--agents-md.
             filter snd defaults `shouldBe` [("my-repo--agents-md", True)]
           _ -> expectationFailure "expected a JSON array"
 #endif
@@ -199,8 +171,6 @@ spec = do
                          , Just (A.String n) <- [KeyMap.lookup (Key.fromText "name") o]
                          , Just (A.Bool isDef) <- [KeyMap.lookup (Key.fromText "isDefault") o]
                          ]
-            -- The repo's agents-md wins (repo > user default_agent); the
-            -- user's configured default (user-agent) is NOT marked default.
             filter snd defaults `shouldBe` [("my-repo--agents-md", True)]
             defaults `shouldNotSatisfy` (("user-agent", True) `elem`)
           _ -> expectationFailure "expected a JSON array"
@@ -211,17 +181,6 @@ spec = do
       status <- runAppStatus app (testRequest methodGet ["api", "sessions", "99999999-000000-nope", "agents"])
       status `shouldBe` 404
 
-    -- W6 RED (headline integration test): GET /api/sessions/:id/agents in
-    -- mode=remote (with mkSessionExec injected with a stub-remote WorkdirFs
-    -- seeded with a fixture repo's .agents/agents.md) returns ≥1 repo-local
-    -- def. This is the user-visible success metric for the remote-workdir FS
-    -- seam — repo-agent discovery works over the remote arm without a live
-    -- SSH connection. The test injects adMkSessionExec = Just (const (pure
-    -- stubExec)) so handleSessionAgents bypasses the real mkSessionExec
-    -- (which would shell out over SSH) and uses the in-memory WorkdirFs
-    -- instead.
-    -- Bracketed unique dir for the same reason the local variants above are
-    -- (this used to be a fixed /tmp path removed at the start of each call).
     it "GET /api/sessions/:id/agents in mode=remote discovers ≥1 repo-local def via stub-remote WorkdirFs"
       $ withSystemTempDirectory "seal-api-session-agents-remote" $ \tmp -> do
       let stateRoot = tmp </> "state"
@@ -234,8 +193,6 @@ spec = do
           sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
           meta = fakeMeta { smId = sid }
       saveSessionMeta (fakePaths { spState = stateRoot, spCache = cacheRoot }) meta
-      -- Seed a stub-remote WorkdirFs with a fixture repo carrying
-      -- .agents/agents.md (the project-level def) + a sub-agent.
       let agentsMd = "---\nkind: agents\n---\n# Project\nDo good work.\n"
           fooMd = "---\nname: Foo Agent\nprovider: ollama\nmodel: llama3\nenabled: true\n---\nYou are a foo specialist.\n"
           rp :: T.Text -> RemotePath
@@ -250,17 +207,11 @@ spec = do
             , (rp "my-repo/.agents/agents/foo-agent/agent.md", FileContent fooMd)
             ]
           wfs = mkInMemWorkdirFs seed
-          -- A stub SessionExec: the WorkdirFs is the in-memory seed; the
-          -- UIOEnv carries the stub UntrustedIO (no real SSH). The workspace
-          -- root is the stub's /workspace.
           stubExec = SessionExec
             { seUIOEnv = mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps
             , seWorkdirFs = wfs
             , seWorkspaceRoot = WorkspaceRoot "/workspace"
             }
-      -- A user agent-def backend with one def "user-agent" (so the union is
-      -- non-empty even without the workdir, proving the workdir defs are
-      -- discovered on top).
       userAdb <- noneBackend
       case mkAgentDefId "user-agent" of
         Right uid -> adbUpdate userAdb (AgentDef
@@ -315,9 +266,6 @@ spec = do
         Just (A.Array xs) -> do
           let names = [ n | A.Object o <- V.toList xs
                           , Just (A.String n) <- [KeyMap.lookup (Key.fromText "name") o] ]
-          -- The repo-local defs (my-repo--agents-md, my-repo--foo-agent) are
-          -- discovered via the stub-remote WorkdirFs, alongside the user def.
           names `shouldContain` ["my-repo--agents-md", "my-repo--foo-agent", "user-agent"]
-          -- At least one repo-local def is present (the headline success metric).
           names `shouldSatisfy` any ("--agents-md" `T.isSuffixOf`)
         _ -> expectationFailure "expected a JSON array"

@@ -1,8 +1,3 @@
--- | Umbrella module re-exporting all gateway API protocol types. Both the
--- server ('seal-server') and channel clients ('seal-chat-channels') can
--- import this single module for the full type vocabulary, or import
--- individual @Seal.Gateway.Types.*@ sub-modules for finer-grained
--- dependencies.
 module Seal.Gateway.Types
   ( module Seal.Gateway.Types.Core
   , module Seal.Gateway.Types.Tab

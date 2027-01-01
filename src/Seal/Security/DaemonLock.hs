@@ -34,18 +34,11 @@ import System.Posix.IO
   , closeFd, defaultFileFlags, getLock, openFd, setLock )
 import System.Posix.Types (Fd, ProcessID)
 
--- | A held lock. Keep it alive for as long as the daemon should look alive;
--- 'releaseServeLock' (or process exit) drops it.
 newtype ServeLock = ServeLock Fd
 
--- | The whole-file, exclusive lock the daemon holds: lock byte 0 to EOF.
 wholeFile :: FileLock
 wholeFile = (WriteLock, AbsoluteSeek, 0, 0)
 
--- | Take the lock, or report that someone else holds it.
---
--- Non-blocking by design: a second @seal serve@ against the same
--- @SEAL_HOME@ is a mistake to report, not a process to queue behind.
 acquireServeLock :: FilePath -> IO (Either Text ServeLock)
 acquireServeLock path = do
   opened <- try (openFd path ReadWrite defaultFileFlags { creat = Just 0o600 })
@@ -61,22 +54,13 @@ acquireServeLock path = do
                        <> T.pack path <> " is locked).\n"
                        <> "  Stop it first: a second daemon would fight it for the port."))
 
--- | Drop the lock early. Process exit does this too.
 releaseServeLock :: ServeLock -> IO ()
 releaseServeLock (ServeLock fd) = closeFd fd
 
--- | Is a live process holding the lock?
---
--- 'getLock' asks the kernel who holds the lock without taking it, which is
--- exactly the question here. A missing lock file, an unreadable one, or a file
--- left behind by a crashed daemon all answer @False@.
 daemonHoldsLock :: FilePath -> IO Bool
 daemonHoldsLock path = do
   opened <- try (openFd path ReadWrite defaultFileFlags { creat = Just 0o600 })
   case opened of
-    -- If the file cannot be opened at all, no daemon can be holding a lock on
-    -- it, and the command that probes is about to fail on its own write with a
-    -- better message than "a daemon is running".
     Left (_ :: IOException) -> pure False
     Right fd -> do
       current <- try (getLock fd wholeFile)

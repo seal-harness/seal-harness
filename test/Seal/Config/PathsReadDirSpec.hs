@@ -27,9 +27,6 @@ spec = describe "sessionReadDir" $ do
       writeFile (sessionDir paths sid </> "conversation.jsonl") ""
       sessionReadDir paths sid `shouldReturn` sessionDir paths sid
 
-      -- A session with only the LEGACY transcript file is still its own
-      -- directory: without this, every legacy session would cost a scan of
-      -- every parent's agents/ subtree.
       let legacy = sidOf "20260701-120000-002"
       createDirectoryIfMissing True (sessionDir paths legacy)
       writeFile (sessionDir paths legacy </> "transcript.jsonl") ""
@@ -53,12 +50,6 @@ spec = describe "sessionReadDir" $ do
           gcDir       = agentSessionDir paths child grandchild
       createDirectoryIfMissing True gcDir
       writeFile (gcDir </> "conversation.jsonl") ""
-      -- A delegated child of a delegated child still hangs off a session that
-      -- is itself top-level: a nested child's parent directory is the child's
-      -- dir, which sits directly under sessions/. So the one-level scan in
-      -- resolveChildSessionPath does find it. Deepening the scan is therefore
-      -- NOT needed for resolution; it will be needed for the panel's list,
-      -- which walks a tree rather than resolving one id.
       sessionReadDir paths grandchild `shouldReturn` gcDir
 
   it "falls back to the session's own directory when nothing is found" $

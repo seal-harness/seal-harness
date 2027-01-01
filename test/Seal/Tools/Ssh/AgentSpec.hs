@@ -1,12 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Tools.Ssh.Agent' — the SSH-agent capability seam.
---
--- The FD-leak regression test (#88): 'mkRealSshAgentHandle' must build its
--- 'CreateProcess' records with @close_fds = True@ so ssh-agent does NOT
--- inherit seal's TCP sockets (the WS stream port) + transcript file
--- handles. Without this, a crashed seal leaves ssh-agent holding the
--- gateway's ports hostage (the root cause of the original
--- "Address already in use" bug).
 module Seal.Tools.Ssh.AgentSpec (spec) where
 
 import Data.ByteString qualified as BS

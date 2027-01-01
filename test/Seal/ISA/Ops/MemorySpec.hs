@@ -176,9 +176,6 @@ spec = describe "Seal.ISA.Ops.Memory" $ do
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
         T.isInfixOf "not-a-secret" recorded `shouldBe` True
 
-  -- -----------------------------------------------------------------------
-  -- MEMORY_MANAGE (consolidated opcode)
-  -- -----------------------------------------------------------------------
   describe "MEMORY_MANAGE" $ do
     describe "action = write" $ do
       it "writes a new memory file" $

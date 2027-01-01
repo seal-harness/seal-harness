@@ -1,14 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The context-warning threshold as a settings page sees it: the JSON for
--- @GET \/api\/settings\/context@ and the checked change for @PUT@.
---
--- Pure: the route handlers in 'Seal.Gateway.API' read and write the settings
--- file. Only that human-driven route changes this threshold; no opcode can.
---
--- The same contract as 'Seal.Gateway.AttachmentSettings', with one setting:
--- an unknown key refuses the whole change, @null@ clears the key back to the
--- default, an out-of-range or non-integral value is refused with the range in
--- the sentence, and an empty section becomes 'Nothing'.
 module Seal.Gateway.ContextSettings
   ( contextSettingsJson
   , applyContextSettings
@@ -24,13 +14,9 @@ import Data.Text qualified as T
 
 import Seal.Config.File
 
--- | The wire key of the one setting.
 warnKey :: Text
 warnKey = "warnAtPercent"
 
--- | @{warnAtPercent, defaults, bounds}@: the threshold IN EFFECT (an
--- out-of-range value in the file shows as its default, because that is what
--- will actually happen), the built-in default, and the allowed @{min, max}@.
 contextSettingsJson :: RuntimeConfig -> Value
 contextSettingsJson cfg = object
   [ Key.fromText warnKey .= threshold
@@ -44,10 +30,6 @@ contextSettingsJson cfg = object
   where
     threshold = fst (resolveContextThreshold cfg)
 
--- | Apply a @PUT@ body to the config: an object holding @warnAtPercent@, a
--- whole number within its bounds, or @null@ to go back to the default. Any
--- other key, or a value of another kind or out of range, refuses the whole
--- change.
 applyContextSettings :: Value -> RuntimeConfig -> Either Text RuntimeConfig
 applyContextSettings body cfg = case body of
   Object o -> do

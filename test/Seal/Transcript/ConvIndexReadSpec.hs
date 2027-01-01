@@ -1,14 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
--- | Tests for 'readConvIndexed' — the index-preserving batched reader that
--- session search uses to report a hit's TRUE @conversation.jsonl@ line.
---
--- The property that matters is that a decoded line's reported index IS its
--- line number in the file, even when a neighbouring line is malformed or
--- blank. 'readConvLines' cannot do this: it 'mapMaybe's the decode, so a
--- dropped line silently shifts every later position by one. Search needs
--- the real position because that is the coordinate @get around_index@
--- accepts.
 module Seal.Transcript.ConvIndexReadSpec (spec) where
 
 import Data.Aeson qualified as A
@@ -24,11 +15,9 @@ import Test.Hspec
 
 import Seal.Transcript.ConvIndex (ensureIndex, readConvIndexed)
 
--- | Write raw lines (each gets a trailing newline).
 writeRaw :: FilePath -> [BS.ByteString] -> IO ()
 writeRaw path lns = BS.writeFile path (BS.concat [ l <> BS8.pack "\n" | l <- lns ])
 
--- | A well-formed conversation line carrying a marker we can identify.
 goodLine :: Int -> BS.ByteString
 goodLine n = BL.toStrict $ A.encode (object
   [ "role" .= ("User" :: String)
@@ -42,7 +31,6 @@ spec = describe "readConvIndexed" $ do
     withSystemTempDirectory "convindexed" $ \tmp -> do
       let conv = tmp </> "conversation.jsonl"
           idx  = tmp </> "conversation.idx"
-      -- line 0 good, line 1 MALFORMED, line 2 good
       writeRaw conv [ goodLine 0, "{\"role\":\"User\",\"content\":[" , goodLine 2 ]
       _ <- ensureIndex conv idx
       r <- readConvIndexed conv idx 0 3
@@ -56,7 +44,6 @@ spec = describe "readConvIndexed" $ do
     withSystemTempDirectory "convindexed" $ \tmp -> do
       let conv = tmp </> "conversation.jsonl"
           idx  = tmp </> "conversation.idx"
-      -- line 0 good, line 1 BLANK, line 2 good
       writeRaw conv [ goodLine 0, BS.empty, goodLine 2 ]
       _ <- ensureIndex conv idx
       r <- readConvIndexed conv idx 0 3
@@ -107,7 +94,6 @@ spec = describe "readConvIndexed" $ do
           idx  = tmp </> "conversation.idx"
       writeRaw conv [ goodLine 0, goodLine 1 ]
       _ <- ensureIndex conv idx
-      -- Append a torn tail (no trailing newline, invalid JSON).
       BS.appendFile conv "{\"role\":"
       _ <- ensureIndex conv idx
       r <- readConvIndexed conv idx 0 3

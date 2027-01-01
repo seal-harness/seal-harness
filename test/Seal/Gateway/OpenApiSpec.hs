@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Gateway.OpenApi' — asserts the generated OpenAPI 3.1
--- document is non-empty, round-trips through aeson, and includes key routes.
--- This is the Cycle 1 RED spec: written before 'Seal.Gateway.OpenApi' exists.
 module Seal.Gateway.OpenApiSpec (spec) where
 
 import Control.Lens ((^.), at)

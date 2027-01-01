@@ -29,7 +29,6 @@ import Seal.Text.LineFile (LineWindow (..))
 spec :: Spec
 spec = describe "Seal.Tools.Exec.UIO local/remote parity" $ do
 
-  -- I1: File read parity — same file, same bytes
   describe "I1: uioRead parity" $ do
     it "uioRead: small text file — local reads the file; stub returns Left" $ do
       withSystemTempDirectory "seal-parity" $ \dir -> do
@@ -44,14 +43,11 @@ spec = describe "Seal.Tools.Exec.UIO local/remote parity" $ do
           case mkRemotePath "hello.txt" of
             Right rp -> uioRead rp 1048576
             Left _ -> error "bad path"
-        -- The local arm reads the file successfully
         localResult `shouldSatisfy` \case
           Right lw -> "hello world" `elem` lwLines lw
           Left _ -> False
-        -- The stub arm fails closed
         stubResult `shouldSatisfy` isLeft
 
-  -- I2: File write parity — same content lands at the same path
   describe "I2: uioWrite parity" $ do
     it "uioWrite: new file, read-back matches — local succeeds; stub fails" $ do
       withSystemTempDirectory "seal-parity" $ \dir -> do
@@ -70,7 +66,6 @@ spec = describe "Seal.Tools.Exec.UIO local/remote parity" $ do
           Left _ -> False
         stubResult `shouldSatisfy` isLeft
 
-  -- I3: Shell exec parity — same command, same stdout
   describe "I3: uioShellExec parity" $ do
     it "uioShellExec: echo hello — local succeeds; stub fails" $ do
       withSystemTempDirectory "seal-parity" $ \dir -> do
@@ -89,7 +84,6 @@ spec = describe "Seal.Tools.Exec.UIO local/remote parity" $ do
           Left _ -> False
         stubResult `shouldSatisfy` isLeft
 
-  -- I4: Search parity — same pattern, same results
   describe "I4: uioSearchFiles parity" $ do
     it "uioSearchFiles: pattern matching — local succeeds; stub fails" $ do
       withSystemTempDirectory "seal-parity" $ \dir -> do
@@ -109,7 +103,6 @@ spec = describe "Seal.Tools.Exec.UIO local/remote parity" $ do
           Left _ -> False
         stubResult `shouldSatisfy` isLeft
 
-  -- I6: SafePath confinement parity — a bad path is rejected on BOTH arms
   describe "I6: SafePath confinement parity" $ do
     it "uioRead '../escape': Left on BOTH local and stub arms" $ do
       withSystemTempDirectory "seal-parity" $ \dir -> do
@@ -123,12 +116,9 @@ spec = describe "Seal.Tools.Exec.UIO local/remote parity" $ do
           case mkRemotePath "../escape.txt" of
             Right rp -> uioRead rp 1024
             Left _ -> error "bad path"
-        -- Both arms reject the path escape (the path is validated
-        -- before any IO — SafePath confinement holds on both arms)
         localResult `shouldSatisfy` isLeft
         stubResult `shouldSatisfy` isLeft
 
-  -- I7: Fail-closed parity — mkUIOStub yields the same fail-closed shape
   describe "I7: Fail-closed parity" $ do
     it "mkUIOStub: uioRead → Left; uioShellExec → Left; uioWrite → Left" $ do
       deps <- stubCloneDeps

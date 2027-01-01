@@ -40,8 +40,6 @@ spec = describe "Seal.Web.UrlSafety" $ do
       e `shouldSatisfy` isLeftWith' (UseBlockedIp "127.0.0.1")
 
     it "blocks localhost (literal IP 127.0.0.1)" $ do
-      -- localhost is a hostname, not an IP literal; it resolves via DNS.
-      -- On most systems localhost → 127.0.0.1, so this should be blocked.
       e <- isSafeUrl "http://localhost:8080/admin"
       e `shouldSatisfy` isLeft
 
@@ -70,18 +68,14 @@ spec = describe "Seal.Web.UrlSafety" $ do
       e `shouldSatisfy` isLeftWith' (UseBlockedIp "224.0.0.1")
 
     it "allows a public IP" $ do
-      e <- isSafeUrl "http://93.184.216.34/"  -- example.com
+      e <- isSafeUrl "http://93.184.216.34/"
       e `shouldSatisfy` isRight
 
     it "allows a public domain (passes pre-check; DNS may pass or fail)" $ do
       e <- isSafeUrl "https://example.com/page"
-      -- The pre-check passes (example.com is not blocked); DNS resolution
-      -- may succeed (example.com resolves to a public IP) — we only
-      -- assert it's not blocked by the pre-check (not Left with a
-      -- pre-check error).
       e `shouldSatisfy` \case
-        Left (UseDnsFailed _) -> True   -- DNS may fail in CI/sandbox
-        Left _                -> False  -- but no other pre-check error
+        Left (UseDnsFailed _) -> True
+        Left _                -> False
         Right _               -> True
 
     it "allows https URLs" $ do
@@ -101,10 +95,6 @@ spec = describe "Seal.Web.UrlSafety" $ do
     it "does NOT block example.com" $
       isAlwaysBlockedUrl "https://example.com/x" `shouldBe` False
 
-    -- The bracket-aware / userinfo-stripping host parse (design D2.2). Before
-    -- the fix, extractHost truncated the authority at the first ':', so
-    -- "[fd00:ec2::254]" became "[fd00" and the alwaysBlockedIps entry for
-    -- fd00:ec2::254 was unreachable dead code.
     it "blocks the bracketed IPv6 metadata literal [fd00:ec2::254]" $
       isAlwaysBlockedUrl "http://[fd00:ec2::254]/x" `shouldBe` True
 
@@ -114,9 +104,6 @@ spec = describe "Seal.Web.UrlSafety" $ do
     it "blocks a metadata IP carrying a port" $
       isAlwaysBlockedUrl "http://169.254.169.254:80/" `shouldBe` True
 
-  -- The same fix observed through isSafeUrl, which is the surface
-  -- Seal.Web.Fetch actually calls. A userinfo-carrying private URL used to
-  -- slip past the IPv4 literal check entirely and surface as UseDnsFailed.
   describe "isSafeUrl host parsing (D2.2)" $ do
 
     it "rejects a private IPv4 carrying userinfo as a blocked IP (not UseDnsFailed)" $ do
@@ -145,12 +132,10 @@ spec = describe "Seal.Web.UrlSafety" $ do
       e <- isSafeUrl "http://user:pw@93.184.216.34/"
       e `shouldSatisfy` isRight
 
--- | Assert the 'Either' is 'Left' with a specific error constructor.
 isLeftWith :: (UrlSafetyError -> Bool) -> Either UrlSafetyError a -> Bool
 isLeftWith p (Left e) = p e
 isLeftWith _ _ = False
 
--- | Assert 'Left' with a specific error value (for equality-checkable errors).
 isLeftWith' :: UrlSafetyError -> Either UrlSafetyError a -> Bool
 isLeftWith' expected (Left e) = e == expected
 isLeftWith' _ _ = False

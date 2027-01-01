@@ -101,8 +101,6 @@ machinesSpec = do
       Map.lookup (machineName "builder") (regMachines reg) `shouldSatisfy` maybe False isMtSsh
       regDefault reg `shouldBe` Just (machineName "builder")
 
-    -- The loopback guard must run BEFORE host validation, or the operator gets
-    -- mkSshHost's generic "invalid characters" instead of "is this machine".
     it "reports RrLoopbackHost carrying the configured host, before host validation" $ do
       let loop = goodMachine { mfcHost = Just "localhost" }
           reg = resolveMachines True paths (cfgWith Nothing [("loop", loop)])
@@ -129,14 +127,10 @@ machinesSpec = do
             , ("badport", goodMachine { mfcPort = Just 70000 }, RrInvalidPort)
             ]
       mapM_ (\(n, m, want) ->
-               -- MachineName's constructor is deliberately unexported, so read
-               -- the single-entry map's value rather than constructing a key.
                Map.elems (regRejected (resolveMachines True paths
                                           (cfgWith Nothing [(n, m)])))
                  `shouldBe` [want]) cases
 
-    -- A [machines.local] table is ignored (declined as a load error), but local
-    -- stays implicit, and the operator is told via regWarnings.
     it "ignores a [machines.local] table, keeps the implicit local, and reports it" $ do
       let reg = resolveMachines True paths (cfgWith Nothing [("local", goodMachine)])
       Map.lookup localMachineName (regMachines reg) `shouldBe` Just MtLocal
@@ -159,7 +153,6 @@ machinesSpec = do
       Map.member (machineName "broken") (regMachines reg) `shouldBe` False
       Map.member (machineName "broken") (regRejected reg) `shouldBe` True
 
-    -- MachineSlot identity: the name lives in the map key, never in MtSsh.
     it "MtSsh carries no machine name (the map key does)" $ do
       let reg = resolveMachines True paths
                   (cfgWith Nothing [("builder", goodMachine)])
@@ -182,8 +175,6 @@ machinesSpec = do
       reached (machinesConfigWith Nothing [("builder", withOs Nothing)])
         `shouldBe` []
 
-    -- local is implicit, always MtLocal: it was not added, and it is not a
-    -- remote host a session can be sent to.
     it "never counts local, even when allow_localhost is on" $ do
       let cfg = machinesConfigWith Nothing [("builder", withOs (Just "linux"))]
           reg = resolveMachines True testSealPaths cfg
@@ -406,7 +397,6 @@ machinesSpec = do
         Right mfc -> mfcIdentity mfc `shouldBe` Nothing
         Left e    -> expectationFailure ("expected Right, got Left: " <> T.unpack e)
 
-  -- QuickCheck properties for validateMachineInput
   describe "validateMachineInput properties" $ do
     it "rejects empty, \"local\", and \"default\" names" $
       forAll (elements ["", "local", "default"]) $ \badName ->
@@ -438,7 +428,6 @@ machinesSpec = do
         in validateMachineInput name host "user" (Just 22) "/workspace" Nothing
              `shouldSatisfy` isRight
 
--- | The shared 'SealPaths' every resolution spec resolves against.
 testSealPaths :: SealPaths
 testSealPaths = SealPaths
   { spHome = "/home/_testseal"
@@ -448,7 +437,6 @@ testSealPaths = SealPaths
   , spCache = "/home/_testseal/cache"
   }
 
--- | A well-formed machine, so each spec can vary exactly one field.
 machineFixture :: MachineFileConfig
 machineFixture = MachineFileConfig
   { mfcHost = Just "builder.example.com"
@@ -465,17 +453,10 @@ machinesConfigWith defaultName machines = MachinesConfig
   , mcMachines = Map.fromList machines
   }
 
--- | Does a resolution result carry a key-path rejection?
 isLeftKeyword :: Either RejectReason MachineTarget -> Bool
 isLeftKeyword (Left (RrKeyUnusable _ _)) = True
 isLeftKeyword _                          = False
 
--- Helpers -----------------------------------------------------------------
-
--- | Test-only: build a 'MachineName' from a literal, panicking on an invalid
--- one. The production constructor is deliberately unexported; this helper keeps
--- the specs readable without adding an 'IsString' instance that would let any
--- literal bypass validation.
 machineName :: T.Text -> MachineName
 machineName t = case mkMachineName t of
   Right n -> n
@@ -499,8 +480,6 @@ isMtSsh :: MachineTarget -> Bool
 isMtSsh (MtSsh _) = True
 isMtSsh MtLocal   = False
 
--- WU-7: file IO, the template, and the boot entry point ---------------------
-
 specIO :: SpecWith ()
 specIO = describe "Seal.Config.Machines (file IO)" $ do
 
@@ -512,12 +491,6 @@ specIO = describe "Seal.Config.Machines (file IO)" $ do
         loaded <- loadMachinesConfig paths
         loaded `shouldBe` Right defaultMachinesConfig
 
-      -- Regression: the idiomatic hand-written style writes only
-      -- [machines.<name>] sub-tables and never a bare [machines] header.
-      -- tomland's tableMap silently returned an EMPTY map for that shape, so a
-      -- file full of correct machines decoded as "no machines configured" —
-      -- which, with allow_localhost = false, is the state that refuses to run
-      -- anything.
       it "decodes [machines.<name>] sub-tables with no bare [machines] header" $ \paths -> do
         writeFile (machinesFilePath paths) $ unlines
           [ "default = \"builder\""
@@ -574,9 +547,6 @@ specIO = describe "Seal.Config.Machines (file IO)" $ do
     describe "the shipped template" $ do
 
       it "declares no live machine and no live default" $ \_ -> do
-        -- The template must ship commented out: a live example machine plus a
-        -- default would give a fresh install two selectable machines, a prompt,
-        -- and a default pointing at an example host.
         let decoded = decodeMachinesConfig machinesTomlTemplate
         case decoded of
           Right cfg -> do

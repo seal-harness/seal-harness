@@ -43,8 +43,6 @@ spec = describe "Seal.Tools.Exec.Machine" $ do
       routing <- mkRoutingFailing ["dead"] counter
       r1 <- rtResolve routing (name "dead")
       r2 <- rtResolve routing (name "dead")
-      -- Compare the error payloads: the Right arm holds an UntrustedIO, which
-      -- has no Eq.
       either Just (const Nothing) r1 `shouldBe` either Just (const Nothing) r2
       case r1 of
         Left (MachineUnreachable n UrConnectFailed) -> n `shouldBe` name "dead"
@@ -85,7 +83,6 @@ spec = describe "Seal.Tools.Exec.Machine" $ do
       rb <- rtResolve seeded (name "b")
       isRight ra `shouldBe` True
       isRight rb `shouldBe` True
-      -- seeding never invokes the bootstrap
       readIORef counter `shouldReturn` 0
 
   describe "MachineSlot Show" $ do
@@ -97,7 +94,6 @@ spec = describe "Seal.Tools.Exec.Machine" $ do
   describe "UnreachableReason" $ do
 
     it "carries no free text — every reason is nullary" $ do
-      -- A type-level guarantee expressed as a smoke test: the renderings differ.
       map renderUnreachableReason
         [UrConnectFailed, UrBootstrapFailed, UrHostKeyUnknown, UrSelfKeyRefused,
          UrHostKeyNotRecorded, UrProbeFailed]
@@ -107,14 +103,11 @@ spec = describe "Seal.Tools.Exec.Machine" $ do
                     "its host key could not be recorded",
                     "its host key could not be probed"]
 
--- Helpers -----------------------------------------------------------------
-
 name :: String -> MachineName
 name s = case mkMachineName (T.pack s) of
   Right n -> n
   Left e  -> error ("MachineSpec: invalid test machine name: " <> show e)
 
--- | A routing table whose bootstrap succeeds for any name, counting calls.
 mkRouting :: [String] -> IORef Int -> IO MachineRouting
 mkRouting = mkRoutingWithSession "session"
 
@@ -126,7 +119,6 @@ mkRoutingWithSession sessionName names counter =
         pure (Right (mkRemoteUntrustedIOStub, deps)))
     stubCloneDeps
 
--- | A routing table whose bootstrap always fails, counting calls.
 mkRoutingFailing :: [String] -> IORef Int -> IO MachineRouting
 mkRoutingFailing names counter =
   mkMachineRouting (name "session") [SelMachine (name n) | n <- names]

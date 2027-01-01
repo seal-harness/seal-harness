@@ -19,9 +19,6 @@ import Seal.Core.Types (mkSessionId)
 
 import Katip (Severity (..), Scribe (..), permitItem, jsonFormat, Verbosity (V2))
 
--- | A test scribe that captures log items into an IORef for assertions.
--- Uses jsonFormat to render the full item (message + structured payload)
--- so tests can assert on ChannelContext fields.
 mkCaptureScribe :: IO (Scribe, IORef [Text])
 mkCaptureScribe = do
   ref <- newIORef []
@@ -34,9 +31,6 @@ mkCaptureScribe = do
         }
   pure (scribe, ref)
 
--- | Build a SealLogger with a capture scribe for testing.
--- Returns the logger and the ref. The caller must closeSealLogger before
--- reading the ref (katip's scribe queue is async; closeScribes flushes it).
 withCaptureLogger :: (SealLogger -> IO a) -> IO (a, [Text])
 withCaptureLogger action = do
   (scribe, ref) <- mkCaptureScribe
@@ -46,20 +40,11 @@ withCaptureLogger action = do
   lines_ <- readIORef ref
   pure (result, lines_)
 
--- | Run an action with a unique temp directory and a @seal.log@ path inside
--- it. The directory is created fresh for each call and removed afterwards.
--- The log file itself is NOT created here — 'withSealLogger' opens it in
--- append mode.
 withTempLogPath :: (FilePath -> IO a) -> IO a
 withTempLogPath action =
   withSystemTempDirectory "seal-logger-spec" $ \dir -> do
     action (dir </> "seal.log")
 
--- | Read a log file via @cat@ (subprocess). On macOS, GHC's 'openFile'
--- acquires an advisory lock that persists briefly after 'hClose', so
--- reading the file with 'readFile' immediately after 'closeScribes' can
--- fail with @resource busy (file is locked)@. Spawning @cat@ bypasses
--- GHC's locking entirely, reading the file content reliably.
 readLogFile :: FilePath -> IO String
 readLogFile path = readProcess "cat" [path] ""
 
@@ -74,8 +59,6 @@ spec = describe "Seal.Logging.Logger" $ do
     it "does not emit when severity is below the threshold" $ do
       (_, lines_) <- withCaptureLogger $ \logger -> do
         logIO logger DebugS "debug message"
-      -- DebugS is at the threshold (permitItem DebugS permits all), so this
-      -- should still be emitted.
       lines_ `shouldSatisfy` any ("debug message" `T.isInfixOf`)
 
     it "escapes newlines in the message (log injection defense)" $ do
@@ -100,8 +83,6 @@ spec = describe "Seal.Logging.Logger" $ do
       withTempLogPath $ \logPath -> do
         withSealLogger "Info" (Just logPath) $ \logger -> do
           logIO logger InfoS "file logging test message"
-        -- After withSealLogger closes (flushing scribes), read the file.
-        -- readLogFile uses cat to bypass macOS GHC file-locking.
         content <- readLogFile logPath
         T.isInfixOf "file logging test message" (T.pack content) `shouldBe` True
 
@@ -119,8 +100,6 @@ spec = describe "Seal.Logging.Logger" $ do
         withSealLogger "Info" (Just logPath) $ \logger -> do
           logIO logger InfoS "color test message"
         content <- readLogFile logPath
-        -- ANSI escape sequences start with ESC (0x1b). The file scribe must
-        -- use ColorLog False, so no escape codes should appear.
         T.isInfixOf "\ESC" (T.pack content) `shouldBe` False
 
   describe "withChannelContext" $ do
@@ -217,9 +196,6 @@ spec = describe "Seal.Logging.Logger" $ do
       ccSessionId ctx `shouldBe` Just "ctx-test"
 
     it "hashes the conversation id (PII defense)" $ do
-      -- ctxFromSession doesn't have a MessageSource, so conversation id hash
-      -- should be Nothing. Verify via ctxFromMessageSource instead.
-      -- For now, verify the field is Nothing for session-only context.
       let sid = case mkSessionId "hash-test" of
             Right s -> s
             Left _ -> error "invalid session id"

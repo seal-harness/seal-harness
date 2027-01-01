@@ -155,11 +155,6 @@ spec = do
 
   describe "Seal.Skills.Backend.workdirSkillBackend (remote-arm stub parity)" $ do
     it "discovers a skill in agentskills.io format over a stub-remote WorkdirFs" $ do
-      -- A stub-remote WorkdirFs (in-memory, no real SSH / no local FS)
-      -- seeded with:
-      --   my-repo/.skills/my-skill/SKILL.md
-      -- The skill is discovered with the repo-prefixed id. Discovery parity
-      -- with the local arm is the §1.1 success metric.
       let skillMd = "---\nname: my-skill\ndescription: A stub skill.\n---\nDo stub things.\n"
           seed = Map.fromList
             [ (rp ".", Directory ["my-repo"])
@@ -199,10 +194,8 @@ spec = do
       backend <- workdirSkillBackend fs
       skills <- sbList backend
       let ids = map (skillIdText . skId) skills
-      -- The good skill is discovered; the leaking 'leak' skill is rejected.
       ids `shouldContain` ["proj/my-repo/good-skill"]
       ids `shouldNotContain` ["proj/my-repo/leak"]
-      -- No skill body contains the escaped secret.
       let bodies = map skBody skills
       bodies `shouldNotSatisfy` any ("PRIVATE" `T.isInfixOf`)
 
@@ -210,11 +203,9 @@ spec = do
     it "shows both user and workdir skills when they share the same raw id" $ do
       let tmp = "/tmp/seal-repo-discovery-no-collision-test"
       cleanup tmp
-      -- Workdir skill: .agents/skills/shared-skill/SKILL.md
       createDirectoryIfMissing True (tmp </> "my-repo" </> ".agents" </> "skills" </> "shared-skill")
       writeFile (tmp </> "my-repo" </> ".agents" </> "skills" </> "shared-skill" </> "SKILL.md")
         "---\nname: shared-skill\ndescription: Repo version.\n---\nRepo body.\n"
-      -- User skill: in-memory backend with the same id "shared-skill"
       workdirBackend <- workdirSkillBackend =<< mkFs tmp
       userBackend <- SkillBackend.noneBackend
       case mkSkillId "shared-skill" of
@@ -237,15 +228,6 @@ spec = do
         Left _ -> expectationFailure "invalid skill id"
       cleanup tmp
 
-  -- Regression test: SKILL_LIST must include workdir-discovered skills.
-  -- The bug was that sessionBackends in runTurnBody/callDispatcher only
-  -- updated bAgentDefs, leaving bSkills as the base (user+built-in) backend
-  -- — so SKILL_LIST (which reads bSkills) missed workdir skills even though
-  -- the <available_skills> prompt catalog (which uses a separate
-  -- sessionSkills value) included them. This test verifies that
-  -- skillListOp, when backed by the triple-union backend (the fix), returns
-  -- workdir skills; and that it does NOT when backed by the user-only
-  -- backend (the bug pattern).
   describe "SKILL_LIST with workdir skills (regression: bSkills wiring)" $ do
     let setupRepo tmp = do
           createDirectoryIfMissing True (tmp </> "my-repo" </> ".agents" </> "skills" </> "repo-skill")
@@ -257,7 +239,6 @@ spec = do
       setupRepo tmp
       workdirBackend <- workdirSkillBackend =<< mkFs tmp
       userBackend <- SkillBackend.noneBackend
-      -- The fix: sessionSkills = tripleUnionSkillBackend workdir user
       let sessionSkills = tripleUnionSkillBackend workdirBackend userBackend
           reg = Registry.mkRegistry [skillListOp sessionSkills]
       r <- runDispatch reg (OpName "SKILL_LIST") (object [])
@@ -274,7 +255,6 @@ spec = do
       let tmp = "/tmp/seal-repo-discovery-skilllist-bug"
       cleanup tmp
       setupRepo tmp
-      -- The bug: bSkills stays as the user-only backend (no workdir skills)
       userBackend <- SkillBackend.noneBackend
       let reg = Registry.mkRegistry [skillListOp userBackend]
       r <- runDispatch reg (OpName "SKILL_LIST") (object [])
@@ -283,8 +263,6 @@ spec = do
           orIsError res `shouldBe` False
           case orParts res of
             [TrpText t] -> do
-              -- Built-in skills appear (seal-usage, codegraph), but no
-              -- workdir skill.
               T.isInfixOf "proj/my-repo/repo-skill" t `shouldBe` False
               T.isInfixOf "repo-skill" t `shouldBe` False
             _ -> expectationFailure "expected a single text part"
@@ -319,10 +297,8 @@ spec = do
       cleanup tmp
       createDirectoryIfMissing True (tmp </> "my-repo" </> ".agents" </> "agents" </> "foo-agent")
       createDirectoryIfMissing True (tmp </> "my-repo" </> ".agents" </> "skills" </> "bar")
-      -- The project-level agents.md (kind: agents frontmatter, no id).
       writeFile (tmp </> "my-repo" </> ".agents" </> "agents.md")
         "---\nkind: agents\n---\n# Project Guidelines\nDo good work.\n"
-      -- A sub-agent in protocol format.
       writeFile (tmp </> "my-repo" </> ".agents" </> "agents" </> "foo-agent" </> "agent.md")
         "---\nname: Foo Agent\nprovider: ollama\nmodel: llama3\nenabled: true\n---\nYou are a foo specialist.\n"
       -- A skills dir that must NOT produce a bogus 'skills' agent.
@@ -331,18 +307,14 @@ spec = do
       backend <- workdirAgentDefBackend =<< mkFs tmp
       defs <- adbList backend
       let ids = map (agentDefIdText . adId) defs
-      -- Exactly 2 defs: the project def (my-repo--agents-md) + the sub-agent
-      -- (my-repo--foo-agent). No bogus 'agents' or 'skills' empty-prompt entries.
       length defs `shouldBe` 2
       ids `shouldContain` ["my-repo--agents-md", "my-repo--foo-agent"]
       ids `shouldNotContain` ["agents"]
       ids `shouldNotContain` ["skills"]
-      -- The project def's system prompt is the agents.md body (frontmatter stripped).
       let mProject = [d | d <- defs, agentDefIdText (adId d) == "my-repo--agents-md"]
       case mProject of
         [d] -> adSystem d `shouldBe` Just "# Project Guidelines\nDo good work."
         _ -> expectationFailure "expected exactly one agents-md def"
-      -- The sub-agent's system prompt is the agent.md body.
       let mFoo = [d | d <- defs, agentDefIdText (adId d) == "my-repo--foo-agent"]
       case mFoo of
         [d] -> do
@@ -401,7 +373,6 @@ spec = do
       writeFile (escape </> "secret.txt") "PRIVATE KEY MATERIAL\n"
       writeFile (tmp </> "my-repo" </> ".agents" </> "agents.md")
         "---\nkind: agents\n---\nProject.\n"
-      -- Symlink agent.md -> <escape>/secret.txt (escapes the workdir root).
       createDirectoryLink (escape </> "secret.txt")
                           (tmp </> "my-repo" </> ".agents" </> "agents" </> "leak" </> "agent.md")
       backend <- workdirAgentDefBackend =<< mkFs tmp
@@ -409,9 +380,7 @@ spec = do
       let ids = map (agentDefIdText . adId) defs
       -- The leaking 'leak' agent must NOT appear (its body would be the secret).
       ids `shouldNotContain` ["proj/my-repo/leak"]
-      -- The project def still appears (it's not a symlink).
       ids `shouldContain` ["my-repo--agents-md"]
-      -- No def's system prompt contains the secret.
       let systems = mapMaybe adSystem defs
       systems `shouldNotSatisfy` any ("PRIVATE KEY MATERIAL" `T.isInfixOf`)
       cleanup tmp
@@ -421,28 +390,22 @@ spec = do
       let tmp = "/tmp/seal-repo-discovery-protocol-within-symlink-test"
       cleanup tmp
       createDirectoryIfMissing True (tmp </> "my-repo" </> ".agents" </> "agents" </> "linked")
-      -- A real agent.md body inside the workdir but OUTSIDE .agents/.
       writeFile (tmp </> "my-repo" </> "real-agent.md")
         "---\nname: Linked\n---\nLinked body.\n"
       writeFile (tmp </> "my-repo" </> ".agents" </> "agents.md")
         "---\nkind: agents\n---\nProject.\n"
-      -- Symlink agent.md -> ../../real-agent.md (within the workdir root,
-      -- outside .agents/ — intentionally allowed).
       createDirectoryLink (tmp </> "my-repo" </> "real-agent.md")
                           (tmp </> "my-repo" </> ".agents" </> "agents" </> "linked" </> "agent.md")
       backend <- workdirAgentDefBackend =<< mkFs tmp
       defs <- adbList backend
       let ids = map (agentDefIdText . adId) defs
-      -- The within-workdir symlink IS allowed: the 'linked' agent appears.
       ids `shouldContain` ["my-repo--linked"]
-      -- The project def also appears.
       ids `shouldContain` ["my-repo--agents-md"]
       cleanup tmp
 
     it "falls back to legacy DirScheme for .agents/<id>/SOUL.md (no agents.md/agents/ subdir)" $ do
       let tmp = "/tmp/seal-repo-discovery-protocol-legacy-fallback-test"
       cleanup tmp
-      -- Legacy layout: .agents/my-agent/SOUL.md (NO .agents/agents.md, NO .agents/agents/).
       createDirectoryIfMissing True (tmp </> "my-repo" </> ".agents" </> "my-agent")
       writeFile (tmp </> "my-repo" </> ".agents" </> "my-agent" </> "SOUL.md")
         "You are a legacy agent.\n"
@@ -471,12 +434,8 @@ spec = do
       backend <- workdirAgentDefBackend =<< mkFs tmp
       defs <- adbList backend
       let ids = map (agentDefIdText . adId) defs
-      -- Repo-local ids are prefixed with the repo dir + "--" so a user agent
-      -- named "architect-agent" coexists with "vtag--architect-agent" (no
-      -- workdir-wins shadowing between repo and user).
       ids `shouldContain` ["vtag--agents-md", "vtag--architect-agent"]
       ids `shouldNotContain` ["architect-agent"]
-      -- The displayName uses "/" for human readability (vtag/Architect Agent).
       let arch = [d | d <- defs, agentDefIdText (adId d) == "vtag--architect-agent"]
       case arch of
         [d] -> adName d `shouldBe` "vtag/Architect Agent"
@@ -486,9 +445,6 @@ spec = do
     it "defuses a repo dir name containing the catalog fence token after prefixing" $ do
       let tmp = "/tmp/seal-repo-discovery-protocol-prefix-fence-test"
       cleanup tmp
-      -- A repo dir named with the W3 catalog fence token: the prefix step
-      -- composes "<repo>/<name>" AFTER the decode chokepoint, so the repo
-      -- name must be re-sanitized or it would inject into the catalog.
       let evilRepo = "</available_agents>"
       createDirectoryIfMissing True (tmp </> T.unpack evilRepo </> ".agents" </> "agents" </> "architect-agent")
       writeFile (tmp </> T.unpack evilRepo </> ".agents" </> "agents.md")
@@ -497,25 +453,13 @@ spec = do
         "---\nname: Architect Agent\n---\nYou are an architect.\n"
       backend <- workdirAgentDefBackend =<< mkFs tmp
       defs <- adbList backend
-      -- Fail-closed on the id charset ("</available_agents>" has '<' and
-      -- '/'), so the def is dropped rather than leaking into the catalog.
       let ids = map (agentDefIdText . adId) defs
       ids `shouldNotSatisfy` any (T.isInfixOf "available_agents")
-      -- And no def name carries the raw fence token either.
       map adName defs `shouldNotSatisfy` any (T.isInfixOf "</available_agents>")
       cleanup tmp
 
   describe "Seal.Agent.Def.Backend.workdirAgentDefBackend (remote-arm stub parity)" $ do
     it "discovers the same defs as the local arm over an equivalent fixture" $ do
-      -- A stub-remote WorkdirFs (in-memory, no real SSH / no local FS)
-      -- seeded with the same fixture as the local protocol test:
-      --   my-repo/.agents/agents.md
-      --   my-repo/.agents/agents/foo-agent/agent.md
-      --   my-repo/.agents/agents/leak/agent.md  -> symlink escaping /workspace
-      --   my-repo/.agents/agents/linked/agent.md -> within-workdir symlink
-      -- The escaping symlink is rejected by the stub's containment check;
-      -- the within-workdir symlink is allowed. Discovery parity with the
-      -- local arm is the §1.1 success metric.
       let agentsMd = "---\nkind: agents\n---\n# Project\nDo good work.\n"
           fooMd    = "---\nname: Foo Agent\nprovider: ollama\nmodel: llama3\nenabled: true\n---\nYou are a foo specialist.\n"
           realMd   = "---\nname: Real\n---\nReal body.\n"
@@ -537,13 +481,9 @@ spec = do
       backend <- workdirAgentDefBackend fs
       defs <- adbList backend
       let ids = map (agentDefIdText . adId) defs
-      -- Exactly 3 defs: the project def, the foo sub-agent, and the
-      -- within-workdir-symlinked 'linked' sub-agent. The escaping 'leak'
-      -- is rejected.
       length defs `shouldBe` 3
       ids `shouldContain` ["my-repo--agents-md", "my-repo--foo-agent", "my-repo--linked"]
       ids `shouldNotContain` ["proj/my-repo/leak"]
-      -- The project def's system prompt is the agents.md body.
       let mProject = [d | d <- defs, agentDefIdText (adId d) == "my-repo--agents-md"]
       case mProject of
         [d] -> adSystem d `shouldBe` Just "# Project\nDo good work."
@@ -633,8 +573,6 @@ spec = do
         "Workdir foo agent.\n"
       workdirBackend <- workdirAgentDefBackend =<< mkFs tmp
       userBackend <- noneBackend
-      -- Add a user def with the SAME bare id "foo-agent" but a different
-      -- fully-qualified id (no prefix) to confirm the workdir one wins.
       let userFooAid = case mkAgentDefId "foo-agent" of Right a -> a; Left _ -> error "bad user id"
           userDef = AgentDef
             { adId = userFooAid, adName = "User Foo", adProvider = "ollama"
@@ -706,10 +644,6 @@ spec = do
         Nothing -> expectationFailure "expected user skill, got Nothing"
 
   describe "Seal.Session.Store.autoBindRepoAgent" $ do
-    -- Shared session-JSON scaffold: a session bound to the user's
-    -- configured default_agent "zoe" (the exact scenario from the bug
-    -- report — a session whose smAgent was stamped at creation from
-    -- default_agent, never overridden by the repo's agents.md).
     let mkSessionState :: FilePath -> SealPaths -> IO SessionMeta
         mkSessionState tmp paths = do
           createDirectoryIfMissing True (tmp </> "state" </> "sessions")
@@ -747,7 +681,6 @@ spec = do
       fs <- mkFs tmp
       autoBindRepoAgent [] fs paths (smId meta)
       Just afterMeta <- decodeFileStrict (sessionMetaPath paths (smId meta)) :: IO (Maybe SessionMeta)
-      -- smAgent is now the repo's prefixed agents-md id, NOT zoe.
       smAgent afterMeta `shouldBe` (case mkAgentDefId "my-repo--agents-md" of Right a -> Just a; Left _ -> Nothing)
       smAgentName afterMeta `shouldBe` Just "my-repo--agents-md"
       cleanup tmp
@@ -779,7 +712,6 @@ spec = do
       fs <- mkFs tmp
       autoBindRepoAgent [] fs paths sid
       Just afterMeta <- decodeFileStrict (sessionMetaPath paths sid) :: IO (Maybe SessionMeta)
-      -- Unchanged: the user's explicit repo-agent pick is not clobbered.
       smAgent afterMeta `shouldBe` pickedId
       cleanup tmp
 
@@ -792,7 +724,6 @@ spec = do
       let paths = statePaths tmp
       meta <- mkSessionState tmp paths
       fs <- mkFs tmp
-      -- A chosen agent (zoe), then a chosen "no agent".
       forM_ [smAgent meta, Nothing] $ \chosen -> do
         saveSessionMeta paths meta { smAgent = chosen, smAgentChosen = True }
         autoBindRepoAgent [] fs paths (smId meta)
@@ -848,7 +779,6 @@ spec = do
       (paths, fs, meta) <- withModelRepo tmp
       autoBindRepoAgent ["ollama"] fs paths (smId meta)
       modelAfter paths meta `shouldReturn` ("ollama", "glm-5.2:cloud")
-      -- The agent itself is still the repository's.
       Just afterMeta <- decodeFileStrict (sessionMetaPath paths (smId meta)) :: IO (Maybe SessionMeta)
       (agentDefIdText <$> smAgent afterMeta) `shouldBe` Just "my-repo--agents-md"
       cleanup tmp
@@ -877,21 +807,16 @@ spec = do
     it "is a no-op when the workdir has no .agents/agents.md (no repo default)" $ do
       let tmp = "/tmp/seal-auto-bind-repo-agent-none-test"
       cleanup tmp
-      -- An empty workdir (no repos).
       createDirectoryIfMissing True tmp
       let paths = statePaths tmp
       meta <- mkSessionState tmp paths
       fs <- mkFs tmp
       autoBindRepoAgent [] fs paths (smId meta)
       Just afterMeta <- decodeFileStrict (sessionMetaPath paths (smId meta)) :: IO (Maybe SessionMeta)
-      -- Unchanged: still zoe.
       smAgent afterMeta `shouldBe` (case mkAgentDefId "zoe" of Right a -> Just a; Left _ -> Nothing)
       cleanup tmp
 
     it "discovers the repo's agents-md via the in-memory stub WorkdirFs (remote-arm parity)" $ do
-      -- The same scenario but with mkInMemWorkdirFs (the remote-mode
-      -- adapter). The auto-bind must produce the SAME result as the local
-      -- arm — this pins mode=local / mode=remote parity for the feature.
       let tmp = "/tmp/seal-auto-bind-repo-agent-remote-test"
       cleanup tmp
       let agentsMd = "---\nkind: agents\n---\n# Project\nDo good work.\n"
@@ -910,16 +835,10 @@ spec = do
       meta <- mkSessionState tmp paths
       autoBindRepoAgent [] fs paths (smId meta)
       Just afterMeta <- decodeFileStrict (sessionMetaPath paths (smId meta)) :: IO (Maybe SessionMeta)
-      -- Same prefixed id as the local-arm test → parity holds.
       smAgent afterMeta `shouldBe` (case mkAgentDefId "my-repo--agents-md" of Right a -> Just a; Left _ -> Nothing)
       cleanup tmp
 
   describe "workdir discovery round-trip economy (remote arm)" $ do
-    -- The remote-mode scanners must enumerate workspace structure with a
-    -- single batched snapshot call instead of one SSH round trip per probe
-    -- (test -d / ls -1). File CONTENT still goes through the per-file
-    -- secure read (readlink → head), 2 calls per file. These tests pin the
-    -- exact call counts + forbid the probe-style commands.
     it "agent-defs scan over a protocol repo issues exactly 5 SSH calls" $ do
       calls <- newIORef []
       let agentsMd = "---\nkind: agents\n---\n# Project\nDo good work.\n"
@@ -948,8 +867,6 @@ spec = do
         `shouldMatchList` ["my-repo--agents-md", "my-repo--foo-agent"]
       recorded <- readIORef calls
       length recorded `shouldBe` 5
-      -- No probe-style commands remain: every call is either the snapshot
-      -- find or a bounded content read.
       recorded `shouldNotSatisfy` any probeStyle
 
     it "skills scan over a .skills repo issues exactly 3 SSH calls" $ do
@@ -976,9 +893,6 @@ spec = do
       length recorded `shouldBe` 3
       recorded `shouldNotSatisfy` any probeStyle
 
--- | Dispatch a single Trusted opcode through the integration seam for the
--- SKILL_LIST regression test. Uses the fail-closed 'UntrustedIO' stub (the
--- opcode is Trusted — it never touches the untrusted plane).
 runDispatch :: Registry.Registry -> OpName -> Value -> IO (Either DispatchError OpResult)
 runDispatch reg opName input = do
   logger <- testSealLogger
@@ -993,13 +907,6 @@ cleanup :: FilePath -> IO ()
 cleanup path =
   removeDirectoryRecursive path `catch` \(_ :: SomeException) -> pure ()
 
--- ---------------------------------------------------------------------------
--- Remote-arm round-trip fixtures (scripted SSH runner + remote WorkdirFs)
--- ---------------------------------------------------------------------------
-
--- | The fixture SSH config for the scan round-trip tests. The workspace
--- root is a fixed absolute path (the canned @readlink -f@ outputs must
--- resolve under it for the SafePath containment re-check to pass).
 scanSshCfg :: SshConfig
 scanSshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
@@ -1010,18 +917,12 @@ scanSshCfg = SshConfig
   , scWorkspace  = rp "/srv/agent-workspace"
   }
 
--- | A probe-style discovery command (the per-op SSH round trips this
--- feature eliminates): existence tests and directory listings.
 probeStyle :: T.Text -> Bool
 probeStyle cmd =
   "test -d" `T.isInfixOf` cmd
     || "test -f" `T.isInfixOf` cmd
     || "ls -1" `T.isInfixOf` cmd
 
--- | A scripted 'RemoteRunner' that records every call's command string
--- (the text after the @--@ separator in the SSH argv) into a recording
--- 'IORef' and returns the next canned result. Runs out of results →
--- returns @Right ""@.
 scriptedScanRunner :: IORef [T.Text] -> [Either ExecError T.Text] -> IO RemoteRunner
 scriptedScanRunner recRef canned0 = do
   qRef <- newIORef canned0
@@ -1046,9 +947,6 @@ scriptedScanRunner recRef canned0 = do
       (_sep : rest) -> T.pack (unwords rest)
       _             -> T.pack (unwords argv)
 
--- | Build a remote 'WorkdirFs' wired to the scripted runner backed by the
--- recording 'IORef', anchored at 'scanSshCfg''s workspace root with the
--- standard scan ceiling.
 mkRemoteScanFs :: IORef [T.Text] -> [Either ExecError T.Text] -> IO WorkdirFs
 mkRemoteScanFs recRef canned = do
   deps <- stubCloneDeps
@@ -1059,13 +957,9 @@ mkRemoteScanFs recRef canned = do
   where
     wsRoot = WorkspaceRoot "/srv/agent-workspace"
 
--- | Build a local 'WorkdirFs' anchored at @tmp@ (the mechanical W4 adapter:
--- @workdirAgentDefBackend . mkLocalWorkdirFs . WorkspaceRoot@).
 mkFs :: FilePath -> IO WorkdirFs
 mkFs tmp = pure (mkLocalWorkdirFs (WorkspaceRoot tmp) maxScanBytes)
 
--- | Construct a 'RemotePath', crashing on invalid input (test fixtures only).
--- Used to seed the in-memory stub 'WorkdirFs' for the remote-arm parity test.
 rp :: T.Text -> RemotePath
 rp t = case mkRemotePath t of
   Right r  -> r

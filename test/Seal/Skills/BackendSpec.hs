@@ -170,16 +170,10 @@ spec = describe "Seal.Skills.Backend" $ do
 
     it "stamps group from the directory when the frontmatter omitted it" $
       withSystemTempDirectory "seal-skill" $ \root -> do
-        -- Simulate a hand-dropped file with NO group frontmatter, under a
-        -- group subdir. The read should infer the group from the path.
         let cfgRoot = root </> "config"
             skillsDir = cfgRoot </> "skills"
         ensureConfigRepo cfgRoot
         backend <- markdownSkillBackend skillsDir (openConfigRepo cfgRoot)
-        -- Write a grouped skill with skGroup = Nothing first, then move
-        -- the file into a subdir by re-creating it through the backend
-        -- with a group (the easy path). For the hand-drop path, drop a
-        -- raw file with no group frontmatter directly.
         let raw = "---\nid: dropped\n\
                   \description: hand-dropped\n\
                   \created_at: 2026-07-05T00:00:00Z\n\
@@ -225,11 +219,6 @@ spec = describe "Seal.Skills.Backend" $ do
         doesFileExist (skillsDir </> "core" </> "del.md") `shouldReturn` False
 
   describe "markdownSkillBackend agentskills.io auto-detection" $ do
-    -- A skill in agentskills.io format: <name>/SKILL.md with `name` +
-    -- `description` frontmatter. The user store should auto-detect these
-    -- alongside the native flat/grouped .md layout, deriving the skill id
-    -- from the `name` field (per the agentskills.io spec, name must match the
-    -- parent directory name).
     let agentSkillMd name desc body =
           "---\nname: " <> name <> "\ndescription: " <> desc <> "\n---\n\n" <> body <> "\n"
 
@@ -288,7 +277,6 @@ spec = describe "Seal.Skills.Backend" $ do
         let cfgRoot = root </> "config"
             skillsDir = cfgRoot </> "skills"
         ensureConfigRepo cfgRoot
-        -- '.' is not in mkSkillId's charset, so the name fails validation
         createDirectoryIfMissing True (skillsDir </> "bad.name")
         TIO.writeFile (skillsDir </> "bad.name" </> "SKILL.md")
           (agentSkillMd "bad.name" "Bad name." "Body.")
@@ -303,13 +291,11 @@ spec = describe "Seal.Skills.Backend" $ do
         let cfgRoot = root </> "config"
             skillsDir = cfgRoot </> "skills"
         ensureConfigRepo cfgRoot
-        -- native flat
         let native = "---\nid: native-flat\ndescription: a native skill.\n\
                      \created_at: 2026-07-05T00:00:00Z\n\
                      \updated_at: 2026-07-05T00:00:00Z\n\
                      \session: manual\n---\n\nnative body\n"
         TIO.writeFile (skillsDir </> "native-flat.md") native
-        -- agentskills.io
         createDirectoryIfMissing True (skillsDir </> "agent-dir")
         TIO.writeFile (skillsDir </> "agent-dir" </> "SKILL.md")
           (agentSkillMd "agent-dir" "An agent skill." "agent body")
@@ -369,7 +355,6 @@ spec = describe "Seal.Skills.Backend" $ do
         ensureConfigRepo cfgRoot
         backend <- markdownSkillBackend skillsDir (openConfigRepo cfgRoot)
         mapM_ (sbCreate backend . mk) [Just "core", Just "design", Nothing]
-        -- A bare name shared by several files deletes nothing.
         sbDelete backend (sidOf "greet")
         mapM exists ["core/greet.md", "design/greet.md", "greet.md"] `shouldReturn` [True, True, True]
         sbDelete backend (sidOf "user/core/greet")
@@ -426,11 +411,9 @@ spec = describe "Seal.Skills.Backend" $ do
       case mCore of
         Just s -> skDescription s `shouldBe` "core greeting"
         Nothing -> expectationFailure "core/greet not found in noneBackend"
-      -- Bare id is ambiguous — should return Nothing
       mBare <- sbRead backend (case mkSkillId "greet" of Right i -> i; Left _ -> sampleSkillId)
       mBare `shouldBe` Nothing
 
--- | Plain group names (bounded): 1..12 characters.
 genPlainGroup :: Gen Text
 genPlainGroup = do
   n <- choose (0, 11)
@@ -438,13 +421,11 @@ genPlainGroup = do
   cs <- vectorOf n (elements (['a' .. 'z'] <> ['0' .. '9'] <> "_-"))
   pure (T.pack (c : cs))
 
--- | Arbitrary short groups, heavy on separators and dots.
 genAnyGroup :: Gen Text
 genAnyGroup = do
   n <- choose (0, 8)
   T.pack <$> vectorOf n (elements "ab-_./\\ ~")
 
--- | The path's components below @root@, when the normalised path is under it.
 underRoot :: FilePath -> FilePath -> Maybe [FilePath]
 underRoot root p =
   let rel = makeRelative root (normalise p)

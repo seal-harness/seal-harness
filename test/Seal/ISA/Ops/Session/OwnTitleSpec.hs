@@ -1,12 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | WU-2: @SESSION_MANAGE action="retitle"@ — the opcode, its authorize gate,
--- its result shapes, the schema and description, and the child-registry
--- narrowing that keeps a sub-agent out of it.
---
--- Every handler test goes through the REAL 'sessionManageOp', so the wiring
--- (action dispatch, lineage-head targeting, 'setOwnTitle') is exercised as
--- shipped. The authorize tests call 'opAuthorize' directly because refusal
--- there is the contract: a malformed call never reaches the handler.
 module Seal.ISA.Ops.Session.OwnTitleSpec (spec) where
 
 import Control.Monad (forM_)
@@ -192,7 +184,6 @@ spec = describe "SESSION_MANAGE action=retitle (WU-2)" $ do
       isJust (propOf op "title") `shouldBe` True
       T.isInfixOf "retitle" (propDescription op "title") `shouldBe` True
       T.isInfixOf "80" (propDescription op "title") `shouldBe` True
-      -- The description property is the PERSON's title on new — it says so.
       T.isInfixOf "person" (propDescription op "description") `shouldBe` True
       T.isInfixOf "new" (propDescription op "description") `shouldBe` True
 
@@ -233,10 +224,6 @@ spec = describe "SESSION_MANAGE action=retitle (WU-2)" $ do
           [ "action" .= ("retitle" :: Text), "title" .= ("ok" :: Text) ]))
         orIsError r `shouldBe` True
         doesFileExist (sessionOwnTitlePath paths callerSessionId) `shouldReturn` False
-
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
 
 utcTimeOf :: Text -> UTCTime
 utcTimeOf t = parseTimeOrError True defaultTimeLocale "%Y-%m-%d" (T.unpack t)

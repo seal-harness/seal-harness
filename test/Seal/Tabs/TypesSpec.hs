@@ -99,7 +99,6 @@ spec = describe "Seal.Tabs.Types" $ do
           Left e    -> expectationFailure ("renameTab Left: " <> show e)
         Left e -> expectationFailure ("ins3 Left: " <> show e)
 
-  -- Heavy QuickCheck on the invariants
   describe "QuickCheck invariants" $ do
     prop "I1: indices are contiguous 0..n-1 after any op sequence" $
       forAll genOps $ \ops ->
@@ -123,10 +122,6 @@ spec = describe "Seal.Tabs.Types" $ do
         let tl = applyOps ops emptyTabList
         in all (\t -> lookupTab tl (tIndex t) == Just t) (tlTabs tl)
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
 mkIdx :: Int -> TabIndex
 mkIdx n = case mkTabIndex n of
   Right i -> i
@@ -137,20 +132,17 @@ sid t = case mkSessionId t of
   Right s -> s
   Left _  -> error ("invalid session id: " <> show t)
 
--- | Insert 3 tabs (a, b, c) at slots 0, 1, 2.
 ins3 :: Either Text TabList
 ins3 =
   insertTab (BoundSession (sid "a")) KindAi Nothing emptyTabList
     >>= insertTab (BoundSession (sid "b")) KindAi Nothing
     >>= insertTab (BoundSession (sid "c")) KindAi Nothing
 
--- | A generator of operations: insert one of N distinct refs / remove a slot.
 data Op = OpInsert Int | OpRemove TabIndex deriving stock (Eq, Show)
 
 genOps :: Gen [Op]
 genOps = listOf1 (oneof [ OpInsert <$> chooseInt (0, 7), OpRemove . mkIdx <$> chooseInt (0, 5) ])
 
--- | Apply a sequence of operations, ignoring failures (Left).
 applyOps :: [Op] -> TabList -> TabList
 applyOps [] tl = tl
 applyOps (OpInsert n : rest) tl =
@@ -159,7 +151,6 @@ applyOps (OpInsert n : rest) tl =
 applyOps (OpRemove i : rest) tl =
   applyOps rest (fromRight tl (removeTab tl i))
 
--- | nub by equality (a local nub to avoid an import).
 nubEq :: Eq a => [a] -> [a]
 nubEq = go []
   where

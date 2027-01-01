@@ -1,10 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE LambdaCase #-}
--- | W-A1 UIO spec — tests the 'UIO' monad's basic operation:
---
--- 1. The 'uio*' functions round-trip on the local arm (read/write/shell).
--- 2. The stub arm ('mkUIOStub') is fail-closed (every op returns 'Left').
--- 3. 'runUIOWithEnv' round-trips a pre-built 'UIOEnv'.
 module Seal.Tools.Exec.UIOSpec (spec) where
 
 import Data.Either (isLeft, isRight)
@@ -23,10 +18,6 @@ import Seal.Text.LineFile (LineWindow (..))
 
 spec :: Spec
 spec = describe "Seal.Tools.Exec.UIO" $ do
-
-  --------------------------------------------------------------------------
-  -- uio* round-trip on the local arm
-  --------------------------------------------------------------------------
 
   describe "local arm (mkLocalUIO)" $ do
     it "uioRead reads a file written by uioWrite" $ do
@@ -56,10 +47,6 @@ spec = describe "Seal.Tools.Exec.UIO" $ do
           Right out -> "hello" `T.isInfixOf` out
           Left _ -> False
 
-  --------------------------------------------------------------------------
-  -- stub arm (mkUIOStub) — fail-closed
-  --------------------------------------------------------------------------
-
   describe "stub arm (mkUIOStub)" $ do
     it "uioRead returns Left" $ do
       deps <- stubCloneDeps
@@ -84,10 +71,6 @@ spec = describe "Seal.Tools.Exec.UIO" $ do
           Left _ -> error "bad command"
           Right cmd -> uioShellExec cmd Nothing
       result `shouldSatisfy` isLeft
-
-  --------------------------------------------------------------------------
-  -- runUIOWithEnv round-trip
-  --------------------------------------------------------------------------
 
   describe "runUIOWithEnv" $ do
     it "round-trips a pre-built UIOEnv" $ do

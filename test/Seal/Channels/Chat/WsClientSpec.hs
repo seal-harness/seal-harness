@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.WsClient' and the 'decodeServerEvent'
--- function from 'Seal.Gateway.Types.Stream'. Tests the pure decoding of
--- WS wire frames into 'ServerEvent' values — network-dependent tests
--- (real WS connections) are guarded with 'pendingWith'.
 module Seal.Channels.Chat.WsClientSpec (spec) where
 
 import Data.Aeson (Value, (.=))
@@ -21,13 +17,11 @@ import Seal.Gateway.Types.Stream
   , decodeServerEvent
   )
 
--- | Helper: make a 'SessionId' for testing (crashes on invalid — test-only).
 mkSid :: Text -> SessionId
 mkSid t = case mkSessionId t of
   Right s -> s
   Left e  -> error ("test mkSid: " <> show e)
 
--- | Helper: encode a JSON object to lazy bytestring (simulates a WS frame).
 encodeFrame :: [Pair] -> ByteString
 encodeFrame = A.encode . A.object
 

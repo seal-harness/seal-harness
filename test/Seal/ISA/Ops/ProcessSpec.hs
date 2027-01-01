@@ -24,16 +24,12 @@ import Seal.Types.Config
 import Seal.Types.Env
 import Seal.Logging.Logger (testSealLogger)
 
--- | Local replacement for the removed uoRunLegacy: runs the opcode's uoRun
--- in a UIOEnv built from the UntrustedIO + optional CloneDeps.
 runOp :: UntrustedIO -> Maybe CloneDeps -> Opcode -> Value -> App OpResult
 runOp uio mDeps op input =
   liftIO (runUIOWithEnv (mkTestUIOEnv uio (fromMaybe stubCloneDeps mDeps)) (uoRun op input))
 runTestApp :: App a -> IO a
 runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig; runApp env act
 
--- | A fake 'UntrustedIO' whose 'uioProcessList'/'uioProcessKill' record
--- into an 'IORef' and return canned output.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
   { uioProcessList = \_sink -> do

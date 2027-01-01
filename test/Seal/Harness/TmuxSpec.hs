@@ -75,7 +75,6 @@ spec = do
       sendKeysNamedArgs (either (error "ident") id (mkTmuxIdent "w")) "--version"
         `shouldBe` ["send-keys", "-t", "w", "-l", "--", "--version"]
 
--- | A generator for valid tmux idents.
 genGoodIdent :: Gen Text
 genGoodIdent =
   T.pack <$> listOf1 (elements (['A'..'Z'] <> ['a'..'z'] <> ['0'..'9'] <> "_.%-"))
@@ -85,8 +84,6 @@ genGoodIdent =
       (c:_) -> c /= '-' && c /= ':'
       []    -> False
 
--- | Unwrap an 'Either' that's expected to be 'Right' (fails with the error
--- message if 'Left'). Used for test fixtures.
 right :: Either Text a -> a
 right (Right x) = x
 right (Left e)  = error ("expected Right, got Left: " <> T.unpack e)

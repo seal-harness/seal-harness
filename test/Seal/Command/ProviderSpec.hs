@@ -29,16 +29,12 @@ import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.TestHelpers.FakeVault (makeFakeVault)
 import Seal.Vault.Commands (VaultRuntime (..))
 
--- ---------------------------------------------------------------------------
--- Test helpers
--- ---------------------------------------------------------------------------
-
 mkPR :: FilePath -> Maybe VaultHandle -> IO ProviderRuntime
 mkPR cfgPath mvh = do
   ref <- newIORef mvh
   mgr <- newManager defaultManagerSettings
   cntRef <- newIORef 0
-  let sp  = SealPaths cfgPath cfgPath cfgPath cfgPath cfgPath   -- unused by /provider
+  let sp  = SealPaths cfgPath cfgPath cfgPath cfgPath cfgPath
       vrt = VaultRuntime { vrPaths = sp, vrConfigPath = cfgPath, vrHandleRef = ref }
   pure ProviderRuntime { prConfigPath = cfgPath, prVault = vrt, prManager = mgr, prCallCounter = cntRef, prOllamaReadiness = noOllamaReadiness }
 
@@ -48,10 +44,6 @@ runProv pr argv caps =
     Success act         -> void (runCommandAction act caps)
     Failure _           -> expectationFailure ("parse failed: " <> show argv)
     CompletionInvoked _ -> expectationFailure "unexpected completion"
-
--- ---------------------------------------------------------------------------
--- Spec
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = do
@@ -98,8 +90,8 @@ spec = do
         let cfgPath = dir </> "config.toml"
         vh <- makeFakeVault [("ANTHROPIC_API_KEY", "sk")]
         pr <- mkPR cfgPath (Just vh)
-        (_, addCaps)  <- makeFakeCaps ["sk2"]      -- not used; ensures defaults
-        runProv pr ["add", "anthropic"] addCaps     -- sets default_provider
+        (_, addCaps)  <- makeFakeCaps ["sk2"]
+        runProv pr ["add", "anthropic"] addCaps
         (fc, caps) <- makeFakeCaps []
         runProv pr ["list"] caps
         sent <- getSent fc
@@ -107,9 +99,6 @@ spec = do
         T.unlines sent `shouldSatisfy` ("default" `T.isInfixOf`)
         T.unlines sent `shouldSatisfy` ("api-key" `T.isInfixOf`)
 
-    -- DoD 12: /provider list renders the readiness segment. Design test 17
-    -- alone is not enough — `readinessText` is a pure function that never runs
-    -- `listCmd`, so without this the segment could be wired to nothing.
     it "12: list renders the Ollama readiness segment" $
       withSystemTempDirectory "seal-prov-readiness" $ \dir -> do
         let cfgPath = dir </> "config.toml"
@@ -130,14 +119,10 @@ spec = do
         sent <- getSent fc
         let ollamaLines = [l | l <- sent, "ollama" `T.isInfixOf` l]
         length ollamaLines `shouldBe` 1
-        -- No stray trailing separator for an empty segment.
         (case ollamaLines of (l : _) -> l; [] -> "")
           `shouldSatisfy` (not . T.isSuffixOf " — ")
 
     it "12c: only the Ollama row carries the readiness segment" $
-      -- NB: a keyless local Ollama is ALWAYS `configured` (Registry.hs), so a
-      -- `list` legitimately contains an Ollama row and legitimately reads the
-      -- seam. What must hold is that the ANTHROPIC row carries no segment.
       withSystemTempDirectory "seal-prov-nonollama" $ \dir -> do
         let cfgPath = dir </> "config.toml"
         vh <- makeFakeVault [("ANTHROPIC_API_KEY", "sk")]
@@ -156,7 +141,7 @@ spec = do
         vh <- makeFakeVault [("ANTHROPIC_API_KEY", "sk")]
         pr <- mkPR cfgPath (Just vh)
         (_, addCaps) <- makeFakeCaps ["sk"]
-        runProv pr ["add", "anthropic"] addCaps      -- sets default
+        runProv pr ["add", "anthropic"] addCaps
         (fc, caps) <- makeFakeCaps []
         runProv pr ["remove", "anthropic"] caps
         vhGet vh "ANTHROPIC_API_KEY" >>= (`shouldSatisfy` either (const True) (const False))
@@ -203,7 +188,6 @@ spec = do
         (fc, caps) <- makeFakeCaps []
         runProv pr ["list"] caps
         out <- getSent fc
-        -- ollama (local) is always configured; anthropic is not (no key, no OAuth)
         T.unlines out `shouldSatisfy` ("ollama" `T.isInfixOf`)
         T.unlines out `shouldNotSatisfy` ("anthropic" `T.isInfixOf`)
 
@@ -222,7 +206,6 @@ spec = do
         let cfg = dir </> "config.toml"
             unconfiguredOllama =
               "[providers.ollama]\nbase_url = \"https://ollama.com\"\n"
-        -- a cloud URL with no key => ollama is NOT configured either
         _ <- appendFile cfg unconfiguredOllama
         vh <- makeFakeVault []
         pr <- mkPR cfg (Just vh)
@@ -251,7 +234,6 @@ spec = do
         let cfgPath = dir </> "config.toml"
         vh <- makeFakeVault []
         pr <- mkPR cfgPath (Just vh)
-        -- scripted answers: base url (ccPrompt) then key (ccPromptSecret)
         (_, caps) <- makeFakeCaps ["https://ollama.com", "k-cloud"]
         runProv pr ["add", "ollama"] caps
         vhGet vh "OLLAMA_API_KEY" >>= (`shouldBe` Right ("k-cloud" :: ByteString))
@@ -264,7 +246,6 @@ spec = do
         let cfgPath = dir </> "config.toml"
         vh <- makeFakeVault []
         pr <- mkPR cfgPath (Just vh)
-        -- blank base url keeps the default; blank key => local
         (_, caps) <- makeFakeCaps ["", ""]
         runProv pr ["add", "ollama"] caps
         vhGet vh "OLLAMA_API_KEY" >>= (`shouldSatisfy` either (const True) (const False))
@@ -283,13 +264,12 @@ spec = do
     it "default sets default_provider without needing a vault" $
       withSystemTempDirectory "seal-prov" $ \dir -> do
         let cfgPath = dir </> "config.toml"
-        pr <- mkPR cfgPath Nothing            -- no vault: config-only command
+        pr <- mkPR cfgPath Nothing
         (fc, caps) <- makeFakeCaps []
         runProv pr ["default", "ollama"] caps
         Right cfg <- loadRuntimeConfig cfgPath
         rcDefaultProvider cfg `shouldBe` Just "ollama"
         sent <- getSent fc
-        -- confirmation names the provider and its resolved default model
         T.unlines sent `shouldSatisfy` ("ollama" `T.isInfixOf`)
         T.unlines sent `shouldSatisfy` ("llama3.2" `T.isInfixOf`)
 
@@ -299,9 +279,9 @@ spec = do
         vh <- makeFakeVault []
         pr <- mkPR cfgPath (Just vh)
         (_, addCaps) <- makeFakeCaps ["sk"]
-        runProv pr ["add", "anthropic"] addCaps   -- seeds default_provider = anthropic
+        runProv pr ["add", "anthropic"] addCaps
         (_, caps) <- makeFakeCaps []
-        runProv pr ["default", "ollama"] caps      -- must override, not <|>-keep
+        runProv pr ["default", "ollama"] caps
         Right cfg <- loadRuntimeConfig cfgPath
         rcDefaultProvider cfg `shouldBe` Just "ollama"
 
@@ -327,7 +307,7 @@ spec = do
     it "reports when the vault is not configured" $
       withSystemTempDirectory "seal-prov" $ \dir -> do
         let cfgPath = dir </> "config.toml"
-        pr <- mkPR cfgPath Nothing      -- no vault handle
+        pr <- mkPR cfgPath Nothing
         (fc, caps) <- makeFakeCaps []
         runProv pr ["list"] caps
         sent <- getSent fc
@@ -346,4 +326,4 @@ spec = do
         idx `shouldSatisfy` ("/provider" `T.isInfixOf`)
 
     it "live: /provider test anthropic round-trips against the real API"
-      pending  -- requires ANTHROPIC_API_KEY + network; run manually
+      pending

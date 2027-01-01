@@ -63,7 +63,6 @@ spec = describe "Seal.Core.GroupName" $ do
       mapM_ (\g -> isPlainGroupName g `shouldBe` isRight (checkGroupName g))
         ["core", "..", "a/b", "", "x_y-z"]
 
--- | Plain names: 1..12 characters from the allowed set, not starting with @-@.
 genPlainName :: Gen Text
 genPlainName = do
   n <- choose (0, 11)

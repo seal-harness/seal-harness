@@ -110,36 +110,23 @@ import Seal.Providers.OpenAIStream
   , mapFinishReason, replyComplete, replyDone )
 import Seal.Security.Secrets (ApiKey, withApiKey)
 
--- Provider type -------------------------------------------------------------
-
--- | Strict fields; 'Text' not 'String'. The 'Manager' is shared with the
--- caller (mirrors 'Seal.Providers.Ollama.olManager' /
--- 'Seal.Providers.Anthropic.anManager') so the TLS context isn't rebuilt per
--- call.
 data OpenRouter = OpenRouter
   { orApiKey       :: !(Maybe ApiKey)
   , orBaseUrl      :: !Text
   , orDefaultModel :: !ModelId
   , orManager      :: !Manager
   , orKeyCheck     :: !(Maybe KeyCheckCall)
-    -- ^ For an endpoint whose model list answers without a key: the call
-    -- that needs the key. 'Nothing' when the model list needs the key.
   }
 
--- | A request that needs the key, spends no tokens, and whose body is
--- thrown away.
 data KeyCheckCall = KeyCheckCall
   { _keyCheck_method :: !Method
   , _keyCheck_url    :: !Text
   }
   deriving stock (Eq, Show)
 
--- | Check the key with this call (see 'checkKey').
 withKeyCheck :: KeyCheckCall -> OpenRouter -> OpenRouter
 withKeyCheck call prov = prov { orKeyCheck = Just call }
 
--- | Ollama Cloud lists its models to anyone. @POST /api/me@ needs the key:
--- it lives at the host root, beside the @/v1@ the client talks to.
 ollamaCloudKeyCheck :: Text -> KeyCheckCall
 ollamaCloudKeyCheck base = KeyCheckCall
   { _keyCheck_method = methodPost
@@ -149,17 +136,12 @@ ollamaCloudKeyCheck base = KeyCheckCall
     trimmed = trimTrailingSlash base
     root = fromMaybe trimmed (T.stripSuffix "/v1" trimmed)
 
--- | OpenRouter lists its models to anyone. @GET {base}/key@ describes the key
--- and needs it.
 openRouterKeyCheck :: Text -> KeyCheckCall
 openRouterKeyCheck base = KeyCheckCall
   { _keyCheck_method = methodGet
   , _keyCheck_url = trimTrailingSlash base <> "/key"
   }
 
--- | Build an 'OpenRouter' with an externally-owned 'Manager' and an optional
--- API key ('Nothing' => 'complete' returns an actionable error without
--- touching the network).
 mkOpenRouter :: Manager -> Maybe ApiKey -> Text -> ModelId -> OpenRouter
 mkOpenRouter mgr key base model = OpenRouter
   { orApiKey = key
@@ -169,30 +151,12 @@ mkOpenRouter mgr key base model = OpenRouter
   , orKeyCheck = Nothing
   }
 
--- | Build a client for /any/ OpenAI-compatible @\/v1\/chat\/completions@
--- endpoint. This is the same value 'mkOpenRouter' builds: OpenRouter is one
--- instance of the protocol, and so is a self-hosted vLLM, an LM Studio, or
--- api.openai.com. The only difference between them is the base URL the caller
--- supplies, which is why 'Seal.Providers.Registry' routes both
--- 'OpenRouterProvider' and 'OpenAICompatibleProvider' through here.
---
--- The key is still required ('Nothing' returns an actionable error instead of
--- calling out with no credential), which keeps the fail-closed behaviour of
--- 'mkOpenRouter'.
 mkOpenAICompatible :: Manager -> Maybe ApiKey -> Text -> ModelId -> OpenRouter
 mkOpenAICompatible = mkOpenRouter
 
--- | Default base URL for OpenRouter (OpenAI-compatible endpoint).
 defaultOpenRouterBaseUrl :: Text
 defaultOpenRouterBaseUrl = "https://openrouter.ai/api/v1"
 
--- Pure request mapping ------------------------------------------------------
-
--- | Build the OpenAI-compatible chat-completion request from our shape. The
--- system prompt becomes a leading 'Chat.System' message; 'CbThinking' blocks
--- are dropped (no OpenAI equivalent); 'CbToolUse' becomes the assistant's
--- @tool_calls@; 'CbToolResult' becomes a 'Chat.Tool' role message carrying
--- the matching @tool_call_id@.
 encodeRequest :: CompletionRequest -> Chat.CreateChatCompletion
 encodeRequest cr = Chat._CreateChatCompletion
   { Chat.messages = V.fromList (systemMsgs <> concatMap msgOpenAi (crMessages cr))
@@ -222,11 +186,6 @@ encodeRequest cr = Chat._CreateChatCompletion
             }
         )
 
--- | Map a single Seal 'Message' to one or more OpenAI messages. A Seal
--- assistant message that mixes text + tool calls + tool results splits into a
--- single 'Chat.Assistant' message (text + tool_calls) plus one 'Chat.Tool'
--- message per 'CbToolResult'. (OpenAI has no per-tool-result container; each
--- result is its own @tool@-role message keyed by @tool_call_id@.)
 msgOpenAi :: Message -> [Chat.Message (V.Vector Chat.Content)]
 msgOpenAi (Message role blocks) =
   let attachContents = [ attachmentContent (attachmentPart ref d) | CbAttachment ref d <- blocks ]
@@ -240,10 +199,6 @@ msgOpenAi (Message role blocks) =
                        | CbToolResult (ToolCallId i) parts _ <- blocks ]
       userContents = attachContents <> textContents
   in case role of
-       -- A user message carrying tool results: the @tool@ messages first,
-       -- right after the assistant's tool calls (OpenAI refuses anything in
-       -- between), then the user's own content, left out when there is none
-       -- (an empty user message is refused too).
        User -> toolResultMsgs
          <> [ Chat.User { Chat.content = V.fromList userContents, Chat.name = Nothing }
             | not (null userContents) || null toolResultMsgs ]
@@ -265,8 +220,6 @@ msgOpenAi (Message role blocks) =
             , OATC.arguments = TE.decodeUtf8 (BL.toStrict (encode inp))
             }
         }
-    -- An image becomes an @image_url@ part carrying a data URL; a file (or
-    -- an image whose bytes are not loaded) becomes its text note.
     attachmentContent = \case
       PartImage mediaType bytes ->
         Chat.Image_URL
@@ -279,16 +232,6 @@ msgOpenAi (Message role blocks) =
     joinParts (p:ps) = T.intercalate "\n" (map partText (p:ps))
     partText (TrpText t) = t
 
--- Pure response mapping -----------------------------------------------------
-
--- | Decode an OpenAI 'Chat.ChatCompletionObject' into our
--- 'CompletionResponse'. An empty @choices@ array is a graceful 'Left' (some
--- upstream error conditions return no choices). The first choice is taken;
--- its @message@ is an 'Chat.Assistant' carrying optional text + tool calls. The
--- @endpoint@ label is included in error messages so a non-OpenRouter
--- OpenAI-compatible instance (e.g. an Ollama Cloud endpoint) is not
--- misattributed. Tool-call ids are taken verbatim from the upstream (it
--- returns ids); the JSON-encoded @arguments@ text is parsed back to a 'Value'.
 decodeResponse :: Text -> Chat.ChatCompletionObject -> Either Text CompletionResponse
 decodeResponse endpoint obj =
   case V.toList (Chat.choices obj) of
@@ -303,12 +246,6 @@ decodeResponse endpoint obj =
             }
       in Right (CompletionResponse blkss stop usage)
 
--- | Extract our 'ContentBlock's from an OpenAI assistant message: the text
--- body becomes 'CbText' and each tool call becomes a 'CbToolUse' with the
--- upstream id + name, and the JSON-encoded @arguments@ parsed back to a
--- 'Value' (OpenRouter emits arguments as a JSON object encoded as a 'Text';
--- if it ever fails to parse, we fall back to a placeholder 'Value' so the
--- transcript still records the call).
 assistantBlocks :: Chat.Message Text -> [ContentBlock]
 assistantBlocks msg = case msg of
   Chat.Assistant mText _ _ _ mCalls ->
@@ -324,12 +261,6 @@ assistantBlocks msg = case msg of
             Left _e  -> Null
       in CbToolUse (ToolCallId (OATC.id tc)) (OpName n) parsed
 
--- Headers --------------------------------------------------------------------
-
--- | The headers for an OpenAI-compatible chat-completion POST. The API key
--- bytes (@bytes@) live only here, inside the 'withApiKey' continuation.
--- OpenRouter recommends @HTTP-Referer@ / @X-Title@ for app attribution;
--- neither carries a secret.
 bearerHeaders :: ByteString -> RequestHeaders
 bearerHeaders bytes =
   [ ("content-type", "application/json")
@@ -338,24 +269,9 @@ bearerHeaders bytes =
   , ("X-Title", "seal-harness")
   ]
 
--- HTTP round-trip ------------------------------------------------------------
-
--- | Response timeout for chat-completion requests, in microseconds. The
--- @newTlsManager@ default is too short for non-streaming requests to remote
--- cloud models with a large context (49k+ input tokens): the model can take
--- 74+ seconds to generate the full response before returning it in one shot.
--- A 5-minute timeout gives generous headroom, matching the Ollama provider's
--- 'ollamaResponseTimeoutMicro'. This is a per-request override (the manager's
--- default is not changed, so other HTTP clients in the process keep their own
--- timeouts).
 chatCompletionTimeoutMicro :: Int
-chatCompletionTimeoutMicro = 300_000_000  -- 5 minutes
+chatCompletionTimeoutMicro = 300_000_000
 
--- | Render an 'HttpException' (transport-level failure) as a user-facing
--- error message naming @baseUrl@. A 'ResponseTimeout' gets a distinct
--- message so the user knows the endpoint is reachable but the model was too
--- slow — not that the endpoint is down. Other transport errors use the
--- generic wording.
 httpTransportErrorText :: Text -> HttpException -> Text
 httpTransportErrorText baseUrl = \case
   HttpExceptionRequest _ ResponseTimeout ->
@@ -367,13 +283,6 @@ httpTransportErrorText baseUrl = \case
   _ -> "HTTP request to " <> baseUrl
         <> " failed (connection or transport error)"
 
--- | POST @<baseUrl>/chat/completions@ with the given headers + request body,
--- then decode the response. Non-2xx -> 'httpErrorText'; a transport error
--- (connection / TLS) -> a 'Left' string naming @baseUrl@ so the operator can
--- see which endpoint is unreachable (this function serves all
--- OpenAI-compatible providers, not just OpenRouter). The body carries no
--- secret. The @baseUrl@ is the configured one ('orBaseUrl'), so a
--- custom/proxy endpoint is honored.
 sendChatCompletion
   :: Manager -> Text -> RequestHeaders -> Chat.CreateChatCompletion
   -> IO (Either Text CompletionResponse)
@@ -398,9 +307,6 @@ sendChatCompletion mgr baseUrl hdrs req = do
                              (TE.decodeUtf8With TEE.lenientDecode
                                (BL.toStrict (responseBody resp)))))
 
--- | Like 'encodeRequest', but asking for the reply as server-sent events,
--- with the usage in a last chunk (@stream_options.include_usage@; a provider
--- that does not send it leaves the usage at zero).
 encodeStreamRequest :: CompletionRequest -> Value
 encodeStreamRequest cr = case toJSON (encodeRequest cr) of
   Object o -> Object
@@ -409,21 +315,10 @@ encodeStreamRequest cr = case toJSON (encodeRequest cr) of
     $ o )
   other -> other
 
--- | The error for a reply that started and then stopped before it said it
--- was finished. It names the endpoint, and on purpose none of the words
--- that mark a connection failure: the provider was reached, and retrying
--- would send the person's text again on top of what they already saw.
 replyBrokeOffText :: Text -> Text
 replyBrokeOffText baseUrl =
   "the reply from " <> baseUrl <> " broke off before it finished"
 
--- | POST @<baseUrl>/chat/completions@ asking for a streamed reply, and hand
--- each 'StreamEvent' to @k@ as it is read ('False' from @k@ ends the reply
--- early, as a clean stop). A server-sent-events body is read event by event;
--- a server that ignores @stream@ and answers with one JSON completion is
--- read whole. Once a 2xx answer has started, losing the connection, or a
--- body that ends before the reply says it is finished, is
--- 'replyBrokeOffText' — not a connection failure.
 streamChatCompletion
   :: Manager -> Text -> RequestHeaders -> CompletionRequest
   -> (StreamEvent -> IO Bool) -> IO (Either Text StreamOutcome)
@@ -488,7 +383,6 @@ streamChatCompletion mgr baseUrl hdrs cr k = do
             _ <- emit (concatMap blockEvents blocks)
             emitFinal [StreamDone stop usage]
 
-    -- True while the consumer wants more.
     emit [] = pure True
     emit (e : es) = k e >>= \more -> if more then emit es else pure False
 
@@ -503,22 +397,16 @@ streamChatCompletion mgr baseUrl hdrs cr k = do
       CbToolUse i n v -> [StreamToolStart i n, StreamToolEnd i n v]
       _ -> []
 
-    -- Losing the connection while the body is read. Asynchronous exceptions
-    -- (a stop, a timeout) are not caught.
     bodyFailure :: SomeException -> Maybe ()
     bodyFailure e
       | Just (_ :: HttpException) <- fromException e = Just ()
       | Just (_ :: IOException) <- fromException e = Just ()
       | otherwise = Nothing
 
--- | How far reading a streamed body got: still going, or ended early.
 data ReadStep st
   = Step !(Either Text st)
   | Ended !(Either Text StreamOutcome)
 
--- | Render a non-2xx response into a user-facing message. 429 (rate limit)
--- and 401 (auth) get friendlier, actionable hints; other codes keep the full
--- response body (the body carries no secret).
 httpErrorText :: Int -> Text -> Text
 httpErrorText 429 _ =
   "the provider is rate limiting this credential (HTTP 429) — wait a moment \
@@ -527,25 +415,15 @@ httpErrorText 401 _ =
   "the endpoint rejected the API key (HTTP 401) — re-enter it with \
   \/provider remove and /provider add for this provider."
 httpErrorText code body =
-  -- Capped: an endpoint that answers with an HTML error page should not paste
-  -- the whole page into a CLI line or a wizard hint.
   "the provider returned HTTP " <> T.pack (show code) <> ": " <> T.take 300 body
 
--- Provider instance ---------------------------------------------------------
-
 instance Provider OpenRouter where
-  -- The endpoint's live catalogue. Real, not a static guess: for a generic
-  -- OpenAI-compatible endpoint "is this URL right?" is answered here, and
-  -- OpenRouter's own catalogue changes over time. With no credential the call
-  -- is skipped and the configured default is returned, so a keyless caller
-  -- still gets an answer without touching the network.
   listModels prov = case orApiKey prov of
     Nothing -> pure (Right [orDefaultModel prov])
     Just key ->
       withApiKey key $ \bytes ->
         listModelsHttp (orManager prov) (orBaseUrl prov) (bearerHeaders bytes)
 
-  -- Without a key the list is the built-in default, so nothing was asked.
   modelListAsksProvider prov = isJust (orApiKey prov)
 
   checkKey prov = case (orKeyCheck prov, orApiKey prov) of
@@ -554,9 +432,6 @@ instance Provider OpenRouter where
     (Just call, Just key) ->
       withApiKey key $ \bytes -> runKeyCheck (orManager prov) call (bearerHeaders bytes)
 
-  -- Read from the endpoint's model list when it says (OpenRouter lists each
-  -- model's input modalities). An endpoint that does not say is tried: the
-  -- image goes out, and a refusal comes back as the endpoint's own error.
   supportsImages prov model = case orApiKey prov of
     Nothing -> pure True
     Just key ->
@@ -574,22 +449,16 @@ instance Provider OpenRouter where
   -- estimator must not count them for this encoder.
   replaysThinking _ = False
 
-  -- The reply is asked for as a stream, so a person sees it grow while it
-  -- is written (the same as with Ollama).
   streamComplete prov cr k = case orApiKey prov of
     Nothing -> pure (Left (needsKeyText prov))
     Just key ->
       withApiKey key $ \bytes ->
         streamChatCompletion (orManager prov) (orBaseUrl prov) (bearerHeaders bytes) cr k
 
--- | The error for a provider with no API key: nothing is sent.
 needsKeyText :: OpenRouter -> Text
 needsKeyText prov =
   "the endpoint " <> orBaseUrl prov <> " needs an API key \x2014 run /vault setup then /provider add"
 
--- | Make the key check. The body is never read into anything kept: only the
--- status decides. A refusal (401/403) is the key's fault; anything else
--- (no answer, an unknown path, a rate limit) leaves the key unchecked.
 runKeyCheck :: Manager -> KeyCheckCall -> RequestHeaders -> IO KeyCheck
 runKeyCheck mgr call hdrs = do
   built <- try (parseRequest (T.unpack (_keyCheck_url call)))
@@ -611,15 +480,12 @@ runKeyCheck mgr call hdrs = do
                | code == 401 || code == 403 -> KeyRejected (httpErrorText 401 "")
                | otherwise -> KeyNotChecked
 
--- | The key check is one small request; ten seconds is generous.
 keyCheckTimeoutMicro :: Int
 keyCheckTimeoutMicro = 10_000_000
 
--- | @GET {base}\/models@ — the OpenAI-compatible model-list endpoint.
 listModelsHttp :: Manager -> Text -> RequestHeaders -> IO (Either Text [ModelId])
 listModelsHttp mgr baseUrl hdrs = (>>= decodeModelIds) <$> modelListBody mgr baseUrl hdrs
 
--- | The raw body of @GET {base}\/models@, or an error sentence.
 modelListBody :: Manager -> Text -> RequestHeaders -> IO (Either Text BL.ByteString)
 modelListBody mgr baseUrl hdrs = do
   initReq <- parseRequest (T.unpack (trimTrailingSlash baseUrl <> "/models"))
@@ -640,7 +506,6 @@ modelListBody mgr baseUrl hdrs = do
 trimTrailingSlash :: Text -> Text
 trimTrailingSlash = T.dropWhileEnd (== '/')
 
--- | Decode the OpenAI-compatible model list: @{"data":[{"id":"…"}]}@.
 decodeModelIds :: BL.ByteString -> Either Text [ModelId]
 decodeModelIds body = case eitherDecode body of
   Left err -> Left ("could not read the model list: " <> T.pack err)
@@ -652,8 +517,6 @@ decodeModelIds body = case eitherDecode body of
   where
     entryId v = ModelId <$> parseMaybe (withObject "model" (.: "id")) v
 
--- | Whether the model list says this model takes image input: @Just@ from
--- its @architecture.input_modalities@, @Nothing@ when the list does not say.
 modelAcceptsImages :: ModelId -> BL.ByteString -> Maybe Bool
 modelAcceptsImages (ModelId model) body = do
   value <- decode body
@@ -664,12 +527,8 @@ modelAcceptsImages (ModelId model) body = do
       entry :: Maybe [Text])
     [] -> Nothing
 
--- Helpers --------------------------------------------------------------------
-
 modelIdText :: ModelId -> Text
 modelIdText (ModelId t) = t
 
--- | Build a text 'Chat.Content' from a 'Text'. The 'Content' type exports no
--- (public) constructors, so we go through its 'IsString' instance.
 txt :: Text -> Chat.Content
 txt = fromString . T.unpack

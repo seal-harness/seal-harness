@@ -15,9 +15,6 @@ import Seal.Core.Types (SessionId, mkSessionId)
 import Seal.Handles.Channel (ChannelHandle (..), Deferral (..))
 import Seal.Session.Lock
 
--- | A recording channel handle: every 'chSend' appends to the IORef
--- (reversed; read via 'getSent'). The 'chLabel' is the supplied channel
--- kind label.
 recordingHandle :: Text -> IO (ChannelHandle, IO [Text])
 recordingHandle label = do
   ref <- newIORef ([] :: [Text])
@@ -50,13 +47,10 @@ spec = describe "Seal.Session.Lock focus invariant" $ do
     it "subscribing to a new session removes the handle from the old session" $ do
       reg <- newReplyRegistry
       (tg, _) <- recordingHandle "telegram"
-      -- Subscribe to session A first.
       _ <- replySubscribe reg tg sidA
       countA <- replySubscriberCount reg sidA
       countA `shouldBe` 1
-      -- Now subscribe to session B (simulating /tab focus).
       _ <- replySubscribe reg tg sidB
-      -- The handle should be in session B, NOT in session A.
       countA' <- replySubscriberCount reg sidA
       countB <- replySubscriberCount reg sidB
       countA' `shouldBe` 0
@@ -83,11 +77,8 @@ spec = describe "Seal.Session.Lock focus invariant" $ do
       reg <- newReplyRegistry
       (tg, getTg) <- recordingHandle "telegram"
       _ <- replySubscribe reg tg sidA
-      -- Move to session B.
       _ <- replySubscribe reg tg sidB
-      -- Fan out a reply on session A.
       replyFanout reg sidA "reply from A"
-      -- The handle should NOT receive it (it's no longer subscribed to A).
       getTg `shouldReturn` []
 
     it "a handle that moves A→B receives fan-out from B" $ do

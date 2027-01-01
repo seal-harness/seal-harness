@@ -1,15 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Recall over the raw session transcript, including messages dropped by
--- compaction.
---
--- Ported from @sting8k\/pi-vcc@ (MIT License, Copyright (c) 2026 sting8k).
--- pi-vcc's recall searches its session JSONL file; Seal's indexed transcript
--- stores the same raw conversation in @conversation.jsonl@, so @#N@ here is
--- the 0-based line index in that file — the same number VCC summaries emit.
---
--- One call does one action, precedence: @#N:path@ drill-down, touched,
--- expand, range, query search, then recent entries. Paging and a 50 KB
--- output cap work for all of them.
 module Seal.Agent.VccRecall
   ( RecallRequest (..)
   , defaultRequest
@@ -40,10 +29,6 @@ import Seal.Core.Types (OpName (..), ToolCallId (..))
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
 
--- ---------------------------------------------------------------------------
--- Request
--- ---------------------------------------------------------------------------
-
 data RecallRequest = RecallRequest
   { _recallRequest_query :: !(Maybe Text)
   , _recallRequest_range :: !(Maybe (Int, Int))
@@ -60,10 +45,6 @@ defaultRequest = RecallRequest
   , _recallRequest_page = 1
   , _recallRequest_mode = Nothing
   }
-
--- ---------------------------------------------------------------------------
--- Rendering
--- ---------------------------------------------------------------------------
 
 data RenderedEntry = RenderedEntry
   { reIndex :: !Int
@@ -152,10 +133,6 @@ stringField key (Object o) = case KeyMap.lookup (Key.fromText key) o of
   Just (String s) -> Just s
   _ -> Nothing
 stringField _ _ = Nothing
-
--- ---------------------------------------------------------------------------
--- Running a request
--- ---------------------------------------------------------------------------
 
 runRecall :: [Message] -> RecallRequest -> Text
 runRecall msgs request =
@@ -398,10 +375,6 @@ argsText = go
     go (Object o) = T.intercalate "\n" (map go (KeyMap.elems o))
     go _ = ""
 
--- ---------------------------------------------------------------------------
--- Drill-down: #N:path[:full|:offset[:limit]]
--- ---------------------------------------------------------------------------
-
 data DrillTarget = DrillTarget
   { _drillTarget_index :: !Int
   , _drillTarget_path :: !Text
@@ -517,10 +490,6 @@ formatCallContent call target =
                <> ":full for complete content)"
              else header <> body
 
--- ---------------------------------------------------------------------------
--- Touched files
--- ---------------------------------------------------------------------------
-
 data FileTouch = FileTouch
   { _fileTouch_index :: !Int
   , _fileTouch_tool :: !Text
@@ -581,10 +550,6 @@ shortPath :: Text -> Text
 shortPath p =
   let parts = T.splitOn "/" (T.replace "\\" "/" p)
   in if length parts > 3 then ".../" <> T.intercalate "/" (drop (length parts - 3) parts) else p
-
--- ---------------------------------------------------------------------------
--- Formatting and output cap
--- ---------------------------------------------------------------------------
 
 formatEntries :: Text -> [RenderedEntry] -> Text
 formatEntries header entries =

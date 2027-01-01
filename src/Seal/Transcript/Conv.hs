@@ -1,17 +1,3 @@
--- | The @conversation.jsonl@ model: one raw 'Message' per line, in order — the
--- pure content list of the session. Reading is @mapMaybe decode . lines@ →
--- @[Message]@. Appending
--- a turn appends only the *new* message lines, so the file grows by deltas
--- rather than re-serializing the whole prior conversation each turn (the old
--- @transcript.jsonl@ format's O(N²) growth). No timestamps or ids live here —
--- those are derived from @entries.jsonl@ ('Seal.Transcript.Entries').
---
--- Each line DOES carry the message's own provenance when it has one: a user
--- message from an authenticated chat channel encodes its 'MessageOrigin'
--- alongside role and content ('Seal.Providers.Class.msgOrigin'), so the file
--- the model reads can distinguish senders without consulting @entries.jsonl@.
--- The text itself is stored exactly as it arrived; the @[channel:userId]@ tag
--- the model sees is rendered per request by 'Seal.Transcript.Origin'.
 module Seal.Transcript.Conv
   ( ConvLine (..)
   , encodeConvLine
@@ -28,26 +14,17 @@ import Data.Maybe (fromMaybe, mapMaybe)
 
 import Seal.Providers.Class (Message (..))
 
--- | A single line of @conversation.jsonl@: a raw 'Message' (role + content
--- blocks). The on-disk form is the canonical aeson encoding of 'Message' with
--- no trailing newline; the writer appends the newline.
 newtype ConvLine = ConvLine { clMessage :: Message }
   deriving stock (Eq, Show)
 
--- | Canonical strict encoding of one line, no trailing newline.
 encodeConvLine :: ConvLine -> ByteString
 encodeConvLine (ConvLine m) = BL.toStrict (encode m)
 
--- | Read @conversation.jsonl@ into the message list. Malformed lines are
--- skipped (a torn tail leaves at most one bad line, already tolerated here).
 readConversation :: ByteString -> [Message]
 readConversation bs = mapMaybe decodeLine (splitLines bs)
   where
     decodeLine l = decode (BL.fromStrict l)
 
--- | Split the file body into its non-empty component lines. A trailing newline
--- produces a final empty chunk that we drop; interior empty lines (which a
--- well-formed conversation file never has) are also dropped.
 splitLines :: ByteString -> [ByteString]
 splitLines = filter (not . BS.null) . BS.split 0x0a
 
@@ -65,14 +42,9 @@ splitLines = filter (not . BS.null) . BS.split 0x0a
 diffNew :: [Message] -> [Message] -> [Message]
 diffNew incoming written = fromMaybe incoming (stripPrefixMessages written incoming)
 
--- | Append @newLines@ to @written@, returning the combined list. Kept as a
--- separate function so the writer's "diff then append" flow is one named step.
 appendMessages :: [Message] -> [Message] -> [Message]
 appendMessages written newLines = written <> newLines
 
--- | Like 'Data.List.stripPrefix' but compares 'Message's for equality. Returns
--- @Just remainder@ when @written@ is a leading prefix of @incoming@ (so the
--- remainder is the new suffix to append), or 'Nothing' on divergence.
 stripPrefixMessages :: [Message] -> [Message] -> Maybe [Message]
 stripPrefixMessages [] incoming              = Just incoming
 stripPrefixMessages _   []                   = Nothing

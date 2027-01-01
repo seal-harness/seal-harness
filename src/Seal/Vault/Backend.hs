@@ -1,24 +1,21 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# OPTIONS_GHC -Wno-partial-fields #-}
--- | Vault key-backend selection and setup. Produces a ResolvedKey (recipient +
--- identity path) from whichever backend the user chooses; converts it into a
--- live VaultEncryptor via the Phase 1 mkAgeEncryptor seam.
 module Seal.Vault.Backend
   ( VaultKeyBackend (..)
   , ResolvedKey (..)
   , KeySetupFailure (..)
   , detectAgePlugins
-  , filterPluginNames    -- exported for testing
-  , parsePluginRecipient -- exported for testing
+  , filterPluginNames
+  , parsePluginRecipient
   , setupLocalAgeKey
   , setupYubiKey
-  , setupYubiKeyCore     -- non-interactive core shared with the web wizard
-  , yubiCommandFor       -- exported for testing
+  , setupYubiKeyCore
+  , yubiCommandFor
   , setupUserSupplied
   , setupUserSuppliedFrom
   , parseUnlockMode
   , resolveEncryptor
-  , readProcessNoInput   -- exported for test reuse
+  , readProcessNoInput
   ) where
 
 import Control.Exception (IOException, try)
@@ -55,9 +52,6 @@ import Seal.Security.Vault.Age
   )
 import Seal.Vault.IdentityPath (VaultIdentityPath, vaultIdentityPathText)
 
--- | Run a process with no stdin, capturing stdout and stderr as strict
--- 'ByteString's. Used by the age-keygen / age-plugin-yubikey setup seams
--- (their output may carry non-ASCII recipient strings).
 readProcessNoInput :: FilePath -> [String] -> IO (ExitCode, BS.ByteString, BS.ByteString)
 readProcessNoInput cmdPath args =
   withCreateProcess
@@ -74,10 +68,6 @@ readProcessNoInput cmdPath args =
           !_ = BS.length err
       pure (ec, out, err)
 
--- ---------------------------------------------------------------------------
--- Types
--- ---------------------------------------------------------------------------
-
 data VaultKeyBackend
   = LocalAgeKey
   | YubiKey { ykTouchRequired :: Bool }
@@ -85,32 +75,17 @@ data VaultKeyBackend
   deriving stock (Eq, Show)
 
 data ResolvedKey = ResolvedKey
-  { rkRecipient :: Text   -- age1... / age1yubikey1...
-  , rkIdentity :: Text   -- absolute path to identity file
-  , rkKeyType :: Text   -- "x25519" | "yubikey" | "user"
+  { rkRecipient :: Text
+  , rkIdentity :: Text
+  , rkKeyType :: Text
   } deriving stock (Eq, Show)
 
--- | Why a non-interactive key setup failed.
---
--- Kept as a sum type rather than a message so the web wizard can map each
--- class to the right response: a missing binary is "install it", a plugin that
--- wanted stdin is "run this command in a terminal", anything else is a 500-ish
--- failure. The 'Text' payloads are for the log; only 'KeySetupNeedsTty'\'s
--- command is ever shown to a user.
 data KeySetupFailure
   = KeySetupMissing Text
-    -- ^ The tool is not on PATH (the payload is the binary name).
   | KeySetupNeedsTty Text
-    -- ^ The plugin needs a terminal; the payload is the runnable command.
   | KeySetupFailed Text
-    -- ^ Anything else; the payload is the tool's own output.
   deriving stock (Eq, Show)
 
--- ---------------------------------------------------------------------------
--- Plugin detection
--- ---------------------------------------------------------------------------
-
--- | Pure helper: given the filenames in one directory, return the plugin suffixes.
 filterPluginNames :: [FilePath] -> [Text]
 filterPluginNames names =
   [ T.pack (drop prefixLen n)
@@ -131,10 +106,6 @@ detectAgePlugins = do
     safeList d = do
       r <- try @IOException (listDirectory d)
       pure (fromRight [] r)
-
--- ---------------------------------------------------------------------------
--- Backend setup
--- ---------------------------------------------------------------------------
 
 -- | First available relative key-file name under the keys directory, of the
 -- form @<base><ext>@, @<base>-1<ext>@, @<base>-2<ext>@, … A newly generated key
@@ -175,13 +146,6 @@ setupLocalAgeKey paths name = do
                 , rkKeyType   = "x25519"
                 })
 
--- | Generate (or reuse) a YubiKey-backed age identity.
---
--- @touchRequired@ -> @--touch-policy always|never@.
--- @pinRequired@   -> @--pin-policy   once|never@. Choosing @never@ means
--- decryption needs no PIN (only the token present, plus a touch if required);
--- choosing @once@ (the age-plugin-yubikey default) prompts for the PIN once per
--- decrypt session.
 setupYubiKey
   :: SealPaths -> Text -> Bool -> Bool -> ChannelCaps
   -> IO (Either Text ResolvedKey)
@@ -214,7 +178,6 @@ setupYubiKey paths name touchRequired pinRequired caps = do
                 setFileMode identPath 0o600
                 pure (Right (parsePluginRecipient stdoutText))
               else do
-                -- TTY fallback: instruct user and wait for manual completion.
                 ccSend caps
                   ("age-plugin-yubikey requires interactive input. Run:\n"
                    <> "    age-plugin-yubikey --generate --touch-policy "
@@ -249,10 +212,6 @@ setupUserSupplied caps = do
     , rkKeyType   = "user"
     })
 
--- | The non-interactive form of 'setupUserSupplied': already-validated
--- credentials in, a 'ResolvedKey' out. The web wizard parses its body through
--- 'mkAgeRecipient' and 'mkVaultIdentityPath' first, so by the time this runs
--- neither value can carry an option-injection prefix or a control character.
 setupUserSuppliedFrom
   :: AgeRecipient -> VaultIdentityPath -> Either Text ResolvedKey
 setupUserSuppliedFrom (AgeRecipient recipient) identity =
@@ -261,10 +220,6 @@ setupUserSuppliedFrom (AgeRecipient recipient) identity =
     , rkIdentity  = T.pack (vaultIdentityPathText identity)
     , rkKeyType   = "user"
     }
-
--- ---------------------------------------------------------------------------
--- Unlock mode + encryptor resolution
--- ---------------------------------------------------------------------------
 
 parseUnlockMode :: Maybe Text -> UnlockMode
 parseUnlockMode (Just "startup")    = UnlockStartup
@@ -281,30 +236,12 @@ resolveEncryptor fc =
     (_, Nothing) ->
       pure (Left (VaultBackendError "vault not configured: missing vault_identity"))
 
--- ---------------------------------------------------------------------------
--- Internal parsers
--- ---------------------------------------------------------------------------
-
--- | Parse "Public key: age1..." from age-keygen stderr.
--- age-keygen always emits exactly this line (capital P, no '#' prefix).
 parseAgePublicKey :: Text -> Maybe Text
 parseAgePublicKey txt =
   case filter (T.isPrefixOf "Public key: ") (T.lines txt) of
     []       -> Nothing
     (line:_) -> Just (T.drop (T.length "Public key: ") line)
 
--- | The non-interactive core of 'setupYubiKey': no 'ChannelCaps', no prompt,
--- no waiting. The web wizard cannot answer a terminal prompt, so a plugin that
--- wants one is reported as 'KeySetupNeedsTty' together with the exact command
--- the operator should run.
---
--- A key file left behind by that terminal command is adopted on the next
--- attempt: the wizard's Re-check re-sends this backend, the file under the keys
--- directory parses, and setup finishes without touching the token again. An
--- adoptable file is checked before 'findExecutable', so the completion path
--- does not depend on the plugin staying on the gateway's PATH.
---
--- The identity file it writes is @0600@ under the keys directory (mode 0700).
 setupYubiKeyCore
   :: SealPaths -> Text -> Bool -> Bool -> IO (Either KeySetupFailure ResolvedKey)
 setupYubiKeyCore paths name touchRequired pinRequired = do
@@ -350,11 +287,6 @@ setupYubiKeyCore paths name touchRequired pinRequired = do
                   pure (Left (KeySetupNeedsTty
                     (yubiCommandFor home identPath touchPolicy pinPolicy)))
 
--- | Adopt the identity file the TTY fallback command wrote. Only files named
--- like 'freshKeyName''s output for this backend (@\<name\>.yubikey.txt@,
--- @\<name\>-1.yubikey.txt@, …) and containing a parseable @Recipient:@ line
--- qualify, so unrelated key material is never picked up. Names are sorted, so
--- the choice is deterministic when several attempts left several files.
 adoptExistingYubiKey :: KeysRoot -> FilePath -> FilePath -> IO (Maybe ResolvedKey)
 adoptExistingYubiKey keysRoot keysDir name = do
   listed <- try @IOException (listDirectory keysDir)
@@ -376,9 +308,6 @@ adoptExistingYubiKey keysRoot keysDir name = do
               , rkIdentity  = T.pack identPath
               , rkKeyType   = "yubikey"
               })
-    -- The shell command writes the file under the operator's umask, usually
-    -- 0644. A confined-but-loose file is tightened to 0600 and re-validated;
-    -- anything that escapes the keys root is never touched.
     acceptCandidate candidate = do
       pathRes <- mkSafeKeyPath keysRoot candidate
       case pathRes of
@@ -404,16 +333,6 @@ isYubiCandidate name candidate =
           Just suffix -> not (null suffix) && all isDigit suffix
           Nothing -> False
 
--- | The command the operator runs by hand when the plugin needs a TTY. The
--- path is rendered in tilde form when it is under the user's home, because
--- that is the form that stays readable in an error body and is still runnable
--- from the operator's own shell.
---
--- A tilde only expands when the shell sees it unquoted, so the default
--- @~/.seal/keys/…@ form is emitted bare. A path that needs quoting (a
--- @SEAL_HOME@ with a space) uses the double-quoted @\"\$HOME/…\"@ form, which
--- keeps expansion while still being one word; a path outside @\$HOME@ is
--- single-quoted absolute.
 yubiCommandFor :: FilePath -> FilePath -> String -> String -> Text
 yubiCommandFor home identPath touchPolicy pinPolicy =
   T.unwords
@@ -445,13 +364,6 @@ escapeDouble = concatMap escapeChar
 escapeSingle :: String -> String
 escapeSingle = concatMap (\c -> if c == '\'' then "'\\''" else [c])
 
--- | Parse the recipient (public key) from age-plugin-yubikey @--generate@
--- output. The recipient appears on a comment line such as
--- @#    Recipient: age1yubikey1...@. age-plugin-yubikey RIGHT-ALIGNS its
--- comment labels, so the number of spaces between @#@ and the label varies
--- between lines; we therefore strip the leading @#@ and surrounding whitespace
--- before matching the label (case-insensitively per the age plugin spec) and
--- take everything after the first @:@.
 parsePluginRecipient :: Text -> Maybe Text
 parsePluginRecipient txt =
   case filter isRecipientLine (T.lines txt) of
@@ -460,7 +372,5 @@ parsePluginRecipient txt =
       let value = T.strip (T.drop 1 (T.dropWhile (/= ':') (labelOf line)))
       in if T.null value then Nothing else Just value
   where
-    -- Drop a leading @#@ comment marker and the surrounding alignment spaces,
-    -- leaving the label, e.g. @"Recipient: age1yubikey1..."@.
     labelOf l = T.stripStart (T.dropWhile (== '#') (T.stripStart l))
     isRecipientLine l = "recipient:" `T.isPrefixOf` T.toCaseFold (labelOf l)

@@ -1,10 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | WU-3 — @autoSummary@ carries the session's own title.
---
--- The wire has always carried @autoSummary@ as @null@. This spec pins the two
--- obligations of that field: it is the session's own title when the session has
--- one, and it never displaces the person's @description@ — both are emitted and
--- the display cascade decides which wins.
 module Seal.Gateway.SessionJsonSpec (spec) where
 
 import Data.Aeson (Value (..))
@@ -42,15 +36,10 @@ spec = describe "sessionInfoJson autoSummary (WU-3)" $ do
     stringField "description" v `shouldBe` Just "Mine"
     stringField "autoSummary" v `shouldBe` Just "Theirs"
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
 sessionObject :: Value -> KeyMap.KeyMap Value
 sessionObject (Object o) = o
 sessionObject _          = KeyMap.empty
 
--- | The string value at @key@, or 'Nothing' when absent or not a string.
 stringField :: Text -> Value -> Maybe Text
 stringField key v = case KeyMap.lookup (Key.fromText key) (sessionObject v) of
   Just (String t) -> Just t
@@ -77,7 +66,6 @@ fixtureMeta = SessionMeta
   , smLastActive      = sampleTime
   }
 
--- | A session with no entries yet.
 noFacts :: SessionEntryFacts
 noFacts = SessionEntryFacts
   { sefLastUserMessageAt = Nothing

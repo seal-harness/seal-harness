@@ -56,11 +56,6 @@ import Seal.Session.Search
 import Seal.Session.Store (newSession, saveSessionMeta)
 import Seal.Transcript.Conv (ConvLine (..), encodeConvLine)
 
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
-
--- | A 'SealPaths' rooted at a temp directory.
 mkPaths :: FilePath -> SealPaths
 mkPaths root = SealPaths
   { spHome = root, spConfig = root </> "config"
@@ -68,9 +63,6 @@ mkPaths root = SealPaths
   , spCache = root </> "cache"
   }
 
--- | Write a conversation.jsonl from already-encoded lines.
--- | Seed a session's own conversation.jsonl (main's firstMatchingText tests
--- address a session by id, not by directory).
 seedConversation :: SealPaths -> SessionId -> [Text] -> IO ()
 seedConversation paths sid msgLines = do
   let dir = sessionDir paths sid
@@ -84,7 +76,6 @@ seedLines dir msgLines = do
   writeFile (dir </> "conversation.jsonl")
     (T.unpack (T.intercalate "\n" msgLines <> "\n"))
 
--- | Encode one message as a conversation line.
 enc :: Message -> Text
 enc m = TE.decodeUtf8 (encodeConvLine (ConvLine m))
 
@@ -114,12 +105,10 @@ plainUseMsg tcid value =
   enc (Message Assistant
         [ CbToolUse tcid (OpName "SEARCH_FILES") (object ["pattern" .= value]) ])
 
--- | Seed a transcript directory with the given lines and no metadata.
 withTranscript :: [Text] -> (FilePath -> IO a) -> IO a
 withTranscript lines' act = withSystemTempDirectory "seal-engine" $ \dir ->
   seedLines dir lines' >> act dir
 
--- | Run the engine and assert it succeeded.
 runEngine :: SearchQuery -> FilePath -> IO SessionHits
 runEngine sq0 dir = do
   r <- searchTranscriptDir sq0 dir
@@ -127,19 +116,15 @@ runEngine sq0 dir = do
     Right h  -> pure h
     Left err -> fail ("searchTranscriptDir failed: " <> T.unpack err) >> pure empty
 
--- | A query with 'FilterAny' and the documented defaults.
 q :: Text -> SearchQuery
 q = defaultSearchQuery
 
 qAs :: AuthorFilter -> Text -> SearchQuery
 qAs f t = (defaultSearchQuery t) { sqAuthor = f }
 
--- | Shorthand for inspecting hits.
 totalOf :: SessionHits -> Int
 totalOf = shTotal
 
--- | The first hit's snippet, total rather than partial so a missing hit
--- fails the assertion instead of crashing the suite.
 firstSnippet :: SessionHits -> Text
 firstSnippet h = case shHits h of
   (x : _) -> hitSnippet x
@@ -148,9 +133,6 @@ firstSnippet h = case shHits h of
 spec :: Spec
 spec = describe "Seal.Session.Search (engine)" $ do
 
-  -- -------------------------------------------------------------------------
-  -- DoD 1 — snippetText is the single rendering, pinned per constructor
-  -- -------------------------------------------------------------------------
   describe "snippetText (DoD 1, golden per constructor)" $ do
     it "renders CbText verbatim" $
       snippetText (CbText "hello there") `shouldBe` "hello there"
@@ -184,9 +166,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
       snippetText (CbToolResult (ToolCallId "t1") [TrpText "a", TrpText "b"] False)
         `shouldBe` "[tool result] a\nb"
 
-  -- -------------------------------------------------------------------------
-  -- DoD 2 — author filtering
-  -- -------------------------------------------------------------------------
   describe "author filtering (DoD 2)" $ do
     it "matches user text under FilterUser" $
       withTranscript [userMsg "the flaky auth test"] $ \dir -> do
@@ -263,17 +242,12 @@ spec = describe "Seal.Session.Search (engine)" $ do
         totalOf h2 `shouldBe` 1
         map hitAuthor (shHits h2) `shouldBe` [AuthorHarness]
 
-    -- The §3.4 regression: the wake text changed from "." precisely so a
-    -- human typing a bare dot is still human text.
     it "DOES match a human message of exactly \".\" under FilterUser" $
       withTranscript [userMsg "."] $ \dir -> do
         h <- runEngine (qAs FilterUser ".") dir
         totalOf h `shouldBe` 1
         map hitAuthor (shHits h) `shouldBe` [AuthorUser]
 
-  -- -------------------------------------------------------------------------
-  -- DoD 3/4 — location and counts
-  -- -------------------------------------------------------------------------
   describe "hit location and counts (DoD 3, DoD 4)" $ do
     it "reports three user occurrences as shTotal 3 with three hits" $
       withTranscript
@@ -300,7 +274,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
           h <- runEngine (qAs FilterUser "needle") dir
           totalOf h `shouldBe` 1
           length (shHits h) `shouldBe` 1
-          -- the EARLIER matching block wins
           firstSnippet h `shouldBe` "needle one"
 
     it "reports a hit's TRUE conversation.jsonl line index" $
@@ -322,18 +295,12 @@ spec = describe "Seal.Session.Search (engine)" $ do
           map hitIndex (shHits h) `shouldBe` [2]
 
     it "matches a query spanning a JSON escape (matcher works on decoded text)" $
-      -- The on-disk bytes contain the six-character sequence \u00e9; the
-      -- decoded text is a single é. Matching must happen on the decoded
-      -- form, or the two backends diverge (design F2).
       withTranscript
         [ "{\"role\":\"User\",\"content\":[{\"tag\":\"CbText\",\"contents\":\"caf\\u00e9 needle\"}]}"
         ] $ \dir -> do
           h <- runEngine (qAs FilterUser "café") dir
           totalOf h `shouldBe` 1
 
-  -- -------------------------------------------------------------------------
-  -- DoD 6 / the secret oracle (§5.3) — the load-bearing group
-  -- -------------------------------------------------------------------------
   describe "secret redaction and the membership oracle (§5.3, DoD 6)" $ do
     let fakeSecret = "AKIAZZZFAKE1234567" :: Text
 
@@ -370,9 +337,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
         [ secretUseDefault (ToolCallId "s1")
         , toolResultMsg (ToolCallId "s1") ("value=" <> fakeSecret) False
         ] $ \dir -> do
-          -- Every prefix of the secret, extended by every printable
-          -- character class, must report the same count (zero). A single
-          -- differing count would be one bit of an oracle.
           let sweep = [ T.take n fakeSecret <> T.singleton c
                       | n <- [1 .. T.length fakeSecret - 1]
                       , c <- ['a', 'A', '0', '9', 'Z', 'z', '-', '_']
@@ -384,10 +348,8 @@ spec = describe "Seal.Session.Search (engine)" $ do
       withTranscript
         [ plainUseMsg (ToolCallId "a1") "AKIAARGSECRET"
         ] $ \dir -> do
-          -- The argument bytes are not a match surface.
           hArg <- runEngine (qAs FilterAny "AKIAARGSECRET") dir
           totalOf hArg `shouldBe` 0
-          -- And the rendered snippet of a matching tool call omits them.
           hCall <- runEngine (qAs FilterAny "tool call") dir
           totalOf hCall `shouldBe` 1
           firstSnippet hCall `shouldBe` "[tool call: SEARCH_FILES]"
@@ -395,7 +357,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
             `shouldBe` False
 
     it "redacts a tool-use and its result in the SAME message (union-before-redact)" $
-      -- §5.3 / Security #60: seeding after redacting lets this escape.
       withTranscript
         [ enc (Message User
                 [ CbToolUse (ToolCallId "s9") (OpName "SECRET_MANAGE")
@@ -407,7 +368,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
           totalOf h `shouldBe` 0
 
     it "carries the secret accumulator ACROSS batch boundaries" $
-      -- A tool-use in one 500-line window whose result lands in the next.
       withTranscript
         ( [ secretUseMsg (ToolCallId "x1") fakeSecret ]
           <> [ userMsg ("filler " <> T.pack (show i)) | i <- [1 .. searchBatchSize + 5 :: Int] ]
@@ -416,9 +376,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
           h <- runEngine (qAs FilterAny fakeSecret) dir
           totalOf h `shouldBe` 0
 
-  -- -------------------------------------------------------------------------
-  -- DoD 2/9 — description matching is the ENGINE's decision
-  -- -------------------------------------------------------------------------
   describe "description matching (DoD 9)" $ do
     it "does not match a description under FilterUser" $
       withTranscript [userMsg "unrelated"] $ \dir -> do
@@ -438,12 +395,8 @@ spec = describe "Seal.Session.Search (engine)" $ do
         totalOf h `shouldBe` 1
         shDescOnly h `shouldBe` False
 
-  -- -------------------------------------------------------------------------
-  -- DoD 17/18 — model-authored first messages (delegation, handoff, cron)
-  -- -------------------------------------------------------------------------
   describe "model-authored first messages (DoD 17/18)" $ do
     it "treats a child transcript's first user message as harness text" $
-      -- A child transcript dir, flagged via sqFirstMessageHarness.
       withTranscript
         [ userMsg "refactor the parser please", assistantMsg "ok" ]
         $ \dir -> do
@@ -451,8 +404,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
           hChild <- runEngine base { sqFirstMessageHarness = True } dir
           totalOf hChild `shouldBe` 0
           map hitAuthor (shHits hChild) `shouldBe` []
-          -- And WITHOUT the flag it is human text (proving the flag is
-          -- load-bearing rather than the message being excluded anyway).
           hPlain <- runEngine base dir
           totalOf hPlain `shouldBe` 1
 
@@ -464,15 +415,9 @@ spec = describe "Seal.Session.Search (engine)" $ do
           h <- runEngine (qAs FilterUser "auth test") { sqFirstMessageHarness = True } dir
           totalOf h `shouldBe` 1
 
-  -- -------------------------------------------------------------------------
-  -- DoD 19 — an unreadable transcript is distinguishable from no-match
-  -- -------------------------------------------------------------------------
   describe "unreadable transcripts (DoD 19)" $ do
     it "sets shUnreadable when the conversation index is corrupt" $
       withTranscript [userMsg "needle here"] $ \dir -> do
-        -- A structurally-invalid index: one Word64 (validateIndex needs at
-        -- least two entries). ensureIndex reports IndexCorrupt rather than
-        -- rebuilding, so the engine must surface it.
         let idxPath = dir </> "conversation.idx"
         writeFile idxPath "\0\0\0\0\0\0\0\0"
         h <- runEngine (qAs FilterUser "needle") dir
@@ -480,9 +425,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
         totalOf h `shouldBe` 0
 
     it "does NOT report a never-written transcript as unreadable" $
-      -- A session created but never used has no conversation.jsonl. That
-      -- is an empty transcript, not a corrupt one: reporting it as
-      -- unreadable would put a falsehood in the caller's footer.
       withSystemTempDirectory "seal-engine" $ \dir -> do
         h <- runEngine (qAs FilterUser "needle") dir
         shUnreadable h `shouldBe` False
@@ -494,9 +436,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
         shUnreadable h `shouldBe` False
         totalOf h `shouldBe` 1
 
-  -- -------------------------------------------------------------------------
-  -- Other-author accounting (CTO F3 / PM 77)
-  -- -------------------------------------------------------------------------
   describe "shOtherAuthor" $ do
     it "counts hits the author filter rejected, and excludes them from shTotal" $
       withTranscript
@@ -514,8 +453,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
         shOtherAuthor h `shouldBe` 0
 
     it "counts the secret-matching hit as zero, not as another author" $
-      -- The redaction removes the bytes BEFORE matching, so there is no
-      -- hit at all to attribute.
       withTranscript
         [ secretUseDefault (ToolCallId "s1")
         , toolResultMsg (ToolCallId "s1") "AKIAZZZFAKE1234567" False
@@ -524,9 +461,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
           totalOf h `shouldBe` 0
           shOtherAuthor h `shouldBe` 0
 
-  -- -------------------------------------------------------------------------
-  -- Property: the batched engine == a whole-file reference implementation
-  -- -------------------------------------------------------------------------
   describe "searchTranscriptDir == referenceSearch (property)" $ do
     it "agrees with the whole-file reference under every AuthorFilter" $
       withMaxSuccess 8 $ property $ \(TranscriptCase qtext lines') ->
@@ -546,9 +480,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
                   ("actual:   " <> show got <> "\nexpected: " <> show expected)
                   (got == expected)
 
-  -- -------------------------------------------------------------------------
-  -- Tier agreement + resolution
-  -- -------------------------------------------------------------------------
   describe "backend tiers agree with the reference engine" $ do
     it "in-memory tier finds a user hit via the handle" $
       withSystemTempDirectory "seal-tier" $ \tmp -> do
@@ -582,9 +513,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
             totalPairs = map (bimap sessionIdText shTotal)
 
     it "keeps a description-only match under the ripgrep tier" $
-      -- The description lives in session.json, not conversation.jsonl, so
-      -- rg never names that session. It must still be a candidate: the
-      -- ENGINE decides the description matched (design 6.2 step 5).
       withSystemTempDirectory "seal-tier" $ \tmp -> do
         let paths = mkPaths tmp
         fresh <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
@@ -647,16 +575,6 @@ spec = describe "Seal.Session.Search (engine)" $ do
                (const (pure (Just "/usr/bin/engram")))
         ssbBackendName b `shouldBe` "engram"
 
--- ---------------------------------------------------------------------------
--- The reference implementation (§7 "the law, named")
--- ---------------------------------------------------------------------------
-
--- | A deliberately simple whole-file implementation: no windows, no
--- batching, no short-circuit, applying the same documented rules.
---
--- It takes already-decoded messages PAIRED WITH their true line indices,
--- because index preservation is the property under test rather than
--- something both sides should rediscover.
 referenceSearch :: SearchQuery -> [(Int, Message)] -> SessionHits
 referenceSearch sq decoded =
   let (hits, tot, other, _) = foldl step ([], 0, 0, (Set.empty, False)) decoded
@@ -696,8 +614,6 @@ referenceSearch sq decoded =
              (_ : _) -> (acc, tot, other + 1, (secretIds', seenUser'))
              []      -> (acc, tot, other, (secretIds', seenUser'))
 
--- | The same redaction rule the engine applies: every tool result whose id
--- is in the accumulator has its non-empty text parts replaced.
 redactMsg :: Set ToolCallId -> Message -> Message
 redactMsg ids m = m { msgContent = map go (msgContent m) }
   where
@@ -708,43 +624,26 @@ redactMsg ids m = m { msgContent = map go (msgContent m) }
     part (TrpText t) | not (T.null t) = TrpText "<redacted:secret>"
     part p = p
 
--- | The reference implementation's OWN comparison rule, written out rather
--- than imported: an oracle that shares the engine's helper cannot detect a
--- bug in it.
 matchesText :: Text -> Text -> Bool
 matchesText query haystack =
   T.toCaseFold (T.strip query) `T.isInfixOf` T.toCaseFold haystack
 
--- | The reference implementation's own author rule.
 authorAdmits :: AuthorFilter -> Author -> Bool
 authorAdmits FilterUser AuthorUser = True
 authorAdmits FilterAssistant AuthorAssistant = True
 authorAdmits FilterAny _ = True
 authorAdmits _ _ = False
 
--- | The reference implementation's own snippet bound.
 boundSnippet :: Int -> Text -> Text
 boundSnippet width t
   | T.length t <= width = t
   | otherwise = T.take width t <> "\x2026"
 
--- | Decode the seeded lines, keeping each line's true index. Mirrors the
--- engine's "pair before decode" rule: an undecodable line is dropped and
--- costs nobody else its index.
 decodeWithIndices :: [Text] -> [(Int, Message)]
 decodeWithIndices ls =
   [ (i, m) | (i, l) <- zip [0 ..] ls
            , Just m <- [A.decode (BL.fromStrict (TE.encodeUtf8 l))] ]
 
--- ---------------------------------------------------------------------------
--- Generator
--- ---------------------------------------------------------------------------
-
--- | A transcript case with the properties the plan requires of the
--- generator: more than 'searchBatchSize' lines (so the window seam is
--- exercised), at least one malformed line, at least one multi-block
--- message, and a secret-op tool use in batch N whose result lands in
--- batch N+1 with the query matching its bytes.
 data TranscriptCase = TranscriptCase Text [Text]
 
 instance Show TranscriptCase where
@@ -761,8 +660,8 @@ genCase qtext =
   TranscriptCase qtext [ filler i | i <- [0 .. n] ]
   where
     n = searchBatchSize + 7
-    useIdx = searchBatchSize - 2   -- last line of batch 0
-    resIdx = searchBatchSize + 2   -- batch 1
+    useIdx = searchBatchSize - 2
+    resIdx = searchBatchSize + 2
     filler i
       | i == useIdx = secretUseMsg (ToolCallId "prop-secret") qtext
       | i == resIdx = toolResultMsg (ToolCallId "prop-secret")
@@ -777,16 +676,9 @@ genCase qtext =
       | i `mod` 3 == 1 = assistantMsg ("reply " <> T.pack (show i))
       | otherwise = userMsg ("chatter " <> T.pack (show i))
 
--- | Run a property under each 'AuthorFilter'.
 forAllFilters :: (AuthorFilter -> Property) -> Property
 forAllFilters f = conjoin [ f FilterUser, f FilterAssistant, f FilterAny ]
 
--- ---------------------------------------------------------------------------
--- Constants mirrored from the libraries under test
--- ---------------------------------------------------------------------------
-
--- | The secret opcode set, mirrored rather than imported: this spec is the
--- engine's independent oracle, so it may not share the engine's constant.
 secretSearchOpcodes :: Set OpName
 secretSearchOpcodes = Set.fromList [OpName "SECRET_MANAGE"]
 

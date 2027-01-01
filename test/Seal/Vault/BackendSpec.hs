@@ -54,7 +54,6 @@ spec = describe "Seal.Vault.Backend" $ do
     it "handles empty list" $ do
       filterPluginNames [] `shouldBe` []
     it "detectAgePlugins returns IO [Text] without error" $ do
-      -- Smoke test: just ensure it runs without exception
       plugins <- detectAgePlugins
       plugins `shouldSatisfy` (not . any (null . show))
 
@@ -68,9 +67,6 @@ spec = describe "Seal.Vault.Backend" $ do
     it "returns Nothing when no recipient line is present" $
       parsePluginRecipient "# Identity: AGE-PLUGIN-YUBIKEY-1ABC\n"
         `shouldBe` Nothing
-    -- Regression: age-plugin-yubikey right-aligns its comment labels, so the
-    -- real Recipient line has several spaces after '#'. The label-stripping
-    -- parser must handle that, not just a single space.
     it "parses the right-aligned Recipient label from real --generate output" $
       parsePluginRecipient (T.unlines
         [ "#       Serial: 27249638, Slot: 3"
@@ -113,8 +109,8 @@ spec = describe "Seal.Vault.Backend" $ do
             }
       result <- resolveEncryptor sc
       case result of
-        Right _                    -> pure ()  -- age binary present; encryptor built
-        Left (VaultBackendError _) -> pure ()  -- age binary absent; acceptable
+        Right _                    -> pure ()
+        Left (VaultBackendError _) -> pure ()
         Left other ->
           expectationFailure $ "unexpected error variant: " ++ show other
 
@@ -197,7 +193,6 @@ spec = describe "Seal.Vault.Backend" $ do
                 rkKeyType rk `shouldBe` "x25519"
                 rkRecipient rk `shouldSatisfy` ("age1" `T.isPrefixOf`)
                 rkIdentity  rk `shouldSatisfy` (".identity" `T.isSuffixOf`)
-                -- Identity file must exist and be mode 0600
                 let identPath = T.unpack (rkIdentity rk)
                 exists <- doesFileExist identPath
                 exists `shouldBe` True
@@ -220,7 +215,6 @@ spec = describe "Seal.Vault.Backend" $ do
                   }
             result <- setupLocalAgeKey paths "../escape"
             result `shouldSatisfy` isLeft
-            -- Verify no file was written outside the keys directory
             exists <- doesFileExist (tmpDir </> "escape.identity")
             exists `shouldBe` False
 
@@ -238,14 +232,9 @@ spec = describe "Seal.Vault.Backend" $ do
                   , spKeys   = tmpDir </> "keys"
             , spCache  = tmpDir </> "cache"
                   }
-            -- Provide scripted caps for the TTY-fallback path; the happy path
-            -- (captured stdout) does not consume these, but if the plugin
-            -- requires a TTY the fallback prompts exactly once.
             (_, caps) <- makeFakeCaps [""]
-            -- touchRequired=False, pinRequired=True (the age-plugin default).
             result <- setupYubiKey paths "yubi" False True caps
             case result of
-              -- Hardware absent: plugin ran but produced no parseable output.
               Left _ -> pendingWith "age-plugin-yubikey: hardware not available"
               Right rk -> do
                 rkKeyType rk `shouldBe` "yubikey"

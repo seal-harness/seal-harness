@@ -29,10 +29,6 @@ import Seal.Session.Title (writeOwnTitle)
 import Seal.Tabs (insertTabH, newTabsHandle, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabList(..), TabRef(..), TabStatus (..), tabCount)
 
--- | A recording ChannelCaps.
--- | A deterministic mint for the @/tab new@ tests: a valid, real-looking
--- 'SessionMeta' that the mint itself does /not/ persist (the command persists
--- it only after the tab insert succeeds).
 stubMeta :: SessionMeta
 stubMeta = SessionMeta
   { smId = either (error "stubMint: bad sid") id (mkSessionId "20260719-120000-001")
@@ -63,10 +59,9 @@ recordingCaps = do
     { ccSend = \t -> modifyIORef' ref (t :)
     , ccPrompt = \_ -> pure ""
     , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
     })
 
--- | A dummy SealPaths for tests that don't need real session resolution.
 dummyPaths :: FilePath -> SealPaths
 dummyPaths tmp = SealPaths
   { spHome = tmp, spConfig = tmp </> "config", spState = tmp </> "state"
@@ -97,7 +92,6 @@ spec = describe "Seal.Command.Tab" $ do
         other -> expectationFailure ("expected ParsedAction, got: " <> showPO other)
       sent <- readIORef ref
       sent `shouldSatisfy` any ("created" `T.isInfixOf`)
-      -- the handle now has one tab
       snap <- snapshotTabs h
       tabCount snap `shouldBe` 1
 
@@ -212,8 +206,6 @@ spec = describe "Seal.Command.Tab" $ do
         ParsedAction act -> runCommand act caps
         other -> expectationFailure ("expected ParsedAction, got: " <> showPO other)
       sent <- readIORef ref
-      -- No description and no transcript: the tab line should still show
-      -- the session ref but no display name.
       sent `shouldSatisfy` any (T.isInfixOf (tabIndexToText (mkIdx 0)))
 
   it "/tab list: tab label takes priority over session description" $
@@ -375,8 +367,6 @@ spec = describe "Seal.Command.Tab" $ do
         name <- resolveTabName paths (boundTab sid)
         name `shouldBe` Just "Person's Name"
 
-    -- No session.json: the pre-feature behaviour was Nothing, and it stays
-    -- Nothing — an orphan own-title file in such a directory names nothing.
     it "is Nothing when the session has no session.json, even with an own-title file" $
       withSystemTempDirectory "seal-tab" $ \tmp -> do
         let paths = dummyPaths tmp
@@ -398,11 +388,6 @@ spec = describe "Seal.Command.Tab" $ do
         name <- resolveTabName paths (boundTab sid)
         name `shouldBe` Just "Fix the login bug"
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
--- | A provider tab bound to a session, with no user-set label.
 boundTab :: SessionId -> Tab
 boundTab sid = Tab
   { tIndex = mkIdx 0
@@ -418,16 +403,11 @@ mkSid t = case mkSessionId t of Right s -> s; Left _ -> error "bad sid"
 runCommand :: CommandAction -> ChannelCaps -> IO ()
 runCommand act caps = void (runCommandAction act caps)
 
--- | Render a ParseOutcome for error messages (it has no Show instance).
 showPO :: ParseOutcome -> String
 showPO (ParseFailure t)    = "ParseFailure " <> show t
 showPO (ParsedAction _)   = "ParsedAction"
 showPO (ParseHelp Nothing) = "ParseHelp Nothing"
 showPO (ParseHelp (Just n)) = "ParseHelp " <> show n
-
--- ---------------------------------------------------------------------------
--- Helpers for display-name tests
--- ---------------------------------------------------------------------------
 
 none :: (a -> Bool) -> [a] -> Bool
 none = all . (not .)

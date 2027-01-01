@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the pure attachment rules ('Seal.Attachment'): the stored
--- file name, the upload id, the size limits and the image check by bytes.
 module Seal.AttachmentSpec (spec) where
 
 import Data.Aeson qualified as A
@@ -15,8 +13,6 @@ import Test.QuickCheck hiding ((.&.))
 
 import Seal.Attachment
 
--- | A minimal PNG header with the given width and height (signature +
--- IHDR chunk start). Enough for the format and size check.
 pngHeader :: Int -> Int -> ByteString
 pngHeader w h = BS.concat
   [ BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
@@ -26,7 +22,6 @@ pngHeader w h = BS.concat
 gifHeader :: Int -> Int -> ByteString
 gifHeader w h = "GIF89a" <> le16 w <> le16 h <> BS.replicate 3 0
 
--- | A JPEG start with an APP0 segment and then a baseline SOF0.
 jpegHeader :: Int -> Int -> ByteString
 jpegHeader w h = BS.concat
   [ BS.pack [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10], "JFIF\0", BS.replicate 9 0
@@ -52,7 +47,6 @@ le24 n = BS.pack [byte n, byte (n `shiftR` 8), byte (n `shiftR` 16)]
 byte :: Int -> Word8
 byte n = fromIntegral (n .&. 0xFF)
 
--- | File names as a browser might send them: any characters, bounded.
 newtype AnyName = AnyName T.Text deriving stock (Show)
 instance Arbitrary AnyName where
   arbitrary = AnyName . T.pack <$> resize 300 (listOf (oneof

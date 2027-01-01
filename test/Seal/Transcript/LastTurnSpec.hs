@@ -29,7 +29,6 @@ entry now kind harness = EntryRecord
 failure :: TurnFailure
 failure = TurnFailure "the model provider returned an error" CauseProviderError "abc12345"
 
--- | One turn: the person's message, then either a reply or a failure.
 turn :: FilePath -> Bool -> IO ()
 turn dir failed = do
   createDirectoryIfMissing True dir

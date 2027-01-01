@@ -1,10 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Session.Lock' — the reply registry's accumulate-by-
--- channel-kind subscription model + the cross-channel message-mirroring
--- fanout ('replyFanoutMessage'). The reply registry is the core of the
--- cross-channel message mirroring feature: each append-only channel
--- subscribes to a session, and every user message is mirrored to all
--- OTHER subscribed channels with a [channel] prefix.
 module Seal.Session.LockSpec (spec) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
@@ -20,9 +14,6 @@ import Seal.Session.Lock
   ( newReplyRegistry, replySubscribe, replyFanout, replyFanoutMessage
   , replySubscriberCount, newSessionLocks, withSessionLock, tryWithSessionLock )
 
--- | A recording channel handle: every 'chSend' appends to the IORef
--- (reversed; read via 'getSent'). The 'chLabel' is the supplied channel
--- kind label.
 recordingHandle :: Text -> IO (ChannelHandle, IO [Text])
 recordingHandle label = do
   ref <- newIORef ([] :: [Text])
@@ -105,9 +96,7 @@ spec = describe "Seal.Session.Lock" $ do
       _ <- replySubscribe reg tg sid
       _ <- replySubscribe reg sig sid
       replyFanoutMessage reg sid "telegram" "hello there"
-      -- The sender (telegram) gets nothing back.
       getTg `shouldReturn` []
-      -- The other channel (signal) gets the prefixed message.
       getSig `shouldReturn` ["[telegram] hello there"]
 
     it "excludes the web frontend (sender label 'web' reaches all chat channels)" $ do
@@ -116,8 +105,6 @@ spec = describe "Seal.Session.Lock" $ do
       (sig, getSig) <- recordingHandle "signal"
       _ <- replySubscribe reg tg sid
       _ <- replySubscribe reg sig sid
-      -- A web-originated message: "web" is the sender label, but no chat
-      -- channel has label "web", so ALL subscribed channels receive it.
       replyFanoutMessage reg sid "web" "from the web UI"
       getTg `shouldReturn` ["[web] from the web UI"]
       getSig `shouldReturn` ["[web] from the web UI"]
@@ -131,9 +118,7 @@ spec = describe "Seal.Session.Lock" $ do
       _ <- replySubscribe reg b sid
       _ <- replySubscribe reg c sid
       replyFanoutMessage reg sid "signal" "multi cast"
-      -- Sender (signal) gets nothing.
       getB `shouldReturn` []
-      -- The other two get the prefixed message.
       getA `shouldReturn` ["[signal] multi cast"]
       getC `shouldReturn` ["[signal] multi cast"]
 

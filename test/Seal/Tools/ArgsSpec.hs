@@ -9,23 +9,18 @@ import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 
 import Seal.Tools.Args
-import Seal.TestHelpers.Arbitrary ()  -- Arbitrary Text
+import Seal.TestHelpers.Arbitrary ()
 
--- | A character git forbids in a refname: space, @~ ^ : ? * [@, backslash, or
--- any control character (which includes NUL).
 refnameBadChar :: Char -> Bool
 refnameBadChar c = c `elem` (" ~^:?*[\\" :: String) || isControl c
 
--- | The validator must accept @t@ verbatim (trimming is a no-op here).
 accepts :: Text -> Expectation
 accepts t = fmap branchNameText (mkBranchName t) `shouldBe` Right t
 
--- | The validator must accept @raw@ and canonicalise it to @expected@.
 acceptsAs :: Text -> Text -> Expectation
 acceptsAs raw expected =
   fmap branchNameText (mkBranchName raw) `shouldBe` Right expected
 
--- | The validator must reject @t@.
 rejects :: Text -> Expectation
 rejects t = mkBranchName t `shouldSatisfy` isLeft
 
@@ -146,17 +141,14 @@ spec = describe "Seal.Tools.Args" $ do
         Right b -> branchNameText b == T.strip t
         Left _  -> True
 
-    -- Accepted names (verbatim; trimming is a no-op).
     it "accepts \"main\"" $ accepts "main"
     it "accepts a namespaced branch" $ accepts "feature/foo-bar"
     it "accepts a release branch" $ accepts "release-1.2"
     it "accepts a version tag-like name" $ accepts "v1.0.0"
 
-    -- Trimming.
     it "trims surrounding spaces" $ acceptsAs "  dev  " "dev"
     it "trims surrounding tabs and newlines" $ acceptsAs "\tdev\n" "dev"
 
-    -- Rejections: emptiness / ambiguity / option injection.
     it "rejects the empty string" $ rejects ""
     it "rejects a whitespace-only name" $ rejects "   "
     it "rejects HEAD (it names a commit, not a branch)" $ rejects "HEAD"
@@ -169,7 +161,6 @@ spec = describe "Seal.Tools.Args" $ do
         `shouldSatisfy` either (T.isInfixOf "option injection") (const False)
     it "rejects a leading-dash long option" $ rejects "--upload-pack=x"
 
-    -- Rejections: git refname-invalid characters.
     it "rejects a space" $ rejects "a b"
     it "rejects '~'" $ rejects "a~b"
     it "rejects '^'" $ rejects "a^b"
@@ -180,7 +171,6 @@ spec = describe "Seal.Tools.Args" $ do
     it "rejects a backslash" $ rejects "a\\b"
     it "rejects NUL" $ rejects "a\0b"
 
-    -- Rejections: git refname history/sequence rules.
     it "rejects \"..\"" $ rejects "a..b"
     it "rejects \"@{\"" $ rejects "a@{b"
     it "rejects a leading '/'" $ rejects "/a"

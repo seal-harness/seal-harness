@@ -24,7 +24,7 @@
 -- can stand up encrypted transport without a proxy, not so that the trust step
 -- disappears.
 module Seal.Security.TlsCert
-  ( -- * Managing the pair on disk
+  (
     TlsCertOutcome (..)
   , ensureGeneratedCertificate
   , ensureCertificateAt
@@ -36,14 +36,12 @@ module Seal.Security.TlsCert
   , expiryWarning
   , certificateLifetimeDays
   , generatedCertificateTrustHint
-    -- * The names in the certificate
   , SanInputs (..)
   , SanName (..)
   , sanInputsFor
   , sanHostsFor
   , classifySanName
   , renderOpensslConfig
-    -- * Local addresses
   , addressNamesFor
   , localAddressNames
   , localAddressNamesWith
@@ -82,52 +80,29 @@ import System.Process (readProcessWithExitCode)
 import Seal.Gateway.Config (GatewayConfig (..))
 import Seal.Security.AccessControl (isIpLiteral)
 
--- | How long a generated certificate is valid.
---
--- 397, not 398: the 398-day browser limit is applied inclusively, and tools
--- round the boundary differently. 398 is the number in the standards and 397
--- is the number that works.
 certificateLifetimeDays :: Int
 certificateLifetimeDays = 397
 
--- | What 'ensureGeneratedCertificate' / 'ensureCertificateAt' did.
 data TlsCertOutcome
   = TlsCertCreated
-    -- ^ No pair existed; one was generated.
   | TlsCertReplaced Text
-    -- ^ An existing pair could not serve a legal certificate; the 'Text' says
-    -- why. The previous pair is kept as @*.bak@.
   | TlsCertUnchanged
-    -- ^ A pair was already there and was left alone.
   deriving stock (Eq, Show)
 
--- | The names to put in the certificate.
---
--- Every input is explicit so the mapping from configuration to SAN list is a
--- pure function that a test can pin down, rather than six lines inside boot
--- wiring that nothing exercises.
 data SanInputs = SanInputs
   { siConfigured  :: [Text]
-    -- ^ @[gateway] tls_hosts@, in operator order.
   , siBindHost    :: Text
-    -- ^ @[gateway] host@.
   , siMachineName :: Text
-    -- ^ This machine's hostname.
   , siOriginName  :: Maybe Text
-    -- ^ Host of @[access_control] origin@ — the name passkeys are bound to.
   , siAddresses   :: [Text]
-    -- ^ Local interface addresses.
   }
   deriving stock (Eq, Show)
 
--- | A name as it has to be rendered in the SAN extension.
 data SanName
   = SanDns Text
   | SanIp Text
   deriving stock (Eq, Show)
 
--- | Build the SAN inputs from a gateway config plus what only the caller can
--- discover (the hostname, the origin host, the interface addresses).
 sanInputsFor :: GatewayConfig -> Text -> Maybe Text -> [Text] -> SanInputs
 sanInputsFor cfg machineName originName addresses = SanInputs
   { siConfigured  = gcTlsHosts cfg
@@ -137,11 +112,6 @@ sanInputsFor cfg machineName originName addresses = SanInputs
   , siAddresses   = addresses
   }
 
--- | The SAN list, in the order it is written (the first entry becomes the CN).
---
--- Operator-configured names come first because that is the name they said they
--- use; everything else is derived, and @localhost@ plus both loopback literals
--- are always present so a pair generated on this host is usable on this host.
 sanHostsFor :: SanInputs -> [Text]
 sanHostsFor si = dedupe (filter (not . T.null) ordered)
   where
@@ -155,10 +125,6 @@ sanHostsFor si = dedupe (filter (not . T.null) ordered)
     namedHost = normaliseName (siBindHost si) `notElem` ["0.0.0.0", "::", "*", ""]
     machineNamed = not (T.null (normaliseName (siMachineName si)))
 
--- | DNS names are case-insensitive, so they are lower-cased; an IPv6 zone id
--- (@%en0@) is not part of the address and is dropped. Brackets are stripped
--- because 'isIpLiteral' tolerates them but OpenSSL will not accept @[::1]@ as
--- the value of an @IP.n@ entry.
 normaliseName :: Text -> Text
 normaliseName raw
   | T.isInfixOf ":" debracketed = fst (T.breakOn "%" debracketed)
@@ -166,7 +132,6 @@ normaliseName raw
   where
     debracketed = T.dropAround (\c -> c == '[' || c == ']') (T.strip raw)
 
--- | Pick the SAN key: @IP.n@ for a literal address, @DNS.n@ for a name.
 classifySanName :: Text -> SanName
 classifySanName raw
   | isIpLiteral normalised = SanIp normalised
@@ -185,24 +150,12 @@ dedupe = go Set.empty
       | Set.member (T.toLower x) seen = go seen xs
       | otherwise                     = x : go (Set.insert (T.toLower x) seen) xs
 
--- | Filter and normalise the address texts an enumeration produced.
---
--- Pure and text-based on purpose: @Network.Info@ stores addresses in
--- socket byte order, so its numeric fields are host-endianness dependent while
--- its rendered form is not. Keeping the filtering on text means the rules
--- (drop the all-zero "family not present" address, drop duplicates, agree with
--- the compressed literals 'sanHostsFor' always adds) are testable without
--- reproducing a byte order.
 addressNamesFor :: [Text] -> [Text]
 addressNamesFor = dedupe . filter isAssigned . map tidy
   where
     tidy = compressIpv6Text . T.toLower . T.strip
     isAssigned a = not (T.null a) && a /= "0.0.0.0" && a /= "::"
 
--- | Compress the zero runs of a fully expanded IPv6 literal; any other text is
--- returned unchanged. @Network.Info@ renders addresses in expanded form
--- (@0:0:0:0:0:0:0:1@), and the loopback literals 'sanHostsFor' always adds are
--- compressed (@::1@), so without this the same address would be listed twice.
 compressIpv6Text :: Text -> Text
 compressIpv6Text t =
   case traverse hexGroup (T.splitOn ":" t) of
@@ -215,15 +168,9 @@ compressIpv6Text t =
           [(n, "")] -> Just n
           _         -> Nothing
 
--- | Enumerate this machine's interface addresses.
---
--- A failure to enumerate is not a reason to refuse to start: the certificate
--- still covers loopback, the hostname and anything in @tls_hosts@.
 localAddressNames :: IO [Text]
 localAddressNames = localAddressNamesWith getNetworkInterfaces
 
--- | 'localAddressNames' with the enumeration action supplied, so a failing
--- enumeration is a case a test can actually create.
 localAddressNamesWith :: IO [NetworkInterface] -> IO [Text]
 localAddressNamesWith enumerate = do
   result <- try enumerate :: IO (Either IOException [NetworkInterface])
@@ -231,8 +178,6 @@ localAddressNamesWith enumerate = do
   where
     rendered iface = [T.pack (show (ipv4 iface)), T.pack (show (ipv6 iface))]
 
--- | RFC 5952 text: lower-case hex groups, with the longest run of at least two
--- zero groups compressed to @::@.
 compressGroups :: [Int] -> Text
 compressGroups groups =
   case longestZeroRun groups of
@@ -243,7 +188,6 @@ compressGroups groups =
       in T.intercalate ":" (map hex16 before) <> "::"
            <> T.intercalate ":" (map hex16 after)
 
--- | Render the four 32-bit groups of an IPv6 address.
 renderIpv6 :: Word32 -> Word32 -> Word32 -> Word32 -> Text
 renderIpv6 a b c d = compressGroups (concatMap split32 [a, b, c, d])
   where
@@ -263,19 +207,9 @@ longestZeroRun = pick . runs 0
           in [(i, n) | n >= 2] <> runs (i + n) rest
       | otherwise = runs (i + 1) xs
     pick [] = Nothing
-    -- The first longest run wins, which is what RFC 5952 requires.
     pick (r : rs) = Just (foldl' (\best@(_, bestLen) cur@(_, curLen)
                                    -> if curLen > bestLen then cur else best) r rs)
 
--- | The OpenSSL config used for generation.
---
--- A config file rather than @-addext@: that option is OpenSSL 1.1.1+ only, and
--- macOS still ships LibreSSL as @\/usr\/bin\/openssl@. @rsa:2048@ plus a config
--- file works on both.
---
--- @CA:TRUE@ on a self-signed leaf is what lets the operator install this one
--- file as a trusted root on a phone, which is the only way the certificate
--- becomes acceptable to WebAuthn.
 renderOpensslConfig :: Text -> [Text] -> Text
 renderOpensslConfig primaryHost hosts = T.unlines $
   [ "[req]"
@@ -299,15 +233,6 @@ renderOpensslConfig primaryHost hosts = T.unlines $
       SanIp ip  -> "IP." <> tshow i <> " = " <> ip
       SanDns nm -> "DNS." <> tshow i <> " = " <> nm
 
--- | Operator guidance for the generated self-signed certificate.
---
--- The certificate is self-signed (with @CA:TRUE@, so installing it as a
--- trusted root works). It has to be trusted by every browser that will run a
--- WebAuthn ceremony; clicking through the interstitial does not count. This
--- text is shared by @seal access-control configure@ and the @seal serve@
--- startup warning so the two cannot drift. The exact trust command is
--- OS-specific; the SSH-tunnel and Tailscale alternatives are the zero-trust
--- paths for a harness on another machine.
 generatedCertificateTrustHint :: FilePath -> Text
 generatedCertificateTrustHint certPath = T.intercalate "\n" (header <> trust <> footer)
   where
@@ -339,11 +264,6 @@ generatedCertificateTrustHint certPath = T.intercalate "\n" (header <> trust <> 
       , "  or use `tailscale serve` / a certificate from `tailscale cert <name>`."
       ]
 
--- | The reason an existing pair cannot serve a legal certificate, if it cannot.
---
--- Pure, and deliberately narrow: it answers "would a browser reject this file
--- outright", not "would a new one be better". Refreshing a merely stale name
--- set is an operator action (delete the pair), not a silent re-key.
 certificateDefect :: (Day, Day) -> Maybe Text
 certificateDefect (notBefore, notAfter)
   | notAfter <= notBefore =
@@ -355,7 +275,6 @@ certificateDefect (notBefore, notAfter)
   where
     window = diffDays notAfter notBefore
 
--- | The validity window of the certificate in a PEM file, in whole days.
 readCertificateValidity :: FilePath -> IO (Either Text (Day, Day))
 readCertificateValidity path = do
   parsed <- try (readSignedObject path) :: IO (Either IOException [SignedCertificate])
@@ -374,9 +293,6 @@ readCertificateValidity path = do
                             (monthNumber (dateMonth date))
                             (dateDay date)
 
--- | 1-based month number, spelled out rather than taken from 'Enum':
--- @Data.Hourglass.Month@'s 'Enum' instance is zero-based, which silently
--- shifts every parsed date by one month.
 monthNumber :: Month -> Int
 monthNumber = \case
   January   -> 1
@@ -392,7 +308,6 @@ monthNumber = \case
   November  -> 11
   December  -> 12
 
--- | The SAN entries of the certificate in a PEM file.
 certificateSans :: FilePath -> IO [SanName]
 certificateSans path = do
   parsed <- try (readSignedObject path) :: IO (Either IOException [SignedCertificate])
@@ -407,8 +322,6 @@ certificateSans path = do
     altName (AltNameIP raw) = SanIp <$> renderAddressBytes raw
     altName _               = Nothing
 
--- | Render the raw SAN address bytes the way 'renderIpv6' renders ours, so the
--- two can be compared directly.
 renderAddressBytes :: ByteString -> Maybe Text
 renderAddressBytes raw
   | BS.length raw == 4 =
@@ -421,11 +334,6 @@ renderAddressBytes raw
       foldl' (\acc k -> acc + (fromIntegral (BS.index raw (i * 4 + k)) `shiftL` (8 * (3 - k))))
              0 [0 .. 3 :: Int]
 
--- | Does the pair load the way warp-tls will load it?
---
--- 'credentialLoadX509' is the same loader the TLS stack uses, so a truncated
--- write or a certificate next to somebody else's key is caught at boot instead
--- of on the first handshake.
 pairLoads :: FilePath -> FilePath -> IO (Either Text ())
 pairLoads certPath keyPath = do
   loaded <- try (credentialLoadX509 certPath keyPath)
@@ -463,7 +371,6 @@ publicHalf :: PrivKey -> Maybe PubKey
 publicHalf (PrivKeyRSA k) = Just (PubKeyRSA (private_pub k))
 publicHalf _              = Nothing
 
--- | The warning to log when a generated pair is close to expiry.
 expiryWarning :: Day -> Text
 expiryWarning expiresOn = T.intercalate "\n"
   [ "the generated TLS certificate expires on " <> T.pack (show expiresOn) <> "."
@@ -471,7 +378,6 @@ expiryWarning expiresOn = T.intercalate "\n"
   , "  new one, then trust it on the devices that use this gateway."
   ]
 
--- | 'expiryWarning' when the certificate is within a month of expiry.
 certificateExpiryWarning :: FilePath -> IO (Maybe Text)
 certificateExpiryWarning certPath = do
   validity <- readCertificateValidity certPath
@@ -482,28 +388,17 @@ certificateExpiryWarning certPath = do
           Just (expiryWarning notAfter)
     _ -> Nothing
 
--- | How close to expiry is close enough to warn about. Part 1 has no rotation
--- (that is the CA/leaf split), so this warning is the only thing standing
--- between an operator and a listener that one day stops being accepted.
 certificateExpiryWarningDays :: Integer
 certificateExpiryWarningDays = 30
 
--- | Manage the pair at the default paths: create it when missing, replace it
--- when it cannot serve a legal certificate.
 ensureGeneratedCertificate
   :: FilePath -> FilePath -> [Text] -> IO (Either Text TlsCertOutcome)
 ensureGeneratedCertificate = ensurePair True "openssl"
 
--- | Manage a pair the operator pointed at explicitly: create it when missing,
--- and never touch an existing one. Their certificate may legitimately outlive
--- 'certificateLifetimeDays' (a real CA, a private PKI), so validating or
--- replacing it would be destructive.
 ensureCertificateAt
   :: FilePath -> FilePath -> [Text] -> IO (Either Text TlsCertOutcome)
 ensureCertificateAt = ensurePair False "openssl"
 
--- | 'ensureGeneratedCertificate' with the @openssl@ binary supplied, so the
--- missing-openssl path is a test case rather than an untested branch.
 ensureTlsCertificateWith
   :: FilePath -> FilePath -> FilePath -> [Text] -> IO (Either Text TlsCertOutcome)
 ensureTlsCertificateWith = ensurePair True

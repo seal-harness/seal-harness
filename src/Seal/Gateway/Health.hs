@@ -1,10 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | System health for the status page: @GET /api/health/checks@.
---
--- Every check reads what the gateway already knows. None of them runs
--- anything, calls a provider or touches the network, and the vault check
--- only looks at whether a vault handle is held: it never reads or decrypts,
--- so it can't cause a hardware-key prompt.
 module Seal.Gateway.Health
   ( CheckStatus (..)
   , checkStatusWire
@@ -45,7 +39,6 @@ import Seal.Security.Vault (VaultHandle)
 import Seal.Security.WebAuthn.Types (AccessMode (..), accessModeText)
 import Seal.Transcript.TurnFailure (FailureCause (..), causeWire)
 
--- | What a check found.
 data CheckStatus
   = CheckOk
   | CheckAttention
@@ -64,8 +57,6 @@ checkStatusWire = \case
   CheckUnknown -> "unknown"
   CheckNotApplicable -> "not_applicable"
 
--- | One check's result. @code@ is from a fixed list; @data@ holds counts and
--- times only.
 data Check = Check
   { _check_id :: !Text
   , _check_status :: !CheckStatus
@@ -74,38 +65,24 @@ data Check = Check
   , _check_data :: ![Pair]
   }
 
--- | The outcome of the last real provider call, from finished turns.
 data ProviderOutcome
   = ProviderAnswered !UTCTime
   | ProviderFailedWith !Text !UTCTime
-    -- ^ The failure's cause code.
   deriving stock (Eq, Show)
 
--- | What the checks read, all from memory or local settings.
 data HealthSources = HealthSources
   { _healthSources_now :: IO UTCTime
   , _healthSources_access :: IO (Maybe (AccessMode, Int))
-    -- ^ The access mode and the number of passkeys; 'Nothing' when this
-    -- gateway runs without access control.
   , _healthSources_vault :: IO (Bool, Bool)
-    -- ^ Whether a vault handle is held, and whether a vault file exists.
   , _healthSources_provider :: IO (Maybe ProviderOutcome)
   , _healthSources_scheduler :: IO (Maybe UTCTime, NominalDiffTime, Int, Maybe UTCTime)
-    -- ^ The scheduler's last tick, its tick interval, how many schedules
-    -- are on, and the next run.
   , _healthSources_channels :: IO (Maybe Int)
-    -- ^ How many channels are configured; 'Nothing' when the settings
-    -- can't be read.
   }
 
--- | What the gateway's health route needs: the sources the checks read, and
--- what to call after something they read changed.
 data HealthDeps = HealthDeps
   { _healthDeps_sources :: HealthSources
   , _healthDeps_changed :: IO ()
-    -- ^ Sends the @health@ frame if the summary is different.
   , _healthDeps_providerTested :: ProviderOutcome -> IO ()
-    -- ^ A provider test really called a provider: record how it went.
   }
 
 accessCheck :: Maybe (AccessMode, Int) -> Check
@@ -135,7 +112,6 @@ providerCheck = \case
   Just (ProviderAnswered at) -> Check "provider" CheckOk "provider_answered" (Just at) []
   Just (ProviderFailedWith code at) -> Check "provider" CheckFailed code (Just at) []
 
--- | The scheduler counts as running when it ticked within two intervals.
 schedulesCheck :: UTCTime -> (Maybe UTCTime, NominalDiffTime, Int, Maybe UTCTime) -> Check
 schedulesCheck now (lastTick, interval, on, nextRun)
   | on == 0 = mk CheckNotApplicable "no_schedules_on"
@@ -144,8 +120,6 @@ schedulesCheck now (lastTick, interval, on, nextRun)
   where
     mk s c = Check "schedules" s c lastTick [ "on" .= on, "nextRunAt" .= nextRun ]
 
--- | Channels can't be checked yet: a configured channel reads as not
--- checked, never as ready.
 channelsCheck :: Maybe Int -> Check
 channelsCheck = \case
   Nothing -> mk CheckUnknown "settings_unreadable" []
@@ -154,10 +128,6 @@ channelsCheck = \case
   where
     mk s c = Check "channels" s c Nothing
 
--- | The overall state and its reasons. @ok@ only when every check that
--- applies is ok; any @failed@ or @attention@ makes it @attention@; otherwise
--- a check not checked or unknown makes it @unknown@. Not-applicable checks
--- don't count.
 overallOf :: [Check] -> (Text, [Text])
 overallOf checks
   | not (null bad) = ("attention", map _check_code bad)
@@ -184,8 +154,6 @@ healthJson checks = object
       , "data" .= object (_check_data c)
       ]
 
--- | Read every source and build the checks. One source that throws doesn't
--- stop the others: its check reads as unknown.
 runHealthChecks :: HealthSources -> IO [Check]
 runHealthChecks src = do
   now <- _healthSources_now src
@@ -202,8 +170,6 @@ runHealthChecks src = do
 catchAny :: IO a -> (SomeException -> IO a) -> IO a
 catchAny = catch
 
--- | What a turn failure says about the provider: a provider failure is the
--- provider's last outcome; any other failure says nothing about it.
 providerOutcomeOf :: FailureCause -> UTCTime -> Maybe ProviderOutcome
 providerOutcomeOf cause at
   | isProviderCause = Just (ProviderFailedWith (causeWire cause) at)
@@ -220,13 +186,9 @@ providerOutcomeOf cause at
       CauseUnusableResponse -> True
       _ -> False
 
--- | The vault source: whether a handle is held, and whether the vault file
--- exists. It never calls the handle, so no check can read or decrypt the
--- vault or cause a hardware-key prompt.
 vaultHeld :: IORef (Maybe VaultHandle) -> FilePath -> IO (Bool, Bool)
 vaultHeld ref vaultFile = (,) . isJust <$> readIORef ref <*> doesFileExist vaultFile
 
--- | Sends the @health@ frame when the summary changes.
 data HealthNotifier = HealthNotifier
   { _healthNotifier_sources :: HealthSources
   , _healthNotifier_broker :: StreamBroker
@@ -236,8 +198,6 @@ data HealthNotifier = HealthNotifier
 newHealthNotifier :: HealthSources -> StreamBroker -> IO HealthNotifier
 newHealthNotifier src broker = HealthNotifier src broker <$> newTVarIO Nothing
 
--- | The summary frame: the overall state, how many checks need attention,
--- and the reasons. Codes and counts only.
 healthSummaryJson :: [Check] -> Value
 healthSummaryJson checks = object
   [ "type" .= ("health" :: Text)
@@ -248,8 +208,6 @@ healthSummaryJson checks = object
   where
     (overall, reasons) = overallOf checks
 
--- | Re-read the checks after something they depend on changed, and tell
--- every browser when the summary is different from the last one sent.
 announceHealthIfChanged :: HealthNotifier -> IO ()
 announceHealthIfChanged n = do
   frame <- healthSummaryJson <$> runHealthChecks (_healthNotifier_sources n)

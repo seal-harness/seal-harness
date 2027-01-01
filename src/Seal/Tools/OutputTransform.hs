@@ -1,8 +1,6 @@
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | The operator-configured transform chain applied to a logged tool output
--- before it is shown to the model.
 module Seal.Tools.OutputTransform
   ( Processor (..)
   , TransformConfig (..)

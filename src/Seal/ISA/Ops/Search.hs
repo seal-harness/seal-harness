@@ -1,10 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | SEARCH_FILES (Untrusted): search workspace files for a pattern. Runs
--- @rg -n -- <pattern> <path>@ via the 'UntrustedIO' capability (fixed
--- argv, no shell interpreter — the validated 'SearchPattern' newtype
--- guards against option injection). 'SafePath'-confined. Bounded result
--- count (operator-configured ceiling; the model can narrow via
--- @max_results@). This module never imports 'System.Process'.
 module Seal.ISA.Ops.Search
   ( searchFilesOp
   ) where
@@ -62,19 +56,12 @@ searchFilesOp _wsRoot policy maxResults selectable = UntrustedOpcode
             Left err -> pure (OpResult [TrpText (renderUntrustedErr err)] True
                               (object ["pattern" .= pat, "path" .= pth]))
             Right out -> do
-              -- The @[exit code: N]@ annotation is not a search result. Strip
-              -- it before counting lines: counting the raw text made a
-              -- no-match search report a result count of 2 (the empty line
-              -- plus the annotation).
               let tail' = trailingExitTail out
                   bodyOut = case T.stripSuffix tail' out of
                     Just b | not (T.null tail') -> b
                     _ -> out
                   ls = take limit (T.lines bodyOut)
                   code = exitCodeAt out
-                  -- rg: 0 = matches found, 1 = no matches, 2+ = a real error.
-                  -- On an error the text is rg's complaint, not matches, so
-                  -- the count is 0 either way.
                   failed = maybe False (>= 2) code
                   count = if failed then 0 else length ls
                   noMatches = count == 0 && code == Just 1

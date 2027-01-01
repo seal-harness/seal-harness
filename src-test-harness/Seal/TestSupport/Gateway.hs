@@ -1,18 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | A gateway you can actually talk to, assembled from the public surface.
---
--- An out-of-tree channel test suite cannot mirror 'ApiDeps' (35 fields) or
--- 'SendDeps' (37); this module owns that assembly. 'withTestGateway' builds
--- the deps, binds a real gateway on an ephemeral localhost port (HTTP + WS
--- on one port, as production does), and hands back the port, the service
--- token, the token-bearing manager, the scripted provider ref, the
--- turn-completion feed, a transcript reader and the temp 'SealPaths'.
---
--- Everything it resolves lives under the bracket's own
--- 'withSystemTempDirectory' tree: nothing touches @~/.seal/@, and no
--- machines.toml is written (an empty machine registry is what keeps the
--- ssh-mux CAF from being forced).
 module Seal.TestSupport.Gateway
   ( TestGateway (..)
   , TestGatewayOptions (..)
@@ -98,7 +85,6 @@ import Seal.Tools.Exec.Remote (mkFakeRemoteRunner)
 import Seal.Tools.Exec.Types (ExecError (ExecRemoteRequired))
 import Seal.Tools.Ssh.Agent (SshAgentEnv (..), mkFakeSshAgentHandle)
 
--- | What the facade hands back to the test.
 data TestGateway = TestGateway
   { tgPort         :: !Int
   , tgBaseUrl      :: !Text
@@ -112,21 +98,14 @@ data TestGateway = TestGateway
   , tgAwaitTurn    :: !(IO (Maybe (SessionId, Either Text ())))
   }
 
--- | How the test gateway runs untrusted opcodes.
 data TestUntrustedExec = TestExecLocal | TestExecDeny
   deriving stock (Eq, Show)
 
--- | The options record. Every field has a default.
 data TestGatewayOptions = TestGatewayOptions
   { tgoScript        :: ![CompletionResponse]
-    -- ^ the scripted provider's initial script (default [])
   , tgoUntrustedExec :: !TestUntrustedExec
-    -- ^ default 'TestExecLocal', which EXECUTES real untrusted opcodes in
-    -- the test process; 'TestExecDeny' runs none
   , tgoMaxTurns      :: !(Maybe Int)
-    -- ^ default Nothing; when 'Just' n, writes @max_turns = n@ into config.toml
   , tgoTurnTimeoutUs :: !Int
-    -- ^ default 10_000_000; bounds BOTH the @tgAwaitTurn@ wait and the bind wait
   }
 
 defaultTestGatewayOptions :: TestGatewayOptions
@@ -137,7 +116,6 @@ defaultTestGatewayOptions = TestGatewayOptions
   , tgoTurnTimeoutUs = 10 * 1000 * 1000
   }
 
--- | Stand up a gateway on an ephemeral localhost port and run @body@.
 withTestGateway :: TestGatewayOptions -> (TestGateway -> IO a) -> IO a
 withTestGateway opts body =
   withSystemTempDirectory "seal-test" $ \tmp ->
@@ -153,8 +131,6 @@ withTestGateway opts body =
       when hasMachines (fail "withTestGateway: machines.toml exists; the facade must not write one")
       let ss = setHost "127.0.0.1" $ setPort port $
                  setBeforeMainLoop (putMVar ready ()) defaultSettings
-      -- The serving thread is raced against the body: the body wins, so its
-      -- value survives; a server that dies instead fails the bind handshake.
       race (runSettingsSocket ss sock app)
            (timeout (tgoTurnTimeoutUs opts) (takeMVar ready) >>= \case
               Nothing -> fail "gateway did not bind"
@@ -163,7 +139,6 @@ withTestGateway opts body =
           Left () -> fail "gateway exited before the body finished"
           Right r -> pure r
 
--- | Write the temp tree into the five SealPaths directories.
 mkPaths :: FilePath -> IO SealPaths
 mkPaths tmp = do
   let home  = tmp </> "home"
@@ -181,7 +156,6 @@ mkPaths tmp = do
     , spCache  = cache
     }
 
--- | Build the whole gateway from the options. The port is already bound.
 buildGateway
   :: TestGatewayOptions -> SealPaths -> Int -> IO (Application, TestGateway)
 buildGateway opts paths port = do

@@ -42,13 +42,8 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
   describe "the analyze command must never become an opcode (tests 24, 39)" $ do
 
     it "no module outside the analysis subsystem imports Seal.Analyze* / Seal.Command.Analyze" $ do
-      -- The forbidden prefixes, matched as bare prefixes (finding 57) — not an
-      -- enumerated module list — so a new analysis module is covered the day
-      -- it is created.
-      -- (finding 129).
       paths <- allHaskellFiles
       let scanned = [ p | p <- paths, not (exemptFromScan p) ]
-      -- Non-vacuity (finding 128): the walk must actually have found modules.
       length scanned `shouldSatisfy` (> 200)
       hits <- mapM (\p -> do
         body <- readSrc p
@@ -73,10 +68,6 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
       let hits = [ p | (p, b) <- zip paths bodies
                      , any (`isInfixOf` b) ["OpName \"ANALYZE", "OpName \"PROFILE"] ]
       hits `shouldBe` []
-      -- Non-vacuity: the scan must be able to see opcode names at all, so a
-      -- typo in the needle cannot make this test pass by matching nothing.
-      -- 30 files carry OpName literals on a clean tree; the bound is set so a
-      -- typo in the needle, not real drift, is what fails here.
       let opNameFiles = [ () | b <- bodies, "OpName \"" `isInfixOf` b ]
       length opNameFiles `shouldSatisfy` (> 20)
 
@@ -90,7 +81,6 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
     it "every analysis module except Write imports no IO" $ do
       mapM_ (\p -> do
         body <- readSrc p
-        -- Non-vacuity: the file must have been read.
         length body `shouldSatisfy` (> 500)
         mapM_ (\m -> body `shouldNotSatisfy` isInfixOf m) ioImports) ioFreeModules
 
@@ -118,8 +108,6 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
     it "Seal.Analyze.Write is the module that holds the write primitives" $ do
       w <- readSrc "src/Seal/Analyze/Write.hs"
       length w `shouldSatisfy` (> 500)
-      -- The call-site set must be non-empty before we assert anything about it:
-      -- a grep matching nothing would satisfy "every matched path is safe".
       w `shouldSatisfy` isInfixOf "openBinaryTempFile"
       w `shouldSatisfy` isInfixOf "renameFile"
 
@@ -134,14 +122,10 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
       paths <- filter ("src/" `isPrefixOf`) <$> allHaskellFiles
       length paths `shouldSatisfy` (> 200)
       bodies <- mapM readSrc paths
-      -- A literal bound is `sanitizeField 512`, `sanitizeField 64` etc. The
-      -- named form is `sanitizeFieldNamed "prSource"`. The definition itself
-      -- (`sanitizeField bound =`) takes a parameter, not a literal.
       let offences = [ (p, l) | (p, b) <- zip paths bodies
                               , l <- nonCommentLines b
                               , hasLiteralBound l ]
       offences `shouldBe` []
-      -- Non-vacuity: the named form must be seen, or a broken filter passes.
       let named = [ l | b <- bodies, l <- nonCommentLines b
                       , "sanitizeFieldNamed" `isInfixOf` l ]
       named `shouldNotSatisfy` null
@@ -180,7 +164,6 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
       -- of csvNeutralise itself is fine, so look for a call inside the
       -- sanitizeField block.
       body <- sanitizeBody t
-      -- Non-vacuity: the block must have been found, and must be a real body.
       length body `shouldSatisfy` (> 100)
       body `shouldNotSatisfy` isInfixOf "csvNeutralise"
 
@@ -194,17 +177,10 @@ spec = describe "Capability scoping — analyze guards (design §8 tests 24-26, 
                               , l <- nonCommentLines b
                               , "seal profile" `isInfixOf` l ]
       offences `shouldBe` []
-      -- Non-vacuity: the same scan must see the new literal, so a broken
-      -- comment filter cannot pass by matching nothing.
       let anchors = [ p | (p, b) <- zip paths bodies
                         , any ("seal analyze" `isInfixOf`) (nonCommentLines b) ]
       anchors `shouldNotSatisfy` null
 
--- | The analysis modules (the IO-free set). 'Seal.Analyze.Context' joins
--- this list in the unit that creates it (WU-5). 'Seal.Agent.ContextUsage' and
--- 'Seal.Agent.ContextCompaction' are here because the design (finding 125)
--- makes the whitelisted edge @Seal.Analyze.* → Seal.Agent.Context*@ covered,
--- not transitive-only.
 ioFreeModules :: [FilePath]
 ioFreeModules =
   [ "src/Seal/Analyze/Types.hs"
@@ -215,10 +191,6 @@ ioFreeModules =
   , "src/Seal/Agent/ContextCompaction.hs"
   ]
 
--- | The analysis subsystem: the file paths whose contents the guard does not
--- scan for analysis imports (they *are* the analysis), plus the CLI wiring
--- that names the subcommand. Listed literally (finding 124) so that widening
--- the exemption is a deliberate edit here.
 analysisModules :: [FilePath]
 analysisModules =
   [ "src/Seal/Analyze/Types.hs"
@@ -232,27 +204,16 @@ analysisModules =
 commandModule :: FilePath
 commandModule = "src/Seal/Command/Analyze.hs"
 
--- | Paths excluded from the forbidden-import scan: the analysis subsystem
--- itself. Enumerated by path (finding 124), with the pre-rename spelling kept
--- for the duration of the move (finding 129).
 exemptFromScan :: FilePath -> Bool
 exemptFromScan p =
   ("src/Seal/Analyze/" `isPrefixOf` p)
     || p == commandModule
 
--- | The forbidden import prefixes for one scanned file.
---
--- Every scanned module may name neither analysis module. The CLI wiring
--- ('Seal.AppMain') is the one place allowed to name the command module — it
--- is what dispatches to it — but it may not reach into 'Seal.Analyze.*': a
--- gate that only exempted whole files would let the wiring import the pure
--- modules and stay silent.
 forbiddenFor :: FilePath -> [String]
 forbiddenFor p
   | p `elem` cliWiring = ["Seal.Analyze"]
   | otherwise = ["Seal.Analyze", "Seal.Command.Analyze"]
 
--- | The one non-analysis module allowed to name the command: the dispatcher.
 cliWiring :: [FilePath]
 cliWiring = ["src/Seal/AppMain.hs"]
 
@@ -275,20 +236,11 @@ ioImports =
   , "Unsafe.Coerce"
   ]
 
--- | Lines that are not comments (a trimmed line starting with @--@ is one).
 nonCommentLines :: String -> [String]
 nonCommentLines = filter (not . isComment) . lines
   where
     isComment l = "--" `isPrefixOf` dropWhile (`elem` (" \t" :: String)) l
 
--- | The text of the @sanitizeField@ definition: its type signature, its
--- definition line, and the indented continuation lines under it.
---
--- Fails loudly when the signature or the definition line is not found: a
--- silent empty result would make the "does not call csvNeutralise" assertion
--- pass vacuously. (It did: the previous version stopped at the definition
--- line, because that line also starts at column 0, so the block it returned
--- was empty.)
 sanitizeBody :: String -> IO String
 sanitizeBody src = case dropWhile (not . isInfixOf "sanitizeField ::") (lines src) of
   [] -> fail "guard: sanitizeField :: not found in src/Seal/Analyze/Types.hs"
@@ -301,7 +253,6 @@ sanitizeBody src = case dropWhile (not . isInfixOf "sanitizeField ::") (lines sr
       (c : _) -> c `elem` (" \t" :: String)
       []      -> False
 
--- | Does this line call @sanitizeField@ with a numeric literal?
 hasLiteralBound :: String -> Bool
 hasLiteralBound l = any (\i ->
     let rest = drop i l
@@ -311,12 +262,9 @@ hasLiteralBound l = any (\i ->
               []      -> False)
   [ j | (j, _) <- zip [0 ..] l, "sanitizeField " `isInfixOf` take 14 (drop j l) ]
 
--- | Every @.hs@ file under @src/@ and @exe/@, as package-root-relative paths.
 allHaskellFiles :: IO [FilePath]
 allHaskellFiles = concat <$> mapM haskellFiles ["src", "exe"]
 
--- | Every @.hs@ file under a directory, recursively, relative to the package
--- root.
 haskellFiles :: FilePath -> IO [FilePath]
 haskellFiles = go
   where
@@ -333,12 +281,6 @@ haskellFiles = go
           if isDir then go r'
             else pure [ r' | isFile, ".hs" `isSuffixOf` r' ]) entries
 
--- | Read a source file, or fail the test naming the path.
---
--- Never @""@ on error (finding 91): a guard built on a silent empty read
--- passes vacuously when the path is wrong. The read is forced, not lazy: the
--- suite reads 300-odd files in a mapM, and a lazy @readFile@ keeps one open
--- handle per file (the default FD limit is 256).
 readSrc :: FilePath -> IO String
 readSrc p = do
   let full = packageRoot </> p
@@ -351,12 +293,6 @@ readSrc p = do
       _ <- evaluate (length s)
       pure s
 
--- | The package root, resolved **once** and cached.
---
--- Resolving per call is not enough: other specs in the suite move the process
--- CWD (a temp-dir cleanup can leave it deleted), so a late guard would resolve
--- from the wrong place and pass vacuously. Capturing the root the first time
--- (from a healthy CWD) makes the guards independent of suite ordering.
 packageRoot :: FilePath
 packageRoot = unsafePerformIO findRoot
 {-# NOINLINE packageRoot #-}
@@ -375,7 +311,5 @@ findRoot = do
           let parent = takeDirectory dir
           if parent == dir then pure "." else walk parent
 
--- | Force the package-root resolution now, while the CWD is still healthy.
--- @Main.hs@ calls this before any spec body runs.
 prime :: IO ()
 prime = packageRoot `seq` pure ()

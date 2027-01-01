@@ -1,6 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.Telegram' — the Telegram chat-channel adapter.
 module Seal.Channels.Chat.TelegramAdapterSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -27,10 +26,6 @@ import Seal.Channels.Chat.Types
 import Seal.Gateway.Types.MessageSource (mkConversationId, mkUserId, UserId)
 import Seal.Gateway.Types.AllowList (AllowList (..))
 
--- | A transport with every field stubbed, so a test overrides only the one or
--- two it cares about. Also the single place this module writes the record's
--- full field list: adding a field means editing this construction instead of
--- every inline one.
 dummyTransport :: TelegramChatTransport
 dummyTransport = TelegramChatTransport
   { tctReceive = pure (Left "inbox empty")
@@ -45,8 +40,6 @@ dummyTransport = TelegramChatTransport
   , tctClose = pure ()
   }
 
--- | A metadata-only attachment with the given id: the shape the parser
--- produces for a Telegram photo (no name, no declared type).
 attachmentFor :: Text -> ReceivedAttachment
 attachmentFor fid = ReceivedAttachment
   { raId = fid
@@ -56,7 +49,6 @@ attachmentFor fid = ReceivedAttachment
   , raCaption = Nothing
   }
 
--- | A dummy received message for seeding the last-chat id in tests.
 dummyMsg :: ReceivedMessage
 dummyMsg = ReceivedMessage
   { rmConversationId = case mkConversationId "tg:test" of Right c -> c; Left _ -> error "bad cid"
@@ -69,9 +61,6 @@ dummyMsg = ReceivedMessage
   , rmAttachments = []
   }
 
--- | A received message from a chosen sender, replying to a chosen chat.
--- The sender is @from.id@ and the reply target is @chat.id@ — they differ in
--- a group chat, which is what makes an unauthorised retarget observable.
 mkMsg :: Maybe Text -> Text -> Text -> ReceivedMessage
 mkMsg sender chat body = ReceivedMessage
   { rmConversationId = case mkConversationId ("tg:" <> chat) of Right c -> c; Left _ -> error "bad cid"
@@ -84,8 +73,6 @@ mkMsg sender chat body = ReceivedMessage
   , rmAttachments = []
   }
 
--- | A button tap (@callback_query@) from a chosen sender. A tap can resolve
--- a pending confirmation gate, so it is the most consequential inbound path.
 mkCallback :: Text -> Text -> ReceivedMessage
 mkCallback sender chat = (mkMsg (Just sender) chat "deadbeef:0")
   { rmCallbackData = Just "deadbeef:0"
@@ -96,23 +83,16 @@ mkCallback sender chat = (mkMsg (Just sender) chat "deadbeef:0")
 uidOf :: Text -> UserId
 uidOf t = case mkUserId t of Right u -> u; Left _ -> error "bad uid"
 
--- | Run an action with a bound, defaulting to 'Nothing' on timeout.
--- 'ccReceive' blocks (polling while the reader is alive), so an assertion
--- that nothing is delivered needs a ceiling rather than a direct call.
 withTimeout :: Int -> IO (Maybe a) -> IO (Maybe a)
 withTimeout us act = fromMaybe Nothing <$> timeout us act
 
--- | Pop one scripted inbound message, or report an empty inbox. Used as a
--- 'tctReceive' body so a test can script exactly which updates arrive.
 nextScripted :: [ReceivedMessage] -> ([ReceivedMessage], Either Text ReceivedMessage)
 nextScripted [] = ([], Left "inbox empty")
 nextScripted (m : ms) = (ms, Right m)
 
--- | Wait briefly for the reader thread to process the seed message.
 waitForSeed :: IO ()
-waitForSeed = threadDelay 50000  -- 50ms
+waitForSeed = threadDelay 50000
 
--- | Test backoff: 1ms — keeps the retry test sub-second.
 testBackoff :: Int
 testBackoff = 1000
 
@@ -135,15 +115,11 @@ spec = do
         ccLabel ch `shouldBe` "telegram"
 
     it "opts into the single-edited-bubble style" $ do
-      -- One message per turn, edited in place. On Telegram an edit does not
-      -- notify, so this is what turns a 5-tool turn from ~6 pushes into one.
       (transport, _, _) <- mkMockTelegramChatTransport [dummyMsg]
       withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch ->
         ccProgressStyle ch `shouldBe` PsSingleBubble
 
     it "reports the configured chunk limit" $ do
-      -- Without this the single-bubble path cannot tell when its body has
-      -- outgrown one message, and keeps editing until the platform rejects it.
       (transport, _, _) <- mkMockTelegramChatTransport [dummyMsg]
       withTelegramChatChannel AllowAll 1234 testBackoff transport $ \ch ->
         ccChunkLimit ch `shouldBe` Just 1234
@@ -154,7 +130,6 @@ spec = do
       (transport, getCaptured, _) <- mkMockTelegramChatTransport [dummyMsg]
       withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
         waitForSeed
-        -- Seed the last chat id via a normal send first.
         _ <- ccSendWithId ch "seed"
         sent <- getCaptured
         sent `shouldSatisfy` const True
@@ -211,10 +186,6 @@ spec = do
                   _ -> pure (Left "inbox empty")
             }
       withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
-        -- ccReceive blocks until a message arrives or the reader dies.
-        -- With the fix, the reader retries after the transient error
-        -- and pushes dummyMsg to the inbox.  Without the fix, the reader
-        -- would set alive=False and ccReceive would return Nothing.
         mMsg <- ccReceive ch
         mMsg `shouldSatisfy` isJust
         case mMsg of
@@ -222,8 +193,6 @@ spec = do
           Nothing -> fail "expected a message after retry"
 
     it "does not die on repeated transient errors" $ do
-      -- Even after multiple consecutive errors, the reader should still
-      -- be alive and deliver a message once one becomes available.
       callCount <- newIORef (0 :: Int)
       let transport = dummyTransport
             { tctReceive = do
@@ -240,15 +209,10 @@ spec = do
           Just (InboundMessage _ body _ _ _) -> body `shouldBe` "init"
           Nothing -> fail "expected a message after repeated retries"
 
-  -- The inbound allow-list (issue #332). Before this, tccAllowList was
-  -- assigned in withTelegramChatChannel and never read: any party who could
-  -- message the bot was processed exactly like an allow-listed operator, and
-  -- one message permanently retargeted every reply into their own chat.
   describe "inbound allow-list enforcement" $ do
     let onlyAlice = AllowOnly (Set.fromList [uidOf "111"])
 
     it "rejects a message from a non-allow-listed sender" $ do
-      -- DoD 1: no InboundMessage reaches the consumer.
       (transport, _, _) <- mkMockTelegramChatTransport
         [mkMsg (Just "999") "stranger-chat" "let me in"]
       withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
@@ -256,7 +220,6 @@ spec = do
         mBounded `shouldBe` Nothing
 
     it "still accepts a message from an allow-listed sender" $ do
-      -- DoD 3: the operator's path is untouched.
       (transport, _, _) <- mkMockTelegramChatTransport
         [mkMsg (Just "111") "alice-chat" "hello"]
       withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
@@ -276,13 +239,11 @@ spec = do
       withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
         mFirst <- withTimeout 500000 (ccReceive ch)
         mFirst `shouldSatisfy` isJust
-        threadDelay 100000   -- let the stranger's message be processed
+        threadDelay 100000
         mChat <- ccLastChatId ch
         mChat `shouldBe` Just "alice-chat"
 
     it "rejects a button tap from a non-allow-listed sender" $ do
-      -- Default 4: a tap can resolve a pending confirmation gate, so it must
-      -- pass the same admission check as text.
       (transport, _, _) <- mkMockTelegramChatTransport
         [mkCallback "999" "stranger-chat"]
       withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
@@ -299,8 +260,6 @@ spec = do
           Nothing -> fail "an allow-listed sender's tap must be delivered"
 
     it "rejects when the transport reports no sender id" $ do
-      -- Constraint: fail closed. An unidentifiable sender is not an
-      -- allow-listed sender.
       (transport, _, _) <- mkMockTelegramChatTransport
         [mkMsg Nothing "alice-chat" "who am i"]
       withTelegramChatChannel onlyAlice 1000 testBackoff transport $ \ch -> do
@@ -317,15 +276,6 @@ spec = do
           Just (InboundMessage _ body _ _ _) -> body `shouldBe` "hi"
           Nothing -> fail "AllowAll must admit every sender"
 
-  -- The transport seam must be wired to the channel. This is DoD 7, and it
-  -- exists because PR #446 shipped the exact opposite for Signal: the
-  -- transport implemented sctGetAttachment but SignalChatChannel never
-  -- overrode ccFetchAttachment, so the class default answered every fetch
-  -- ("attachments are not supported on this channel") and nothing was ever
-  -- downloaded. Its tests all stubbed the LOOP seam and so never touched the
-  -- channel-to-transport wiring. This test enters at 'ChatChannel' for that
-  -- reason, and must be seen failing against the class default before the
-  -- instance exists.
   describe "attachment transport wiring (DoD 7)" $ do
     it "fetches through the transport, not the class default" $ do
       fetched <- newIORef ([] :: [Text])
@@ -335,18 +285,10 @@ spec = do
             }
       withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
         r <- ccFetchAttachment ch "alice-chat" (attachmentFor "fid-1")
-        -- The class default is 'Left "attachments are not supported on this
-        -- channel"'. Asserting 'Right' alone would pass for any override that
-        -- returned bytes; asserting the recorded id proves the transport was
-        -- consulted and that the attachment's id was what reached it.
         r `shouldBe` Right "BYTES"
         readIORef fetched `shouldReturn` ["fid-1"]
 
     it "addresses channel-authored lines to the explicit target, not the last chat" $ do
-      -- Seed a DIFFERENT chat first. An implementation that reads
-      -- tccLastChat sends to "alice-chat" and fails the exact-list assertion
-      -- below, which is what makes this a test of ccSendTo rather than of
-      -- ccSend.
       targets <- newIORef ([] :: [Text])
       recvOnce <- newIORef [mkMsg (Just "111") "alice-chat" "seed"]
       let transport = dummyTransport
@@ -361,16 +303,7 @@ spec = do
         ccSendTo ch "other-chat" "a refusal"
         readIORef targets `shouldReturn` ["other-chat"]
 
-  -- Inbound attachments: a photo or a document, with or without a caption.
-  -- Before this, the reader's empty-body guard dropped BOTH shapes: a
-  -- caption-less photo (no `text` field at all) and a captioned one (the
-  -- caption is in `message.caption`, a separate top-level field that
-  -- extractText never read). The captioned case was worse than Signal's,
-  -- where the caption at least arrived as the body.
   describe "inbound attachments — parsing" $ do
-    -- The JSON shape Telegram actually sends. A photo arrives as an Array of
-    -- PhotoSize: the same image at several resolutions, each with its own
-    -- file_id, and only some carrying file_size.
     let photoSize fid w h msize = A.object $
           [ "file_id" .= (fid :: Text)
           , "file_unique_id" .= (fid <> "-u" :: Text)
@@ -387,9 +320,6 @@ spec = do
           [ "update_id" .= (1 :: Int), "message" .= msgObject extra ]
 
     it "delivers a photo with NO caption instead of swallowing it" $ do
-      -- DoD 1. The guard drops any message whose body is empty; a
-      -- caption-less photo has no `text` AND no `caption`, so the body is ""
-      -- and the message used to vanish before admission.
       let u = update [ "photo" .= [ photoSize "small" 90 60 (Just 900)
                                   , photoSize "large" 1280 960 (Just 180000) ] ]
       case parseTelegramUpdate u of
@@ -400,8 +330,6 @@ spec = do
           map raId (rmAttachments rm) `shouldBe` ["large"]
 
     it "reads the caption as the body" $ do
-      -- DoD 4, and the half that Signal got for free: Telegram puts a photo's
-      -- caption in `message.caption`, not in `message.text`.
       let u = update [ "caption" .= ("look at this" :: Text)
                      , "photo" .= [photoSize "f2" 800 600 (Just 4000)] ]
       case parseTelegramUpdate u of
@@ -422,13 +350,10 @@ spec = do
           rmAttachments rm `shouldBe` []
 
     it "takes ONE photo size: the largest by pixel area, not first or last" $ do
-      -- Sending every size would put the same image in the model's context
-      -- four times. Pixel area is a property of the data; "the last element"
-      -- is an assumption about ordering the API does not make.
       let u = update [ "photo" .=
                      [ photoSize "w-small" 90 60 (Just 900)
-                     , photoSize "w-tall" 200 800 (Just 100000)   -- 160000 px^2
-                     , photoSize "w-last" 300 300 (Just 50000)    -- 90000 px^2
+                     , photoSize "w-tall" 200 800 (Just 100000)
+                     , photoSize "w-last" 300 300 (Just 50000)
                      ] ]
       case parseTelegramUpdate u of
         Left e -> expectationFailure ("expected a message, got " <> T.unpack e)
@@ -459,9 +384,6 @@ spec = do
           as -> expectationFailure ("expected exactly one attachment, got " <> show (length as))
 
     it "ignores a document with no file_id" $ do
-      -- It can never be fetched, and keeping it would make the count checks
-      -- see a file that cannot be delivered. The message still parses; it
-      -- simply carries nothing.
       let u = update [ "document" .= A.object
                          [ "file_name" .= ("notes.pdf" :: Text) ] ]
       case parseTelegramUpdate u of
@@ -469,8 +391,6 @@ spec = do
         Right rm -> rmAttachments rm `shouldBe` []
 
     it "handles a photo whose file_size is absent" $ do
-      -- PhotoSize.file_size is optional. Its absence must mean "fetch and
-      -- measure", not "refuse".
       let u = update [ "photo" .= [photoSize "no-size" 640 480 Nothing] ]
       case parseTelegramUpdate u of
         Left e -> expectationFailure ("expected a message, got " <> T.unpack e)
@@ -479,12 +399,6 @@ spec = do
           as -> expectationFailure ("expected one attachment, got " <> show (length as))
 
     it "delivers an animation's document as a plain attachment" $ do
-      -- Telegram documents that setting `animation` ALSO sets `document`, for
-      -- backward compatibility. This feature reads `document`, so such an
-      -- update arrives as an ordinary file — and that is all this asserts.
-      -- Nothing here is animation support: no branch, no classification, no
-      -- rendering. Animated media is out of scope; this test only pins that
-      -- the design's stated consequence is real.
       let u = update [ "animation" .= A.object [ "file_id" .= ("anim-1" :: Text) ]
                      , "document" .= A.object
                          [ "file_id" .= ("anim-doc-1" :: Text)
@@ -500,17 +414,12 @@ spec = do
         Left e -> expectationFailure ("expected a message, got " <> T.unpack e)
         Right rm -> map raId (rmAttachments rm) `shouldBe` ["p1", "d1"]
 
-  -- The guard the whole feature turns on, at the seam where it actually
-  -- decides: the reader. Parsing produces the attachment (asserted above);
-  -- this asserts the reader stops discarding an attachment-bearing message.
   describe "inbound attachments — delivery through the reader" $ do
     let photoNoCaption =
           (mkMsg (Just "111") "alice-chat" "")
             { rmAttachments = [attachmentFor "fid-photo"] }
 
     it "delivers a caption-less photo instead of dropping it" $ do
-      -- DoD 1. Before the guard change this message never reached the inbox:
-      -- the reader required a non-empty body.
       (transport, _, _) <- mkMockTelegramChatTransport [photoNoCaption]
       withTelegramChatChannel AllowAll 1000 testBackoff transport $ \ch -> do
         mMsg <- withTimeout 500000 (ccReceive ch)
@@ -541,8 +450,6 @@ spec = do
           Nothing -> fail "expected the message to be delivered"
 
     it "applies the same guard to an attachment from a non-allow-listed sender" $ do
-      -- No admission bypass: the attachment does not get a message past the
-      -- allow-list that a text message would not.
       (transport, _, _) <- mkMockTelegramChatTransport
         [(mkMsg (Just "999") "stranger-chat" "")
            { rmAttachments = [attachmentFor "fid-photo"] }]
@@ -551,10 +458,6 @@ spec = do
         mBounded <- withTimeout 300000 (ccReceive ch)
         mBounded `shouldBe` Nothing
 
-  -- DoD 2: a non-allow-listed sender's bytes never leave api.telegram.org.
-  -- Asserting "no inbox entry" alone would not show that; the mock records
-  -- every file_id the fetch was asked for, so absence of a fetch is an
-  -- assertion rather than a claim.
   describe "inbound attachments — allow-list precedes the fetch" $ do
     it "does not fetch an attachment from a non-allow-listed sender" $ do
       fetched <- newIORef ([] :: [Text])

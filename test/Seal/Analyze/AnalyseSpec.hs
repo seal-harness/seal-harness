@@ -1,15 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
--- | Tests for 'Seal.Analyze.Types' and 'Seal.Analyze.Analyse'.
---
--- The classification table is asserted one branch at a time, and the two bugs
--- that measurement found in earlier drafts are pinned as their own tests:
---
---   * the turn-boundary rule — classifying by the from-event attributed
---     531 371 s of operator idle time to tool time;
---   * the approval-wait rule — a human at an approval prompt was reported as
---     the opcode running. There are **0** approval entries in the real corpus,
---     so this is covered synthetically and nowhere else.
 module Seal.Analyze.AnalyseSpec (spec) where
 
 import Data.Char (GeneralCategory (..), generalCategory)
@@ -38,12 +28,10 @@ import Seal.Analyze.Render
   , renderCsvText, renderReport )
 import Seal.Providers.Class (StopReason (..))
 import Seal.TestHelpers.SourceTree qualified as SourceTree
-import Seal.TestHelpers.Arbitrary ()  -- Arbitrary Text instance
+import Seal.TestHelpers.Arbitrary ()
 import Seal.Transcript.Entries
   ( EntryKind (..), EntryRecord (..), emptyEnvelopeDelta )
 
--- | True for a character the sanitiser must keep: no newline, and no Cc, Cf,
--- Zl or Zp (design §8).
 clean :: Char -> Bool
 clean c = c /= '\n' && c /= '\r'
   && generalCategory c `notElem`
@@ -55,8 +43,6 @@ t0 = UTCTime (read "2026-12-06") 0
 at :: Int -> UTCTime
 at n = addUTCTime (fromIntegral n) t0
 
--- | A minimal entry. Only the fields 'classify' and 'analyseSource' read are
--- set by callers; everything else is a neutral default.
 mk :: EntryKind -> Int -> EntryRecord
 mk k n = EntryRecord
   { erId = ""
@@ -72,7 +58,6 @@ mk k n = EntryRecord
   , erMeta = Map.empty
   }
 
--- | A request that opens a turn (carries an envelope).
 turnStart :: Int -> EntryRecord
 turnStart n = (mk EKRequest n) { erEnvelope = Just delta }
   where delta = emptyEnvelopeDelta
@@ -94,12 +79,9 @@ harnessApproval n op = (mk EKHarness n)
       , ("approval", A.object ["scope" .= ("once" :: Text)])
       ] }
 
--- | A line mentioning @encode@ other than the transcript decoder's
--- @TE.encodeUtf8@: how a ContentBlock would reach a row.
 bareEncode :: String -> Bool
 bareEncode l = "encode" `isInfixOf` l && not ("encodeUtf8" `isInfixOf` l)
 
--- | A minimal ReportInput for a set of rows over one source.
 mkReportInput :: [ProfileRow] -> ReportInput
 mkReportInput rows = ReportInput
   { riSources = [ SourceSummary
@@ -189,7 +171,6 @@ spec = describe "Seal.Analyze" $ do
     it "every ProfileRow Text field names a declared bound (source grep)" $ do
       root <- SourceTree.sourceRootFor "Seal.Analyze.Analyse"
       t <- readFile (root </> "src/Seal/Analyze/Types.hs")
-      -- Non-vacuity: the file must have been read.
       length t `shouldSatisfy` (> 1000)
       let fields = [ "prSource", "prSessionId", "prParent", "prOpcode", "prProgram"
                    , "prRepo", "prMachine", "prModel", "prStop"
@@ -197,8 +178,6 @@ spec = describe "Seal.Analyze" $ do
                    , "ssPath", "ssSessionId", "ssParent", "ssProvider"
                    , "ssModel", "ssChannel" ]
       mapM_ (\f -> t `shouldSatisfy` isInfixOf ("\"" <> f <> "\"")) fields
-      -- No field falls through to the default for a declared one: every one of
-      -- the list above must have its own case, not the `_ -> 32` fallthrough.
       let declared = [ l | l <- lines t, "->" `isInfixOf` l, "\"pr" `isInfixOf` l ]
       length declared `shouldSatisfy` (>= 9)
 
@@ -224,8 +203,6 @@ spec = describe "Seal.Analyze" $ do
 
     it "a marker in every block kind and in exec input never leaks" $ do
       let marker = "MARKERUNIQUE9f3a"
-          -- One harness entry per exec opcode carrying a marker-rich input,
-          -- plus a SETUP_REPO url and a machine, all containing the marker.
           entries =
             [ (harnessOp 0 "BIN_EXEC")
                 { erMeta = Map.fromList
@@ -248,7 +225,6 @@ spec = describe "Seal.Analyze" $ do
           shown = T.pack (show rows)
           report = renderReport (mkReportInput rows)
           csvOut = renderCsvText (mkReportInput rows)
-      -- Non-vacuity: some row exists and the program column carries the token.
       rows `shouldNotSatisfy` null
       shown `shouldNotSatisfy` T.isInfixOf marker
       report `shouldNotSatisfy` T.isInfixOf marker
@@ -546,19 +522,17 @@ spec = describe "Seal.Analyze" $ do
                     , ("input", A.object ["url" .= longUrl]) ] }
           rows = analyseSource (src [e, turnStart 1, response 2 StopEnd])
           repos = map prRepo rows
-      -- the row after the SETUP_REPO interval carries the normalised repo
       last repos `shouldBe` Just ("host/" <> T.replicate 251 "a")
       T.length (fromMaybe "" (last repos)) `shouldBe` 256
-      -- no userinfo in any row
       map (T.isInfixOf "pw" . fromMaybe "") repos `shouldBe` [False, False]
 
     it "a model that is not a model id is blanked (finding 54)" $ do
       let s1 = (src [turnStart 0, response 1 StopEnd]) { srcModel = Just "not a model" }
           rows = analyseSource s1
-      map prModel rows `shouldBe` [Nothing]  -- 1 row: request->response
+      map prModel rows `shouldBe` [Nothing]
 
     it "marks an absent model outcome as ok — 44 075 responses have none" $ do
-      let r = response 1 StopEnd           -- no meta at all
+      let r = response 1 StopEnd
           rows = analyseSource (src [turnStart 0, r])
       case rows of
         (row : _) -> prOk row `shouldBe` True

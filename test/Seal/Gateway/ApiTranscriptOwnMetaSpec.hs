@@ -1,9 +1,5 @@
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE OverloadedStrings #-}
--- The regression tests for reading a session's OWN metadata when reconstructing
--- its transcript, and for reading a sub-agent's transcript where it actually
--- lives. Each case gives the requested session a model distinct from the
--- focused session's, which is what the bug confused.
 module Seal.Gateway.ApiTranscriptOwnMetaSpec (spec) where
 
 import Control.Exception (IOException, catch)
@@ -46,8 +42,6 @@ spec = describe "the transcript reader resolves the session it was asked for" $ 
       (status, body) <- runAppBody (apiApp deps)
         (testRequest methodGet ["api", "sessions", sidTxt, "transcript"])
       status `shouldBe` 200
-      -- The focused session (fakeMeta) is "llama3". Before the fix this read
-      -- reported "llama3" for every session, whatever the session said.
       responseModels body `shouldBe` ["session-model"]
 
   it "falls back to the focused session's model when the session has none of its own" $
@@ -55,8 +49,6 @@ spec = describe "the transcript reader resolves the session it was asked for" $ 
       let paths = fakePaths { spState = stateDir }
           sidTxt = "20260702-090000-002"
           sid = sidOf sidTxt
-      -- No session.json: there is nothing else to go on, so the previous
-      -- fallback is kept. Only a session that records its own model changes.
       writeConversation (sessionDir paths sid)
         [ msg User "hi there", msg Assistant "hello back" ]
       deps <- mkDepsFor paths
@@ -71,9 +63,6 @@ spec = describe "the transcript reader resolves the session it was asked for" $ 
           parent   = sidOf "20260702-090000-003"
           child    = sidOf "20260702-090000-004"
           childDir = agentSessionDir paths parent child
-      -- A child lives under its parent, never at sessions/<child>. Before this
-      -- change every path was derived from the session id, so a child's read
-      -- looked in a directory that does not exist and returned [].
       seedSession childDir child "child-model"
         [ msg User "child task", msg Assistant "child result" ]
       deps <- mkDepsFor paths
@@ -83,12 +72,6 @@ spec = describe "the transcript reader resolves the session it was asked for" $ 
       length (entries body) `shouldBe` 2
       responseModels body `shouldBe` ["child-model"]
 
-  -- The part cache keys a slice on the transcript's size, so a transcript that
-  -- grew re-reads. For a CHILD the size used to be summed from sessions/<sid>,
-  -- where none of its files are, so every size read 0: the key never changed
-  -- and a grown child transcript kept serving the slice it had already read.
-  -- The unit test for 'cachedPart' cannot see this — it passes whatever sizes
-  -- the caller computes — so the check has to be at the route.
   it "re-reads a child's tool-result slice after its transcript grows" $
     withSystemTempDirectory "seal-ownmeta-cache" $ \stateDir -> do
       let paths    = fakePaths { spState = stateDir }
@@ -106,8 +89,6 @@ spec = describe "the transcript reader resolves the session it was asked for" $ 
               , encode' (Message User
                   [CbToolResult (ToolCallId "call_0") [TrpText toolText] False]) <> "\n"
               ]
-            -- Rebuild the index for each write, or the reader keeps the old
-            -- line count and the fixture fails for the wrong reason.
             ignoreMissing (removeFile idxPath)
             _ <- buildIndex convPath idxPath
             pure ()
@@ -123,7 +104,6 @@ spec = describe "the transcript reader resolves the session it was asked for" $ 
       (firstStatus, firstBody) <- slice
       firstStatus `shouldBe` 200
       sliceTextOf firstBody `shouldBe` "FIRST"
-      -- Grow it. Same (session, entry, block, part); different text.
       writeChild "SECOND-AND-LONGER"
       (secondStatus, secondBody) <- slice
       secondStatus `shouldBe` 200
@@ -134,8 +114,6 @@ spec = describe "the transcript reader resolves the session it was asked for" $ 
 
     msg r t = Message r [CbText t]
 
-    -- One conversation line, newline-terminated. Hoisted out of
-    -- 'writeConversation' so the part-cache test below writes the same shape.
     encode' m = BL.fromStrict (encodeConvLine (ConvLine m)) <> "\n"
 
     ignoreMissing act = act `catch` \(_ :: IOException) -> pure ()
@@ -171,7 +149,6 @@ spec = describe "the transcript reader resolves the session it was asked for" $ 
 
     entries body = fromMaybe [] (A.decode body :: Maybe [A.Value])
 
-    -- The model named by each response-direction entry.
     responseModels body =
       [ m
       | A.Object o <- entries body

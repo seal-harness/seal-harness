@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | W-A2 compile-fail fixture: an opcode body typed 'UIO OpResult' that
--- calls 'liftIO'\/'ask'\/'throwM' fails to compile (no 'MonadIO'\/
--- 'MonadReader'\/'MonadThrow' instance). Mirrors the
--- 'CapabilityScopingFailSpec' pattern (build-source-string +
--- 'assertCompileFail').
 module Seal.ISA.Ops.UIOUnrestrictedFailSpec (spec) where
 
 import Test.Hspec

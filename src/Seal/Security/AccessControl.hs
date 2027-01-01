@@ -1,15 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The pure pieces of access-control configuration: coordinates, credential
--- (de)serialisation, and how many credentials can actually authenticate here.
---
--- The origin and rpId are resolved **once, at boot**, never from a request
--- header: a request-derived origin would make the WebAuthn origin check
--- vacuous, because whoever can rebind a hostname to the port controls both
--- sides of the comparison (design §3).
---
--- Deciding whether the gateway may start, and in which mode, lives in
--- "Seal.Config.BootPlan" — one function for the whole §10 table, so there is no
--- second copy of "what does an absent mode mean" to drift from it.
 module Seal.Security.AccessControl
   ( resolveCoordinates
   , canonicalOriginFor
@@ -46,15 +35,9 @@ import Seal.Security.WebAuthn (normalizeOrigin)
 import Seal.Security.WebAuthn.Types
   ( AccessMode (..), CosePublicKey (..), Credential (..) )
 
--- | Resolve @origin@ and @rp_id@ for an already-decided mode.
---
--- Split out of 'resolveAccessControl' so the boot plan can resolve the pair
--- without also deciding the mode and decoding credentials: those two now live
--- in 'Seal.Config.BootPlan.bootPlan', and having a second copy here is how the
--- two would drift apart.
 resolveCoordinates
-  :: Text                       -- ^ bind host
-  -> Int                        -- ^ bind port
+  :: Text
+  -> Int
   -> Maybe AccessControlFileConfig
   -> AccessMode
   -> Either Text (Maybe Text, Maybe Text)
@@ -78,15 +61,6 @@ resolveOrigin bindHost bindPort wildcard mOrigin mode = case mOrigin of
              \address and access control is not \"none\""
     | otherwise -> Right (Just (canonicalOriginFor bindHost bindPort))
 
--- | @http:\/\/localhost:\<port\>@ for a loopback bind, @http:\/\/\<host\>:\<port\>@
--- otherwise.
---
--- Loopback canonicalises to the literal @localhost@ because that is the name
--- every browser treats as a secure context, it is the value the gateway's
--- default origin already uses, and it makes the banner URL and the verified
--- origin the same string. @127.0.0.1@ is deliberately not used: rpIds match by
--- domain suffix, so mixing the two spellings yields credentials that silently
--- fail depending on which URL the operator typed.
 canonicalOriginFor :: Text -> Int -> Text
 canonicalOriginFor bindHost bindPort
   | isLoopbackHost bindHost = "http://localhost:" <> tshow bindPort
@@ -114,11 +88,6 @@ resolveRpId mOrigin mRpId = do
     Just rp | isIpLiteral rp -> Left (ipRpIdMessage rp)
     _ -> Right resolved
 
--- | An IPv4 or IPv6 literal, which can never be an RP ID.
---
--- WebAuthn requires the relying-party id to be a valid domain string, and
--- browsers reject an IP origin with @SecurityError@ before any ceremony runs.
--- Catching it here turns a baffling in-browser failure into a boot refusal.
 isIpLiteral :: Text -> Bool
 isIpLiteral raw =
   let h = T.toLower (T.dropWhile (== '[') (T.dropWhileEnd (== ']') raw))
@@ -158,11 +127,6 @@ resolveRpIdUnchecked mOrigin mRpId = case (mOrigin, mRpId) of
   where
     hostOf = originHostOf
 
--- | The host of an absolute @scheme://host[:port]@ URL, lower-cased.
---
--- Shared with the certificate code, which has to put the origin's name in the
--- SAN list: a certificate that omits it makes every WebAuthn ceremony fail
--- with a message about origins rather than about certificates.
 originHostOf :: Text -> Maybe Text
 originHostOf o = case T.breakOn "://" o of
   (_, rest) | T.null rest -> Nothing
@@ -180,36 +144,14 @@ splitHostPort' authority =
       | T.all isDigit port -> (T.dropEnd 1 withColon, Just port)
       | otherwise -> (authority, Nothing)
 
--- ---------------------------------------------------------------------------
--- Credential availability
--- ---------------------------------------------------------------------------
-
--- | What the enrolled credentials can actually do on /this/ boot.
---
--- Three values, not a boolean, because the three states call for three
--- different responses and conflating them is the bug this type removes:
--- "some credential differs" never clears, so it mints a grant on every boot
--- and never stops.
 data CredentialAvailability
   = NoCredentials
     -- ^ Nothing enrolled: the bootstrap state. A CLI-minted grant is the only
     -- authority (design §5 invariant 3).
   | UnusableOnly
-    -- ^ Credentials exist, but none was created for this rpId — the operator
-    -- changed @origin@/@rp_id@, or the gateway is reached under a different
-    -- name. This is @rp_mismatch@. A CLI-minted grant is the only authority:
-    -- deliberately not the loopback window, since this is the state an
-    -- attacker who can change @origin@/@rp_id@ would aim to create (§7.2).
   | Usable
-    -- ^ At least one credential can authenticate here.
   deriving stock (Eq, Show)
 
--- | Classify a credential map against the boot-resolved rpId.
---
--- A 'Nothing' rpId means no origin could be resolved (a wildcard bind with no
--- explicit @origin@), so there is no name to call a credential unusable — every
--- credential counts as usable, which is also what the last-usable-credential
--- deletion guard relies on (design §9.4).
 credentialAvailability :: Maybe Text -> Map Text Credential -> CredentialAvailability
 credentialAvailability _        creds | Map.null creds = NoCredentials
 credentialAvailability Nothing  _                      = Usable
@@ -217,23 +159,9 @@ credentialAvailability (Just rp) creds
   | any ((== rp) . credRpId) (Map.elems creds) = Usable
   | otherwise                                  = UnusableOnly
 
--- | @rp_mismatch@: every enrolled credential was created for a different rpId,
--- so none of them can authenticate here.
---
--- Derived, never stored. The stored-boolean version used the quantifier "some
--- credential differs", which is vacuous on an empty store and permanently true
--- once the operator changes @origin@ — so it never cleared, and every boot
--- minted another grant (design §1.6). Deriving it from the map makes "stale"
--- unrepresentable: there is nothing to forget to update.
 rpMismatch :: Maybe Text -> Map Text Credential -> Bool
 rpMismatch rpId creds = credentialAvailability rpId creds == UnusableOnly
 
--- ---------------------------------------------------------------------------
--- Credential (de)serialisation
--- ---------------------------------------------------------------------------
-
--- | Decode one @[access_control.credentials.\<id\>]@ table. The map key is the
--- base64url credential id.
 credentialFromFile :: (Text, CredentialFileConfig) -> Either Text (Text, Credential)
 credentialFromFile (rawId, cfc) = do
   rawIdBytes <- case B64Url.decodeUnpadded (TE.encodeUtf8 rawId) of
@@ -264,7 +192,6 @@ credentialFromFile (rawId, cfc) = do
   where
     bad = "credential \"" <> rawId <> "\": "
 
--- | The inverse, for the writer.
 credentialToFile :: Credential -> CredentialFileConfig
 credentialToFile cred = CredentialFileConfig
   { cfcPublicKey = TE.decodeUtf8 (B64Url.encodeUnpadded (unCose (credPublicKey cred)))
@@ -277,22 +204,9 @@ credentialToFile cred = CredentialFileConfig
   where
     unCose (CosePublicKey b) = b
 
--- | Longest accepted label.
---
--- The audit log caps a rendered label at the same length
--- ("Seal.Gateway.Audit.auditLine"), so a stored label always fits there whole.
 credentialLabelMaxLength :: Int
 credentialLabelMaxLength = 64
 
--- | Normalise and validate an operator-chosen credential label.
---
--- The label is display-only — it never takes part in authentication — but it is
--- stored in @credentials.toml@, rendered in the web UI, and echoed into the
--- audit log, so it is normalised once here rather than at each of those three
--- readers: trimmed, non-empty, bounded, and free of control characters (which
--- would corrupt both a list row and a log line). Uniqueness is deliberately
--- not required: two devices may honestly be called the same thing, and the
--- credential id still tells them apart.
 mkCredentialLabel :: Text -> Either Text Text
 mkCredentialLabel raw
   | T.null label = Left "the label must not be empty"
@@ -303,10 +217,6 @@ mkCredentialLabel raw
   where
     label = T.strip raw
     isControl c = c < ' ' || c == '\DEL'
-
--- ---------------------------------------------------------------------------
--- Small helpers
--- ---------------------------------------------------------------------------
 
 isLoopbackHost :: Text -> Bool
 isLoopbackHost h = T.toLower h `elem` ["127.0.0.1", "::1", "localhost"]

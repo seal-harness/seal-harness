@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.Route.route' — the pure Layer-1 routing
--- for chat channels. Mirrors the existing 'Seal.Routing.Route' test cases
--- to verify behavioral parity.
 module Seal.Channels.Chat.RouteSpec (spec) where
 
 import Control.Monad (when)
@@ -15,17 +12,14 @@ import Seal.Channels.Chat.Route
   )
 import Seal.Gateway.Types.Tab (TabIndex, tabIndexFromText)
 
--- | Helper: make a 'TabIndex' from a char, crashing on invalid (test-only).
 mkIdxC :: Char -> TabIndex
 mkIdxC c = case tabIndexFromText (T.singleton c) of
   Right i -> i
   Left e  -> error ("test mkIdxC: " <> show e)
 
--- | Helper: make a 'TabIndex' from a digit 0-9 (test-only).
 mkIdxD :: Int -> TabIndex
 mkIdxD n = mkIdxC (toEnum (fromEnum '0' + n))
 
--- | Helper: make a 'TabIndex' from a tab id token (test-only).
 mkIdxFrom :: T.Text -> TabIndex
 mkIdxFrom t = case tabIndexFromText t of
   Right i -> i
@@ -168,7 +162,6 @@ spec = do
     it "returns Nothing for /3 (not /tab focus)" $
       parseTabFocus "/3" `shouldBe` Nothing
 
--- | A helper that asserts a value is NOT equal to another.
 shouldNotBe :: (Show a, Eq a) => a -> a -> IO ()
 shouldNotBe actual unexpected =
   when (actual == unexpected) $

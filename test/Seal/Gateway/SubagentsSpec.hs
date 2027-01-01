@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The descendant walk behind @GET /api/sessions/:id/subagents@.
---
--- The interesting cases are the ones a naive implementation gets wrong: a
--- GRANDCHILD (which a one-level scan misses), a nested parent (whose own
--- directory is not @sessions\/\<sid\>@), a corrupt @agent.json@ (which must cost
--- one row, not the response), and a transcript that is gone (which must still
--- be listed).
 module Seal.Gateway.SubagentsSpec (spec, routeSpec) where
 
 import Data.Aeson qualified as A
@@ -58,7 +51,6 @@ spec = describe "Seal.Gateway.Subagents.subagentRows" $ do
       srRunEndedAt r `shouldBe` Nothing
 
   it "lists a grandchild under the child that started it" $
-    -- The case a one-level scan misses.
     withSystemTempDirectory "seal-subagents" $ \tmp -> do
       let paths = mkPaths tmp
       _ <- seedChild paths parent child
@@ -72,8 +64,6 @@ spec = describe "Seal.Gateway.Subagents.subagentRows" $ do
       (rows !! 1) `shouldSatisfy` \r -> srRunParent r == child
 
   it "finds a nested parent's children, whose own dir is not sessions/<sid>" $
-    -- A nested parent lives under an ancestor's agents/ tree. Composing its
-    -- path from the session id would look in sessions/<sid> and find nothing.
     withSystemTempDirectory "seal-subagents" $ \tmp -> do
       let paths = mkPaths tmp
       _ <- seedChild paths grandparent parent
@@ -117,14 +107,12 @@ spec = describe "Seal.Gateway.Subagents.subagentRows" $ do
       bad <- seedChildDir paths parent (sidOf "20260101-000000-00d")
       writeFile (bad </> "agent.json") "{not json"
       rows <- subagentRows paths parent
-      -- The good row survives; the corrupt one costs one row, not the request.
       map srRunAgent rows `shouldBe` ["good"]
       (d, bad) `shouldSatisfy` uncurry (/=)
 
   it "does not walk past the depth cap" $
     withSystemTempDirectory "seal-subagents" $ \tmp -> do
       let paths = mkPaths tmp
-          -- A chain one deeper than the cap allows.
           s1 = sidOf "20260101-000000-101"
           s2 = sidOf "20260101-000000-102"
           s3 = sidOf "20260101-000000-103"
@@ -140,15 +128,12 @@ spec = describe "Seal.Gateway.Subagents.subagentRows" $ do
   it "truncates at the count cap" $
     withSystemTempDirectory "seal-subagents" $ \tmp -> do
       let paths = mkPaths tmp
-      -- One more than the cap, so the cap is what stops it.
       mapM_ (\i -> do
         let c = sidOf (pad i)
         _ <- seedChild paths parent c (rec parent c ("agent" <> T.pack (show i)) AgentDone 1 t1)
         pure ()) [1 .. subagentCountCap + 1]
       listing <- subagentListing paths parent
       length (slRows listing) `shouldBe` subagentCountCap
-      -- A truncated list must SAY it is truncated, or a missing agent looks
-      -- like one that never ran.
       slTruncated listing `shouldBe` True
 
   it "does not report truncation when the whole tree fits" $
@@ -158,12 +143,8 @@ spec = describe "Seal.Gateway.Subagents.subagentRows" $ do
       listing <- subagentListing paths parent
       slTruncated listing `shouldBe` False
 
--- | The route, driven through 'apiApp' — the same path the UI uses. Needs no
--- shared state dir: every case builds its own tree.
 routeSpec :: Spec
 routeSpec = describe "GET /api/sessions/:id/subagents" $ do
-  -- Each case gets its own tree: the route reads the filesystem, so a shared
-  -- dir would let one case see another's children.
   it "404s for a session with no session.json" $
     withSystemTempDirectory "seal-subagents-api" $ \tmp -> do
       let paths = mkPaths tmp
@@ -236,15 +217,11 @@ routeSpec = describe "GET /api/sessions/:id/subagents" $ do
         status `shouldBe` 404
 
     it "refuses when the run recorded no goal, rather than re-running it empty" $
-      -- The load-bearing case. A record from before goal capture has nothing to
-      -- re-run WITH; starting one with an empty task would be a button that
-      -- lies about what it did.
       withSystemTempDirectory "seal-subagents-again" $ \tmp -> do
         let paths = mkPaths tmp
             sid = sidOf "20260101-000000-923"
             kid = sidOf "20260101-000000-924"
         seedTopSession paths sid
-        -- Explicitly a record with no goal.
         _ <- seedChild paths sid kid
                (recNoGoal sid kid "old-run" AgentFailed 1 t1)
         deps <- mkDepsFor paths
@@ -261,8 +238,6 @@ routeSpec = describe "GET /api/sessions/:id/subagents" $ do
 
   describe "POST /api/sessions/:id/subagents/:child/stop" $ do
     it "404s for a child that is not under this session" $
-      -- The parent/child check is what makes the breadcrumb honest: without
-      -- it, any child id could be stopped through any parent's path.
       withSystemTempDirectory "seal-subagents-stop" $ \tmp -> do
         let paths = mkPaths tmp
             mine = sidOf "20260101-000000-910"
@@ -278,7 +253,6 @@ routeSpec = describe "GET /api/sessions/:id/subagents" $ do
         status `shouldBe` 404
 
     it "stops a settled child as a no-op success" $
-      -- The operator asked for a state the world is already in.
       withSystemTempDirectory "seal-subagents-stop" $ \tmp -> do
         let paths = mkPaths tmp
             sid = sidOf "20260101-000000-913"
@@ -304,8 +278,6 @@ routeSpec = describe "GET /api/sessions/:id/subagents" $ do
         (status, _) <- runAppBody (apiApp deps)
           (testRequest methodPost
             ["api", "sessions", sessionIdText sid, "subagents", "not a session id", "stop"])
-        -- 400, not 404: the id is malformed, which is a bad request rather
-        -- than a missing resource. (It never reaches the parent/child check.)
         status `shouldBe` 400
 
   it "says whether the list was truncated" $ do
@@ -316,8 +288,6 @@ routeSpec = describe "GET /api/sessions/:id/subagents" $ do
       deps <- mkDepsFor paths
       (_, body) <- runAppBody (apiApp deps)
         (testRequest methodGet ["api", "sessions", sessionIdText sid, "subagents"])
-      -- Present and false for a tree that fits: the client must be able to
-      -- trust the absence of agents it cannot see.
       (A.decode body :: Maybe A.Value) `shouldSatisfy` \case
         Just (A.Object o) -> KeyMap.lookup "truncated" o == Just (A.Bool False)
         _                 -> False
@@ -331,10 +301,6 @@ routeSpec = describe "GET /api/sessions/:id/subagents" $ do
       Just (A.String t) -> Just t
       _                 -> Nothing
     lookupText _ _ = Nothing
-
--- ---------------------------------------------------------------------------
--- Shared fixtures
--- ---------------------------------------------------------------------------
 
 mkPaths :: FilePath -> SealPaths
 mkPaths root = SealPaths root (root </> "config") (root </> "state")
@@ -378,13 +344,11 @@ rec p c agent st depth started = AgentRecord
   , arNotify        = Nothing
   }
 
--- | A record with no goal, as one written before goal capture would be.
 recNoGoal :: SessionId -> SessionId -> T.Text -> AgentState -> Int -> UTCTime
           -> AgentRecord
 recNoGoal p c agent st depth started =
   (rec p c agent st depth started) { arGoal = Nothing, arContext = Nothing }
 
--- | Seed a child directory with an agent.json and a conversation file.
 seedChild :: SealPaths -> SessionId
           -> SessionId -> AgentRecord -> IO FilePath
 seedChild paths p c r = do
@@ -401,11 +365,6 @@ seedChildDir paths p c = do
   createDirectoryIfMissing True d
   pure d
 
--- | Where a parent's directory is, for the fixture. Resolved the same way
--- production does, so seeding a grandchild under a nested parent exercises the
--- real path rather than a re-implemented one. 'locateSession' accepts only a
--- directory that holds a session, so the fixture gives each one a conversation
--- file.
 parentDir :: SealPaths -> SessionId -> IO FilePath
 parentDir paths p = do
   let top = rootDir paths </> T.unpack (sessionIdText p)
@@ -416,7 +375,6 @@ parentDir paths p = do
     Located d -> d
     _         -> top
 
--- | A top-level session with a session.json, for the route tests.
 seedTopSession :: SealPaths -> SessionId -> IO ()
 seedTopSession paths sid = do
   let d = rootDir paths </> T.unpack (sessionIdText sid)

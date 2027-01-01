@@ -29,21 +29,18 @@ spec = describe "Seal.Harness.Id" $ do
       forAll genUuidText $ \t ->
         parseHarnessId t === Right (HarnessId t)
 
--- | A generator for valid UUID v4 text (8-4-4-4-12 hex, lowercase).
 genUuidText :: Gen Text
 genUuidText = do
   a <- vectorOf 8 (elements "0123456789abcdef")
   b <- vectorOf 4 (elements "0123456789abcdef")
-  c <- vectorOf 4 (elements "45")           -- version nibble = 4
-  d <- vectorOf 4 (elements "89ab")          -- variant high bits = 10
+  c <- vectorOf 4 (elements "45")
+  d <- vectorOf 4 (elements "89ab")
   e <- vectorOf 12 (elements "0123456789abcdef")
   pure (T.pack (intercalate "-" [a,b,c,d,e]))
   where
     intercalate _ []      = []
     intercalate sep (x:xs) = x <> concatMap (sep <>) xs
 
--- | Compare by the underlying text (exposed for the distinctness test).
--- Reuses the IsString instance via the constructor.
 distinct :: [HarnessId] -> [HarnessId]
 distinct = go []
   where
@@ -51,7 +48,3 @@ distinct = go []
     go seen (x:xs)
       | x `elem` seen = go seen xs
       | otherwise     = go (x:seen) xs
-
--- Make HarnessId constructible from Text in tests via the public
--- constructor (re-exported). The property above uses the HarnessId
--- constructor directly; it's exported by the module.

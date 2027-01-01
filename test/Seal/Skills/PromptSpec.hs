@@ -50,7 +50,6 @@ spec = describe "Seal.Skills.Prompt" $ do
             ]
       T.isInfixOf "## core" block `shouldBe` True
       T.isInfixOf "## ops" block `shouldBe` True
-      -- core group has alpha + gamma; ops has beta.
       T.isInfixOf "- alpha: a desc" block `shouldBe` True
       T.isInfixOf "- gamma: g desc" block `shouldBe` True
       T.isInfixOf "- beta: b desc" block `shouldBe` True
@@ -64,8 +63,6 @@ spec = describe "Seal.Skills.Prompt" $ do
       T.isInfixOf "## design" block `shouldBe` True
       T.isInfixOf "- dummy-test: core dummy" block `shouldBe` True
       T.isInfixOf "- dummy-test: design dummy" block `shouldBe` True
-      -- The FQ id (core/dummy-test) should NOT appear in the entry line —
-      -- the group is already the header.
       T.isInfixOf "- core/dummy-test:" block `shouldBe` False
       T.isInfixOf "- design/dummy-test:" block `shouldBe` False
 
@@ -79,14 +76,11 @@ spec = describe "Seal.Skills.Prompt" $ do
       T.isInfixOf "- blank: (no description)" block `shouldBe` True
 
     it "truncates a block that exceeds the budget" $ do
-      -- Build a skill with a huge body... but the catalog only carries id
-      -- + description, so make many skills with long descriptions to
-      -- exceed the budget.
       let longDesc = T.replicate 256 "x"
           skills = [ mkSkill (T.pack ("s" <> show n)) longDesc "b" (Just "g")
                    | n <- [1 .. 200 :: Int] ]
           block = availableSkillsBlock skills
-      T.length block `shouldSatisfy` (<= availableSkillsBudget + 200) -- truncation marker slack
+      T.length block `shouldSatisfy` (<= availableSkillsBudget + 200)
       T.isInfixOf "truncated" block `shouldBe` True
 
   describe "injectAvailableSkills" $ do

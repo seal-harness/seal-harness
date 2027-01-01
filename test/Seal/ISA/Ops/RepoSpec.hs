@@ -42,23 +42,10 @@ import Seal.Tools.Exec.UntrustedIO qualified as UIORec
 import Seal.Tools.Ssh.Agent
   ( SshAgentEnv (..), mkFakeSshAgentHandle )
 
--- | The process CWD captured at module load (before any test runs). This is
--- always a valid directory (the project root or the test runner's CWD).
--- Restored after each test that changes the CWD, so a CWD-deletion by a
--- prior test's 'withSystemTempDirectory' cleanup doesn't break subsequent
--- tests that call 'getCurrentDirectory' (e.g. 'git add' in the
--- channelCallDispatcher test).
 savedCwd :: FilePath
 savedCwd = unsafePerformIO getCurrentDirectory
 {-# NOINLINE savedCwd #-}
 
--- | Run an action with the process CWD set to a stable directory ("/"),
--- then restore the saved CWD afterward. This prevents
--- 'getCurrentDirectory: does not exist' errors when cloneRepoIO's internal
--- process creation runs after a prior test's 'withSystemTempDirectory'
--- cleanup deleted the CWD. The restore uses 'setCurrentDirectory' (not
--- 'withCurrentDirectory') to avoid calling 'getCurrentDirectory' (which
--- would fail if the CWD is already gone).
 withStableCwd :: IO a -> IO a
 withStableCwd action = do
   setCurrentDirectory "/"
@@ -66,11 +53,6 @@ withStableCwd action = do
   setCurrentDirectory savedCwd
   pure result
 
--- | Build a test 'CloneDeps' with a fake (empty) vault runtime, an empty
--- repo registry (so @lookupRepoByUrl@ falls through to bare-URL clone —
--- these tests clone public @file://@ repos with no credential), a fake
--- ssh-agent (no real process), and the compile-time pinned GitHub host
--- keys. The @keyfilesDir@ is per-test (a temp dir).
 mkTestCloneDeps :: FilePath -> IO CloneDeps
 mkTestCloneDeps keyfilesDir = do
   createDirectoryIfMissing True keyfilesDir
@@ -88,20 +70,6 @@ mkTestCloneDeps keyfilesDir = do
     , cdIsRemote = False
     }
 
--- ---------------------------------------------------------------------------
--- WU-2 fixtures: a multi-branch repo, a clone workspace, a recording
--- 'UntrustedIO', and total wrappers around the validated constructors
--- ---------------------------------------------------------------------------
-
--- | Create a bare repo containing:
---
---   * @main@ — @README.md@ = @\"main-content\"@
---   * @dev@  — @main@ plus @dev.txt@ = @\"dev-content\"@
---   * tag @v1@ on @main@
---
--- Every branch + the tag are pushed, so a shallow single-branch clone can
--- later switch to any of them (the switch fetches the ref explicitly).
--- Returns the bare repo path (usable as @file:\/\/\<path\>@).
 mkRepoWithBranches :: FilePath -> IO FilePath
 mkRepoWithBranches srcDir = do
   let bare = srcDir </> "repo.git"
@@ -126,83 +94,57 @@ mkRepoWithBranches srcDir = do
     callProcess "git" ["remote", "add", "origin", bare]
     callProcess "git" ["push", "origin", "--all"]
     callProcess "git" ["push", "origin", "--tags"]
-  -- Pin the bare repo's default branch. `git init --bare` points HEAD at
-  -- whatever `init.defaultBranch` says (commonly `master` on CI), so a
-  -- branch-less clone of a repo that only has `main`/`dev` would warn
-  -- "remote HEAD refers to nonexistent ref" and leave an EMPTY working
-  -- tree with no HEAD — every later `rev-parse`/`branch` in these tests
-  -- then exits 128. Locally `init.defaultBranch=main` masked this; CI
-  -- caught it. `symbolic-ref` works on every git version we support.
   callProcess "git" ["-C", bare, "symbolic-ref", "HEAD", "refs/heads/main"]
   pure bare
 
--- | Run a body with a fresh bare repo (the CWD pinned to a stable dir — see
--- 'withStableCwd').
 withBareRepo :: (FilePath -> IO a) -> IO a
 withBareRepo k =
   withStableCwd $ withSystemTempDirectory "seal-repo-src" $ \srcDir -> do
     bare <- mkRepoWithBranches srcDir
     k bare
 
--- | Run a body with a fresh clone workspace: the workspace dir, the test
--- 'CloneDeps', and a local 'UntrustedIO' scoped to it.
 withCloneWorkspace :: (FilePath -> CloneDeps -> UntrustedIO -> IO a) -> IO a
 withCloneWorkspace k = withSystemTempDirectory "seal-repo-wd" $ \wd -> do
   deps <- mkTestCloneDeps (wd </> "keys")
   k wd deps (mkLocalUntrustedIO (WorkspaceRoot wd))
 
--- | The branch @git@ has checked out — the literal @HEAD@ when detached.
 headBranch :: FilePath -> IO String
 headBranch dir =
   T.unpack . T.strip . T.pack
     <$> readProcess "git" ["-C", dir, "rev-parse", "--abbrev-ref", "HEAD"] ""
 
--- | Run a body with a validated 'BranchName' built from a literal fixture
--- name. The fixture names are known-valid, so a validation failure is a
--- test bug: report it as a failure rather than crashing.
 withBranchName :: Text -> (BranchName -> IO ()) -> IO ()
 withBranchName name k = case mkBranchName name of
   Right b -> k b
   Left err ->
     expectationFailure ("test fixture: invalid branch " <> show name <> ": " <> T.unpack err)
 
--- | The text an opcode run produced (the first result part).
 resultText :: OpResult -> Text
 resultText res = case orParts res of
   (TrpText t : _) -> t
   _               -> ""
 
--- | One field of the opcode's recorded (transcript) payload.
 recordedField :: Text -> OpResult -> Maybe Text
 recordedField k res = parseMaybe (withObject "recorded" (.: fromText k)) (orRecorded res)
 
--- | Build the SETUP_REPO opcode with throwaway deps (only its authorize +
--- schema surfaces are exercised here).
 withSetupRepoOp :: AutonomyLevel -> (Opcode -> IO a) -> IO a
 withSetupRepoOp autonomy k =
   withSystemTempDirectory "seal-setuprepospec" $ \d -> do
     deps <- mkTestCloneDeps (d </> "keys")
     k (setupRepoOp deps autonomy [])
 
--- | A recorded shell call: which 'UntrustedIO' arm ran, the env extras it
--- carried, and the command text.
 data RecordedExec = RecordedExec
   { reArm    :: Text
   , reExtras :: [(String, String)]
   , reCmd    :: Text
   } deriving stock (Eq, Show)
 
--- | Canned answers for the hermetic credentialed-switch test. Order
--- matters: the idempotency probe command carries BOTH @remote.origin.url@
--- and a @rev-parse@ (it emits two lines), so it is matched first.
 fakeSwitchAnswer :: Text -> Text
 fakeSwitchAnswer cmd
   | "remote.origin.url" `T.isInfixOf` cmd = "https://github.com/o/r.git\nmain\n"
   | "rev-parse --abbrev-ref HEAD" `T.isInfixOf` cmd = "dev\n"
   | otherwise = ""
 
--- | A recording 'UntrustedIO': every shell call is captured as
--- (arm, env extras, command text) and answered by 'fakeSwitchAnswer'.
 recordingUio :: IORef [RecordedExec] -> UntrustedIO
 recordingUio seen = mkRemoteUntrustedIOStub
   { UIORec.uioShellExec = \_sink cmd _mCwd -> record "shell" [] cmd
@@ -216,8 +158,6 @@ recordingUio seen = mkRemoteUntrustedIOStub
       modifyIORef' seen (++ [RecordedExec arm extras txt])
       pure (Right (fakeSwitchAnswer txt))
 
--- | A PAT repo whose URL matches 'fakeSwitchAnswer''s probe response, so
--- the switch path finds it registered + credential-resolvable.
 patRepoFixture :: Either Text SourceRepo
 patRepoFixture = do
   rid <- mkRepoId "r"
@@ -230,9 +170,6 @@ patRepoFixture = do
     , srKeyfilePath = Nothing
     }
 
--- | A deploy-key repo whose URL matches 'fakeSwitchAnswer''s probe
--- response. Its credential is a 'CredDeployKey' (no raw token), so the
--- switch must use the agent-forwarding executor arm.
 deployKeyRepoFixture :: Either Text SourceRepo
 deployKeyRepoFixture = do
   rid <- mkRepoId "r"
@@ -245,7 +182,6 @@ deployKeyRepoFixture = do
     , srKeyfilePath = Nothing
     }
 
--- | A 'RepoRegistryHandle' seeded with a fixed list (in-memory).
 registryWith :: [SourceRepo] -> RepoRegistryHandle
 registryWith repos = RepoRegistryHandle
   { rrhList = pure (Right repos)
@@ -349,26 +285,15 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
       normalizeRepoUrl "https://github.com/foo/bar/" `shouldBe` "github.com/foo/bar"
 
     it "preserves a port in the host" $
-      -- ssh://host:2222/foo/bar → after scheme strip "host:2222/foo/bar";
-      -- the first ':' comes before any '/', so it's treated as SCP-style
-      -- host:path → "host/2222/foo/bar". This is a known approximation
-      -- (ports are rare in practice for clone URLs); the test pins the
-      -- current behavior so a future change is intentional.
       normalizeRepoUrl "ssh://host:2222/foo/bar" `shouldBe` "host/2222/foo/bar"
 
   describe "cloneRepoIO" $ do
-    -- A real end-to-end clone against a local bare repo, run through the
-    -- same UntrustedIO capability the opcode uses. cloneRepoIO takes a
-    -- raw URL (no validation), so file:// works here even though the
-    -- opcode/endpoint layer would reject it.
     it "clones a local bare repo into <workdir>/<name> (shallow)" $
       withStableCwd $ withSystemTempDirectory "seal-repo-src" $ \srcDir -> do
-        -- Build a bare repo with one commit under srcDir/repo.git.
         let bare = srcDir </> "repo.git"
         createDirectoryIfMissing True bare
         withCurrentDirectory bare $ do
           callProcess "git" ["init", "--bare"]
-        -- Make a working clone, add a file, commit, push to the bare repo.
         let work = srcDir </> "work"
         createDirectoryIfMissing True work
         withCurrentDirectory work $ do
@@ -380,7 +305,6 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
           callProcess "git" ["commit", "-m", "init"]
           callProcess "git" ["remote", "add", "origin", bare]
           callProcess "git" ["push", "origin", "HEAD"]
-        -- Now cloneRepoIO into a fresh workdir.
         withSystemTempDirectory "seal-repo-wd" $ \wd -> do
           deps <- mkTestCloneDeps (wd </> "keys")
           let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
@@ -412,21 +336,14 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
           deps <- mkTestCloneDeps (wd </> "keys")
           let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
               fileUrl = T.pack ("file://" <> bare)
-          _ <- cloneRepoIO deps uio fileUrl Nothing          -- first clone
-          res2 <- cloneRepoIO deps uio fileUrl Nothing       -- second → no-op
+          _ <- cloneRepoIO deps uio fileUrl Nothing
+          res2 <- cloneRepoIO deps uio fileUrl Nothing
           case res2 of
             CloneNoop name -> name `shouldBe` "repo"
             other -> expectationFailure ("expected CloneNoop, got " <> show other)
 
     it "is a no-op when re-cloned via a URL that normalizes to the same repo (trailing .git vs no .git)" $
       withStableCwd $ withSystemTempDirectory "seal-repo-scheme" $ \srcDir -> do
-        -- The same bare repo reached via "file://.../repo.git" and
-        -- "file://.../repo.git" (with vs without trailing .git) must be
-        -- a no-op, proving normalizeRepoUrl is consulted (without it,
-        -- the exact-string compare would also pass here — but this test
-        -- guards the no-op path end-to-end). The cross-scheme (git@ vs
-        -- https) equivalence is covered by the normalizeRepoUrl unit
-        -- tests above.
         let bare = srcDir </> "repo.git"
         createDirectoryIfMissing True bare
         withCurrentDirectory bare $ callProcess "git" ["init", "--bare"]
@@ -445,10 +362,6 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
           deps <- mkTestCloneDeps (wd </> "keys")
           let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
               urlWithGit = T.pack ("file://" <> bare)
-              -- Same path without the trailing .git on the *bare dir*
-              -- would be a different path; instead exercise the
-              -- normalization via a trailing slash, which
-              -- normalizeRepoUrl strips.
               urlWithSlash = T.pack ("file://" <> bare <> "/")
           _ <- cloneRepoIO deps uio urlWithGit Nothing
           res2 <- cloneRepoIO deps uio urlWithSlash Nothing
@@ -458,8 +371,6 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
 
     it "reports a conflict when a different repo occupies the path" $
       withStableCwd $ withSystemTempDirectory "seal-repo-conflict" $ \srcDir -> do
-        -- Two distinct bare repos, BOTH named repo.git (in different
-        -- parent dirs) so they sanitize to the same target dir "repo".
         let parentA = srcDir </> "a"
             parentB = srcDir </> "b"
             bareA = parentA </> "repo.git"
@@ -469,7 +380,6 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
                   createDirectoryIfMissing True (p </> "repo.git")
                   withCurrentDirectory (p </> "repo.git") (callProcess "git" ["init", "--bare"]))
               [parentA, parentB]
-        -- Populate bareA via a working clone.
         let work = srcDir </> "work"
         createDirectoryIfMissing True work
         withCurrentDirectory work $ do
@@ -486,8 +396,7 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
           let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
               urlA = T.pack ("file://" <> bareA)
               urlB = T.pack ("file://" <> bareB)
-          _ <- cloneRepoIO deps uio urlA Nothing   -- clone A into <wd>/repo
-          -- Now clone B, which also sanitizes to "repo" → conflict.
+          _ <- cloneRepoIO deps uio urlA Nothing
           resB <- cloneRepoIO deps uio urlB Nothing
           case resB of
             CloneConflict _name existing -> existing `shouldBe` urlA
@@ -497,15 +406,10 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
       withSystemTempDirectory "seal-repo-fail" $ \wd -> do
         deps <- mkTestCloneDeps (wd </> "keys")
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
-            -- A URL that parses but points at nothing cloneable: an
-            -- SCP-style URL to a nonexistent host. git will fail with
-            -- "Could not read from remote repository" (exit 128), which
-            -- uioShellExec returns as Right (stderr text). cloneRepoIO
-            -- must detect the missing <repo>/.git and report failure.
             badUrl = "git@nonexistent-host.invalid:foo/bar.git"
         res <- cloneRepoIO deps uio badUrl Nothing
         case res of
-          CloneFailed _ -> pure ()   -- expected
+          CloneFailed _ -> pure ()
           other -> expectationFailure
             ("expected CloneFailed, got " <> show other
              <> " — cloneRepoIO must verify the clone landed, since uioShellExec returns Right on non-zero exit")
@@ -514,16 +418,10 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
     it "is a no-op (does not throw) when codegraph is not installed" $
       withSystemTempDirectory "seal-codegraph-noinstall" $ \wd -> do
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
-        -- tryCodegraphInit should complete without throwing, whether or
-        -- not codegraph is installed. The function is best-effort.
         tryCodegraphInit uio "some-repo" Nothing
 
     it "creates a .codegraph directory when codegraph IS installed" $
       withSystemTempDirectory "seal-codegraph-install" $ \wd -> do
-        -- Check if codegraph is available; skip if not. uioShellExec
-        -- returns Right even on non-zero exit (it surfaces stderr as
-        -- Right text with an [exit code: N] annotation), so we check
-        -- the output for a non-zero exit code to detect absence.
         let uio = mkLocalUntrustedIO (WorkspaceRoot wd)
         let checkCmd = case mkShellCommand "command -v codegraph" of Right c -> c; Left _ -> error "bad cmd"
         checkRes <- UIORec.uioShellExec uio Nothing checkCmd Nothing
@@ -532,7 +430,6 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
           Right out
             | "[exit code: " `T.isInfixOf` out -> pendingWith "codegraph not installed — skipping"
             | otherwise -> do
-            -- Create a fake repo dir with a source file.
             createDirectoryIfMissing True (wd </> "test-repo")
             writeFile (wd </> "test-repo" </> "main.py") "def foo(): pass\n"
             tryCodegraphInit uio "test-repo" Nothing
@@ -632,10 +529,6 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
       renderCloneResult url mBranch (CloneSwitched "bar" "dev")
         `shouldBe` "Repo already exists — switched to branch dev (bar)."
 
-    -- The branch named by 'CloneSwitched' comes from the CONSTRUCTOR, not
-    -- from the @mBranch@ parameter: pass 'Nothing' here so a switch still
-    -- names the branch it moved to (the caller may not have a requested
-    -- branch to hand in, e.g. when re-rendering a recorded result).
     it "renders a switch even when no branch was passed in" $
       renderCloneResult url Nothing (CloneSwitched "bar" "dev")
         `shouldBe` "Repo already exists — switched to branch dev (bar)."
@@ -751,8 +644,6 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
         let fileUrl = T.pack ("file://" <> bare)
             repoDir = wd </> "repo"
         cloneRepoIO deps uio fileUrl Nothing `shouldReturn` CloneCloned "repo"
-        -- A branch that exists ONLY locally: the fetch arm would fail on it
-        -- (no such ref on the remote), so a success proves the checkout arm.
         callProcess "git" ["-C", repoDir, "branch", "local-b"]
         withBranchName "local-b" $ \b -> do
           cloneRepoIO deps uio fileUrl (Just b)
@@ -846,9 +737,6 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
     it "clones the requested branch, names it, and records status cloned" $
       withBareRepo $ \bare -> withCloneWorkspace $ \wd deps uio ->
         withBranchName "dev" $ \dev -> do
-          -- file:// is rejected by the opcode's URL validation, so the
-          -- clone runs through the run seam directly; the URL/branch
-          -- parsing in front of it is covered by parseSetupRepoInput.
           let fileUrl = T.pack ("file://" <> bare)
           res <- runUIOWithEnv (mkTestUIOEnv uio deps)
                    (runSetupRepo deps fileUrl (Just dev) (object []))
@@ -872,21 +760,6 @@ spec = describe "Seal.ISA.Ops.Repo" $ do
           recordedField "status" res2 `shouldBe` Just "switched"
           resultText res2 `shouldSatisfy` T.isInfixOf "switched to branch dev"
 
--- ---------------------------------------------------------------------------
--- WU-13: SETUP_REPO takes its CloneDeps from the ENV, not the constructor
--- ---------------------------------------------------------------------------
---
--- Design §6.2.2. `setupRepoOp` is built ONCE with a `CloneDeps` baked in, and
--- `dispatch` routes a call by swapping `uieCloneDeps` in the per-call env. For
--- every other opcode that swap is what selects the transport; for THIS one it
--- was inert, because `run` closed over the constructor's value. A call routed
--- to machine B would clone over A's transport — silently, since the clone
--- still succeeds.
---
--- The probe is a POISONED constructor `CloneDeps`: its fields are `error`
--- thunks. A correct run seam reads the env's deps and never touches them. A
--- regression that closes over the constructor dies on the thunk, with a message
--- that names the bug. No SSH fixture needed, and it fails for the right reason.
 spec13 :: Spec
 spec13 = describe "WU-13 SETUP_REPO reads CloneDeps from the environment" $ do
 
@@ -894,17 +767,12 @@ spec13 = describe "WU-13 SETUP_REPO reads CloneDeps from the environment" $ do
     withBareRepo $ \bare -> withCloneWorkspace $ \wd envDeps uio -> do
       let fileUrl = T.pack ("file://" <> bare)
           poisoned = poisonedCloneDeps
-      -- The constructor carries poisoned deps; the env carries working ones.
       res <- runUIOWithEnv (mkTestUIOEnv uio envDeps)
                (runSetupRepo poisoned fileUrl Nothing (object []))
-      -- Reaching here at all means the constructor's thunks were not forced.
       orIsError res `shouldBe` False
       doesDirectoryExist (wd </> "repo") `shouldReturn` True
 
   it "an opcode built with poisoned deps still clones via the env" $
-    -- Same property through the OPCODE (not just the run seam), which is the
-    -- shape a real dispatch produces: `setupRepoOp` was built at registry time
-    -- with the session's deps, and the call arrived with a different env.
     withBareRepo $ \bare -> withCloneWorkspace $ \wd envDeps uio -> do
       let fileUrl = T.pack ("file://" <> bare)
           op = setupRepoOp poisonedCloneDeps Full []
@@ -916,8 +784,6 @@ spec13 = describe "WU-13 SETUP_REPO reads CloneDeps from the environment" $ do
       let _ = res
       doesDirectoryExist (wd </> "repo") `shouldReturn` False
 
--- | A 'CloneDeps' whose fields all explode. Any code path that closes over the
--- constructor's value instead of reading the env forces one of these.
 poisonedCloneDeps :: CloneDeps
 poisonedCloneDeps = CloneDeps
   { cdVault           = error "WU-13: constructor CloneDeps used (cdVault)"

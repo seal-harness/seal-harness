@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The I/O half of readiness, exercised entirely against **local loopback
--- listeners**. No external network, no real Ollama daemon, no real PATH lookup,
--- no real clock and no wall-clock sleeps: every seam in 'ProbesConfig' is
--- overridden per test.
 module Seal.Providers.OllamaReadinessProbeSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -49,9 +45,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
 
   describe "the wire (24: the listener observes a keyless request)" $ do
 
-    -- This is the test that actually observes manager-level header injection:
-    -- a pure header-construction check cannot see what a manager's
-    -- managerModifyRequest adds.
     it "sends no Authorization header to the daemon" $
       withListener okTags $ \port seen -> do
         r <- probeAgainst 2_000_000 port
@@ -60,11 +53,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         length reqs `shouldBe` 1
         mapM_ assertNoAuth reqs
 
-    -- 25a, the REAL control: construct the factory over a manager that stamps a
-    -- sentinel header, and prove the header ARRIVES. This is the half that
-    -- would have caught the original bug class (a probe built on the wrong
-    -- manager), and it is what makes 25b's source assertion a regression guard
-    -- rather than the only evidence.
     it "25a: honours the manager it is given (a sentinel header arrives)" $
       withListener okTags $ \port seen -> do
         mgr <- newManager defaultManagerSettings
@@ -78,8 +66,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         lookup "x-seal-sentinel" hdrs `shouldBe` Just "abc123"
 
     it "25a(ii): a manager that stamps Authorization IS observed by the listener" $
-      -- The negative control for the pair above: proves the listener would
-      -- catch a token-stamping manager, so "no Authorization" is meaningful.
       withListener okTags $ \port seen -> do
         mgr <- newManager defaultManagerSettings
           { managerModifyRequest = \req -> pure
@@ -98,10 +84,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
 
   describe "the short timeout (6b: a liveness requirement)" $ do
 
-    -- Each (name, url) holds its own slot, with a global ceiling of
-    -- maxConcurrentProbes. A probe that never returns would hold ITS slot
-    -- forever and starve that instance's later refreshes — a worse failure
-    -- than the bug being fixed.
     it "returns RdUnknown well under 5 s when the daemon never answers" $
       withListener neverAnswers $ \port _ -> do
         start <- getCurrentTime
@@ -113,8 +95,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
 
     it "releases the single-flight slot, so a later refresh still runs" $
       withListener hangsOnce $ \port seen -> do
-        -- The first probe times out against the hanging listener; if the slot
-        -- leaked, every later refresh would be a silent no-op forever.
         probes <- probesFor port 200_000 0
         _ <- oprRefresh probes
         waitForCount seen 1
@@ -160,7 +140,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         probes <- probesWithClock port clock
         _ <- oprRefresh probes
         waitForCount seen 1
-        -- Advance the injected clock 31 s: the entry is now stale.
         modifyIORef' clock (+ 31)
         _ <- oprReadiness probes "ollama"
         waitForCount seen 2
@@ -174,7 +153,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         oprRefresh probes
         end <- getCurrentTime
         let elapsed = diffUTCTime start end
-        -- The probe itself takes 300 ms; returning must be far quicker.
         realToFrac elapsed `shouldSatisfy` (< (0.1 :: Double))
 
   describe "single-flight (28, 29: atomic, per-(name,url) slots, normalised key)" $ do
@@ -190,9 +168,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
 
     it "29. two spellings differing only by a trailing slash share one cache entry" $
       withListener okTags $ \port seen -> do
-        -- Probe with the trailing-slash spelling, then read with the bare
-        -- spelling: the normalised key means the cached value is reused, so
-        -- the two spellings issue exactly one probe between them.
         urls <- newIORef [urlFor port <> "/"]
         probes <- probesReadingFrom urls 2_000_000 30_000_000
         _ <- oprRefresh probes
@@ -211,7 +186,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         probes <- probesReadingFrom urls 2_000_000 30_000_000
         _ <- oprRefresh probes
         waitForCount seenA 1
-        -- Edit the config's base_url, as an operator would.
         writeIORef urls [urlFor portB]
         _ <- oprRefresh probes
         waitForCount seenB 1
@@ -225,16 +199,11 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         _ <- oprRefresh probes
         waitForCount seenA 1
         waitForReadiness probes (RdReady 1)
-        -- Within the TTL, the address changes: the old answer is no answer,
-        -- so the read asks the new address before it replies.
         writeIORef urls [urlFor portB]
         oprReadiness probes "ollama" `shouldReturn` RdUnknown
         nB <- length <$> readIORef seenB
         nB `shouldBe` 1
 
-  -- WU3: readiness is per NAMED INSTANCE. The cache is keyed by name (with
-  -- the URL beside it), the in-flight slots are per (name,url), and the whole
-  -- seam is gated on the instance's KIND before any URL lookup.
   describe "per-instance readiness (design tests 12-13d) — WU3" $ do
 
     it "12: two instances at two addresses get two answers; the kind gate blocks a non-Ollama name" $
@@ -242,8 +211,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         withListener okTags $ \portG seenG -> do
           cfgRef <- newIORef (twoInstances portA portB (Just portG))
           probes <- mkOllamaProbes =<< probeCfgFor cfgRef 2_000_000 30_000_000
-          -- A generic openai-compatible instance at a REAL listening address:
-          -- the gate must answer RdPending and never probe it.
           r0 <- oprReadiness probes "generic-one"
           r0 `shouldBe` RdPending
           -- A refresh tick must not probe it either: the gate is on the KIND,
@@ -254,7 +221,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
           r1 `shouldBe` RdPending
           n0 <- length <$> readIORef seenG
           n0 `shouldBe` 0
-          -- The two Ollama instances get their own answers from their own URLs.
           waitForNamed probes "inst-a" (RdReady 1)
           waitForNamed probes "inst-b" RdUnknown
           a <- oprReadiness probes "inst-a"
@@ -269,9 +235,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
           probes <- mkOllamaProbes =<< probeCfgFor cfgRef 2_000_000 30_000_000
           oprRefresh probes
           waitForNamed probes "inst-a" (RdReady 1)
-          -- Edit inst-a's address to a listener that has seen NOTHING. The
-          -- read that follows must answer for B (RdUnknown), synchronously,
-          -- and B must see exactly one request.
           modifyIORef' cfgRef (setUrl "inst-a" (urlFor portB))
           r <- oprReadiness probes "inst-a"
           r `shouldBe` RdUnknown
@@ -282,10 +245,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
       withTwoListeners slowTags slowTags $ \portA portB seenA seenB -> do
         cfgRef <- newIORef (twoInstances portA portB Nothing)
         probes <- mkOllamaProbes =<< probeCfgFor cfgRef 5_000_000 30_000_000
-        -- ONE refresh tick, and NO read afterwards (a read would kick a
-        -- retry and hide the refusal). Both listeners must see their request:
-        -- under a single global slot one of the two forked probes is refused
-        -- and that instance is never probed at all.
         oprRefresh probes
         waitForCount seenA 1
         waitForCount seenB 1
@@ -294,15 +253,10 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
       calls <- newIORef ([] :: [Text])
       probes <- probesWithSeams $ \cfg -> cfg
         { pcIsExecutable = \n -> modifyIORef' calls (<> [n]) >> pure Nothing }
-      -- defaultRuntimeConfig has rcProviders = Map.empty: a fresh install must
-      -- still probe the built-in's default address (the executable lookup is
-      -- the observable), so the answer is a verdict and never RdPending.
       r <- waitForSatisfying probes "ollama" (/= RdPending)
       r `shouldSatisfy` (/= RdPending)
       seen <- readIORef calls
       seen `shouldSatisfy` (not . null)
-      -- A CUSTOM Ollama-kind name with no base_url has no address to probe:
-      -- RdPending, and the executable lookup is never consulted for it.
       let cfgNoUrl = defaultRuntimeConfig
             { rcProviders = Map.fromList
                 [ ("inst-a", ProviderConfig { pcDefaultModel = Nothing
@@ -320,11 +274,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
       threadDelay 200_000
       r2' <- oprReadiness probes2 "inst-a"
       r2' `shouldBe` RdPending
-      -- No address means no probe and no cache entry for the name. (The
-      -- refresh tick DOES probe the built-in "ollama" at its default address
-      -- — that is the 13c first half — so only inst-a's own answer is the
-      -- discriminator: a fallback to defaultOllamaBaseUrl would have made it
-      -- RdNotRunning or RdNotInstalled instead of RdPending.)
       _ <- readIORef calls2
       pure ()
 
@@ -337,8 +286,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         waitForNamed probes "inst-b" (RdReady 1)
         threadDelay 200_000
         n <- length <$> readIORef seen
-        -- Per-name keying: each name probed the daemon for itself. A cache
-        -- keyed by URL would share one entry and issue a single request.
         n `shouldBe` 2
 
   describe "telling open pages what changed" $ do
@@ -350,12 +297,10 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
         cfg <- stubConfig (urlFor port) 2_000_000 30_000_000
         probes <- mkOllamaProbes cfg { pcOnChange = modifyIORef' changes (+ 1) }
         let probeNumber n = oprRefresh probes >> waitForCount seen n >> threadDelay 150_000
-        -- The first answer replaces "not asked yet".
         probeNumber 1
         readIORef changes `shouldReturn` 1
         probeNumber 2
         readIORef changes `shouldReturn` 1
-        -- Another model with the same count is a change too.
         writeIORef answer (200, "{\"models\":[{\"name\":\"qwen3\"}]}")
         probeNumber 3
         readIORef changes `shouldReturn` 2
@@ -386,9 +331,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
   describe "the RAM reader (WU-B DoD 9: memoise ONLY Just)" $ do
 
     it "a transient failure does NOT permanently disable the judgement" $ do
-      -- First read misses (a PATH-less launchd environment), later reads
-      -- succeed. If the miss were memoised, the fit judgement would be dead
-      -- for the process lifetime.
       attempts <- newIORef (0 :: Int)
       probes <- probesWithSeams $ \cfg -> cfg
         { pcTotalRam = do
@@ -419,10 +361,6 @@ spec = describe "Seal.Providers.OllamaReadinessProbe" $ do
       probes <- probesWithSeams $ \cfg -> cfg { pcTotalRam = pure (Just 16_000_000_000) }
       oprTotalRam probes `shouldReturn` Just 16_000_000_000
 
--- ---------------------------------------------------------------------------
--- the listener harness
--- ---------------------------------------------------------------------------
-
 type Headers = [(Text, ByteString)]
 
 okTags :: Application
@@ -434,7 +372,6 @@ slowTags _ respond = do
   threadDelay 300_000
   respond (responseLBS status200 [] "{\"models\":[{\"name\":\"llama3.2\"}]}")
 
--- | Answers with whatever status and body the test has put in the ref.
 scripted :: IORef (Int, BL.ByteString) -> Application
 scripted ref _ respond = do
   (code, body) <- readIORef ref
@@ -452,15 +389,11 @@ neverAnswers _ respond = do
   threadDelay 30_000_000
   respond (responseLBS status500 [] "never")
 
--- | Hang on the first request, answer the second. Used to prove the
--- single-flight slot is released after a timeout rather than leaked.
 hangsOnce :: Application
 hangsOnce _ respond = do
   threadDelay 3_000_000
   respond (responseLBS status200 [] "{\"models\":[{\"name\":\"llama3.2\"}]}")
 
--- | Run a body with a listener on an ephemeral loopback port, capturing the
--- headers of every request it received.
 withListener :: Application -> (Int -> IORef [Headers] -> IO a) -> IO a
 withListener app body = do
   seen <- newIORef []
@@ -486,27 +419,19 @@ assertNoAuth :: Headers -> Expectation
 assertNoAuth hdrs =
   [v | (k, v) <- hdrs, "authorization" `T.isInfixOf` k] `shouldBe` []
 
--- ---------------------------------------------------------------------------
--- probe construction: every seam stubbed
--- ---------------------------------------------------------------------------
-
 urlFor :: Int -> Text
 urlFor port = "http://127.0.0.1:" <> T.pack (show port)
 
--- | One probe, directly, bypassing the cache. Polls the listener's clock only
--- for the timeout bounds.
 probeAgainst :: Int -> Int -> IO OllamaReadiness
 probeAgainst timeoutMicro port = do
   cfg <- stubConfig (urlFor port) timeoutMicro 30_000_000
   probeOnce cfg { pcTimeoutMicro = timeoutMicro } (urlFor port)
 
--- | Probes over the cache, default seams.
 probesFor :: Int -> Int -> Int -> IO OllamaProbes
 probesFor port timeoutMicro ttlMicro = do
   cfg <- stubConfig (urlFor port) timeoutMicro ttlMicro
   mkOllamaProbes cfg
 
--- | Probes whose clock is driven by a test-controlled offset.
 probesWithClock :: Int -> IORef Double -> IO OllamaProbes
 probesWithClock port offset = do
   cfg <- stubConfig (urlFor port) 2_000_000 30_000_000
@@ -515,7 +440,6 @@ probesWithClock port offset = do
     s <- readIORef offset
     pure (addUTCTime (realToFrac s) base) }
 
--- | Probes whose config action yields a different base URL each call.
 probesReadingFrom :: IORef [Text] -> Int -> Int -> IO OllamaProbes
 probesReadingFrom urls timeoutMicro ttlMicro = do
   mgr <- newManager defaultManagerSettings
@@ -524,8 +448,6 @@ probesReadingFrom urls timeoutMicro ttlMicro = do
         pure (runtimeFor (case us of (u : _) -> u; [] -> "http://127.0.0.1:1"))
   mkOllamaProbes (baseConfig mgr readCfg timeoutMicro ttlMicro)
 
--- | Probes with no listener at all: for the pure-seam tests. The function
--- argument overrides only the seam under test.
 probesWithSeams :: (ProbesConfig -> ProbesConfig) -> IO OllamaProbes
 probesWithSeams tweak = do
   mgr <- newManager defaultManagerSettings
@@ -558,7 +480,6 @@ runtimeFor url = defaultRuntimeConfig
       }
   }
 
--- | Poll the cache until it reads the given state (bounded, ~3 s).
 waitForReadiness :: OllamaProbes -> OllamaReadiness -> IO ()
 waitForReadiness probes want = go (300 :: Int)
   where
@@ -567,7 +488,6 @@ waitForReadiness probes want = go (300 :: Int)
       r <- oprReadiness probes "ollama"
       if r == want then pure () else threadDelay 10_000 >> go (k - 1)
 
--- | Poll until the listener has seen @n@ requests (bounded).
 waitForCount :: IORef [a] -> Int -> IO ()
 waitForCount seen n = go (300 :: Int)
   where
@@ -580,17 +500,11 @@ isLeft' :: Either a b -> Bool
 isLeft' (Left _) = True
 isLeft' _        = False
 
--- ---------------------------------------------------------------------------
--- WU3 helpers: multi-instance configs
--- ---------------------------------------------------------------------------
-
 instanceSection :: Maybe Text -> Maybe Text -> ProviderConfig
 instanceSection mUrl mType = ProviderConfig
   { pcDefaultModel = Nothing, pcBaseUrl = mUrl, pcModels = Nothing
   , pcProviderType = mType }
 
--- | Two Ollama instances (one per listener) plus, optionally, a generic
--- openai-compatible instance at its OWN listener.
 twoInstances :: Int -> Int -> Maybe Int -> RuntimeConfig
 twoInstances portA portB mGenericPort = defaultRuntimeConfig
   { rcProviders = Map.fromList $
@@ -608,13 +522,11 @@ setUrl :: Text -> Text -> RuntimeConfig -> RuntimeConfig
 setUrl name url cfg = cfg
   { rcProviders = Map.adjust (\p -> p { pcBaseUrl = Just url }) name (rcProviders cfg) }
 
--- | A single Ollama instance at one listener.
 oneInstance :: Int -> RuntimeConfig
 oneInstance port = defaultRuntimeConfig
   { rcProviders = Map.singleton "inst-a"
       (instanceSection (Just (urlFor port)) (Just "ollama")) }
 
--- | Two Ollama names that point at the SAME address.
 twoNamesOneUrl :: Int -> RuntimeConfig
 twoNamesOneUrl port = defaultRuntimeConfig
   { rcProviders = Map.fromList
@@ -636,7 +548,6 @@ waitForNamed probes name want = go (300 :: Int)
       r <- oprReadiness probes name
       if r == want then pure () else threadDelay 10_000 >> go (k - 1)
 
--- | Poll until a name's readiness satisfies the predicate (bounded, ~3 s).
 waitForSatisfying :: OllamaProbes -> Text -> (OllamaReadiness -> Bool) -> IO OllamaReadiness
 waitForSatisfying probes name ok = go (300 :: Int)
   where

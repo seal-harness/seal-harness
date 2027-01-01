@@ -1,12 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the @/repo@ slash command (W5). Mirrors 'Seal.Command.SkillSpec':
--- parse via 'execParserPure' against 'repoCommandSpec', then run the resulting
--- 'CommandAction' against 'FakeCaps' and assert on 'getSent'.
---
--- The /repo command closes over a 'RepoRegistryHandle' (for list/add/remove/
--- info) and a 'RepoTestSeam' (for /repo test's ls-remote stub + /repo info's
--- vault-key advisory). Tests build a fake handle + a stub seam so no real git
--- or vault is touched.
 module Seal.Command.RepoSpec (spec) where
 
 import Control.Monad (void)
@@ -32,11 +24,6 @@ import Seal.SourceControl.Registry
   ( RepoRegistry (..), RepoRegistryHandle (..) )
 import Seal.TestHelpers.FakeCaps (FakeCaps (..), getSent, makeFakeCaps)
 
-----------------------------------------------------------------------------
--- Test data
-----------------------------------------------------------------------------
-
--- | A PAT-backed GitHub repo.
 repoPat :: SourceRepo
 repoPat = case mkRepoId "myrepo" of
   Right i -> SourceRepo
@@ -49,7 +36,6 @@ repoPat = case mkRepoId "myrepo" of
     }
   Left e -> error ("invalid repo id: " <> T.unpack e)
 
--- | A machine-user-backed GitHub repo.
 repoBot :: SourceRepo
 repoBot = case mkRepoId "botrepo" of
   Right i -> SourceRepo
@@ -67,13 +53,6 @@ mkRid t = case mkRepoId t of
   Right i -> i
   Left _  -> error ("invalid test id: " <> T.unpack t)
 
-----------------------------------------------------------------------------
--- Fake handle + seam
-----------------------------------------------------------------------------
-
--- | Build a 'RepoRegistryHandle' whose @rrhList@ returns the given repos and
--- whose @rrhMutate@ records each mutation into an 'IORef' (so the test can
--- assert upsert vs. remove). Always returns 'Right ()'.
 mkFakeHandle :: [SourceRepo] -> IO (RepoRegistryHandle, IORef RepoRegistry)
 mkFakeHandle repos = do
   let initial = RepoRegistry (Map.fromList [(srId r, r) | r <- repos])
@@ -87,8 +66,6 @@ mkFakeHandle repos = do
         }
   pure (h, ref)
 
--- | A seam whose ls-remote always errors, vault-list is empty, and vault-put
--- succeeds. Individual tests override fields as needed.
 noOpSeam :: RepoTestSeam
 noOpSeam = RepoTestSeam
   { rtsLsRemote  = \_ -> pure (Left (CloneGitFailed 1))
@@ -96,11 +73,6 @@ noOpSeam = RepoTestSeam
   , rtsVaultPut  = \_ _ -> pure (Right ())
   }
 
-----------------------------------------------------------------------------
--- Runners
-----------------------------------------------------------------------------
-
--- | Build ChannelCaps from a FakeCaps (mirrors SkillSpec's inline caps).
 capsFrom :: FakeCaps -> ChannelCaps
 capsFrom fc = def
   { ccSend         = \t -> modifyIORef' (fcSent fc) (t :)
@@ -112,7 +84,6 @@ capsFrom fc = def
   , ccResponseRestart = pure ()
   }
 
--- | Parse argv against the /repo command and run the resulting action.
 runRepo
   :: RepoRegistryHandle -> RepoTestSeam -> [String] -> FakeCaps -> IO ()
 runRepo h seam argv fc =
@@ -120,19 +91,12 @@ runRepo h seam argv fc =
     Success act -> void (runCommandAction act (capsFrom fc))
     _           -> expectationFailure ("parse failed: " <> show argv)
 
--- | Parse argv against the /repo command and run the resulting action with
--- a caller-provided 'ChannelCaps' (for tests that need to override
--- 'ccPromptSecret' or record calls).
 runRepoWithCaps
   :: RepoRegistryHandle -> RepoTestSeam -> [String] -> ChannelCaps -> IO ()
 runRepoWithCaps h seam argv caps =
   case execParserPure defaultPrefs (csParserInfo (repoCommandSpec h seam)) argv of
     Success act -> void (runCommandAction act caps)
     _           -> expectationFailure ("parse failed: " <> show argv)
-
-----------------------------------------------------------------------------
--- Spec
-----------------------------------------------------------------------------
 
 spec :: Spec
 spec = describe "Seal.Command.Repo" $ do
@@ -392,7 +356,7 @@ spec = describe "Seal.Command.Repo" $ do
 
     it "emits a non-blocking vault-key advisory when the key is absent" $ do
       (fc, _) <- makeFakeCaps []
-      (h, _) <- mkFakeHandle [repoPat]  -- repoPat's vault key is "K"
+      (h, _) <- mkFakeHandle [repoPat]
       let seam = noOpSeam { rtsVaultList = pure (Right ["OTHER"]) }
       runRepo h seam ["info", "myrepo"] fc
       sent <- getSent fc
@@ -452,8 +416,6 @@ spec = describe "Seal.Command.Repo" $ do
       let out = T.unlines sent
       out `shouldSatisfy` ("ls-remote" `T.isInfixOf`)
       out `shouldSatisfy` ("42" `T.isInfixOf`)
-      -- The W3 renderCloneError wording "git failed (exit N)" is NOT what
-      -- /repo test emits — W5 reconciles it to "git ls-remote failed".
       out `shouldNotSatisfy` ("git failed (exit" `T.isInfixOf`)
 
     it "reports a git that did not finish in time" $ do

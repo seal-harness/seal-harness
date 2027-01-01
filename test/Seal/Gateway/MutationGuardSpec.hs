@@ -58,7 +58,6 @@ import Seal.Tools.Exec.FileExplorer (mkFailClosedFileExplorer)
 import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Store (CronStore (..))
 
--- | A pure 'CronStore' stub for ApiDeps literals that don't exercise cron.
 stubCronStore :: CronStore
 stubCronStore = CronStore
   { csCreate    = \_ -> error "cron store stub: csCreate"
@@ -80,7 +79,6 @@ spec = describe "Seal.Gateway mutation guard" $ do
       app <- mkApp (Just canonical)
       (status, body) <- runAppBody app (request methodPost ["api", "providers"] [origin "https://evil.example"])
       statusCode status `shouldBe` 403
-      -- The shared error envelope is what the frontend parses.
       T.unpack (TE.decodeUtf8Lenient (BL.toStrict body)) `shouldContain` "\"error\""
 
     it "accepts the SPA's own loopback origin (127.0.0.1 for localhost, same port)" $ do
@@ -162,8 +160,6 @@ spec = describe "Seal.Gateway mutation guard" $ do
       result <- collectBodyLimited maxSetupBodyBytes req
       either (const (pure ())) (\_ -> expectationFailure "expected rejection") result
 
--- Fixture -------------------------------------------------------------------
-
 canonical :: Text
 canonical = "http://localhost:8080"
 
@@ -189,8 +185,6 @@ runApp app req = do
   _ <- app req (\resp -> putMVar mv resp >> pure ResponseReceived)
   takeMVar mv
 
--- | Run the app and capture the status plus the full body, for the cases that
--- assert on the error envelope.
 runAppBody :: Application -> Request -> IO (Status, BL.ByteString)
 runAppBody app req = do
   mv <- newEmptyMVar
@@ -209,7 +203,6 @@ hasAcao resp = any (\(n, _) -> n == mk "Access-Control-Allow-Origin") (responseH
 
 bodyReq :: BL.ByteString -> IO Request
 bodyReq body = do
-  -- One-shot body: the first read returns the bytes, the next signals EOF.
   usedRef <- newIORef False
   let readChunk = do
         already <- readIORef usedRef
@@ -218,7 +211,6 @@ bodyReq body = do
           else writeIORef usedRef True >> pure (BL.toStrict body)
   pure (setRequestBodyChunks readChunk defaultRequest { requestMethod = methodPost })
 
--- | The compact 'ApiDeps' fixture (see 'Seal.Gateway.ServerSpec').
 mkApp :: Maybe Text -> IO Application
 mkApp canonicalOrigin = do
   tabsH <- newTabsHandle

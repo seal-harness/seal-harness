@@ -27,17 +27,12 @@ import Seal.Types.Config
 import Seal.Types.Env
 import Seal.Logging.Logger (testSealLogger)
 
--- | Local replacement for the removed uoRunLegacy: runs the opcode's uoRun
--- in a UIOEnv built from the UntrustedIO + optional CloneDeps.
 runOp :: UntrustedIO -> Maybe CloneDeps -> Opcode -> Value -> App OpResult
 runOp uio mDeps op input =
   liftIO (runUIOWithEnv (mkTestUIOEnv uio (fromMaybe stubCloneDeps mDeps)) (uoRun op input))
 runTestApp :: App a -> IO a
 runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig; runApp env act
 
--- | The local 'UntrustedIO' handle for the test (real local FS IO via the
--- workspace root). Tests that need a temp workspace build this per-test
--- with the temp dir as the workspace root.
 mkTestUio :: WorkspaceRoot -> UntrustedIO
 mkTestUio = mkLocalUntrustedIO
 spec :: Spec
@@ -81,7 +76,6 @@ spec = describe "Seal.ISA.Ops.File" $ do
         , "limit" .= (Just 3 :: Maybe Int)
         , "max_scan_bytes" .= (maxScanBytes :: Int)
         ]
-      -- The window should start at offset 5 (line "l6") and have 3 lines.
       orParts r `shouldBe` [TrpText
         "l6\nl7\nl8\n\n[lines 6-8 of 30; 22 more - read with offset=8 for the next window]"]
 
@@ -119,11 +113,6 @@ spec = describe "Seal.ISA.Ops.File" $ do
         , "max_scan_bytes" .= (maxScanBytes :: Int)
         ]
 
-  -- Regression: models in the wild emit `offset` as a JSON string (e.g.
-  -- "72") even though the schema declares integer. The field parsers must
-  -- coerce a numeric string instead of silently falling back to 0 (which
-  -- returns the first window again, trapping the model in a loop). See
-  -- session 20260724-133418-292.
   it "offset as a numeric string is coerced (not dropped to 0)" $
     withSystemTempDirectory "seal-ws" $ \root -> do
       let ls = ["l" <> showN i | i <- [1..30 :: Int]]
@@ -142,7 +131,6 @@ spec = describe "Seal.ISA.Ops.File" $ do
         , "limit" .= (Just 3 :: Maybe Int)
         , "max_scan_bytes" .= (maxScanBytes :: Int)
         ]
-      -- The window should start at offset 5 (line "l6") and have 3 lines.
       orParts r `shouldBe` [TrpText
         "l6\nl7\nl8\n\n[lines 6-8 of 30; 22 more - read with offset=8 for the next window]"]
 
@@ -200,8 +188,6 @@ spec = describe "Seal.ISA.Ops.File" $ do
 
   it "max_scan_bytes request below operator ceiling narrows the scan (clamp down)" $
     withSystemTempDirectory "seal-ws" $ \root -> do
-      -- 10 lines of "x\n" = 20 bytes. Operator ceiling = maxScanBytes (large);
-      -- model requests max_scan_bytes = 5 -> scans 2 lines, truncated.
       let body = BS.concat (replicate 10 "x\n")
       BS.writeFile (root </> "r.txt") body
       let op = fileReadOp (WorkspaceRoot root) maxScanBytes []
@@ -210,7 +196,6 @@ spec = describe "Seal.ISA.Ops.File" $ do
               , "max_scan_bytes" .= (5 :: Int)
               ]))
       orIsError r `shouldBe` False
-      -- The resolved (clamped-down) value is recorded.
       orRecorded r `shouldBe` object
         [ "path" .= ("r.txt" :: String)
         , "offset" .= (0 :: Int)
@@ -219,7 +204,6 @@ spec = describe "Seal.ISA.Ops.File" $ do
         ]
       case orParts r of
         [TrpText out] -> do
-          -- 2 lines scanned ("x\nx"), then truncated; footer is guard 4.
           T.unpack out `shouldContain` "lines 1-2 of >=2"
           T.unpack out `shouldContain` "file exceeds scan limit"
         _ -> expectationFailure "expected a single TrpText part"
@@ -227,7 +211,6 @@ spec = describe "Seal.ISA.Ops.File" $ do
   it "max_scan_bytes request above operator ceiling clamps down to the operator bound" $
     withSystemTempDirectory "seal-ws" $ \root -> do
       BS.writeFile (root </> "a.txt") "hello"
-      -- Operator ceiling = 32 (small); model requests 999999 -> clamps to 32.
       let op = fileReadOp (WorkspaceRoot root) 32 []
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
               [ "path" .= ("a.txt" :: String)
@@ -259,7 +242,6 @@ spec = describe "Seal.ISA.Ops.File" $ do
 
   it "large file returns bounded content, not the whole file" $
     withSystemTempDirectory "seal-ws" $ \root -> do
-      -- 1000 short lines, much larger than the pager ceiling of 200.
       let ls = [showN i | i <- [1..1000 :: Int]]
           body = unlinesStr ls
       BS.writeFile (root </> "big.txt") body
@@ -273,7 +255,6 @@ spec = describe "Seal.ISA.Ops.File" $ do
           let (content, _footer) = T.breakOn "\n\n[" out
               contentLineCount = max 0 (length (filter (== '\n') (T.unpack content)))
           contentLineCount `shouldSatisfy` (< 1000)
-          -- And the footer must indicate there is more to read.
           T.unpack out `shouldContain` " more - read with offset="
         _ -> expectationFailure "expected a single TrpText part"
 
@@ -304,14 +285,8 @@ spec = describe "Seal.ISA.Ops.File" $ do
       r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object ["path" .= ("adir" :: String)]))
       orIsError r `shouldBe` True
 
-  -- Character ceiling: files exceeding ~100K chars are rejected outright
-  -- when the caller is not paginating (no offset/limit). When the caller
-  -- IS paginating, the window is returned normally.
-
   it "rejects a file exceeding the char ceiling without offset/limit" $
     withSystemTempDirectory "seal-ws" $ \root -> do
-      -- 1100 lines of ~104 chars each = ~114K chars (over 100K char ceiling),
-      -- ~115K bytes (under the 128K scan byte ceiling).
       let ls = [T.replicate 100 "x" <> T.pack (show i) | i <- [1..1100 :: Int]]
           body = unlinesStr ls
       BS.writeFile (root </> "big.txt") body
@@ -403,7 +378,7 @@ spec = describe "Seal.ISA.Ops.File" $ do
 
     it "rejects oversized content (bounded write)" $
       withSystemTempDirectory "seal-ws" $ \root -> do
-        let op = fileWriteOp (WorkspaceRoot root) 5 []  -- max 5 bytes
+        let op = fileWriteOp (WorkspaceRoot root) 5 []
         r <- runTestApp (runOp (mkTestUio (WorkspaceRoot root)) Nothing op (object
           [ "path" .= ("big.txt" :: String)
           , "content" .= ("this is way too long" :: String)
@@ -465,4 +440,4 @@ spec = describe "Seal.ISA.Ops.File" $ do
     unlinesStr xss = BS.intercalate "\n" (map TE.encodeUtf8 xss) <> "\n"
 
 maxWriteBytes :: Int
-maxWriteBytes = 65536   -- 64 KiB, mirrors the FILE_READ default
+maxWriteBytes = 65536

@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the WebAuthn ceremony verifier.
---
--- The success cases use the committed fixture corpus, which was produced by
--- Node's WebCrypto / OpenSSL (@scripts\/gen-webauthn-fixture.mjs@) — so the
--- signature and DER checks are validated against an implementation that is not
--- this one. The failure cases mutate those bytes (or rebuild the CBOR wrapper
--- with a local encoder) and assert the specific 'WebAuthnError'.
 module Seal.Security.WebAuthnSpec (spec) where
 
 import Data.ByteString (ByteString)
@@ -174,8 +167,6 @@ spec = describe "Seal.Security.WebAuthn" $ do
     it "gives every error a non-empty sentence" $
       T.length (webAuthnErrorText WnRpIdMismatch) `shouldSatisfy` (> 0)
 
--- Fixtures and mutations ----------------------------------------------------
-
 f :: Fixture
 f = loadFixture
 
@@ -209,8 +200,6 @@ rrFields r = (rrCredentialId r, rrPublicKey r, rrSignCount r)
 otherChallenge :: Text
 otherChallenge = "//////////////////////////////////////////8"
 
--- | Rewrite the fixture clientDataJSON (rewriting bytes, not the parsed
--- object, so the test proves the verifier re-reads what it is given).
 rewrite :: (Text -> Text) -> ByteString
 rewrite = rewriteOn (fxAsnClientData f)
 
@@ -232,8 +221,6 @@ tamperLastByte bs
   | BS.null bs = bs
   | otherwise = tamperByte (BS.length bs - 1) bs
 
--- | Rebuild an attestation object with a given format and authData. A local
--- CBOR encoder, deliberately independent of the production decoder.
 attestationWith :: Text -> ByteString -> ByteString
 attestationWith fmt authData =
   cborMap

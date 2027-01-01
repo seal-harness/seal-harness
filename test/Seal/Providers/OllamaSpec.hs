@@ -25,7 +25,6 @@ import Seal.Security.Secrets (mkApiKey)
 import Seal.TestHelpers.RawHttpServer (chunked, chunkedCut, closeDelimited, serveOnce)
 import Seal.Transcript.TurnFailure (FailureCause (..), classifyProviderError)
 
--- | Stream one request from an Ollama at the local @port@, collecting events.
 streamFrom :: Int -> IO (Either T.Text StreamOutcome, [StreamEvent])
 streamFrom port = do
   mgr <- newManager defaultManagerSettings
@@ -36,7 +35,6 @@ streamFrom port = do
          (\e -> modifyIORef' seen (<> [e]) >> pure True)
   (,) r <$> readIORef seen
 
--- | One NDJSON line of an Ollama stream.
 line :: Value -> BL.ByteString
 line v = encode v <> "\n"
 
@@ -51,7 +49,6 @@ causeOf :: Either T.Text a -> Maybe FailureCause
 causeOf = either (Just . classifyProviderError) (const Nothing)
 
 
--- | An attached image and an attached file, as the transcript records them.
 imageRef, fileRef :: AttachmentRef
 imageRef = AttachmentRef "att_img" "cat.png"
   (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc" Nothing
@@ -60,8 +57,6 @@ fileRef = AttachmentRef "att_file" "notes.pdf"
 
 spec :: Spec
 spec = describe "Seal.Providers.Ollama" $ do
-  -- ollama.com answers /api/tags without a key, so with a key the model list
-  -- proves nothing: a call that needs the key decides.
   describe "checkKey" $ do
     let serve act = testWithApplication (pure publicTagsApp) $ \port ->
           act ("http://127.0.0.1:" <> T.pack (show port))
@@ -315,15 +310,6 @@ spec = describe "Seal.Providers.Ollama" $ do
       decodeResponse body `shouldBe`
         Right (CompletionResponse [CbThinking "just thinking"] StopEnd (Usage 0 0))
 
-  -- Regression: when the model emits a tool call, the streaming path must
-  -- label the stop reason 'StopToolUse' (not 'StopEnd'). The non-streaming
-  -- path already does this (see the "parses tool_calls" test above), but
-  -- the streaming 'decodeStreamChunk' path was labelling tool-call
-  -- responses as 'StopEnd', which mislabelled the transcript's stop reason
-  -- (the loop branches on tool blocks, not the stop reason, so control
-  -- flow was unaffected — but the audit trail was wrong). This test feeds
-  -- a tool-call chunk followed by a done chunk and asserts the aggregated
-  -- stop is 'StopToolUse'.
   describe "decodeStreamChunk (tool-call stop reason)" $ do
     it "labels a tool-call response as StopToolUse, not StopEnd" $ do
       let toolChunk = object
@@ -345,7 +331,6 @@ spec = describe "Seal.Providers.Ollama" $ do
       case decodeStreamChunk initialStreamChunkState toolChunk of
         Left e -> expectationFailure ("tool chunk decode failed: " <> T.unpack e)
         Right (st1, toolEvents) -> do
-          -- Tool call emitted.
           toolEvents `shouldSatisfy` any (\case StreamToolEnd{} -> True; _ -> False)
           case decodeStreamChunk st1 doneChunk of
             Left e -> expectationFailure ("done chunk decode failed: " <> T.unpack e)
@@ -355,11 +340,6 @@ spec = describe "Seal.Providers.Ollama" $ do
                 [stop] -> stop `shouldBe` StopToolUse
                 _      -> expectationFailure "expected one StreamDone event"
 
-  -- Regression: the previous two-step read-then-advance counter raced under
-  -- concurrency, so two overlapping responses could both synthesize "call_0"
-  -- (observed in the wild in session 20260718-210934-264). The fix is a single
-  -- atomic claim of the whole range. This test hammers 'claimToolCallIds' from
-  -- many threads and asserts every claimed id is unique.
   describe "claimToolCallIds (concurrency)" $ do
     it "assigns disjoint id ranges under concurrent callers (no \"call_0\" collision)" $ do
       let threads = 64 :: Int
@@ -368,33 +348,18 @@ spec = describe "Seal.Providers.Ollama" $ do
       mvars <- replicateM threads newEmptyMVar
       zipWithM_ (\mv -> forkIO . (putMVar mv <=< claimToolCallIds counter)) mvars (repeat perThread)
       xs <- mapM readMVar mvars
-      -- Every start index must be distinct (no two threads got the same slot).
       uniqLen xs `shouldBe` threads
-      -- The union of all claimed ranges [s, s+perThread) must have no gaps
-      -- and no overlaps: exactly threads*perThread distinct ids, covering 0..n-1.
       let allIds = concatMap (\s -> [s .. s + perThread - 1]) xs
       uniqLen allIds `shouldBe` threads * perThread
       (maximum allIds + 1) `shouldBe` threads * perThread
 
-  -- Regression: each turn rebuilds a fresh 'Ollama' value (resolveProvider is
-  -- called per-turn), but the tool-call-id counter must be shared across those
-  -- instances — otherwise every turn restarts at "call_0" and the frontend's
-  -- tool_result index (keyed by tool_use_id) clobbers earlier results. In the
-  -- wild (session 20260718-230912-797) FILE_WRITE and FILE_PATCH both got
-  -- "call_0", so the failed FILE_PATCH result overwrote the successful
-  -- FILE_WRITE status in the web UI. This test asserts the counter is owned
-  -- externally to the Ollama value: two mkOllama calls with the same IORef
-  -- produce disjoint id ranges.
   describe "shared counter across Ollama instances (cross-turn uniqueness)" $ do
     it "two mkOllama calls with the same IORef advance the same counter (no call_0 repeat)" $ do
       counter <- newIORef 0
       o1 <- mkOllama' counter
       o2 <- mkOllama' counter
-      -- Turn 1: claim 2 ids (a response with 2 tool calls).
       s1 <- claimToolCallIds (olCallCounter o1) 2
-      -- Turn 2: a fresh Ollama built with the *same* counter.
       s2 <- claimToolCallIds (olCallCounter o2) 2
-      -- Disjoint starts, no "call_0" repeat: turn 1 claims 0..1, turn 2 claims 2..3.
       s1 `shouldBe` 0
       s2 `shouldBe` 2
       final <- readIORef counter
@@ -428,20 +393,12 @@ spec = describe "Seal.Providers.Ollama" $ do
     it "is True for the cloud api host" $ do
       ollamaNeedsKey "https://api.ollama.com" `shouldBe` True
 
--- | Number of distinct values (sorted + grouped). Used by the concurrency
--- test to assert that every claimed id is unique.
 uniqLen :: [Int] -> Int
 uniqLen = length . group . sort
 
--- | Build a trivial 'Ollama' sharing an externally-owned counter. The manager
--- is 'undefined' (never forced — we only exercise the counter); model/base are
--- placeholders. Used by the cross-turn-uniqueness test to prove the counter
--- lives outside any single 'Ollama' value.
 mkOllama' :: IORef Int -> IO Ollama
 mkOllama' = mkOllama undefined "" Nothing (ModelId "m")
 
--- | A fake Ollama whose model list answers anyone and whose @POST /api/me@
--- accepts only @Bearer good@.
 publicTagsApp :: Wai.Application
 publicTagsApp req respond = respond $ case Wai.pathInfo req of
   ["api", "tags"] -> Wai.responseLBS status200 [] "{\"models\":[{\"name\":\"gpt-oss:120b\"}]}"

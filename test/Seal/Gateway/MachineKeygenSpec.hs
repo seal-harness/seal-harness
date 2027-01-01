@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The machine keygen plan is structurally unable to mint ed25519: the
--- algorithm lives only in 'machineKeygenPlan', and the deploy argv must stay
--- byte-identical. These are pure assertions; the behavioural "the artefact is
--- ecdsa-sha2-nistp384" test lives in 'Seal.Gateway.ApiSpec' (it needs a vault
--- and ssh-keygen).
 module Seal.Gateway.MachineKeygenSpec (spec) where
 
 import Data.ByteString qualified as BS

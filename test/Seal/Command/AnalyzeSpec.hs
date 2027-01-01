@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Command.Analyze' — the CLI contract (design §9 tests
--- 21–26d, the B6 output modes).
 module Seal.Command.AnalyzeSpec (spec) where
 
 import Data.ByteString.Builder (toLazyByteString)
@@ -31,9 +29,6 @@ import Data.Time (UTCTime (..))
 import Seal.Config.Paths (SealPaths (..))
 import Seal.Types.Command (AnalyzeOptions (..), Command (..), pCommand)
 
--- | Capture the text and stderr channels so exit codes and messages are
--- assertable in-process. No stdout-capture helper exists in the repo; hspec
--- runs sequentially so redirecting through IORefs is enough here.
 capture :: IO (Outputs, IO (Text, Text))
 capture = do
   outRef <- newIORef ""
@@ -48,7 +43,6 @@ capture = do
       readBoth = (,) <$> readIORef outRef <*> readIORef errRef
   pure (outs, readBoth)
 
--- | A temp seal home so the home-guard tests never touch the real ~/.seal.
 tempPaths :: FilePath -> IO SealPaths
 tempPaths dir = do
   createDirectoryIfMissing True (dir </> "home")
@@ -60,7 +54,6 @@ tempPaths dir = do
     , spCache = dir </> "home" </> "cache"
     }
 
--- | A fixed timestamp so header-count fixtures are deterministic.
 baseTime :: UTCTime
 baseTime = UTCTime (read "2026-12-06") 0
 
@@ -68,7 +61,6 @@ opts :: [FilePath] -> AnalyzeOptions
 opts ps = AnalyzeOptions
   { aoSessionDir = ps, aoCsv = Nothing, aoTop = 15 }
 
--- | A minimal valid entries.jsonl body: one turn, one model interval.
 fixture :: Text
 fixture = T.unlines
   [ "{\"id\":\"\",\"ts\":\"2026-12-06T00:00:00Z\",\"kind\":\"request\",\
@@ -85,7 +77,6 @@ writeFixture dir = do
   writeFile p (T.unpack fixture)
   pure dir
 
--- | A session directory with a conversation.jsonl of two messages.
 writeConv :: FilePath -> IO ()
 writeConv dir = writeFile (dir </> "conversation.jsonl") (T.unpack (T.unlines
   [ "{\"role\":\"User\",\"content\":[{\"tag\":\"CbText\",\"contents\":\"hello\"}]}"
@@ -173,8 +164,6 @@ spec = describe "Seal.Command.Analyze" $ do
         case outcome of
           Left e -> expectationFailure ("reader threw: " <> show e)
           Right (msgs, _) -> case msgs of
-            -- an unreadable file is reported as such (as root, the read
-            -- succeeds, which is the Right case — both are fine)
             Left "unreadable" -> pure ()
             Left "absent"     -> pure ()
             Left other        -> expectationFailure ("unexpected Left: " <> show other)
@@ -184,10 +173,8 @@ spec = describe "Seal.Command.Analyze" $ do
     it "a non-UTF-8 byte in the file does not throw (reads leniently)" $
       withSystemTempDirectory "conv" $ \dir -> do
         let p = dir </> "conversation.jsonl"
-        -- an invalid UTF-8 byte inside a JSON-looking line
         BS.writeFile p (BS.pack [0x7b, 0xff, 0x7d, 0x0a])
         (msgs, bad) <- readConversationFile p
-        -- it degrades: the undecodable line is skipped and counted, no exception
         fmap length msgs `shouldBe` Right 0
         bad `shouldBe` 1
 
@@ -202,12 +189,6 @@ spec = describe "Seal.Command.Analyze" $ do
   describe "buildReportInput — header counts" $ do
 
     it "counts DISTINCT turns, not rows in turn 1" $ do
-      -- The regression this pins: ssTurns was
-      --   length [ () | r <- rows, prTurn r == 1 ]
-      -- which counts every row of turn 1. On a real 3-turn session with 318
-      -- rows in turn 1 the header printed "turns 318" — a 106x overcount
-      -- shown to the operator. A multi-row turn 1 is the normal case,
-      -- because the pre-anchor run-up folds into it.
       let mkRow t = ProfileRow
             { prSource = "e.jsonl", prSessionId = Nothing, prParent = Nothing
             , prTurn = t, prSeq = 0, prCategory = CatModel, prOpcode = Nothing
@@ -226,9 +207,9 @@ spec = describe "Seal.Command.Analyze" $ do
             , prCtxBudget = Nothing
             , prCtxTruncated = Nothing
             , prCtxKept = Nothing }
-          rows = map mkRow [1, 1, 1, 1, 1, 1, 1, 2, 3]  -- 9 rows, 3 distinct turns
+          rows = map mkRow [1, 1, 1, 1, 1, 1, 1, 2, 3]
           srcS = Source "e.jsonl" Nothing Nothing Nothing Nothing Nothing Nothing [] 0 [] False Nothing
-      map ssTurns (riSources (buildReportInput 15 [srcS] rows)) `shouldBe` [3]   -- the buggy version would give 7
+      map ssTurns (riSources (buildReportInput 15 [srcS] rows)) `shouldBe` [3]
 
   it "exits 2 when no --session-dir is given (test 18)" $
     withSystemTempDirectory "profile" $ \_ -> do
@@ -376,7 +357,6 @@ spec = describe "Seal.Command.Analyze" $ do
       code `shouldBe` ExitSuccess
       out `shouldSatisfy` T.isInfixOf "sess-a"
       out `shouldSatisfy` T.isInfixOf "sess-b"
-      -- per-source headings repeat the source id (test 26)
       T.count "context — how the conversation grew" out `shouldBe` 2
 
   it "the CSV's duration_ms column sums to the header's reported span (test 28)" $
@@ -389,7 +369,7 @@ spec = describe "Seal.Command.Analyze" $ do
       let ls = T.lines out
           header = case ls of (h : _) -> h; [] -> ""
           cells = map (T.splitOn ",") (drop 1 ls)
-          durIdx = 13  -- duration_ms column index
+          durIdx = 13
           total = sum [ read (T.unpack (c !! durIdx)) :: Int | c <- cells
                       , length c > durIdx, (c !! durIdx) /= "" ]
       header `shouldSatisfy` T.isInfixOf "duration_ms"
@@ -397,7 +377,6 @@ spec = describe "Seal.Command.Analyze" $ do
       code2 <- runAnalyzeWith outs2 Nothing (opts [dir])
       (text, _) <- readBoth2
       code2 `shouldBe` ExitSuccess
-      -- the header's reported span is "reported span 5.0s ..."
       text `shouldSatisfy` T.isInfixOf "reported span 5.0s"
       total `shouldBe` 5000
 

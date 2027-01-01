@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | WU-3: dispatcher-side machine resolution.
---
--- Covers the behaviour design §6.2 rests on: the target is resolved in
--- @dispatch@ before the ACK, an unknown machine runs nothing anywhere, omission
--- always falls back to the session machine, and selection is not sticky.
 module Seal.ISA.DispatchMachineSpec (spec) where
 
 import Data.Aeson (Value (..), object, (.=))
@@ -38,8 +33,6 @@ import Seal.Tools.Exec.UntrustedIO
   ( UntrustedErr (..), UntrustedIO (..), mkRemoteUntrustedIOStub )
 import Seal.Tools.Args (mkShellCommand)
 
--- | An 'UntrustedIO' whose shell method bumps a counter. Everything else is the
--- remote stub, so a call that accidentally runs here is still observable.
 countingIO :: IORef Int -> UntrustedIO
 countingIO ref = mkRemoteUntrustedIOStub
   { uioShellExec = \_sink _ _ -> do
@@ -91,14 +84,12 @@ spec = describe "dispatch — per-call machine resolution" $ do
       sessionRef <- newIORef 0
       otherRef   <- newIORef 0
       r <- runNamed sessionRef otherRef (object ["machine" .= ("nope" :: Text)])
-      -- Zero calls anywhere: resolution fails before any UIO action.
       readIORef sessionRef `shouldReturn` 0
       readIORef otherRef   `shouldReturn` 0
       case r of
         Left (ExecFailed msg) -> do
           msg `shouldSatisfy` T.isInfixOf "unknown execution machine"
           msg `shouldSatisfy` T.isInfixOf "nope"
-          -- the valid choices are listed
           msg `shouldSatisfy` T.isInfixOf "session"
         other -> expectationFailure ("expected ExecFailed, got " <> show other)
 
@@ -109,17 +100,9 @@ spec = describe "dispatch — per-call machine resolution" $ do
       (h, readState) <- fakeIndexedTranscript
       _ <- dispatchWith h sessionRef otherRef (object ["machine" .= ("other" :: Text)])
       (_, entries) <- readState
-      -- The invocation entry names "other", the machine that actually ran.
       let metas = map (T.pack . show . erMeta) entries
       metas `shouldSatisfy` any (T.isInfixOf "machine")
       metas `shouldSatisfy` any (T.isInfixOf "other")
-
-  -- ---------------------------------------------------------------------
-  -- WU-12: the ACK record. The property is ACK-BEFORE-EXECUTE, so the
-  -- interesting cases are the ones where execution fails: a record that only
-  -- appears on success would have been written AFTER the action ran, which is
-  -- the ordering this whole module exists to prevent.
-  -- ---------------------------------------------------------------------
 
   describe "WU-12 the ACK entry names the machine" $ do
 
@@ -133,9 +116,6 @@ spec = describe "dispatch — per-call machine resolution" $ do
       entryMachine entries `shouldBe` Just "other"
 
     it "records the resolved name when the call FAILS — before it ran" $ do
-      -- P10 from the plan gate: a post-execution assertion passes the success
-      -- path and proves nothing about ordering. Drive a machine whose handle
-      -- fails, and require the entry to exist anyway.
       ref <- newIORef 0
       (h, readState) <- fakeIndexedTranscript
       seeded <- routingFor [(nm "session", countingIO ref), (nm "broken", failingIO ref)]
@@ -156,8 +136,6 @@ spec = describe "dispatch — per-call machine resolution" $ do
              (mkTestUIOEnvWith mkRemoteUntrustedIOStub stubCloneDeps seeded)
              defaultToolTimeoutConfig abort Nothing (OpName "SHELL_EXEC") (object []))
       (_, entries) <- readState
-      -- Stronger than "records something": an omitting call records the
-      -- machine it actually used.
       entryMachine entries `shouldBe` Just "session"
 
     it "a DENIED call records nothing (opAuthorize runs first)" $ do
@@ -174,8 +152,6 @@ spec = describe "dispatch — per-call machine resolution" $ do
       readIORef ref `shouldReturn` 0
 
     it "records the REQUESTED name plus an error class when resolution fails" $ do
-      -- OWASP A09: a model naming a forbidden machine must leave a trace,
-      -- otherwise the attempt is invisible in the audit log.
       ref <- newIORef 0
       (h, readState) <- fakeIndexedTranscript
       seeded <- routingFor [(nm "session", countingIO ref)]
@@ -248,12 +224,6 @@ spec = describe "dispatch — per-call machine resolution" $ do
       res `shouldSatisfy` isDenied
       mRanOn `shouldBe` Nothing
 
-  -- ---------------------------------------------------------------------
-  -- The call id (issue #477): the transcript viewer pairs a tool call's
-  -- invocation entry with the tool_use block it came from, so the machine
-  -- must ride on the id rather than on entry order.
-  -- ---------------------------------------------------------------------
-
   describe "the call id is recorded on the invocation entry" $ do
 
     it "records the tool-call id when the dispatch was asked by a tool_use" $ do
@@ -296,10 +266,6 @@ spec = describe "dispatch — per-call machine resolution" $ do
       entryCallId entries `shouldBe` Just "c2"
       entryErrorClass entries `shouldBe` Just "machine"
 
--- Helpers -----------------------------------------------------------------
-
--- | Run an App action with a test logger (mirrors the local helper in
--- DispatchSpec, which is not exported).
 runTestApp :: App a -> IO a
 runTestApp act = do
   logger <- testSealLogger
@@ -364,8 +330,6 @@ nm s = case mkMachineName (T.pack s) of
   Right n -> n
   Left e  -> error ("DispatchMachineSpec: " <> show e)
 
--- | An 'UntrustedIO' whose every operation fails, for the ACK-on-failure case.
--- Built from the remote stub so no real IO is reachable.
 failingIO :: IORef Int -> UntrustedIO
 failingIO ref = mkRemoteUntrustedIOStub
   { uioShellExec = \_sink _ _ -> do
@@ -373,9 +337,6 @@ failingIO ref = mkRemoteUntrustedIOStub
       pure (Left (UeExec (ExecNotImplementedReason "no transport")))
   }
 
--- | Routing whose session machine is @session@, with the given handle per
--- name, and a bootstrap that always fails — so a name nobody seeded is a typed
--- routing error rather than an accidental success.
 routingFor :: [(MachineName, UntrustedIO)] -> IO MachineRouting
 routingFor entries = do
   routing <- mkMachineRouting (nm "session")
@@ -384,11 +345,6 @@ routingFor entries = do
                stubCloneDeps
   seedRouting routing [ (n, uio, stubCloneDeps) | (n, uio) <- entries ]
 
--- | The machine name recorded in the ACK entry, if any.
---
--- Reads the structured @erMeta@ field rather than grepping the rendered JSON: a
--- substring match would also pass on a name appearing in the opcode's INPUT,
--- which is a different claim.
 entryMachine :: [EntryRecord] -> Maybe Text
 entryMachine entries = case mapMaybe machineOf entries of
   (x : _) -> Just x
@@ -398,7 +354,6 @@ entryMachine entries = case mapMaybe machineOf entries of
       Just (String t) -> Just t
       _               -> Nothing
 
--- | The error class recorded in the ACK entry, if any.
 entryErrorClass :: [EntryRecord] -> Maybe Text
 entryErrorClass entries = case mapMaybe clsOf entries of
   (x : _) -> Just x
@@ -408,8 +363,6 @@ entryErrorClass entries = case mapMaybe clsOf entries of
       Just (String t) -> Just t
       _               -> Nothing
 
--- | An opcode whose authorize gate always rejects, for the
--- "a denied call records nothing" assertion.
 denyingOp :: Opcode
 denyingOp = UntrustedOpcode
   { uoName = OpName "SHELL_EXEC"
@@ -428,7 +381,6 @@ isRight :: Either a b -> Bool
 isRight (Right _) = True
 isRight _         = False
 
--- | The tool-call id recorded in the ACK entry, if any (issue #477).
 entryCallId :: [EntryRecord] -> Maybe Text
 entryCallId entries = case mapMaybe cidOf entries of
   (x : _) -> Just x

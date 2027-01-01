@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The @/session@ command group: list sessions and show the active one.
--- (@/session resume@ is a follow-on milestone.)
 module Seal.Command.Session
   ( sessionCommandSpec
   , renderSessionLine
@@ -64,10 +62,6 @@ infoCmd sr = commandAction $ \caps -> do
   active <- readIORef (srActive sr)
   mapM_ (ccSend caps) (renderSessionInfo active)
 
--- | One line per session for @/session list@, marking the active one.
--- Shows the session id, provider/model, the bound agent (if any), and the
--- first user message snippet (if any) — the same title cascade the web
--- frontend uses, minus the timestamp (which is redundant with the id).
 renderSessionLine :: SessionId -> Maybe Text -> SessionMeta -> Text
 renderSessionLine active mSnippet m =
   let mark = if smId m == active then "  (active)" else ""
@@ -85,7 +79,6 @@ renderSessionLine active mSnippet m =
        <> snippetPart
        <> mark
 
--- | Multi-line detail for @/session info@.
 renderSessionInfo :: SessionMeta -> [Text]
 renderSessionInfo m =
   [ "id:          " <> sessionIdText (smId m)

@@ -31,8 +31,6 @@ import Seal.Gateway.ApiFixtures
 spec :: Spec
 spec = do
 
-  -- ── Channel CRUD (GET/POST/PUT/DELETE /api/channels) ─────────────────
-
   it "GET /api/channels returns 200 with empty array when no channels" $
     withSystemTempDirectory "seal-chan" $ \tmp -> do
       let cfgRoot = tmp </> "config"
@@ -348,8 +346,6 @@ spec = do
         A.Object o -> lookupK "authStatus" o `shouldBe` Just (A.String "vault-locked")
         _ -> pure ()
 
-  -- ── Channel CRUD integration (W6) ────────────────────────────────
-
   it "channel CRUD integration: full lifecycle create → list → update → delete" $
     withSystemTempDirectory "seal-chan-int" $ \tmp -> do
       let cfgRoot = tmp </> "config"
@@ -361,7 +357,6 @@ spec = do
       vault <- makeFakeVaultRuntime []
       deps <- mkProviderTestDeps tmp cfgRoot vault
       let app = apiApp deps
-      -- create
       req <- testPost ["api", "channels"]
         (A.encode (A.object
           [ "id" .= ("lifecycle-sig" :: T.Text)
@@ -370,20 +365,16 @@ spec = do
           ]))
       (cStatus, _) <- runAppBody app req
       cStatus `shouldBe` 201
-      -- list → present
       (_, gBody) <- runAppBody app (testRequest methodGet ["api", "channels"])
       case A.decode gBody :: Maybe [A.Value] of
         Just xs -> xs `shouldSatisfy` any hasId
         Nothing -> expectationFailure "expected array after create"
-      -- update
       uReq <- testPut ["api", "channels", "lifecycle-sig"]
         (A.encode (A.object [ "label" .= ("Updated" :: T.Text) ]))
       (uStatus, _) <- runAppBody app uReq
       uStatus `shouldBe` 200
-      -- delete
       (dStatus, _) <- runAppBody app (testRequest methodDelete ["api", "channels", "lifecycle-sig"])
       dStatus `shouldBe` 204
-      -- list → absent
       (_, gBody2) <- runAppBody app (testRequest methodGet ["api", "channels"])
       case A.decode gBody2 :: Maybe [A.Value] of
         Just xs -> xs `shouldSatisfy` not . any hasId
@@ -397,19 +388,16 @@ spec = do
       vault <- makeFakeVaultRuntime []
       deps <- mkProviderTestDeps tmp cfgRoot vault
       let app = apiApp deps
-      -- create sig1
       r1 <- testPost ["api", "channels"] (A.encode (A.object
         [ "id" .= ("sig1" :: T.Text), "kind" .= ("signal" :: T.Text)
         , "account" .= ("+1111" :: T.Text) ]))
       (s1, _) <- runAppBody app r1
       s1 `shouldBe` 201
-      -- create sig2 (same kind, different id)
       r2 <- testPost ["api", "channels"] (A.encode (A.object
         [ "id" .= ("sig2" :: T.Text), "kind" .= ("signal" :: T.Text)
         , "account" .= ("+2222" :: T.Text) ]))
       (s2, _) <- runAppBody app r2
       s2 `shouldBe` 201
-      -- GET → both present
       (_, body) <- runAppBody app (testRequest methodGet ["api", "channels"])
       case A.decode body :: Maybe [A.Value] of
         Just xs -> length xs `shouldBe` 2
@@ -424,7 +412,6 @@ spec = do
       createDirectoryIfMissing True cfgRoot
       ensureConfigRepo cfgRoot
       let cfgPath = cfgRoot </> "config.toml"
-      -- seed legacy config: [telegram] with no tcToken, token in vault
       saveRuntimeConfig cfgPath (defaultRuntimeConfig
         { rcTelegram = Just defaultTelegramConfig })
       vault <- makeFakeVaultRuntime
@@ -435,10 +422,8 @@ spec = do
       let arr = case A.decode body :: Maybe [A.Value] of
             Just xs -> xs
             Nothing -> error ("could not decode: " ++ show body)
-      -- the migrated "telegram" channel appears
       let found = any hasTelegramId arr
       found `shouldBe` True
-      -- authStatus is "configured" (vault has the token)
       forM_ arr $ \case
         A.Object o | lookupK "id" o == Just (A.String "telegram") ->
           lookupK "authStatus" o `shouldBe` Just (A.String "configured")
@@ -453,7 +438,6 @@ spec = do
       createDirectoryIfMissing True cfgRoot
       ensureConfigRepo cfgRoot
       let cfgPath = cfgRoot </> "config.toml"
-      -- seed legacy config: [telegram] with tcToken (config-level token)
       saveRuntimeConfig cfgPath (defaultRuntimeConfig
         { rcTelegram = Just defaultTelegramConfig
             { tcToken = Just "888:config-token" } })

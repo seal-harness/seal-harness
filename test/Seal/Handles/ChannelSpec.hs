@@ -11,10 +11,6 @@ import Seal.Core.MessageSource
   ( MessageSource, mkConversationId, mkMessageSource, mkUserId )
 import Seal.Handles.Channel
 
--- ---------------------------------------------------------------------------
--- A minimal inline fake for T3 (T4 introduces the reusable FakeChannel)
--- ---------------------------------------------------------------------------
-
 data InlineFake = InlineFake
   { ifSent      :: IORef [Text]
   , ifErrors    :: IORef [Text]
@@ -63,10 +59,6 @@ popInbox fc = do
   case ms of
     ((ms',t):rest) -> writeIORef (ifInbox fc) rest >> pure (Just ms', t)
     []             -> pure (Nothing, "")
-
--- ---------------------------------------------------------------------------
--- Spec
--- ---------------------------------------------------------------------------
 
 src :: MessageSource
 src = case mkConversationId "sig:+1" of

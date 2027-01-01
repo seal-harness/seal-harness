@@ -1,22 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | @seal analyze@ — read transcript files the operator names and report where
--- the time went.
---
--- Deliberately generic: no default paths, no @~/.seal@ discovery, no
--- session-id resolution. Given the same file contents in a different directory
--- it produces the same output, which is what lets it analyze a transcript
--- copied off another machine and what keeps the analysis testable without a
--- filesystem layout.
---
--- It is a human-driven CLI subcommand, **not an opcode**, and it writes only
--- the @--csv@ path. The operator ruled on this explicitly (requirements,
--- "Operator ruling 2026-12-06"); a source-grep test fails in CI if any module
--- under @src/Seal/ISA/@, @src/Seal/Gateway/@ or @src/Seal/Agent/@ ever imports
--- it.
---
--- @runAnalyze@ *returns* an 'ExitCode' rather than exiting, mirroring
--- 'Seal.Command.AccessControl.runAccessControl', so every code is assertable
--- in-process.
 module Seal.Command.Analyze
   ( runAnalyze
   , runAnalyzeWith
@@ -63,20 +45,6 @@ import Seal.Analyze.Write
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Util.StrictIO (readFileStrict, readFileTextStrict)
 
--- | The IO-layer conversation reader (design §3, WU-5).
---
--- Reads @conversation.jsonl@ as raw bytes and decodes each line with
--- 'Seal.Transcript.Conv.readConversation' (which skips malformed lines),
--- returning the messages and the count of lines that failed to decode. An
--- **absent** file is @Left "absent"@; an **unreadable** file (permission
--- denied, or any I/O error) is @Left "unreadable"@ — the report degrades
--- rather than failing (requirements: degraded input never fails the report).
---
--- The read goes through 'readFileStrict' (raw bytes) and never through a
--- strict @decodeUtf8@: that would throw a @UnicodeException@ (not an
--- 'IOException', so an 'IOException' handler would not catch it) on a
--- conversation with a truncated multi-byte sequence. A bad byte sequence
--- simply makes its line fail to decode, and is counted.
 readConversationFile :: FilePath -> IO (Either Text [Message], Int)
 readConversationFile path = do
   exists <- doesFileExist path
@@ -92,17 +60,12 @@ readConversationFile path = do
               msgs = readConversation bs
           in pure (Right msgs, max 0 (length ls - length msgs))
 
--- | Where the text report and diagnostics go, so a test can capture them.
 data Outputs = Outputs
   { outText  :: Text -> IO ()
   , outErr   :: Text -> IO ()
   , outCsv   :: Builder -> IO ()
-    -- ^ The @--csv -@ sink. Separate from 'outText' so the two can never be
-    -- confused, and injectable: 'writeCsvStdout' writes real stdout, which
-    -- would make the @--csv -@ contract untestable in-process.
   } deriving stock ()
 
--- | The real process outputs.
 defaultOutputs :: Outputs
 defaultOutputs = Outputs
   { outText = TIO.putStr
@@ -110,16 +73,9 @@ defaultOutputs = Outputs
   , outCsv = writeCsvStdout
   }
 
--- | Run the command, returning its exit code.
 runAnalyze :: AnalyzeOptions -> IO ExitCode
 runAnalyze = runAnalyzeWith defaultOutputs Nothing
 
--- | The testable form: injectable outputs and an optional 'SealPaths'.
---
--- @--session-dir DIR@ is the only way a session is named (requirements
--- amendment): the directory is the source and the three known files inside it
--- are resolved from it — @entries.jsonl@ (required), @conversation.jsonl@ and
--- @session.json@ (optional).
 runAnalyzeWith :: Outputs -> Maybe SealPaths -> AnalyzeOptions -> IO ExitCode
 runAnalyzeWith outs mPaths opts
   | null (aoSessionDir opts) =
@@ -141,16 +97,12 @@ runAnalyzeWith outs mPaths opts
                                 <> " is not a session directory (no entries.jsonl)")
             [] -> checkCsvThenGo dirs
 
-    -- The three input files per directory: checkNotInput must see the resolved
-    -- files, not the directory (design §6.2).
     inputFiles dirs =
       [ dir </> f | dir <- dirs, f <- ["entries.jsonl", "conversation.jsonl", "session.json"] ]
 
     checkCsvThenGo dirs =
       case aoCsv opts of
         Just csvPath | csvPath /= "-" -> do
-          -- 1. a csv inside the seal home is refused (finding 93) — resolved
-          --    via realpath on the parent BEFORE any temp file is created
           home <- maybe getSealPaths pure mPaths
           insideHome <- isInsideDir (spHome home) csvPath
           if insideHome
@@ -205,7 +157,6 @@ runAnalyzeWith outs mPaths opts
       let srcCount = length (riSources input)
       in "sources read: " <> T.pack (show srcCount) <> "\n"
 
-    -- One source per session directory: the directory IS the source id.
     loadSource dir = do
       body <- readFileTextStrict (dir </> "entries.jsonl")
       let (es, bad) = decodeEntries body
@@ -233,10 +184,6 @@ runAnalyzeWith outs mPaths opts
         body <- readFileTextStrict p
         pure (decode (BL.fromStrict (TE.encodeUtf8 body)))
 
-    -- The IO-layer conversation reader (design §3, WU-5): a session
-    -- directory's conversation.jsonl, decoded with the transcript's own
-    -- reader (which skips malformed lines). An absent or unreadable file
-    -- leaves the message list empty rather than failing the run.
     attachConversation s = do
       (msgs, bad) <- readConversationFile
         (T.unpack (srcPath s) </> "conversation.jsonl")
@@ -246,7 +193,6 @@ runAnalyzeWith outs mPaths opts
     rightMsgs (Right _) = True
     rightMsgs _ = False
 
--- | Assemble the render input from the analysed sources.
 buildReportInput :: Int -> [Source] -> [ProfileRow] -> ReportInput
 buildReportInput top sources rows = ReportInput
   { riSources = map summarise sources
@@ -257,10 +203,6 @@ buildReportInput top sources rows = ReportInput
   }
   where
     summarise s = SourceSummary
-      -- Every header field comes from session.json (untrusted input) or from
-      -- argv, and Render prints these verbatim into the report's header line;
-      -- each one is sanitised and bounded here, at its single construction
-      -- point (design §8: every Text field of the report is bounded).
       { ssPath = sanitizeFieldNamed "ssPath" (srcPath s)
       , ssSessionId = sanitizeFieldNamed "ssSessionId" <$> srcSessionId s
       , ssParent = sanitizeFieldNamed "ssParent" <$> srcParent s
@@ -269,9 +211,6 @@ buildReportInput top sources rows = ReportInput
       , ssChannel = sanitizeFieldNamed "ssChannel" <$> srcChannel s
       , ssRepo = sanitizeRepo <$> srcRepo s
       , ssSpanMs = spanOf s
-      -- Count DISTINCT turn numbers, not rows in turn 1. The old expression
-      -- counted every row of turn 1, which printed 318 turns for a 3-turn
-      -- session: a 106x overcount shown to the operator.
       , ssTurns = length (distinctOf [ prTurn r | r <- rows, prSource r == srcPath s ])
       , ssModelCalls = length [ () | r <- rows, prSource r == srcPath s
                                     , prCategory r == CatModel ]
@@ -296,6 +235,5 @@ buildReportInput top sources rows = ReportInput
       }
 
 
--- | Distinct values, preserving first-seen order.
 distinctOf :: Ord a => [a] -> [a]
 distinctOf = foldr (\x acc -> if x `elem` acc then acc else x : acc) []

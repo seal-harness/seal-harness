@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | PROCESS_MANAGE (Untrusted): list or kill processes on the untrusted
--- plane. @list@ runs @ps -o pid=,cmd=@ (fixed argv, bounded output); @kill@
--- runs @kill <pid>@ with a validated positive-integer PID (rejects
--- negative, self-pid). All IO through the 'UntrustedIO' seam; this module
--- never imports 'System.Process'.
 module Seal.ISA.Ops.Process
   ( processManageOp
   ) where
@@ -22,7 +17,6 @@ import Seal.Security.Path (WorkspaceRoot (..))
 import Seal.Security.Policy (SecurityPolicy (..), AutonomyLevel (..))
 import Seal.Tools.Exec.UIO (renderUntrustedErr, uioProcessKill, uioProcessList)
 
--- | PROCESS_MANAGE opcode. Input: @{ action: "list" | "kill", pid?: Int }@.
 processManageOp :: WorkspaceRoot -> SecurityPolicy -> [Selectable] -> Opcode
 processManageOp _wsRoot policy selectable = UntrustedOpcode
   { uoName = OpName "PROCESS_MANAGE"

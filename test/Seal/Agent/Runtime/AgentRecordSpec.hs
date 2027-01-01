@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- The durable per-child record: what a sub-agent was asked to do, where it
--- ran, and how it ended, written beside its transcript so the answer survives
--- the gateway process.
---
--- Before this record, every one of those facts lived only in the in-memory
--- runtime: after a restart a finished sub-agent was indistinguishable from one
--- that never ran, and a successful delegation read as a failure.
 module Seal.Agent.Runtime.AgentRecordSpec (spec) where
 
 import Data.Time (UTCTime (..), fromGregorian)
@@ -42,9 +35,6 @@ spec = describe "the durable agent record" $ do
           dir    = agentSessionDir paths parent child
       writeAgentRecord dir (runningRecord parent child)
       Just rec <- readAgentRecord dir
-      -- The spawn write is what makes a child that fails before its first turn
-      -- visible at all: the provider-resolution failure path returns before
-      -- anything else is written.
       arState rec `shouldBe` AgentRunning
       arAgent rec `shouldBe` "seal-researcher"
       arParentSession rec `shouldBe` parent
@@ -75,9 +65,6 @@ spec = describe "the durable agent record" $ do
       writeAgentRecord dir rec
       Just out <- readAgentRecord dir
       arState out `shouldBe` AgentFailed
-      -- The closed vocabulary the turn-failure card already uses, never the
-      -- exception text: an exception message can carry a vault value or a
-      -- path under ~/.seal.
       arCause out `shouldBe` Just "provider-timeout"
 
   it "does not overwrite an end time already recorded" $
@@ -141,7 +128,6 @@ spec = describe "the durable agent record" $ do
             child  = sidOf "20260703-100001-004"
             dir    = agentSessionDir paths parent child
         createDirectoryIfMissing True dir
-        -- a record written by an older build: no "notify" key at all
         writeFile (dir </> "agent.json")
           "{\"agent\":\"a\",\"parentSession\":\"20260703-100001-003\",\"childSession\":\"20260703-100001-004\",\"depth\":1,\"startedAt\":\"2026-07-03T00:00:00Z\"}"
         m <- readAgentRecord dir
@@ -177,7 +163,6 @@ spec = describe "the durable agent record" $ do
             peer   = sidOf "20260703-100002-004"
             dir    = sessionDir paths peer
         createDirectoryIfMissing True dir
-        -- written by an older build: no "notify" key in the file at all
         writeFile (dir </> "agent.json")
           "{\"agent\":\"a\",\"parentSession\":\"20260703-100002-003\",\"childSession\":\"20260703-100002-004\",\"depth\":1,\"startedAt\":\"2026-07-03T00:00:00Z\"}"
         readPeer paths peer `shouldReturn` Just (origin, True)

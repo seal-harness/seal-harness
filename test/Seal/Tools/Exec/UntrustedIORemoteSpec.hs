@@ -1,27 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The remote-arm 'UntrustedIO' spec — RED/GREEN tests that prove the
--- untrusted opcodes (file ops especially) reach the REMOTE machine via
--- SSH, never the local FS, when the executor is the remote arm. This is
--- the core regression test for the reported bug: @FILE_WRITE@ in
--- @mode=remote@ writing the file locally instead of on the remote
--- sandbox.
---
--- Strategy: a fake 'RemoteRunner' ('mkFakeRemoteRunnerRecording') records
--- every call's argv + stdin into an 'IORef' and returns canned stdout.
--- The tests assert:
---
---   * The file ops produce the right SSH argv (the @--@ separator, the
---     command string, the validated path) — proving the bytes go over
---     SSH, not to the local FS.
---   * The file-write content is on STDIN (not interpolated into the
---     command string) — proving content with shell metacharacters is
---     safe.
---   * No local FS write occurs (the file does not appear at the local
---     path the bug produced).
---   * SafePath confinement: a @..@ path is rejected BEFORE any SSH call
---     (the fake runner never sees a @..@ path).
---   * Host-key mismatch → 'UeExec ExecHostKeyMismatch' (hard failure,
---     inherited from the existing 'RemoteRunner' mapping).
 module Seal.Tools.Exec.UntrustedIORemoteSpec (spec) where
 
 import Data.IORef
@@ -48,9 +25,6 @@ import Seal.Tools.Exec.UntrustedIO
   , buildRgCmd, mkRemoteUntrustedIO, renderUntrustedErr, shellQuote
   )
 
--- | A canned 'Right ""' result — the fake runner records the call and
--- returns success with empty stdout (enough for write/patch/process
--- ops, which don't consume stdout).
 okRight :: Either ExecError Text
 okRight = Right ""
 
@@ -66,14 +40,11 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           rp     = mkRemotePathOrDie "pangram.txt"
       _ <- uioWriteFile uio rp "The quick brown fox" WMWrite 65536
       recorded <- readIORef calls
-      -- Exactly one SSH call, with stdin = the file content.
       length recorded `shouldBe` 1
       case recorded of
         [(argv, mStdin)] -> do
-          -- The argv is the fixed SSH argv with @tee <path>@ after @--@.
           argv `shouldSatisfy` elem "--"
           argv `shouldSatisfy` elem "tee '/srv/agent-workspace/pangram.txt'"
-          -- The content is on stdin, NOT in the argv.
           mStdin `shouldBe` Just "The quick brown fox"
           argv `shouldNotSatisfy` elem "The quick brown fox"
         _ -> expectationFailure "expected exactly one recorded call"
@@ -83,14 +54,12 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
         calls <- newIORef []
         let runner = mkFakeRemoteRunnerRecording calls okRight
             uio    = mkRemoteUntrustedIO sshCfg runner
-            -- A path that, if written locally, would appear in the temp dir.
             rp    = mkRemotePathOrDie "pangram.txt"
         _ <- uioWriteFile uio rp "The quick brown fox" WMWrite 65536
         -- The local temp dir must NOT contain the file — the bytes
         -- went over SSH.
         exists <- doesFileExist (localDir <> "/pangram.txt")
         exists `shouldBe` False
-        -- And the SSH call was made (the remote arm ran).
         recorded <- readIORef calls
         recorded `shouldNotBe` []
 
@@ -127,11 +96,9 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           uio    = mkRemoteUntrustedIO sshCfg runner
           rp     = mkRemotePathOrDie "../escape.txt"
       res <- uioWriteFile uio rp "bad" WMWrite 65536
-      -- The result is a path error.
       res `shouldSatisfy` \case
         Left (UePath _) -> True
         _              -> False
-      -- And the fake runner was never called (no SSH call made).
       recorded <- readIORef calls
       recorded `shouldBe` []
 
@@ -144,14 +111,12 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           rp     = mkRemotePathOrDie "doc.txt"
       res <- uioReadFile uio rp 1024
       recorded <- readIORef calls
-      -- One SSH call, no stdin, with @head -c 1024 'doc.txt'@ in argv.
       length recorded `shouldBe` 1
       case recorded of
         [(argv, mStdin)] -> do
           argv `shouldSatisfy` elem "head -c 1024 '/srv/agent-workspace/doc.txt'"
           mStdin `shouldBe` Nothing
         _ -> expectationFailure "expected one call"
-      -- The result is a LineWindow carrying the remote content.
       case res of
         Right _  -> pure ()
         Left err -> expectationFailure ("unexpected error: " <> T.unpack (renderUntrustedErr err))
@@ -175,7 +140,6 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
       cmd <- either (const (error "fixture")) pure (mkShellCommand "echo ok")
       res <- uioShellExec uio Nothing cmd Nothing
       recorded <- readIORef calls
-      -- The command reached the SSH runner (not ExecNotImplemented).
       recorded `shouldNotBe` []
       res `shouldSatisfy` \case Right _ -> True; Left _ -> False
       -- The argv contains the command after @--@. With no caller-supplied
@@ -227,8 +191,6 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
               -- `env K=V cd '<ws>' && gh …` — which POSIX-scopes the vars
               -- to the cd only. It must never lead.
               "env " `isPrefixOf` composed `shouldBe` False
-              -- The credential env rides AFTER 'cd <ws> &&', adjacent to
-              -- the command it scopes.
               composed `shouldBe`
                 "cd '/srv/agent-workspace' && env GIT_TERMINAL_PROMPT='0' "
                 <> "gh repo clone 'x' 'y'"
@@ -274,27 +236,6 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
           argv `shouldSatisfy` any ("gh" `isInfixOf`)
         _ -> expectationFailure "expected exactly one call"
 
-  -- -----------------------------------------------------------------------
-  -- Stdin-based env injection for secret-bearing env vars (PAT tokens).
-  --
-  -- When the env extras contain a secret-bearing key (GH_TOKEN,
-  -- GITHUB_TOKEN, http.extraHeader, GIT_CONFIG_PARAMETERS), the remote
-  -- arm pipes the values over SSH stdin instead of embedding them in
-  -- the command string. This prevents the token from appearing in:
-  --   * the local ssh process's argv (/proc/<pid>/cmdline)
-  --   * the remote shell's command line (/proc on the untrusted machine)
-  --   * shell history (if any)
-  --
-  -- The remote command uses `sh -c 'read -r K1; read -r K2; ...; export
-  -- K1 K2 ...; exec <cmd>'` and the stdin payload is newline-separated
-  -- raw values (no shell quoting — read -r handles arbitrary bytes
-  -- except NUL/newline, which tokens never contain).
-  --
-  -- Non-secret extras (GIT_TERMINAL_PROMPT=0) ride alongside secrets
-  -- via stdin too (all extras go via stdin when any are secret). When
-  -- NO secrets are present, the existing `env K=V` prefix is used
-  -- (unchanged behavior for non-secret cases).
-  -- -----------------------------------------------------------------------
   describe "uioShellExecEnv + uioBinExecEnv (stdin-based secret injection)" $ do
 
     it "uioShellExecEnv with GH_TOKEN: token is on stdin, NOT in the command string" $ do
@@ -408,17 +349,12 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
         [(argv, _)] -> do
           checkAdjacentPair argv "StrictHostKeyChecking" "yes"
           checkAdjacentPair argv "UserKnownHostsFile" (scKnownHosts sshCfg)
-          -- And the @--@ separator is present (option-injection defense).
           argv `shouldSatisfy` elem "--"
         _ -> expectationFailure "expected one call"
 
   describe "uioSearchFiles (SEARCH_FILES on remote)" $ do
 
     it "passes a multi-word pattern to rg as a single quoted argv token" $ do
-      -- Regression: buildRgCmd previously interpolated the pattern raw, so
-      -- a pattern like "Recent Sessions" was word-split by the shell into
-      -- two argv tokens (rg treated "Sessions" as the path) — producing
-      -- "rg: Sessions: No such file or directory".
       calls <- newIORef []
       let runner = mkFakeRemoteRunnerRecording calls (Right "hit\n")
           uio    = mkRemoteUntrustedIO sshCfg runner
@@ -428,8 +364,6 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
       recorded <- readIORef calls
       case recorded of
         [(argv, _)] ->
-          -- The whole command string after `--` is one quoted token:
-          -- `rg -n -- 'Recent Sessions' '/srv/agent-workspace/src'`
           argv `shouldSatisfy` elem "rg -n -- 'Recent Sessions' '/srv/agent-workspace/src'"
         _ -> expectationFailure "expected exactly one recorded call"
 
@@ -468,10 +402,6 @@ spec = describe "Seal.Tools.Exec.UntrustedIO (remote arm)" $ do
       pat <- either (const (error "fixture")) pure (mkSearchPattern "TODO")
       buildRgCmd pat Nothing `shouldBe` "rg -n -- 'TODO' '.'"
 
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
-
 sshCfg :: SshConfig
 sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
@@ -487,9 +417,6 @@ mkRemotePathOrDie t = case mkRemotePath t of
   Right rp -> rp
   Left err -> error ("fixture: bad remote path " <> T.unpack err <> ": " <> T.unpack t)
 
--- | Assert two argv entries are present, either as @key=value@ (joined)
--- or as adjacent @key value@ (separate args). (Same shape as
--- 'RemoteSpec.checkAdjacentPair'.)
 checkAdjacentPair :: [String] -> String -> String -> Expectation
 checkAdjacentPair argv key value =
   argv `shouldSatisfy` \argvList ->

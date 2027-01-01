@@ -73,12 +73,6 @@ spec = describe "Seal.Security.Path" $ do
         r <- mkSafePath (WorkspaceRoot root) "evil"
         r `shouldSatisfy` isEscape
 
-  -- Segments are drawn from a small fixed safe set and the list is bounded
-  -- (resize 4 + listOf), so paths are short, valid directory names — never
-  -- "..", absolute, blocked, or pathologically large. We create the directory
-  -- first so the Right branch is genuinely exercised; the test stays fast and
-  -- deterministic. (An earlier version used arbitrary strings and hung on
-  -- pathological generated input.)
   prop "no relative input ever yields a path outside the root" $
     forAll (resize 4 (listOf (elements ["a", "b", "sub", "x"]))) $ \segs ->
       ioProperty $
@@ -202,9 +196,6 @@ spec = describe "Seal.Security.Path" $ do
         r <- mkSafePathAllowAbs (WorkspaceRoot "/nonexistent") (outside </> ".env" </> "secrets")
         r `shouldSatisfy` isBlocked
 
-    -- The blocked-name check runs on the *requested* path. A symlink whose own
-    -- name is innocent but whose target sits inside a blocked directory must be
-    -- rejected too, or `<workdir>/link` reads ~/.seal through an absolute path.
     it "rejects a symlink that resolves into a blocked location" $
       withSystemTempDirectory "seal-ws" $ \root ->
         withSystemTempDirectory "seal-outside" $ \outside -> do
@@ -244,9 +235,6 @@ spec = describe "Seal.Security.Path" $ do
         r <- mkSafePathForWriteAllowAbs (WorkspaceRoot "/nonexistent") (outside </> ".ssh" </> "id_rsa")
         r `shouldSatisfy` isBlocked
 
-    -- Same escape on the write side: canonicalising the parent does not resolve
-    -- a symlink that is the final component, so a write through it would land
-    -- inside the blocklist.
     it "rejects a symlink that resolves into a blocked location" $
       withSystemTempDirectory "seal-ws" $ \root ->
         withSystemTempDirectory "seal-outside" $ \outside -> do

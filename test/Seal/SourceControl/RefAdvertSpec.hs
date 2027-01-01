@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Reading the branches out of a git upload-pack advertisement: the
--- pkt-line framing, the HEAD symref, the caps, and that only names Seal
--- would take as a branch ever come out.
 module Seal.SourceControl.RefAdvertSpec (spec) where
 
 import Data.ByteString (ByteString)
@@ -20,10 +17,6 @@ import Text.Printf (printf)
 import Seal.SourceControl.RefAdvert
 import Seal.Tools.Args (branchNameText, mkBranchName)
 
--- ---------------------------------------------------------------------------
--- Building advertisements
--- ---------------------------------------------------------------------------
-
 pkt :: ByteString -> ByteString
 pkt b = BC.pack (printf "%04x" (BS.length b + 4)) <> b
 
@@ -33,8 +26,6 @@ flush = "0000"
 sha :: ByteString
 sha = BC.replicate 40 'a'
 
--- | An advertisement as GitHub sends it: the service line, a flush, the
--- first ref with the capabilities, the other refs, a flush.
 advert :: [ByteString] -> Maybe ByteString -> [ByteString] -> ByteString
 advert caps headTo refs =
   pkt "# service=git-upload-pack\n" <> flush <> body <> flush
@@ -53,11 +44,6 @@ names = map branchNameText . _refAdvert_branches
 defaultOf :: RefAdvert -> Maybe Text
 defaultOf = fmap branchNameText . _refAdvert_default
 
--- ---------------------------------------------------------------------------
--- Generators (bounded)
--- ---------------------------------------------------------------------------
-
--- | A branch name git and Seal both take.
 genBranch :: Gen Text
 genBranch = do
   parts <- chooseInt (1, 3)
@@ -70,7 +56,6 @@ genBranch = do
 genBranches :: Gen [Text]
 genBranches = nub <$> resize 30 (listOf genBranch)
 
--- | Ref names a hostile answer might carry.
 genHostileRef :: Gen ByteString
 genHostileRef = oneof
   [ ("refs/heads/" <>) . BS.pack <$> resize 40 (listOf arbitrary)
@@ -79,10 +64,6 @@ genHostileRef = oneof
       , "refs/heads/", "refs/heads//x", "refs/heads/x/", "refs/heads/a\tb", "refs/heads/a~1", "refs/heads/@{u}"
       , "refs/tags/v1", "refs/pull/1/head", "refs/heads/ok" ]
   ]
-
--- ---------------------------------------------------------------------------
--- Spec
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = describe "Seal.SourceControl.RefAdvert" $ do

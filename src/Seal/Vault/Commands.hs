@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The \/vault CommandSpec: eight subcommands (setup, add, get, list, delete,
--- lock, unlock, status) wired to the Phase 1 VaultHandle. Commands close over
--- a VaultRuntime so they carry no global state. The optparse parser produces
--- CommandActions; test code calls them through execParserPure.
 module Seal.Vault.Commands
   ( VaultRuntime (..)
   , vaultCommandSpec
@@ -52,19 +48,11 @@ import Seal.Vault.Backend
   , setupYubiKey
   )
 
--- ---------------------------------------------------------------------------
--- Runtime
--- ---------------------------------------------------------------------------
-
 data VaultRuntime = VaultRuntime
   { vrPaths :: SealPaths
   , vrConfigPath :: FilePath
   , vrHandleRef :: IORef (Maybe VaultHandle)
   }
-
--- ---------------------------------------------------------------------------
--- CommandSpec entry point
--- ---------------------------------------------------------------------------
 
 vaultCommandSpec :: VaultRuntime -> CommandSpec
 vaultCommandSpec rt = CommandSpec
@@ -115,11 +103,6 @@ vaultParser rt = hsubparser
 nameArg :: Parser Text
 nameArg = T.pack <$> strArgument (metavar "NAME" <> help "Secret name")
 
--- ---------------------------------------------------------------------------
--- Guard + error helpers
--- ---------------------------------------------------------------------------
-
--- | Run k with the vault handle, or send "not configured" and return.
 withHandle :: VaultRuntime -> ChannelCaps -> (VaultHandle -> IO ()) -> IO ()
 withHandle rt caps k = do
   mh <- readIORef (vrHandleRef rt)
@@ -138,13 +121,8 @@ handleResult :: ChannelCaps -> Either VaultError a -> (a -> IO ()) -> IO ()
 handleResult caps (Left e)  _ = ccSend caps (vaultErrMsg e)
 handleResult _    (Right a) k = k a
 
--- ---------------------------------------------------------------------------
--- Subcommand handlers
--- ---------------------------------------------------------------------------
-
 setupCmd :: VaultRuntime -> CommandAction
 setupCmd rt = commandAction $ \caps -> do
-  -- Snapshot old security config BEFORE any modifications so rekeyExisting can use it.
   let secPath = securityFilePath (vrPaths rt)
   oldCfg <- loadSecurityConfig secPath
   let vaultPath = case oldCfg of
@@ -154,11 +132,6 @@ setupCmd rt = commandAction $ \caps -> do
         Right cfg -> isJust (scVaultRecipient cfg) && isJust (scVaultIdentity cfg)
         Left _    -> False
   vaultExists <- doesFileExist vaultPath
-  -- An existing vault WITH a recorded key means re-running setup rotates that
-  -- key; confirm first and reassure that secrets are preserved (the old key is
-  -- kept and nothing is decrypted-then-lost). A vault file with no key recorded
-  -- in config is an orphan from an interrupted setup — fall through so the
-  -- orphan branch in rekeyExisting can tell the user to delete it.
   proceed <-
     if vaultExists && hasKey
       then do
@@ -173,11 +146,6 @@ setupCmd rt = commandAction $ \caps -> do
     then ccSend caps "Setup cancelled; the vault is unchanged."
     else runSetup rt caps oldCfg
 
--- | Backend selection + key generation + vault init/rekey. Split out of
--- 'setupCmd' so the existing-vault rotation guard stays readable. New keys are
--- always written to a fresh identity file (see 'freshKeyName' in
--- "Seal.Vault.Backend"), so a rotation never overwrites the key the current
--- vault still depends on.
 runSetup :: VaultRuntime -> ChannelCaps -> Either Text SecurityConfig -> IO ()
 runSetup rt caps oldCfg = do
   plugins <- detectAgePlugins
@@ -211,8 +179,6 @@ runSetup rt caps oldCfg = do
       case encResult of
         Left e -> ccSend caps (vaultErrMsg e)
         Right enc -> do
-          -- Honor vault_path from config if set; fall back to the default path.
-          -- tryOpenVault in Seal.Tui uses the same expression to stay in sync.
           let vaultPath = case oldCfg of
                 Left _    -> vaultFilePath (vrPaths rt)
                 Right cfg -> maybe (vaultFilePath (vrPaths rt)) T.unpack (scVaultPath cfg)
@@ -240,9 +206,6 @@ runSetup rt caps oldCfg = do
             Left e ->
               ccSend caps (vaultErrMsg e)
 
--- | Rekey an existing vault with a new encryptor.
--- Uses the OLD config snapshot (captured before any modifications) to build
--- the old encryptor; updates the config after a successful rekey.
 rekeyExisting
   :: VaultRuntime
   -> ChannelCaps
@@ -255,14 +218,9 @@ rekeyExisting rt caps newEnc rk eCfg = do
     Left err ->
       ccSend caps ("Cannot read existing config for rekey: " <> err)
     Right oldCfg ->
-      -- Honor vault_path from config if set; fall back to the default path.
-      -- tryOpenVault in Seal.Tui uses the same expression to stay in sync.
       let vaultPath = maybe (vaultFilePath (vrPaths rt)) T.unpack (scVaultPath oldCfg)
       in case (scVaultRecipient oldCfg, scVaultIdentity oldCfg) of
         (Nothing, Nothing) ->
-          -- Vault file exists but config has no key: a previous setup was
-          -- interrupted before the config was written.  Tell the user to
-          -- remove the orphaned file rather than trying to re-encrypt it.
           ccSend caps
             (  "vault file exists at "
             <> T.pack vaultPath
@@ -280,9 +238,6 @@ rekeyExisting rt caps newEnc rk eCfg = do
                     , vcUnlock  = UnlockOnDemand
                     }
               oldH <- openVault oldVaultCfg oldEnc
-              -- vhRekey reads from disk directly; no explicit unlock needed.
-              -- Rotation was already confirmed up front in setupCmd, so show the
-              -- old/new key summary and proceed without a second prompt.
               let confirmRekey msg = ccSend caps msg >> pure True
               rekeyResult <- vhRekey oldH newEnc (rkKeyType rk) confirmRekey
               case rekeyResult of

@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Anthropic Messages-API provider. JSON mapping is pure ('encodeRequest' /
--- 'decodeResponse'); 'complete' adds the HTTP round-trip and supplies
--- credentials via the CPS accessors ('withApiKey' / 'withBearerToken') so
--- secrets only ever live on the request header inside the continuation —
--- never returned, never logged. Non-streaming.
 module Seal.Providers.Anthropic
   ( Anthropic (..)
   , AnthropicAuth (..)
@@ -39,10 +34,6 @@ import Seal.Providers.Anthropic.OAuth (OAuthTokens (..), anthropicBeta, anthropi
 import Seal.Providers.Class
 import Seal.Security.Secrets
 
--- Auth types ---------------------------------------------------------------
-
--- | How the provider authenticates. OAuth carries a mutable token cell plus
--- injected refresh/persist actions so 'ensureFresh' can rotate tokens in place.
 data AnthropicAuth
   = AuthApiKey ApiKey
   | AuthOAuth  OAuthSession
@@ -65,10 +56,6 @@ mkAnthropic mgr key model = Anthropic model mgr (AuthApiKey key)
 mkAnthropicOAuth :: Manager -> OAuthSession -> ModelId -> Anthropic
 mkAnthropicOAuth mgr sess model = Anthropic model mgr (AuthOAuth sess)
 
--- Header builders ----------------------------------------------------------
-
--- | Refresh this many seconds BEFORE the real expiry, so a token cannot lapse
--- mid-request.
 refreshSkew :: NominalDiffTime
 refreshSkew = 60
 
@@ -87,8 +74,6 @@ oauthHeaders accessBytes =
   , ("authorization",     "Bearer " <> accessBytes)
   ]
 
--- | Return current tokens, refreshing first if within 'refreshSkew' of expiry.
--- On refresh success, update the in-memory ref AND persist.
 ensureFresh :: OAuthSession -> IO (Either Text OAuthTokens)
 ensureFresh sess = do
   toks <- readIORef (osTokens sess)
@@ -103,8 +88,6 @@ ensureFresh sess = do
           osPersist sess new
           pure (Right new)
     else pure (Right toks)
-
--- Pure request mapping -----------------------------------------------------
 
 encodeRequest :: CompletionRequest -> Value
 encodeRequest cr = object $
@@ -148,16 +131,9 @@ encBlock (CbAttachment ref imgData) = case attachmentPart ref imgData of
 
 encTool :: ToolDefinition -> Value
 encTool (ToolDefinition (OpName n) d sch) =
-  -- Omit input_schema entirely when it's the on-demand stub. Anthropic
-  -- normally requires input_schema on every tool; sending it only when the
-  -- model has a real schema to follow keeps the stub tools (the common case
-  -- under on-demand mode) at zero schema-token cost. The model retrieves a
-  -- tool's real schema via OPCODE_DESCRIBE before calling it.
   if sch == stubSchema
     then object ["name" .= n, "description" .= d]
     else object ["name" .= n, "description" .= d, "input_schema" .= sch]
-
--- Pure response mapping ----------------------------------------------------
 
 decodeResponse :: Value -> Either Text CompletionResponse
 decodeResponse = mapLeft T.pack . parseEither parseResp
@@ -189,10 +165,6 @@ parseStop "tool_use"   = StopToolUse
 parseStop "max_tokens" = StopMaxTokens
 parseStop other        = StopOther other
 
--- HTTP round-trip ----------------------------------------------------------
-
--- | POST /v1/messages with the given auth headers; decode the response, or
--- return the HTTP status + response body (the body carries no secret).
 sendMessages
   :: Manager -> RequestHeaders -> CompletionRequest
   -> IO (Either Text CompletionResponse)
@@ -213,11 +185,6 @@ sendMessages mgr hdrs cr = do
         else pure $ Left $ httpErrorText code
           (TE.decodeUtf8With TEE.lenientDecode (BL.toStrict (responseBody resp)))
 
--- | Render a non-2xx Anthropic response into a user-facing message. HTTP 429
--- gets a friendlier hint: the subscription backend's rate-limit body is terse
--- and unhelpful (e.g. @{"error":{"type":"rate_limit_error","message":"Error"}}@),
--- so we explain the likely cause and next steps instead of echoing it. Every
--- other status keeps the full response body, which is diagnostic and key-safe.
 httpErrorText :: Int -> Text -> Text
 httpErrorText 429 _ =
   "Anthropic rate limit (HTTP 429) — the account behind this credential is being \
@@ -226,11 +193,8 @@ httpErrorText 429 _ =
 httpErrorText code body =
   "Anthropic API returned HTTP " <> T.pack (show code) <> ": " <> body
 
--- Provider instance --------------------------------------------------------
-
 instance Provider Anthropic where
   listModels a = pure (Right [anModel a])
-  -- Every model served through the Messages API takes images.
   supportsImages _ _ = pure True
   complete a cr = case anAuth a of
     AuthApiKey key ->

@@ -42,35 +42,12 @@ import Seal.SourceControl.Repo
 import Seal.SourceControl.Registry
   ( RepoRegistryHandle (..), removeRepo, upsertRepo )
 
-----------------------------------------------------------------------------
--- Test seam
-----------------------------------------------------------------------------
-
--- | The /repo command depends on the live vault + @repoCloneStateDir@ for
--- @/repo test@, and on the vault's key list for the @/repo info@ non-blocking
--- advisory. To keep the command testable without running real git, the
--- ls-remote seam is injected. Production wiring (in 'Seal.Command.Serve')
--- passes a real seam built from 'Seal.SourceControl.Clone.lsRemoteRepo' and
--- 'Seal.Security.Vault.vhList'; tests pass a stub.
 data RepoTestSeam = RepoTestSeam
   { rtsLsRemote  :: SourceRepo -> IO (Either CloneError Text)
-    -- ^ The @git ls-remote@ seam (production: 'lsRemoteRepo').
   , rtsVaultList :: IO (Either VaultError [Text])
-    -- ^ The vault key list (production: 'vhList') for the /repo info advisory.
   , rtsVaultPut :: Text -> ByteString -> IO (Either VaultError ())
-    -- ^ The vault put seam (production: 'vhPut') for /repo add's PAT/MachineUser
-    -- token ingestion (hidden stdin prompt → vault, never argv/disk).
   }
 
-----------------------------------------------------------------------------
--- Command spec
-----------------------------------------------------------------------------
-
--- | The @/repo@ command spec. Closes over the 'RepoRegistryHandle' (for
--- list/add/remove/info) and a 'RepoTestSeam' (for /repo test + /repo info
--- advisory). 'InteractiveOnly' (mirrors /skill) so it dispatches only on the
--- channel the operator is typing on — not reachable by the agent's tool
--- surface.
 repoCommandSpec :: RepoRegistryHandle -> RepoTestSeam -> CommandSpec
 repoCommandSpec regH seam = CommandSpec
   { csName         = CommandName "repo"
@@ -109,19 +86,12 @@ repoParser regH seam = hsubparser
   <> metavar "COMMAND"
   )
 
-----------------------------------------------------------------------------
--- Arguments / options
-----------------------------------------------------------------------------
-
--- | Required repo-id argument.
 idArg :: Parser Text
 idArg = T.pack <$> strArgument (metavar "ID" <> help "Repo id (e.g. myrepo)")
 
--- | Required repo URL argument.
 urlArg :: Parser Text
 urlArg = T.pack <$> strArgument (metavar "URL" <> help "Repo URL (git@github.com:owner/repo.git or https://github.com/owner/repo.git)")
 
--- | @--vcs@ option (default @github@).
 vcsOpt :: Parser Text
 vcsOpt = T.pack <$> strOption
   (  long "vcs"
@@ -131,9 +101,6 @@ vcsOpt = T.pack <$> strOption
   <> help "VCS kind: git or github (default github)"
   )
 
--- | @--cred@ option (default @pat@). The help text enumerates each kind with
--- a plain-language description so the operator understands what each stores
--- before adding a repo.
 credOpt :: Parser Text
 credOpt = T.pack <$> strOption
   (  long "cred"
@@ -159,17 +126,12 @@ vaultKeyOpt = T.pack <$> strOption
   <> help "Vault key name under which the credential value is stored"
   )
 
--- | @--username@ option (optional; required iff @--cred machine_user@).
 usernameOpt :: Parser (Maybe Text)
 usernameOpt = optional (T.pack <$> strOption
   (  long "username"
   <> metavar "USER"
   <> help "Public bot account handle (required iff --cred machine_user)"
   ))
-
-----------------------------------------------------------------------------
--- list
-----------------------------------------------------------------------------
 
 listCmd :: RepoRegistryHandle -> CommandAction
 listCmd regH = commandAction $ \caps -> do
@@ -179,23 +141,19 @@ listCmd regH = commandAction $ \caps -> do
     Right []      -> ccSend caps "no repos registered"
     Right repos   -> mapM_ (ccSend caps . renderRepoLine) repos
 
-----------------------------------------------------------------------------
--- add
-----------------------------------------------------------------------------
-
 -- | @/repo add <id> <url> --vcs --cred --vault-key [--username]@. Validates
 -- the id, URL shape, host allow-list, VCS kind, and credential kind before
 -- mutating. The credential /value/ is NEVER read (only the vault key name).
 -- On a successful mutation, echoes @added repo \<id\>@.
 addCmd
   :: RepoRegistryHandle
-  -> RepoTestSeam  -- ^ vault put seam (for PAT/MachineUser token ingestion)
-  -> Text   -- ^ raw id
-  -> Text   -- ^ url
-  -> Text   -- ^ vcs kind (text)
-  -> Text   -- ^ credential kind (text)
-  -> Text   -- ^ vault key name
-  -> Maybe Text  -- ^ optional username (machine_user only)
+  -> RepoTestSeam
+  -> Text
+  -> Text
+  -> Text
+  -> Text
+  -> Text
+  -> Maybe Text
   -> CommandAction
 addCmd regH seam rawId url rawVcs rawCred vaultKey mUsername =
   commandAction $ \caps -> do
@@ -219,16 +177,12 @@ addCmd regH seam rawId url rawVcs rawCred vaultKey mUsername =
         Left _           -> ccSend caps "vault error — could not store token"
         Right _          -> doUpsert caps repo
 
--- | Pure validation for @/repo add@. Runs every write-time check from the
--- security table (§Security): id charset, URL shape, host allow-list, VCS
--- kind, credential kind (with the machine_user username requirement).
 validateAdd
   :: Text -> Text -> Text -> Text -> Text -> Maybe Text
   -> Either Text SourceRepo
 validateAdd rawId url rawVcs rawCred vaultKey mUsername = do
   rid       <- mkRepoId rawId
   vcs       <- parseVcsKind rawVcs
-  -- URL shape (defense in depth on top of host allow-list).
   if not (urlShapeValid url)
     then Left "URL is neither SSH (git@<host>:...) nor HTTPS (https://<host>/...)"
     else do
@@ -246,12 +200,6 @@ validateAdd rawId url rawVcs rawCred vaultKey mUsername = do
             , srKeyfilePath      = Nothing
             }
 
-----------------------------------------------------------------------------
--- remove
-----------------------------------------------------------------------------
-
--- | @/repo remove <id>@. Idempotent (204 semantics mirror the REST API): a
--- missing id is still reported as @removed@.
 removeCmd :: RepoRegistryHandle -> Text -> CommandAction
 removeCmd regH raw = commandAction $ \caps ->
   case mkRepoId raw of
@@ -262,18 +210,6 @@ removeCmd regH raw = commandAction $ \caps ->
         Left e  -> ccSend caps e
         Right _ -> ccSend caps ("removed repo " <> repoIdText rid)
 
-----------------------------------------------------------------------------
--- info
-----------------------------------------------------------------------------
-
--- | @/repo info <id>@. Renders the descriptor and appends a NON-BLOCKING
--- vault-key advisory: if the vault lists its keys and the repo's
--- @cVaultKey@ is not among them, the operator gets immediate feedback
--- (@vault key \<name\> not found — clone will fail until it is added@) —
--- without failing the command. Lazy-verify is preserved (the vault key is
--- not actually fetched here; only its name is cross-checked against the
--- vault's key list). A locked vault surfaces @vault locked — run /vault
--- unlock to check@; any other vault error skips the advisory silently.
 infoCmd :: RepoRegistryHandle -> RepoTestSeam -> Text -> CommandAction
 infoCmd regH seam raw = commandAction $ \caps ->
   case mkRepoId raw of
@@ -289,38 +225,24 @@ infoCmd regH seam raw = commandAction $ \caps ->
             advisory <- vaultKeyAdvisory seam (srCredential r)
             for_ advisory (ccSend caps)
 
--- | Find a repo by id in a list (helper to avoid a Map.fromList round-trip).
 findRepo :: RepoId -> [SourceRepo] -> Maybe SourceRepo
 findRepo rid = go
   where
     go []       = Nothing
     go (r : rs) = if srId r == rid then Just r else go rs
 
--- | Compute the non-blocking vault-key advisory for /repo info. Returns
--- 'Nothing' when no advisory applies (the vault key is present, or a
--- non-lock vault error occurred — silent skip).
 vaultKeyAdvisory :: RepoTestSeam -> RepoCredential -> IO (Maybe Text)
 vaultKeyAdvisory seam cred = do
   eKeys <- rtsVaultList seam
   let vaultKey = cVaultKey cred
   pure $ case eKeys of
     Left VaultLocked -> Just "vault locked — run /vault unlock to check"
-    Left _           -> Nothing  -- other vault error: skip the advisory
+    Left _           -> Nothing
     Right keys ->
       if vaultKey `elem` keys
-        then Nothing  -- key present: no advisory
+        then Nothing
         else Just ("vault key " <> vaultKey <> " not found — clone will fail until it is added")
 
-----------------------------------------------------------------------------
--- test
-----------------------------------------------------------------------------
-
--- | @/repo test <id>@. Resolves the repo, runs @git ls-remote@ via the
--- injected seam, and echoes the head sha on success
--- (@credential verified — \<sha\>@). On failure, renders the 'CloneError'
--- via the /repo test-specific mapping (AC6): notably @CloneGitFailed n@
--- becomes @git ls-remote failed (exit n)@ (NOT W3's @git failed (exit n)@),
--- since the only git invocation /repo test performs is @git ls-remote@.
 testCmd :: RepoRegistryHandle -> RepoTestSeam -> Text -> CommandAction
 testCmd regH seam raw = commandAction $ \caps ->
   case mkRepoId raw of
@@ -337,11 +259,6 @@ testCmd regH seam raw = commandAction $ \caps ->
               Left e  -> ccSend caps (renderRepoTestError e)
               Right s -> ccSend caps ("credential verified — " <> s)
 
--- | /repo test error-message mapping (AC6). Mirrors W3's 'renderCloneError'
--- EXCEPT for @CloneGitFailed@, which is reconciled to @git ls-remote failed@
--- per the W3 reviewer's non-blocking note (the slash surface invokes
--- @git ls-remote@, not @git@; the W3 wording was generic and is sharpened
--- here for the operator-facing message).
 renderRepoTestError :: CloneError -> Text
 renderRepoTestError = \case
   CloneVaultError VaultLocked ->
@@ -363,18 +280,10 @@ renderRepoTestError = \case
   CloneTimedOut ->
     "git ls-remote did not finish within 15 seconds"
 
-----------------------------------------------------------------------------
--- Renderers
-----------------------------------------------------------------------------
-
--- | One line per repo for @/repo list@: @id  url  <human-credential-label>@.
 renderRepoLine :: SourceRepo -> Text
 renderRepoLine r =
   repoIdText (srId r) <> "  " <> srUrl r <> "  " <> credentialKindLabel (srCredential r)
 
--- | Multi-line detail for @/repo info@. The @username@ line is emitted ONLY
--- for 'CredMachineUser' (a public bot handle); PAT/DeployKey have no
--- username.
 renderRepoInfo :: SourceRepo -> [Text]
 renderRepoInfo r =
   baseLines <> usernameLine
@@ -390,9 +299,6 @@ renderRepoInfo r =
       CredMachineUser _ u -> ["username:    " <> u]
       _                   -> []
 
--- | Human-readable label for a 'RepoCredential' (the @credential_kind@ wire
--- string is @pat@\/@deploy_key@\/@machine_user@; this is the long form for
--- @/repo list@ + @/repo info@).
 credentialKindLabel :: RepoCredential -> Text
 credentialKindLabel = \case
   CredPat _         -> "Personal Access Token"

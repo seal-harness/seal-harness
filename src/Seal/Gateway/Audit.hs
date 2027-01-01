@@ -1,26 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The access-control audit log: @\<state\>\/access-control.log@.
---
--- Detective, not preventive (design §15). It exists so an operator can answer
--- "when did this passkey appear, and what authorised it?" after the fact —
--- under the accepted risk R2 (same-uid code can truncate it) it is a detective
--- aid, not tamper-evidence. That sentence is the honest scope; nothing here
--- should be read as stronger.
---
--- Two properties are load-bearing and both are enforced structurally:
---
--- * __The field set is closed.__ 'AuditFields' is a record, and 'auditLine'
---   renders exactly its fields. A caller cannot add a request-derived value —
---   no @rawId@, no client-supplied origin, no presented token, no digest, no
---   @User-Agent@ — because there is nowhere to put one.
--- * __Refusals cannot flood.__ 'admitRefusal' aggregates them per
---   @(source, minute)@ on a fixed-size table with backoff, and they go to a
---   separate file, so a pre-auth flood cannot rotate the state-changing
---   evidence away.
---
--- The log is opened @O_APPEND|O_CREAT|O_NOFOLLOW@ at @0600@ and refused if the
--- target is a symlink or not a regular file: a log that can be pointed at
--- another file is a write primitive.
 module Seal.Gateway.Audit
   ( AuditEvent (..)
   , auditEventText
@@ -59,8 +37,6 @@ import System.Posix.IO
 import Seal.Config.Paths (SealPaths (..))
 import Seal.Security.EnrollmentGrant (GrantSource, grantSourceText)
 
--- | The enumerated events. Nothing else may be logged, so the log's vocabulary
--- is a compile-time fact rather than a convention.
 data AuditEvent
   = CredentialAdded
   | CredentialRemoved
@@ -83,7 +59,6 @@ auditEventText event = case event of
   ModeEnabled -> "mode_enabled"
   ModeDisabled -> "mode_disabled"
 
--- | The closed field set.
 data AuditFields = AuditFields
   { afEvent            :: !AuditEvent
   , afCredentialId     :: !(Maybe Text)
@@ -94,7 +69,6 @@ data AuditFields = AuditFields
   , afRemainingSeconds :: !(Maybe Int)
   } deriving stock (Eq, Show)
 
--- | A record with only the event set; every optional field absent.
 emptyAuditFields :: AuditEvent -> AuditFields
 emptyAuditFields event = AuditFields
   { afEvent            = event
@@ -106,12 +80,6 @@ emptyAuditFields event = AuditFields
   , afRemainingSeconds = Nothing
   }
 
--- | Render one line.
---
--- Values are sanitised: control characters become spaces and each value is
--- capped, so a credential label an operator typed cannot forge a log line or
--- blow the file up. The event names come from 'auditEventText', never from
--- input.
 auditLine :: UTCTime -> AuditFields -> Text
 auditLine now fields = T.intercalate " " (timestampPart : map renderField present)
   where
@@ -165,8 +133,6 @@ isoTimeText stamp =
   in tshow year <> "-" <> pad2 month <> "-" <> pad2 day <> "T"
        <> pad2 hours <> ":" <> pad2 minutes <> ":" <> pad2 secs <> "Z"
 
--- | Howard Hinnant's @civil_from_days@: days since the Unix epoch to a calendar
--- date, without pulling a formatter into a hot path.
 civilFromDays :: Integer -> (Integer, Integer, Integer)
 civilFromDays days =
   let z = days + 719468
@@ -183,7 +149,6 @@ civilFromDays days =
 tshow :: Show a => a -> Text
 tshow = T.pack . show
 
--- | State-changing events, in one file.
 auditLogPath :: SealPaths -> FilePath
 auditLogPath paths = spState paths </> "access-control.log"
 
@@ -191,7 +156,6 @@ auditLogPath paths = spState paths </> "access-control.log"
 auditRefusalLogPath :: SealPaths -> FilePath
 auditRefusalLogPath paths = spState paths </> "access-control-refusals.log"
 
--- | Rotate at 4 MiB.
 auditMaxBytes :: FileOffset
 auditMaxBytes = 4 * 1024 * 1024
 
@@ -215,9 +179,6 @@ appendLine path line = do
   fd <- openFd path WriteOnly defaultFileFlags
           { append = True, creat = Just 0o600, nofollow = True }
   status <- getFileStatus path
-  -- A symlink is refused by O_NOFOLLOW; anything else that is not a regular
-  -- file (a fifo, a device) is refused here, because appending to it is not
-  -- writing a log.
   if not (isRegularFile status)
     then hClose =<< fdToHandle fd
     else do
@@ -236,10 +197,6 @@ rotateIfNeeded path = do
       when rotatedExists (removeFile rotated)
       renameFile path rotated
 
--- | Aggregation state for refusal events.
---
--- Keyed on the /source/ and the minute, never on the presented value: an
--- attacker-chosen key would be an unbounded allocation on a pre-auth path.
 newtype AuditGate = AuditGate (MVar (Map (Text, Integer) RefusalSlot))
 
 data RefusalSlot = RefusalSlot
@@ -250,12 +207,6 @@ data RefusalSlot = RefusalSlot
 newAuditGate :: IO AuditGate
 newAuditGate = AuditGate <$> newMVar Map.empty
 
--- | May this refusal be written?
---
--- One line per @(source, minute)@ at most, and exponential backoff on repeats
--- (1 s doubling to a 60 s cap), so a pre-auth flood produces a handful of lines
--- rather than a gigabyte. The table is capped: once it is full, further keys are
--- dropped rather than allowed to grow it.
 admitRefusal :: AuditGate -> UTCTime -> Text -> IO Bool
 admitRefusal (AuditGate cells) now source =
   modifyMVar cells $ \table -> do

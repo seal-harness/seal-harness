@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the static-site preview's pure rules
--- ('Seal.Gateway.SitePreview').
---
--- Everything here is the security boundary of the preview: what a URL's
--- segments may say, what a file may be typed as, and the one CSP literal
--- that makes a served page scriptless. Every dangerous case gets an
--- explicit negative test.
 module Seal.Gateway.SitePreviewSpec (spec) where
 
 import Data.Either (isLeft)
@@ -44,10 +37,6 @@ spec = describe "Seal.Gateway.SitePreview" $ do
       siteRelPath ["a", "", "b"] `shouldBe` Right ["a", "b"]
 
     it "drops a trailing empty segment too — the caller consumes that one first" $
-      -- wai hands `about/` as [..., "about", ""]. The CALLER consumes the
-      -- trailing "" as the directory marker (that is U2's handler, not this
-      -- module), so by the time siteRelPath sees a list, any "" left in it
-      -- — trailing included — is dropped like the rest.
       siteRelPath ["about", ""] `shouldBe` Right ["about"]
 
   describe "siteRelPath — refused paths" $ do
@@ -136,10 +125,6 @@ spec = describe "Seal.Gateway.SitePreview" $ do
       siteMediaTypeFor "photo.png.exe" `shouldBe` Nothing
 
   describe "sitePreviewOriginMediaTypeFor — the preview origin's table" $ do
-    -- The preview origin serves the site where script and web fonts ARE
-    -- allowed (sitePreviewOriginCsp), so its table is the scriptless one
-    -- plus those types. Serving app.js as octet-stream + nosniff would make
-    -- the browser refuse to execute the site's own script.
 
     it "serves the site's own script as JavaScript" $ do
       sitePreviewOriginMediaTypeFor "app.js" `shouldBe` Just "text/javascript"
@@ -172,7 +157,6 @@ spec = describe "Seal.Gateway.SitePreview" $ do
       sitePreviewOriginMediaTypeFor ".css" `shouldBe` Nothing
 
     it "does NOT widen the scriptless gateway-origin table" $ do
-      -- The gateway origin is still A1's: no script, no fonts.
       siteMediaTypeFor "app.js" `shouldBe` Nothing
       siteMediaTypeFor "a.woff2" `shouldBe` Nothing
 
@@ -227,8 +211,6 @@ spec = describe "Seal.Gateway.SitePreview" $ do
       csp `shouldNotSatisfy` T.isInfixOf "allow-scripts"
 
   describe "sitePreviewOriginCsp — the preview origin's CSP" $ do
-    -- The second listener serves the site from its OWN origin (a different
-    -- port), so script may run there: it is not the gateway's origin.
     let csp = sitePreviewOriginCsp
         directives = T.splitOn "; " csp
 
@@ -290,9 +272,6 @@ spec = describe "Seal.Gateway.SitePreview" $ do
       T.pack page `shouldSatisfy` (not . T.isInfixOf "href")
 
     it "escapes a script-y path, as the server decodes it from the URL" $ do
-      -- The URL `%3Cscript%3E` arrives DECODED (wai decodes path segments
-      -- before the dispatcher sees them), so the page is handed the real
-      -- angle brackets and must escape them itself.
       let decoded = T.intercalate "/" (drop 4 (U.decodePathSegments "/api/files/site/%2Fsrv%2Fwww/%3Cscript%3E"))
           sneaky = siteMessagePage "/srv/www" decoded
       decoded `shouldBe` "<script>"
@@ -305,9 +284,6 @@ spec = describe "Seal.Gateway.SitePreview" $ do
 
     it "declares UTF-8 and pins the type with a nosniff meta" $ do
       T.pack page `shouldSatisfy` T.isInfixOf "<meta charset=\"utf-8\">"
-      -- The VALUE, not just the attribute name: a meta saying
-      -- content="text/html" would satisfy a name-only check, and is
-      -- exactly the sniffing risk the tag exists to prevent.
       T.pack page `shouldSatisfy` T.isInfixOf
         "<meta http-equiv=\"x-content-type-options\" content=\"nosniff\">"
 
@@ -316,15 +292,11 @@ spec = describe "Seal.Gateway.SitePreview" $ do
       T.pack page `shouldSatisfy` (not . T.isInfixOf "<script")
 
     it "wears the app's three tokens (--text, --surface, --muted) with fallbacks" $ do
-      -- The pane is Seal's own; its message matches the pane it sits in.
       T.pack page `shouldSatisfy` T.isInfixOf "var(--text,"
       T.pack page `shouldSatisfy` T.isInfixOf "var(--surface,"
       T.pack page `shouldSatisfy` T.isInfixOf "var(--muted,"
 
     it "has an inline style block with a prefers-color-scheme fallback" $ do
-      -- Stated limitation (design §5.11): the message page follows the OS
-      -- colour scheme, not the stored theme choice. It cannot read the
-      -- theme — the page is served, not scripted.
       T.pack page `shouldSatisfy` T.isInfixOf "<style>"
       T.pack page `shouldSatisfy` T.isInfixOf "prefers-color-scheme: dark"
 
@@ -335,7 +307,5 @@ spec = describe "Seal.Gateway.SitePreview" $ do
       T.pack page `shouldSatisfy` (not . T.isInfixOf "https://")
 
     it "names one path in the message, never a list of candidates" $ do
-      -- Exactly one root and one path: a second occurrence would mean the
-      -- untrusted text leaked into another context.
       T.count "/srv/www" (T.pack page) `shouldBe` 1
       T.count "about/missing.html" (T.pack page) `shouldBe` 1

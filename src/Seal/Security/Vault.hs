@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | An encrypted secret vault. Values are stored as a base64-encoded JSON map,
--- encrypted as a whole by the 'VaultEncryptor'. Writes are atomic
--- (tmp → chmod 0600 → rename). Three unlock modes trade memory residency for
--- convenience. All mutations are serialised by an 'MVar'; the decrypted map is
--- cached in a 'TVar' for the startup/on-demand modes.
 module Seal.Security.Vault
   ( UnlockMode (..)
   , VaultConfig (..)
@@ -61,7 +56,6 @@ data VaultHandle = VaultHandle
   , vhRekey :: VaultEncryptor -> Text -> (Text -> IO Bool) -> IO (Either VaultError ())
   }
 
--- Internal mutable state (not exported).
 data VaultState = VaultState
   { stConfig :: VaultConfig
   , stEncryptor :: IORef VaultEncryptor
@@ -92,10 +86,6 @@ openVault cfg enc = do
     , vhRekey  = vaultRekey st
     }
 
--- ---------------------------------------------------------------------------
--- Core operations
--- ---------------------------------------------------------------------------
-
 vaultInit :: VaultState -> IO (Either VaultError ())
 vaultInit st = withMVar (stWriteLock st) $ \_ -> do
   exists <- doesFileExist (vcPath (stConfig st))
@@ -103,7 +93,6 @@ vaultInit st = withMVar (stWriteLock st) $ \_ -> do
     then pure (Left VaultAlreadyExists)
     else persistToDisk st Map.empty
 
--- | Decrypt the on-disk vault into the cache (for the cached modes).
 vaultUnlock :: VaultState -> IO (Either VaultError ())
 vaultUnlock st = do
   res <- readMap st
@@ -126,8 +115,6 @@ vaultStatus st = do
     , vsKeyType     = keyType
     }
 
--- | Obtain the current map per unlock mode, then apply a pure observation.
--- 'UnlockOnDemand' transparently unlocks first.
 withCurrentMap
   :: VaultState
   -> (Map Text ByteString -> Either VaultError a)
@@ -137,7 +124,6 @@ withCurrentMap st f = do
   em <- currentMap st
   pure (em >>= f)
 
--- | Read-modify-write a mutation under the write lock.
 mutate
   :: VaultState
   -> (Map Text ByteString -> Either VaultError (Map Text ByteString))
@@ -150,8 +136,6 @@ mutate st f = do
       Left e   -> pure (Left e)
       Right m' -> writeMap st m'
 
--- | For 'UnlockOnDemand', ensure the cache is populated before we take the
--- write lock (so we never deadlock by unlocking inside it).
 prepareAccess :: VaultState -> IO ()
 prepareAccess st = case vcUnlock (stConfig st) of
   UnlockOnDemand -> do
@@ -161,8 +145,6 @@ prepareAccess st = case vcUnlock (stConfig st) of
       Nothing -> void (vaultUnlock st)
   _ -> pure ()
 
--- | The current decrypted map according to unlock mode. Per-access always
--- reads disk; the cached modes read the 'TVar' and are 'VaultLocked' if empty.
 currentMap :: VaultState -> IO (Either VaultError (Map Text ByteString))
 currentMap st = case vcUnlock (stConfig st) of
   UnlockPerAccess -> readMap st
@@ -170,7 +152,6 @@ currentMap st = case vcUnlock (stConfig st) of
     refreshCacheIfStale st
     maybe (Left VaultLocked) Right <$> readTVarIO (stCache st)
 
--- | Write a map to disk without updating the in-memory cache.
 persistToDisk :: VaultState -> Map Text ByteString -> IO (Either VaultError ())
 persistToDisk st m = do
   enc <- readIORef (stEncryptor st)
@@ -182,7 +163,6 @@ persistToDisk st m = do
       atomicWrite (vcPath (stConfig st)) ciphertext
       pure (Right ())
 
--- | Persist a map to disk and, for the cached modes, refresh the cache.
 writeMap :: VaultState -> Map Text ByteString -> IO (Either VaultError ())
 writeMap st m = do
   res <- persistToDisk st m
@@ -197,7 +177,6 @@ writeMap st m = do
           writeIORef (stCacheMTime st) mt
       pure (Right ())
 
--- | Read and decrypt the on-disk vault into a map.
 readMap :: VaultState -> IO (Either VaultError (Map Text ByteString))
 readMap st = do
   enc        <- readIORef (stEncryptor st)
@@ -207,10 +186,6 @@ readMap st = do
     Right fileBs -> do
       plain <- veDecrypt enc fileBs
       pure (plain >>= decodePayload)
-
--- ---------------------------------------------------------------------------
--- Rekey: write to .new, verify byte-for-byte, confirm, atomic replace
--- ---------------------------------------------------------------------------
 
 vaultRekey
   :: VaultState -> VaultEncryptor -> Text -> (Text -> IO Bool)
@@ -269,21 +244,14 @@ cleanup path = do
   exists <- doesFileExist path
   when exists (removeFile path)
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
 lookupKey :: Text -> Map Text ByteString -> Either VaultError ByteString
 lookupKey k = maybe (Left (VaultKeyNotFound k)) Right . Map.lookup k
 
--- | Clear the in-memory cache and the recorded mtime. Called by 'vhLock'.
 vaultLock :: VaultState -> IO ()
 vaultLock st = do
   atomically (writeTVar (stCache st) Nothing)
   writeIORef (stCacheMTime st) Nothing
 
--- | The on-disk vault file's modification time, or 'Nothing' if the file
--- does not exist. Used to detect writes from other processes.
 getVaultMTime :: VaultState -> IO (Maybe UTCTime)
 getVaultMTime st = do
   let path = vcPath (stConfig st)
@@ -292,11 +260,6 @@ getVaultMTime st = do
     Left _   -> pure Nothing
     Right mt -> pure (Just mt)
 
--- | For cached unlock modes ('UnlockStartup', 'UnlockOnDemand'), check
--- whether the on-disk vault file has been modified since the cache was last
--- populated. If so, re-read and decrypt from disk, updating the cache. This
--- makes secrets written by another process (e.g. @seal tui@) immediately
--- visible to a running gateway server without a restart.
 refreshCacheIfStale :: VaultState -> IO ()
 refreshCacheIfStale st = case vcUnlock (stConfig st) of
   UnlockPerAccess -> pure ()
@@ -315,7 +278,6 @@ refreshCacheIfStale st = case vcUnlock (stConfig st) of
               writeIORef (stCacheMTime st) currentMTime
             Left _  -> pure ()
 
--- | Atomic write: tmp file, chmod 0600, rename over the target.
 atomicWrite :: FilePath -> ByteString -> IO ()
 atomicWrite path bs = do
   let tmp = path <> ".tmp"
@@ -323,7 +285,6 @@ atomicWrite path bs = do
   setFileMode tmp 0o600
   renameFile tmp path
 
--- Values are base64 so binary secrets survive the JSON round-trip.
 encodeValues :: Map Text ByteString -> Map Text Text
 encodeValues = Map.map (TE.decodeUtf8 . B64.encode)
 

@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Phase 7a capstone: the gateway + WS broker work end-to-end. A test
--- server (the API + the WS stream server) is started on test ports, a WS
--- client connects and receives hello + a broadcast event, and the REST
--- API responds. The 7a milestone gate.
 module Seal.Phase7aSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -50,12 +46,10 @@ import Seal.TestHelpers.FakeVault (fakeLockedVaultRuntime)
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.Web.UiState (newUiStateHandle)
 
--- | A shared test abort registry (top-level, created once via unsafePerformIO).
 testAbortReg :: SessionAbortRegistry
 testAbortReg = unsafePerformIO newSessionAbortRegistry
 {-# NOINLINE testAbortReg #-}
 
--- | A shared test logger (no-op scribe — tests don't assert log output).
 testLogger :: SealLogger
 testLogger = unsafePerformIO testSealLogger
 {-# NOINLINE testLogger #-}
@@ -76,16 +70,12 @@ runAppStatus app req = do
   _rr <- app req (\resp -> putMVar mv (statusCode (responseStatus resp)) >> pure ResponseReceived)
   takeMVar mv
 
--- | A fake 'RepoRegistryHandle' (empty list, no-op mutate) for the Phase7a
--- capstone's 'ApiDeps' literals — these tests don't exercise the repo CRUD
--- path.
 fakeRepoRegistryHandle :: RepoRegistryHandle
 fakeRepoRegistryHandle = RepoRegistryHandle
   { rrhList   = pure (Right [])
   , rrhMutate = \_ -> pure (Right ())
   }
 
--- | A trivial non-WebSocket handler for the WS middleware to fall through to.
 fallbackApp :: Application
 fallbackApp _req respond = respond (responseLBS status404 [] "not found")
 
@@ -154,24 +144,10 @@ spec = describe "Seal.Phase7aSpec" $ do
     status <- runAppStatus app (defaultRequest { requestMethod = methodGet, pathInfo = ["api", "health"] })
     status `shouldBe` 200
 
-  -- This test used to be a fixed race, in three ways, and it flaked in CI:
-  --
-  --   1. a HARDCODED port (18095), shared by every concurrent run;
-  --   2. a fixed `threadDelay 200000` instead of waiting for the socket to
-  --      actually accept — any scheduling hiccup in that window produced a
-  --      permanent `ConnectionException ConnectionClosed`, which is exactly
-  --      the failure that was observed;
-  --   3. a `forkIO`'d server that was never cancelled, so the listener
-  --      outlived the test and could still hold the port for the next run.
-  --
-  -- Now: an ephemeral port via `testWithApplication` (which binds, runs the
-  -- action, then tears the server down), and hspec's own timeout as the
-  -- backstop. Nothing to race with, and nothing to leak.
   it "a WS client connects, receives hello + a broadcastLists event" $ do
     broker <- newStreamBroker 10
     tabsH <- newTabsHandle
     let guard = StreamGuard { sgAllowedOrigins = ["http://localhost:8080"], sgGlobalCap = 10, sgTabsHandle = tabsH, sgPaths = fakePaths, sgHeartbeatSeconds = 3600, sgAccessControl = Nothing }
-    -- The WS stream is mounted in the HTTP app (single-port gateway).
     testWithApplication (pure (streamMiddleware guard broker fallbackApp)) $ \port -> do
       let client :: ClientApp ()
           client conn = do
@@ -179,13 +155,8 @@ spec = describe "Seal.Phase7aSpec" $ do
             case A.decode hello :: Maybe A.Value of
               Just _ -> pure ()
               Nothing -> error "expected hello JSON"
-            -- The server sends an initial lists snapshot after hello.
             _lists <- receiveData conn :: IO BL.ByteString
             broadcastLists broker (A.object ["tabs" A..= ([] :: [String])])
-            -- Give the server's per-connection subscription a moment to
-            -- register before the frame is broadcast; without it the frame is
-            -- sent to zero subscribers. This is a protocol-ordering wait, not
-            -- a startup race — the connection is already established here.
             threadDelay 100000
             msg <- receiveData conn :: IO BL.ByteString
             case A.decode msg :: Maybe A.Value of

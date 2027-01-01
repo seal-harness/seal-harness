@@ -11,12 +11,6 @@ import Seal.Channel.Caps (ChannelCaps(..))
 import Seal.Command.Spec
 import Seal.Command.Help
 
--- ---------------------------------------------------------------------------
--- Throwaway sample registry for Help tests.
--- Defines a /ping command with --loud and a /vault stub so we exercise
--- multi-group rendering. No vault or external dependencies.
--- ---------------------------------------------------------------------------
-
 data PingOpts = PingOpts Bool Int
 
 pPingOpts :: Parser PingOpts
@@ -47,7 +41,6 @@ pingSpec = CommandSpec
     toPingAction (PingOpts loud _n) = commandAction $ \caps ->
       ccSend caps (if loud then "PONG!" else "pong")
 
--- A minimal vault stub (no real vault; proves multi-group layout).
 vaultStubSpec :: CommandSpec
 vaultStubSpec = CommandSpec
   { csName         = CommandName "vault"
@@ -66,24 +59,15 @@ vaultStubSpec = CommandSpec
 testRegistry :: Registry
 testRegistry = mkRegistry [pingSpec, vaultStubSpec]
 
--- ---------------------------------------------------------------------------
--- Known long options per command in the test registry (for discoverability).
--- This table is the ground truth: if you add a flag to a spec above, add it
--- here too or the discoverability test will catch the omission.
--- ---------------------------------------------------------------------------
-
 knownOptions :: [(CommandName, [Text])]
 knownOptions =
   [ (CommandName "ping",  ["--loud", "--count"])
-  , (CommandName "vault", ["--help"])   -- minimal: only the auto-added --help
+  , (CommandName "vault", ["--help"])
   ]
-
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = describe "Seal.Command.Help" $ do
 
-  -- -------------------------------------------------------------------------
   describe "renderHelpIndex" $ do
 
     it "contains the synthetic 'help' entry" $
@@ -102,7 +86,6 @@ spec = describe "Seal.Command.Help" $ do
 
     it "contains group headers for all groups represented" $ do
       let idx = renderHelpIndex testRegistry
-      -- GroupGeneral and GroupVault are both in the test registry
       T.isInfixOf "General" idx `shouldBe` True
       T.isInfixOf "Vault"   idx `shouldBe` True
 
@@ -112,7 +95,6 @@ spec = describe "Seal.Command.Help" $ do
           vaultPos   = T.length (fst (T.breakOn "Vault"   idx))
       generalPos `shouldSatisfy` (< vaultPos)
 
-  -- -------------------------------------------------------------------------
   describe "renderHelpFor" $ do
 
     it "returns a non-empty string for a known command" $

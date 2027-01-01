@@ -13,10 +13,6 @@ import Test.QuickCheck
 import Seal.Core.ChannelKind
 import Seal.Core.MessageSource
 
--- ---------------------------------------------------------------------------
--- Spec
--- ---------------------------------------------------------------------------
-
 spec :: Spec
 spec = describe "Seal.Core.MessageSource" $ do
   describe "mkConversationId" $ do
@@ -72,10 +68,6 @@ spec = describe "Seal.Core.MessageSource" $ do
     prop "round-trips through JSON when constructed via mkMessageSource" $
       forAll genMessageSource $ \ms ->
         decode (encode ms) === Just ms
-
--- ---------------------------------------------------------------------------
--- Helpers / generators
--- ---------------------------------------------------------------------------
 
 isLeft :: Either a b -> Bool
 isLeft (Left _)  = True

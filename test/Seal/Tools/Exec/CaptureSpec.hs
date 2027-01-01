@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Pure capture vocabulary for BIN_EXEC output capture (design rev 8 §2.1,
--- §3, §6).
---
--- Everything here is pure: the wire vocabulary, the generated-name scheme,
--- the workdir-relative path rendering, and the reply renderer. IO (opening
--- the file, generating the token) lives in the executors, so this module can
--- be tested exhaustively with no process and no filesystem.
 module Seal.Tools.Exec.CaptureSpec (spec) where
 
 import Data.Either (isLeft)
@@ -15,25 +8,19 @@ import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck ()
 
-import Seal.TestHelpers.Arbitrary ()  -- Arbitrary Text
+import Seal.TestHelpers.Arbitrary ()
 
 import Seal.Tools.Exec.Capture
 
--- | The five wire strings, in the order the schema enumerates them.
 wireStrings :: [Text]
 wireStrings = ["none", "stdout", "stderr", "both", "combined"]
 
--- | A token shaped like 'generateToken' 4 produces: 8 lowercase hex chars.
 isTokenShaped :: Text -> Bool
 isTokenShaped t =
   T.length t == 8 && T.all (`elem` ("0123456789abcdef" :: String)) t
 
 spec :: Spec
 spec = describe "Seal.Tools.Exec.Capture" $ do
-
-  -- -------------------------------------------------------------------------
-  -- capture_output: the wire form (requirement 9: refused, never coerced)
-  -- -------------------------------------------------------------------------
 
   describe "parseCaptureOutput" $ do
 
@@ -47,9 +34,6 @@ spec = describe "Seal.Tools.Exec.Capture" $ do
       parseCaptureOutput (Just "both")     `shouldBe` Right CaptureBoth
       parseCaptureOutput (Just "combined") `shouldBe` Right CaptureBothCombined
 
-    -- Requirement 9: an unknown value is REFUSED, not silently coerced to
-    -- "none". This is the test that fails if someone writes
-    -- `fromMaybe CaptureNone . parse`.
     it "refuses an unknown value rather than coercing it to none" $ do
       let bad = ["all", "", "Stdout", "stdout ", " both", "both ", "BOTH",
                  "stdout\n", "none ", "combined\t", "std-out"]
@@ -74,10 +58,6 @@ spec = describe "Seal.Tools.Exec.Capture" $ do
           [CaptureNone, CaptureStdout, CaptureStderr, CaptureBoth, CaptureBothCombined]
         `shouldBe` wireStrings
 
-  -- -------------------------------------------------------------------------
-  -- The generated-name scheme (requirements' settled scheme, un-negotiable)
-  -- -------------------------------------------------------------------------
-
   describe "captureBaseName" $ do
 
     it "renders the three role prefixes exactly as the requirements show" $ do
@@ -91,13 +71,10 @@ spec = describe "Seal.Tools.Exec.Capture" $ do
           errN = captureBaseName RoleErr tok
       outN `shouldSatisfy` T.isInfixOf tok
       errN `shouldSatisfy` T.isInfixOf tok
-      -- same token, different role prefix: the pair is visibly related
       T.drop 4 outN `shouldBe` T.drop 4 errN
       T.take 3 outN `shouldBe` "out"
       T.take 3 errN `shouldBe` "err"
 
-    -- The token the executor generates must match the frozen examples
-    -- (8 lowercase hex characters), whatever the prefix.
     it "a resolved token is 8 hex characters, as the examples show" $ do
       tok <- resolveToken noCapture
       tok `shouldSatisfy` isTokenShaped
@@ -113,10 +90,6 @@ spec = describe "Seal.Tools.Exec.Capture" $ do
       captureBaseName RoleCombined "aa" `shouldSatisfy` \c ->
         c /= captureBaseName RoleOut "aa" && c /= captureBaseName RoleErr "aa"
 
-  -- -------------------------------------------------------------------------
-  -- Workdir-relative paths (design §2.1: with a defined fallback)
-  -- -------------------------------------------------------------------------
-
   describe "relativizeCapturePath" $ do
 
     it "makes an absolute path under the workdir relative to it" $
@@ -130,7 +103,6 @@ spec = describe "Seal.Tools.Exec.Capture" $ do
       relativizeCapturePath "/ws" "/other/tmp/out-a.log"
         `shouldBe` "/other/tmp/out-a.log"
 
-    -- `/wsx` is NOT under `/ws`. A naive T.isPrefixOf passes this wrongly.
     it "respects the segment boundary (root /wsx is not under /ws)" $
       relativizeCapturePath "/ws" "/wsx/a"
         `shouldBe` "/wsx/a"
@@ -150,13 +122,8 @@ spec = describe "Seal.Tools.Exec.Capture" $ do
                          (filter (not . T.null) ["tmp", rel <> sub])
         in relativizeCapturePath "/ws" (T.unpack abs') `shouldBe` expected
 
-  -- -------------------------------------------------------------------------
-  -- The reply renderer (design §6) — every frozen example, exact strings
-  -- -------------------------------------------------------------------------
-
   describe "renderCapture" $ do
 
-    -- The five "what the user sees" blocks from the frozen requirements.
     it "renders stdout captured" $
       renderCapture (CaptureResult CaptureStdout (Just ("tmp/out-3f9a2b1c.log", 48123)) Nothing)
                     "" "" 0
@@ -192,9 +159,6 @@ spec = describe "Seal.Tools.Exec.Capture" $ do
           , "[exit code: 1]"
           ]
 
-    -- This is the example whose ordering a naive "capture lines first" rule
-    -- gets wrong: the capture line REPLACES the stdout slot, so it comes
-    -- before the inline stderr.
     it "renders failing-with-stderr-inline in slot order" $
       renderCapture (CaptureResult CaptureStdout (Just ("tmp/out-3f9a2b1c.log", 48123)) Nothing)
                     "" "error: cannot find symbol" 1
@@ -209,11 +173,6 @@ spec = describe "Seal.Tools.Exec.Capture" $ do
                     "" "" 0
         `shouldBe` "[stderr \x2192 tmp/err-aa.log, 0 bytes]\n[exit code: 0]"
 
-    -- The guard that catches inferring "combined" from the PAYLOAD rather
-    -- than the mode: a CaptureBoth whose two fields happen to be identical
-    -- must still render two lines, because the mode says two files. This is
-    -- only representable in a unit test, which is exactly why it is asserted
-    -- here — a mutation to `crOut cr == crErr` must go red.
     it "keys on the mode, not on payload equality" $
       renderCapture (CaptureResult CaptureBoth
                       (Just ("tmp/out-aa.log", 100))

@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.TelegramCommands' — the pure menu builder,
--- the @setMyCommands@ payload, and the startup retry. The HTTP call itself
--- ('tgSetCommandsViaApi') is not exercised here: pinning the request body is
--- the contract that matters (Telegram keeps the previous registration
--- server-side, so "the menu looks right" proves nothing).
 module Seal.Channels.Chat.TelegramCommandsSpec (spec) where
 
 import Data.Aeson ((.=))
@@ -81,7 +76,6 @@ spec = do
       let registry = [ CommandJson (Text.pack ("cmd" <> show n)) "syn"
                      | n <- [1 .. 150 :: Int] ]
       length (telegramMenuCommands registry) `shouldBe` 100
-      -- help + cmd1..cmd99 fill the cap; the tail (bg, watch) is dropped.
       bcName (last (telegramMenuCommands registry)) `shouldBe` "cmd99"
 
   describe "commandsPayload" $ do
@@ -143,8 +137,6 @@ spec = do
       res <- registerWithRetry 3 0 fetch register
       res `shouldBe` Left "connection refused"
       readIORef calls `shouldReturn` 3
-      -- A failed fetch never reaches the register step (an empty menu would
-      -- otherwise be registered, wiping the bot's menu).
       readIORef registrations `shouldReturn` 0
 
     it "treats a non-positive attempt count as one attempt" $ do

@@ -62,10 +62,6 @@ import Seal.Gateway.ApiFixtures
 spec :: Spec
 spec = do
 
-  -- ── Wired send path (adSend = Just SendDeps) ──────────────────────────
-  -- A session that doesn't exist on disk returns 404. This exercises the
-  -- handleSend -> loadSessionMeta -> Nothing path without needing a real
-  -- provider/vault (the lookup happens before provider resolution).
   it "sendOutcomeJson (SendSlash with new sid) includes session_id" $ do
     let sid = case mkSessionId "20260719-120000-001" of
           Right s -> s
@@ -88,8 +84,8 @@ spec = do
     case val of
       A.Object o ->
         case KeyMap.lookup (Key.fromText "session_id") o of
-          Just A.Null -> pure ()  -- explicit null is fine
-          Nothing     -> pure ()  -- omitted is also fine
+          Just A.Null -> pure ()
+          Nothing     -> pure ()
           _ -> expectationFailure "expected null/absent session_id"
       _ -> expectationFailure "expected JSON object"
 
@@ -181,12 +177,6 @@ spec = do
       status <- runAppStatus app req
       status `shouldBe` 404
 
-  -- ── End-to-end: tabs/new -> send -> transcript ───────────────────────
-  -- Creates a provider session via POST /api/tabs/new, sends a message via
-  -- POST /api/sessions/:id/send, then reads the transcript back via GET
-  -- /api/sessions/:id/transcript and asserts the assistant reply landed.
-  -- A fake provider (ScriptProvider) is injected via sdResolve so the test
-  -- is deterministic (no live Ollama/Anthropic call).
   it "e2e: tabs/new -> send -> transcript contains the assistant reply" $
     withSystemTempDirectory "seal-e2e" $ \tmp -> do
       let stateRoot  = tmp </> "state"
@@ -205,13 +195,8 @@ spec = do
       askReply <- newAskReplyStore 0
       approvals <- newApprovalCache
       let adb = bAgentDefs backends
-      -- A fake provider that returns one canned assistant reply.
       providerRef <- newIORef
         [ CompletionResponse [CbText "Hello from the fake provider"] StopEnd (Usage 0 0) ]
-      -- A real ProviderRuntime whose config path is nonexistent (loadRuntimeConfig
-      -- fails -> defaults: 128KiB ceiling + fail-closed exec). The vault ref
-      -- holds Nothing so resolveSessionProvider would fail — but sdResolve is
-      -- stubbed, so the vault is never consulted.
       vaultRef <- newIORef (Nothing :: Maybe VaultHandle)
       mgr <- newManager defaultManagerSettings
       cntRef <- newIORef 0
@@ -301,7 +286,6 @@ spec = do
     , adMkSessionExec = Nothing
             }
           app = apiApp deps
-      -- 1. Create a provider tab (persists session.json).
       newReq <- testPost ["api", "tabs", "new"]
         (A.encode (A.object
           [ "kind" .= ("provider" :: T.Text)
@@ -319,9 +303,6 @@ spec = do
       case mSid of
         Nothing -> expectationFailure "tabs/new did not return a session_id"
         Just sidTxt -> do
-          -- Existing test: mark the session as already asked so llama3.2's
-          -- per-turn truncation does not block on the new prompt.
-          -- 2. Send a message.
           sendReq <- testPost ["api", "sessions", sidTxt, "send"]
             (A.encode (A.object
               [ "message" .= ("hello" :: T.Text)
@@ -330,8 +311,6 @@ spec = do
               , "conversationId" .= ("tg:12345" :: T.Text) ]))
           (sendStatus, _sendBody) <- runAppBody app sendReq
           sendStatus `shouldBe` 200
-          -- 3. Poll the transcript; the turn runs async so the reply
-          -- may not be on disk yet. Wait up to 5 seconds.
           let pollTranscript = do
                 let transcriptReq = testRequest methodGet ["api", "sessions", sidTxt, "transcript"]
                 (transcriptStatus, transcriptBody) <- runAppBody app transcriptReq
@@ -346,10 +325,6 @@ spec = do
                     pure hasReply
           replyFound <- waitForPoll 5000000 pollTranscript id
           replyFound `shouldBe` True
-          -- The request entry's metadata carries the channel + sender id
-          -- forwarded from the /send body. This proves the API handler threads
-          -- the parsed MessageSource into handleSend (passing Nothing there
-          -- would leave channel "web" and no userId).
           case mkSessionId sidTxt of
             Left _ -> expectationFailure "bad session id"
             Right sid' -> do
@@ -364,15 +339,6 @@ spec = do
                   KeyMap.lookup (Key.fromText "conversationId") m `shouldBe` Just (A.String "tg:12345")
                 [] -> expectationFailure "no request entry with meta"
 
-  -- ── Regression: subscribed chat channels must receive the final reply
-  -- EXACTLY ONCE after a web-originated turn ──────────────────────────────
-  -- A chat channel (Telegram/Signal) that subscribed to the session
-  -- (e.g. via /tab focus) used to get the final assistant reply TWICE:
-  -- once via taOnStop → replyFanout (the agent loop's stop branch) and
-  -- again via the engine bracket cleanup → fanoutLastReply → replyFanout
-  -- (both send the identical last-assistant text to every subscribed
-  -- handle). Observed on Telegram after /tab focus N mid-turn: the final
-  -- message was redundantly sent twice.
   it "e2e: a subscribed chat channel receives the final reply exactly once" $
     withSystemTempDirectory "seal-e2e-fanout" $ \tmp -> do
       let stateRoot  = tmp </> "state"
@@ -399,14 +365,9 @@ spec = do
           meta0 = fakeMeta { smId = sid, smChannel = "telegram" }
           paths = SealPaths
             { spHome = tmp, spState = stateRoot, spConfig = configRoot, spKeys = tmp </> "keys" , spCache = tmp </> "cache"}
-      -- A fake chat-channel handle that captures every chSend. This is the
-      -- handle a Telegram conversation would have registered via
-      -- /tab focus (the same chSend the reply fan-out delivers through).
       sentRef <- newIORef ([] :: [T.Text])
       let channelHandle = stubHandle { chSend = \t -> modifyIORef' sentRef (++ [t]) }
-      -- Subscribe the handle to the session (what /tab focus does).
       _ <- replySubscribe testReplies channelHandle sid
-      -- A fake provider that returns one canned assistant reply.
       providerRef <- newIORef
         [ CompletionResponse [CbText "the one and only reply"] StopEnd (Usage 0 0) ]
       vaultRef <- newIORef (Nothing :: Maybe VaultHandle)
@@ -491,19 +452,11 @@ spec = do
             , adAgentRegistry    = fakeAgentRegH
             }
           app = apiApp deps
-      -- Persist the session so handleSend's loadSessionMeta finds it.
       saveSessionMeta paths meta0
-      -- Send a plain message (a web-originated turn on a channel-subscribed tab).
       sendReq <- testPost ["api", "sessions", "e2e-fanout", "send"]
         (A.encode (A.object [ "message" .= ("hello" :: T.Text) ]))
       (sendStatus, _) <- runAppBody app sendReq
       sendStatus `shouldBe` 200
-      -- The subscribed channel must have received the reply EXACTLY ONCE.
-      -- (The surviving delivery carries the provider prefix from the stop
-      -- branch: "<provider>/<model>> <text>". Before the fix the channel
-      -- got TWO copies — the prefixed one via taOnStop → replyFanout and a
-      -- raw one via the engine's fanoutLastReply cleanup.)
-      -- The turn runs async; poll for the reply to arrive (up to 5s).
       let pollSends = do
             sends <- readIORef sentRef
             pure (length (filter ("the one and only reply" `T.isInfixOf`) sends))
@@ -541,17 +494,13 @@ spec = do
       approvals <- newApprovalCache
       let paths = SealPaths
             { spHome = tmp, spState = stateRoot, spConfig = configRoot, spKeys = tmp </> "keys" , spCache = ""}
-          -- Two sessions on disk: the "active" one and the "request" one.
-          -- The request will target the non-active one.
           activeSidTxt = "20260720-214230-238"
           requestSidTxt = "20260720-214349-258"
           activeSid = case mkSessionId activeSidTxt of Right s -> s; Left _ -> error "active sid"
           requestSid = case mkSessionId requestSidTxt of Right s -> s; Left _ -> error "request sid"
           activeMeta = fakeMeta { smId = activeSid }
           requestMeta = fakeMeta { smId = requestSid }
-      -- Persist the request session's meta so handleSend's loadSessionMeta finds it.
       saveSessionMeta paths requestMeta
-      -- The process-global active ref points at the OTHER session.
       activeRef <- newIORef activeMeta
       vaultRef <- newIORef (Nothing :: Maybe VaultHandle)
       mgr <- newManager defaultManagerSettings
@@ -634,14 +583,12 @@ spec = do
     , adMkSessionExec = Nothing
             }
           app = apiApp deps
-      -- Send /skill list to the REQUEST session (not the active one).
       sendReq <- testPost ["api", "sessions", requestSidTxt, "send"]
         (A.encode (A.object [ "message" .= ("/skill list" :: T.Text) ]))
       (status, body) <- runAppBody app sendReq
       status `shouldBe` 200
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> do
-          -- kind must be "slash"
           case KeyMap.lookup (Key.fromText "kind") o of
             Just (A.String k) -> k `shouldBe` "slash"
             _ -> expectationFailure "expected kind: slash"
@@ -691,12 +638,8 @@ spec = do
           requestSid = case mkSessionId requestSidTxt of Right s -> s; Left _ -> error "request sid"
           activeMeta = fakeMeta { smId = activeSid }
           requestMeta = fakeMeta { smId = requestSid }
-      -- Persist BOTH sessions so the transcript seed read for either one
-      -- resolves (readTranscriptEntries falls back to the session.json
-      -- model/createdAt when reconstructing).
       saveSessionMeta paths activeMeta
       saveSessionMeta paths requestMeta
-      -- The process-global active ref points at the OTHER session.
       activeRef <- newIORef activeMeta
       vaultRef <- newIORef (Nothing :: Maybe VaultHandle)
       mgr <- newManager defaultManagerSettings
@@ -779,22 +722,16 @@ spec = do
     , adMkSessionExec = Nothing
             }
           app = apiApp deps
-      -- Send /skill load seal-usage to the REQUEST session (not the active one).
       sendReq <- testPost ["api", "sessions", requestSidTxt, "send"]
         (A.encode (A.object [ "message" .= ("/skill load seal-usage" :: T.Text) ]))
       (status, body) <- runAppBody app sendReq
       status `shouldBe` 200
-      -- The slash response is the echo line (the body lives in the transcript).
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) ->
           case KeyMap.lookup (Key.fromText "kind") o of
             Just (A.String k) -> k `shouldBe` "slash"
             _ -> expectationFailure "expected kind: slash"
         _ -> expectationFailure "expected JSON object"
-      -- Read the REQUEST session's transcript back via the GET endpoint and
-      -- assert it carries the SKILL_LOAD result entry (op.name = SKILL_LOAD
-      -- with a result.body). This is the surface the frontend renders as the
-      -- collapsible skill-load tool-call box.
       let transcriptReq = testRequest methodGet ["api", "sessions", requestSidTxt, "transcript"]
       (tStatus, tBody) <- runAppBody app transcriptReq
       tStatus `shouldBe` 200
@@ -813,21 +750,11 @@ spec = do
             _                -> []
       any hasSkillLoadResult activeEntries `shouldBe` False
 
--- (the frontend's ChatArea.tsx renders these as a collapsible
--- tool-call box). The frontend's @transcriptToMessages@ parses the
--- @payload@ field (the rewritten, frontend-facing shape) — NOT @raw@
--- — so the test asserts the @payload@ carries @op.name = "SKILL_LOAD"@
--- AND a @result@ object with a @body@ string. (Before the fix,
--- @rewritePayload@ dropped @input@/@result@ from Request-direction
--- harness entries, so @payload@ had only @op@ and the box never
--- rendered even though @raw@ carried the full payload.)
 hasSkillLoadResult :: A.Value -> Bool
 hasSkillLoadResult v =
   case v of
     A.Object o ->
       case KeyMap.lookup (Key.fromText "payload") o of
-        -- The payload is now a JSON object (not a string) in the
-        -- reconstructed path, so we pattern-match directly.
         Just (A.Object ro) ->
           case ( KeyMap.lookup (Key.fromText "op") ro
                , KeyMap.lookup (Key.fromText "result") ro ) of
@@ -838,8 +765,6 @@ hasSkillLoadResult v =
                 Just (A.String n) -> (n == "SKILL_LOAD" || n == "SKILL_MANAGE") && KeyMap.member (Key.fromText "body") res
                 _ -> False
             _ -> False
-        -- Legacy path: payload may still be a string (teLineToFrontend
-        -- decodes it to an object, but defensively handle a string).
         Just (A.String payloadTxt) ->
           case A.decode (BL.fromStrict (TE.encodeUtf8 payloadTxt)) :: Maybe A.Value of
             Just (A.Object ro') ->

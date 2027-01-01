@@ -1,22 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TemplateHaskell #-}
--- | The first-run config templates: do they document every option, and does
--- writing them change anything?
---
--- Two kinds of assertion live here, and they fail for different reasons:
---
--- * @content@: every key the codecs accept must be mentioned somewhere in its
---   template (otherwise a new option ships invisible), and every value written
---   out must resolve to exactly what an absent key resolves to (otherwise the
---   first run silently pins a policy on the operator).
--- * @writer and call sites@: never overwrite, never throw, never pre-empt the
---   security migration, and actually run from @seal serve@, @seal tui@ and
---   @seal access-control@.
---
--- The call-site guards embed the sources with @file-embed@ (the mechanism
--- 'Seal.Skills.Builtins' already uses) because nothing else can see a deleted
--- call: those three entry points bind ports, own a terminal, or probe a daemon,
--- so none of them can be driven from a test.
 module Seal.Config.TemplatesSpec (spec) where
 
 import Control.Monad (forM_)
@@ -88,11 +71,6 @@ spec = describe "Seal.Config.Templates" $ do
         Right _  -> pure ()
 
   describe "the embedded copy is the file in the tree" $ do
-    -- `file-embed` bakes the bytes in at compile time, and cabal-install does
-    -- not monitor an .toml that is not a module source: editing a template and
-    -- running an incremental build can leave the previous copy in the binary.
-    -- Comparing against the file on disk turns that into a red test instead of
-    -- a stale config template shipped to users.
     forM_ [("config", "config/templates/config.toml", configTomlTemplate),
            ("security", "config/templates/security.toml", securityTomlTemplate)]
       $ \(label, path, embedded) ->
@@ -108,11 +86,6 @@ spec = describe "Seal.Config.Templates" $ do
                     <> "); touch src/Seal/Config/Templates.hs and rebuild")
 
   describe "both templates survive their own writers" $ do
-    -- The writers ('Seal.Config.Templates.seedFile' -> Data.Text.IO /
-    -- 'Seal.Config.Security.writeSecretFile') encode through the process's
-    -- locale, so under a C locale every non-ASCII character is truncated to its
-    -- low byte. A template with an em dash in it would be corrupted on write.
-    -- Keeping the sources ASCII makes the scaffolding encoding-independent.
     it "are pure ASCII" $ do
       let nonAscii = filter ((> 0x7F) . fromEnum)
       nonAscii (T.unpack configTomlTemplate) `shouldBe` []
@@ -138,10 +111,6 @@ spec = describe "Seal.Config.Templates" $ do
       forM_ keys $ \key -> (key `T.isInfixOf` securityTomlTemplate) `shouldBe` True
 
     it "writes only keys the codec actually reads" $ do
-      -- The coverage tests above catch a key that is missing. This catches the
-      -- other direction: an active line whose key is misspelled (`hostn = ...`)
-      -- decodes to nothing and would otherwise sit in the file forever, looking
-      -- like configuration.
       let cfgKeys = leafKeys (Toml.encode runtimeConfigCodec sampleRuntimeConfig)
       let secKeys = leafKeys (Toml.encode securityConfigCodec sampleSecurityConfig)
       forM_ (activeKeyNames configTomlTemplate) $ \key ->
@@ -150,15 +119,10 @@ spec = describe "Seal.Config.Templates" $ do
         (key `elem` secKeys) `shouldBe` True
 
     it "commented-out tables carry a copy-pasteable header" $ do
-      -- tomlKeyPaths omits table nodes, so a key name in prose would satisfy
-      -- the two tests above while leaving no block to copy.
       forM_ ["# [providers.<label>]", "# [signal]", "# [telegram]", "# [workdir]", "# [attachments]"]
         $ \header -> (header `T.isInfixOf` configTomlTemplate) `shouldBe` True
       forM_ [ "# [untrusted_execution]", "# [access_control]" ]
         $ \header -> (header `T.isInfixOf` securityTomlTemplate) `shouldBe` True
-      -- The [untrusted_execution] block's key must be inside the block, not just
-      -- mentioned anywhere. It carries exactly one setting now, and the SSH
-      -- coordinates it used to hold are a machines.toml concern.
       let execBlock = snd (T.breakOn "# [untrusted_execution]" securityTomlTemplate)
       ("allow_localhost" `T.isInfixOf` execBlock) `shouldBe` True
 
@@ -207,8 +171,6 @@ spec = describe "Seal.Config.Templates" $ do
       (rcWeb tpl >>= wcMaxFetchBytes) `shouldBe` Nothing
 
     it "writes the [web] defaults that are genuinely static" $ withDecodedTemplate $ \tpl -> do
-      -- max_fetch_bytes is deliberately absent: its effective default is
-      -- [retrieval] max_scan_bytes, so writing it would freeze that coupling.
       (rcWeb tpl >>= wcSearchProvider) `shouldBe` Just "parallel"
       (rcWeb tpl >>= wcSearchMaxResults) `shouldBe` Just 10
       (rcWeb tpl >>= wcSearXngUrl) `shouldBe` Just "http://localhost:8888"
@@ -220,9 +182,7 @@ spec = describe "Seal.Config.Templates" $ do
           -- Absence of [access_control] is what makes the gateway fail closed
           -- and mint its enrollment grant; a template must never pre-configure it.
           scAccessControl sec `shouldBe` Nothing
-          -- Not written at all: the section is not inert under a build flag.
           scUntrustedExec sec `shouldBe` Nothing
-          -- Written, and identical to the absent-key resolution.
           scVaultKeyType sec `shouldBe` Just "x25519"
           scVaultUnlock sec `shouldBe` Just "on_demand"
           parseUnlockMode (scVaultUnlock sec) `shouldBe` parseUnlockMode Nothing
@@ -247,7 +207,6 @@ spec = describe "Seal.Config.Templates" $ do
 
     it "leaves an existing file alone" $
       withSealHome $ \paths -> do
-        -- A real boot runs Seal.Config.Paths.ensureSealDirs first.
         createDirectoryIfMissing True (spConfig paths)
         let mine = "# my own config\nmax_turns = 5\n"
         TIO.writeFile (configFilePath paths) mine
@@ -257,8 +216,6 @@ spec = describe "Seal.Config.Templates" $ do
 
     it "reports a failure instead of throwing, and still writes the other file" $
       withSealHome $ \paths -> do
-        -- Make config.toml's parent a regular file, so that write cannot
-        -- succeed while security.toml's still can.
         TIO.writeFile (spConfig paths) "not a directory"
         (created, warnings) <- ensureConfigTemplates paths
         length warnings `shouldBe` 1
@@ -267,14 +224,9 @@ spec = describe "Seal.Config.Templates" $ do
 
     it "defers to the security migration while config.toml is pre-split" $
       withSealHome $ \paths -> do
-        -- A pre-split install: vault settings still in config.toml, no
-        -- security.toml. Creating the file here would make the migration take
-        -- its "security.toml wins" branch and drop those settings.
         createDirectoryIfMissing True (spConfig paths)
         TIO.writeFile (configFilePath paths) "vault_unlock = \"startup\"\n"
         (created, warnings) <- ensureConfigTemplates paths
-        -- machines.toml is unrelated to the security migration, so it is
-        -- still seeded; only security.toml defers.
         created `shouldBe` [machinesFilePath paths]
         warnings `shouldBe` []
         doesFileExist (securityFilePath paths) `shouldReturn` False
@@ -304,8 +256,6 @@ spec = describe "Seal.Config.Templates" $ do
         getFileSize (configFilePath paths) `shouldReturn` fromIntegral (T.length configTomlTemplate)
 
   describe "the bootstrap actually runs" $ do
-    -- Nothing can drive these three entry points from a test: they bind ports,
-    -- own a terminal, or probe a daemon. Guard the call sites textually.
     it "seal serve scaffolds after migrating" $ do
       ("ensureConfigTemplates paths" `T.isInfixOf` serveSource) `shouldBe` True
       ordered "migrateSecurityConfig paths" "ensureConfigTemplates paths" serveSource
@@ -322,10 +272,6 @@ spec = describe "Seal.Config.Templates" $ do
 
     it "seal access-control scaffolds too, because it writes security.toml" $
       ("ensureConfigTemplates paths" `T.isInfixOf` accessControlSource) `shouldBe` True
-
--- ---------------------------------------------------------------------------
--- Samples: every field Just, so a codec key that the template forgets shows up
--- ---------------------------------------------------------------------------
 
 sampleRuntimeConfig :: RuntimeConfig
 sampleRuntimeConfig = RuntimeConfig
@@ -391,10 +337,6 @@ sampleSecurityConfig = SecurityConfig
       , pgcTlsHosts = ["sample.lan"] })
   }
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
 withDecodedTemplate :: (RuntimeConfig -> IO ()) -> IO ()
 withDecodedTemplate k =
   withSystemTempDirectory "seal-templates" $ \dir -> do
@@ -410,8 +352,6 @@ serveSource = TE.decodeUtf8 $(embedFile "src/Seal/Command/Serve.hs")
 tuiSource = TE.decodeUtf8 $(embedFile "src/Seal/Tui.hs")
 accessControlSource = TE.decodeUtf8 $(embedFile "src/Seal/Command/AccessControl.hs")
 
--- | Key names of the template's /active/ assignment lines: not a comment, not
--- a table header.
 activeKeyNames :: Text -> [Text]
 activeKeyNames txt =
   [ T.strip (fst (T.breakOn "=" line))
@@ -423,14 +363,12 @@ activeKeyNames txt =
   , "=" `T.isInfixOf` line
   ]
 
--- | Leaf key names of every value-bearing key path in an encoded document.
 leafKeys :: Text -> [Text]
 leafKeys txt = case Toml.parse txt of
   Left _    -> []
   Right doc -> [ Toml.unPiece (last pieces)
                | pieces <- tomlKeyPaths doc, not (null pieces) ]
 
--- | Index of the last occurrence of @needle@, or 'Nothing'.
 lastIndexOf :: Text -> Text -> Maybe Int
 lastIndexOf needle hay
   | T.null needle = Nothing
@@ -439,8 +377,6 @@ lastIndexOf needle hay
       in if T.null rest then Nothing
          else Just (T.length prefix - T.length needle)
 
--- | Does @first@ occur before @second@ (last occurrences, so import lines in a
--- header cannot decide the answer)?
 ordered :: Text -> Text -> Text -> Bool
 ordered first second hay = case (lastIndexOf first hay, lastIndexOf second hay) of
   (Just a, Just b) -> a < b

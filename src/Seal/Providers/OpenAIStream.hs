@@ -1,18 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Reading a streamed OpenAI-compatible chat completion.
---
--- With @"stream": true@ the endpoint answers with server-sent events: one
--- @data: {json}@ line per chunk, a blank line after each event, and a final
--- @data: [DONE]@. Each chunk carries a @delta@: a piece of text, a piece of
--- reasoning, or a piece of one or more tool calls (keyed by @index@, with the
--- id and name in the first piece and the JSON arguments split across later
--- ones). The last chunks carry the @finish_reason@ and, when asked for with
--- @stream_options.include_usage@ and the provider supports it, the usage.
---
--- Two pure layers, so the HTTP loop in 'Seal.Providers.OpenRouter' only moves
--- bytes: 'feedSse' cuts bytes into event payloads (however the network split
--- them), and 'decodeChunk' turns one payload into 'StreamEvent's, carrying the
--- tool calls in progress in a 'ChunkState'. 'finishChunks' closes the reply.
 module Seal.Providers.OpenAIStream
   ( SseState
   , initialSseState
@@ -44,21 +30,14 @@ import Data.Vector qualified as V
 import Seal.Core.Types (OpName (OpName), ToolCallId (ToolCallId))
 import Seal.Providers.Class (StopReason (..), StreamEvent (..), Usage (..))
 
--- Server-sent events ---------------------------------------------------------
-
--- | Bytes of an unfinished line, and the data lines of the event being read.
 data SseState = SseState
   { _sseState_partial :: !ByteString
   , _sseState_data :: ![ByteString]
-    -- ^ newest first
   }
 
 initialSseState :: SseState
 initialSseState = SseState BS.empty []
 
--- | Feed bytes as they arrive; returns the data of every event they finish.
--- Comment lines (@:@) and other fields (@event:@, @id:@, @retry:@) are
--- skipped; an event's data lines are joined with a newline.
 feedSse :: SseState -> ByteString -> (SseState, [ByteString])
 feedSse (SseState partial pending) bytes =
   let pieces = BC.split '\n' (partial <> bytes)
@@ -73,7 +52,6 @@ feedSse (SseState partial pending) bytes =
            then ([], maybe out (: out) (dispatch acc))
            else (maybe acc (: acc) (dataOf line), out)
 
--- | At the end of the body: the last event, even without its blank line.
 finishSse :: SseState -> [ByteString]
 finishSse (SseState partial pending) =
   let line = fromMaybe partial (BS.stripSuffix "\r" partial)
@@ -92,44 +70,30 @@ dispatch acc = Just (BS.intercalate "\n" (reverse acc))
 lastOr :: a -> [a] -> a
 lastOr = foldl' (\_ x -> x)
 
--- Chunks ---------------------------------------------------------------------
-
--- | One tool call being assembled.
 data ToolAcc = ToolAcc
   { _toolAcc_id :: !Text
   , _toolAcc_given :: !Bool
-    -- ^ whether the id came from the provider (else it is made up from the index)
   , _toolAcc_name :: !Text
   , _toolAcc_args :: ![Text]
-    -- ^ argument pieces, newest first
   , _toolAcc_started :: !Bool
-    -- ^ whether 'StreamToolStart' went out (it waits for the name)
   }
 
--- | What the reply has said so far that is needed to close it.
 data ChunkState = ChunkState
   { _chunkState_tools :: !(Map.Map (Int, Int) ToolAcc)
-    -- ^ keyed by the provider's index, then by the order of the calls at it
   , _chunkState_finish :: !(Maybe Text)
   , _chunkState_usage :: !(Maybe Usage)
   , _chunkState_done :: !Bool
-    -- ^ @[DONE]@ arrived
   }
 
 initialChunkState :: ChunkState
 initialChunkState = ChunkState Map.empty Nothing Nothing False
 
--- | Whether the reply said it was finished: a @finish_reason@ or @[DONE]@.
--- A body that ends before either broke off.
 replyComplete :: ChunkState -> Bool
 replyComplete st = _chunkState_done st || isJust (_chunkState_finish st)
 
--- | Whether @[DONE]@ arrived: nothing more follows.
 replyDone :: ChunkState -> Bool
 replyDone = _chunkState_done
 
--- | Decode one event's data. A payload that is not JSON is skipped; an
--- @error@ object (sent by some providers mid-reply) fails the reply.
 decodeChunk :: ChunkState -> ByteString -> Either Text (ChunkState, [StreamEvent])
 decodeChunk st payload
   | BC.strip payload == "[DONE]" = Right (st { _chunkState_done = True }, [])
@@ -171,10 +135,6 @@ decodeChoice st c =
       (st2, toolEvents) = foldl' toolStep (st1, []) calls
   in (st2, thinking <> texts <> toolEvents)
 
--- | Add one tool-call piece; @pos@ stands in for a missing @index@. A piece
--- that brings an id other than the one its index's call has starts a new
--- call at that index: some servers send each complete call as its own
--- chunk, every one at index 0.
 toolStep :: (ChunkState, [StreamEvent]) -> (Int, Value) -> (ChunkState, [StreamEvent])
 toolStep (st, evs) (pos, Object tc) =
   let idx = fromMaybe pos (field "index" tc >>= intOf)
@@ -211,8 +171,6 @@ toolStep (st, evs) (pos, Object tc) =
   in (st { _chunkState_tools = Map.insert key acc2 (_chunkState_tools st) }, evs <> new)
 toolStep acc _ = acc
 
--- | The events that close a complete reply: each tool call with its parsed
--- arguments (in index order), then 'StreamDone'.
 finishChunks :: ChunkState -> [StreamEvent]
 finishChunks st =
   [ StreamToolEnd (ToolCallId (_toolAcc_id t)) (OpName (_toolAcc_name t)) (argsOf t)
@@ -227,10 +185,6 @@ finishChunks st =
       "" -> object []
       raw -> fromRight Null (eitherDecodeStrict (TE.encodeUtf8 raw))
 
--- | Map a finish-reason string to our 'StopReason'. OpenAI-compatible
--- endpoints follow the OpenAI convention (@stop@ / @length@ / @tool_calls@);
--- an unrecognized value (including @content_filter@) maps to 'StopOther'
--- rather than failing — the caller can still use the partial response.
 mapFinishReason :: Text -> StopReason
 mapFinishReason r
   | r == "stop" = StopEnd
@@ -238,8 +192,6 @@ mapFinishReason r
   | r == "tool_use" = StopToolUse
   | r == "length" = StopMaxTokens
   | otherwise = StopOther r
-
--- Helpers --------------------------------------------------------------------
 
 field :: Text -> Object -> Maybe Value
 field k = KeyMap.lookup (Key.fromText k)

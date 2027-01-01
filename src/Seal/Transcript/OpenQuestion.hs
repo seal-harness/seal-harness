@@ -1,11 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
--- | Whether a conversation stands at a question the agent asked the person.
---
--- An @ASK_HUMAN@ call's result is recorded only once it is answered, so a
--- conversation whose newest message is the agent's call still waits for the
--- answer. That is so after a restart too, when the gateway's own list of
--- open questions is gone.
 module Seal.Transcript.OpenQuestion
   ( waitsForAnswer
   , sessionsWaitingForAnswer
@@ -24,7 +18,6 @@ import Seal.Core.Types (OpName (..))
 import Seal.Providers.Class (ContentBlock (..), Message, pattern Message, Role (..))
 import Seal.Transcript.ConvIndex (convLineCount, ensureIndex, readConvLines)
 
--- | Whether the newest message (the last one) is the agent asking.
 waitsForAnswer :: [Message] -> Bool
 waitsForAnswer msgs = case reverse msgs of
   (Message Assistant blocks : _) -> any asks blocks

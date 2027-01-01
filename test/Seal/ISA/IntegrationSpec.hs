@@ -1,19 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | High-level integration tests for every ISA opcode.
---
--- Each test is a small "prompt" (the test description) that would trigger the
--- use of a tool call, the simulated LLM response emitting the matching
--- 'CbToolUse' (we cannot call a real LLM in CI), and the actual 'dispatch'
--- integration seam running the opcode end-to-end (authorize gate →
--- ACK-before-execute → run → 'OpResult'). Assertions cover both the returned
--- 'OpResult' and the real side effects materialized in the backends (files on
--- disk, memories in the store, agents in the runtime, etc.).
---
--- One test drives a full 'runTurn' round-trip through a scripted provider to
--- prove the prompt → tool-call → dispatch → final-answer loop works
--- end-to-end; the rest exercise 'dispatch' directly (the same integration
--- boundary 'runTurn' itself calls), which keeps them deterministic and focused
--- on each opcode's contract.
 module Seal.ISA.IntegrationSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -104,22 +89,13 @@ import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.Fetch (WebFetchConfig (..), webFetchOp)
 import Seal.Web.Search (WebSearchConfig (..), webSearchOp, SearchProvider (ProviderParallel))
 
--- ---------------------------------------------------------------------------
--- Test helpers
--- ---------------------------------------------------------------------------
-
 runTestApp :: App a -> IO a
 runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig; runApp env act
 
--- | A shared test repeat track (session-read hardening WU4). No
--- repeat-scope opcode is dispatched twice with identical input in this
--- spec, so a shared track is behaviorally inert.
 testRepeatTrack :: RepeatTrack
 testRepeatTrack = unsafePerformIO newRepeatTrack
 {-# NOINLINE testRepeatTrack #-}
 
--- | A minimal 'WebSearchConfig' for tests: no manager (fail-closed),
--- 'ProviderParallel' default, empty allow-list, no vault/key.
 defaultTestSearchCfg :: WebSearchConfig
 defaultTestSearchCfg = WebSearchConfig
   { wscManager    = Nothing
@@ -132,7 +108,6 @@ defaultTestSearchCfg = WebSearchConfig
   , wscSearXngUrl = Nothing
   }
 
--- | A scripted provider that pops 'CompletionResponse's from an IORef.
 newtype ScriptProvider = ScriptProvider (IORef [CompletionResponse])
 
 instance Provider ScriptProvider where
@@ -143,26 +118,19 @@ instance Provider ScriptProvider where
       (x : xs) -> writeIORef ref xs >> pure (Right x)
       []       -> pure (Right (CompletionResponse [CbText "done"] StopEnd (Usage 0 0)))
 
--- | A 'ChannelCaps' that records sends into an IORef and returns "yes" on prompt.
 recordCaps :: IORef [Text] -> ChannelCaps
 recordCaps sent = def
   { ccSend        = \t -> modifyIORef' sent (++ [t])
   , ccShowHuman   = \t -> modifyIORef' sent (++ [t])
   , ccPrompt      = \_ -> pure "yes"
   , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
   }
 
--- | Dispatch a single opcode through the full integration seam (authorize →
--- ACK/async transcript record → run). Each call gets a fresh in-memory
--- transcript, so tests are isolated. Uses the fail-closed 'UntrustedIO'
--- stub; tests that need a fake executor use 'dispatchOneWith'.
 dispatchOne :: Registry.Registry -> OpName -> Value
             -> App (Either DispatchError OpResult)
 dispatchOne reg = dispatchOneWith reg mkRemoteUntrustedIOStub
 
--- | Like 'dispatchOne' but with an explicit 'UntrustedIO' (for Untrusted
--- opcodes that need a fake executor returning canned output).
 dispatchOneWith :: Registry.Registry -> UntrustedIO -> OpName -> Value
                -> App (Either DispatchError OpResult)
 dispatchOneWith reg uio name input = do
@@ -177,9 +145,6 @@ right (Left e)  = error ("expected Right, got Left: " <> show e)
 sid :: SessionId
 sid = either (error "sid") id (mkSessionId "s1")
 
--- | A fake 'UntrustedIO' that returns canned stdout for shell/bin/search
--- and writes the recorded command into the given IORef. File ops succeed
--- (no real FS write). Other methods are the fail-closed stub.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
   { uioShellExec = \_sink cmd _cwd -> do
@@ -191,11 +156,9 @@ fakeUio seen canned = mkRemoteUntrustedIOStub
       pure (Right canned)
   }
 
--- | A fail-closed 'UntrustedIO' (every method returns 'UeExec ExecNotImplemented').
 failUio :: UntrustedIO
 failUio = mkRemoteUntrustedIOStub
 
--- | A fake 'TmuxRunner' that records argv and returns scripted stdout (LIFO).
 mkFakeRunner :: [Text] -> IO (TmuxRunner, IO [[String]])
 mkFakeRunner scripted = do
   queueRef <- newIORef scripted
@@ -213,16 +176,9 @@ mkFakeRunner scripted = do
       getArgs = reverse <$> readIORef argsRef
   pure (runner, getArgs)
 
--- ---------------------------------------------------------------------------
--- The spec
--- ---------------------------------------------------------------------------
-
 spec :: Spec
 spec = describe "Seal.ISA.Integration" $ do
 
-  -- ----------------------------------------------------------------------
-  -- FILE_READ
-  -- ----------------------------------------------------------------------
   describe "FILE_READ" $ do
     it "\"Read the file notes.txt and show me what's in it.\" -> FILE_READ -> file contents returned" $
       withSystemTempDirectory "seal-int" $ \root -> do
@@ -267,9 +223,6 @@ spec = describe "Seal.ISA.Integration" $ do
         sent' <- readIORef sent
         sent' `shouldSatisfy` any ("hello world" `T.isInfixOf`)
 
-  -- ----------------------------------------------------------------------
-  -- FILE_WRITE
-  -- ----------------------------------------------------------------------
   describe "FILE_WRITE" $ do
     it "\"Create a todo file with the line 'buy milk'.\" -> FILE_WRITE -> file on disk has the content" $
       withSystemTempDirectory "seal-int" $ \root -> do
@@ -285,9 +238,6 @@ spec = describe "Seal.ISA.Integration" $ do
             bs `shouldBe` "buy milk"
           Left e -> expectationFailure ("dispatch failed: " <> show e)
 
-  -- ----------------------------------------------------------------------
-  -- FILE_PATCH
-  -- ----------------------------------------------------------------------
   describe "FILE_PATCH" $ do
     it "\"Replace 'foo' with 'bar' in code.txt.\" -> FILE_PATCH -> file patched in place" $
       withSystemTempDirectory "seal-int" $ \root -> do
@@ -321,9 +271,6 @@ spec = describe "Seal.ISA.Integration" $ do
             bs `shouldBe` "bar\nbaz\n"
           Left e -> expectationFailure ("expected dispatch to succeed via 'diff' alias, got " <> show e)
 
-  -- ----------------------------------------------------------------------
-  -- SHELL_EXEC
-  -- ----------------------------------------------------------------------
   describe "SHELL_EXEC" $ do
     it "\"Run 'echo hello' in the shell.\" -> SHELL_EXEC -> stdout returned" $ do
       seen <- newIORef []
@@ -347,9 +294,6 @@ spec = describe "Seal.ISA.Integration" $ do
                         (object ["command" .= ("rm -rf /" :: Text)]))
       r `shouldBe` Left (Denied "SHELL_EXEC denied by autonomy policy")
 
-  -- ----------------------------------------------------------------------
-  -- BIN_EXEC
-  -- ----------------------------------------------------------------------
   describe "BIN_EXEC" $ do
     it "\"Run this Python script: print('hi').\" -> BIN_EXEC -> binary output" $ do
       seen <- newIORef ([] :: [Text])
@@ -374,9 +318,6 @@ spec = describe "Seal.ISA.Integration" $ do
                                 , "args" .= (["-rf", "/"] :: [Text]) ]))
       r `shouldBe` Left (Denied "BIN_EXEC: binary \"rm\" not in the allow-list")
 
-  -- ----------------------------------------------------------------------
-  -- PROCESS_MANAGE
-  -- ----------------------------------------------------------------------
   describe "PROCESS_MANAGE" $ do
     it "\"List the running processes.\" -> PROCESS_MANAGE action=list -> ps output returned" $ do
       seen <- newIORef ([] :: [Text])
@@ -401,9 +342,6 @@ spec = describe "Seal.ISA.Integration" $ do
                                 , "pid" .= (-1 :: Int) ]))
       r `shouldBe` Left (Denied "PROCESS_MANAGE: pid must be a positive integer")
 
-  -- ----------------------------------------------------------------------
-  -- SEARCH_FILES
-  -- ----------------------------------------------------------------------
   describe "SEARCH_FILES" $ do
     it "\"Find every occurrence of 'TODO' under src/.\" -> SEARCH_FILES -> matches returned" $ do
       seen <- newIORef ([] :: [Text])
@@ -428,9 +366,6 @@ spec = describe "Seal.ISA.Integration" $ do
                         (object ["pattern" .= ("-x" :: Text)]))
       r `shouldBe` Left (Denied "SEARCH_FILES: pattern must not start with '-' (option injection)")
 
-  -- ----------------------------------------------------------------------
-  -- MEMORY_WRITE / READ / LIST / SEARCH / ARCHIVE
-  -- ----------------------------------------------------------------------
   describe "MEMORY_WRITE" $ do
     it "\"Remember that the user prefers concise answers.\" -> MEMORY_WRITE -> memory in the store" $
       withSystemTempDirectory "seal-int-mem" $ \root -> do
@@ -496,9 +431,6 @@ spec = describe "Seal.ISA.Integration" $ do
               _           -> expectationFailure "expected text part"
           Left e -> expectationFailure ("dispatch failed: " <> show e)
 
-  -- ----------------------------------------------------------------------
-  -- SKILL_WRITE / READ / LIST / DELETE
-  -- ----------------------------------------------------------------------
   describe "SKILL_WRITE" $ do
     it "\"Define a 'greeting' skill that says hello.\" -> SKILL_WRITE (create) -> skill in the store" $ do
       backend <- SkillBackend.noneBackend
@@ -613,9 +545,6 @@ spec = describe "Seal.ISA.Integration" $ do
             _          -> expectationFailure "expected text part"
         Left e -> expectationFailure ("dispatch failed: " <> show e)
 
-  -- ----------------------------------------------------------------------
-  -- AGENT_DEF_WRITE / READ / LIST / DELETE
-  -- ----------------------------------------------------------------------
   describe "AGENT_DEF_WRITE" $ do
     it "\"Define a 'greeter' agent on ollama/llama3.\" -> AGENT_DEF_WRITE (create) -> def stored" $ do
       backend <- AgentDefBackend.noneBackend
@@ -737,9 +666,6 @@ spec = describe "Seal.ISA.Integration" $ do
             _          -> expectationFailure "expected text part"
         Left e -> expectationFailure ("dispatch failed: " <> show e)
 
-  -- ----------------------------------------------------------------------
-  -- AGENT_START / STATUS / INSTANCES / STOP
-  -- ----------------------------------------------------------------------
   describe "AGENT_START" $ do
     it "\"Start the 'greeter' agent.\" -> AGENT_START -> runs synchronously and returns a summary" $ do
       backend <- AgentDefBackend.noneBackend
@@ -785,10 +711,8 @@ spec = describe "Seal.ISA.Integration" $ do
       case r of
         Right res -> do
           orIsError res `shouldBe` False
-          -- Async: the worker runs in a forked thread. Wait for it.
-          threadDelay 100000  -- 100ms
+          threadDelay 100000
           readIORef ran `shouldReturn` 1
-          -- The result text shows "running" (SpawnInfo), not "hi".
           case orParts res of
             [TrpText t] -> T.isInfixOf "running" t `shouldBe` True
             _           -> expectationFailure "expected a single text part"
@@ -832,9 +756,6 @@ spec = describe "Seal.ISA.Integration" $ do
           orParts res `shouldBe` [TrpText "stopped"]
         Left e -> expectationFailure ("dispatch failed: " <> show e)
 
-  -- ----------------------------------------------------------------------
-  -- SECRET_MANAGE
-  -- ----------------------------------------------------------------------
   describe "SECRET_MANAGE" $ do
     it "\"Fetch the 'TOKEN' secret from the vault.\" -> SECRET_MANAGE action=get -> value returned, not in orRecorded" $
       withSystemTempDirectory "seal-int-vault" $ \tmpDir -> do
@@ -877,9 +798,6 @@ spec = describe "Seal.ISA.Integration" $ do
             "s3cr3t" `T.isInfixOf` recorded `shouldBe` False
           Left e -> expectationFailure ("dispatch failed: " <> show e)
 
-  -- ----------------------------------------------------------------------
-  -- SHOW_HUMAN / ASK_HUMAN
-  -- ----------------------------------------------------------------------
   describe "SHOW_HUMAN" $ do
     it "\"Tell the human that the build is done.\" -> SHOW_HUMAN -> message sent via channel" $ do
       sent <- newIORef []
@@ -900,7 +818,7 @@ spec = describe "Seal.ISA.Integration" $ do
             { ccSend = \_ -> pure ()
             , ccPrompt = \_ -> pure "main"
             , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
             }
           op = askHumanOp caps
           reg = Registry.mkRegistry [op]
@@ -912,9 +830,6 @@ spec = describe "Seal.ISA.Integration" $ do
           orParts res `shouldBe` [TrpText "main"]
         Left e -> expectationFailure ("dispatch failed: " <> show e)
 
-  -- ----------------------------------------------------------------------
-  -- HARNESS_LIST / START / STOP
-  -- ----------------------------------------------------------------------
   describe "HARNESS_LIST" $ do
     it "\"List the live harnesses.\" -> HARNESS_LIST -> text returned when none registered" $ do
       reg <- newHarnessRegistry
@@ -933,9 +848,9 @@ spec = describe "Seal.ISA.Integration" $ do
     it "\"Start a claude-code harness.\" -> HARNESS_START -> registry has one entry" $ do
       reg <- newHarnessRegistry
       (runner, _getArgs) <- mkFakeRunner
-        [ "ok"   -- new-session
-        , "ok"   -- new-window
-        , "ok"   -- set-option @seal_id
+        [ "ok"
+        , "ok"
+        , "ok"
         ]
       let session = right (mkTmuxIdent "seal")
           window  = right (mkTmuxIdent "claude-1")
@@ -966,7 +881,7 @@ spec = describe "Seal.ISA.Integration" $ do
         , heFlavour = Just "claude-code"
         , heOrphanTicks = 0
         }
-      (runner, _) <- mkFakeRunner ["ok"]   -- kill-window succeeds
+      (runner, _) <- mkFakeRunner ["ok"]
       let op = harnessStopOp reg runner
           isaReg = Registry.mkRegistry [op]
       r <- runTestApp (dispatchOne isaReg (OpName "HARNESS_STOP")
@@ -979,9 +894,6 @@ spec = describe "Seal.ISA.Integration" $ do
           fmap heLiveness snap `shouldBe` [LvExited]
         Left e -> expectationFailure ("dispatch failed: " <> show e)
 
-  -- ----------------------------------------------------------------------
-  -- WEB_SEARCH
-  -- ----------------------------------------------------------------------
   describe "WEB_SEARCH" $ do
     it "\"Search the web for 'Haskell runtime'.\" -> WEB_SEARCH -> query accepted, fail-closed result (no HTTP manager)" $ do
       let cfg = WebSearchConfig
@@ -1019,9 +931,6 @@ spec = describe "Seal.ISA.Integration" $ do
                         (object ["query" .= ("" :: Text)]))
       r `shouldBe` Left (Denied "WEB_SEARCH: query is empty")
 
-  -- ----------------------------------------------------------------------
-  -- WEB_FETCH
-  -- ----------------------------------------------------------------------
   describe "WEB_FETCH" $ do
     it "\"Fetch the page at https://example.com.\" -> WEB_FETCH -> URL accepted, fail-closed result (no HTTP manager)" $ do
       let cfg = WebFetchConfig
@@ -1040,7 +949,6 @@ spec = describe "Seal.ISA.Integration" $ do
           case orParts res of
             [TrpText t] -> "no HTTP manager" `T.isInfixOf` t `shouldBe` True
             _          -> expectationFailure "expected text part"
-          -- orRecorded captures the URL + placeholder status/bytes (secret-free).
           orRecorded res `shouldBe` object
             [ "url" .= ("https://example.com" :: Text)
             , "status" .= (0 :: Int)
@@ -1056,9 +964,6 @@ spec = describe "Seal.ISA.Integration" $ do
                         (object ["url" .= ("" :: Text)]))
       r `shouldBe` Left (Denied "WEB_FETCH: url is empty")
 
-  -- ----------------------------------------------------------------------
-  -- IMAGE_GENERATE / DESCRIBE
-  -- ----------------------------------------------------------------------
   describe "IMAGE_GENERATE" $ do
     it "\"Generate an image of a cat.\" -> IMAGE_GENERATE -> fail-closed (no provider)" $ do
       let op = imageGenerateOp noImageProvider
@@ -1103,9 +1008,6 @@ spec = describe "Seal.ISA.Integration" $ do
                         (object ["image" .= ("" :: Text)]))
       r `shouldBe` Left (Denied "IMAGE_DESCRIBE: image is empty")
 
-  -- ----------------------------------------------------------------------
-  -- TEXT_TO_SPEECH
-  -- ----------------------------------------------------------------------
   describe "TEXT_TO_SPEECH" $ do
     it "\"Read 'Hello, world.' aloud.\" -> TEXT_TO_SPEECH -> fail-closed (no provider)" $ do
       let op = textToSpeechOp noTtsProvider

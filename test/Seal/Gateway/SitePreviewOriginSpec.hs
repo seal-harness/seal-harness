@@ -1,13 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the preview origin: the second listener that serves a site
--- from its own origin, addressed by a minted token rather than by the
--- folder's path.
---
--- The token IS the confinement. On the gateway origin the root is a URL
--- segment, which is safe only while nothing runs; once the previewed page
--- can run script, a URL-addressed root would let it @fetch@ any folder on
--- its own origin. Here the root is pinned server-side at mint time and the
--- URL carries only the token.
 module Seal.Gateway.SitePreviewOriginSpec (spec) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
@@ -60,8 +51,6 @@ import Seal.Tools.Exec.FileExplorer
   ( FileExplorerHandle, mkLocalFileExplorer )
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 
--- | The CSP the preview origin serves with: the scripted one, spelled out
--- here rather than imported so a change to the literal is seen here too.
 originCsp :: Text
 originCsp = T.intercalate "; "
   [ "sandbox allow-scripts allow-same-origin"
@@ -185,9 +174,6 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
   describe "the token is the whole confinement" $ do
     it "does not serve a folder named in the URL when the token is unknown" $
       withSite $ \site deps -> do
-        -- The gateway origin's shape: a root segment. On the preview origin
-        -- the first segment is a TOKEN, so a folder path there is a token
-        -- that was never minted.
         h <- newPreviewOrigin
         resp <- runAppResp (previewOriginApp deps h)
           (mkGetReq ["s", T.pack site, "index.html"])
@@ -195,8 +181,6 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
 
     it "serves the MINTED folder even when the URL names another one" $
       withSite $ \site deps -> do
-        -- A second folder exists on the machine; a token minted for the
-        -- first one never reaches it.
         h <- newPreviewOrigin
         tok <- mintPreviewSite h site
         resp <- runAppResp (previewOriginApp deps h)
@@ -329,9 +313,6 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
         `shouldBe` "http://localhost:18081"
 
     it "is https when the gateway serves TLS" $
-      -- The same certificate covers it (SANs name the host; ports are not in
-      -- a certificate). An http preview origin under an https page would be
-      -- mixed content, refused by the browser.
       previewOriginAt (defaultGatewayConfig { gcTls = True }) "localhost" 18081
         `shouldBe` "https://localhost:18081"
 
@@ -345,11 +326,6 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
       previewOriginUrl "tok" ["about", "index.html"] `shouldBe` "/s/tok/about/index.html"
       previewOriginUrl "tok" ["a b", "c.html"] `shouldBe` "/s/tok/a%20b/c.html"
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
--- | A site with a script file, a font and an unknown type in it.
 withSiteJavascript :: (FilePath -> ApiDeps -> IO a) -> IO a
 withSiteJavascript act = withSystemTempDirectory "seal-preview-origin-js" $ \tmp -> do
   let site = tmp </> "www"
@@ -461,22 +437,16 @@ runAppResp app req = do
   _rr <- app req (\resp -> putMVar mv resp >> pure ResponseReceived)
   takeMVar mv
 
--- | Run a body against the real preview-origin listener, on an ephemeral
--- port bound by 'runPreviewOrigin' itself — so the test exercises the same
--- bind the gateway does. The async is cancelled when the body ends, so no
--- listener leaks into a later test.
 withPreviewOrigin
   :: Text -> ApiDeps -> PreviewOriginHandle -> (Int -> IO a) -> IO a
 withPreviewOrigin host deps h act =
   let cfg = defaultGatewayConfig { gcHost = host }
   in withAsync (runPreviewOrigin cfg deps h) $ \_ ->
-    -- wait for the listener to record its origin, then read the port back
     waitForBase h >>= \base -> do
       let portText = T.takeWhileEnd (/= ':') base
       threadDelay 100_000
       act (read (T.unpack portText))
 
--- | Poll until the listener has recorded the origin it bound.
 waitForBase :: PreviewOriginHandle -> IO Text
 waitForBase h = go (200 :: Int)
   where
@@ -505,8 +475,6 @@ httpGet port path = do
     , fetchBody    = decodeUtf8 (BL.toStrict (HC.responseBody resp))
     }
 
--- | The whole body of a response — a builder or a stream alike, since a
--- served file is streamed.
 responseBodyText :: Response -> IO Text
 responseBodyText (ResponseBuilder _ _ builderBody) =
   pure (decodeUtf8 (BL.toStrict (toLazyByteString builderBody)))

@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | TEXT_TO_SPEECH (Untrusted): a thin abstraction over a pluggable TTS
--- provider (a real TTS model in a future phase). The default provider is
--- fail-closed (@noTtsProvider@).
 module Seal.Media.Tts
   ( textToSpeechOp
   , TtsProvider (..)
@@ -18,17 +15,14 @@ import Seal.Core.Types (OpName (..))
 import Seal.ISA.Opcode
 import Seal.Providers.Class (ToolResultPart (..))
 
--- | The TTS-provider interface.
 newtype TtsProvider = TtsProvider
-  { tpSynthesize :: Text -> IO (Either Text Text)   -- ^ text → audio data (base64 or URL)
+  { tpSynthesize :: Text -> IO (Either Text Text)
   }
 
--- | The fail-closed default provider.
 noTtsProvider :: TtsProvider
 noTtsProvider = TtsProvider
   { tpSynthesize = \_ -> pure (Left "TEXT_TO_SPEECH: no TTS provider configured") }
 
--- | TEXT_TO_SPEECH opcode. Input: @{ text: Text }@.
 textToSpeechOp :: TtsProvider -> Opcode
 textToSpeechOp _prov = UntrustedOpcode
   { uoName = OpName "TEXT_TO_SPEECH"

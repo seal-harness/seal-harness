@@ -31,10 +31,6 @@ import Seal.Tools.Exec.WorkdirFs
 spec :: Spec
 spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
 
-  --------------------------------------------------------------------------
-  -- Local arm
-  --------------------------------------------------------------------------
-
   describe "local arm (mkLocalWorkdirFs)" $ do
     it "wfsReadFile reads a workspace file" $
       withSystemTempDirectory "seal-wfs" $ \root -> do
@@ -128,10 +124,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
           r <- wfsReadFile fs (rp "../passwd")
           r `shouldSatisfy` isWfsPath
 
-  --------------------------------------------------------------------------
-  -- In-memory stub arm
-  --------------------------------------------------------------------------
-
   describe "in-memory stub (mkInMemWorkdirFs)" $ do
     it "wfsReadFile reads a FileContent entry" $ do
       let seed = Map.fromList
@@ -204,10 +196,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
           fs = mkInMemWorkdirFs seed
       wfsReadFile fs (rp "ghost.txt") `shouldReturn` Left WfsNotFound
 
-  --------------------------------------------------------------------------
-  -- Fail-closed stub
-  --------------------------------------------------------------------------
-
   describe "fail-closed stub (mkWorkdirFsStub)" $ do
     it "wfsReadFile returns Left WfsStub" $
       wfsReadFile mkWorkdirFsStub (rp "any.txt") `shouldReturn` Left WfsStub
@@ -227,10 +215,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
     it "wfsModificationTime returns Left WfsStub" $
       wfsModificationTime mkWorkdirFsStub (rp "any.txt") `shouldReturn` Left WfsStub
 
-  --------------------------------------------------------------------------
-  -- wfsListDirectory missing dir → [] on the local arm
-  --------------------------------------------------------------------------
-
   describe "wfsListDirectory missing dir" $ do
     it "returns Right [] (local arm)" $
       withSystemTempDirectory "seal-wfs" $ \root -> do
@@ -240,10 +224,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
     it "returns Right [] (in-memory stub)" $ do
       let fs = mkInMemWorkdirFs Map.empty
       wfsListDirectory fs (rp "does-not-exist") `shouldReturn` Right []
-
-  --------------------------------------------------------------------------
-  -- doesFileExist / symlink interaction on local arm
-  --------------------------------------------------------------------------
 
   describe "local arm symlink existence" $ do
     it "wfsDoesFileExist follows a within-workdir symlink" $
@@ -262,10 +242,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
           let fs = mkLocalWorkdirFs (WorkspaceRoot root) 1048576
           wfsDoesFileExist fs (rp "evil.txt") `shouldReturn` False
 
-  --------------------------------------------------------------------------
-  -- Oversize on local arm with default ceiling
-  --------------------------------------------------------------------------
-
   describe "local arm oversize with default ceiling" $ do
     it "rejects a file exceeding maxBootstrapFileBytes" $
       withSystemTempDirectory "seal-wfs" $ \root -> do
@@ -275,10 +251,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
         r <- wfsReadFile fs (rp "big.txt")
         r `shouldSatisfy` isWfsOversize
 
-  --------------------------------------------------------------------------
-  -- Empty / whitespace-only file
-  --------------------------------------------------------------------------
-
   describe "local arm empty file" $ do
     it "wfsReadFile returns WfsNotFound for a whitespace-only file" $
       withSystemTempDirectory "seal-wfs" $ \root -> do
@@ -286,10 +258,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
         let fs = mkLocalWorkdirFs (WorkspaceRoot root) 1048576
         r <- wfsReadFile fs (rp "empty.txt")
         r `shouldBe` Left WfsNotFound
-
-  --------------------------------------------------------------------------
-  -- setCurrentDirectory independence (mkSafePath is absolute-anchored)
-  --------------------------------------------------------------------------
 
   describe "local arm CWD independence" $ do
     it "wfsReadFile works regardless of the process CWD" $
@@ -300,10 +268,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
           setCurrentDirectory elsewhere
           r <- wfsReadFile fs (rp "cwd.txt")
           r `shouldBe` Right "ok"
-
-  --------------------------------------------------------------------------
-  -- Remote arm (mkRemoteWorkdirFs)
-  --------------------------------------------------------------------------
 
   describe "remote arm (mkRemoteWorkdirFs)" $ do
 
@@ -350,15 +314,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
     it "wfsReadFile bounds oversize via head -c (no stat pre-check, 2 calls)" $ do
       calls <- newIORef []
       let absPath = "/srv/agent-workspace/big.txt"
-      -- The remote arm no longer runs a stat size pre-check (the GNU
-      -- `stat -c %s` it used is not portable to BSD/macOS remotes). Instead
-      -- it bounds the read with `head -c <ceil>`, so an oversize file is
-      -- read partially (at most `ceil` bytes on a real remote) rather than
-      -- rejected with WfsOversize. The scripted stub returns the canned
-      -- content verbatim (it doesn't run a real `head`), so this test
-      -- pins the CONTRACT (2 calls: readlink + head, no stat) rather than
-      -- the truncation itself — the byte cap is exercised by the local-arm
-      -- oversize test and the live remote verification.
       fs <- mkRemoteFs calls [Right (T.pack absPath), Right "100 bytes of content here"] 5
       r <- wfsReadFile fs (rp "big.txt")
       r `shouldSatisfy` \case Right _ -> True; _ -> False
@@ -430,10 +385,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
       fs <- mkRemoteFs calls [Right "/etc/passwd"] 1048576
       r <- wfsModificationTime fs (rp "evil.txt")
       r `shouldSatisfy` isWfsPath
-
-  --------------------------------------------------------------------------
-  -- wfsSnapshot (one-round-trip structural enumeration for discovery)
-  --------------------------------------------------------------------------
 
   describe "wfsSnapshot (local arm)" $ do
     it "enumerates dirs + files as sorted relative entries" $
@@ -531,8 +482,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
             ]
           fs = mkInMemWorkdirFs seed
       r <- wfsSnapshot fs
-      -- 'leak' itself is still a real directory; only its symlinked FILE is
-      -- invisible to the structure scan.
       fmap snapEntries r `shouldBe` Right
         [ SnapshotEntry "d" True
         , SnapshotEntry "d/leak" True
@@ -564,8 +513,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
             , "__SEAL_FILES__"
             , "./repo/.agents/agents.md"
             ]
-          -- The ceiling is large enough that the output is not mistaken for
-          -- a truncated read.
           cap = 1048576
       fs <- mkRemoteFs calls [Right out] cap
       r <- wfsSnapshot fs
@@ -587,7 +534,7 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
     it "maps truncated output (length == ceiling) to WfsOversize" $ do
       calls <- newIORef []
       let cap = 64
-          out = T.justifyRight cap 'x' ""  -- exactly `cap` chars
+          out = T.justifyRight cap 'x' ""
       fs <- mkRemoteFs calls [Right out] cap
       r <- wfsSnapshot fs
       r `shouldSatisfy` isWfsOversize
@@ -606,11 +553,6 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
         Left (WfsExec _) -> True
         _ -> False
 
-  --------------------------------------------------------------------------
-  -- QuickCheck: shellQuote has no unescaped shell metacharacters for
-  -- every path that passes mkSafePathRemote.
-  --------------------------------------------------------------------------
-
   describe "shellQuote property (mkSafePathRemote-validated paths)" $ do
     prop "contains no unescaped shell metacharacter" $
       forAll genValidRemotePathText $ \pathTxt ->
@@ -621,38 +563,26 @@ spec = describe "Seal.Tools.Exec.WorkdirFs" $ do
                in noUnescapedMeta quoted
              Left _ -> True
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
--- | Construct a 'RemotePath', crashing on invalid input (test fixtures only).
 rp :: Text -> RemotePath
 rp t = case mkRemotePath t of
   Right r -> r
   Left err ->
     error ("WorkdirFsSpec: bad remote path: " <> T.unpack err <> ": " <> T.unpack t)
 
--- | Assert the 'Either' is a 'Left' carrying a 'WfsPath' constructor.
 isWfsPath :: Either WorkdirFsErr a -> Bool
 isWfsPath = \case
   Left (WfsPath _) -> True
   _ -> False
 
--- | Assert the 'Either' is a 'Left' carrying 'WfsOversize'.
 isWfsOversize :: Either WorkdirFsErr a -> Bool
 isWfsOversize = \case
   Left WfsOversize -> True
   _ -> False
 
--- | Assert the 'Either' is a 'Left' carrying a 'WfsIo' constructor.
 isWfsIo :: Either WorkdirFsErr a -> Bool
 isWfsIo = \case
   Left (WfsIo _) -> True
   _ -> False
-
--- ---------------------------------------------------------------------------
--- Remote-arm test fixtures
--- ---------------------------------------------------------------------------
 
 sshCfg :: SshConfig
 sshCfg = SshConfig
@@ -667,12 +597,6 @@ sshCfg = SshConfig
 wsRootOf :: SshConfig -> WorkspaceRoot
 wsRootOf cfg = WorkspaceRoot (T.unpack (getRemotePath (scWorkspace cfg)))
 
--- | A scripted fake 'RemoteRunner' that records every call's command string
--- (the text after the @--@ separator in the SSH argv) into a recording
--- 'IORef' and returns the next canned result from a separate mutable queue
--- 'IORef'. Runs out of results → returns @Right ""@. This lets the
--- multi-step remote methods (readlink → head, readlink → stat, etc.) be tested under a
--- single in-process runner (no live SSH).
 scriptedRunner :: IORef [Text] -> [Either ExecError Text] -> IO RemoteRunner
 scriptedRunner recRef canned0 = do
   qRef <- newIORef canned0
@@ -697,9 +621,6 @@ scriptedRunner recRef canned0 = do
       (_sep : rest) -> T.pack (unwords rest)
       _             -> T.pack (unwords argv)
 
--- | Build a remote 'WorkdirFs' wired to a scripted runner backed by the
--- recording 'IORef'. The canned results are consumed in order across the
--- method's sequential SSH calls.
 mkRemoteFs :: IORef [Text] -> [Either ExecError Text] -> Int -> IO WorkdirFs
 mkRemoteFs recRef canned ceilingBytes = do
   deps <- stubCloneDeps
@@ -708,13 +629,6 @@ mkRemoteFs recRef canned ceilingBytes = do
       env = mkTestUIOEnv uio deps
   pure (mkRemoteWorkdirFs env sshCfg (wsRootOf sshCfg) ceilingBytes)
 
--- ---------------------------------------------------------------------------
--- QuickCheck: shellQuote metacharacter property
--- ---------------------------------------------------------------------------
-
--- | Bounded generator over text that 'mkRemotePath' accepts (no leading
--- dash, no control chars) AND that lexically stays under the workspace root
--- (no @..@ escape). Generates relative path components from a safe alphabet.
 genValidRemotePathText :: Gen Text
 genValidRemotePathText = do
   n <- chooseInt (1, 4)
@@ -724,13 +638,6 @@ genValidRemotePathText = do
     genPathComponent =
       T.pack <$> listOf1 (elements (['a'..'z'] <> ['A'..'Z'] <> ['0'..'9'] <> "-_."))
 
--- | Assert that a shell-quoted string contains no UNescaped shell
--- metacharacter. 'shellQuote' wraps the value in single quotes and escapes
--- embedded single quotes with @'\\''@. Inside single quotes, the shell
--- interprets NO metacharacters — the only way to break out is an unescaped
--- @'@. So the property reduces to: between the outer quotes, every @'@ is
--- part of the @'\\''@ escape sequence (there is no bare @'@ that closes the
--- quoting). We also assert the result starts and ends with @'@.
 noUnescapedMeta :: String -> Bool
 noUnescapedMeta s =
   case s of

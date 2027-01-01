@@ -88,7 +88,6 @@ spec = describe "Seal.Session.Store" $ do
                 , smCreatedAt = aTime, smLastActive = la }
         mk "20260701-120000-001" aTime
         mk "20260701-120000-002" (aTime { utctDay = fromGregorian 2026 7 2 })
-        -- a corrupt session dir is skipped
         let badSid = fromRight (error "invalid bad sid") (Seal.Core.Types.mkSessionId "20260701-120000-003")
         createDirectoryIfMissing True (sessionDir paths badSid)
         writeFile (sessionMetaPath paths badSid) "{ not json"
@@ -113,7 +112,6 @@ spec = describe "Seal.Session.Store" $ do
         writeFile (sessionDir paths sid </> "archived") ""
         metas <- listSessions paths
         map (sessionIdText . smId) metas `shouldBe` ["20260701-120000-004"]
-        -- The marker is ignored, never deleted.
         doesFileExist (sessionDir paths sid </> "archived") >>= (`shouldBe` True)
 
   describe "saveChildSessionMeta" $ do
@@ -283,7 +281,6 @@ spec = describe "Seal.Session.Store" $ do
       withSystemTempDirectory "seal-sess" $ \root -> do
         let paths = mkPaths root
         m <- newSession paths "anthropic" "claude-opus-4-8" "cli" Nothing Nothing
-        -- The default is ON (front matter injected).
         smSealFrontMatter m `shouldBe` True
         ok <- updateSessionSealFrontMatter paths (smId m) False
         ok `shouldBe` True
@@ -331,8 +328,6 @@ spec = describe "Seal.Session.Store" $ do
         updateSessionMark sp missing MarkDone `shouldReturn` False
         doesFileExist (sessionMarkPath sp missing) `shouldReturn` False
 
-    -- The mark does not depend on the meta, so a corrupt session.json cannot
-    -- block a mark change — the same property the archive route has.
     it "returns True for a session whose session.json is corrupt" $
       withSystemTempDirectory "seal-sess" $ \root -> do
         let sp = mkPaths root
@@ -373,8 +368,6 @@ spec = describe "Seal.Session.Store" $ do
         forM_ mAfter $ \meta -> saveSessionMeta sp meta { smDescription = Just "renamed" }
         readSessionMark sp (smId m) `shouldReturn` MarkDone
 
-  -- Constraint 3: nothing is destructive. The mark adds or removes exactly
-  -- one file in the session directory and touches nothing else.
   describe "nothing is destructive" $ do
     it "leaves session.json and the transcript byte-identical" $
       withSystemTempDirectory "seal-sess" $ \root -> do
@@ -405,10 +398,6 @@ spec = describe "Seal.Session.Store" $ do
         namesAfter <- sort <$> listDirectory (sessionDir sp sid)
         namesAfter `shouldBe` namesBefore
 
-  -- Two writers, one file. Both racers are pinned to NON-active words on
-  -- purpose: MarkActive's removeFile racing a temp-write-and-rename leaves
-  -- the file present *or* absent, so that assertion would be flaky and would
-  -- exercise the filesystem rather than the mark.
   describe "concurrent writers" $
     it "leave exactly one decodable word, no temp file and no truncated word" $
       withSystemTempDirectory "seal-sess" $ \root -> do

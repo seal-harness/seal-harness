@@ -1,10 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Pure Markdown codec for 'Skill' — frontmatter + body. Split out of
--- 'Seal.Skills.Backend' so the embedded built-in skills
--- ('Seal.Skills.Builtins') can decode their compile-time sources without
--- importing the IO-shaped backend (which would create a module cycle:
--- Backend imports Builtins for the union layer, Builtins imports the
--- codec).
 module Seal.Skills.Codec
   ( encodeSkill
   , decodeSkill
@@ -24,7 +18,6 @@ import Seal.Core.Types (mkSessionId, mkSystemSessionId, sessionIdText)
 import Seal.Skills.Types (Skill (..), mkSkillId, bareSkillIdText)
 import Seal.Store.Markdown (decodeDoc, encodeDoc, fmLookup)
 
--- | Encode a 'Skill' as a Markdown document (frontmatter + body).
 encodeSkill :: Skill -> Text
 encodeSkill s = encodeDoc fm (skBody s)
   where
@@ -36,9 +29,6 @@ encodeSkill s = encodeDoc fm (skBody s)
       , ("session", sessionIdText (skSession s))
       ] ++ maybe [] (\g -> [("group", g)]) (skGroup s)
 
--- | Decode a Markdown document into a 'Skill'. Returns 'Nothing' if the id
--- field is missing or fails 'mkSkillId'. Timestamps default to epoch 0 when
--- absent or unparseable (the file was hand-edited without them).
 decodeSkill :: Text -> Maybe Skill
 decodeSkill content =
   case decodeDoc content of
@@ -55,16 +45,12 @@ decodeSkill content =
         , skSession = fromRight (mkSystemSessionId "unknown") (mkSessionId (fromMaybe "unknown" (fmLookup "session" fm)))
         }
 
--- | Render a 'UTCTime' as an ISO-8601 string (UTC, with @Z@ suffix).
 isoTime :: UTCTime -> Text
 isoTime = T.pack . formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
 
--- | Parse an ISO-8601 'UTCTime' from a frontmatter value. Defaults to epoch 0
--- when absent or unparseable (hand-edited files).
 parseTime :: Maybe Text -> UTCTime
 parseTime Nothing    = epochZero
 parseTime (Just raw) = fromMaybe epochZero (parseTimeM True defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" (T.unpack raw))
 
--- | The epoch fallback for missing/unparseable timestamps.
 epochZero :: UTCTime
 epochZero = UTCTime (fromGregorian 1970 1 1) (secondsToDiffTime 0)

@@ -39,25 +39,19 @@ import Seal.TestHelpers.FakeCaps (makeFakeCaps)
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.Vault.Commands (VaultRuntime (..))
 
--- | A shared test abort flag (top-level, created once via unsafePerformIO).
 testAbortFlag :: AbortFlag
 testAbortFlag = unsafePerformIO newAbortFlag
 {-# NOINLINE testAbortFlag #-}
 
--- | A shared test repeat track (session-read hardening WU4). No
--- repeat-scope opcode is dispatched in this spec, so a shared track is
--- behaviorally inert.
 testRepeatTrack :: RepeatTrack
 testRepeatTrack = unsafePerformIO newRepeatTrack
 {-# NOINLINE testRepeatTrack #-}
 
--- | A minimal in-process provider for testing 'mkSessionAgentEnv'.
 data StubProvider = StubProvider
 instance Provider StubProvider where
   complete _ _   = pure (Left "stub")
   listModels _   = pure (Right [])
 
--- | Build a 'SessionMeta' with the given provider label and model id.
 metaWith :: T.Text -> T.Text -> SessionMeta
 metaWith p m =
   let sid = fromRight (error "unreachable: literal session id")
@@ -65,17 +59,14 @@ metaWith p m =
       t   = UTCTime (fromGregorian 2026 7 1) (secondsToDiffTime 43200)
   in SessionMeta sid p m "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing t t False False
 
--- | A 'ChannelCaps' that records every 'ccSend' call into @ref@ (prepended;
--- reverse for chronological order).  Prompt functions return the empty string.
 recordingCaps :: IORef [Text] -> ChannelCaps
 recordingCaps ref = def
   { ccSend         = \t -> modifyIORef' ref (t :)
   , ccPrompt       = \_ -> pure ""
   , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
   }
 
--- | A plain-text handler that never fires; used by the non-'PlainMessage' cases.
 ignoredHandler :: Text -> IO ()
 ignoredHandler _ = pure ()
 
@@ -96,7 +87,7 @@ spec = do
       received <- readIORef seen
       sent     <- readIORef capRef
       received `shouldBe` ["ignored text"]
-      sent `shouldBe` []   -- handler owns the message; ccSend is not touched
+      sent `shouldBe` []
 
     it "Rejected emits the rejection message" $ do
       ref <- newIORef []
@@ -193,8 +184,7 @@ spec = do
       aeSession env `shouldBe` sid
       aeDebugRequestsPath env `shouldBe` Nothing
       aeMaxTurns env `shouldBe` 90
-      -- The untrusted-execution environment is threaded into the env.
-      aeUIOEnv env `seq` pure ()  -- type-level check: the field exists
+      aeUIOEnv env `seq` pure ()
 
   describe "cliTurnError" $ do
     it "does not double-prefix a TurnFailure report" $ do

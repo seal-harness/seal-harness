@@ -22,20 +22,14 @@ import Seal.Command.Spec
   )
 import Seal.Ingest
 
--- ---------------------------------------------------------------------------
--- Fake registry
--- ---------------------------------------------------------------------------
-
--- | Records every 'ccSend' call (prepended; reverse for chronological order).
 recordingCaps :: IORef [Text] -> ChannelCaps
 recordingCaps ref = def
   { ccSend         = \t -> modifyIORef' ref (t :)
   , ccPrompt       = \_ -> pure ""
   , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
   }
 
--- | The fake "ping" command: sends "pong" via 'ccSend'.
 pingAction :: CommandAction
 pingAction = commandAction $ \caps -> ccSend caps "pong"
 
@@ -52,19 +46,11 @@ pingSpec = CommandSpec
 testRegistry :: Registry
 testRegistry = mkRegistry [pingSpec]
 
--- ---------------------------------------------------------------------------
--- Helper: describe a Disposition without a Show instance for CommandAction
--- ---------------------------------------------------------------------------
-
 showShape :: Disposition -> String
 showShape (DispatchAction _) = "DispatchAction"
 showShape (ShowText t)       = "ShowText " <> show t
 showShape (PlainMessage t)   = "PlainMessage " <> show t
 showShape (Rejected t)       = "Rejected " <> show t
-
--- ---------------------------------------------------------------------------
--- Spec
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = do

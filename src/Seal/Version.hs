@@ -36,22 +36,15 @@ import Language.Haskell.TH.Syntax (lift, runIO)
 import System.Environment (lookupEnv)
 import System.Info (arch, os)
 
--- | The package version, e.g. @0.1.0.0@.
---
--- Cabal passes @-DCURRENT_PACKAGE_VERSION="0.1.0.0"@ to every component it
--- builds, so this tracks the @version:@ field with no second copy of it.
 sealVersion :: Text
 sealVersion = T.pack CURRENT_PACKAGE_VERSION
 
--- | The commit this build was made from, or @unknown@.
 sealCommit :: Text
 sealCommit = commitFrom $(runIO (lookupEnv "SEAL_GIT_COMMIT") >>= lift)
 
--- | The operating system and processor, e.g. @linux-x86_64@.
 sealSystem :: Text
 sealSystem = T.pack (os <> "-" <> arch)
 
--- | A commit id from the build's value: 7 to 40 hex digits, else @unknown@.
 commitFrom :: Maybe String -> Text
 commitFrom (Just c)
   | n >= 7 && n <= 40 && all isHexDigit c = T.toLower (T.pack c)

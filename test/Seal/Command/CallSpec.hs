@@ -25,7 +25,6 @@ import Seal.ISA.Dispatch (DispatchError (..))
 import Seal.ISA.Opcode (OpResult (..))
 import Seal.Providers.Class (ToolResultPart (..))
 
--- | A recording ChannelCaps.
 recordingCaps :: IO (IORef [Text], ChannelCaps)
 recordingCaps = do
   ref <- newIORef []
@@ -33,17 +32,14 @@ recordingCaps = do
     { ccSend = \t -> modifyIORef' ref (t :)
     , ccPrompt = \_ -> pure ""
     , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
     })
 
--- | A fake CallDispatcher that records the (OpName, input-encoded) pairs and
--- returns a canned 'Right' result with the given text parts.
 fakeDispatcher :: IORef [(Text, Text)] -> [Text] -> Bool -> CallDispatcher
 fakeDispatcher seen parts isErr _opName _val = do
-  modifyIORef' seen (("FAKE", "called") :)  -- record that the dispatcher ran
+  modifyIORef' seen (("FAKE", "called") :)
   pure (Right (OpResult (map TrpText parts) isErr (object [])))
 
--- | A fake CallDispatcher that returns a canned 'Left' error.
 fakeErrorDispatcher :: DispatchError -> CallDispatcher
 fakeErrorDispatcher e _opName _val = pure (Left e)
 
@@ -73,7 +69,7 @@ spec = describe "Seal.Command.Call" $ do
       ParsedAction act -> runCommand act caps
       other -> expectationFailure ("expected ParsedAction, got: " <> showPO other)
     sent <- readIORef ref
-    sent `shouldBe` ["line2", "line1", "$ /call FILE_READ {\"path\":\"foo.txt\"}"]  -- newest-first
+    sent `shouldBe` ["line2", "line1", "$ /call FILE_READ {\"path\":\"foo.txt\"}"]
     called <- readIORef seen
     called `shouldBe` [("FAKE", "called")]
 
@@ -144,16 +140,9 @@ spec = describe "Seal.Command.Call" $ do
   it "renderDispatchError renders ExecFailed" $ do
     renderDispatchError (ExecFailed "segfault") `shouldBe` "exec failed: segfault"
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
 opNameText :: OpName -> Text
 opNameText (OpName t) = t
 
--- | A tiny JSON-encoder for the test's recording dispatcher (avoids pulling
--- Aeson encoding into the assertion comparison). Only handles the empty
--- object case we test for the "no JSON arg" path.
 encodeVal :: Value -> Text
 encodeVal v = case v of
   Aeson.Object _ -> "{}"

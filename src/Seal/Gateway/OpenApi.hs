@@ -3,20 +3,6 @@
 {-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
--- | Generate an OpenAPI 3.1 specification from the 'SealRoute' declarative
--- route spec (design §2.2 + Phase 4 — the §1a UC3 follow-up).
---
--- This module is pure: no 'IO', no 'ApiDeps'. It builds a
--- 'Data.OpenApi.OpenApi' document by feeding an OpenAPI-flavored 'Meta' table
--- (parallel to the runtime 'Seal.Gateway.Route.routeMeta') to
--- 'Trasa.OpenApi.toOpenApi'. Every path is prefixed with @\/api@ (matching the
--- gateway's @("api" : _) -> apiApp@ dispatch in 'Seal.Gateway.Server').
---
--- The handlers build JSON 'Value's directly (the 'Resp'/'Req' types are
--- opaque markers), so request and response bodies are typed as free-form JSON
--- objects for v1. The spec documents routes, methods, capture names, and media
--- types honestly without overpromising a typed body shape the handlers don't
--- yet enforce. High-value bodies can later get dedicated 'ToSchema' instances.
 module Seal.Gateway.OpenApi
   ( sealOpenApi
   , encodeOpenApi
@@ -43,9 +29,6 @@ import Seal.Gateway.Route
   , freeFormBodyCodec
   )
 
--- | The complete Seal Harness OpenAPI 3.1 document, generated from
--- 'allRoutes' + 'openApiMeta'. The 'Data.OpenApi.Info' is stamped with the
--- project title + version (the 'mempty' default has empty strings).
 sealOpenApi :: OpenApi
 sealOpenApi = baseDoc
   { _openApiInfo = (_openApiInfo baseDoc)
@@ -55,23 +38,9 @@ sealOpenApi = baseDoc
   where
     baseDoc = Trasa.OpenApi.toOpenApi openApiMeta allRoutes
 
--- | The OpenAPI document encoded as compact JSON. This is what
--- @seal gen-openapi@ writes to stdout and what @GET \/api\/openapi.json@ serves.
 encodeOpenApi :: ByteString
 encodeOpenApi = A.encode sealOpenApi
 
--- | The OpenAPI-flavored 'Meta' table — one arm per 'SealRoute' constructor.
--- Mirrors 'Seal.Gateway.Route.routeMeta' but:
---
---   * every path is prefixed with @match "api"@ (the gateway strips @\/api@
---     before dispatching to the manual router; the OpenAPI spec documents the
---     full path the client sees);
---   * captures use 'OpenApiCaptureCodec' (the existing 'CaptureCodec's wrapped
---     with the 'ToParamSchema' string schema);
---   * request/response bodies use 'Trasa.OpenApi.Codec.openApiJsonBody' (the
---     opaque 'Resp'/'Req'/'AnswerReq' types carry free-form JSON 'ToSchema'
---     instances defined in 'Seal.Gateway.Route'; 'Text' uses its native
---     schema).
 openApiMeta :: SealRoute caps qrys req resp
             -> Meta OpenApiCaptureCodec OpenApiCaptureCodec
                      (Many OpenApiBodyCodec) (Many OpenApiBodyCodec)
@@ -173,9 +142,6 @@ openApiMeta = \case
   RouteMachineKeyDiscard -> api (match "machines" ./ capture oaText ./ match "key" ./ capture oaText ./ end) qend bodyless (resp (one ffBody)) M.delete
   RouteMachineKeyClassify -> api (match "machines" ./ match "key" ./ match "classify" ./ end) qend (body (one ffBody)) (resp (one ffBody)) M.post
 
--- | Prefix a path with @match "api"@ so the rendered OpenAPI paths include the
--- @\/api@ prefix the client sees (the gateway strips it before dispatching to
--- the manual router).
 api
   :: Path OpenApiCaptureCodec caps
   -> Rec (Query OpenApiCaptureCodec) qrys
@@ -187,13 +153,6 @@ api
            caps qrys req resp
 api p = Meta (match "api" ./ p)
 
--- ---------------------------------------------------------------------------
--- OpenAPI-flavored capture codecs
--- ---------------------------------------------------------------------------
-
--- | Each capture codec wraps the existing 'CaptureCodec' from
--- 'Seal.Gateway.Route' with the 'ToParamSchema' string schema via
--- 'openApiCaptureCodec'.
 oaSessionId :: OpenApiCaptureCodec SessionIdOrErr
 oaSessionId = openApiCaptureCodec sessionIdCapture
 
@@ -218,10 +177,5 @@ oaCronJobId = openApiCaptureCodec cronJobIdCapture
 oaText :: OpenApiCaptureCodec Text
 oaText = openApiCaptureCodec textCapture
 
--- | The free-form JSON body codec for the opaque marker types ('Resp', 'Req',
--- 'AnswerReq'). Wraps 'Seal.Gateway.Route.freeFormBodyCodec' (a dummy
--- 'BodyCodec' whose encode/decode are never called) with the 'ToSchema'
--- free-form object schema via 'openApiBodyCodec'. Each route arm specializes
--- the polymorphic type to its own response/request type.
 ffBody :: ToSchema a => OpenApiBodyCodec a
 ffBody = openApiBodyCodec freeFormBodyCodec

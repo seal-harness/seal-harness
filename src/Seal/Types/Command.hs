@@ -13,13 +13,6 @@ import Options.Applicative
 
 import Seal.Security.Policy (AutonomyLevel (..))
 
--- | The subcommand selected on the command line. 'CommandNoOp' is the
--- harmless placeholder carried by 'defaultConfig'; it is not exposed as a
--- subcommand (the subcommands are @tui@ and @serve@) and is excluded from
--- the config-file 'FromJSON'/'ToJSON' instances.
--- Each subcommand carries the autonomy level selected via @--yolo@
--- ('Full' — bypass the human-confirmation gate) vs the default
--- ('Supervised' — prompt before running any Untrusted opcode).
 data Command
   = CommandNoOp
   | CommandTui AutonomyLevel
@@ -29,32 +22,15 @@ data Command
   | CommandAnalyze !AnalyzeOptions
   deriving (Eq, Show)
 
--- | The @seal access-control@ subcommands. All of them are human-driven admin
--- actions against @~\/.seal@; none is an opcode.
---
--- @enroll@ mints the one-time authority that adds a credential, @disable@ is
--- the only way to turn access control off (there is no HTTP path that can),
--- @reset@ is the lost-every-device escape hatch, and @migrate-credentials@
--- finishes the pre-split → @credentials.toml@ move. @configure@ persists the
--- gateway coordinates before the first passkey is enrolled.
 data AccessControlAction
   = AcStatus
   | AcEnroll !EnrollOptions
   | AcConfigure !ConfigureOptions
   | AcDisable !Bool
-    -- ^ @--yes@: disabling hands the gateway to anyone who can reach it, so it
-    -- is never implicit. Kept as a field rather than a parse-time requirement so
-    -- a missing @--yes@ is a usage error (exit 2) the command can report.
   | AcReset
   | AcMigrateCredentials !Bool
-    -- ^ @--force@: re-run the table removal even though @credentials.toml@
-    -- exists. Never overwrites the store itself.
   deriving (Eq, Show)
 
--- | The @configure@ flag set. Every field is optional (except that at least
--- one must be present, which the command enforces): the operator changes the
--- coordinates they name and nothing else. @coPort@ is raw text so a bad value
--- is a usage error (exit 2) the command reports, not an optparse failure.
 data ConfigureOptions = ConfigureOptions
   { coHost     :: !(Maybe Text)
   , coPort     :: !(Maybe Text)
@@ -67,23 +43,12 @@ data ConfigureOptions = ConfigureOptions
   , coRpId     :: !(Maybe Text)
   } deriving (Eq, Show)
 
--- | The @seal analyze@ flag set.
---
--- The CLI shape and the runner's input are the same record, so there is one
--- definition and 'Seal.Types.Command' owns it. The analysis modules never
--- import this module, and this module never imports them.
 data AnalyzeOptions = AnalyzeOptions
   { aoSessionDir :: ![FilePath]
-    -- ^ Parsed with @many@, not @some@: the "at least one" check lives in the
-    -- command so it is a usage error (exit 2) a test can assert. With @some@
-    -- the check would be unreachable and a missing value would exit 1.
-    -- @--session-dir DIR@ / @-s DIR@: a session directory, the only way a
-    -- session is named (requirements amendment).
-  , aoCsv        :: !(Maybe FilePath)  -- ^ @-@ means stdout
-  , aoTop        :: !Int               -- ^ default 15
+  , aoCsv        :: !(Maybe FilePath)
+  , aoTop        :: !Int
   } deriving (Eq, Show)
 
--- | @analyze@ flags: @--session-dir DIR@ (short @-s@), repeatable.
 pAnalyze :: Parser AnalyzeOptions
 pAnalyze = AnalyzeOptions
   <$> many (strOption
@@ -102,17 +67,11 @@ pAnalyze = AnalyzeOptions
        <> showDefault
        <> help "How many rows each top-N table lists (0 omits the list)" )
 
--- | The @enroll@ flag matrix. Validation lives in the command, not the parser,
--- so every illegal combination is reachable and testable as a usage error.
 data EnrollOptions = EnrollOptions
   { eoTtl     :: !(Maybe String)
-    -- ^ @--ttl N[s|m|h]@, unparsed: the command clamps and rejects.
   , eoNoToken :: !Bool
-    -- ^ @--no-token@: mint a loopback-confined window grant instead of a token.
   , eoForce   :: !Bool
-    -- ^ @--force@: replace an outstanding grant.
   , eoCancel  :: !Bool
-    -- ^ @--cancel@: drop the outstanding grant, its claims and its token.
   } deriving (Eq, Show)
 
 pCommand :: Parser Command
@@ -129,7 +88,6 @@ pCommand = hsubparser
   <> command "analyze" (info (CommandAnalyze <$> pAnalyze)
                               (progDesc "Analyze a session: where the time went, its context, and its truncations"))
 
--- | @access-control status | enroll | disable | reset | migrate-credentials@.
 pAccessControl :: Parser Command
 pAccessControl = CommandAccessControl <$> hsubparser
   (  command "status"
@@ -152,8 +110,6 @@ pAccessControl = CommandAccessControl <$> hsubparser
              (progDesc "Move passkeys out of security.toml into credentials.toml (requires --yes)"))
   )
 
--- | The @enroll@ flags. Mutually exclusive combinations are rejected by the
--- command with exit code 2.
 pEnroll :: Parser EnrollOptions
 pEnroll = EnrollOptions
   <$> optional (strOption
@@ -174,8 +130,6 @@ pEnroll = EnrollOptions
        <> help "Drop the outstanding grant, its claims and its token file"
         )
 
--- | The @configure@ flags. All optional; the command requires at least one and
--- validates combinations (exit 2) before touching the filesystem.
 pConfigure :: Parser ConfigureOptions
 pConfigure = ConfigureOptions
   <$> optionalText "host" "HOST" "Bind host (a name, an address, or 0.0.0.0 for every interface)"
@@ -208,48 +162,36 @@ pConfigure = ConfigureOptions
       optional (strOption
         ( long longName <> metavar meta <> help desc ))
 
--- | @--force@ re-runs the table removal. It never overwrites @credentials.toml@.
 pMigrateForce :: Parser Bool
 pMigrateForce = switch
   ( long "force"
  <> help "Drop the stale tables even if credentials.toml already exists (the store is never overwritten)"
   )
 
--- | @--yes@ is mandatory: a migration rewrites the file the next boot depends on.
 pMigrateConfirm :: Parser ()
 pMigrateConfirm = flag' ()
   ( long "yes"
  <> help "Confirm rewriting security.toml"
   )
 
--- | @--yes@ is mandatory: resetting access control hands the gateway to anyone
--- who can reach it until setup completes again.
 pResetConfirm :: Parser AccessControlAction
 pResetConfirm = flag' AcReset
   ( long "yes"
  <> help "Confirm removing the access_control section (anyone who can reach the gateway can re-enroll)"
   )
 
--- | @--yes@ is mandatory: with access control off, anyone who can reach the
--- gateway has full control.
 pDisableConfirm :: Parser Bool
 pDisableConfirm = switch
   ( long "yes"
  <> help "Confirm turning access control off (anyone who can reach the gateway gets full control)"
   )
 
--- | @--yolo@ sets 'Full' autonomy (bypass the untrusted-opcode approval
--- gate); absent defaults to 'Supervised'.
 pAutonomy :: Parser AutonomyLevel
 pAutonomy = flag Supervised Full
   ( long "yolo"
   <> help "Bypass the approval gate so untrusted opcodes run without prompting (ACK audit still recorded)"
   )
 
--- | @--static-dir DIR@ overrides the @[gateway] static_dir@ in
--- @~\/.seal\/security.toml@, serving UI assets from DIR instead of the embedded
--- bundle (dev mode). Absent = @Nothing@ (use the security config or the
--- embedded default).
 pStaticDir :: Parser (Maybe FilePath)
 pStaticDir = optional (strOption
   ( long "static-dir"
@@ -257,10 +199,6 @@ pStaticDir = optional (strOption
   <> help "Serve static UI assets from DIR instead of the embedded bundle (dev mode)"
   ))
 
--- | @--no-enrollment-token@ mints a 'CliWindow' grant at boot instead of a
--- 'CliToken' grant: the browser can enroll a passkey without pasting a token.
--- The operator asserts the network is secured (firewall/VPN) — the token's
--- purpose is to prevent a remote attacker from enrolling first.
 pNoEnrollmentToken :: Parser Bool
 pNoEnrollmentToken = switch
   ( long "no-enrollment-token"

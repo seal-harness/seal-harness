@@ -15,11 +15,6 @@ import Data.Default (def)
 import Seal.Command.Spec
 import Seal.Command.Parse
 
--- ---------------------------------------------------------------------------
--- Sample registry (same ping/echo specs as SpecSpec; kept local to this
--- module so ParseSpec has no dependency on SpecSpec).
--- ---------------------------------------------------------------------------
-
 newtype PingOpts = PingOpts Bool
 
 pPingOpts :: Parser PingOpts
@@ -40,10 +35,6 @@ pingSpec = CommandSpec
     toPingAction (PingOpts loud) = commandAction $ \caps ->
       ccSend caps (if loud then "PONG!" else "pong")
 
--- A command WITH subcommands (via hsubparser), mirroring the real /vault,
--- /provider, /session, /model command groups. Used to exercise subcommand-level
--- help dispatch (@/grp add -h@ must render the @add@ subcommand's help, not the
--- top-level group help).
 grpSpec :: CommandSpec
 grpSpec = CommandSpec
   { csName         = CommandName "grp"
@@ -66,10 +57,6 @@ grpSpec = CommandSpec
 testRegistry :: Registry
 testRegistry = mkRegistry [pingSpec, grpSpec]
 
--- ---------------------------------------------------------------------------
--- A "word" safe for the tokenizer QuickCheck: non-empty, no spaces, no quotes.
--- ---------------------------------------------------------------------------
-
 newtype SafeWord = SafeWord Text deriving stock (Show)
 
 instance Arbitrary SafeWord where
@@ -81,8 +68,6 @@ instance Arbitrary SafeWord where
 
 unSafe :: SafeWord -> Text
 unSafe (SafeWord t) = t
-
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = describe "Seal.Command.Parse" $ do
@@ -195,7 +180,7 @@ spec = describe "Seal.Command.Parse" $ do
             { ccSend         = writeIORef ref
             , ccPrompt       = \_ -> pure ""
             , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
             }
       case parseSlash testRegistry "/ping" of
         ParsedAction cmd -> do
@@ -209,7 +194,7 @@ spec = describe "Seal.Command.Parse" $ do
             { ccSend         = writeIORef ref
             , ccPrompt       = \_ -> pure ""
             , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
             }
       case parseSlash testRegistry "/ping --loud" of
         ParsedAction cmd -> do
@@ -228,7 +213,6 @@ spec = describe "Seal.Command.Parse" $ do
         _              -> expectationFailure "expected ParseFailure for bad tokenize"
 
   where
-    -- helper so show errors are informative without a Show instance on ParseOutcome
     isHelp :: ParseOutcome -> Bool
     isHelp (ParseHelp _) = True
     isHelp _             = False

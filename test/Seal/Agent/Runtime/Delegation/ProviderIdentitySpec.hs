@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Provider identity in delegation notifications (issue #371) and the
--- no-hardcoded-fallback child-provider resolution (issue #374).
---
--- Both concerns live in the same notification surface: a parent agent that
--- receives @provider error: …@ must learn WHICH provider said it, and the
--- identity it learns must be the one the child actually ran — not a literal
--- baked into the source tree.
 module Seal.Agent.Runtime.Delegation.ProviderIdentitySpec (spec) where
 
 import Data.Aeson (Value (..))
@@ -48,10 +41,6 @@ import Seal.Providers.Registry (providerBaseUrlForName, resolveDefaultModelForNa
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store (saveChildSessionMeta, saveSessionMeta)
 
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
-
 t0 :: UTCTime
 t0 = UTCTime (fromGregorian 2026 12 1) (secondsToDiffTime 0)
 
@@ -60,8 +49,6 @@ defId = case mkAgentDefId "coder" of
   Right a -> a
   Left _  -> AgentDefId "coder"
 
--- | A def with empty provider/model — the case that used to fall through to
--- the hardcoded @fallbackMeta@ (issue #374).
 bareDef :: AgentDef
 bareDef = AgentDef
   { adId = defId
@@ -102,8 +89,6 @@ parentMeta p m = SessionMeta
   , smLastActive = t0
   }
 
--- | A config whose default provider/model are explicitly the operator's
--- choice, so a test can tell "config default" from "hardcoded literal".
 cfgWith :: Maybe Text -> Maybe Text -> Map.Map Text (Maybe Text) -> RuntimeConfig
 cfgWith dp dm defaults = defaultRuntimeConfig
   { rcDefaultProvider = dp
@@ -134,10 +119,6 @@ sampleChildResult cpi = ChildResult
 
 metaPath :: FilePath
 metaPath = "/home/op/.seal/state/sessions/parent/session.json"
-
--- ---------------------------------------------------------------------------
--- Spec
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = do
@@ -261,9 +242,6 @@ spec = do
   describe "resolveChildProvider: no hardcoded fallback (#374)" $ do
 
     it "a nested parent's provider is inherited (Done-when 1)" $
-      -- The end-to-end consequence of WU-3: 'resolveChildProvider' layers
-      -- def -> parent meta -> config default, and the parent meta is only
-      -- readable now that 'readSessionMeta' locates nested directories.
       withSystemTempDirectory "seal-provider-inherit" $ \tmp -> do
         now <- getCurrentTime
         let paths = SealPaths
@@ -283,7 +261,6 @@ spec = do
         saveSessionMeta paths (mkMeta l0 Nothing)
         createDirectoryIfMissing True l1Dir
         saveChildSessionMeta paths (sessionDir paths l0) l1 (mkMeta l1 (Just l0))
-        -- A def with a BLANK provider (like harness-explorer.md) must inherit.
         mParent <- readSessionMeta paths l1
         fmap smId mParent `shouldBe` Just l1
         let cfg = cfgWith Nothing Nothing Map.empty
@@ -349,8 +326,6 @@ spec = do
         in case resolveChildProvider cfg' metaPath m d of
              Left _ -> True
              Right (_, ModelId got) ->
-               -- The implementation strips surrounding whitespace, which is
-               -- normalisation rather than a new source, so compare stripped.
                got `elem` concat [ maybe [] (pure . T.strip) defModel
                                  , maybe [] (pure . T.strip) metaModel
                                  , maybe [] (pure . T.strip) cfgModel

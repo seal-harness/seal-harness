@@ -19,7 +19,6 @@ import Seal.Config.Security
   ( SecurityConfig (..), UntrustedExecFileConfig (..), loadSecurityConfig )
 import Seal.Gateway.Config (PartialGatewayConfig (..))
 
--- | Helper: check if a Maybe UntrustedExecFileConfig is Just.
 isJustUexec :: Maybe UntrustedExecFileConfig -> Bool
 isJustUexec = \case Just _ -> True; Nothing -> False
 
@@ -142,7 +141,6 @@ spec = describe "Seal.Config.Migrate" $ do
           ]
         migrateSecurityConfig paths
         Right sec <- loadSecurityConfig secPath
-        -- The migrated flag is preserved, not re-derived from a mode string.
         fmap uefcAllowLocalhost (scUntrustedExec sec) `shouldBe` Just False
 
   describe "[gateway] moves like the other boot-only sections" $ do
@@ -166,9 +164,6 @@ spec = describe "Seal.Config.Migrate" $ do
         rawCfg `shouldSatisfy` not . T.isInfixOf "[gateway]"
         rawCfg `shouldSatisfy` T.isInfixOf "default_provider"
 
-    -- The upgrade case that matters: security.toml exists (it is seeded on first
-    -- run) but has never carried a [gateway] table, so "security wins" would
-    -- reset every operator's bind address to loopback.
     it "merges the table into an existing security.toml that has none" $
       withSystemTempDirectory "seal-migrate" $ \tmp -> do
         let paths = makePaths tmp
@@ -285,15 +280,10 @@ spec = describe "Seal.Config.Migrate" $ do
         migrateSecurityConfig paths
         Right sec <- loadSecurityConfig secPath
         scGateway sec `shouldBe` Nothing
-        -- The second run is a no-op, so the comment cannot cause churn either.
         firstCfg <- TIO.readFile cfgPath
         migrateSecurityConfig paths
         TIO.readFile cfgPath `shouldReturn` firstCfg
 
-    -- Every gateway key is optional at the codec layer and `Toml.dioptional`
-    -- demotes a type mismatch to "absent", so a quoted port reads as no port at
-    -- all. Moving that would drop the value; stripping it would destroy the
-    -- table. Do neither.
     it "leaves a [gateway] whose value does not read in place (no security.toml)" $
       withSystemTempDirectory "seal-migrate" $ \tmp -> do
         let paths = makePaths tmp
@@ -317,13 +307,6 @@ spec = describe "Seal.Config.Migrate" $ do
         TIO.readFile secPath `shouldReturn` "vault_recipient = \"age1keep\"\n"
         TIO.readFile cfgPath `shouldReturn` "[gateway]\nport = \"8443\"\n"
 
--- ---------------------------------------------------------------------------
--- WU-8: migrateExecutionMachines
---
--- The execution-machine migration, run from 'migrateSecurityConfig' so it needs
--- no separate boot call. Every row of design §4, plus the failure row.
--- ---------------------------------------------------------------------------
-
 specExecutionMachines :: Spec
 specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
 
@@ -335,7 +318,6 @@ specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
         , spCache  = tmp </> "cache"
         }
 
-  -- The legacy remote block, as an operator's security.toml would carry it.
   let legacyRemoteBlock =
         [ "[untrusted_execution]"
         , "mode = \"remote\""
@@ -348,8 +330,6 @@ specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
         , "workspace = \"/srv/seal/workspace\""
         ]
 
-  -- T-MIG-1 + the pinning clause: the remote table becomes a machine named
-  -- "default", is named as the default, and the flag turns local execution off.
   it "mode=remote + a complete remote block becomes machine \"default\" with allow_localhost = false" $
     withSystemTempDirectory "seal-mig-em" $ \tmp -> do
       let paths = mkPaths tmp
@@ -373,8 +353,6 @@ specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
       Right sec <- loadSecurityConfig secPath
       fmap uefcAllowLocalhost (scUntrustedExec sec) `shouldBe` Just False
 
-  -- "Drops known_hosts": the pin file is harness-owned now, so carrying the
-  -- operator's path across would be a field nothing reads.
   it "drops the operator's known_hosts path rather than migrating it" $
     withSystemTempDirectory "seal-mig-em" $ \tmp -> do
       let paths = mkPaths tmp
@@ -388,7 +366,6 @@ specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
       raw <- TIO.readFile (machinesFilePath paths)
       raw `shouldSatisfy` (not . T.isInfixOf "known_hosts")
 
-  -- DW-2: the old block is gone, not retained for rollback convenience.
   it "removes the old [untrusted_execution] block on the migration boot" $
     withSystemTempDirectory "seal-mig-em" $ \tmp -> do
       let paths = mkPaths tmp
@@ -400,9 +377,6 @@ specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
       raw `shouldSatisfy` (not . T.isInfixOf "[untrusted_execution.remote]")
       raw `shouldSatisfy` (not . T.isInfixOf "mode")
 
-  -- The incomplete-block row: the flag is set, but NO machine is written. A
-  -- half-populated machine would resolve to nothing useful, and writing it
-  -- would make `default` point at something unusable.
   it "mode=remote with an incomplete block sets the flag and writes no machine" $
     withSystemTempDirectory "seal-mig-em" $ \tmp -> do
       let paths = mkPaths tmp
@@ -418,13 +392,11 @@ specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
       migrateSecurityConfig paths
       Right sec <- loadSecurityConfig secPath
       fmap uefcAllowLocalhost (scUntrustedExec sec) `shouldBe` Just False
-      -- No machine written: the file may not exist at all, or be empty.
       eMc <- loadMachinesConfig paths
       case eMc of
         Right mc -> mcMachines mc `shouldBe` Map.empty
         Left _   -> pure ()
 
-  -- Row 4.
   it "mode=local becomes allow_localhost = true" $
     withSystemTempDirectory "seal-mig-em" $ \tmp -> do
       let paths = mkPaths tmp
@@ -438,8 +410,6 @@ specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
       Right sec <- loadSecurityConfig secPath
       fmap uefcAllowLocalhost (scUntrustedExec sec) `shouldBe` Just True
 
-  -- Row 5: an existing machines.toml wins. Only the strip happens, so an
-  -- operator who already wrote machines by hand keeps them.
   it "an existing machines.toml wins; only the old block is stripped" $
     withSystemTempDirectory "seal-mig-em" $ \tmp -> do
       let paths = mkPaths tmp
@@ -457,7 +427,6 @@ specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
       Right mc <- loadMachinesConfig paths
       Map.keys (mcMachines mc) `shouldBe` ["mine"]
       mcDefault mc `shouldBe` Just "mine"
-      -- and security.toml still records that local execution is off
       Right sec <- loadSecurityConfig secPath
       fmap uefcAllowLocalhost (scUntrustedExec sec) `shouldBe` Just False
 
@@ -487,7 +456,6 @@ specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
           secPath = securityFilePath paths
       createDirectoryIfMissing True (tmp </> "config")
       TIO.writeFile secPath (T.unlines legacyRemoteBlock)
-      -- Make machines.toml unwritable by putting a DIRECTORY where the file goes.
       createDirectoryIfMissing True (machinesFilePath paths </> "blocker")
       migrateSecurityConfig paths
       Right sec <- loadSecurityConfig secPath
@@ -522,7 +490,6 @@ specExecutionMachines = describe "execution-machine migration (WU-8)" $ do
       TIO.writeFile cfgPath $ T.unlines legacyRemoteBlock
       migrateSecurityConfig paths
       Right sec <- loadSecurityConfig secPath
-      -- The record is intact, and the flag it recorded was not flipped.
       scUntrustedExec sec `shouldBe` Just (UntrustedExecFileConfig True True)
 
   it "a recorded choice is not rewritten when it lives in security.toml with a retired mode" $

@@ -1,16 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
--- | Tests for 'Seal.Gateway.Transcript.reconEntryToFrontend' — the filter
--- that decides which reconstructed 'EKHarness' entries surface to the web
--- frontend SPA. v1 whitelists @op.name == "SKILL_LOAD"@ so /skill load
--- invocations appear as distinct harness entries; non-whitelisted opcodes
--- (e.g. @SHELL_EXEC@) are dropped (preserving the pre-v1 behavior); and
--- approval-bearing entries still surface (preserving the existing
--- confirmation-evidence rendering).
---
--- Also covers 'renderServerTiming' — the @Server-Timing@ header formatter
--- used by the @/transcript@ handler to expose per-phase durations to the
--- browser so optimization work can be directed by measurement.
 module Seal.Gateway.TranscriptSpec (spec) where
 
 import Data.Aeson (Value (..), object, (.=))
@@ -66,11 +55,6 @@ import Seal.Providers.Class qualified as PC (pattern Message, Role (..))
 sampleTime :: UTCTime
 sampleTime = UTCTime (fromGregorian 2026 7 21) (secondsToDiffTime 0)
 
--- | Build a TranscriptEntry mimicking what 'reconstruct' produces for an
--- EKHarness entry: the payload is the 'harnessPayload' output (an object
--- with @messages@, @harness@, and — after the v1 fix — @op@). The direction
--- is 'Request' (matching 'reconstruct' line 94: harness entries are
--- reconstructed as Request-direction entries).
 mkHarnessTe :: Value -> TranscriptEntry
 mkHarnessTe payload = TranscriptEntry
   { teId = ""
@@ -84,8 +68,6 @@ mkHarnessTe payload = TranscriptEntry
   , teMeta = Map.empty
   }
 
--- | A SKILL_LOAD harness payload (no approval key) — the v1 /skill load
--- surface. After the harnessPayload fix, this includes @op@ in the base.
 skillLoadPayload :: Value
 skillLoadPayload = object
   [ "messages" .= ([] :: [Value])
@@ -95,13 +77,6 @@ skillLoadPayload = object
                          ]
   ]
 
--- | A SETUP_REPO harness payload (no approval key) — mirrors the shape
--- 'recordSetupRepoResult' (Dispatch.hs) writes: @op.name = SETUP_REPO@ +
--- @input@ (the repo url) + @result@ (the clone/no-op/conflict/failure
--- outcome). The frontend's 'transcriptToMessages' (ChatArea.tsx) has
--- explicit rendering for SETUP_REPO result entries; this entry must
--- surface through 'reconEntryToFrontend' so the user sees the clone
--- outcome in the chat when a session is created with an attached repo.
 setupRepoPayload :: Value
 setupRepoPayload = object
   [ "messages" .= ([] :: [Value])
@@ -111,10 +86,6 @@ setupRepoPayload = object
   , "result"   .= object ["status" .= String "cloned", "target" .= String "/path/to/workdir"]
   ]
 
--- | The payload 'Seal.Transcript.Reconstruct.harnessPayload' produces for a
--- turn-failure entry: a @failure@ object, with @harness@ = Just "turn-failure"
--- and no @op@ key. Deliberately has no @op@ and no @approval@, because those
--- are the two keys the filter normally lets through.
 turnFailurePayload :: Value
 turnFailurePayload = object
   [ "messages" .= ([] :: [Value])
@@ -127,8 +98,6 @@ turnFailurePayload = object
       ]
   ]
 
--- | A SHELL_EXEC harness payload (no approval key, op not whitelisted).
--- Should be dropped by reconEntryToFrontend.
 shellExecPayload :: Value
 shellExecPayload = object
   [ "messages" .= ([] :: [Value])
@@ -136,12 +105,6 @@ shellExecPayload = object
   , "op"       .= object [ "name" .= String "SHELL_EXEC" ]
   ]
 
--- | An ASK_HUMAN harness payload (no approval key). The question text is
--- in the @input.question@ field. This must surface so the web frontend
--- sees pending questions from channel-originated turns (Telegram, Signal).
--- Without this, a question sent to Telegram is invisible in the web
--- transcript — a \"phantom message\" that exists in the audit log but
--- not in the UI (session 20260912-183908-767 issue #2).
 askHumanPayload :: Value
 askHumanPayload = object
   [ "messages" .= ([] :: [Value])
@@ -150,8 +113,6 @@ askHumanPayload = object
   , "input"    .= object ["question" .= String "What is the vault key?"]
   ]
 
--- | An approval-bearing harness payload (the existing confirmation-evidence
--- surface). Should still surface (not dropped).
 approvalPayload :: Value
 approvalPayload = object
   [ "messages"  .= ([] :: [Value])
@@ -160,8 +121,6 @@ approvalPayload = object
   , "approval"  .= object [ "scope" .= String "once" ]
   ]
 
--- | A harness invocation payload carrying the machine and call id that
--- U2's harnessPayload now emits (issue #477).
 shellExecMachinePayload :: Text -> Text -> Value
 shellExecMachinePayload machine callId = object
   [ "messages" .= ([] :: [Value])
@@ -171,16 +130,11 @@ shellExecMachinePayload machine callId = object
   , "callId"   .= String callId
   ]
 
--- | A request entry payload that answers the given tool-call ids (the
--- tool_results live here, and the machines map is filtered to exactly these).
 requestPayloadFor :: [Text] -> Value
 requestPayloadFor ids = object
   [ "messages" .= [ object
       [ "role"    .= String "User"
       , "content" .= [ object
-          -- The ON-DISK generic tagged shape that tePayload actually holds;
-          -- the anthropic tool_result/tool_use_id shape is produced later by
-          -- cbToFrontend inside reconEntryToFrontend.
           [ "tag"   .= String "CbToolResult"
           , "forId" .= String i
           , "parts" .= [ object [ "tag" .= String "TrpText"
@@ -191,15 +145,12 @@ requestPayloadFor ids = object
   , "tools" .= ([] :: [Value])
   ]
 
--- | A 'TranscriptEntry' with the given direction and payload, ids cleared.
 mkTe :: Direction -> Value -> TranscriptEntry
 mkTe dir payload = (mkHarnessTe payload) { teDirection = dir }
 
--- | The @machines@ map of a frontend entry, if it carries one.
 machinesOf :: A.Value -> Maybe Value
 machinesOf = getTopField "machines"
 
--- | One machine's fate in the @machines@ map: (name, ran).
 fateOf :: Text -> A.Value -> Maybe (Text, Bool)
 fateOf cid v = case machinesOf v of
   Just (A.Object m) -> case KeyMap.lookup (Key.fromText cid) m of
@@ -214,13 +165,10 @@ fateOf cid v = case machinesOf v of
     _ -> Nothing
   _ -> Nothing
 
--- | Extract the @direction@ field from a frontend TranscriptEntry JSON value.
 getDir :: A.Value -> Maybe Value
 getDir (A.Object o) = KeyMap.lookup (Key.fromText "direction") o
 getDir _ = Nothing
 
--- | Extract a field from the @payload@ object inside a frontend
--- TranscriptEntry JSON value.
 getPayloadField :: String -> A.Value -> Maybe Value
 getPayloadField k (A.Object o) =
   case KeyMap.lookup (Key.fromText "payload") o of
@@ -228,7 +176,6 @@ getPayloadField k (A.Object o) =
     _ -> Nothing
 getPayloadField _ _ = Nothing
 
--- | Extract a top-level field from a frontend TranscriptEntry JSON value.
 getTopField :: String -> A.Value -> Maybe Value
 getTopField k (A.Object o) = KeyMap.lookup (Key.fromString k) o
 getTopField _ _ = Nothing
@@ -256,7 +203,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         Nothing -> expectationFailure
           "turn-failure entry was dropped -- gate 2 (the harness filter) is closed"
         Just v -> do
-          -- gate 4: the payload must still carry `failure` after rewriting
           let payload = getTopField "payload" v
           payload `shouldSatisfy` \case
             Just (Object o) -> KeyMap.member (Key.fromText "failure") o
@@ -265,7 +211,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           getTopField "harness" v `shouldBe` Just Null
 
     it "is NOT dropped even though it has no op key and no approval" $ do
-      -- the exact shape that the filter used to drop
       let te = mkHarnessTe turnFailurePayload
       reconEntryToFrontend 0 te `shouldSatisfy` isJust
 
@@ -279,8 +224,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
       withIndexedTranscript sdir $ \h ->
         recordSessionNoticeEntry h "Request not sent: no choice was made."
       frontend <- readTranscriptEntries paths "test-model" "2026-01-01T00:00:00.000Z" sid
-      -- the notice payload is present in the replayed frontend transcript
-      -- (the gateway puts it inside the entry's `payload`, like failure notes)
       let notices = [ s | v <- frontend
                         , Just (String s) <- [getPayloadField "sessionNotice" v] ]
       notices `shouldBe` ["Request not sent: no choice was made."]
@@ -298,7 +241,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         Nothing -> expectationFailure "session-notice entry was dropped"
         Just v -> do
           getPayloadField "sessionNotice" v `shouldBe` Just notice
-          -- raw rewrite also preserves it
           let rawVal = getTopField "raw" v
           rawVal `shouldSatisfy` \case
             Just (String raw) -> "sessionNotice" `T.isInfixOf` raw
@@ -401,8 +343,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
       getTopField "userId" v `shouldBe` Just Null
 
     it "convLineToFrontend emits the message origin's channel and sender" $ do
-      -- Conv-only sessions (no entries.jsonl) must still label each user
-      -- message with its sender: the origin is on the line itself.
       let raw = A.object
             [ "role"    .= String "user"
             , "content" .= [A.object [ "tag" .= String "CbText", "contents" .= String "hi" ]]
@@ -440,11 +380,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
     let te = mkHarnessTe approvalPayload
     case reconEntryToFrontend 0 te of
       Just val -> do
-        -- The approval key must be present in the surfaced payload. The
-        -- `payload` field is now a JSON object (not a string), so we look
-        -- it up as an Object and check for the "approval" key. The `raw`
-        -- field carries the full rewritten payload for the reconstructed
-        -- path.
         case val of
           Object o ->
             case KeyMap.lookup (Key.fromString "payload") o of
@@ -455,13 +390,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           _ -> expectationFailure "expected object value"
       Nothing -> expectationFailure "expected Just (approval entry surfaces), got Nothing"
 
-  -- ── model attribution ───────────────────────────────────────────────
-  --
-  -- The transcript view labels each LLM message with the model that
-  -- generated it. The label is the frontend entry's top-level @model@
-  -- field, so it must carry the model recorded on the transcript entry
-  -- (stamped by 'Seal.Transcript.Reconstruct'), not a hardcoded null —
-  -- which the frontend renders as "Assistant".
   describe "model attribution" $ do
     let mkModelTe model = TranscriptEntry
           { teId = "r"
@@ -487,19 +415,10 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         Nothing  -> expectationFailure "expected Just (entry surfaces), got Nothing"
 
     it "surfaces null when the entry carries no model" $
-      -- Old on-disk entries and non-LLM events carry no model. The
-      -- frontend then falls back to its own label rather than being
-      -- handed a bogus one.
       case reconEntryToFrontend 0 (mkModelTe Nothing) of
         Just val -> frontendField "model" val `shouldBe` Just Null
         Nothing  -> expectationFailure "expected Just (entry surfaces), got Nothing"
 
-  -- ── model attribution, end to end ────────────────────────────────────
-  --
-  -- The unit tests above pin 'reconEntryToFrontend' in isolation; this one
-  -- drives the exact function the HTTP @/transcript@ handler and the WS
-  -- broadcast use, over a real @conversation.jsonl@ + @entries.jsonl@
-  -- pair, so the whole read → fold → rewrite path is covered.
   describe "model attribution end to end" $ do
     it "a session's LLM entries carry the model on the wire" $
       withSystemTempDirectory "seal-transcript" $ \dir -> do
@@ -546,14 +465,9 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
               | Object o <- frontend
               , KeyMap.lookup (Key.fromString "direction") o == Just (String "response")
               ]
-        -- The response is the LLM message the user sees labelled; it must
-        -- name the model that generated it, not be null.
         responseModels `shouldBe` [Just (String "claude-sonnet-4-5")]
 
-  -- ── tools rewriting in request entries ──────────────────────────────
-
   describe "tools rewriting in request entries" $ do
-    -- A helper: build a request TranscriptEntry with a tools array.
     let mkReqTe tools = TranscriptEntry
           { teId = ""
           , teTimestamp = sampleTime
@@ -568,7 +482,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           , teConvLen = Nothing
           , teMeta = Map.empty
           }
-        -- Look up the "tools" array inside a frontend payload object.
         frontendTools val = case val of
           Object o -> case KeyMap.lookup (Key.fromString "payload") o of
             Just (Object p) -> KeyMap.lookup (Key.fromString "tools") p
@@ -651,11 +564,7 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           other -> expectationFailure ("expected tools array, got " ++ show other)
         Nothing -> expectationFailure "expected Just (request entry surfaces), got Nothing"
 
-  -- ── trailingConvEntries ─────────────────────────────────────────────
-
   describe "Seal.Gateway.Transcript.trailingConvEntries" $ do
-    -- | Build a conversation.jsonl line as an Aeson Value (the shape
-    -- convLineToFrontend expects: {role, content: [ContentBlock]}).
     let convLine roleText blocks =
           A.object [ "role" A..= (roleText :: Text)
                    , "content" A..= map blkToJson blocks
@@ -677,8 +586,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         `shouldBe` []
 
     it "synthesizes frontend entries for trailing conversation messages" $ do
-      -- entries cover 2 messages (convLen=2), but conversation has 4.
-      -- The trailing 2 messages (indices 2,3) should become frontend entries.
       let msgs = [ convLine "User"      [CbText "hi"]
                  , convLine "Assistant" [CbText "hello"]
                  , convLine "User"      [CbText "what is 2+2?"]
@@ -686,12 +593,10 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
                  ]
           result = trailingConvEntries "model-x" "2026-01-01T00:00:00.000Z" 2 msgs
       length result `shouldBe` 2
-      -- First trailing entry (index 2) is a user message → request direction.
       case result of
         [e1, e2] -> do
           getDir e1 `shouldBe` Just (String "request")
           getDir e2 `shouldBe` Just (String "response")
-          -- The response entry should carry the assistant's content.
           case getPayloadField "content" e2 of
             Just (A.Array arr) -> length arr `shouldBe` 1
             other -> expectationFailure ("expected content array, got " ++ show other)
@@ -703,8 +608,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
                  ]
           result = trailingConvEntries "model-x" "2026-01-01T00:00:00.000Z" 0 msgs
       length result `shouldBe` 2
-
-  -- ── readTranscriptEntriesTimed: trailing entries with limit ──────────
 
   describe "readTranscriptEntriesTimed trailing entries with limit" $ do
     let mkPaths root = SealPaths root (root </> "config") (root </> "state") (root </> "keys") (root </> "cache")
@@ -744,35 +647,21 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           pure paths
 
     it "returns trailing entries even when limit is fully consumed by reconstructed entries" $ do
-      -- 10 entries (covering 10 conv lines) + 20 trailing conv lines.
-      -- With limit=10, the old code allocated all 10 to reconstruction
-      -- (remaining = 10 - 10 = 0 → no trailing). The fix splits the limit
-      -- so trailing entries get up to half: 5 reconstructed + 5 trailing.
       paths <- setupSession 10 20
       (frontend, tt) <- readTranscriptEntriesTimed paths "test-model" "2026-01-01T00:00:00.000Z" mkSid (ReadLastN 10)
-      -- The fix ensures trailing entries are sent alongside reconstructed
-      -- entries. At minimum, we should get trailing entries (the most
-      -- recent activity). The exact split depends on the limit allocation.
       length frontend `shouldSatisfy` (>= 5)
-      -- totalCount should include trailing lines.
       ttEntryCount tt `shouldBe` 10 + 20
 
     it "returns all trailing entries when no limit is set" $ do
       paths <- setupSession 5 10
       (frontend, tt) <- readTranscriptEntriesTimed paths "test-model" "2026-01-01T00:00:00.000Z" mkSid ReadAll
-      -- Without a limit, all entries + all trailing are returned.
-      -- reconEntryToFrontend may filter some entries, so we check
-      -- that trailing entries are present and totalCount is correct.
       length frontend `shouldSatisfy` (>= 10)
       ttEntryCount tt `shouldBe` 5 + 10
 
     it "returns only trailing entries when entries.jsonl is empty" $ do
       paths <- setupSession 0 5
       (frontend, _tt) <- readTranscriptEntriesTimed paths "test-model" "2026-01-01T00:00:00.000Z" mkSid (ReadLastN 10)
-      -- No entries → all 5 trailing lines are returned.
       length frontend `shouldBe` 5
-
-  -- ── readTranscriptEntriesTimed: ReadFirstN (scroll-to-top) ──────────
 
   describe "readTranscriptEntriesTimed ReadFirstN" $ do
     let mkPaths root = SealPaths root (root </> "config") (root </> "state") (root </> "keys") (root </> "cache")
@@ -812,20 +701,12 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           pure paths
 
     it "ReadFirstN returns only the first N entries, not all" $ do
-      -- 10 entries + 20 trailing = 30 total. ReadFirstN 5 should return
-      -- at most 5 entries (the first 5 reconstructed entries), NOT all 30.
       paths <- setupSession' 10 20
       (frontend, tt) <- readTranscriptEntriesTimed paths "test-model" "2026-01-01T00:00:00.000Z" mkSid (ReadFirstN 5)
       length frontend `shouldSatisfy` (<= 5)
-      -- totalCount is still the full count.
       ttEntryCount tt `shouldBe` 10 + 20
 
     it "ReadFirstN returns fewer entries than ReadLastN for large trailing" $ do
-      -- With 5 entries and 100 trailing, ReadFirstN 10 should only
-      -- process the 5 entries + 5 trailing from the start, while
-      -- ReadLastN 10 would process 5 entries + 5 trailing from the end.
-      -- Both should return <=10 entries, but ReadFirstN should NOT
-      -- read all 100 trailing lines.
       paths <- setupSession' 5 100
       (frontend, tt) <- readTranscriptEntriesTimed paths "test-model" "2026-01-01T00:00:00.000Z" mkSid (ReadFirstN 10)
       length frontend `shouldSatisfy` (<= 10)
@@ -834,20 +715,14 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
     it "ReadFirstN with 0 entries returns first trailing lines" $ do
       paths <- setupSession' 0 10
       (frontend, _tt) <- readTranscriptEntriesTimed paths "test-model" "2026-01-01T00:00:00.000Z" mkSid (ReadFirstN 5)
-      -- No entries → first 5 trailing lines are returned.
       length frontend `shouldBe` 5
 
     it "ReadFirstN with limit > entry count reads entries + trailing fill" $ do
-      -- 3 entries + 20 trailing. ReadFirstN 10 should return up to 10:
-      -- 3 reconstructed entries + 7 trailing from the start.
       paths <- setupSession' 3 20
       (frontend, _tt) <- readTranscriptEntriesTimed paths "test-model" "2026-01-01T00:00:00.000Z" mkSid (ReadFirstN 10)
       length frontend `shouldSatisfy` (<= 10)
 
-  -- ── renderServerTiming ───────────────────────────────────────────────
-
   describe "Seal.Gateway.Transcript.renderServerTiming" $ do
-    -- A sample timings value used by several of the assertions below.
     let sampleTt = TranscriptTimings
           { ttSource        = TSConvEntries
           , ttEntryCount    = 127
@@ -890,7 +765,7 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
             , ttEntryCount    = 5
             , ttFileReadMs    = 1
             , ttParseMs       = 2
-            , ttReconstructMs = 0  -- legacy path never runs reconstruct
+            , ttReconstructMs = 0
             , ttRewriteMs     = 1
             , ttEncodeMs      = 0
             , ttTotalMs       = 4
@@ -909,9 +784,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
             , ttTotalMs       = 0
             }
       let h = renderServerTiming missingTt
-      -- All phase durations are 0; the source desc is "missing" and the
-      -- entry count is 0. The header still has all 8 tokens so the frontend's
-      -- parser can rely on a stable shape.
       BC.split ',' h `shouldSatisfy` (\parts -> length parts == 8)
       h `shouldSatisfy` BC.isInfixOf "tt;dur=0;desc=\"total\""
       h `shouldSatisfy` BC.isInfixOf "en;dur=0;desc=\"encode\""
@@ -923,18 +795,13 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           tt1 = setEncodeMs 12 50 tt0
       ttEncodeMs tt1 `shouldBe` 12
       ttTotalMs tt1 `shouldBe` 50
-      -- Other phases are untouched:
       ttFileReadMs tt1 `shouldBe` ttFileReadMs tt0
       ttSource tt1 `shouldBe` ttSource tt0
 
-  -- ── firstUserMessageSnippetFast ─────────────────────────────────────
-
   describe "Seal.Gateway.Transcript.firstUserMessageSnippetFast" $ do
-    -- | A fake SealPaths with spState pointing at the temp dir.
     let fakePaths stateDir =
           SealPaths { spHome = "", spState = stateDir, spConfig = ""
                     , spKeys = "", spCache = "" }
-        -- | Encode a Message as a conversation.jsonl line (JSON + newline).
         convLine :: Message -> BL.ByteString
         convLine m = A.encode m <> "\n"
         testSid = case mkSessionId "20260701-120000-042" of
@@ -998,10 +865,9 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         result <- firstUserMessageSnippetFast paths testSid
         case result of
           Just snippet -> do
-            T.length snippet `shouldBe` 81  -- 80 chars + ellipsis
+            T.length snippet `shouldBe` 81
             T.last snippet `shouldBe` '…'
           Nothing -> expectationFailure "expected Just snippet, got Nothing"
-  -- ── ReadLastN (transcript tail-read) ────────────────────────────────
 
   describe "Seal.Gateway.Transcript.readTranscriptEntriesLimited" $ do
     let fakePaths stateDir =
@@ -1010,13 +876,10 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         testSid = case mkSessionId "20260701-120000-042" of
           Right s -> s
           Left e  -> error ("invalid sid: " ++ show e)
-        -- | Encode a Message as a conversation.jsonl line.
         convLineMsg :: Message -> BL.ByteString
         convLineMsg m = A.encode m <> "\n"
-        -- | Encode an EntryRecord as an entries.jsonl line.
         entryLine :: EntryRecord -> BL.ByteString
         entryLine e = BL.fromStrict (encodeEntryRecordRaw e) <> "\n"
-        -- | Build a simple EntryRecord.
         mkEntry :: Text -> Int -> EntryKind -> EntryRecord
         mkEntry eid convLen kind = EntryRecord
           { erId = eid
@@ -1031,7 +894,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           , erCorrelation = Nothing
           , erMeta = Map.empty
           }
-        -- | Extract the "id" field from a frontend TranscriptEntry JSON.
         getEntryId :: A.Value -> Maybe Text
         getEntryId (A.Object o) = case KeyMap.lookup (Key.fromString "id") o of
           Just (A.String t) -> Just t
@@ -1080,9 +942,7 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         BC.writeFile (sdir </> "entries.jsonl")
                      (BL.toStrict (mconcat (map entryLine evs)))
         result <- readTranscriptEntriesLimited (ReadLastN 2) paths "model-x" "2026-01-01T00:00:00.000Z" testSid
-        -- Should return 2 entries (the last 2: e2 and e3)
         length result `shouldBe` 2
-        -- The entry IDs should be "2" and "3" (original positions, not 0/1)
         mapMaybe getEntryId result `shouldBe` ["e2", "e3"]
 
     it "ReadLastN larger than total returns all entries" $
@@ -1117,14 +977,8 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         BC.writeFile (sdir </> "conversation.jsonl")
                      (BL.toStrict (mconcat (map convLineMsg conv)))
         result <- readTranscriptEntriesLimited (ReadLastN 2) paths "model-x" "2026-01-01T00:00:00.000Z" testSid
-        -- Should return 2 entries (the last 2 conversation lines)
         length result `shouldBe` 2
 
-  -- ── sessionEntryFactsFast (session token count) ─────────────────────
-  --
-  -- Regression coverage for the reported bug: the status-bar token count must
-  -- be a property of the SESSION (derived from entries.jsonl), never of the
-  -- chunk window the transcript view happens to have loaded.
   describe "Seal.Gateway.Transcript.sessionEntryFactsFast" $ do
     let fakePaths stateDir =
           SealPaths { spHome = "", spState = stateDir, spConfig = ""
@@ -1132,7 +986,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         testSid = case mkSessionId "20260701-120000-042" of
           Right s -> s
           Left e  -> error ("invalid sid: " ++ show e)
-        -- | Build an EntryRecord with an explicit usage (Nothing = no usage).
         mkE :: EntryKind -> Int -> Maybe Usage -> EntryRecord
         mkE kind convLen mUsage = EntryRecord
           { erId = ""
@@ -1176,7 +1029,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           [ mkE EKRequest 1 Nothing
           , mkE EKResponse 2 (Just (Usage 120 40))
           , mkE EKRequest 3 Nothing
-          -- Ollama's abnormal stream-end path reports 0/0: not a measurement.
           , mkE EKResponse 4 (Just (Usage 0 0))
           ]
         f <- sessionEntryFactsFast paths testSid
@@ -1294,26 +1146,18 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         f <- sessionEntryFactsFast paths testSid
         sefToolCalls f `shouldBe` Just (ToolTally 4 2)
 
-  -- ------------------------------------------------------------------
-  -- Issue #477: the machine rides on the REQUEST entry that follows the
-  -- harness invocations, keyed by the tool-call id.
-  -- ------------------------------------------------------------------
   describe "machines on the request entry (issue #477)" $ do
 
     it "attaches a ran machine to the request entry that follows it" $ do
       let teHarness = mkTe Request (shellExecMachinePayload "local" "c1")
           teRequest = mkTe Request (requestPayloadFor ["c1"])
           out = reconEntriesToFrontend 0 [teHarness, teRequest]
-      -- the harness entry itself is dropped (it is not user-surfacing)
       length out `shouldBe` 1
       case out of
         [v] -> fateOf "c1" v `shouldBe` Just ("local", True)
         _   -> expectationFailure ("expected 1 entry, got " ++ show (length out))
 
     it "accumulates TWO harness entries into one map (c1 runs, c2 fails)" $ do
-      -- The pending map must ACCUMULATE across a run of harness entries, not
-      -- keep only the last one: a Map.singleton-of-last regression passes
-      -- every single-entry test.
       let te1 = mkTe Request (shellExecMachinePayload "local" "c1")
           te2 = (mkTe Request $ object
                   [ "messages" .= ([] :: [Value])
@@ -1332,8 +1176,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
 
     it "records ran=False for a resolution failure (error: machine)" $ do
-      -- The dispatcher writes @error@ into erMeta (it reaches us as teMeta);
-      -- harnessPayload does not project it into the payload.
       let teHarness = (mkTe Request $ object
             [ "messages" .= ([] :: [Value])
             , "harness"  .= Null
@@ -1387,9 +1229,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
 
     it "attaches ONLY the ids this request answers (partial intersection)" $ do
-      -- pending has two machines; the request answers only one. The map must
-      -- be FILTERED, not attached wholesale — otherwise a reader sees a
-      -- machine for a call this request never answered.
       let teHarness = mkTe Request (shellExecMachinePayload "local" "c1")
           teHarness2 = mkTe Request (shellExecMachinePayload "alpha" "c2")
           teRequest = mkTe Request (requestPayloadFor ["c1"])
@@ -1401,10 +1240,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
         other -> expectationFailure ("expected 1 entry, got " ++ show (length other))
 
     it "clears on a request that answers none, so a LATER request reusing the id gets nothing" $ do
-      -- A turn cut short after its response leaves a pending machine; the next
-      -- request answers nothing (a plain user message). If the map were not
-      -- cleared there, a later request reusing call id "c1" would inherit the
-      -- machine from an earlier turn.
       let teHarness = mkTe Request (shellExecMachinePayload "local" "c1")
           bareRequest = mkTe Request (requestPayloadFor [])
           laterRequest = mkTe Request (requestPayloadFor ["c1"])
@@ -1462,7 +1297,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
             ]
           teRequest = mkTe Request (requestPayloadFor ["c3"])
           out = reconEntriesToFrontend 0 [teHarness, teRequest]
-      -- both survive: the SETUP_REPO row, and the request entry with the map
       length out `shouldBe` 2
       case out of
         [setupRow, req] -> do
@@ -1470,12 +1304,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
           fateOf "c3" req `shouldBe` Just ("local", True)
         other -> expectationFailure ("expected 2 entries, got " ++ show (length other))
 
-  -- ------------------------------------------------------------------
-  -- Issue #477, CROSS-UNIT: real EntryRecords through reconstruct (which
-  -- runs harnessPayload) and then reconEntriesToFrontend. Every other test
-  -- hand-builds its payload, so a key rename between U2 and U3 would leave
-  -- the suite green and the feature silently dead.
-  -- ------------------------------------------------------------------
   describe "end to end: dispatcher erMeta -> reconstruct -> machines on the request (issue #477)" $ do
 
     let ts = UTCTime (fromGregorian 2026 12 19) (secondsToDiffTime 0)
@@ -1490,8 +1318,6 @@ spec = describe "Seal.Gateway.Transcript.reconEntryToFrontend" $ do
                ] <> maybe [] (\e -> [("error", String e)]) mErr)
           }
         toolCall = ToolCallId "c1"
-        -- The request's messages come from the CONVERSATION (reconstruct
-        -- slices erConvLen lines from `conv`), not from erMeta.
         requestEntry = EntryRecord
           { erId = "r1", erTimestamp = ts, erKind = EKRequest, erConvLen = 1
           , erEnvelope = Nothing, erUsage = Nothing, erStop = Nothing

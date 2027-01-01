@@ -23,8 +23,6 @@ spec = describe "Seal.Gateway.Config" $ do
       gcStaticDir defaultGatewayConfig `shouldBe` Nothing
       gcAllowedOrigins defaultGatewayConfig `shouldBe` ["http://localhost:8080"]
 
-  -- `host` is handed straight to Warp (see Server.warpSettingsFor), so a value
-  -- that can never bind is now a boot refusal rather than a cosmetic string.
   describe "gatewayHostError" $ do
     it "refuses an empty or blank host" $ do
       gatewayHostError "" `shouldSatisfy` isJust
@@ -34,8 +32,6 @@ spec = describe "Seal.Gateway.Config" $ do
       map gatewayHostError ["http://localhost", "localhost/seal", "[::1]"]
         `shouldSatisfy` all isJust
 
-    -- The validator must inspect the exact string Warp receives. A value that
-    -- is accepted here but padded fails inside the bind, after the banner.
     it "refuses surrounding whitespace instead of trimming it away" $ do
       map gatewayHostError [" localhost", "localhost ", "localhost\t"]
         `shouldSatisfy` all isJust
@@ -75,7 +71,7 @@ spec = describe "Seal.Gateway.Config" $ do
       gcPort full `shouldBe` 9090
       gcHost full `shouldBe` "0.0.0.0"
       gcStaticDir full `shouldBe` Nothing
-      gcAllowedOrigins full `shouldBe` ["http://localhost:8080"]  -- default (empty → safe default)
+      gcAllowedOrigins full `shouldBe` ["http://localhost:8080"]
 
     it "preserves all set fields" $ do
       let partial = PartialGatewayConfig { pgcPort = Just 9090, pgcHost = Just "0.0.0.0", pgcStaticDir = Just "/srv/seal", pgcAllowedOrigins = ["http://example.com"], pgcFileExplorerEnabled = Nothing, pgcFileDownloadPromptBytes = Nothing, pgcFileDownloadChunkBytes = Nothing, pgcFileDownloadAllowBlocked = Nothing, pgcTlsCert = Nothing, pgcTlsKey = Nothing, pgcTls = Nothing, pgcTlsHosts = [] }
@@ -85,8 +81,6 @@ spec = describe "Seal.Gateway.Config" $ do
       gcStaticDir full `shouldBe` Just "/srv/seal"
       gcAllowedOrigins full `shouldBe` ["http://example.com"]
 
-  -- The table lives in security.toml; the codec and the read-only legacy
-  -- reader are shared, so they are tested here rather than in FileSpec.
   describe "gatewayTableCodec / loadLegacyGatewayTable" $ do
     let full = PartialGatewayConfig
           { pgcPort = Just 9090
@@ -134,8 +128,6 @@ spec = describe "Seal.Gateway.Config" $ do
         TIO.writeFile (dir </> "clean.toml") "default_provider = \"anthropic\"\n"
         loadLegacyGatewayTable (dir </> "clean.toml") `shouldReturn` Nothing
 
-  -- TLS is what makes a passkey ceremony possible without a reverse proxy:
-  -- WebAuthn needs a secure context, and a plain http LAN address is not one.
   describe "TLS" $ do
     let tlsCfg cert key = defaultGatewayConfig { gcTlsCert = cert, gcTlsKey = key }
 
@@ -157,13 +149,9 @@ spec = describe "Seal.Gateway.Config" $ do
       tlsOriginError False (Just "http://localhost:8080") `shouldBe` Nothing
       tlsOriginError True (Just "https://seal.example.com") `shouldBe` Nothing
       tlsOriginError True Nothing `shouldBe` Nothing
-      -- The derived loopback origin, and any explicit http one, would fail
-      -- every ceremony's origin check against an https listener.
       tlsOriginError True (Just "http://localhost:8080") `shouldSatisfy` isJust
       tlsOriginError True (Just "http://192.168.0.107:8080") `shouldSatisfy` isJust
 
-    -- `tls = true` is meant to be the whole configuration: the PEM paths are
-    -- implied, and an explicit one only overrides its side of the pair.
     it "defaults both paths, and lets either be overridden" $ do
       let cfg = defaultGatewayConfig { gcTls = True }
       effectiveTlsPaths "/k/tls/cert.pem" "/k/tls/key.pem" cfg

@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Storing and reading attached files through 'UntrustedIO', on the local
--- arm (a temp workspace) and the remote arm (a recording SSH runner).
 module Seal.Tools.Exec.UntrustedIOUploadSpec (spec) where
 
 import Data.ByteString qualified as BS

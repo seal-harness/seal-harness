@@ -42,8 +42,6 @@ import Seal.Web.UiState (newUiStateHandle)
 import Seal.Memory.Embedding (nullEmbeddingBackend)
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
@@ -55,8 +53,6 @@ specWith sharedStateDir = do
     status `shouldBe` 200
 
   it "GET /api/agents marks the configured default agent isDefault=true" $ do
-    -- Seed two agent defs, configure `default_agent = "zoe"`, and verify
-    -- the zoe entry has isDefault=true and the other false.
     let mkAppDefault = do
           tabsH <- newTabsHandle
           reg   <- newHarnessRegistry
@@ -131,10 +127,6 @@ specWith sharedStateDir = do
     case dev of (d:_) -> isDefaultOf d `shouldBe` Just False
                 _     -> expectationFailure "dev missing"
 
-  -- ── Default-agent endpoint ──────────────────────────────────────────
-  -- GET /api/agents/default returns the configured default; PUT sets it
-  -- (persisted to config.toml) or clears it. The named agent must exist.
-
   it "GET /api/agents/default returns 200 + {agent: null} when no default configured" $ do
     app <- mkApp
     (_, body) <- runAppBody app (testRequest methodGet ["api", "agents", "default"])
@@ -203,12 +195,10 @@ specWith sharedStateDir = do
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> lookupK "agent" o `shouldBe` Just (A.String "zoe")
         _ -> expectationFailure "expected JSON object"
-      -- The default landed on disk.
       eCfg <- loadRuntimeConfig (cfgRoot </> "config.toml")
       case eCfg of
         Right cfg -> rcDefaultAgent cfg `shouldBe` Just "zoe"
         Left e    -> expectationFailure ("config load failed: " <> T.unpack e)
-      -- A follow-up GET /api/agents reflects the new default (zoe isDefault=true).
       (_, bodyList) <- runAppBody app (testRequest methodGet ["api", "agents"])
       case A.decode bodyList :: Maybe [A.Value] of
         Just xs -> do
@@ -236,7 +226,6 @@ specWith sharedStateDir = do
       uiState <- newUiStateHandle (fakePaths { spState = tmp })
       let adb = bAgentDefs backends
           cfgPath = cfgRoot </> "config.toml"
-      -- Seed config.toml with a default already set.
       saveRuntimeConfig cfgPath defaultRuntimeConfig { rcDefaultAgent = Just "zoe" }
       let paths = fakePaths { spState = tmp, spConfig = cfgRoot }
           sr = SessionRuntime { srPaths = paths, srConfigPath = cfgPath, srActive = activeRef }
@@ -351,15 +340,7 @@ specWith sharedStateDir = do
       runAppStatus app del >>= (`shouldBe` 204)
       fmap rcDefaultAgent <$> loadRuntimeConfig cfgPath `shouldReturn` Right Nothing
 
-  -- ── Agent CRUD ───────────────────────────────────────────────────────
-  -- GET /api/agents now returns the full def (provider/model/system/tools)
-  -- so the Agents UI can render + edit every field. POST creates, PUT
-  -- updates (preserving created_at), GET one fetches, DELETE is idempotent.
-
   it "GET /api/agents returns the full def (provider/model/system/tools)" $ do
-    -- Seed a def directly through the backend so the test is independent
-    -- of POST. mkDepsFor uses the in-memory noneBackend; reach in via a
-    -- second app built with the seeded backend.
     adb <- noneBackend
     skills <- Skill.noneBackend
     tabsH <- newTabsHandle
@@ -418,7 +399,6 @@ specWith sharedStateDir = do
         lookupK "provider" o `shouldBe` Just (A.String "anthropic")
         lookupK "model" o `shouldBe` Just (A.String "claude-sonnet-4")
         lookupK "system" o `shouldBe` Just (A.String "be terse")
-        -- tools is an array of opcode names (AllowOnly)
         case lookupK "tools" o of
           Just (A.Array xs) -> length xs `shouldBe` 2
           _ -> expectationFailure "expected tools array"
@@ -440,9 +420,6 @@ specWith sharedStateDir = do
     case A.decode body :: Maybe A.Value of
       Just (A.Object o) -> lookupK "id" o `shouldBe` Just (A.String "planner")
       _ -> expectationFailure "expected JSON object"
-    -- Fetch it back via GET /api/agents/planner
-    -- The noneBackend in mkApp is fresh each call, so POST + GET must share
-    -- the SAME app. Use the first app for the GET.
     (_, body2) <- runAppBody app (testRequest methodGet ["api", "agents", "planner"])
     case A.decode body2 :: Maybe A.Value of
       Just (A.Object o) -> do
@@ -465,8 +442,6 @@ specWith sharedStateDir = do
     status `shouldBe` 400
 
   it "PUT /api/agents/:id updates an existing def and preserves created_at" $ do
-    -- Build a seeded backend + app, then PUT a change and verify created_at
-    -- is preserved while updated_at advances.
     adb <- noneBackend
     skills <- Skill.noneBackend
     tabsH <- newTabsHandle
@@ -624,17 +599,14 @@ specWith sharedStateDir = do
       Just (A.Object o) -> do
         lookupK "id" o `shouldBe` Just (A.String "beta")
         lookupK "displayName" o `shouldBe` Just (A.String "Beta")
-        -- created_at preserved from the seed
         case lookupK "created_at" o of
           Just (A.String t) -> t `shouldSatisfy` ("2026-01-01" `T.isInfixOf`)
           _ -> expectationFailure "expected created_at string"
       _ -> expectationFailure "expected JSON object for rename"
-    -- The old id is gone.
     (_, bodyOld) <- runAppBody app (testRequest methodGet ["api", "agents", "alpha"])
     case A.decode bodyOld :: Maybe A.Value of
       Just (A.Object o) -> lookupK "error" o `shouldSatisfy` isJust
       _ -> expectationFailure "expected 404 object for old id"
-    -- The new id is readable.
     (_, bodyNew) <- runAppBody app (testRequest methodGet ["api", "agents", "beta"])
     case A.decode bodyNew :: Maybe A.Value of
       Just (A.Object o) -> lookupK "id" o `shouldBe` Just (A.String "beta")
@@ -740,7 +712,6 @@ specWith sharedStateDir = do
     req <- testDelete ["api", "agents", "delme"]
     status <- runAppStatus app req
     status `shouldBe` 204
-    -- Subsequent GET returns 404.
     (_, body) <- runAppBody app (testRequest methodGet ["api", "agents", "delme"])
     case A.decode body :: Maybe A.Value of
       Just (A.Object o) -> lookupK "error" o `shouldSatisfy` isJust

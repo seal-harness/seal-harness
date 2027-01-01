@@ -40,8 +40,6 @@ mkSR root active = do
   let paths = SealPaths root (root </> "config") (root </> "state") (root </> "keys") (root </> "cache")
   pure SessionRuntime { srPaths = paths, srConfigPath = root </> "config.toml", srActive = ref }
 
--- | A 'ProviderRuntime' good enough to build a 'CommandSpec' for the help
--- index (never invoked here, so no vault is required).
 mkPR :: FilePath -> IO ProviderRuntime
 mkPR cfgPath = do
   ref <- newIORef Nothing

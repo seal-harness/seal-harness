@@ -36,10 +36,6 @@ import Seal.TestHelpers.FixtureRepo (stubCloneDeps)
 spec :: Spec
 spec = describe "Seal.Session.ExecCache" $ do
 
-  --------------------------------------------------------------------------
-  -- cachedSessionExec (memoized mkSessionExec)
-  --------------------------------------------------------------------------
-
   describe "cachedSessionExec" $ do
 
     it "builds once: a second call issues no additional SSH calls" $
@@ -66,8 +62,6 @@ spec = describe "Seal.Session.ExecCache" $ do
       writeMachinesToml paths "/srv/agent-workspace"
       _ <- cachedSessionExec cache paths remoteSecCfg sidA deps (recordingRunner calls) Nothing Nothing
       n1 <- length <$> readIORef calls
-      -- A machines.toml edit must rebuild: the fingerprint covers the resolved
-      -- registry, not just the security flag.
       writeMachinesToml paths "/srv/other-workspace"
       _ <- cachedSessionExec cache paths remoteSecCfg sidA deps (recordingRunner calls) Nothing Nothing
       n2 <- length <$> readIORef calls
@@ -104,29 +98,20 @@ spec = describe "Seal.Session.ExecCache" $ do
       cache <- newSessionExecCacheWith (pure fakeNow)
       deps <- stubCloneDeps
       let paths = tmpPaths tmp
-          -- No machines.toml AND local execution off: nothing to run on, so
-          -- the build fail-closes rather than silently running locally.
           brokenCfg = defaultSecurityConfig
             { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
       e1 <- cachedSessionExec cache paths brokenCfg sidA deps (recordingRunner calls) Nothing Nothing
       execRoot e1 `shouldBe` "/nonexistent-workdir-fail-closed"
-      -- The failed build was NOT cached; once a machine exists the same session
-      -- builds fresh rather than staying poisoned.
       writeMachinesToml paths "/srv/agent-workspace"
       e2 <- cachedSessionExec cache paths remoteSecCfg sidA deps (recordingRunner calls) Nothing Nothing
       execRoot e2 `shouldBe` "/srv/agent-workspace/workdirs/" <> sessionIdText sidA
 
-    -- WU-9: the session's recorded machine must decide which exec is built.
-    -- Without this, `smMachine` is a field nothing reads — the exact
-    -- "looked done and wasn't" failure the handoff warns about.
     it "builds the exec for the session's RECORDED machine, not the default" $
       withSystemTempDirectory "seal-exec-cache-recorded" $ \tmp -> do
       calls <- newIORef []
       cache <- newSessionExecCacheWith (pure fakeNow)
       deps <- stubCloneDeps
       let paths = tmpPaths tmp
-      -- machines.toml names "default" as the default, and "other" as a second
-      -- machine with a different workspace.
       writeMachinesTomlWithDefault paths "default"
       appendFile (machinesFilePath paths) (unlines
         [ "[machines.other]"
@@ -154,16 +139,10 @@ spec = describe "Seal.Session.ExecCache" $ do
       _ <- cachedSessionExec cache paths remoteSecCfg sidA deps
              (recordingRunner calls) Nothing (Just (machineName "default"))
       n1 <- length <$> readIORef calls
-      -- Same session, same config, different recorded machine: the cache must
-      -- not hand back the previous machine's handles.
       _ <- cachedSessionExec cache paths remoteSecCfg sidA deps
              (recordingRunner calls) Nothing (Just (machineName "other"))
       n2 <- length <$> readIORef calls
       (n1, n2) `shouldBe` (1 :: Int, 2 :: Int)
-
-  --------------------------------------------------------------------------
-  -- cachedWorkdirScan (fetch-or-scan agent defs + skills per session)
-  --------------------------------------------------------------------------
 
   describe "cachedWorkdirScan" $ do
 
@@ -213,10 +192,6 @@ spec = describe "Seal.Session.ExecCache" $ do
       _ <- cachedWorkdirScan cache sidB fs wsRoot Nothing
       readIORef snaps `shouldReturn` 2
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
 sidA, sidB :: SessionId
 sidA = mkSystemSessionId "cache-a"
 sidB = mkSystemSessionId "cache-b"
@@ -227,26 +202,15 @@ fakeNow = UTCTime (fromGregorian 2026 8 22) (secondsToDiffTime (12 * 3600))
 wsRoot :: WorkspaceRoot
 wsRoot = WorkspaceRoot "/srv/agent-workspace"
 
--- | The @security.toml@ half: local execution is off, so the resolver must
--- take the machine from @machines.toml@.
 remoteSecCfg :: SecurityConfig
 remoteSecCfg = defaultSecurityConfig
   { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
 
--- | Write a @machines.toml@ naming one machine, with the given workspace.
---
--- The exec cache's fingerprint covers this file, so the fixtures have to write
--- it: before this feature the coordinates lived in @security.toml@ and the two
--- configs below differed; now they differ here.
--- | A 'MachineName' for a fixture. `local` is reserved and cannot pass through
--- 'mkMachineName', so fixtures name ordinary machines.
 machineName :: Text -> MachineName
 machineName t = case mkMachineName t of
   Right n  -> n
   Left why -> error ("ExecCacheSpec.machineName: " <> T.unpack why)
 
--- | Write a @machines.toml@ naming one machine called @default@, and one called
--- @other@, so a test can distinguish "the default" from "the recorded machine".
 writeMachinesTomlWithDefault :: SealPaths -> Text -> IO ()
 writeMachinesTomlWithDefault paths defaultName = do
   let path = machinesFilePath paths
@@ -271,8 +235,6 @@ writeMachinesToml paths workspace = do
     , "workspace = \"" <> workspace <> "\""
     ])
 
--- | A 'RemoteRunner' that records every invocation's argv and always
--- returns empty stdout (enough for the mkdir -p workdir bootstrap).
 recordingRunner :: IORef [[String]] -> RemoteRunner
 recordingRunner ref = RemoteRunner
   { runRemote      = \_sink argv -> record argv >> pure (Right "")
@@ -285,7 +247,6 @@ recordingRunner ref = RemoteRunner
   where
     record argv = modifyIORef' ref (++ [argv])
 
--- | Extract the workspace-root text from a built 'SessionExec'.
 execRoot :: SessionExec -> Text
 execRoot e = case seWorkspaceRoot e of
   WorkspaceRoot p -> T.pack p
@@ -295,8 +256,6 @@ tmpPaths tmp = SealPaths
   { spHome = tmp </> "home", spConfig = tmp </> "config"
   , spState = tmp </> "state", spKeys = tmp </> "keys", spCache = tmp </> "cache" }
 
--- | Wrap a stub 'WorkdirFs' so every actual 'wfsSnapshot' scan increments
--- the counter.
 countingFs :: IORef Int -> Map.Map RemotePath StubEntry -> WorkdirFs
 countingFs ref seed =
   let base = mkInMemWorkdirFs seed

@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The Phase 4 capstone spec — end-to-end: a turn that calls SHELL_EXEC
--- then FILE_WRITE, with a fake 'UntrustedIO' that records calls. Asserts:
--- both invocations recorded in the transcript, orRecorded secret-free,
--- no local fallback under mode=remote with a fake-unreachable remote,
--- UntrustedExecBackend is Ssh-only by construction.
 module Seal.Phase4Spec (spec) where
 
 import Data.Aeson (Value (..), object, (.=))
@@ -38,7 +33,6 @@ import Seal.Types.Config
 import Seal.Types.Env
 import Seal.Logging.Logger (testSealLogger)
 
--- | A shared test abort flag (top-level, created once via unsafePerformIO).
 testAbortFlag :: AbortFlag
 testAbortFlag = unsafePerformIO newAbortFlag
 {-# NOINLINE testAbortFlag #-}
@@ -46,9 +40,6 @@ testAbortFlag = unsafePerformIO newAbortFlag
 runTestApp :: App a -> IO a
 runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig; runApp env act
 
--- | A fake 'UntrustedIO' that records shell invocations and returns canned
--- output. File-write returns success (no real FS write). Other methods are
--- the fail-closed stub.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
   { uioShellExec = \_sink cmd _cwd -> do
@@ -68,27 +59,20 @@ spec = describe "Seal.Phase4Spec (capstone)" $ do
         fileWriteOp' = fileWriteOp wsRoot 65536 []
         reg = mkRegistry [shellOp, fileWriteOp']
     (h, _readState) <- fakeIndexedTranscript
-    -- Dispatch SHELL_EXEC (Untrusted: ACK-before-execute)
     r1 <- runTestApp (dispatch reg h localBackend (mkTestUIOEnv uio stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "SHELL_EXEC")
                        (object ["command" .= ("echo ok" :: String)]))
-    -- Dispatch FILE_WRITE (Untrusted: ACK-before-execute)
     r2 <- runTestApp (dispatch reg h localBackend (mkTestUIOEnv uio stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "FILE_WRITE")
                        (object ["path" .= ("out.txt" :: String), "content" .= ("data" :: String)]))
-    -- Both succeed
     rightOf r1 `shouldSatisfy` isJust
     rightOf r2 `shouldSatisfy` isJust
-    -- orRecorded is secret-free (carries command/path, not secrets)
     case rightOf r1 of
       Just res -> orRecorded res `shouldSatisfy` isObject
       Nothing -> expectationFailure "SHELL_EXEC failed"
     case rightOf r2 of
       Just res -> orRecorded res `shouldSatisfy` isObject
       Nothing -> expectationFailure "FILE_WRITE failed"
-    -- The executor was actually called
     readIORef seen `shouldNotReturn` []
 
-  -- Was vacuous: both arms of the old `case` returned True, so it passed even
-  -- if a local handle came back. Now it asserts the one thing it claimed.
   it "allow_localhost = false: selectExecBackend never yields EbLocal" $ do
     let cfg = UntrustedExecConfig False
     case selectExecBackend cfg TbLocal of

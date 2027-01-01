@@ -1,10 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
--- | WU-C — real tests for the OpenRouter provider. Exercises the pure
--- request/response mapping + the no-key branch + the static listModels +
--- the bearer header builder, WITHOUT a network round-trip. A live
--- @\/api\/v1\/chat\/completions@ round-trip would need a real key + endpoint;
--- that is out of scope here (guard with 'pendingWith' if added later).
 module Seal.Providers.OpenRouterSpec (spec) where
 
 import Data.Aeson
@@ -44,7 +39,6 @@ import Seal.Providers.OpenRouter
   , ollamaCloudKeyCheck, openRouterKeyCheck, withKeyCheck )
 import Seal.Security.Secrets (mkApiKey)
 
--- | A minimal request: one user text message, no tools, ToolAuto, 256 tokens.
 minimalReq :: CompletionRequest
 minimalReq = CompletionRequest
   { crModel = ModelId "deepseek/deepseek-v4.1-flash-1017"
@@ -55,40 +49,28 @@ minimalReq = CompletionRequest
   , crMaxTokens = 256
   }
 
--- ── JSON traversal helpers (for inspecting the encoded request) ──────────────
-
--- | Encode a request and decode the JSON back to an Aeson object.
 reqObject :: CompletionRequest -> KM.KeyMap Value
 reqObject cr =
   case eitherDecode (encode (encodeRequest cr)) :: Either String Value of
     Right (Object o) -> o
     other            -> error ("reqObject: not an object: " <> show other)
 
--- | Look up a string field.
 strAt :: Text -> KM.KeyMap Value -> Maybe Text
 strAt k o = case KM.lookup (fromString (T.unpack k)) o of
   Just (String s) -> Just s
   _               -> Nothing
 
--- | Look up an array field.
 arrAt :: Text -> KM.KeyMap Value -> Maybe [Value]
 arrAt k o = case KM.lookup (fromString (T.unpack k)) o of
   Just (Array a) -> Just (V.toList a)
   _              -> Nothing
 
--- | The role string of a message Value (Nothing if not an object).
 roleOf :: Value -> Maybe Text
 roleOf (Object mo) = case KM.lookup (fromString "role") mo of
   Just (String s) -> Just s
   _               -> Nothing
 roleOf _ = Nothing
 
--- ── Response fixtures ──────────────────────────────────────────────────────
-
--- | The JSON 'Value' for a @ChatCompletionObject@ the way OpenRouter emits it.
--- @mContent@ drives the assistant message's @content@ (Nothing => null); @finishReason@
--- drives the single choice's @finish_reason@; @mToolCalls@, when present, adds a
--- @tool_calls@ array to the assistant message.
 chatObj :: Maybe Text -> Text -> Maybe [Value] -> Value
 chatObj mContent finishReason mToolCalls = object
   [ "id" .= ("chatcmpl-1" :: Text)
@@ -114,20 +96,12 @@ chatObj mContent finishReason mToolCalls = object
       ]
   ]
 
--- | Decode a JSON 'Value' as a 'Chat.ChatCompletionObject' and run
--- 'decodeResponse'. Fails the test (Left) if the JSON doesn't parse.
--- The endpoint label is the OpenRouter default (the tests that check for
--- generic error messages pass their own — see "decodeResponse (empty choices)").
 decodeFromJson :: Text -> Value -> Either Text CompletionResponse
 decodeFromJson endpoint v =
   case eitherDecode (encode v) :: Either String Chat.ChatCompletionObject of
     Left e  -> Left ("decode: " <> T.pack e)
     Right o -> decodeResponse endpoint o
 
--- ── Spec ────────────────────────────────────────────────────────────────────
-
-
--- | An attached image and an attached file, as the transcript records them.
 imageRef, fileRef :: AttachmentRef
 imageRef = AttachmentRef "att_img" "cat.png"
   (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc" Nothing
@@ -193,8 +167,6 @@ spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
             _ -> expectationFailure "no tool-role message emitted (or not an object)"
         Nothing -> expectationFailure "messages missing"
 
-    -- OpenAI refuses a request where anything but the tool messages follows
-    -- an assistant message with tool_calls, and an empty user message.
     it "puts the tool messages right after the tool calls, then the user's text, and no empty user message" $ do
       let cr = minimalReq
             { crMessages =
@@ -297,7 +269,6 @@ spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
   describe "sendChatCompletion (transport error — error message names the endpoint)" $ do
     it "includes the base URL, not 'OpenRouter', on a connection failure" $ do
       mgr <- newTlsManager
-      -- An unreachable endpoint: the port is chosen to refuse connections.
       let badUrl = "http://127.0.0.1:1/v1"
           hdrs = bearerHeaders ("sk-test" :: ByteString) :: RequestHeaders
       r <- sendChatCompletion mgr badUrl hdrs (encodeRequest minimalReq)
@@ -312,9 +283,6 @@ spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
       chatCompletionTimeoutMicro `shouldSatisfy` (>= 300_000_000)
 
   describe "httpTransportErrorText" $ do
-    -- Construct a real Request via parseRequest so HttpExceptionRequest
-    -- typechecks; the actual URL contents don't matter for the error message
-    -- (the base URL is passed separately to httpTransportErrorText).
     let mkReq = parseRequest "POST https://example.com/v1/chat/completions"
 
     it "distinguishes a response timeout from a generic transport error" $ do
@@ -345,9 +313,6 @@ spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
       r <- listModels prov
       r `shouldBe` Right [ModelId "deepseek/deepseek-v4.1-flash-1017"]
 
-  -- Ollama Cloud and OpenRouter answer their model list without any key, so
-  -- a passing list proves nothing about the key; a separate, token-free call
-  -- that needs the key does.
   describe "checkKey" $ do
     let withPublicList auth act = testWithApplication (pure (publicListApp auth)) $ \port ->
           act ("http://127.0.0.1:" <> T.pack (show port))
@@ -394,12 +359,8 @@ spec = describe "Seal.Providers.OpenRouter — WU-C" $ do
       let hdrs = bearerHeaders ("sk-test-key" :: ByteString)
       lookup hAuthorization hdrs `shouldBe` Just "Bearer sk-test-key"
       lookup hContentType hdrs `shouldBe` Just "application/json"
-      -- No header's VALUE is the bare key (the key only appears inside the
-      -- Bearer prefix in authorization).
       [ () | (_, v) <- hdrs, v == ("sk-test-key" :: ByteString) ] `shouldBe` []
 
--- | A fake endpoint whose model list answers anyone, and whose key check
--- (at the given path, when there is one) accepts only @Bearer good@.
 publicListApp :: Maybe [Text] -> Wai.Application
 publicListApp auth req respond
   | Just p <- auth, pathInfo req == p =

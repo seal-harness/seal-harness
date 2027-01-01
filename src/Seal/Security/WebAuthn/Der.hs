@@ -1,16 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | A strict, bounded DER decoder for the one structure WebAuthn needs: the
--- @Ecdsa-Sig-Value@ that an authenticator returns for an ES256 assertion,
---
--- > SEQUENCE { r INTEGER, s INTEGER }
---
--- crypton's 'Crypto.PubKey.ECC.ECDSA.verify' takes a pair of 'Integer's, and
--- nothing in the existing dependency set parses DER, so this module is the
--- third small decoder the design calls for.
---
--- Bounds: the whole input must be consumed, lengths must be definite and
--- satisfiable by the remaining bytes, and both integers must be non-empty and
--- non-negative. No partial functions.
 module Seal.Security.WebAuthn.Der
   ( decodeEcdsaSignature
   , maxInput
@@ -22,12 +10,9 @@ import Data.ByteString qualified as BS
 import Data.Text (Text)
 import Data.Word (Word8)
 
--- | Upper bound on a signature we will parse (512 bytes is generous for two
--- 256-bit integers).
 maxInput :: Int
 maxInput = 512
 
--- | Parse an ECDSA signature into @(r, s)@.
 decodeEcdsaSignature :: ByteString -> Either Text (Integer, Integer)
 decodeEcdsaSignature bs
   | BS.length bs > maxInput = Left "DER input too large"
@@ -88,8 +73,6 @@ takeInteger bs = do
           case BS.uncons raw of
             Nothing -> Left "DER: empty INTEGER"
             Just (b0, _)
-              -- WebAuthn ES256 signatures are always positive; a negative r or
-              -- s is a malformed signature, not a value to reinterpret.
               | b0 .&. 0x80 /= 0 -> Left "DER: negative INTEGER in an ECDSA signature"
               | otherwise ->
                   Right (foldl (\acc w -> acc `shiftL` 8 + fromIntegral w) 0 (BS.unpack raw), rest2)

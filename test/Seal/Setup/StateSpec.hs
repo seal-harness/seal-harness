@@ -1,13 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | WU2 tests (plan rev 3, tests 1–18): the setup state model.
---
--- The rows under test are design §5.1 (V0–V6) and §5.2 (P1–P4). Two
--- properties matter more than any individual row:
---
--- * @vsLocked@ is never a readiness signal on its own — a @per_access@ vault
---   reports locked forever and must still be Ready (test 6);
--- * a YubiKey vault never probes the vault for provider credentials, because
---   that would mean a physical touch just to render the wizard (test 14).
 module Seal.Setup.StateSpec (spec) where
 
 import Control.Monad (forM_)
@@ -39,9 +30,6 @@ spec = describe "Seal.Setup.State" $ do
     it "an empty install reports both steps pending" $ do
       state <- deriveSetupState (emptySetupInputs fakePaths)
       ssRequiredComplete state `shouldBe` False
-      -- Vault, provider, and the optional repository step (design R2). The
-      -- name of this case stays: only the two REQUIRED steps can be pending
-      -- in a way that matters, and the third is deliberate.
       stepStatuses state `shouldBe` [StepPending, StepPending, StepPending, StepPending]
       actionsOf "vault" state `shouldBe` ["create"]
 
@@ -49,19 +37,16 @@ spec = describe "Seal.Setup.State" $ do
       handle <- makeFakeVault []
       state <- deriveSetupState (workingVault handle)
       stStatus (vaultStep state) `shouldBe` StepReady
-      -- V6's detail names the key type, not a secret count.
       stDetail (vaultStep state) `shouldBe` Just "Key type: `x25519`."
-      ssRequiredComplete state `shouldBe` False  -- the provider step is not done
+      ssRequiredComplete state `shouldBe` False
 
     it "an orphan vault file blocks" $ do
       let inputs = (emptySetupInputs fakePaths) { siVaultFileExists = True }
       state <- deriveSetupState inputs
       stStatus (vaultStep state) `shouldBe` StepBlocked
-      -- Never only "recheck": that cannot change an orphan's outcome.
       stActions (vaultStep state) `shouldBe` ["use-key", "start-over", "recheck"]
       let detail = fromMaybe "" (stDetail (vaultStep state))
       detail `shouldSatisfy` T.isInfixOf "~/.seal/config/vault/vault.age"
-      -- Path-free: the absolute home never appears in a detail.
       detail `shouldSatisfy` (not . T.isInfixOf "/home/alice")
       -- ...and it must not tell the operator to delete anything.
       detail `shouldSatisfy` (not . T.isInfixOf "rm ")
@@ -75,8 +60,6 @@ spec = describe "Seal.Setup.State" $ do
       fromMaybe "" (stDetail (vaultStep state))
         `shouldSatisfy` T.isInfixOf "default.identity"
 
-    -- #431: three passing proxies used to be enough. A readable key that does
-    -- not decrypt the file must block, with a way out.
     it "a readable key that does not open the vault file is blocked, never ready" $ do
       handle <- makeFakeVault []
       let inputs = (workingVault handle) { siKeyOpensVault = Just False }
@@ -116,8 +99,6 @@ spec = describe "Seal.Setup.State" $ do
       lockedLooking <- makeLockedVault
       onDemand <- deriveSetupState (withUnlock "on_demand" (workingVault unlocked))
       stStatus (vaultStep onDemand) `shouldBe` StepReady
-      -- per_access never populates the cache, so vsLocked is True forever.
-      -- Readiness must come from the mode, not from that flag.
       perAccess <- deriveSetupState (withUnlock "per_access" (workingVault lockedLooking))
       stStatus (vaultStep perAccess) `shouldBe` StepReady
 
@@ -145,23 +126,17 @@ spec = describe "Seal.Setup.State" $ do
       detail `shouldSatisfy` (not . T.isInfixOf "/home/alice")
 
     it "missing config files degrade" $ do
-      -- The caller passes defaults for absent files; nothing may throw and the
-      -- provider cards must still be emitted.
       state <- deriveSetupState (emptySetupInputs fakePaths)
       map pcId (ssProviders state)
         `shouldBe` [ "anthropic", "ollama", "ollama-cloud"
                    , "openrouter", "openai", "openai-compatible" ]
       map pcConfigured (ssProviders state)
         `shouldBe` [False, False, False, False, False, False]
-      -- Branding is a display name, not a mechanical capitalise.
       map pcLabel (ssProviders state)
         `shouldBe` [ "Anthropic", "Ollama", "Ollama Cloud"
                    , "OpenRouter", "OpenAI", "OpenAI-compatible" ]
-      -- Only the generic endpoint needs a URL from the operator: OpenAI and
-      -- Ollama Cloud have built-in endpoints, and Ollama's is optional.
       map pcRequiresBaseUrl (ssProviders state)
         `shouldBe` [False, False, False, False, False, True]
-      -- ...and only it needs an operator-chosen unique name.
       map pcRequiresName (ssProviders state)
         `shouldBe` [False, False, False, False, False, True]
 
@@ -200,8 +175,6 @@ spec = describe "Seal.Setup.State" $ do
       stStatus (providerStep state) `shouldBe` StepReady
       fromMaybe "" (stDetail (providerStep state)) `shouldSatisfy` T.isInfixOf "llama3.2"
 
-    -- DoD 13 / design test 33 + D8. The "not ready yet" sentence is appended
-    -- to the existing detail for exactly three states, and for NO other.
     it "33: appends the not-ready sentence only for {not-installed, not-running, no-models}" $ do
       let detailFor readiness = do
             state <- deriveSetupState
@@ -213,7 +186,6 @@ spec = describe "Seal.Setup.State" $ do
       forM_ [RdNotInstalled, RdNotRunning, RdNoModels] $ \r -> do
         d <- detailFor r
         d `shouldSatisfy` T.isInfixOf "Ollama is not ready yet"
-        -- It is APPENDED, not substituted: the existing detail survives.
         d `shouldSatisfy` T.isInfixOf "ollama · "
       forM_ [RdPending, RdUnknown, RdCloud, RdNoFittingModel, RdReady 1] $ \r -> do
         d <- detailFor r
@@ -239,8 +211,6 @@ spec = describe "Seal.Setup.State" $ do
       (pcReadiness =<< Map.lookup "anthropic" byId) `shouldBe` Nothing
 
     it "providerCards name the model a new session would use and the configured address" $ do
-      -- Positional: the card and the config share field names. Default model,
-      -- address, frequent models.
       let ollamaCfg = ProviderConfig Nothing (Just "http://gpu-box:11434") Nothing Nothing
           anthropicCfg = ProviderConfig (Just "claude-haiku-4-5") Nothing Nothing Nothing
       state <- deriveSetupState
@@ -291,25 +261,14 @@ spec = describe "Seal.Setup.State" $ do
       fromMaybe "" (stDetail (providerStep state))
         `shouldSatisfy` T.isInfixOf "Add an LLM provider"
 
-    -- Design 3.2: the P4 detail must name the new options. Asserted on the
-    -- WORDS, not a prefix: the old text listed four providers and would still
-    -- satisfy "Add an LLM provider", so a prefix check cannot see this.
     it "item 22/24: the P4 copy names OpenAI and Ollama Cloud" $ do
       state <- deriveSetupState (emptySetupInputs fakePaths)
       let detail = fromMaybe "" (stDetail (providerStep state))
       detail `shouldSatisfy` T.isInfixOf "OpenAI"
       detail `shouldSatisfy` T.isInfixOf "Ollama Cloud"
-      -- It must stay readable rather than becoming a raw six-id inventory. The
-      -- ids are hyphenated-lowercase; display names are capitalised. Assert on
-      -- the IDS (case-sensitive, so "OpenAI-compatible" as a display name is
-      -- allowed), because the earlier lowercased comparison both passed
-      -- vacuously AND wrongly fired on the legitimate capitalised form.
       forM_ ["ollama-cloud", "openai-compatible", "anthropic", "openrouter"] $ \i ->
         detail `shouldSatisfy` (not . T.isInfixOf i)
 
-    -- Items 22/23, asserted per card rather than as a whole-list vector: the
-    -- vector is already pinned above, but these two are the ones whose failure
-    -- would ship a broken form.
     it "item 23: both new cards hide Base URL and Unique name" $ do
       state <- deriveSetupState (emptySetupInputs fakePaths)
       let card n = [ c | c <- ssProviders state, pcId c == n ]
@@ -321,7 +280,6 @@ spec = describe "Seal.Setup.State" $ do
           other -> expectationFailure
             ("expected exactly one card for " <> T.unpack n <> ", got "
                <> show (length other))
-      -- ...and the generic type is the only one that requires both.
       let requiring = [ pcId c | c <- ssProviders state, pcRequiresBaseUrl c ]
       requiring `shouldBe` ["openai-compatible"]
 
@@ -339,20 +297,17 @@ spec = describe "Seal.Setup.State" $ do
                 { rcDefaultProvider = Just "anthropic"
                 , rcProviders = Map.fromList [("anthropic", ProviderConfig Nothing Nothing Nothing Nothing)]
                 }
-            -- Reaching this would decrypt, i.e. ask for a touch.
             , siConfiguredProviders =
                 error "provider probe must not run for a yubikey vault"
             }
       state <- deriveSetupState inputs
       stStatus (providerStep state) `shouldBe` StepReady
-      -- The card list is derived from config.toml alone.
       [ pcId c | c <- ssProviders state, pcConfigured c ] `shouldBe` ["anthropic"]
 
     it "the emitted state has four steps, two of them required" $ do
       state <- deriveSetupState (emptySetupInputs fakePaths)
       map stRequired (ssSteps state) `shouldBe` [True, True, False, False]
       map stId (ssSteps state) `shouldBe` ["vault", "provider", "machines", "repository"]
-      -- Only the required two can hold the wizard; the optional two report themselves.
       stStatus (stepById "repository" state) `shouldBe` StepPending
       stCode (stepById "repository" state) `shouldBe` "no_repository"
       stStatus (stepById "machines" state) `shouldBe` StepPending
@@ -388,7 +343,6 @@ spec = describe "Seal.Setup.State" $ do
       let ready = configuredOnDisk
             { siRuntime = defaultRuntimeConfig { rcDefaultProvider = Just "anthropic" } }
       state <- deriveSetupState ready { siMachineCount = 0, siMachinesUnreadable = False }
-      -- The vault is the only required step left; the machine step cannot hold it.
       ssRequiredComplete state `shouldBe`
         (stStatus (vaultStep state) == StepReady)
 
@@ -410,8 +364,6 @@ spec = describe "Seal.Setup.State" $ do
       stStatus step `shouldBe` StepPending
       stCode step `shouldBe` "no_repository"
       stActions step `shouldBe` ["configure"]
-      -- R2's detail says it is optional, so the page reads correctly even for
-      -- someone who does not know the wizard's order.
       fromMaybe "" (stDetail step) `shouldSatisfy` T.isInfixOf "Optional"
 
     it "S2: one registered repository is ready" $ do
@@ -420,7 +372,6 @@ spec = describe "Seal.Setup.State" $ do
       let step = stepById "repository" state
       stStatus step `shouldBe` StepReady
       stCode step `shouldBe` "repository_set_up"
-      -- The requirements' own word (design §2.6).
       stDetail step `shouldBe` Just "Set up."
       stActions step `shouldBe` []
 
@@ -431,7 +382,6 @@ spec = describe "Seal.Setup.State" $ do
       stStatus step `shouldBe` StepBlocked
       stCode step `shouldBe` "repositories_unreadable"
       stActions step `shouldBe` ["recheck"]
-      -- Tilde form at most: the module's rule (State.hs:18-21), not "path-free".
       fromMaybe "" (stDetail step) `shouldSatisfy` (not . T.isInfixOf "/home/alice")
 
     it "S4: the optional step never affects required_complete, in any of its states" $ do
@@ -444,10 +394,7 @@ spec = describe "Seal.Setup.State" $ do
           repoStates = [("none" :: Text, 0 :: Int, False), ("one", 1, False), ("unreadable", 0, True)]
       forM_ repoStates $ \(_label, count, problem) -> do
         state <- deriveSetupState base { siRepoCount = count, siRepoProblem = problem }
-        -- The vault is pending (no file) and the provider is pending (no
-        -- credential), so setup is incomplete whatever the repository says.
         ssRequiredComplete state `shouldBe` False
-        -- ...and the repository row is the only thing that changed.
         stStatus (stepById "repository" state)
           `shouldBe` (if problem then StepBlocked else if count > 0 then StepReady else StepPending)
 
@@ -458,10 +405,6 @@ spec = describe "Seal.Setup.State" $ do
         pure (ssRequiredComplete state
                 == all (\s -> not (stRequired s) || stStatus s == StepReady)
                        (ssSteps state))
-
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
 
 testRecipient :: Text
 testRecipient = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqysq0"
@@ -475,7 +418,6 @@ fakePaths = SealPaths
   , spCache  = "/home/alice/.seal/cache"
   }
 
--- | A vault configured on disk: key recorded, file present, identity readable.
 configuredOnDisk :: SetupInputs
 configuredOnDisk = (emptySetupInputs fakePaths)
   { siSecurity = defaultSecurityConfig
@@ -512,19 +454,13 @@ actionsOf :: Text -> SetupState -> [Text]
 actionsOf stepId state =
   concat [stActions s | s <- ssSteps state, stId s == stepId]
 
--- ---------------------------------------------------------------------------
--- Property fixtures
--- ---------------------------------------------------------------------------
-
 data Scenario = Scenario
   { scRecipient   :: Bool
   , scVaultFile   :: Bool
-  , scHandle      :: Maybe Bool   -- ^ 'Nothing' = no handle; @Just locked?@
+  , scHandle      :: Maybe Bool
   , scIdentity    :: Maybe Bool
-  , scDefaultProv :: Maybe Bool   -- ^ @Just True@ = default set and configured
+  , scDefaultProv :: Maybe Bool
   , scReadiness   :: OllamaReadiness
-    -- ^ The observed Ollama readiness. Defaults to 'RdPending' so the generated
-    -- cases stay offline and unchanged (design test 34).
   } deriving stock (Show)
 
 genScenario :: Gen Scenario
@@ -572,8 +508,6 @@ inputsFor scenario = do
     , siKeyOpensVault = Nothing
     , siConfiguredProviders = configured
     , siOllamaReadiness = scReadiness scenario
-    -- The optional repository step: 0 with no repositories, and a reachable
-    -- state per the property's own scope (it only asserts required rows).
     , siRepoCount = 0
     , siRepoProblem = False
     , siMachineCount = 0

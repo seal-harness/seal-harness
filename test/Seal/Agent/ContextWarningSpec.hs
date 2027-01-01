@@ -36,7 +36,6 @@ spec = describe "contextWarning" $ do
       contextWarning 1 (occ 500000 (-1)) `shouldBe` Nothing
 
   describe "rounds half up, like the web status bar" $ do
-    -- These are the cases truncation got wrong: `div` would give 80 and 84.
     it "161000/200000 is 81, not 80" $ percentOf 1 161000 200000 `shouldBe` Just 81
     it "169000/200000 is 85, not 84" $ percentOf 1 169000 200000 `shouldBe` Just 85
     it "168200/200000 is 84" $ percentOf 1 168200 200000 `shouldBe` Just 84

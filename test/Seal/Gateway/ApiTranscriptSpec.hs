@@ -21,8 +21,6 @@ import Seal.Gateway.API
 import Seal.Providers.Class (ContentBlock (..), Message, pattern Message, Role (..), ToolResultPart (..))
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
@@ -38,9 +36,6 @@ specWith sharedStateDir = do
     (status, _body, hdrs) <- runAppBodyHeaders app
       (testRequest methodGet ["api", "sessions", "sess1", "transcript"])
     status `shouldBe` 200
-    -- The header must be present, name-cased correctly, and carry the
-    -- `missing` source desc so the frontend can distinguish an empty
-    -- response from a not-found session.
     let timing = lookup "Server-Timing" hdrs
     timing `shouldSatisfy` isJust
     BC.unpack (fromJust timing) `shouldContain` "src;desc=\"missing\""
@@ -53,8 +48,6 @@ specWith sharedStateDir = do
           sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
-      -- Indexed transcript format: write conversation.jsonl only (no entries.jsonl
-      -- sidecar) so the source is TSConvOnly.
       let convLine :: Message -> BL.ByteString
           convLine m = A.encode m <> "\n"
           conv = [ Message User [CbText "hi there"]
@@ -78,16 +71,12 @@ specWith sharedStateDir = do
           sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
-      -- Write a conversation.jsonl using the same on-disk shape the
-      -- indexed transcript writer produces (GHC-Generics @tag@/@contents@).
       let convLine :: Message -> BL.ByteString
           convLine m = A.encode m <> "\n"
           conv = [ Message User [CbText "hi there"]
                  , Message Assistant [CbText "hello back"]
                  ]
       BC.writeFile (sdir </> "conversation.jsonl") (BL.toStrict (mconcat (map convLine conv)))
-      -- No session.json -> smModel fallback is fine for this test; the
-      -- active IORef holds fakeMeta so the model comes from there.
       deps <- mkDepsFor paths
       let app = apiApp deps
       (status, body) <- runAppBody app
@@ -97,17 +86,8 @@ specWith sharedStateDir = do
             Just xs -> xs
             Nothing -> error ("could not decode transcript body: " ++ show body)
       length arr `shouldBe` 2
-      -- Each conversation entry gets a distinct, stable id derived from its
-      -- line index (conversation.jsonl carries no per-entry id). Without
-      -- this, every entry would share id "" and the frontend's
-      -- reconcileEntries dedup would collapse them onto the first entry,
-      -- rendering the assistant message twice and dropping the user message.
       let ids = [ case e of { A.Object m -> lookupK "id" m; _ -> Nothing } | e <- arr ]
       ids `shouldBe` [ Just (A.String "0"), Just (A.String "1") ]
-      -- The assistant (response) entry's payload must contain a text block
-      -- in the Anthropic shape {type:"text", text:"..."}, NOT the
-      -- generic-derived {tag:"CbText", contents:"..."} shape. Otherwise the
-      -- frontend renders "(empty response)".
       let respEntry = arr !! 1
           o = case respEntry of { A.Object m -> m; _ -> error "not obj" }
           parsed = case lookupK "payload" o of
@@ -134,11 +114,6 @@ specWith sharedStateDir = do
           sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
-      -- Write a conversation with tool_use (Assistant) + tool_result (User).
-      -- The on-disk shape is aeson's default TaggedObject: CbToolUse fields
-      -- are at the TOP LEVEL alongside "tag" (no "contents" wrapper). If
-      -- cbToFrontend looks for them under "contents", it falls back to a
-      -- text block with raw JSON — which is the bug this test guards against.
       let convLine :: Message -> BL.ByteString
           convLine m = A.encode m <> "\n"
           conv = [ Message User [CbText "list files"]
@@ -163,8 +138,6 @@ specWith sharedStateDir = do
             Just xs -> xs
             Nothing -> error ("could not decode transcript body: " ++ show body)
       length arr `shouldBe` 4
-      -- Entry 1 (Assistant tool_use) must produce a tool_use block, NOT a
-      -- fallback text block with raw JSON.
       let respEntry = arr !! 1
           ro = case respEntry of { A.Object m -> m; _ -> error "resp not obj" }
           rparsed = case lookupK "payload" ro of
@@ -181,9 +154,6 @@ specWith sharedStateDir = do
       lookupK "type" toolUseBlock `shouldBe` Just (A.String "tool_use")
       lookupK "id"   toolUseBlock `shouldBe` Just (A.String "call_0")
       lookupK "name" toolUseBlock `shouldBe` Just (A.String "FILE_READ")
-      -- Entry 2 (User tool_result) must produce a tool_result block, NOT a
-      -- fallback text block. This is the entry that was rendering as a "You"
-      -- message with raw JSON.
       let reqEntry = arr !! 2
           qo = case reqEntry of { A.Object m -> m; _ -> error "req not obj" }
           qparsed = case lookupK "payload" qo of
@@ -205,9 +175,6 @@ specWith sharedStateDir = do
       lookupK "type"        toolResultBlock `shouldBe` Just (A.String "tool_result")
       lookupK "tool_use_id" toolResultBlock `shouldBe` Just (A.String "call_0")
       lookupK "is_error"    toolResultBlock `shouldBe` Just (A.Bool False)
-      -- The content field must be rewritten from the on-disk ToolResultPart
-      -- encoding (bare strings: ["module Main where"]) to the Anthropic
-      -- shape: [{type:"text", text:"module Main where"}].
       case lookupK "content" toolResultBlock of
         Just (A.Array parts) -> do
           let p0 = case V.toList parts of (x : _) -> x; [] -> error "empty parts"
@@ -275,9 +242,6 @@ specWith sharedStateDir = do
                   , Message Assistant [CbText "hello back"]
                   ]
       BC.writeFile (sdir </> "conversation.jsonl") (BL.toStrict (mconcat (map convLine conv)))
-      -- entries.jsonl with two request/response entries carrying distinct
-      -- timestamps, plus an interspersed harness entry (opcode invocation)
-      -- that must be filtered out — it has no corresponding conv line.
       BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
         [ "{\"id\":\"\",\"ts\":\"2026-07-01T12:00:00.100Z\",\"kind\":\"request\",\"convLen\":1}"
         , "{\"id\":\"\",\"ts\":\"2026-07-01T12:00:00.500Z\",\"kind\":\"harness\",\"convLen\":0,\"meta\":{\"op\":{\"name\":\"MEMORY_READ\"}}}"
@@ -292,10 +256,6 @@ specWith sharedStateDir = do
             Just xs -> xs
             Nothing -> error ("could not decode transcript body: " ++ show body)
       length arr `shouldBe` 2
-      -- Each conv line gets its timestamp from the matching request/response
-      -- entry (NOT the harness entry, NOT the session's smCreatedAt fallback).
-      -- Without this fix, both entries shared smCreatedAt and rendered
-      -- identical timestamps.
       let tsOf e = case e of
             A.Object m -> lookupK "timestamp" m
             _          -> Nothing
@@ -316,11 +276,6 @@ specWith sharedStateDir = do
           convLine m = A.encode m <> "\n"
           conv = [ Message User [CbText "hello"] ]
       BC.writeFile (sdir </> "conversation.jsonl") (BL.toStrict (mconcat (map convLine conv)))
-      -- entries.jsonl: one request entry carrying an envelope delta with
-      -- system = "You are a helpful assistant." The reconstruct path folds
-      -- this delta and the frontend's transcriptToMessages extracts the
-      -- `system` field into a collapsed "System" row at the top of the
-      -- session. Without the system field in the payload, the row is absent.
       BC.writeFile (sdir </> "entries.jsonl") $ BC.pack $ unlines
         [ "{\"id\":\"e1\",\"ts\":\"2026-07-01T12:00:00.000Z\",\"kind\":\"request\",\"convLen\":1,\"envelope\":{\"model\":\"claude-sonnet-4-20250514\",\"system\":\"You are a helpful assistant.\",\"tools\":[],\"toolChoice\":\"ToolAuto\",\"maxTokens\":65536}}"
         ]
@@ -333,9 +288,6 @@ specWith sharedStateDir = do
             Just xs -> xs
             Nothing -> error ("could not decode transcript body: " ++ show body)
       length arr `shouldBe` 1
-      -- The request entry's payload must carry a `system` field with the
-      -- system prompt text. The frontend reads `parsed.system` to synthesize
-      -- the collapsed "System" row.
       let reqEntry = case arr of
             (x:_) -> x
             []    -> error "expected at least one entry"
@@ -386,9 +338,6 @@ specWith sharedStateDir = do
           firstMsg = case msgs V.! 0 of
             A.Object m -> m
             _          -> error "msg not object"
-      -- GHC-Generics encodes Role as "User"/"Assistant" (capitalized); the
-      -- frontend checks `msg.role === "user"` (lowercase). The rewrite must
-      -- lowercase the role or the user's first message won't render.
       lookupK "role" firstMsg `shouldBe` Just (A.String "user")
       lookupK "content" firstMsg `shouldSatisfy` isJustArray
 
@@ -405,10 +354,6 @@ specWith sharedStateDir = do
                   , Message Assistant [CbText "hey"]
                   ]
       BC.writeFile (sdir </> "conversation.jsonl") (BL.toStrict (mconcat (map convLine conv)))
-      -- No entries.jsonl → both entries fall back to smCreatedAt (the
-      -- fakeMeta's createdAt is 2026-01-01T00:00:00Z). They'll share the
-      -- fallback timestamp, matching the pre-fix behavior for sessions
-      -- without entries.jsonl.
       deps <- mkDepsFor paths
       let app = apiApp deps
       (status, body) <- runAppBody app
@@ -424,13 +369,8 @@ specWith sharedStateDir = do
           firstEntry = case arr of
             (x:_) -> x
             []    -> error "expected at least one entry"
-      -- showIso (UTCTime (fromGregorian 2026 1 1) 0) = "2026-01-01T00:00:00.000Z"
       tsOf firstEntry `shouldBe` Just (A.String "2026-01-01T00:00:00.000Z")
       tsOf (arr !! 1) `shouldBe` Just (A.String "2026-01-01T00:00:00.000Z")
-
-  -- ------------------------------------------------------------------
-  -- GET /api/sessions/<sid>/transcript?limit=N — query-param limit tests
-  -- ------------------------------------------------------------------
 
   it "GET /api/sessions/<sid>/transcript?limit=2 returns only the 2 most recent entries" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do

@@ -31,49 +31,30 @@ import Seal.TestHelpers.FreePort (withFreePort)
 fakePaths :: SealPaths
 fakePaths = SealPaths { spHome = "", spState = "", spConfig = "", spKeys = "", spCache = "" }
 
--- | Ten seconds — generous for a localhost WebSocket round-trip, short
--- enough that a genuinely stuck server/client doesn't stall the suite.
 testTimeoutUs :: Int
 testTimeoutUs = 10_000_000
 
--- | Run an IO action with a per-test timeout. Wraps 'System.timeout' and
--- reports a timeout as a hspec failure so the suite never hangs on a
--- stuck WebSocket server/client.
 withTimeout :: IO () -> IO ()
 withTimeout act =
   timeout testTimeoutUs act >>= \case
     Just () -> pure ()
     Nothing -> expectationFailure "test timed out (stuck WebSocket server/client)"
 
--- | Run a WebSocket server on a free port, wait for it to bind, then run
--- the client against it. Tolerates a bind failure (e.g. a transient
--- port-take race) by skipping with 'pendingWith' instead of crashing the
--- suite.
---
--- The server is the gateway app WITH the WS stream mounted (the
--- single-port arrangement), so these tests exercise the same path
--- production uses: an HTTP listener that also serves the WS upgrade.
 withStreamServer :: StreamGuard -> StreamBroker -> (Int -> ClientApp ()) -> IO ()
 withStreamServer guard broker clientApp =
   withFreePort $ \port -> do
     _ <- forkIO (run port (streamAppWithFallback guard broker))
-    threadDelay 200000  -- wait for the server to bind
+    threadDelay 200000
     withTimeout (runClient "127.0.0.1" port "/" (clientApp port))
       `catch` \(e :: IOException) ->
         pendingWith ("server bind/client failed (port " <> show port <> "): " <> show e)
       `catch` \(_ :: ConnectionException) ->
         pendingWith "client connection closed unexpectedly"
 
--- | The WS middleware mounted on an HTTP application — the production
--- arrangement (one port serving both).
 streamAppWithFallback :: StreamGuard -> StreamBroker -> Application
 streamAppWithFallback guard broker =
   streamMiddleware guard broker (\_req respond -> respond (responseLBS status404 [] "not found"))
 
--- | Extract a field from a JSON object (for assertions).
--- | Poll 'subscriberCount' until it equals the target, up to ~2 s (20 x
--- 100 ms). Returns whether the target was reached. Bounded so a regression
--- fails the test instead of hanging the suite.
 waitForSubscribers :: StreamBroker -> Int -> Int -> IO Bool
 waitForSubscribers broker target attemptsLeft = do
   n <- subscriberCount broker
@@ -87,9 +68,6 @@ jsonField :: T.Text -> A.Value -> Maybe A.Value
 jsonField key (A.Object o) = KeyMap.lookup (Key.fromText key) o
 jsonField _ _ = Nothing
 
--- | Read frames until one of them is an application-level heartbeat (the
--- @hello@ and initial @lists@ frames precede it), or give up after
--- @maxFrames@. Returns the heartbeat frame when one arrives.
 firstHeartbeat :: Connection -> Int -> IO (Maybe A.Value)
 firstHeartbeat conn = go
   where
@@ -117,8 +95,6 @@ spec = describe "Seal.Gateway.Stream" $ do
       hello <- receiveData conn :: IO BL.ByteString
       case A.decode hello :: Maybe A.Value of
         Just v -> do
-          -- The hello frame must carry protocolVersion + serverStartedAt
-          -- so the client can detect server restarts.
           jsonField "type" v `shouldBe` Just (A.String "hello")
           jsonField "protocolVersion" v `shouldBe` Just (A.String "v1")
           jsonField "bootId" v `shouldBe` Just (A.String (sbBootId broker))
@@ -134,21 +110,6 @@ spec = describe "Seal.Gateway.Stream" $ do
     sbBootId a `shouldNotBe` sbBootId b
     T.isPrefixOf "b_" (sbBootId a) `shouldBe` True
 
-  -- Regression: nothing ever removed a subscriber when its peer went away.
-  -- 'acceptConn' subscribed and, on disconnect, simply returned; dead entries
-  -- were only reaped opportunistically by a later broadcast that tried to
-  -- send to them. A process up ~22h showed 15 connect events and zero
-  -- teardowns. Past 'sbCap' the silent no-op in 'subscribe' then leaves NEW
-  -- connections added to nothing at all — the tab renders connected and
-  -- never receives a frame.
-  --
-  -- The assertion runs AFTER 'withStreamServer' returns, deliberately: that
-  -- helper converts ConnectionException/IOException into 'pendingWith', so a
-  -- disconnect asserted inside it could pass as "pending" instead of failing.
-  -- The connect path used to broadcast the full lists snapshot (hundreds of
-  -- KiB on a large install) before the reader loop started. A peer that did
-  -- not drain it blocked until the broker's 2 s timeout and was pruned, so
-  -- the client reconnected forever. It must get only a small status frame.
   it "a new connection gets a status-only lists frame, not the full snapshot" $ do
     broker <- newStreamBroker 10
     tabsH <- newTabsHandle
@@ -171,40 +132,24 @@ spec = describe "Seal.Gateway.Stream" $ do
     withStreamServer guard broker $ \_port conn -> do
       _hello <- receiveData conn :: IO BL.ByteString
       _lists <- receiveData conn :: IO BL.ByteString
-      -- Connected and subscribed.
       n <- subscriberCount broker
       n `shouldBe` 1
-    -- The client is gone; 'finally' in 'acceptConn' must have removed it.
-    -- Poll briefly: teardown is server-side and therefore asynchronous to the
-    -- client's close.
     gone <- waitForSubscribers broker 0 100
     gone `shouldBe` True
 
-  -- Regression: a new connection used to call 'broadcastListsSnapshot',
-  -- which fanned the snapshot out to EVERY subscriber. That made connecting
-  -- cost every other client a frame, from the new connection's own handler
-  -- thread — and when that fan-out hit the 2s send timeout, the timeout was
-  -- read as death, so the server closed the socket that had just connected.
-  -- The client reconnected, the new connection broadcast again, and the
-  -- gateway spent its life evicting healthy browsers (46 connections and 48
-  -- prunes in 138s on the live box). The snapshot must go to the new
-  -- connection only.
   it "a new connection's snapshot does not fan out to existing subscribers" $ do
     broker <- newStreamBroker 10
     tabsH <- newTabsHandle
     let guard = StreamGuard { sgAllowedOrigins = ["http://localhost:8080"], sgGlobalCap = 10, sgTabsHandle = tabsH, sgPaths = fakePaths, sgHeartbeatSeconds = 3600, sgAccessControl = Nothing }
-    -- An already-open tab, standing in for the other browser window.
     seen <- newIORef (0 :: Int)
     sid <- either (fail . T.unpack) pure (mkSessionId "watcher")
     _ <- subscribe broker sid (\_e -> modifyIORef' seen (+ 1)) (pure ())
     withStreamServer guard broker $ \_port conn -> do
       _hello <- receiveData conn :: IO BL.ByteString
-      -- The new connection still gets its own snapshot ...
       lists <- receiveData conn :: IO BL.ByteString
       case A.decode lists :: Maybe A.Value of
         Just v -> jsonField "type" v `shouldBe` Just (A.String "lists")
         Nothing -> expectationFailure "the initial snapshot was not JSON"
-      -- ... and the existing subscriber was not made to pay for it.
       threadDelay 100000
       n <- readIORef seen
       n `shouldBe` 0
@@ -354,7 +299,6 @@ spec = describe "Seal.Gateway.Stream" $ do
 
   it "filterAfterId returns entries after the since id" $ do
     let entries = map (\i -> A.object [Key.fromText "id" .= T.pack (show (i :: Int))]) [0..5] :: [A.Value]
-        --    [ {id:"0"}, {id:"1"}, {id:"2"}, {id:"3"}, {id:"4"}, {id:"5"} ]
     filterAfterId "2" entries `shouldSatisfy` \es -> length es == 3
 
   it "filterAfterId returns all entries when since id is not found" $ do
@@ -393,7 +337,6 @@ spec = describe "Seal.Gateway.Stream" $ do
     let entry = A.object [Key.fromText "type" .= ("entry" :: T.Text)]
     extractId entry `shouldBe` ""
 
-  -- ── entriesBeforeId ────────────────────────────────────────────────
   describe "entriesBeforeId" $ do
     let mkEntries :: [Int] -> [A.Value]
         mkEntries = map (\i -> A.object [Key.fromText "id" .= T.pack (show i)])
@@ -413,7 +356,6 @@ spec = describe "Seal.Gateway.Stream" $ do
     it "returns all-but-last when the cursor is at the tail" $ do
       entriesBeforeId "2" (mkEntries [0..2]) `shouldBe` Just (mkEntries [0..1])
 
-  -- ── clampLimit ────────────────────────────────────────────────────
   describe "clampLimit" $ do
     it "defaults to 50 when Nothing" $
       clampLimit Nothing `shouldBe` 50
@@ -428,7 +370,6 @@ spec = describe "Seal.Gateway.Stream" $ do
     it "clamps values above 200 to the max" $
       clampLimit (Just 500) `shouldBe` 200
 
-  -- ── ClientMessage FromJSON ────────────────────────────────────────
   describe "ClientMessage FromJSON" $ do
     it "parses a focus op with sessionId" $ do
       let msg = A.encode (object
@@ -467,7 +408,6 @@ spec = describe "Seal.Gateway.Stream" $ do
             ])
       A.decode msg `shouldBe` Just (CmFocus (FocusOp "s1" Nothing))
 
-  -- ── RequestEntriesOp FromJSON ─────────────────────────────────────
   describe "RequestEntriesOp FromJSON" $ do
     it "parses with before + limit" $ do
       let msg = A.encode (object
@@ -501,17 +441,8 @@ spec = describe "Seal.Gateway.Stream" $ do
             ])
       A.decode msg `shouldBe` Just (RequestEntriesOp "s1" Nothing Nothing)
 
-  -- ── handleRequestEntries ──────────────────────────────────────────
-  -- The handler reads the transcript from disk, slices it, and sends an
-  -- entries-chunk event. Testing the full WS round-trip requires a live
-  -- server + transcript files; the pure slicing logic (entriesBeforeId,
-  -- clampLimit) is already tested above. Here we test the handler's
-  -- shape via a mock connection that captures sent frames.
   describe "handleRequestEntries (mock connection)" $ do
     it "sends an entries-chunk event with correct shape for latest chunk (before=null)" $ do
-      -- We can't easily mock Connection, but we can verify the slicing
-      -- logic produces the right chunk by testing the pure helpers that
-      -- handleRequestEntries uses.
       let mkEntries :: [Int] -> [A.Value]
           mkEntries = map (\i -> A.object [Key.fromText "id" .= T.pack (show i)])
           entries = mkEntries [0..9]
@@ -564,7 +495,7 @@ spec = describe "Seal.Gateway.Stream" $ do
           entries = mkEntries [0..5]
       case entriesBeforeId "99" entries of
         Just result -> result `shouldBe` []
-        Nothing -> pure ()  -- Nothing is also acceptable (handler returns [])
+        Nothing -> pure ()
 
 
     it "returns the oldest N entries when before is __beginning__" $ do
@@ -572,7 +503,6 @@ spec = describe "Seal.Gateway.Stream" $ do
           mkEntries = map (\i -> A.object [Key.fromText "id" .= T.pack (show i)])
           entries = mkEntries [0..9]
           limit = 3
-      -- Simulate the __beginning__ case: take limit entries from the start
       let result = take limit entries
           hasMoreResult = length entries > limit
       result `shouldBe` mkEntries [0..2]
@@ -603,14 +533,6 @@ spec = describe "Seal.Gateway.Stream" $ do
       chunk `shouldBe` ([] :: [A.Value])
       hasMore `shouldBe` False
 
-  -- ── request-entries chunk planning (production decision path) ─────────
-  --
-  -- The scroll-to-top bug lived here: a `before` cursor read only the last
-  -- `limit * 3` entries, so once the cursor walked past that window
-  -- `entriesBeforeId` missed it and `hasMore` was computed inside the
-  -- truncated window. These tests exercise the same pure value the handler
-  -- uses, and then the handler core with an injected reader/sink so the
-  -- production path (read mode + shaping) is pinned without a socket.
   describe "request-entries chunk planning" $ do
     let mkEntries :: [Int] -> [A.Value]
         mkEntries = map (\i -> A.object [Key.fromText "id" .= T.pack ("e" <> show i)])
@@ -632,7 +554,6 @@ spec = describe "Seal.Gateway.Stream" $ do
       hasMore `shouldBe` False
 
     it "a partial backward page still reports hasMore=True" $ do
-      -- 100 entries before the cursor, limit 50: 50 remain unread.
       let (chunk, hasMore) = shapeChunk (Just "e100") 50 1000 full
       chunk `shouldBe` mkEntries [50..99]
       hasMore `shouldBe` True

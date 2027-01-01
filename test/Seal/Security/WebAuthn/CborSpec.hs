@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the bounded CBOR decoder. The interesting cases are the hostile
--- ones: an attestation object arrives from a browser (or from anything that
--- claims to be one), so every length prefix is attacker-controlled.
 module Seal.Security.WebAuthn.CborSpec (spec) where
 
 import Data.ByteString (ByteString)
@@ -55,8 +52,6 @@ spec = describe "Seal.Security.WebAuthn.Cbor" $ do
     it "rejects a byte string longer than the remaining input" $
       rejects [0x45, 0x61]
     it "rejects an array arity the remaining input cannot satisfy" $
-      -- An 8-byte length of 2^32-1 elements with one byte of payload: the
-      -- decoder must reject instead of iterating.
       rejects [0x9b, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x01]
     it "rejects a map arity larger than the item cap" $
       rejects [0xb9, 0x04, 0x01]
@@ -91,8 +86,6 @@ spec = describe "Seal.Security.WebAuthn.Cbor" $ do
         decodeCborPrefix (encodeBytes payload <> "TRAILING")
           == Right (CborBytes payload, "TRAILING")
 
--- Helpers ------------------------------------------------------------------
-
 rejects :: [Word8] -> Expectation
 rejects bytes = decodeCbor (BS.pack bytes) `shouldSatisfy` isLeft
 
@@ -109,7 +102,6 @@ genShortBytes = do
   n <- chooseInt (0, 23)
   BS.pack . map fromIntegral <$> vectorOf n (chooseInt (0, 255))
 
--- | A minimal definite-length unsigned-integer encoding.
 encodeInt :: Integer -> ByteString
 encodeInt n
   | n < 24        = BS.singleton (fromIntegral n)
@@ -121,6 +113,5 @@ encodeInt n
 beN :: Int -> Integer -> ByteString
 beN k n = BS.pack [fromIntegral ((n `div` (256 ^ i)) `mod` 256) | i <- [k - 1, k - 2 .. 0]]
 
--- | Inline-length byte string (payloads are shorter than 24 bytes here).
 encodeBytes :: ByteString -> ByteString
 encodeBytes payload = BS.pack [0x40 + fromIntegral (BS.length payload)] <> payload

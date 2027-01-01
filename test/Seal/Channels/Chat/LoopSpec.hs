@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.Loop' — the generic chat-channel loop.
--- Tests the pure helper functions (extractEntryText, extractActivityKind,
--- etc.) and the loop's streaming behavior with a mock channel (segment
--- breaks on tool calls, late-update handling after finalize, state reset).
 module Seal.Channels.Chat.LoopSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -54,34 +50,20 @@ import Seal.Gateway.Types.MessageSource
   ( MessageSource, mkConversationId, mkMessageSource )
 import Seal.Gateway.Types.Stream (ServerEvent (..))
 
--- | A mock 'ChatChannel' that records every send, sendWithId, and edit.
--- Mirrors the shape used by SignalAdapterSpec but lives here so the
--- generic loop tests have no adapter dependency.
 data MockChan = MockChan
   { mcSends    :: IORef [Text]
   , mcSendIds  :: IORef [(Text, Text)]
-    -- ^ (content, returned id) pairs, in order.
   , mcEdits    :: IORef [(Text, Text)]
-    -- ^ (id, new content) pairs, in order.
   , mcWithOpts :: IORef [(Text, [Text])]
-    -- ^ (question, option labels) pairs passed to 'ccSendWithOptions', in
-    -- order.
   , mcNextId   :: IORef Int
   , mcEditFails :: IORef Bool
     -- ^ When 'True', 'ccEditMessage' reports failure. Used to pin the
     -- no-resend-on-failed-edit policy: a failed edit must NOT be turned into
     -- a fresh notifying message.
   , mcSilentSends :: IORef [Text]
-    -- ^ Bodies sent through 'ccSendWithIdSilently'. Recorded separately so a
-    -- test can distinguish a silent (non-notifying) send from a normal one.
   , mcFetches :: IORef [(Text, Text)]
-    -- ^ (reply target, attachment id) pairs fetched through
-    -- 'ccFetchAttachment', in call order.
   , mcFetchScript :: IORef (Text -> Text -> IO (Either Text ByteString))
-    -- ^ What 'ccFetchAttachment' does. Defaults to refusing; a test installs
-    -- a script with 'withFetch'.
   , mcTargetedSends :: IORef [(Text, Text)]
-    -- ^ (target, body) pairs passed to 'ccSendTo', in call order.
   }
 
 instance ChatChannel MockChan where
@@ -106,20 +88,12 @@ instance ChatChannel MockChan where
     modifyIORef' (mcSilentSends ch) (t :)
     ccSendWithId ch t
   ccLabel _ = "mock"
-  -- Channel-authored lines go to an explicit target. Recorded so a test can
-  -- prove a refusal reached the sender of the message it is about, rather
-  -- than whoever was admitted most recently.
   ccSendTo ch target t = modifyIORef' (mcTargetedSends ch) ((target, t) :)
-  -- Scripted per test through 'mcFetchScript'. The target is recorded so a
-  -- test can assert a refusal was addressed to the right conversation.
   ccFetchAttachment ch target a = do
     modifyIORef' (mcFetches ch) ((target, raId a) :)
     script <- readIORef (mcFetchScript ch)
     script target (raId a)
 
--- | A second mock that opts into the single-edited-bubble style. Used to
--- assert the WU-2 behaviour without disturbing the default-style mock that
--- the existing tests pin.
 newtype BubbleChan = BubbleChan MockChan
 
 mkBubbleChan :: IO BubbleChan
@@ -136,8 +110,6 @@ instance ChatChannel BubbleChan where
   ccProgressStyle _ = PsSingleBubble
   ccChunkLimit _ = Just 1998
 
--- | A mock with no inline-keyboard support (Signal-like): 'ccSendWithOptions'
--- returns 'Nothing', so the loop must fall back to text rendering.
 newtype NoKeyboardChan = NoKeyboardChan MockChan
 
 mockNoKeyboard :: IO NoKeyboardChan
@@ -150,12 +122,8 @@ instance ChatChannel NoKeyboardChan where
   ccEditMessage (NoKeyboardChan c) = ccEditMessage c
   ccSendWithIdSilently (NoKeyboardChan c) = ccSendWithIdSilently c
   ccLabel (NoKeyboardChan c) = ccLabel c
-  -- No inline-keyboard support: the loop must fall back to text rendering.
   ccSendWithOptions _ _ _ _ = pure Nothing
 
--- | A single-bubble mock with the edit gate permanently open (interval 0).
--- Lets a test assert per-event edit CONTENT without the rate limiter
--- coalescing events; only for tests where the gate is not the subject.
 newtype NoGateChan = NoGateChan MockChan
 
 instance ChatChannel NoGateChan where
@@ -170,9 +138,6 @@ instance ChatChannel NoGateChan where
   ccChunkLimit _ = Just 1998
   ccEditIntervalMs _ = 0
 
--- | A single-bubble mock whose silent send always fails. Used to prove the
--- loop falls back to a notifying create rather than losing the progress
--- bubble entirely.
 newtype NoSilentChan = NoSilentChan MockChan
 
 instance ChatChannel NoSilentChan where
@@ -199,15 +164,12 @@ mkMockChan = MockChan
   <*> newIORef (\_ _ -> pure (Left "no attachment transport"))
   <*> newIORef []
 
--- | Install a scripted attachment fetch on a mock channel.
 withFetch :: MockChan -> (Text -> Text -> IO (Either Text ByteString)) -> IO ()
 withFetch ch = writeIORef (mcFetchScript ch)
 
--- | The (target, body) pairs sent through 'ccSendTo'.
 getTargetedSends :: MockChan -> IO [(Text, Text)]
 getTargetedSends ch = reverse <$> readIORef (mcTargetedSends ch)
 
--- | The (target, id) pairs a channel was asked to fetch.
 getFetches :: MockChan -> IO [(Text, Text)]
 getFetches ch = reverse <$> readIORef (mcFetches ch)
 
@@ -220,16 +182,12 @@ getSendIds ch = map fst . reverse <$> readIORef (mcSendIds ch)
 getEdits :: MockChan -> IO [Text]
 getEdits ch = map snd . reverse <$> readIORef (mcEdits ch)
 
--- | The (question, option labels) pairs handed to 'ccSendWithOptions'.
 getWithOptions :: MockChan -> IO [(Text, [Text])]
 getWithOptions ch = reverse <$> readIORef (mcWithOpts ch)
 
 
--- | Everything the loop posted on the channel — plain sends and
--- id-returning sends (the reply path uses 'ccSendWithId').
 getAllSent :: MockChan -> IO [Text]
 getAllSent ch = (++) <$> getSends ch <*> getSendIds ch
--- | A stub WS client (the streaming handlers never use it).
 stubWs :: WsClient
 stubWs = WsClient
   { wcFocus = \_ -> pure ()
@@ -237,8 +195,6 @@ stubWs = WsClient
   , wcClose = pure ()
   }
 
--- | Build a streaming entry-update / entry JSON payload (same shape the
--- server's streamingEntryJson and recorded entries produce).
 streamingJsonFor :: Text -> A.Value
 streamingJsonFor t = A.object
   [ "id" .= ("streaming" :: T.Text)
@@ -249,11 +205,9 @@ streamingJsonFor t = A.object
       ]
   ]
 
--- | A recorded response entry payload (the finalize input).
 entryJsonFor :: Text -> A.Value
 entryJsonFor = streamingJsonFor
 
--- | A tool-call activity payload.
 toolCallJson :: Text -> A.Value
 toolCallJson tool = A.object
   [ "kind" .= ("tool-call" :: T.Text)
@@ -261,31 +215,20 @@ toolCallJson tool = A.object
   , "input" .= ("{}" :: T.Text)
   ]
 
--- | A harness-status activity payload.
 statusJson :: Text -> A.Value
 statusJson st = A.object
   [ "kind" .= ("harness-status" :: T.Text)
   , "status" .= st
   ]
 
--- | Helper: make a 'SessionId' for testing (crashes on invalid — test-only).
 mkSid :: Text -> SessionId
 mkSid t = case mkSessionId t of
   Right s -> s
   Left e -> error ("test mkSid: " <> show e)
 
--- | The last element of a list (crashes on empty — test-only).
 lastOrCrash :: [a] -> a
 lastOrCrash = last
 
--- ---------------------------------------------------------------------------
--- /bg (background session) scaffolding
--- ---------------------------------------------------------------------------
-
--- | A 'WsClient' stub that records the sessions it was asked to focus and
--- how many times it was closed. Used for both the conversation's own
--- connection (where \"no focus\" is the observable) and a bg session's
--- dedicated connection.
 data WsRecorder = WsRecorder
   { wrFocused :: IORef [SessionId]
   , wrCloses  :: IORef Int
@@ -307,42 +250,22 @@ getFocused = fmap reverse . readIORef . wrFocused
 getCloses :: WsRecorder -> IO Int
 getCloses = readIORef . wrCloses
 
--- | The recorded calls into a stub config's gateway seams, plus the canned
--- results each seam returns (popped from a queue, so a test can script
--- mint / connect / send outcomes in call order).
 data Seams = Seams
   { smMints     :: IORef [A.Value]
-    -- ^ Bodies passed to the mint seam, in call order.
   , smRebinds   :: IORef [(SessionId, A.Value)]
-    -- ^ (old session, body) pairs passed to the rebind seam, in call order.
   , smRepoSetups :: IORef [(SessionId, A.Value)]
-    -- ^ (session, body) pairs passed to the setup-repo seam, in call order.
   , smSends     :: IORef [(SessionId, Text)]
-    -- ^ (session, prompt) pairs passed to the send seam, in call order.
   , smCallbacks :: IORef [WsEventCallback]
-    -- ^ The event callbacks handed to the WS seam, in call order.
   , smRecorders :: IORef [WsRecorder]
-    -- ^ The WS clients handed back by the WS seam, in call order.
   , smMintQueue :: IORef [Either Text Text]
-    -- ^ Queued mint results; an empty queue yields a mint failure.
   , smRebindQueue :: IORef [Either Text NewSessionResult]
-    -- ^ Queued rebind results; an empty queue yields a rebind failure.
   , smRepoSetupQueue :: IORef [Either Text ()]
-    -- ^ Queued setup-repo results; an empty queue yields success.
   , smReposQueue :: IORef [Either Text [A.Value]]
-    -- ^ Queued @GET \/api\/repos@ results; an empty queue yields @[]@.
   , smSendQueue :: IORef [Either Text SendResult]
-    -- ^ Queued send results; an empty queue yields a successful send.
   , smWsQueue   :: IORef [Either Text WsRecorder]
-    -- ^ Queued connect results; an empty queue yields a fresh recorder.
   , smAnswers   :: IORef [(SessionId, Text, Text)]
-    -- ^ (session, ask id, answer) triples passed to the answer seam.
   , smAnswerQueue :: IORef [Either Text Bool]
-    -- ^ Queued answer results (Right False = already resolved); an empty
-    -- queue yields an accepted answer.
   , smQuestionQueue :: IORef [Either Text [PendingQuestionJson]]
-    -- ^ Queued @GET \/questions@ results; an empty queue yields @[]@ (no
-    -- pending question).
   }
 
 mkSeams :: IO Seams
@@ -352,8 +275,6 @@ mkSeams = Seams
   <*> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef []
   <*> newIORef [] <*> newIORef [] <*> newIORef []
 
--- | Pop the next queued result, falling back to a default when the queue is
--- empty.
 nextQueued :: IORef [a] -> a -> IO a
 nextQueued ref dflt = do
   queued <- readIORef ref
@@ -361,7 +282,6 @@ nextQueued ref dflt = do
     (x : rest) -> writeIORef ref rest >> pure x
     []         -> pure dflt
 
--- | A successful @POST /send@ result (the reply arrives over WS).
 okSendResult :: SendResult
 okSendResult = SendResult
   { srKind = "assistant"
@@ -370,9 +290,6 @@ okSendResult = SendResult
   , srError = Nothing
   }
 
--- | A 'ChatChannelConfig' whose gateway seams are stubbed: every call is
--- recorded in the 'Seams', and the result comes from the corresponding
--- queue.
 stubCfg :: Manager -> Seams -> ChatChannelConfig
 stubCfg mgr seams = (defaultChatChannelConfig mgr defaultGatewayConfig)
   { cccNewSession = \_mgr _apiBase body -> do
@@ -415,19 +332,15 @@ stubCfg mgr seams = (defaultChatChannelConfig mgr defaultGatewayConfig)
 getMints :: Seams -> IO [A.Value]
 getMints = fmap reverse . readIORef . smMints
 
--- | The rebind-seam calls recorded so far, in order.
 getRebinds :: Seams -> IO [(SessionId, A.Value)]
 getRebinds = fmap reverse . readIORef . smRebinds
 
--- | The setup-repo-seam calls recorded so far, in order.
 getRepoSetups :: Seams -> IO [(SessionId, A.Value)]
 getRepoSetups = fmap reverse . readIORef . smRepoSetups
 
--- | Queue rebind results, in call order.
 queueRebinds :: Seams -> [Either Text NewSessionResult] -> IO ()
 queueRebinds seams = writeIORef (smRebindQueue seams)
 
--- | A successful rebind result with the given session id + provider/model.
 rebindOk :: Text -> Text -> Text -> NewSessionResult
 rebindOk sid prov model = NewSessionResult
   { nsrSessionId   = sid
@@ -438,11 +351,9 @@ rebindOk sid prov model = NewSessionResult
   , nsrModel       = model
   }
 
--- | Make the setup-repo seam fail.
 queueRepoSetupFailure :: Seams -> Text -> IO ()
 queueRepoSetupFailure seams e = writeIORef (smRepoSetupQueue seams) [Left e]
 
--- | Queue the @GET \/api\/repos@ results, in call order.
 queueRepos :: Seams -> [Either Text [A.Value]] -> IO ()
 queueRepos seams = writeIORef (smReposQueue seams)
 
@@ -455,8 +366,6 @@ getCallbacks = fmap reverse . readIORef . smCallbacks
 getRecorders :: Seams -> IO [WsRecorder]
 getRecorders = fmap reverse . readIORef . smRecorders
 
--- | A 'MessageSource' for a conversation id. The callback handler ignores
--- it (callback taps carry no message body), but its signature needs one.
 mkSourceFor :: Text -> MessageSource
 mkSourceFor cid =
   case mkConversationId cid of
@@ -465,37 +374,27 @@ mkSourceFor cid =
       Left _   -> error "mkSourceFor: MessageSource construction failed"
       Right ms -> ms
 
--- | The answer-seam calls recorded so far, in order.
 getAnswers :: Seams -> IO [(SessionId, Text, Text)]
 getAnswers = fmap reverse . readIORef . smAnswers
 
--- | Make the answer seam fail.
 queueAnswerFailure :: Seams -> Text -> IO ()
 queueAnswerFailure seams e = writeIORef (smAnswerQueue seams) [Left e]
 
--- | Make the answer seam report "already resolved" (200 accepted:false).
 queueAnswerNotAccepted :: Seams -> IO ()
 queueAnswerNotAccepted seams = writeIORef (smAnswerQueue seams) [Right False]
 
--- | Queue the session ids the mint seam returns, in call order.
 queueMints :: Seams -> [Text] -> IO ()
 queueMints seams = writeIORef (smMintQueue seams) . map Right
 
--- | Make the mint seam fail.
 queueMintFailure :: Seams -> Text -> IO ()
 queueMintFailure seams e = writeIORef (smMintQueue seams) [Left e]
 
--- | Queue the WS clients the connect seam returns, in call order.
-
--- | Make the connect seam fail.
 queueConnectFailure :: Seams -> Text -> IO ()
 queueConnectFailure seams e = writeIORef (smWsQueue seams) [Left e]
 
--- | Make the send seam fail.
 queueSendFailure :: Seams -> Text -> IO ()
 queueSendFailure seams e = writeIORef (smSendQueue seams) [Left e]
 
--- | A recorded response entry for the given text (the bg reply).
 bgReplyJson :: Text -> A.Value
 bgReplyJson = entryJsonFor
 
@@ -544,10 +443,6 @@ spec = do
       getMints seams `shouldReturn` [A.object ["channel" .= ("signal" :: Text)]]
 
   describe "inbound attachments" $ do
-    -- Every test here drives the loop's own path (handleInboundWithSource),
-    -- with the transport-facing seams stubbed. The upload and settings routes
-    -- are stubbed through 'cccUploadAttachment' / 'cccGetAttachmentLimits'
-    -- below.
     let wireLimits = AttachmentLimitsWire
           { alwMaxFileMb = 20, alwMaxFilesPerMessage = 10, alwMaxUnsentMbPerSession = 200 }
         att n = ReceivedAttachment
@@ -555,14 +450,9 @@ spec = do
           , raContentType = Just "image/png", raSize = Nothing, raCaption = Nothing }
 
     it "hands the FETCHED bytes to the upload, unchanged and non-empty" $ do
-      -- Requirements 3 and 4 in one assertion. Classification happens in the
-      -- gateway from these bytes, so a correct fetch followed by an empty
-      -- upload would store a photo as a plain file and every other test here
-      -- would still pass. The bytes are the whole contract at this seam.
       ch <- mkMockChan
       fetchedBytes <- newIORef BS.empty
       uploadedBytes <- newIORef BS.empty
-      -- A real PNG signature plus a byte, so this is the image path's input.
       let payload = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x2A]
       withFetch ch (\_ _ -> writeIORef fetchedBytes payload >> pure (Right payload))
       mgr <- newManager defaultManagerSettings
@@ -647,7 +537,6 @@ spec = do
       handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
         watchState thinkingTabs key "+15551234567" (Just src)
         (map att ["a","b","c","d","e","f","g","h","i","j","k"]) "hi"
-      -- Nothing is fetched and no turn runs; the sender is told the limit.
       getFetches ch `shouldReturn` []
       readIORef sends `shouldReturn` 0
       sent <- map snd <$> getTargetedSends ch
@@ -680,11 +569,6 @@ spec = do
       sent `shouldSatisfy` any (T.isInfixOf "20 MB")
 
     it "names the CHANNEL's platform in a fetch refusal, not Signal" $ do
-      -- 'fetchFailedText' hardcoded "from Signal", so a Telegram user was
-      -- told a Signal server had refused their photo. Requirement 6 asks for
-      -- the channel to say so in the conversation; naming the wrong platform
-      -- is not that. Driven through the loop with a mock channel whose
-      -- platform name is its own, so this fails against the hardcoded text.
       ch <- mkMockChan
       withFetch ch (\_ _ -> pure (Left "getFile failed: invalid file_id"))
       mgr <- newManager defaultManagerSettings
@@ -704,7 +588,6 @@ spec = do
       handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
         watchState thinkingTabs key "555" (Just src) [att "photo"] "look"
       sent <- map snd <$> getTargetedSends ch
-      -- The mock's platform name is "mock" (the default: ccLabel).
       sent `shouldSatisfy` any (T.isInfixOf "from mock")
       sent `shouldSatisfy` not . any (T.isInfixOf "from Signal")
 
@@ -785,7 +668,6 @@ spec = do
       handleInboundWithSource cfg ch sessions wsConns pendingAsks bg tabTracker
         watchState thinkingTabs key "+15551234567" (Just src)
         [att "one", att "two"] "both"
-      -- One id, not two: the gateway refuses a duplicated id outright.
       readIORef sentIds `shouldReturn` ["att_same"]
       sent <- map snd <$> getTargetedSends ch
       sent `shouldSatisfy` any (T.isInfixOf "sent twice")
@@ -841,11 +723,6 @@ spec = do
   describe "loop streaming behavior (issue #198 follow-up)" $ do
 
     it "finalizes the pre-tool bubble when a tool call fires, so post-tool text starts a new message" $ do
-      -- Symptom 1: pre-tool text, tool line, and post-tool text were
-      -- landing in the same platform message. The loop must finalize
-      -- the pre-tool bubble (edit without cursor) when a tool-call
-      -- activity fires, then reset ssMsgId so the next entry-update
-      -- creates a NEW bubble below the tool line.
       chan <- mkMockChan
       let key = ConversationKey "signal" "conv1"
       mgr <- newManager defaultManagerSettings
@@ -862,11 +739,8 @@ spec = do
           fire t = handleServerEvent cfg chan key conns pendingAsks bg tabTracker watchState thinkingTabs sid
                     (SeEntryUpdate sid (streamingJsonFor t))
       fire "pre-tool text streams in here"
-      -- A tool call fires.
       handleServerEvent cfg chan key conns pendingAsks bg tabTracker watchState thinkingTabs sid (SeActivity sid (toolCallJson "SHELL_EXEC"))
-      -- Post-tool text streams in.
       handleServerEvent cfg chan key conns pendingAsks bg tabTracker watchState thinkingTabs sid (SeEntryUpdate sid (streamingJsonFor "post-tool text"))
-      -- The tool line was sent as its own platform message.
       sends <- getSends chan
       sends `shouldSatisfy` any (T.isInfixOf "SHELL_EXEC")
       -- The post-tool text must NOT be edited into the pre-tool bubble:
@@ -875,15 +749,9 @@ spec = do
       sendIds <- getSendIds chan
       sendIds `shouldSatisfy` any (T.isPrefixOf "post-tool text")
       edits <- getEdits chan
-      -- The finalize edit stripped the cursor: no edit content carries
-      -- the cursor character.
       edits `shouldSatisfy` not . any (T.isInfixOf "\x2589")
 
     it "ignores late entry-updates after the response entry finalizes the turn" $ do
-      -- Symptom 2: the final message kept streaming in (trailing edits)
-      -- because a late SeEntryUpdate could overwrite the finalized text
-      -- and re-add the cursor. After the entry finalize, late updates
-      -- must be ignored.
       chan <- mkMockChan
       let key = ConversationKey "signal" "conv1"
       mgr <- newManager defaultManagerSettings
@@ -899,29 +767,17 @@ spec = do
       let sid = mkSid "sess2"
           fire t = handleServerEvent cfg chan key conns pendingAsks bg tabTracker watchState thinkingTabs sid
                     (SeEntryUpdate sid (streamingJsonFor t))
-      -- Stream some text (creates the bubble), then the final recorded
-      -- entry arrives (finalize), then a LATE entry-update arrives.
       fire "partial text"
       handleServerEvent cfg chan key conns pendingAsks bg tabTracker watchState thinkingTabs sid
         (SeEntry sid (entryJsonFor "the complete final text"))
       editsAfterFinalize0 <- getEdits chan
-      -- A LATE update arrives with enough NEW codepoints to pass the
-      -- rate-limit gate (> 80 new) — the bug lets it overwrite the
-      -- finalized text and re-add the cursor. The fix must ignore it
-      -- regardless of rate-limit timing.
       fire (T.replicate 200 "z")
       editsAfterFinalize1 <- getEdits chan
-      -- The late update produced no additional edits — the finalized
-      -- text stands, without the cursor.
       editsAfterFinalize1 `shouldBe` editsAfterFinalize0
       lastEdit <- lastOrCrash <$> getEdits chan
       lastEdit `shouldBe` "the complete final text"
 
     it "resets all streaming state on idle, so the next turn starts a fresh bubble" $ do
-      -- Symptom 3: a stale prefix persisted into the next turn. The
-      -- idle activity must reset msgId, accumulated, lastEdit, and
-      -- lastLen — and the next turn's first entry-update must create a
-      -- NEW bubble rather than editing the old one.
       chan <- mkMockChan
       let key = ConversationKey "signal" "conv1"
       mgr <- newManager defaultManagerSettings
@@ -937,29 +793,17 @@ spec = do
       let sid = mkSid "sess3"
           fire t = handleServerEvent cfg chan key conns pendingAsks bg tabTracker watchState thinkingTabs sid
                     (SeEntryUpdate sid (streamingJsonFor t))
-      -- Turn 1: stream + go idle (finalize path).
       fire "turn one text"
       handleServerEvent cfg chan key conns pendingAsks bg tabTracker watchState thinkingTabs sid (SeActivity sid (statusJson "idle"))
-      -- Turn 2: fresh text must create a NEW bubble.
-      -- (Production sequence: the server broadcasts harness-status
-      -- "thinking" at turn start, which clears the finalized flag —
-      -- then entry-updates stream. The test mirrors that.)
       handleServerEvent cfg chan key conns pendingAsks bg tabTracker watchState thinkingTabs sid (SeActivity sid (statusJson "thinking"))
       sendIdsBefore <- getSendIds chan
       fire "turn two text"
       sendIdsAfter <- getSendIds chan
-      -- The new turn's text became a new sendWithId (new bubble), not
-      -- an edit of the old one.
       length sendIdsAfter `shouldBe` length sendIdsBefore + 1
       edits <- getEdits chan
-      -- And nothing edited the old bubble with turn-two text.
       edits `shouldSatisfy` not . any (T.isInfixOf "turn two text")
 
   describe "single-edited-bubble style (WU-2)" $ do
-    -- A turn whose first response carries text, then two tool calls, then
-    -- more text. The default style produces one message per segment plus one
-    -- per tool (the notification spam). The single-bubble style must create
-    -- exactly one message and edit it.
     let runTurn mkChan = do
           ch <- mkChan
           let key = ConversationKey "signal" "conv1"
@@ -976,16 +820,11 @@ spec = do
           let sid = mkSid "sess-b"
               fire = handleServerEvent cfg ch key conns pendingAsks bg
                        tabTracker watchState thinkingTabs sid
-          -- Turn start clears the finalized flag (production sequence).
           fire (SeActivity sid (statusJson "thinking"))
-          -- Segment 1 streams (throttled: one frame is enough to create).
           fire (SeEntryUpdate sid (streamingJsonFor "pre-tool text"))
-          -- The recorded entry for response 1 (exact text).
           fire (SeEntry sid (entryJsonFor "pre-tool text"))
-          -- Two tool calls.
           fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
           fire (SeActivity sid (toolCallJson "BIN_EXEC"))
-          -- Segment 2 streams, then its recorded entry.
           fire (SeEntryUpdate sid (streamingJsonFor "pre-tool text\n\npost-tool text"))
           fire (SeEntry sid (entryJsonFor "pre-tool text\n\npost-tool text"))
           fire (SeActivity sid (statusJson "idle"))
@@ -1000,16 +839,12 @@ spec = do
     it "keeps tool lines in the progress bubble and the answer in its own message" $ do
       ch <- runTurn mkBubbleChan
       let MockChan { mcEdits = eds, mcSendIds = ids } = case ch of BubbleChan c -> c
-      -- The bubble is the edited progress message: tool lines only.
       edits <- map snd . reverse <$> readIORef eds
       creates <- map fst . reverse <$> readIORef ids
-      -- The bubble's FINAL state is tool progress only. (Answer text may
-      -- preview in it transiently while the turn streams, then be stripped.)
       let finalBubble = lastOrCrash (creates <> edits)
       finalBubble `shouldSatisfy` T.isInfixOf "SHELL_EXEC"
       finalBubble `shouldSatisfy` T.isInfixOf "BIN_EXEC"
       finalBubble `shouldSatisfy` not . T.isInfixOf "post-tool text"
-      -- The answer is sent as its own (notifying) message.
       answer <- lastOrCrash <$> getSends (case ch of BubbleChan c -> c)
       answer `shouldBe` "pre-tool text\n\npost-tool text"
 
@@ -1037,9 +872,6 @@ spec = do
       length sends `shouldBe` 1
 
     it "delivers a single recorded answer with no preceding frame" $ do
-      -- The /bg connection never receives entry-update (it ignores them), so
-      -- the answer must survive with no streaming frame to preview it. It is
-      -- delivered at idle, as its own notifying message.
       ch <- mkBubbleChan
       let key = ConversationKey "signal" "conv1"
       mgr <- newManager defaultManagerSettings
@@ -1059,7 +891,6 @@ spec = do
       fire (SeEntry sid (entryJsonFor "bg reply text"))
       fire (SeActivity sid (statusJson "idle"))
       sends <- getSends (case ch of BubbleChan c -> c)
-      -- One delivery, as a real message.
       sends `shouldBe` ["bg reply text"]
 
     it "takes the bubble's body from the frame's turn text, falling back to its content" $ do
@@ -1090,18 +921,11 @@ spec = do
       fire (SeEntryUpdate sid (streamingJsonFor "first part second part"))
       fire (SeEntry sid (entryJsonFor "first part second part"))
       fire (SeActivity sid (statusJson "idle"))
-      -- Both segments survive into the delivered answer (they are separate
-      -- recorded responses, joined rather than overwriting one another).
       answer <- lastOrCrash <$> getSends (case ch of BubbleChan c -> c)
       answer `shouldSatisfy` T.isInfixOf "first part"
       answer `shouldSatisfy` T.isInfixOf "second part"
 
   describe "over-limit single-bubble turn (regression: final text was dropped)" $ do
-    -- Reported from a real Signal session: the bubble edited correctly as
-    -- tools ran, but when the turn finished the final message never arrived.
-    -- Cause: once the rendered body exceeded the platform's message limit,
-    -- updateBubble skipped the send/edit entirely and returned, so the text
-    -- was discarded and the turn then finalized.
     it "still delivers the text when the body exceeds the chunk limit" $ do
       inner <- mkMockChan
       let chan = BubbleChan inner
@@ -1124,18 +948,10 @@ spec = do
       fire (SeEntry sid (entryJsonFor bigText))
       fire (SeActivity sid (statusJson "idle"))
       sends <- getSends inner
-      -- The text reached the channel rather than being dropped.
       T.length (T.concat sends) `shouldSatisfy` (>= 3000)
-      -- ...exactly once, not once per event that hit the overflow branch.
       T.length (T.concat sends) `shouldSatisfy` (<= 3100)
 
   describe "failed bubble edit does not resend (WU-1)" $ do
-    -- A bubble holds tool progress only; the answer is delivered separately
-    -- ('finalizeSingleBubble' step 2). So when an edit fails - a 429 flood
-    -- control, a deleted message, a lost right - re-sending the body is pure
-    -- loss: it notifies, duplicates, and (because the new id used to be
-    -- discarded) repeats on EVERY later tool call. The policy is now: leave
-    -- the bubble alone; the next event re-renders the whole body.
     let setup = do
           inner <- mkMockChan
           mgr <- newManager defaultManagerSettings
@@ -1154,9 +970,6 @@ spec = do
                        pendingAsks bg tabTracker watchState thinkingTabs sid
           pure (inner, fire, sid)
 
-        -- The same harness with the edit gate permanently open, so a test can
-        -- assert per-event edit CONTENT without the rate limiter coalescing
-        -- events. Use this only where the gate is not the subject.
         setupNoGate = do
           inner <- mkMockChan
           mgr <- newManager defaultManagerSettings
@@ -1182,7 +995,6 @@ spec = do
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
       fire (SeActivity sid (toolCallJson "BIN_EXEC"))
       created <- reverse <$> readIORef (mcSendIds inner)
-      -- Exactly one create (the bubble) and NO fallback sends.
       length created `shouldBe` 1
 
     it "still delivers the answer after a failed edit" $ do
@@ -1193,16 +1005,13 @@ spec = do
       fire (SeEntry sid (entryJsonFor "the answer"))
       fire (SeActivity sid (statusJson "idle"))
       sends <- getSends inner
-      -- The answer is its own message, unaffected by the edit outcome.
       sends `shouldSatisfy` elem "the answer"
-      -- ...and it is delivered exactly once.
       length (filter (== "the answer") sends) `shouldBe` 1
 
     it "re-renders the whole body on the next successful edit" $ do
       (inner, fire, sid) <- setupNoGate
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
-      -- Fail one edit, then let the next one succeed.
       writeIORef (mcEditFails inner) True
       fire (SeActivity sid (toolCallJson "BIN_EXEC"))
       writeIORef (mcEditFails inner) False
@@ -1211,8 +1020,6 @@ spec = do
       let lastEdit = case reverse edits of
                        (x:_) -> Just x
                        []    -> Nothing
-      -- The recovered edit carries ALL three tool lines, not just the newest,
-      -- so a failed edit loses no progress.
       case lastEdit of
         Nothing -> expectationFailure "expected a successful edit after recovery"
         Just (_, body) -> do
@@ -1221,11 +1028,6 @@ spec = do
           body `shouldSatisfy` T.isInfixOf "PROCESS_MANAGE"
 
   describe "single-bubble edit gate (WU-3)" $ do
-    -- Telegram allows roughly 20 messages/minute per group and about one per
-    -- second per chat. Before this gate the PsSingleBubble frame path edited on
-    -- EVERY gateway frame, and the tool path on every tool call - on a fast
-    -- model that is 100+ edits/minute. Both sources now share ONE bucket, so a
-    -- turn cannot exceed one edit per interval by alternating between them.
     let setup = do
           inner <- mkMockChan
           mgr <- newManager defaultManagerSettings
@@ -1262,9 +1064,6 @@ spec = do
       n `shouldSatisfy` (<= 1)
 
     it "loses no tool line by coalescing" $ do
-      -- Coalescing suppresses intermediate REDRAWS, never content: the body is
-      -- re-rendered from the whole splice list, and the idle close is
-      -- deliberately UNGATED, so the final bubble carries every line.
       (inner, fire, sid, _) <- setup
       fire (SeActivity sid (statusJson "thinking"))
       mapM_ (\n -> fire (SeActivity sid (toolCallJson ("TOOL" <> T.pack (show n)))))
@@ -1292,9 +1091,6 @@ spec = do
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
       before <- editCount inner
-      -- Interleave both sources inside one interval. With two INDEPENDENT
-      -- buckets each source would get its own edit (>=2 more); with ONE shared
-      -- bucket at most one edit total is possible.
       fire (SeEntryUpdate sid (streamingJsonFor "some text"))
       fire (SeActivity sid (toolCallJson "BIN_EXEC"))
       fire (SeEntryUpdate sid (streamingJsonFor "some more text"))
@@ -1302,10 +1098,6 @@ spec = do
       after `shouldSatisfy` (<= before + 1)
 
     it "is not blocked by the previous turn's timestamp" $ do
-      -- 'resetStreamingState' clears the bucket at turn end, so the next turn's
-      -- bubble is created and edited straight away instead of waiting out the
-      -- previous turn's interval. (A fresh turn's first tool call CREATES, so
-      -- the observable is the create count plus an immediate edit.)
       (inner, fire, sid, _) <- setup
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
@@ -1315,12 +1107,9 @@ spec = do
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "BIN_EXEC"))
       createsAfter <- length <$> readIORef (mcSendIds inner)
-      -- A new bubble was created immediately (no stale interval blocked it).
       createsAfter `shouldBe` createsBefore + 1
 
     it "does not advance the bucket when an edit fails" $ do
-      -- A failed edit must retry on the next event rather than being
-      -- suppressed for another interval.
       (inner, fire, sid, _) <- setup
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
@@ -1328,17 +1117,11 @@ spec = do
       fire (SeActivity sid (toolCallJson "BIN_EXEC"))
       writeIORef (mcEditFails inner) False
       before <- editCount inner
-      -- The failed edit did not open an interval, so the very next event -
-      -- still inside the window - edits immediately and recovers the content.
-      -- (Had the failure advanced the bucket, this would be suppressed and the
-      -- bubble would stay stale for another interval.)
       fire (SeActivity sid (toolCallJson "PROCESS_MANAGE"))
       after <- editCount inner
       after `shouldBe` before + 1
 
     it "keeps a StopMaxTokens continuation whole under the gate" $ do
-      -- A second recorded response entry (a continuation) must survive the
-      -- gate: coalescing affects redraws, never delivered text.
       (inner, fire, sid, _) <- setup
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
@@ -1351,9 +1134,6 @@ spec = do
       answer `shouldSatisfy` T.isInfixOf "second part"
 
     it "delivers a /bg reply that never saw a frame, under the gate" $ do
-      -- A background connection receives no entry-updates at all, so the
-      -- bucket is never opened by a frame; the recorded entry must still reach
-      -- the human exactly once.
       (inner, fire, sid, _) <- setup
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeEntry sid (entryJsonFor "bg reply text"))
@@ -1361,20 +1141,14 @@ spec = do
       getSends inner `shouldReturn` ["bg reply text"]
 
     it "does not gate the watch notification (it is a send, not an edit)" $ do
-      -- /watch notifies through ccSend, so the edit gate cannot suppress it.
       (inner, fire, sid, _) <- setup
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
       fire (SeActivity sid (statusJson "idle"))
-      -- The tools-only close notice is a send and still arrives.
       sends <- getSends inner
       length sends `shouldBe` 1
 
   describe "ASK_HUMAN must notify (WU-4)" $ do
-    -- The operator named this explicitly: a message that needs user input must
-    -- generate a notification. The silent-create seam added for progress
-    -- bubbles is exactly the kind of thing that could silently capture an ask,
-    -- so this is a regression guard rather than a restatement.
     let setup mkChan = do
           ch <- mkChan
           mgr <- newManager defaultManagerSettings
@@ -1410,16 +1184,11 @@ spec = do
       fire (SeAsk sid optionsAsk)
       let MockChan { mcWithOpts = wo, mcSilentSends = silent } =
             case ch of BubbleChan c -> c
-      -- It went through the inline-keyboard path (a real sendMessage)...
       opts <- readIORef wo
       length opts `shouldBe` 1
-      -- ...and NOT through the silent progress path.
       readIORef silent `shouldReturn` []
 
     it "falls back to a NOTIFYING send when the keyboard send fails" $ do
-      -- The fallback fires when ccSendWithOptions returns Nothing. It must be
-      -- an ordinary send: a silent fallback would leave a pending question
-      -- with no notification.
       inner <- mkMockChan
       let chan = NoKeyboardChan inner
       mgr <- newManager defaultManagerSettings
@@ -1439,7 +1208,6 @@ spec = do
       fire (SeAsk sid optionsAsk)
       sends <- getSends inner
       length sends `shouldBe` 1
-      -- The fallback body carries the question and the numbered options.
       sends `shouldSatisfy` any (T.isInfixOf "Which branch?")
       readIORef (mcSilentSends inner) `shouldReturn` []
 
@@ -1454,23 +1222,16 @@ spec = do
       readIORef silent `shouldReturn` []
 
     it "never uses the silent path for an ask, even mid-turn" $ do
-      -- Sequence a tool call (which opens a silent bubble) then an ask, so a
-      -- careless implementation that reuses the bubble's send for asks is
-      -- caught.
       (ch, fire, sid) <- setup mkBubbleChan
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
       fire (SeAsk sid optionsAsk)
       let MockChan { mcSilentSends = silent } = case ch of BubbleChan c -> c
-      -- Exactly one silent send: the bubble. The ask did not add another.
       silentBodies <- readIORef silent
       length silentBodies `shouldBe` 1
       silentBodies `shouldSatisfy` all (T.isInfixOf "SHELL_EXEC")
 
   describe "Telegram-style turn shapes (WU-2)" $ do
-    -- The operator's requirement in one place: a tool turn must notify exactly
-    -- ONCE (the answer); a tools-only turn must also notify exactly once; a
-    -- plain Q&A turn notifies once with no bubble.
     let setup = do
           inner <- mkMockChan
           mgr <- newManager defaultManagerSettings
@@ -1494,9 +1255,7 @@ spec = do
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
       silent <- readIORef (mcSilentSends inner)
-      -- The bubble's create went through the silent path...
       silent `shouldSatisfy` (not . null)
-      -- ...so nothing notifying was sent yet.
       getSends inner `shouldReturn` []
 
     it "notifies exactly once for a tool turn (the answer)" $ do
@@ -1506,26 +1265,18 @@ spec = do
       fire (SeEntry sid (entryJsonFor "the answer"))
       fire (SeActivity sid (statusJson "idle"))
       sends <- getSends inner
-      -- Exactly one notifying send, and it carries the answer.
       sends `shouldBe` ["the answer"]
 
     it "still notifies exactly once for a tools-only turn" $ do
-      -- The bubble is silent and edits are silent, so without a close notice
-      -- this turn would notify ZERO times - breaking the rule that the last
-      -- message before idle notifies.
       (inner, fire, sid) <- setup
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
       fire (SeActivity sid (statusJson "idle"))
       sends <- getSends inner
       length sends `shouldBe` 1
-      -- ...and it is a close notice, not an answer.
       sends `shouldSatisfy` not . any (T.isInfixOf "SHELL_EXEC")
 
     it "does not repeat the close notice on a duplicate idle" $ do
-      -- Idle can arrive more than once (a withheld idle for background
-      -- children, then the real one). ssFinalized must stop a second close
-      -- notice, or the operator gets the same ping twice.
       (inner, fire, sid) <- setup
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
@@ -1542,7 +1293,6 @@ spec = do
       fire (SeActivity sid (statusJson "idle"))
       sends <- getSends inner
       sends `shouldBe` ["the answer"]
-      -- No bubble was created, so the silent path was never used.
       silent <- readIORef (mcSilentSends inner)
       silent `shouldBe` []
 
@@ -1555,7 +1305,6 @@ spec = do
 
     it "falls back to a notifying create when the silent send fails" $ do
       inner <- mkMockChan
-      -- A channel whose silent send fails but whose normal send works.
       let chan = NoSilentChan inner
       mgr <- newManager defaultManagerSettings
       let cfg = defaultChatChannelConfig mgr defaultGatewayConfig
@@ -1573,38 +1322,26 @@ spec = do
                    tabTracker watchState thinkingTabs sid
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
-      -- Progress was not lost: a notifying create happened instead.
       created <- readIORef (mcSendIds inner)
       length created `shouldBe` 1
 
     it "closes an over-limit bubble with a deliberate line, not a frozen prefix" $ do
-      -- An abandoned bubble used to keep a truncated prefix AND a streaming
-      -- cursor on screen, which reads as "still working" forever. It now gets
-      -- one short closing edit; the full text arrives via the chunked send.
-      --
-      -- The limit applies to the BUBBLE BODY (tool progress), not the answer,
-      -- so the body must itself exceed ccChunkLimit - many tool calls, each
-      -- contributing a line.
       (inner, fire, sid) <- setup
       fire (SeActivity sid (statusJson "thinking"))
-      -- A tool call first: under PsSingleBubble it is the only bubble creator.
       mapM_ (\_ -> fire (SeActivity sid (toolCallJson "SHELL_EXEC"))) [1 .. 120 :: Int]
       fire (SeEntry sid (entryJsonFor "the answer"))
       fire (SeActivity sid (statusJson "idle"))
       edits <- reverse <$> readIORef (mcEdits inner)
       let bodies = map snd edits
-      -- The last edit is the over-limit closing line.
       case reverse bodies of
         (lastBody:_) -> do
           lastBody `shouldBe` "turn finished - answer below"
           lastBody `shouldSatisfy` not . T.isInfixOf "\x2589"
         [] -> expectationFailure "expected a closing edit for the over-limit bubble"
-      -- The answer still reached the channel.
       sends <- getSends inner
       sends `shouldBe` ["the answer"]
 
     it "does not apply the over-limit close to a plain Q&A turn" $ do
-      -- No bubble exists, so the close is a no-op and the answer is unchanged.
       (inner, fire, sid) <- setup
       fire (SeActivity sid (statusJson "thinking"))
       fire (SeEntry sid (entryJsonFor "short answer"))
@@ -1614,9 +1351,6 @@ spec = do
 
 
   describe "final answer is a NEW message (so it notifies)" $ do
-    -- A Signal edit does not notify, so a final answer edited into the
-    -- progress bubble arrives silently. The answer must be its own message;
-    -- the bubble carries progress (tool lines) only.
     let mkCfg = do
           mgr <- newManager defaultManagerSettings
           pure (defaultChatChannelConfig mgr defaultGatewayConfig)
@@ -1644,7 +1378,6 @@ spec = do
       fire (SeEntry sid (entryJsonFor "the answer"))
       fire (SeActivity sid (statusJson "idle"))
       got <- getSends inner
-      -- Exactly one message, carrying the answer, and no bubble was created.
       got `shouldBe` ["the answer"]
       bubbleIds <- map snd . reverse <$> readIORef (mcSendIds inner)
       bubbleIds `shouldBe` []
@@ -1667,11 +1400,9 @@ spec = do
       fire (SeActivity sid (toolCallJson "SHELL_EXEC"))
       fire (SeEntry sid (entryJsonFor "let me look\n\nthe final answer"))
       fire (SeActivity sid (statusJson "idle"))
-      -- The tool line is in the bubble (a new-message create)...
       created <- map fst . reverse <$> readIORef (mcSendIds inner)
       created `shouldSatisfy` any (T.isInfixOf "SHELL_EXEC")
       created `shouldSatisfy` not . any (T.isInfixOf "the final answer")
-      -- ...and the answer is delivered as its own notifying message.
       sent <- getSends inner
       sent `shouldSatisfy` any (T.isInfixOf "the final answer")
 
@@ -1791,13 +1522,10 @@ spec = do
             , "payload" .= A.object ["sessionNotice" .= t, "messages" .= ([] :: [A.Value])]
             ]
           outcomes = latestTurnOutcome
-      -- declined: notice only, old reply excluded
       (\(ns, r, f, _) -> (ns, r, f)) (outcomes [userReq "old", reply "old answer", userReq "new", notice "declined"])
         `shouldBe` (["declined"], Nothing, Nothing)
-      -- approved: notice + new reply
       (\(ns, r, f, _) -> (ns, r, f)) (outcomes [userReq "new", notice "approved", reply "new answer"])
         `shouldBe` (["approved"], Just "new answer", Nothing)
-      -- later normal turn: old notice ignored, new reply shown
       (\(ns, r, f, _) -> (ns, r, f)) (outcomes [userReq "t1", notice "old notice", reply "old answer", userReq "t2", reply "later answer"])
         `shouldBe` ([], Just "later answer", Nothing)
 
@@ -2032,8 +1760,6 @@ spec = do
         `shouldBe` "Which?\n\n1) yes \8212 proceed\n2) no\n\nReply with a number or type your own answer."
 
     it "adds a reply hint when there are no options" $ do
-      -- An open-ended ask previously arrived as a bare question, giving the
-      -- human no signal that a answer was expected.
       formatQuestionWithOptions "Hello?" [] `shouldBe` "Hello?\n\nReply with your answer."
 
   describe "handleAsk rendering (WU-4)" $ do
@@ -2134,9 +1860,6 @@ spec = do
       sends `shouldSatisfy` not . any ("focus" `T.isInfixOf`)
 
     it "does send 'focus failed' when processing /N without payload (ChatFocus)" $ do
-      -- Sanity check: bare /N (ChatFocus) still produces a focus-related
-      -- message (it fails because no gateway is running, but the
-      -- "focus failed" message proves handleFocus was called).
       chan <- mkMockChan
       mgr <- newManager defaultManagerSettings
       let cfg = defaultChatChannelConfig mgr defaultGatewayConfig
@@ -2285,20 +2008,13 @@ spec = do
       watchOn2 `shouldBe` False
 
     it "persist calls are serialized — no stale-snapshot overwrite race" $ do
-      -- A save function that tracks concurrent executions. Without a
-      -- mutation+persist lock, two concurrent toggleWatch calls can have
-      -- overlapping save invocations, and a stale snapshot (taken before
-      -- the other thread's mutation) can overwrite the newer on-disk
-      -- state — the "watch flag spontaneously changes from on to off"
-      -- bug. With the lock, saves are serialized and each save reflects
-      -- the latest in-memory state.
       activeSaves   <- newIORef (0 :: Int)
       maxConcurrent <- newIORef (0 :: Int)
       savedMaps     <- newIORef ([] :: [Map ConversationKey Bool])
       let saveFn m = do
             cur <- atomicModifyIORef' activeSaves (\n -> (n + 1, n + 1))
             atomicModifyIORef' maxConcurrent (\m' -> (max m' cur, ()))
-            threadDelay 10000  -- 10 ms — widen the race window
+            threadDelay 10000
             modifyIORef' savedMaps (m :)
             atomicModifyIORef' activeSaves (\n -> (n - 1, ()))
       watchState <- newPersistingWatchState saveFn
@@ -2310,7 +2026,7 @@ spec = do
           _ <- wait a2
           pure ()
       maxC <- readIORef maxConcurrent
-      maxC `shouldBe` 1  -- saves never overlap
+      maxC `shouldBe` 1
       saves <- readIORef savedMaps
       case saves of
         (m:_) -> Map.size m `shouldBe` 2
@@ -2342,11 +2058,6 @@ spec = do
       sends `shouldSatisfy` any (T.isInfixOf "finished thinking")
 
     it "watched session that ASKS posts a needs-input notification with the question" $ do
-      -- A watched tab blocked on ASK_HUMAN broadcasts an all-subscriber
-      -- harness-status idle (wrapCapsForAskStatus fires it before blocking),
-      -- which is indistinguishable from a finished turn by the event alone.
-      -- The loop must consult the session's pending questions and say
-      -- "needs your input", with the question, instead of "finished".
       chan <- mkMockChan
       seams <- mkSeams
       let key = ConversationKey "signal" "conv1"
@@ -2374,7 +2085,6 @@ spec = do
       sends `shouldSatisfy` any (T.isInfixOf "needs your input")
       sends `shouldSatisfy` any (T.isInfixOf "Which branch?")
       sends `shouldSatisfy` not . any (T.isInfixOf "finished thinking")
-      -- The question is registered so a plain-text reply can answer it.
       asks <- pendingAsksFor pendingAsks
       case Map.lookup otherSid asks of
         Just (a : _) -> paAskId a `shouldBe` "q-1"
@@ -2412,10 +2122,6 @@ spec = do
         (SeActivity otherSid (statusJson "thinking"))
       fireIdle
       sends <- getSends chan
-      -- The question is announced once; the second idle sees it already
-      -- registered and stays silent rather than also emitting "finished
-      -- thinking". (The /watch confirmation is dropped: it now mentions
-      -- "needs your input" too.)
       let notices = filter (T.isInfixOf "Which branch?") sends
       length notices `shouldBe` 1
       length (filter (T.isInfixOf "finished thinking") sends) `shouldBe` 0
@@ -2445,7 +2151,6 @@ spec = do
       fire (SeActivity otherSid (statusJson "thinking"))
       fire (SeActivity otherSid (statusJson "idle"))
       _ <- getSends chan
-      -- A plain reply is consumed as the answer for the watched session.
       handleInbound cfg chan sessions wsConns pendingAsks bg tabTracker
         watchState thinkingTabs key "main"
       answers <- getAnswers seams
@@ -2543,11 +2248,6 @@ spec = do
       sends `shouldSatisfy` not . any (T.isInfixOf "finished thinking")
 
     it "SeLists seeds thinking tabs from snapshot — idle after lists notifies" $ do
-      -- The core fix: when a SeLists event arrives (e.g. on WS connect),
-      -- the thinkingSessionIds from the snapshot seed the ThinkingTabs
-      -- set. This means tabs that were already thinking BEFORE the WS
-      -- connection was established will still trigger a notification when
-      -- they finish (idle event arrives, wasThinking is true).
       chan <- mkMockChan
       let key = ConversationKey "signal" "conv1"
       mgr <- newManager defaultManagerSettings
@@ -2567,13 +2267,9 @@ spec = do
             ]
       handleWatchToggle chan watchState key "/watch on"
       _ <- getSends chan
-      -- Simulate the SeLists event arriving on WS connect (no prior
-      -- thinking event was received — the turn started before WS connect).
       handleServerEvent cfg chan key conns pendingAsks bg tabTracker
         watchState thinkingTabs focusedSid
         (SeLists listsVal)
-      -- Now the idle event arrives — should notify because the thinking
-      -- set was seeded from the lists snapshot.
       handleServerEvent cfg chan key conns pendingAsks bg tabTracker
         watchState thinkingTabs focusedSid
         (SeActivity otherSid (statusJson "idle"))
@@ -2610,14 +2306,6 @@ spec = do
       sends `shouldSatisfy` not . any (T.isInfixOf "finished thinking")
 
     it "stale callback (after re-target) does not send a partial reply fragment" $ do
-      -- When the user changes focus while a tab is finishing, the old WS
-      -- callback (bound to the old focusedSid) may still process one more
-      -- event before its reader loop exits. Without the staleness guard,
-      -- the old callback would find the old streaming state (still in
-      -- wsConns) and send the accumulated text — a partial reply fragment
-      -- that arrives BEFORE the watch notification from the new callback.
-      -- With the guard, the old callback checks wsConns and sees its
-      -- focusedSid no longer matches the boundSid, so it ignores the event.
       chan <- mkMockChan
       let key = ConversationKey "signal" "conv1"
       mgr <- newManager defaultManagerSettings
@@ -2633,29 +2321,18 @@ spec = do
           sidB = mkSid "sess-b"
       handleWatchToggle chan watchState key "/watch on"
       _ <- getSends chan
-      -- Session A starts thinking — old callback (focusedSid = sidA)
-      -- processes it via the focused path.
       handleServerEvent cfg chan key conns pendingAsks bg tabTracker
         watchState thinkingTabs sidA
         (SeActivity sidA (statusJson "thinking"))
-      -- Text accumulates for session A.
       handleServerEvent cfg chan key conns pendingAsks bg tabTracker
         watchState thinkingTabs sidA
         (SeEntryUpdate sidA (streamingJsonFor "partial reply text"))
-      -- Simulate re-target: replace the wsConns entry with session B.
       ssB <- newStreamingState
       atomically $ modifyTVar' conns (Map.insert key (sidB, stubWs, ssB))
-      -- The old callback (focusedSid = sidA) receives the idle event.
-      -- Without the staleness guard, withStreamingState would find ssB
-      -- (the new streaming state, which is empty) and send nothing —
-      -- but if the old entry hadn't been replaced yet, it would find ssA
-      -- and send "partial reply text" as a fragment. The guard ensures
-      -- the old callback ignores the event entirely.
       handleServerEvent cfg chan key conns pendingAsks bg tabTracker
         watchState thinkingTabs sidA
         (SeActivity sidA (statusJson "idle"))
       sendsAfterStale <- getSends chan
-      -- No partial reply fragment was sent by the stale callback.
       sendsAfterStale `shouldSatisfy`
         not . any (T.isInfixOf "partial reply text")
 
@@ -2700,9 +2377,6 @@ spec = do
       handleInbound cfg chan sessions wsConns pendingAsks bg tabTracker
         watchState thinkingTabs bgKey "/bg -h"
       sends <- getSends chan
-      -- The help text is distinguishable from the usage line: it explains
-      -- the headless contract (the usage line alone would satisfy a
-      -- "/bg <prompt>" infix assertion).
       T.concat sends `shouldSatisfy` T.isInfixOf "The background session is created headless"
       getMints seams `shouldReturn` []
       getSendCalls seams `shouldReturn` []
@@ -2746,21 +2420,15 @@ spec = do
       let cfg = stubCfg mgr seams
       handleInbound cfg chan sessions wsConns pendingAsks bg tabTracker
         watchState thinkingTabs bgKey "/bg hi"
-      -- The mint body asks for a headless session.
       getMints seams `shouldReturn` [A.object ["headless" .= A.Bool True]]
-      -- The prompt went to the NEW session, never the conversation's.
       getSendCalls seams `shouldReturn` [(bgSid1, "hi")]
-      -- The conversation's focused session is unchanged and its client
-      -- received no FocusOp.
       mConvSid <- sessionLookup sessions bgKey
       mConvSid `shouldBe` Just convSid
       getFocused convRec `shouldReturn` []
-      -- The bg connection was focused on the bg session.
       recs <- getRecorders seams
       case recs of
         (bgRec : _) -> getFocused bgRec `shouldReturn` [bgSid1]
         []          -> expectationFailure "expected a bg WS connection"
-      -- The bg session is tracked, and the confirmation was posted.
       sids <- map bgSid <$> bgSessionsFor bg bgKey
       sids `shouldBe` [bgSid1]
       getSends chan `shouldReturn` ["bg session bgsid-1 started"]
@@ -2891,11 +2559,6 @@ spec = do
                                 , "thinkingSessionIds" .= ([] :: [Text]) ]))
           cb (SeEntry (mkSid "some-other-session") (bgReplyJson "not my reply"))
         [] -> expectationFailure "expected a bg WS callback"
-      -- Nothing but the /bg confirmation was posted: no streamed delta, no
-      -- list handling, no reply for a foreign session. getAllSent covers
-      -- ccSendWithId (which the streaming/finalize path uses), so a
-      -- regression that routed any of these events into the streaming
-      -- handlers is observable here.
       sent <- getAllSent chan
       sent `shouldBe` ["bg session bgsid-1 started"]
       getWithOptions chan `shouldReturn` []
@@ -2956,9 +2619,6 @@ spec = do
       sends `shouldSatisfy` any (T.isInfixOf "SHELL_EXEC")
 
     it "registers a bg ask that offers options, and one that offers none" $ do
-      -- Option-less asks (open-ended ASK_HUMAN, or the confirmation gate's
-      -- bare prompt) must be registered too, so a text answer can resolve
-      -- and dequeue them instead of letting them leak.
       chan <- mkMockChan
       mgr <- newManager defaultManagerSettings
       seams <- mkSeams
@@ -2989,15 +2649,11 @@ spec = do
             , "options" .= ([] :: [A.Value])
             ]))
         _ -> expectationFailure "expected two bg WS callbacks"
-      -- The option-ful ask rendered as an inline keyboard.
       opts <- getWithOptions chan
       map snd opts `shouldBe` [["red"]]
-      -- Both asks are pending, keyed by their own (bg) session.
       asks <- pendingAsksFor pendingAsks
       (length <$> Map.lookup bgSid1 asks) `shouldBe` Just 1
       (length <$> Map.lookup bgSid2 asks) `shouldBe` Just 1
-      -- The option-less one rendered as plain question text (no keyboard),
-      -- yet is still registered (that is the fix).
       sends <- getSends chan
       sends `shouldSatisfy` any (T.isInfixOf "Type something")
 
@@ -3094,7 +2750,6 @@ spec = do
       handleInbound cfg chan sessions wsConns pendingAsks bg tabTracker
         watchState thinkingTabs bgKey "/bg hi"
       getSends chan `shouldReturn` ["bg session failed: ws refused"]
-      -- The prompt was never delivered and nothing is tracked.
       getSendCalls seams `shouldReturn` []
       sids <- map bgSid <$> bgSessionsFor bg bgKey
       sids `shouldBe` []
@@ -3200,8 +2855,6 @@ spec = do
       fire bgSid1 (SeActivity bgSid1 (statusJson "idle"))
       sends <- getSends chan
       sends `shouldSatisfy` not . any (T.isInfixOf "finished thinking")
-      -- Sanity check: a non-bg session still notifies, so the exclusion
-      -- above is not vacuous.
       let otherSid = mkSid "another-tab"
       fire otherSid (SeActivity otherSid (statusJson "thinking"))
       fire otherSid (SeActivity otherSid (statusJson "idle"))
@@ -3236,25 +2889,18 @@ spec = do
               ]
           ]))
         [] -> expectationFailure "expected a bg WS callback"
-      -- "2" selects the second option's label.
       run "2"
       answers <- getAnswers seams
       answers `shouldBe`
         [(bgSid1, "aaaaaaaa-0000-0000-0000-000000000000", "green")]
       sent <- getSends chan
       sent `shouldSatisfy` any (T.isInfixOf "✓ green")
-      -- The answer was consumed: it never became a turn on the focused
-      -- session.
       getSendCalls seams `shouldReturn` [(bgSid1, "hi")]
-      -- ...and the ask was dequeued, so the NEXT plain message routes
-      -- normally again.
       run "hello"
       calls <- getSendCalls seams
       calls `shouldBe` [(bgSid1, "hi"), (convSid, "hello")]
 
     it "answers a bg ask with a non-numeric plain-text reply verbatim" $ do
-      -- This covers the confirmation gate (@AskPrompt prompt []@): its
-      -- reply is parsed server-side (y/yes → once, else rejected).
       chan <- mkMockChan
       mgr <- newManager defaultManagerSettings
       seams <- mkSeams
@@ -3282,7 +2928,6 @@ spec = do
       run "y"
       answers <- getAnswers seams
       answers `shouldBe` [(bgSid1, "bbbbbbbb-0000-0000-0000-000000000000", "y")]
-      -- Not routed to the focused session.
       getSendCalls seams `shouldReturn` [(bgSid1, "hi")]
 
     it "answers the oldest pending bg ask first" $ do
@@ -3306,10 +2951,6 @@ spec = do
       cbs <- getCallbacks seams
       case cbs of
         (cb1 : cb2 : _) -> do
-          -- The NEWER session (bgSid2) asks first, then the older session
-          -- (bgSid1) asks. The globally oldest ask is therefore the newer
-          -- session's one: answering must follow arrival order, not session
-          -- creation order.
           cb2 (SeAsk bgSid2 (A.object
             [ "id" .= ("bbbbbbbb-0000-0000-0000-000000000000" :: Text)
             , "question" .= ("newer-session ask" :: Text)
@@ -3325,7 +2966,6 @@ spec = do
       answers <- getAnswers seams
       answers `shouldBe`
         [(bgSid2, "bbbbbbbb-0000-0000-0000-000000000000", "y")]
-      -- Repeating the answer now answers the remaining (later-arrived) ask.
       run "y"
       answers' <- getAnswers seams
       answers' `shouldBe`
@@ -3366,7 +3006,6 @@ spec = do
         [] -> expectationFailure "expected a bg WS callback"
       run "y"
       answers <- getAnswers seams
-      -- handleAsk prepends, so the oldest ask is the list tail.
       answers `shouldBe` [(bgSid1, "11111111-0000-0000-0000-000000000000", "y")]
 
     it "does not claim success when the question was already resolved" $ do
@@ -3399,7 +3038,6 @@ spec = do
       sent <- getSends chan
       sent `shouldSatisfy` any (T.isInfixOf "already resolved")
       sent `shouldSatisfy` not . any (T.isInfixOf "✓")
-      -- The ask is resolved, so it is dequeued either way.
       asks <- pendingAsksFor pendingAsks
       Map.member bgSid1 asks `shouldBe` False
 
@@ -3463,10 +3101,8 @@ spec = do
       run "y"
       sent <- getSends chan
       sent `shouldSatisfy` any (T.isInfixOf "answer failed: HTTP 500")
-      -- The failed answer is still pending, so the user can retry.
       asks <- pendingAsksFor pendingAsks
       (length <$> Map.lookup bgSid1 asks) `shouldBe` Just 1
-      -- ...and the message was not routed to the focused session instead.
       getSendCalls seams `shouldReturn` [(bgSid1, "hi")]
 
     it "routes the message as a turn when the ask was already resolved" $ do
@@ -3503,20 +3139,13 @@ spec = do
         [] -> expectationFailure "expected a bg WS callback"
       run "my answer"
       sent <- getSends chan
-      -- The operator is told their answer was not accepted...
       sent `shouldSatisfy` any (T.isInfixOf "already resolved")
-      -- ...and the stale ask is dequeued, so the state clears.
       asks <- pendingAsksFor pendingAsks
       Map.member bgSid1 asks `shouldBe` False
-      -- The text is not lost: it reaches the conversation's own session as
-      -- a normal turn, which is the only way out of the stuck state.
       sends <- getSendCalls seams
       sends `shouldBe` [(bgSid1, "hi"), (convSid, "my answer")]
 
     it "a second message after a stale ask is routed normally, not swallowed" $ do
-      -- The operator's report: the stale-ask reply happened TWICE. After the
-      -- first, the ask is dequeued, so the next message must be an ordinary
-      -- turn rather than another "already resolved".
       chan <- mkMockChan
       mgr <- newManager defaultManagerSettings
       seams <- mkSeams
@@ -3545,16 +3174,9 @@ spec = do
       run "first"
       run "second"
       sends <- getSendCalls seams
-      -- "first" answers the (stale) ask; "second" is an ordinary turn on the
-      -- conversation's own session. Neither is lost.
       sends `shouldBe` [(bgSid1, "hi"), (convSid, "first"), (convSid, "second")]
 
     it "keeps a stale bg ask answerable across /new" $ do
-      -- /new does not touch the pending-ask store: asks belong to their own
-      -- sessions, and a bg session's ask survives the conversation being
-      -- re-pointed at a fresh session. This pins that /new is NOT the way
-      -- out of a stale-ask state (removing the bg session, or restarting the
-      -- channel, is -- the store is in-memory only).
       chan <- mkMockChan
       mgr <- newManager defaultManagerSettings
       seams <- mkSeams
@@ -3582,12 +3204,8 @@ spec = do
           ]))
         [] -> expectationFailure "expected a bg WS callback"
       run "/new"
-      -- The bg ask is still registered after /new...
       asksAfterNew <- pendingAsksFor pendingAsks
       Map.member bgSid1 asksAfterNew `shouldBe` True
-      -- ...so the next message is still captured by it, not by the new
-      -- session. The text is not lost (it routes onward), but the operator
-      -- has not escaped: /new is not the fix.
       run "hello"
       sent <- getSends chan
       sent `shouldSatisfy` any (T.isInfixOf "already resolved")
@@ -3627,7 +3245,6 @@ spec = do
       run "allow once"
       sent <- getSends chan
       sent `shouldSatisfy` any (T.isInfixOf "already resolved")
-      -- The stale gate is dequeued and the text is not lost.
       asks <- pendingAsksFor pendingAsks
       Map.member bgSid1 asks `shouldBe` False
       sends <- getSendCalls seams
@@ -3664,7 +3281,6 @@ spec = do
       run "/new"
       run "/bg another prompt"
       getAnswers seams `shouldReturn` []
-      -- The ask is still pending.
       asks <- pendingAsksFor pendingAsks
       (length <$> Map.lookup bgSid1 asks) `shouldBe` Just 1
 
@@ -3698,7 +3314,6 @@ spec = do
       handleCallback cfg chan sessions pendingAsks bg otherKey
         (mkSourceFor "conv-other") "dddddddd:0"
       getAnswers seams `shouldReturn` []
-      -- A tap in the owning conversation resolves it against the bg sid.
       handleCallback cfg chan sessions pendingAsks bg bgKey
         (mkSourceFor "conv-bg") "dddddddd:0"
       answers <- getAnswers seams
@@ -3740,11 +3355,6 @@ spec = do
       Map.member bgSid1 asksAfter `shouldBe` False
 
     it "keeps a retired bg session out of watch mode (late activity events)" $ do
-      -- BeActivity is broadcast to every subscriber, so the conversation's
-      -- own connection also sees the bg session's idle — possibly after the
-      -- bg connection's reader retired it. The exclusion must survive
-      -- retirement, or every /bg turn would emit a bogus "Tab ?" line plus
-      -- a duplicate reply.
       chan <- mkMockChan
       mgr <- newManager defaultManagerSettings
       seams <- mkSeams
@@ -3765,15 +3375,12 @@ spec = do
       handleInbound cfg chan sessions wsConns pendingAsks bg tabTracker
         watchState thinkingTabs bgKey "/bg hi"
       handleWatchToggle chan watchState bgKey "/watch on"
-      -- The bg connection retires the session first...
       cbs <- getCallbacks seams
       case cbs of
         (cb : _) -> cb (SeActivity bgSid1 (statusJson "idle"))
         [] -> expectationFailure "expected a bg WS callback"
       sids <- map bgSid <$> bgSessionsFor bg bgKey
       sids `shouldBe` []
-      -- ...and only then does the conversation's own connection process the
-      -- same all-subscriber activity.
       fire (SeActivity bgSid1 (statusJson "thinking"))
       fire (SeActivity bgSid1 (statusJson "idle"))
       sends <- getSends chan
@@ -3842,7 +3449,6 @@ spec = do
       sends <- getSends chan
       sends `shouldBe` ["tab list failed: boom"]
 
-  -- ── /new: slash-command parity (WU-7) ──────────────────────────────────
   describe "/new (slash-command parity)" $ do
     let newKey = ConversationKey "signal" "new-conv"
         oldSid = mkSid "old-sid"
@@ -3873,7 +3479,6 @@ spec = do
         [(oldSid, A.object ["channel" .= ("mock" :: Text)])]
       getSends chan `shouldReturn`
         ["new session new-sid (anthropic/claude-sonnet-4) — prior session old-sid kept in /session list"]
-      -- The conversation now routes to the new session.
       sessionLookup sessions newKey `shouldReturn` Just newSid
       run "hello"
       getSendCalls seams `shouldReturn` [(newSid, "hello")]
@@ -3899,7 +3504,6 @@ spec = do
           , "model" .= ("claude-sonnet-4" :: Text)
           , "channel" .= ("mock" :: Text) ]]
       getRebinds seams `shouldReturn` []
-      -- No prior session: nothing to warn about and nothing to resume.
       getSends chan `shouldReturn` ["new session fresh-sid"]
       sessionLookup sessions newKey `shouldReturn` Just freshSid
 
@@ -3988,7 +3592,6 @@ spec = do
         watchState thinkingTabs newKey "/new -r seal"
       getRepoSetups seams `shouldReturn`
         [(newSid, A.object ["url" .= ("git@github.com:o/r.git" :: Text)])]
-      -- A successful setup is silent: only the confirmation.
       getSends chan `shouldReturn` [confirmNew]
 
     it "threads -b into the setup-repo body dispatched to the NEW session" $ do
@@ -4011,8 +3614,6 @@ spec = do
       let cfg = stubCfg mgr seams
       handleInbound cfg chan sessions wsConns pendingAsks bg tabTracker
         watchState thinkingTabs newKey "/new -r seal -b dev"
-      -- The -r value was resolved against the registry AND the branch rode
-      -- along in the same body.
       getRepoSetups seams `shouldReturn`
         [(newSid, A.object
           [ "url"    .= ("git@github.com:o/r.git" :: Text)
@@ -4082,14 +3683,6 @@ spec = do
         , "repo setup failed: clone failed: denied"
         , confirmNew ]
 
-  -- ── WU-5: a /new re-target must rebuild the WS connection ─────────────
-  --
-  -- 'handleServerEvent' closes over the focused session BY VALUE, so a
-  -- FocusOp cannot re-target an existing connection's filter: after /new
-  -- the old connection keeps dropping the new session's entries and asks.
-  -- Asserting "a focus was recorded on the new sid" would pass while the
-  -- bug persists — the pin must be a SECOND connect + a close of the old
-  -- client + delivery through the NEW callback.
   describe "/new WS re-target (WU-5)" $ do
     it "rebuilds the conversation's WS connection when /new switches session" $ do
       chan <- mkMockChan
@@ -4100,8 +3693,6 @@ spec = do
           sidB = mkSid "sid-b"
       queueRebinds seams [Right (rebindOk "sid-b" "p" "m")]
       sessions <- newSessionMap
-      -- The conversation is already focused on sid A, with a live connection
-      -- whose callback was built for A.
       sessionInsert sessions key sidA
       ss <- newStreamingState
       recA <- mkWsRecorder
@@ -4114,21 +3705,14 @@ spec = do
       let cfg = stubCfg mgr seams
           run = handleInbound cfg chan sessions wsConns pendingAsks bg
                   tabTracker watchState thinkingTabs key
-      -- /new switches the conversation to sid B.
       run "/new"
       recs <- getRecorders seams
       cbs <- getCallbacks seams
-      -- A SECOND connect (the old one could not be re-targeted) ...
       length cbs `shouldBe` 1
       case (recs, cbs) of
         ([recB], [cbB]) -> do
-          -- ... the old client was closed ...
           getCloses recA `shouldReturn` 1
-          -- ... and the new connection is focused on the new session.
           getFocused recB `shouldReturn` [sidB]
-          -- The pin that matters: an entry for B dispatched through the NEW
-          -- callback reaches the platform (it is no longer filtered out by a
-          -- callback closed over A).
           cbB (SeEntry sidB (bgReplyJson "reply on B"))
           sent <- getAllSent chan
           sent `shouldSatisfy` any (T.isInfixOf "reply on B")
@@ -4225,8 +3809,6 @@ spec = do
       sends <- getSends chan
       sends `shouldSatisfy` any (T.isInfixOf "couldn't read the tab list")
 
--- | A /last test rig: two tabs, a mutable transcript, and mutable questions.
--- Tab 1 ("fix the flaky test") is the one under test; s0 is the focused tab.
 data LastRig = LastRig
   { lrChan     :: MockChan
   , lrCfg      :: ChatChannelConfig
@@ -4268,7 +3850,6 @@ lastRig = do
                , lrKey = key, lrEntries = entriesRef, lrQs = qsRef
                , lrThinking = thinkingRef }
 
--- | Run one inbound line through the loop with the rig's plumbing.
 lastRun :: LastRig -> Text -> IO ()
 lastRun r body = do
   wsConns <- newTVarIO Map.empty :: IO (TVar (Map ConversationKey WsConn))
@@ -4279,8 +3860,6 @@ lastRun r body = do
   thinkingTabs <- newThinkingTabs
   handleInbound (lrCfg r) (lrChan r) (lrSessions r) wsConns pendingAsks bg
     tabTracker watchState thinkingTabs (lrKey r) body
-
--- JSON builders for the tests ------------------------------------------------
 
 textBlk :: Text -> A.Value
 textBlk t = A.object [ "type" .= ("text" :: Text), "text" .= t ]

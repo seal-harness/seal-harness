@@ -67,24 +67,20 @@ samplePaths = SealPaths
   , spCache = "/tmp/seal-test/cache"
   }
 
--- | A worker that records it ran and returns a completed outcome.
 recordingWorker :: IORef Int -> Del.AgentWorkerBuilder
 recordingWorker ref _ _ _ _ = do
   modifyIORef' ref (+1)
   pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "handoff-child")))
 
--- | A worker that records the def id it was given and that it ran.
 recordingWorkerSeen :: IORef (Maybe Text) -> IORef Int -> Del.AgentWorkerBuilder
 recordingWorkerSeen seenRef ref def _ _ _ = do
   writeIORef seenRef (Just (agentDefIdText (adId def)))
   modifyIORef' ref (+1)
   pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "handoff-child")))
 
--- | A caller meta with the given bound agent, at the sample session id.
 boundAgentMeta :: Text -> SessionMeta
 boundAgentMeta aid = boundAgentMeta' { smAgent = Just (either (error . T.unpack) id (mkAgentDefId aid)) }
 
--- | A caller meta with no bound agent, at the sample session id.
 boundAgentMeta' :: SessionMeta
 boundAgentMeta' =
   SessionMeta
@@ -106,11 +102,9 @@ boundAgentMeta' =
     , smLastActive = read "1970-01-01 00:00:00 UTC"
     }
 
--- | A stub worker that should never be called (used in authorize tests).
 stubWorker :: Del.AgentWorkerBuilder
 stubWorker _ _ _ _ = pure (ChildWorkerOutcome (Just "stub") CerCompleted 0 0 Nothing)
 
--- | Build a minimal AgentStartWiring for handoff tests.
 mkWiring :: AgentDefBackend -> AgentRuntime -> SpawnPauseFlag -> AgentStartWiring
 mkWiring backend rt pauseFlag = AgentStartWiring
   { aswDefBackend = backend
@@ -131,11 +125,9 @@ mkWiring backend rt pauseFlag = AgentStartWiring
   , aswDefaultAgent = pure Nothing
   }
 
--- | Handoff deps with a stub worker and no tab callback (tests).
 stubDeps :: Del.AgentWorkerBuilder -> AgentHandoffDeps
 stubDeps worker = AgentHandoffDeps { ahdWorker = worker, ahdEnsureTab = Nothing }
 
--- | Handoff deps that track whether ensureTab was called.
 tabTrackingDeps :: IORef Bool -> Del.AgentWorkerBuilder -> AgentHandoffDeps
 tabTrackingDeps ref worker = AgentHandoffDeps
   { ahdWorker = worker
@@ -348,8 +340,6 @@ spec = describe "Seal.ISA.Ops.AgentHandoff" $ do
                                       , "goal" .= ("go" :: Text)]))
         orIsError r `shouldBe` False
         threadDelay 150000
-        -- there is no peer session id, so the completion message is the only
-        -- thing that can be delivered — and it must be delivered
         sidecar <- liftIOReadFile (sessionDir paths sampleSession </> "agent-completions.jsonl")
         T.isInfixOf "[subagent " sidecar `shouldBe` True
         readIORef wokeRef `shouldReturn` 1
@@ -438,25 +428,17 @@ spec = describe "Seal.ISA.Ops.AgentHandoff" $ do
 
   specHandoffTitle
   specHandoffRepo
--- ---------------------------------------------------------------------------
--- Handoff repo propagation (AGENT_MANAGE action=handoff, `repo` input)
--- ---------------------------------------------------------------------------
 
--- | A worker that captures the 'ChildTask' it was handed (and runs nothing),
--- so the opcode's task construction can be asserted.
 taskRecordingWorker :: IORef (Maybe Del.ChildTask) -> Del.AgentWorkerBuilder
 taskRecordingWorker ref _def _childSid task _hooks = do
   writeIORef ref (Just task)
   pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0
          (Just (mkSystemSessionId "handoff-child")))
 
--- | 'AgentStartWiring' over an explicit 'SealPaths' (so the caller's
--- @session.json@ can be seeded in a temp dir).
 mkWiringAt :: SealPaths -> AgentDefBackend -> AgentRuntime -> SpawnPauseFlag -> AgentStartWiring
 mkWiringAt paths backend rt pauseFlag =
   (mkWiring backend rt pauseFlag) { aswPaths = paths }
 
--- | A caller session meta carrying the given repo.
 callerMetaWithRepo :: Maybe Text -> SessionMeta
 callerMetaWithRepo mRepo = SessionMeta
   { smId = sampleSession
@@ -478,10 +460,6 @@ callerMetaWithRepo mRepo = SessionMeta
   }
   where
     t = read "1970-01-01 00:00:00 UTC"
-
--- ---------------------------------------------------------------------------
--- The handoff session's title (`description` input) (#160)
--- ---------------------------------------------------------------------------
 
 specHandoffTitle :: Spec
 specHandoffTitle = describe "AGENT_MANAGE action=handoff (title)" $ do
@@ -691,10 +669,6 @@ specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do
       readIORef ran `shouldReturn` 0
 
   describe "AGENT_MANAGE action=handoff (WU-4: parent linkage)" $ do
-    -- Three defects fixed by WU-4 (plan §4): the handoff callback
-    -- registered the child as its own parent, never appended the
-    -- completion to the caller's sidecar, and never woke an idle parent.
-    -- The fix mirrors handleStartBackground's callback shape.
     it "registers the handoff child with the SPAWNING session as parent (not itself)" $ do
       withSystemTempDirectory "seal-handoff-parent" $ \tmp -> do
         let paths = samplePathsAt tmp
@@ -757,10 +731,7 @@ specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do
                                       , "goal" .= ("go" :: Text)]))
         orIsError r `shouldBe` False
         threadDelay 150000
-        -- The sidecar file lives at <state>/sessions/<parent>/agent-completions.jsonl
         sidecar <- liftIOReadFile (sessionDir paths sampleSession </> "agent-completions.jsonl")
-        -- ^ the sidecar the turn engine drains at the next turn start
-        --   (Handles.Transcript.completionSidecarPath)
         T.isInfixOf "done" sidecar `shouldBe` True
     it "fires the idle-completion hook so an idle parent wakes" $ do
       withSystemTempDirectory "seal-handoff-wake" $ \tmp -> do
@@ -849,7 +820,6 @@ specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do
         orIsError r `shouldBe` False
         threadDelay 150000
         sidecar <- liftIOReadFile (sessionDir paths sampleSession </> "agent-completions.jsonl")
-        -- exactly one JSON message line
         length (filter (not . T.null) (T.lines sidecar)) `shouldBe` 1
         T.isInfixOf "[session " sidecar `shouldBe` True
         T.isInfixOf "is waiting for input]" sidecar `shouldBe` True
@@ -886,7 +856,6 @@ specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do
         _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
                                (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
                                        , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
-        -- a worker that records the task it was handed
         taskRef <- newIORef (Nothing :: Maybe Del.ChildTask)
         let captureWorker _ _ t _ = do
               writeIORef taskRef (Just t)
@@ -911,12 +880,10 @@ specHandoffRepo = describe "AGENT_MANAGE action=handoff (repo)" $ do
         _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
                                (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
                                        , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
-        -- a running child of the handoff peer, registered BEFORE the worker ends
         let childSid = mkSystemSessionId "handoff-child-with-child"
         wokeRef <- newIORef (0 :: Int)
         let wiring' = (mkWiringAt paths backend rt pauseFlag)
                         { aswOnIdleCompletion = Just (modifyIORef' wokeRef (+1)) }
-            -- the worker registers a running child of the peer, then completes
             childMakingWorker _ peerSid' _ _ = do
               registerRunningAgent rt (either (error . T.unpack) id (mkAgentDefId "a1"))
                 (Del.SubagentId "grandchild-1") peerSid' childSid 1 =<< myThreadId
@@ -949,7 +916,6 @@ liftIOReadFile p = do
   pure (T.pack s)
 
 
--- | A 'SealPaths' fixture rooted at @tmp@.
 samplePathsAt :: FilePath -> SealPaths
 samplePathsAt tmp = SealPaths
   { spHome = tmp

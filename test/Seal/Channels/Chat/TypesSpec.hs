@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.Types' — the shared types for the
--- chat-channel package.
 module Seal.Channels.Chat.TypesSpec (spec) where
 
 import Data.Text (Text)
@@ -25,7 +23,6 @@ import Seal.Gateway.Types.MessageSource
   , mkConversationId
   )
 
--- | Helper: make a 'MessageSource' for testing.
 mkTestSource :: Text -> ChannelKind -> MessageSource
 mkTestSource convId kind =
   case mkConversationId convId of
@@ -34,7 +31,6 @@ mkTestSource convId kind =
       Left e   -> error ("test mkTestSource: " <> show e)
     Left e    -> error ("test mkConversationId: " <> show e)
 
--- | Helper: make a 'SessionId' for testing (crashes on invalid — test-only).
 mkSid :: Text -> SessionId
 mkSid t = case mkSessionId t of
   Right s -> s

@@ -46,22 +46,14 @@ import Seal.Types.App
 import Seal.Types.Config
 import Seal.Types.Env
 import Seal.Logging.Logger (testSealLogger)
-import Seal.TestHelpers.Arbitrary ()  -- Arbitrary Text
+import Seal.TestHelpers.Arbitrary ()
 
--- | Local replacement for the removed uoRunLegacy: runs the opcode's uoRun
--- in a UIOEnv built from the UntrustedIO + optional CloneDeps.
 runOp :: UntrustedIO -> Maybe CloneDeps -> Opcode -> Value -> App OpResult
 runOp uio mDeps op input =
   liftIO (runUIOWithEnv (mkTestUIOEnv uio (fromMaybe stubCloneDeps mDeps)) (uoRun op input))
 runTestApp :: App a -> IO a
 runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig; runApp env act
 
--- | A fake 'UntrustedIO' that records the binary invocation (binary, args,
--- and the cwd 'RemotePath' the opcode resolved) and returns canned output.
--- Other methods are the fail-closed stub.
---
--- Also records the 'CaptureSpec' the opcode threaded, so a test can assert
--- that @capture_output@ / @stdin_file@ reached the exec method unchanged.
 fakeUio :: IORef [(Text, [Text], Maybe Text, CaptureSpec)] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
   { uioBinExec = \_sink cs bin args mCwd -> do
@@ -71,9 +63,6 @@ fakeUio seen canned = mkRemoteUntrustedIOStub
       pure (Right (ExecOutput canned emptyCaptureResult 0))
   }
 
--- | A fake 'UntrustedIO' that records the binary invocation as a flat
--- string (binary + args, no cwd) — for tests that only check the
--- command line.
 fakeUioFlat :: IORef [Text] -> Text -> UntrustedIO
 fakeUioFlat seen canned = mkRemoteUntrustedIOStub
   { uioBinExec = \_sink _cs bin args _mCwd -> do
@@ -81,12 +70,6 @@ fakeUioFlat seen canned = mkRemoteUntrustedIOStub
       pure (Right (ExecOutput canned emptyCaptureResult 0))
   }
 
-----------------------------------------------------------------------------
--- gh credential-injection test harness (ported from BinGitSpec)
-----------------------------------------------------------------------------
-
--- | A recorded exec call — captures which UntrustedIO method was used and
--- the env extras passed.
 data GhRecordedExec = GhRecordedExec
   { greBinary     :: Text
   , greArgs       :: [Text]
@@ -98,10 +81,6 @@ data GhRecordedExec = GhRecordedExec
   , greUsedPlain  :: Bool
   } deriving stock (Eq, Show)
 
--- | Build a fake 'UntrustedIO' that records exec calls for the gh path.
--- The @remoteUrl@ is the canned output for the pre-flight @git config
--- --get remote.origin.url@. The @finalOutput@ is the canned output for
--- the actual gh command.
 ghFakeUio :: IORef [GhRecordedExec] -> Text -> Text -> UntrustedIO
 ghFakeUio seen remoteUrl finalOutput =
   mkRemoteUntrustedIOStub
@@ -125,14 +104,12 @@ ghFakeUio seen remoteUrl finalOutput =
         pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
     }
 
--- | Build a fake 'RepoRegistryHandle' that returns the given repos.
 ghFakeRepoReg :: [SourceRepo] -> RepoRegistryHandle
 ghFakeRepoReg repos = RepoRegistryHandle
   { rrhList   = pure (Right repos)
   , rrhMutate = \_ -> pure (Right ())
   }
 
--- | Build 'CloneDeps' for a deploy-key repo test (local).
 ghMkDeployKeyDeps :: [SourceRepo] -> FilePath -> IO CloneDeps
 ghMkDeployKeyDeps repos keyfilesDir = do
   let encryptedKeyfile = "-----BEGIN OPENSSH PRIVATE KEY-----\nfake-ciphertext\n-----END OPENSSH PRIVATE KEY-----"
@@ -154,7 +131,6 @@ ghMkDeployKeyDeps repos keyfilesDir = do
     , cdIsRemote = False
     }
 
--- | Build 'CloneDeps' for a PAT repo test (local).
 ghMkPatDeps :: [SourceRepo] -> IO CloneDeps
 ghMkPatDeps repos = do
   vault <- makeFakeVaultRuntime [("K_PAT", "ghp_FAKE_TOKEN_12345")]
@@ -170,13 +146,10 @@ ghMkPatDeps repos = do
     , cdIsRemote = False
     }
 
--- | Run the BIN_EXEC opcode's uoRun with the given UntrustedIO + CloneDeps
--- (direct IO — no App transformer, mirrors BinGitSpec's runOp).
 ghRunOp :: UntrustedIO -> CloneDeps -> Opcode -> Value -> IO OpResult
 ghRunOp uio deps op input =
   runUIOWithEnv (mkTestUIOEnv uio deps) (uoRun op input)
 
--- | A test repo with a deploy key credential.
 ghDeployKeyRepo :: SourceRepo
 ghDeployKeyRepo =
   let rid = case mkRepoId "test-repo" of Right i -> i; Left e -> error (show e)
@@ -189,7 +162,6 @@ ghDeployKeyRepo =
     , srKeyfilePath = Nothing
     }
 
--- | A test repo with a PAT credential.
 ghPatRepo :: SourceRepo
 ghPatRepo =
   let rid = case mkRepoId "test-repo" of Right i -> i; Left e -> error (show e)
@@ -202,26 +174,21 @@ ghPatRepo =
     , srKeyfilePath = Nothing
     }
 
--- | The standard op used in gh tests (no allow-list, full autonomy).
 ghTestOp :: Opcode
 ghTestOp = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
 
--- | @gh pr create --title x@ input.
 ghPrCreateInput :: Value
 ghPrCreateInput = object
   [ "binary" .= ("gh" :: Text)
   , "args" .= (["pr", "create", "--title", "x"] :: [Text])
   ]
 
--- | Build a @gh@ input with the given args.
 ghInputWithArgs :: [Text] -> Value
 ghInputWithArgs args = object
   [ "binary" .= ("gh" :: Text)
   , "args" .= args
   ]
 
--- | Assert the recorded list has exactly @n@ entries, then extract the
--- nth (0-indexed) via pattern matching (no partial functions).
 ghGetExec :: IORef [GhRecordedExec] -> Int -> IO GhRecordedExec
 ghGetExec ref idx = do
   recorded <- readIORef ref
@@ -229,7 +196,6 @@ ghGetExec ref idx = do
     (e : _) -> pure e
     _       -> error ("ghGetExec: expected at least " <> show (idx + 1) <> " entries (test invariant violation)")
 
--- | Assert the recorded list has exactly @n@ entries.
 ghAssertCount :: IORef [GhRecordedExec] -> Int -> IO ()
 ghAssertCount ref expectedLen = do
   recorded <- readIORef ref
@@ -277,10 +243,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
       readIORef seen `shouldReturn` ["ls "]
 
     it "args as JSON string (string-coerced array) is parsed correctly" $ do
-      -- Some providers serialize array-typed parameters as strings when
-      -- the tool definition has no input_schema (on-demand mode). The
-      -- defensive argsField parser must handle this by decoding the
-      -- string as a JSON array.
       seen <- newIORef []
       let uio = fakeUioFlat seen "ok\n"
           op = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
@@ -354,7 +316,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
 
     it "gh pr create is NOT blocked (authenticates via GH_TOKEN)" $ do
       let op = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
-      -- The authorize gate should pass (gh pr create is not blocked).
       uoAuthorize op (object
         [ "binary" .= ("gh" :: String)
         , "args" .= (["pr", "create", "--title", "test"] :: [String])
@@ -468,10 +429,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
           Just _  -> True
           Nothing -> not (hasAnyRepoFlag argv)
 
-  --------------------------------------------------------------------
-  -- gh credential injection (runGhWithCredentials)
-  --------------------------------------------------------------------
-
   describe "gh credential injection" $ do
 
     it "PAT repo: gh pr create injects GH_TOKEN via uioBinExecEnv" $ do
@@ -481,7 +438,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
       result <- ghRunOp uio deps ghTestOp ghPrCreateInput
       orIsError result `shouldBe` False
       orParts result `shouldBe` [TrpText "done\n"]
-      -- Two exec calls: pre-flight git config, then gh via uioBinExecEnv.
       ghAssertCount seen 2
       preflight <- ghGetExec seen 0
       greBinary preflight `shouldBe` "git"
@@ -493,13 +449,9 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
       greUsedEnv ghExec `shouldBe` True
       greUsedGitEnv ghExec `shouldBe` False
       greUsedPlain ghExec `shouldBe` False
-      -- GH_TOKEN is in the env extras, byte-accurate (BS.unpack of the
-      -- vault token "ghp_FAKE_TOKEN_12345").
       lookup "GH_TOKEN" (greEnvExtras ghExec) `shouldBe` Just "ghp_FAKE_TOKEN_12345"
 
     it "PAT repo: GH_TOKEN value is byte-accurate (BS.unpack, not decodeUtf8Lenient)" $ do
-      -- Use a token with a non-UTF-8 byte (0xFF) to verify BS.unpack
-      -- maps each byte 1:1 to a Char (no U+FFFD corruption).
       let nonUtf8Token = "secret" <> BS.singleton 0xFF <> "bytes"
       vault <- makeFakeVaultRuntime [("K_PAT", nonUtf8Token)]
       agentRegH <- mkAgentRegistryHandle "/tmp/seal-test-agentreg-gh-bytes"
@@ -517,7 +469,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
       let uio = ghFakeUio seen "git@github.com:owner/test-repo.git\n" "done\n"
       _result <- ghRunOp uio deps ghTestOp ghPrCreateInput
       ghExec <- ghGetExec seen 1
-      -- BS.unpack maps 0xFF to the Char with codepoint 255 (NOT U+FFFD).
       lookup "GH_TOKEN" (greEnvExtras ghExec)
         `shouldBe` Just (map (toEnum . fromIntegral) (BS.unpack nonUtf8Token))
 
@@ -529,8 +480,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
         result <- ghRunOp uio deps ghTestOp ghPrCreateInput
         orIsError result `shouldBe` False
         orParts result `shouldBe` [TrpText "done\n"]
-        -- Two exec calls: pre-flight git config, then gh via plain
-        -- uioBinExec (no injection — gh can't use SSH).
         ghAssertCount seen 2
         ghExec <- ghGetExec seen 1
         greBinary ghExec `shouldBe` "gh"
@@ -538,7 +487,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
         greUsedEnv ghExec `shouldBe` False
         greUsedGitEnv ghExec `shouldBe` False
         greEnvExtras ghExec `shouldBe` []
-        -- No GH_TOKEN injected.
         lookup "GH_TOKEN" (greEnvExtras ghExec) `shouldBe` Nothing
 
     it "unregistered repo: gh pr create falls through to plain uioBinExec" $ do
@@ -574,12 +522,10 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
           input = ghInputWithArgs ["-R", "owner/other", "pr", "create"]
       result <- ghRunOp uio deps ghTestOp input
       orIsError result `shouldBe` False
-      -- orParts has the output + the NOTE (no injection, plain exec).
       length (orParts result) `shouldSatisfy` (>= 2)
       let noteTexts = [t | TrpText t <- orParts result]
       any ("credential injection skipped" `T.isInfixOf`) noteTexts `shouldBe` True
       any ("-R/--repo detected" `T.isInfixOf`) noteTexts `shouldBe` True
-      -- Only ONE exec call (no pre-flight — the -R skip happens first).
       ghAssertCount seen 1
       ghExec <- ghGetExec seen 0
       greBinary ghExec `shouldBe` "gh"
@@ -637,14 +583,9 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
         , "arg_count" .= (4 :: Int)
         , "cwd" .= (Nothing :: Maybe String)
         ]
-      -- The token never appears in the recorded JSON (encoded as string).
       let recordedStr = T.pack (show (orRecorded result))
       "GH_TOKEN" `T.isInfixOf` recordedStr `shouldBe` False
       "ghp_FAKE_TOKEN_12345" `T.isInfixOf` recordedStr `shouldBe` False
-
-  --------------------------------------------------------------------
-  -- U3: output capture — schema, authorize, thread, render
-  --------------------------------------------------------------------
 
   describe "capture_output / stdin_file schema (requirement 1)" $ do
 
@@ -652,8 +593,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
       let schema = binExecSchema []
           props  = fieldOf "properties" schema
       props `shouldSatisfy` (/= Nothing)
-      -- Decoded JSON, not a substring of 'show': the enum must be exactly the
-      -- five wire values, so a sixth value or a typo'd entry fails.
       (props >>= fieldOf "capture_output" >>= fieldOf "enum")
         `shouldBe` Just (A.toJSON (["none", "stdout", "stderr", "both", "combined"] :: [Text]))
       (props >>= fieldOf "stdin_file") `shouldSatisfy` (/= Nothing)
@@ -680,10 +619,8 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
              , "capture_output" .= ("all" :: Text) ]) of
         Right () -> expectationFailure "expected an unknown capture_output to be refused"
         Left msg -> do
-          -- The frozen requirement's sentence, verbatim, as the message's head.
           msg `shouldSatisfy` T.isPrefixOf
             "BIN_EXEC: capture_output must be one of none, stdout, stderr, both, combined"
-          -- ...and the offending value, so the model can see what it sent.
           msg `shouldSatisfy` T.isInfixOf "\"all\""
 
     it "uoRun re-validates defensively: unknown value errors before any exec" $ do
@@ -694,7 +631,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
              [ "binary" .= ("ls" :: Text)
              , "capture_output" .= ("nope" :: Text) ]))
       orIsError r `shouldBe` True
-      -- Non-vacuous: the refusal happens before dispatch, so nothing ran.
       readIORef seen `shouldReturn` []
 
     it "refuses a stdin_file that escapes the workspace, with zero exec calls" $ do
@@ -746,7 +682,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
         [(_, _, _, cs)] -> do
           csCapture cs `shouldBe` CaptureStdout
           csStdin cs   `shouldBe` Just "in.txt"
-          -- The executor generates the token; the opcode never invents one.
           csToken cs   `shouldBe` Nothing
         _ -> expectationFailure "expected exactly one exec call"
 
@@ -782,7 +717,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
         , "capture_output" .= ("stdout" :: Text) ]))
       orParts r `shouldBe` [TrpText expected]
       orTail r `shouldBe` "\n[exit code: 0]"
-      -- A re-render would emit a second exit line.
       case [t | TrpText t <- orParts r] of
         [t] -> T.count "[exit code:" t `shouldBe` 1
         _   -> expectationFailure "expected exactly one text part"
@@ -802,14 +736,6 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
         [t] -> T.count "[exit code:" t `shouldBe` 1
         _   -> expectationFailure "expected exactly one text part"
 
-  --------------------------------------------------------------------
-  -- Requirement 12: capturing does not weaken credential injection
-  --
-  -- This is the assertion the plan's round 1 found missing: the existing
-  -- credential tests all ran with capture OFF, so a change that dropped the
-  -- env extras whenever a capture was requested would have passed them.
-  --------------------------------------------------------------------
-
   describe "requirement 12: capture ON still injects the credential" $ do
 
     it "PAT repo: captured gh call still reaches uioBinExecEnv with GH_TOKEN" $ do
@@ -825,12 +751,9 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
       ghAssertCount seen 2
       ghExec <- ghGetExec seen 1
       greBinary ghExec `shouldBe` "gh"
-      -- The credentialed arm, not the plain one.
       greUsedEnv ghExec `shouldBe` True
       greUsedPlain ghExec `shouldBe` False
-      -- ...and the credential is still there.
       lookup "GH_TOKEN" (greEnvExtras ghExec) `shouldBe` Just "ghp_FAKE_TOKEN_12345"
-      -- ...and the capture request survived the credential machinery.
       csCapture (greCapture ghExec) `shouldBe` CaptureStdout
 
     it "deploy-key repo: captured git call still reaches uioBinExecGitEnv with the agent" $
@@ -915,20 +838,10 @@ spec = describe "Seal.ISA.Ops.Bin" $ do
       readIORef seen `shouldReturn`
         [("cat", [], Nothing, CaptureSpec CaptureNone (Just "in.txt") Nothing)]
 
--- | Look up a key in a decoded JSON object; 'Nothing' for a non-object or a
--- missing key. Lets a schema assertion read the decoded JSON rather than a
--- substring of 'show', which would pass on a key that only appears nested.
 fieldOf :: Text -> A.Value -> Maybe A.Value
 fieldOf k (A.Object o) = KeyMap.lookup (Key.fromText k) o
 fieldOf _ _            = Nothing
 
-----------------------------------------------------------------------------
--- QuickCheck helper (top-level — avoids where-clause layout issues)
-----------------------------------------------------------------------------
-
--- | Check whether the argv contains any -R/--repo flag (any of the 4
--- cobra/pflag forms). Used by the QuickCheck property to verify
--- extractGhRepoFlag returns Nothing IFF no flag is present.
 hasAnyRepoFlag :: [Text] -> Bool
 hasAnyRepoFlag = go
   where

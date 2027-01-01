@@ -17,8 +17,6 @@ spec = describe "Config" $ do
       Nothing  -> expectationFailure "failed to parse defaultConfig JSON"
       Just f   -> f defaultConfig `shouldBe` defaultConfig
 
-  -- The gateway's bind host/port live in security.toml. The legacy `[server]`
-  -- scaffold was never wired to the listener and has been removed.
   it "--print-config does not emit a server section" $
     case decode (encode defaultConfig) :: Maybe Value of
       Just (Object o) -> KeyMap.member "server" o `shouldBe` False

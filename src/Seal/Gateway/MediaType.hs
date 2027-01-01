@@ -54,21 +54,11 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import System.FilePath (takeExtension, takeFileName)
 
--- | An image type cleared for inline rendering, and the @Content-Type@
--- header value it must be served with.
---
--- 'imtNeedsSvgCsp' distinguishes SVG, which is a *document* rather than a
--- bitmap. Only SVG sets it, and the serving code must then attach
--- 'svgHardeningCsp' — that header is what makes the document-navigation
--- path safe. Splitting this out as a field (rather than string-matching
--- @image\/svg+xml@ at the call site) keeps the requirement visible in the
--- type instead of in a comment.
 data InlineMediaType = InlineMediaType
   { imtContentType :: Text
   , imtNeedsSvgCsp :: Bool
   } deriving stock (Eq, Show)
 
--- | A raster image type: rendered as pixels, no document semantics.
 rasterType :: Text -> InlineMediaType
 rasterType ct = InlineMediaType { imtContentType = ct, imtNeedsSvgCsp = False }
 
@@ -81,10 +71,6 @@ rasterType ct = InlineMediaType { imtContentType = ct, imtNeedsSvgCsp = False }
 -- lose preview.
 inlineMediaTypeFor :: FilePath -> Maybe InlineMediaType
 inlineMediaTypeFor path
-  -- A file whose whole name is the suffix (`.png`) is a hidden dotfile, not
-  -- an image: `takeExtension "/home/u/.png"` yields @".png"@, so without
-  -- this guard the stem would be empty and a dotfile would be typed as an
-  -- image purely because of its name.
   | T.null stem = Nothing
   | otherwise = case T.toLower ext of
       ".png"  -> Just (rasterType "image/png")
@@ -95,9 +81,6 @@ inlineMediaTypeFor path
       ".avif" -> Just (rasterType "image/avif")
       ".bmp"  -> Just (rasterType "image/bmp")
       ".ico"  -> Just (rasterType "image/x-icon")
-      -- SVG is a document, not a bitmap. Allowed here because the response
-      -- also carries 'svgHardeningCsp'; the '<img>' render context alone is
-      -- not sufficient (the file is reachable as a document too).
       ".svg"  -> Just InlineMediaType
         { imtContentType = "image/svg+xml"
         , imtNeedsSvgCsp = True
@@ -108,31 +91,6 @@ inlineMediaTypeFor path
     ext  = T.pack (takeExtension path)
     stem = T.take (T.length name - T.length ext) name
 
--- | The @Content-Security-Policy@ that makes serving an SVG inline safe.
---
--- Every directive is load-bearing, and the combination was chosen by
--- measurement rather than by copying a snippet:
---
--- * @sandbox@ — no tokens. Strips scripting and gives the document an
---   opaque origin, so even if a payload slipped through it cannot read
---   cookies, storage, or make same-origin requests.
--- * @default-src 'none'@ / @script-src 'none'@ / @object-src 'none'@ —
---   defence in depth against script, @javascript:@ URLs, and
---   @<object>@/@<embed>@ re-embedding.
--- * @style-src 'unsafe-inline'@ — REQUIRED for fidelity, not a concession.
---   @default-src 'none'@ alone drops an SVG's own @<style>@ block, and
---   design tools routinely style by class rather than by presentation
---   attribute. Measured: without this, a styled SVG renders with default
---   BLACK fills (47k pixels changed). With it, byte-identical to no-CSP.
---   Inline *styles* are not a script vector; @style-src@ is unrelated to
---   execution.
--- * @img-src data:@ — permits only inline (data-URI) images inside the
---   SVG, so a drawing can embed a raster without phoning home.
--- * @base-uri@ / @form-action 'none'@ — close the remaining document
---   behaviours (link rewriting, form submission).
---
--- 'sandbox' cannot be delivered via @<meta http-equiv>@, so this must be a
--- real response header.
 svgHardeningCsp :: Text
 svgHardeningCsp = T.intercalate "; "
   [ "sandbox"

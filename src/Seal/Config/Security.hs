@@ -1,42 +1,5 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | The security-critical, boot-only configuration that lives in
--- @~\/.seal\/security.toml@ — a separate file from @config.toml@ (which holds
--- the agent/operator-tunable 'RuntimeConfig'). No opcode can reach this module.
---
--- It is re-read through exactly two narrow writers, both reachable from the
--- gateway and from the CLI:
---
--- * 'updateAccessControlSection' rewrites the @[access_control]@ table when the
---   operator enrolls a passkey, waives the requirement, or manages credentials
---   from the authenticated web UI. Its callback sees only
---   'AccessControlFileConfig'.
--- * 'updateVaultKeySection' records the three vault-key fields
---   (@vault_recipient@, @vault_identity@, @vault_key_type@) when a vault is
---   created from the web setup wizard. Its callback sees the current
---   'SecurityConfig' but may only return 'VaultKeyFields'.
---
--- Neither callback can express a change to the other's section, nor to
--- @untrusted_execution@: the type split (design §4 Approach E) keeps its
--- guarantee, and it is a compile error, not a convention. Both run under
--- 'securityWriteLock' and verify the re-encoded document before committing.
---
--- The file is therefore reachable from the HTTP gateway — but only through
--- those two writers, only on a loopback-origin-guarded route, and only behind
--- the passkey middleware (default-deny). Nothing here is an opcode surface.
---
--- Moving @untrusted_execution@ and the vault settings here means a future
--- @CONFIG_UPDATE@ opcode (which operates on 'RuntimeConfig') and the Gateway's
--- @updateRuntimeConfig@ caller physically cannot express a change to these
--- fields — the type split makes it a compile error (design §4 Approach E).
---
--- @[gateway]@ joined them for the same reason: its bind host and port decide
--- who can reach the agent, and its Origin allowlist and TLS paths decide how.
--- The two narrow writers below assert it unchanged across their round-trip, so
--- an enrollment or a vault-key write cannot move the listener either.
---
--- Every field is optional; a missing key decodes as 'Nothing' and a
--- 'Nothing' value is omitted from the encoded output.
 module Seal.Config.Security
   ( SecurityConfig (..)
   , UntrustedExecFileConfig (..)
@@ -106,118 +69,43 @@ import Seal.Gateway.Config
   , withGatewayDefaults )
 import Seal.Tools.Exec.Untrusted (UntrustedExecConfig (..))
 
--- | The boot-only, agent-immutable security configuration. Carries the
--- @untrusted_execution@ section (remote-only enforcement) and the vault
--- settings. Loaded once at boot from @security.toml@; never passed to any
--- opcode or the Gateway.
 data SecurityConfig = SecurityConfig
   { scVaultPath :: Maybe Text
-    -- ^ Absolute path to the vault file (default: @~\/.seal\/config\/vault\/vault.age@).
   , scVaultRecipient :: Maybe Text
-    -- ^ age public key: @age1…@ or @age1yubikey1…@.
   , scVaultIdentity :: Maybe Text
-    -- ^ Path to the identity file under @keys\/@, or a user-supplied path.
   , scVaultUnlock :: Maybe Text
-    -- ^ @\"startup\"@ | @\"on_demand\"@ | @\"per_access\"@.
   , scVaultKeyType :: Maybe Text
-    -- ^ Display label: @\"x25519\"@ | @\"yubikey\"@ | @\"user\"@.
   , scUntrustedExec :: Maybe UntrustedExecFileConfig
-    -- ^ Optional @[untrusted_execution]@ section. Absent means
-    -- @allow_localhost = true@ (today's behaviour). Present without the
-    -- key is a decode error — see 'UntrustedExecFileConfig'.
   , scAccessControl :: Maybe AccessControlFileConfig
-    -- ^ Optional @[access_control]@ section. Absent means *unconfigured*: the
-    -- gateway serves only the setup screen until the operator enrolls a
-    -- passkey or explicitly waives (design §4). This is the ONE section the
-    -- gateway may write, via 'updateAccessControlSection'.
   , scGateway :: Maybe PartialGatewayConfig
-    -- ^ Optional @[gateway]@ section: bind host/port, the WS Origin allowlist,
-    -- the static-dir override and the TLS settings. Boot-only and
-    -- agent-immutable like the rest of this file — a bind address is not a
-    -- setting to guess from, and no opcode or gateway config writer can
-    -- express a change to it (the type split makes that a compile error).
-    -- 'Seal.Gateway.Config.gatewayConfigFromSecurity' resolves it.
   } deriving stock (Eq, Show)
 
--- | The @[untrusted_execution]@ section.
---
--- __@allow_localhost@ replaces @mode@.__ The section carries exactly one
--- setting: whether @local@ — the harness machine itself — is a selectable
--- execution machine. The SSH coordinates that used to live in
--- @[untrusted_execution.remote]@ moved to @machines.toml@ as named machines,
--- which is what lets one session address more than one host.
---
--- __Two absences are different, and the difference is load-bearing.__
---
--- * the /whole section/ absent => @allow_localhost = true@. That is today's
---   behaviour and the frozen default ("an install with none of these files
---   keeps working exactly as it does today").
--- * the section /present without the key/ => a decode error.
---
--- Without the second rule a failed migration from the old shape would
--- silently downgrade a remote-only install to local execution: the old
--- @mode = \"remote\"@ and its @[remote]@ table are ignored by this codec, and
--- a permissive decoder would resolve the leftover section to the default
--- @True@. 'untrustedExecConfigCodec' reads @allow_localhost@ with a
--- /required/ codec, so a present-but-keyless section is a decode 'Failure'
--- the boot path reports.
---
--- A @Bool@ also closes a silent-coercion hole the old field had: it resolved
--- anything that was not literally @\"remote\"@ to local mode, so a typo
--- (@mode = \"remtoe\"@) quietly permitted local execution.
 data UntrustedExecFileConfig = UntrustedExecFileConfig
   { uefcAllowLocalhost         :: !Bool
-    -- ^ Whether @local@ is a selectable execution machine.
   , uefcLocalExecutionRecorded :: !Bool
-    -- ^ The setup wizard's one-time record: this choice was made, once, and may
-    -- not be changed from the web app again. Written only by
-    -- 'updateAllowLocalhostSection'; absent in a hand-written section, which
-    -- decodes as 'False' (not recorded).
   } deriving stock (Eq, Show)
 
--- | The @[access_control]@ section (design §4). @mode@ is @\"passkey\"@ or
--- @\"none\"@; the section being absent means *unconfigured*, which is not the
--- same as @none@ — unconfigured closes the API and shows the setup screen,
--- whereas @none@ is the operator's explicit waiver.
---
--- @origin@/@rp_id@ are only needed when the browser reaches the gateway
--- through a TLS reverse proxy; otherwise the origin is derived from
--- @[gateway]@ at boot ('Seal.Security.AccessControl.resolveAccessControl').
 data AccessControlFileConfig = AccessControlFileConfig
   { acfcMode        :: Maybe Text
-    -- ^ Optional. Absent means "passkey" when credentials are present and
-    -- "unconfigured" otherwise. Only @\"none\"@ can open the gateway, and it
-    -- has to be written out — an open gateway is never inferred.
   , acfcOrigin      :: Maybe Text
   , acfcRpId        :: Maybe Text
   } deriving stock (Eq, Show)
 
--- | One @[access_control.credentials.\<id\>]@ table.
 data CredentialFileConfig = CredentialFileConfig
   { cfcPublicKey :: Text
-    -- ^ Base64url of the 64-byte uncompressed @x || y@ P-256 point.
   , cfcSignCount :: Int
   , cfcLabel     :: Text
   , cfcCreatedAt :: Text
-    -- ^ ISO-8601. Kept as text here and parsed on resolution, so a malformed
-    -- value is a boot-time error rather than a decode-time surprise.
   , cfcRpId      :: Text
   , cfcAddedVia  :: Maybe Text
-    -- ^ How the credential was enrolled: @\"cli_token\"@ | @\"cli_window\"@ |
-    -- @\"assertion\"@ | @\"legacy\"@. Shares its vocabulary with the grant's
-    -- @minted_via@ plus @legacy@. Absent or unrecognised reads as
-    -- @\"legacy\"@ — the safe label, since it claims nothing about the
-    -- authority that created the credential.
   } deriving stock (Eq, Show)
 
--- | Bidirectional codec for the @[access_control]@ section.
 accessControlCodec :: Toml.TomlCodec AccessControlFileConfig
 accessControlCodec = AccessControlFileConfig
   <$> Toml.dioptional (Toml.text "mode") .= acfcMode
   <*> Toml.dioptional (Toml.text "origin") .= acfcOrigin
   <*> Toml.dioptional (Toml.text "rp_id") .= acfcRpId
 
--- | Codec for one credential table.
 credentialCodec :: Toml.TomlCodec CredentialFileConfig
 credentialCodec = CredentialFileConfig
   <$> Toml.text "public_key" .= cfcPublicKey
@@ -227,27 +115,6 @@ credentialCodec = CredentialFileConfig
   <*> Toml.text "rp_id" .= cfcRpId
   <*> Toml.dioptional (Toml.text "added_via") .= cfcAddedVia
 
--- | Every /value-bearing/ key path in a parsed document, as a list of pieces.
---
--- Table nodes are deliberately not emitted on their own. A table is a prefix
--- of the paths underneath it, and whether it appears as a node or as a prefix
--- depends only on spelling — a header or a dotted key. Emitting both would
--- make "the document's data" mean two different things, and a rewrite that
--- normalises a dotted key into a header would look like damage.
---
--- The three shapes tomland produces all have to be walked, or a path
--- comparison silently misses one of them:
---
--- * an explicit table header — a prefix-tree 'Toml.Branch' whose prefix /is/
---   the path;
--- * a table's own keys — a 'Toml.TOML' payload reached through a
---   'Toml.Branch' or 'Toml.Leaf';
--- * a /dotted key/ — which tomland does NOT expand into nested tables. It
---   keeps the whole path in one 'Toml.tomlPairs' key, so
---   @credentials.\<id\>.public_key@ under @[access_control]@ arrives as the
---   single pair key @(\"credentials\" :| [\"\<id\>\",\"public_key\"])@ and no
---   prefix tree ever holds a @credentials@ node. This is why the check below
---   cannot be a codec.
 tomlKeyPaths :: Toml.TOML -> [[Toml.Piece]]
 tomlKeyPaths = go []
   where
@@ -256,9 +123,6 @@ tomlKeyPaths = go []
          | key <- HashMap.keys (Toml.tomlPairs toml) ]
       <> concatMap nodePaths (HashMap.elems (Toml.tomlTables toml))
 
-    -- A node's own prefix is the authoritative absolute path: an implicit
-    -- table header arrives as one multi-piece prefix under a single-piece
-    -- map key, so the map key alone loses path segments.
     nodePaths tree = case tree of
       Toml.Branch pref mValue children ->
            maybe [] (go (keyPieces pref)) mValue
@@ -268,20 +132,6 @@ tomlKeyPaths = go []
 keyPieces :: Toml.Key -> [Toml.Piece]
 keyPieces = NonEmpty.toList . Toml.unKey
 
--- | Expand dotted keys into nested tables.
---
--- tomland keeps a dotted key as one flat pair whose key carries the whole
--- path: @untrusted_execution.mode = \"local\"@ becomes
--- @(\"untrusted_execution\" :| [\"mode\"], …)@ in 'Toml.tomlPairs', and no
--- @untrusted_execution@ node exists anywhere in the prefix tree. A codec looks
--- up tables, so it finds nothing, decodes the section as absent — and the next
--- write drops it. Silently: the document still parses, so nothing reports it.
---
--- Expanding first makes the document look the way the codec expects, so both
--- spellings decode and re-encode identically. (tomland's own
--- 'Toml.Type.TOML.insertKeyAnyVal' does not help: it stores the value at the
--- full multi-piece key, which is exactly where it already was. The nesting has
--- to be built.)
 expandDottedKeys :: Toml.TOML -> Toml.TOML
 expandDottedKeys toml = foldl' insert base dottedPaths
   where
@@ -302,10 +152,6 @@ expandDottedKeys toml = foldl' insert base dottedPaths
         Toml.Branch pref (fmap expandDottedKeys mValue) (fmap expandNode children)
       Toml.Leaf pref value -> Toml.Leaf pref (expandDottedKeys value)
 
-    -- Insert the value at the dotted path, creating the intermediate tables as
-    -- explicit 'Toml.Leaf' nodes — the form 'Toml.table' and 'Toml.tableMap'
-    -- look up. The payload type is tomland's GADT-indexed 'Toml.Value', so it
-    -- is inferred rather than named.
     insertDotted [] _ target = target
     insertDotted (piece : rest) value target = case rest of
       [] -> target { Toml.tomlPairs = HashMap.insert (piece Toml.:|| []) value
@@ -318,24 +164,14 @@ expandDottedKeys toml = foldl' insert base dottedPaths
         existing = HashMap.lookupDefault (Toml.Leaf (piece Toml.:|| []) mempty) piece
                      (Toml.tomlTables target)
 
-    -- A node's own payload with any child nodes folded into it: the canonical
-    -- explicit form, and the one 'fixNode' produces.
     nodeValue node = case node of
       Toml.Leaf _ value -> value
       Toml.Branch _ mValue children ->
         maybe mempty (\value -> value { Toml.tomlTables = children }) mValue
 
--- | Everything 'loadSecurityConfig' does to a parsed document before decoding.
 normalizeSecurityToml :: Toml.TOML -> Toml.TOML
 normalizeSecurityToml = normalizeAccessControlTable . expandDottedKeys
 
--- | The pre-split @[access_control]@ shape, read back only by
--- @migrate-credentials@.
---
--- Detection ('hasLegacyLayout') walks key paths because no codec can see the
--- dotted-key spelling. /Reading/ is different: 'normalizeSecurityToml' expands
--- dotted keys into nodes first, so by the time this codec runs both spellings
--- look the same and a codec is the right tool.
 newtype LegacyAccessControlFileConfig = LegacyAccessControlFileConfig
   { lacfcCredentials :: Map Text CredentialFileConfig
   } deriving stock (Eq, Show)
@@ -362,27 +198,6 @@ readLegacyCredentials raw = case Toml.parse raw of
 legacySectionCodec :: Toml.TomlCodec (Maybe LegacyAccessControlFileConfig)
 legacySectionCodec = Toml.dioptional (Toml.table legacyAccessControlCodec "access_control")
 
--- | Does this raw @security.toml@ still carry the pre-split credential tables?
---
--- Once the store moved to @credentials.toml@, a write that rewrites
--- @security.toml@ without noticing the old tables would drop every credential —
--- silently, on a document whose next boot then reads as unconfigured.
---
--- Detection walks the parsed key paths, it does not grep the text. A substring
--- scan for @[access_control.credentials.@ misses the dotted-key spelling of the
--- same document (@[access_control]@ plus @credentials.\<id\>.public_key = …@),
--- and — as 'tomlKeyPaths' explains — so does anything that goes through the
--- prefix tree, which is why this is not a codec either.
---
--- An unparseable document answers 'False': it is refused earlier, as
--- @BrSecurityUnparseable@, so it can never reach the writer this guard protects.
---
--- Detection is not reading. Decoding the credentials back out for
--- @migrate-credentials@ is a separate concern, and it must handle the
--- dotted-key spelling too: 'normalizeAccessControlTable' only makes
--- /prefix-tree/ nodes explicit, so a dotted-key file currently decodes to an
--- empty credential map. A migration that reads through the codec alone would
--- therefore move nothing and then report success.
 hasLegacyLayout :: Text -> Bool
 hasLegacyLayout raw = case Toml.parse raw of
   Left _     -> False
@@ -391,21 +206,10 @@ hasLegacyLayout raw = case Toml.parse raw of
     isCredentialPath (p1 : p2 : _) = p1 == "access_control" && p2 == "credentials"
     isCredentialPath _             = False
 
--- | Make the implicit @access_control@ node explicit before decoding.
---
--- tomland's 'Toml.tableMap' looks the section up under its @[access_control]@
--- header, so an idiomatic hand-written file containing only
--- @[access_control.credentials.\<id\>]@ sub-tables decodes as an EMPTY map
--- (learnings 2026-08-02 §4). Mirrors
--- 'Seal.SourceControl.Repo.normalizeReposTable'.
 normalizeAccessControlTable :: Toml.TOML -> Toml.TOML
 normalizeAccessControlTable t =
   t { Toml.tomlTables = HashMap.adjust fixAccessControl "access_control" (Toml.tomlTables t) }
   where
-    -- Two levels are implicit in an idiomatic file: `access_control` and the
-    -- `credentials` table beneath it. Both must be made explicit, or the
-    -- nested `Toml.tableMap` lookup silently yields an empty map and the
-    -- operator's passkeys disappear.
     fixAccessControl tree = fixChildIn "credentials" (fixNode "access_control" tree)
 
     fixChildIn child tree = case tree of
@@ -415,8 +219,6 @@ normalizeAccessControlTable t =
         Toml.Leaf pref v { Toml.tomlTables =
                              HashMap.adjust (fixNode child) child (Toml.tomlTables v) }
 
--- | Collapse whatever implicit path the parser produced under @root@ into a
--- single explicit table node named @root@.
 fixNode :: Toml.Piece -> Toml.PrefixTree Toml.TOML -> Toml.PrefixTree Toml.TOML
 fixNode root tree = case tree of
   Toml.Branch pref Nothing children ->
@@ -427,7 +229,6 @@ fixNode root tree = case tree of
     Toml.Leaf (root Toml.:|| [])
       (mempty { Toml.tomlTables = Toml.single (p Toml.:|| ps) v })
 
--- | Starting state: all fields absent.
 defaultSecurityConfig :: SecurityConfig
 defaultSecurityConfig = SecurityConfig
   { scVaultPath      = Nothing
@@ -440,11 +241,6 @@ defaultSecurityConfig = SecurityConfig
   , scGateway        = Nothing
   }
 
--- ---------------------------------------------------------------------------
--- Codec
--- ---------------------------------------------------------------------------
-
--- | Bidirectional tomland codec for 'SecurityConfig'.
 securityConfigCodec :: Toml.TomlCodec SecurityConfig
 securityConfigCodec = SecurityConfig
   <$> Toml.dioptional (Toml.text "vault_path")     .= scVaultPath
@@ -457,14 +253,6 @@ securityConfigCodec = SecurityConfig
         .= scAccessControl
   <*> gatewayTableCodec .= scGateway
 
--- | Bidirectional tomland codec for the @[untrusted_execution]@ section.
---
--- @allow_localhost@ is read with the *required* 'Toml.bool', not
--- 'Toml.dioptional', so a section that is present but carries no
--- @allow_localhost@ key is a decode failure rather than a default. The
--- section's own presence is still optional: the enclosing codec wraps this
--- one in 'Toml.dioptional', so an absent section yields 'Nothing' and the
--- default @True@ applies.
 untrustedExecConfigCodec :: Toml.TomlCodec UntrustedExecFileConfig
 untrustedExecConfigCodec =
   (\allow recorded -> UntrustedExecFileConfig allow (fromMaybe False recorded))
@@ -476,14 +264,6 @@ untrustedExecConfigCodec =
     -- so a rewrite of an operator's document must not gain a line saying so.
     recordMarker mfc = if uefcLocalExecutionRecorded mfc then Just True else Nothing
 
--- ---------------------------------------------------------------------------
--- Public API
--- ---------------------------------------------------------------------------
-
--- | Load the security config file at @path@.
---
--- * File absent  → @Right 'defaultSecurityConfig'@
--- * Parse error  → @Left@ with the rendered tomland diagnostics
 loadSecurityConfig :: FilePath -> IO (Either Text SecurityConfig)
 loadSecurityConfig path = do
   exists <- doesFileExist path
@@ -491,21 +271,6 @@ loadSecurityConfig path = do
     then pure (Right defaultSecurityConfig)
     else TIO.readFile path <&> decodeSecurityConfig
 
--- | Decode @security.toml@ from its text.
---
--- The I/O-free half of 'loadSecurityConfig', exported because the boot
--- preflight needs the document as text (for the legacy-layout check) /and/ the
--- decoded section at the same time, and reading the file twice could see two
--- different documents.
---
--- __Presence is checked separately from decoding, deliberately.__
--- @[untrusted_execution]@ is decoded by @'Toml.dioptional' . 'Toml.table'@, and
--- that combination reports a table whose /contents/ fail to decode as
--- @Nothing@ — indistinguishable from the table being absent. That collapse is
--- precisely the silent downgrade 'UntrustedExecFileConfig' exists to prevent: a
--- leftover @mode = "remote"@ section would decode to "absent", and absent
--- means @allow_localhost = true@. So a section that is present in the document
--- but did not decode is a hard error here, not a default.
 decodeSecurityConfig :: Text -> Either Text SecurityConfig
 decodeSecurityConfig contents = case Toml.parse contents of
   Left err   -> Left (Toml.unTomlParseError err)
@@ -525,20 +290,6 @@ decodeSecurityConfig contents = case Toml.parse contents of
             ])
       | otherwise -> Right cfg
 
--- | Is a top-level table of this name present in the parsed document?
---
--- Two shapes both mean "present", and neither alone is enough:
---
--- * /with keys/ — caught by walking the key paths, which also covers the dotted
---   spelling @untrusted_execution.allow_localhost = false@ that never produces a
---   prefix-tree node;
--- * /with no keys at all/ — a bare @[untrusted_execution]@ header produces a
---   prefix-tree node but no key paths, so the walk above misses it. That shape
---   is the dangerous one to miss: it decodes to @Nothing@ and would silently
---   permit local execution.
---
--- A commented-out block is neither, so it reads as absent — which is what the
--- shipped template needs.
 sectionPresent :: Text -> Toml.TOML -> Bool
 sectionPresent name toml =
   hasAKey || hasANode
@@ -549,29 +300,9 @@ sectionPresent name toml =
       []      -> False
     hasANode = HashMap.member (Toml.Piece name) (Toml.tomlTables toml)
 
--- | Whether a write is allowed to discard the pre-split credential tables.
---
--- A credential table in @security.toml@ is only ever a leftover from the
--- layout before credentials moved to @credentials.toml@, and rewriting the
--- document without migrating it first destroys it: the next boot then reads as
--- unconfigured and every enrolled passkey is gone. So the exemption is a
--- value, not a convention — the two callers that may pass 'DropCredentials'
--- are @migrate-credentials@ and @reset --yes@, both CLI-only and both
--- @--yes@-gated.
 data WriteMode = PreserveCredentials | DropCredentials
   deriving stock (Eq, Show)
 
--- | Save @cfg@ to @path@ atomically.
---
--- The temp file is created with mode @0600@ at creation time (not chmod'ed
--- afterwards), so there is never a window in which the vault recipient or a
--- passkey public key is world-readable. It is then renamed over @path@, which
--- is atomic on every filesystem this project supports.
---
--- Every writer funnels through here, so this is where the credential-preserving
--- refusal lives. It reads the document /as it is on disk/, not the value being
--- written: the caller has already decoded it, and decoding is exactly what
--- loses a legacy table it does not understand.
 saveSecurityConfig :: FilePath -> SecurityConfig -> WriteMode -> IO (Either Text ())
 saveSecurityConfig path cfg mode = do
   refusal <- legacyCredentialRefusal path mode
@@ -585,20 +316,10 @@ saveSecurityConfig path cfg mode = do
                             <> T.pack (show err))
         Right () -> Right ()
 
--- | Open a unique temp file in @path@'s directory, at mode 0600.
---
--- 'openBinaryTempFile' is @mkstemp@-style: it creates with @O_CREAT|O_EXCL@ and
--- mode 0600, so a pre-created symlink or a colliding name makes the open fail
--- rather than being followed. That is why no separate @O_NOFOLLOW@ is needed.
--- Two writers targeting the same destination therefore never share a temp path.
 openUniqueTemp :: FilePath -> IO (FilePath, Handle)
 openUniqueTemp path =
   openBinaryTempFile (takeDirectory path) (takeFileName path <> ".tmp")
 
--- | Write UTF-8 bytes through a unique temp file and rename into place.
---
--- Binary mode is deliberate: 'openBinaryTempFile' returns a binary handle, and
--- encoding explicitly keeps non-ASCII paths/hosts from being written as latin1.
 writeAtomicText :: FilePath -> Text -> IO ()
 writeAtomicText path contents =
   bracketOnError (openUniqueTemp path) cleanup $ \(tmp, h) -> do
@@ -626,11 +347,6 @@ legacyCredentialRefusal path PreserveCredentials = do
                     <> "`seal access-control migrate-credentials` first.")
         else Nothing
 
--- | Write a text file whose permissions are restricted from the moment it
--- exists: @0600@ is applied at creation (via @openFd@'s @creat@ mode) and again
--- afterwards to defeat a permissive umask, so there is never a window in which
--- the contents are world-readable. Used for @security.toml@ and for the
--- per-boot setup code.
 writeSecretFile :: FilePath -> Text -> IO ()
 writeSecretFile path contents =
   bracketOnError
@@ -668,21 +384,6 @@ updateSecurityConfig path f = withMVar securityWriteLock $ \_ -> do
     Left err  -> pure (Left err)
     Right cfg -> saveSecurityConfig path (f cfg) PreserveCredentials
 
--- | One of the TWO narrow writers of @security.toml@ reachable from the
--- gateway (the other is 'updateVaultKeySection'; they deliberately cannot touch
--- each other's fields).
---
--- It loads the file, applies @f@ to the @[access_control]@ section alone, and
--- re-encodes. The callback's type is @AccessControlFileConfig ->
--- AccessControlFileConfig@, so no value the gateway can build will ever name a
--- vault or @untrusted_execution@ field: rewriting those is a compile error,
--- exactly as the 'RuntimeConfig' split intends.
---
--- The write is verified before it is committed: the freshly encoded document
--- is decoded again and compared with the intended section, so a codec change
--- that silently drops a field surfaces as @Left@ instead of as data loss.
--- Serialized behind 'securityWriteLock' (the same lock the vault commands use
--- for lost-update protection).
 updateAccessControlSection
   :: FilePath
   -> (AccessControlFileConfig -> AccessControlFileConfig)
@@ -699,8 +400,6 @@ updateAccessControlSection path f = withMVar securityWriteLock $ \_ -> do
         Just roundTripped
           | scAccessControl roundTripped == Just updated
           , scGateway       roundTripped == scGateway cfg ->
-              -- The section writer never discards credentials: enrollment
-              -- moves them out, it does not drop them.
               fmap (>> Right updated)
                 (saveSecurityConfig path newCfg PreserveCredentials)
         _ -> pure (Left "refusing to write security.toml: the encoded document does not round-trip the new [access_control] section")
@@ -711,30 +410,12 @@ updateAccessControlSection path f = withMVar securityWriteLock $ \_ -> do
         Success c -> Just c
         Failure _ -> Nothing
 
--- | The vault-key triple, and nothing else. The gateway's setup wizard writes
--- exactly these three fields when it creates a vault.
 data VaultKeyFields = VaultKeyFields
   { vkfRecipient :: !Text
-    -- ^ age public key (@age1…@ \/ @age1yubikey1…@).
   , vkfIdentity  :: !FilePath
-    -- ^ Absolute path to the identity file.
   , vkfKeyType   :: !Text
-    -- ^ Display label: @"x25519"@ \/ @"yubikey"@ \/ @"user"@.
   } deriving stock (Eq, Show)
 
--- | The other narrow writer: the vault-key triple, and nothing else.
---
--- The callback sees the *current* config and returns either a rejection (which
--- is how the setup wizard refuses to overwrite a key that appeared between its
--- pre-check and this write — a compare-and-swap across processes, since the
--- read and the write happen inside 'securityWriteLock') or the triple to
--- record.
---
--- Like 'updateAccessControlSection' the write is verified before it is
--- committed: the encoded document is decoded again and compared, so a codec
--- change that silently drops a field surfaces as @Left@ instead of data loss.
--- The @[access_control]@ and @[untrusted_execution]@ sections are asserted
--- unchanged, so this writer cannot become a back door for them.
 updateVaultKeySection
   :: FilePath
   -> (SecurityConfig -> Either e VaultKeyFields)
@@ -772,26 +453,10 @@ updateVaultKeySection path f = withMVar securityWriteLock $ \_ -> do
         Success c -> Just c
         Failure _ -> Nothing
 
--- | Why the setup wizard's one-time local-execution write was refused.
 data LocalExecutionRefusal
   = LocalExecutionRecorded
-    -- ^ The marker is already on disk: the choice was made once and cannot be
-    -- changed from the web app again.
   deriving stock (Eq, Show)
 
--- | Record the setup wizard's one-time local-execution choice, and nothing
--- else. The mirror of 'updateVaultKeySection': the callback sees the CURRENT
--- config and either refuses ('Left') or returns the answer to record ('Right');
--- the check and the write are inside 'securityWriteLock', so two setup requests
--- cannot both pass the marker check.
---
--- Writes @allow_localhost@ and @local_execution_recorded = true@ together, so
--- the value and its once-only marker can never diverge. The re-decode asserts
--- the new section is exactly the intended one (an absent section would decode
--- as 'Nothing' and pass a weaker check) and that vault / access_control /
--- gateway are unchanged.
---
--- __The caller must hold no lock: this takes 'securityWriteLock' itself.__
 updateAllowLocalhostSection
   :: FilePath
   -> (SecurityConfig -> Either LocalExecutionRefusal Bool)
@@ -826,9 +491,6 @@ updateAllowLocalhostSection path f = withMVar securityWriteLock $ \_ -> do
         Success c -> Just c
         Failure _ -> Nothing
 
--- | Remove the @[access_control]@ table entirely, returning the gateway to the
--- unconfigured state. Reachable only from the @seal access-control reset@ CLI
--- command (the human-driven path); no opcode and no HTTP route can call it.
 clearAccessControlSection :: FilePath -> WriteMode -> IO (Either Text ())
 clearAccessControlSection path mode = withMVar securityWriteLock $ \_ -> do
   loaded <- loadSecurityConfig path
@@ -836,10 +498,6 @@ clearAccessControlSection path mode = withMVar securityWriteLock $ \_ -> do
     Left err  -> pure (Left err)
     Right cfg -> saveSecurityConfig path (cfg { scAccessControl = Nothing }) mode
 
--- | Resolve the @[gateway]@ section to the 'GatewayConfig' the boot path and
--- the CLI consume. An absent section yields
--- 'Seal.Gateway.Config.defaultGatewayConfig' (loopback, port 8080); present
--- keys override it field by field.
 gatewayConfigFromSecurity :: SecurityConfig -> GatewayConfig
 gatewayConfigFromSecurity cfg =
   maybe defaultGatewayConfig withGatewayDefaults (scGateway cfg)
@@ -859,61 +517,20 @@ emptyAccessControl = AccessControlFileConfig
   , acfcRpId = Nothing
   }
 
--- | Resolve the @[untrusted_execution]@ section to the typed
--- 'UntrustedExecConfig' the selector and the startup check consume.
---
--- __Total by construction.__ The old shape returned @Maybe@ because it packed
--- two unrelated answers into one value: "is local execution permitted" *and*
--- "what are the remote SSH coordinates". The coordinates now live in
--- @machines.toml@, so the only question left is the boolean — and a boolean
--- with a default always has an answer. That is what removes the @Maybe@ from
--- the ten call sites which used to branch on it, and with it the class of bug
--- where @Nothing@ meant three different things (section absent, local
--- permitted, and — under the hardened build — remote only).
---
--- See 'UntrustedExecFileConfig' for why an absent section and a
--- present-but-keyless section resolve differently.
 untrustedExecConfigFromSecurity :: SecurityConfig -> UntrustedExecConfig
 untrustedExecConfigFromSecurity cfg =
   UntrustedExecConfig
-    { uecAllowLocalhost = case scUntrustedExec cfg of
-        Nothing -> True
-          -- An install with none of these files keeps working exactly as it
-          -- does today: local execution permitted.
-        Just section -> uefcAllowLocalhost section
+    { uecAllowLocalhost = maybe True uefcAllowLocalhost (scUntrustedExec cfg)
     }
 
--- | Does this configuration permit @local@ as an execution machine? The one
--- projection every @allow_localhost@ consumer should use, so "permitted" has
--- a single definition.
 allowLocalhostFromSecurity :: SecurityConfig -> Bool
 allowLocalhostFromSecurity = uecAllowLocalhost . untrustedExecConfigFromSecurity
 
---------------------------------------------------------------------------------
--- The one-way mode writer (design §6.1)
---------------------------------------------------------------------------------
-
--- | What a mode raise needs in order to be undone.
---
--- The constructor is deliberately not exported. @RaisedFrom@ is the only value
--- 'restoreMode' accepts as proof that /this/ code path raised the mode, so a
--- caller cannot conjure one and lower the mode to @none@: the web path can turn
--- access control on, and cannot turn it off, as a type fact rather than a
--- convention. @AlreadyRaised@ restores nothing.
 data ModeRaise
   = AlreadyRaised
   | RaisedFrom !(Maybe Text)
   deriving stock (Eq, Show)
 
--- | Raise @access_control.mode@ to @passkey@, remembering what it was.
---
--- __The caller must hold 'securityWriteLock'.__ It is not taken here because the
--- only caller that needs it ('Seal.Config.Credentials.enrollCredential') takes
--- it once around the raise /and/ the credential write, and the lock is
--- non-reentrant.
---
--- @mode@ is the only field this touches; origin, rp_id and @untrusted_execution@
--- are unreachable from here by construction.
 raiseMode :: FilePath -> IO (Either Text ModeRaise)
 raiseMode path = do
   loaded <- loadSecurityConfig path
@@ -929,15 +546,6 @@ raiseMode path = do
                        PreserveCredentials
           pure (RaisedFrom previous <$ written)
 
--- | Undo a raise — but only if the on-disk mode is still the @passkey@ the
--- raise wrote.
---
--- Compare-and-swap, not a blind write: if anything else moved the mode in the
--- meantime (an operator running @disable --yes@, another ceremony), restoring
--- would silently undo their decision. Leaving it alone is the safe direction —
--- the gateway stays closed and the operator can still enroll.
---
--- __The caller must hold 'securityWriteLock'.__
 restoreMode :: FilePath -> ModeRaise -> IO (Either Text ())
 restoreMode _ AlreadyRaised = pure (Right ())
 restoreMode path (RaisedFrom previous) = do

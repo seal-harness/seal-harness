@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | IMAGE_* opcodes (Untrusted): a thin abstraction over a pluggable image
--- provider (a real image-generation model in a future phase). The default
--- provider is fail-closed (@noImageProvider@).
 module Seal.Media.Image
   ( imageGenerateOp
   , imageDescribeOp
@@ -20,20 +17,17 @@ import Seal.Core.Types (OpName (..))
 import Seal.ISA.Opcode
 import Seal.Providers.Class (ToolResultPart (..))
 
--- | The image-provider interface.
 data ImageProvider = ImageProvider
-  { ipGenerate :: Text -> IO (Either Text Text)   -- ^ prompt → image data (base64 or URL)
-  , ipDescribe :: Text -> IO (Either Text Text)   -- ^ image ref → description
+  { ipGenerate :: Text -> IO (Either Text Text)
+  , ipDescribe :: Text -> IO (Either Text Text)
   }
 
--- | The fail-closed default provider.
 noImageProvider :: ImageProvider
 noImageProvider = ImageProvider
   { ipGenerate = \_ -> pure (Left "IMAGE_GENERATE: no image provider configured")
   , ipDescribe = \_ -> pure (Left "IMAGE_DESCRIBE: no image provider configured")
   }
 
--- | IMAGE_GENERATE opcode. Input: @{ prompt: Text }@.
 imageGenerateOp :: ImageProvider -> Opcode
 imageGenerateOp _prov = UntrustedOpcode
   { uoName = OpName "IMAGE_GENERATE"
@@ -51,7 +45,6 @@ imageGenerateOp _prov = UntrustedOpcode
       pure (OpResult [TrpText "IMAGE_GENERATE: no image provider configured"] True recorded)
   }
 
--- | IMAGE_DESCRIBE opcode. Input: @{ image: Text }@.
 imageDescribeOp :: ImageProvider -> Opcode
 imageDescribeOp _prov = UntrustedOpcode
   { uoName = OpName "IMAGE_DESCRIBE"

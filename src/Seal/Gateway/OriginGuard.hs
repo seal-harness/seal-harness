@@ -58,22 +58,14 @@ import Data.Text.Encoding qualified as TE
 import Network.HTTP.Types (HeaderName, hOrigin)
 import Network.Wai (Request, requestHeaders)
 
--- | The only two headers the verdict needs.
 data GuardHeaders = GuardHeaders
   { ghOrigin       :: !(Maybe Text)
-    -- ^ @Origin@. Absent for curl/HTTP clients and for same-origin GETs.
   , ghSecFetchSite :: !(Maybe Text)
-    -- ^ @Sec-Fetch-Site@. Browsers send it on every request; @cross-site@ on a
-    -- cross-origin one.
   } deriving stock (Eq, Show)
 
--- | The verdict. A rejection carries a short reason for the log and the 403
--- body (never request content beyond the fact that it did not match).
 data GuardVerdict = Allowed | Rejected !Text
   deriving stock (Eq, Show)
 
--- | @Sec-Fetch-Site@ has no constant in @http-types@; header names are
--- case-insensitive and @HeaderName@ is @IsString@ over the lowercased form.
 hSecFetchSite :: HeaderName
 hSecFetchSite = "sec-fetch-site"
 
@@ -109,16 +101,12 @@ sameOriginVerdict (Just canonical) headers =
                 Rejected ("origin does not match the gateway origin (" <> raw <> ")")
           _ -> Rejected "Origin header is not a well-formed http(s) origin"
   where
-    -- A browser cannot issue a cross-site request without telling us so. Absent
-    -- metadata means a non-browser client (curl, the chat channels, tests).
     allowWithoutOrigin = case ghSecFetchSite headers of
       Just site
         | T.toLower (T.strip site) `elem` ["cross-site", "same-site"] ->
             Rejected "cross-site fetch metadata without Origin"
       _ -> Allowed
 
--- | Extract the two headers from a WAI request. Lenient UTF-8 decoding matches
--- the rest of the gateway: a malformed header simply fails to match.
 guardHeadersFrom :: Request -> GuardHeaders
 guardHeadersFrom req = GuardHeaders
   { ghOrigin       = lookupText hOrigin
@@ -128,13 +116,6 @@ guardHeadersFrom req = GuardHeaders
     lookupText :: HeaderName -> Maybe Text
     lookupText name = TE.decodeUtf8Lenient <$> lookup name (requestHeaders req)
 
--- ---------------------------------------------------------------------------
--- Origin parsing
--- ---------------------------------------------------------------------------
-
--- | A parsed origin: scheme, host (lowercased, brackets kept for IPv6) and the
--- effective port (explicit, else the scheme default). Nothing else is carried —
--- an origin with a path, query or fragment is not an origin.
 data ParsedOrigin = ParsedOrigin
   { poScheme :: !Text
   , poHost   :: !Text
@@ -144,7 +125,6 @@ data ParsedOrigin = ParsedOrigin
 parseOrigin :: Text -> Maybe ParsedOrigin
 parseOrigin raw = do
   let stripped = T.strip raw
-      -- Browsers never send a trailing slash, but some tools do; tolerate one.
       cleaned = if "/" `T.isSuffixOf` stripped then T.dropEnd 1 stripped else stripped
   (scheme, afterScheme) <- splitScheme cleaned
   host <- splitHost afterScheme
@@ -160,8 +140,6 @@ splitScheme t =
       | T.toLower scheme `notElem` ["http", "https"] -> Nothing
       | otherwise                 -> Just (scheme, T.drop 3 rest)
 
--- | The host part of an authority, with a validation that nothing hostile
--- follows it. A path/query/fragment anywhere in the authority is rejected.
 splitHost :: Text -> Maybe Text
 splitHost authority
   | T.null authority = Nothing
@@ -214,9 +192,6 @@ identicalOrigin :: ParsedOrigin -> ParsedOrigin -> Bool
 identicalOrigin a b =
   poScheme a == poScheme b && poHost a == poHost b && poPort a == poPort b
 
--- | @localhost@, any @127.0.0.0\/8@ address, and IPv6 @::1@ (with or without
--- brackets). Everything else — including @localhost.evil.com@ and @10.x@ — is
--- not loopback.
 isLoopbackHost :: Text -> Bool
 isLoopbackHost host
   | h == "localhost" = True

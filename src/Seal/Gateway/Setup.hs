@@ -1,33 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The setup endpoints: status, vault creation, vault reopen, and the
--- provider Test-connection ping.
---
--- == Trust boundary (read this before changing anything here)
---
--- These are human-driven admin endpoints on the local control plane, in the
--- same class as @\/vault setup@ and @POST \/api\/secrets@. They add no opcode,
--- no 'UntrustedIO', and no ISA path. Two protections apply, both already in
--- place before this module is reached:
---
--- * the mutation origin guard in 'Seal.Gateway.API.apiApp' (cross-origin
---   requests are refused before dispatch, so a hostile page cannot drive a
---   vault creation);
--- * the passkey middleware in "Seal.Gateway.AccessControl", which is
---   default-deny — every route here answers @403 access_control_required@
---   until access control is configured, and @401@ without a session or
---   service token.
---
--- Residual classes, stated rather than hidden: holders of the per-run service
--- token, an explicit @mode = "none"@ waiver, and same-UID local processes.
--- The last is not a widening: such a process can already write
--- @~\/.seal\/security.toml@ or run @\/vault setup@ in @seal tui@.
---
--- Nothing here ever returns key material. Creation and reopen responses carry
--- the public recipient and the key-type label; errors carry a fixed reason and
--- an actionable hint ('Seal.Vault.Provision.renderProvisionError').
---
--- This module never imports 'Seal.Gateway.API' (that module imports this one),
--- so the helpers and handlers are self-contained.
 module Seal.Gateway.Setup
   ( maxSetupBodyBytes
   , collectBodyLimited
@@ -115,55 +86,24 @@ import Seal.Vault.Provision
 import Seal.Transcript.TurnFailure
   ( FailureCause (..), causeWire, classifyProviderError, headlineFor )
 
--- | The setup endpoints' injected dependencies.
---
--- Two seams, both injected rather than imported so the handlers stay testable
--- and so "Test connection" pings what is on disk now, not what was there at
--- boot: the provisioning core (which shells out to @age-keygen@ /
--- @age-plugin-yubikey@ / @age@) and the provider resolver (which needs a
--- 'Network.HTTP.Client.Manager' and a vault handle).
 data SetupDeps = SetupDeps
   { sdProvision       :: ProvisionDeps
   , sdResolveProvider :: Text -> ModelId -> IO (Either Text SomeProvider)
-    -- ^ Re-reads @config.toml@ and the vault handle on every call, so a
-    -- provider saved during setup (including a new ollama base URL or a named
-    -- OpenAI-compatible instance) is what "Test connection" actually pings.
   , sdListedModels    :: ListedModels
-    -- ^ The model names each provider last really listed, kept in memory so
-    -- every model picker can offer them.
   , sdCheckRepo       :: SourceRepo -> IO (Either VaultError AccessResult)
-    -- ^ Whether Seal can read a repository with its saved sign-in
-    -- (@POST \/api\/repos\/:id\/check@). 'Left' when nothing could be
-    -- checked. Real wiring sends one probe on the provider TLS manager.
   , sdRepoBranches    :: SourceRepo -> IO (Either VaultError BranchesResult)
   , sdRecordLocalExecution :: Bool -> IO (Either Text (Either LocalExecutionRefusal Bool))
-    -- ^ The only writer of the setup wizard's one-time local-execution record:
-    -- 'updateAllowLocalhostSection', plus the running gateway's view of the new
-    -- value. 'Left' is a write failure; 'Right (Left refusal)' is the
-    -- callback's refusal.
-    -- ^ The branches of a repository and its default one
-    -- (@GET \/api\/repos\/:id\/branches@), from the same probe. 'Left'
-    -- when nothing could be sent.
   }
 
--- | Everything the handlers need from the running gateway. Built at the
--- dispatch site from 'Seal.Gateway.API.ApiDeps'.
 data SetupEnv = SetupEnv
   { sePaths        :: SealPaths
   , seHandleRef    :: IORef (Maybe VaultHandle)
-    -- ^ The vault runtime's ref. Never 'VaultRuntime.vrPaths' — that field is
-    -- a test stub, and the state model needs the real 'SealPaths'.
   , seConfigPath   :: FilePath
   , seSecurityPath :: FilePath
   , seProviders    :: IO [KnownProvider]
   , seOllamaReadiness :: Text -> IO OllamaReadiness
-    -- ^ The observed Ollama readiness. Read once per @GET \/api\/setup@ so the
-    -- card and the provider step's detail agree, and so the handler never
-    -- probes inline (design D2.4). @pure RdPending@ in tests.
   , seDeps         :: SetupDeps
   , seRepoRegistry :: RepoRegistryHandle
-    -- ^ The same handle @/api/repos@ uses, so there is one reader of
-    -- @repos.toml@. Read only for the optional repository step's count.
   }
 
 -- | Inert dependencies for the 'ApiDeps' literals in tests that do not
@@ -197,12 +137,6 @@ stubSetupDeps = SetupDeps
   where
     stubError = ProvisionInvalidInput "stub setup deps"
 
--- ---------------------------------------------------------------------------
--- GET /api/setup
--- ---------------------------------------------------------------------------
-
--- | The wizard's state. Never fails: a missing file degrades to "nothing
--- configured", and an unparseable one becomes the V0 blocked row.
 handleSetupState :: SetupEnv -> IO Response
 handleSetupState env = do
   security <- loadSecurityConfig (seSecurityPath env)
@@ -217,16 +151,10 @@ handleSetupState env = do
     Nothing -> pure Nothing
     Just raw -> Just <$> doesFileExist (T.unpack raw)
   keyOpensVault <- probeKeyFit env sec vaultPath vaultExists identityReadable
-  -- rrhList can THROW, not only answer Left: loadRepoRegistry's readFile raises
-  -- on a permission error or a directory, while only parse/decode failures
-  -- become Left (Registry.hs:44-54). This handler documents itself as
-  -- "Never fails" and it is the gate's own state probe, so the read is wrapped
-  -- rather than trusted. Both outcomes mean the same thing to the wizard.
   repos <- try @SomeException (rrhList (seRepoRegistry env))
   let (repoCount, repoProblem) = case repos of
         Right (Right rs) -> (length rs, False)
         _                -> (0, True)
-  -- The machines list, read fresh: the file is the authority, as for config.toml.
   eMachines <- loadMachinesConfig (sePaths env)
   let (machineCount, reachedCount, machinesUnreadable) = case eMachines of
         Left _ -> (0, 0, True)
@@ -253,8 +181,6 @@ handleSetupState env = do
     , siLocalExecutionRecorded = localRecorded
     , siAllowLocalhost = allowLocalhostFromSecurity sec
     , siHardenedBuild = hardenBuild
-    -- The seal home's parent is the user's home for the default ~/.seal
-    -- layout, which is what the tilde form in a detail is measured from.
     , siHome = takeDirectory (spHome (sePaths env))
     }
   pure (setupJsonNoStore status200 (setupStateJson state))
@@ -337,11 +263,6 @@ setupStateJson state = object
       , "model" .= pcModel card
       , "base_url" .= pcAddress card
       ]
-      -- These two keys are OMITTED, not nulled, for a card with no readiness
-      -- (every non-Ollama provider). `(.=)` on a `Maybe` emits an explicit
-      -- `null`, which would break the contract the frontend's absent-field
-      -- fallback depends on: `readiness === undefined` must mean "no
-      -- readiness", and `null` is a third state no consumer handles.
       <> readinessKeys card
 
     readinessKeys card = case pcReadiness card of
@@ -358,18 +279,12 @@ statusText status = case status of
   StepPending -> "pending"
   StepBlocked -> "blocked"
 
--- | A config diagnostic is summarised to its first line and capped: the raw
--- tomland rendering is multi-line, and a detail row is one sentence.
 summariseConfigProblem :: Text -> Text
 summariseConfigProblem raw =
   let firstLine = case T.lines raw of
         [] -> "unparseable"
         (line:_) -> line
   in T.take 200 (T.strip firstLine)
-
--- ---------------------------------------------------------------------------
--- POST /api/setup/vault
--- ---------------------------------------------------------------------------
 
 handleVaultCreate :: SetupEnv -> Request -> IO Response
 handleVaultCreate env req
@@ -395,13 +310,6 @@ handleVaultCreate env req
                     , "key_type" .= poKeyType done
                     ])
 
--- ---------------------------------------------------------------------------
--- POST /api/setup/vault/use-key
--- ---------------------------------------------------------------------------
-
--- | Record a key the operator already has, testing it against the real vault
--- file first. This is the way out of a missing or unreadable identity, and of
--- a readable key that does not fit the file (#431).
 handleVaultUseKey :: SetupEnv -> Request -> IO Response
 handleVaultUseKey env req
   | not (isJsonRequest req) =
@@ -451,12 +359,6 @@ parseRecoveryBody = withObject "vault key" $ \o -> do
     (Nothing, Just text) -> pure (RecoveryBodyText text)
     _ -> fail "send exactly one of identity_path or identity_text"
 
--- ---------------------------------------------------------------------------
--- POST /api/setup/vault/start-over
--- ---------------------------------------------------------------------------
-
--- | Move the current vault file beside itself and create a fresh vault under a
--- new key. The response names the moved file; nothing is deleted.
 handleVaultStartOver :: SetupEnv -> Request -> IO Response
 handleVaultStartOver env req
   | not (isJsonRequest req) =
@@ -481,11 +383,6 @@ handleVaultStartOver env req
                     , "key_type" .= poKeyType done
                     ] <> maybe [] (\p -> ["moved_to" .= T.pack (takeFileName p)]) aside))
 
--- | The status mapping the design fixes (§9.2). 409 for "someone else already
--- holds this state", 422 for "your environment cannot do this", 500 for "we
--- could not write it". The code names the cause, so the page can word it.
--- The request's backend, when known, tells a hardware key that did not
--- answer from a key that failed its test.
 provisionErrorResponse :: Maybe VaultSpec -> ProvisionError -> Response
 provisionErrorResponse spec err =
   let (reason, mHint) = renderProvisionError err
@@ -496,8 +393,6 @@ provisionErrorCode :: Maybe VaultSpec -> ProvisionError -> Status -> ApiErrorCod
 provisionErrorCode spec err st = case err of
   ProvisionAlreadyExists       -> ErrVaultExists
   ProvisionInProgress          -> ErrSetupInProgress
-  -- The hardware-key tool is a different program from the one the
-  -- "install age" advice names.
   ProvisionKeygenMissing _
     | hardwareKey              -> codeForStatus st
     | otherwise                -> ErrAgeMissing
@@ -530,17 +425,6 @@ statusForProvisionError err = case err of
   ProvisionKeyMismatch         -> status422
   ProvisionConfigWriteFailed _ -> status500
 
--- ---------------------------------------------------------------------------
--- POST /api/setup/vault/reopen
--- ---------------------------------------------------------------------------
-
--- | Open (and, in @startup@ mode, unlock) the vault that is already configured
--- on disk, under the same setup lock provisioning uses — a reopen racing a
--- create would otherwise open a half-written file.
---
--- It cannot call @Seal.Command.Serve@'s @tryOpenVault@ (import cycle), so this
--- is the same short composition spelled out: load → resolveEncryptor →
--- openVault → vhUnlock (startup) → writeIORef.
 handleVaultReopen :: SetupEnv -> IO Response
 handleVaultReopen env = do
   let lockPath = pdLockPath (sdProvision (seDeps env))
@@ -573,8 +457,6 @@ reopenConfigured env sec recipient identity = do
       "the vault file does not exist yet"
       (Just "use the \"resume\" backend to create it")))
     else do
-      -- The same seam production resolves through ('mkAgeEncryptor'): it
-      -- validates both credentials and stays injectable in tests.
       encryptor <- seMk (pdEncryptor (sdProvision (seDeps env)))
         (AgeRecipient recipient) (AgeIdentity identity)
       case encryptor of
@@ -585,7 +467,6 @@ reopenConfigured env sec recipient identity = do
           handle <- openVault
             (VaultConfig { vcPath = vaultPath, vcKeyType = keyType, vcUnlock = mode })
             enc
-          -- startup mode is the only one that is genuinely locked in-process.
           when (mode == UnlockStartup) (void (vhUnlock handle))
           listResult <- vhList handle
           case listResult of
@@ -605,23 +486,6 @@ reopenConfigured env sec recipient identity = do
                 , "locked" .= (False :: Bool)
                 ])))
 
--- ---------------------------------------------------------------------------
--- POST /api/setup/local-execution
--- ---------------------------------------------------------------------------
-
--- | Record the one-time local-execution choice. Body @{"allow_localhost":
--- bool}@.
---
--- 200 @{allow_localhost, local_execution_recorded, default_machine}@; 400 a
--- malformed body; 403 a non-person caller — the access-control middleware
--- refuses the per-run service token on this path (@personOnlyPaths@), and the
--- @none@-mode gateway has no middleware at all; 409 already recorded; 422 the
--- hardened build for @true@; 500 a write failure, with a FIXED sentence (never
--- the writer's text, which names a path).
---
--- Turning local execution off with no machine the default makes the
--- lowest-named reached machine the default, in the same request: with no
--- default and no @local@ a new session would fail with 'MachineDefaultUnset'.
 handleSetupLocalExecution :: SetupEnv -> Request -> IO Response
 handleSetupLocalExecution env req
   | not (isJsonRequest req) =
@@ -665,10 +529,6 @@ handleSetupLocalExecution env req
                           , "default_machine" .= mdef
                           ])
 
--- | With local execution turned off and no machine the default, name the
--- lowest-named REACHED machine the default so new sessions have somewhere to
--- run. A default already set is left alone; so is an install with no reached
--- machine.
 promoteDefault :: SealPaths -> IO (Either Text (Maybe Text))
 promoteDefault paths = do
   loaded <- loadMachinesConfig paths
@@ -688,17 +548,6 @@ promoteDefault paths = do
                 Left err -> Left err
                 Right () -> Right (Just named)
 
--- ---------------------------------------------------------------------------
--- POST /api/providers/:name/test
--- ---------------------------------------------------------------------------
-
--- | Ping the provider's *stored* configuration. A failed ping is not an HTTP
--- error (the browser renders it next to the field); only an unknown provider
--- (400) or a vault that is not open (500) is. @onVerified@ runs when the ping
--- asked the provider and the key was accepted.
--- | @onTested@ hears how a test that really called the provider went:
--- 'Right' when the key was verified, 'Left' with the cause when it failed.
--- A test that proved nothing (no provider asked, vault closed) is not told.
 handleProviderTest :: SetupEnv -> (Either FailureCause () -> IO ()) -> Text -> Request -> IO Response
 handleProviderTest env onTested rawName req = do
   runtime <- loadRuntimeConfig (seConfigPath env)
@@ -712,8 +561,6 @@ handleProviderTest env onTested rawName req = do
     else do
       mhandle <- readIORef (seHandleRef env)
       case mhandle of
-        -- The design decides the vault-unavailable case by reading the handle
-        -- first, never by matching on the resolver's error text.
         Nothing -> pure (setupErr status500
           "the vault is not open"
           (Just "create the vault (or reopen it) before testing a provider"))
@@ -725,25 +572,14 @@ handleProviderTest env onTested rawName req = do
               onTested (Left CauseProviderUnresolved)
               pure (pingFailed CauseProviderUnresolved)
             Right provider -> do
-              -- What this can prove, precisely: the credential resolves into
-              -- a working provider object, and (for providers whose
-              -- listModels actually calls the network — Ollama does,
-              -- Anthropic returns its static catalogue) that call succeeded.
-              -- It is not a completion round-trip: that would spend tokens and
-              -- take seconds on every click. The copy says "credentials
-              -- resolved" rather than "reachable" for that reason.
               started <- getMonotonicTimeNSec
               listed <- listSome provider
               ended <- getMonotonicTimeNSec
               let asked = asksProvider provider
                   latencyMs = (ended - started) `div` 1000000
-              -- Remember only a real listing; never the key or the body.
               case listed of
                 Right models | asked -> lmRemember (sdListedModels (seDeps env)) rawName models
                 _ -> pure ()
-              -- Some providers list their models to anyone, so for them a
-              -- passing list says nothing about the key: one more call that
-              -- needs the key (and spends no tokens) decides.
               keyCheck <- case listed of
                 Right _ | asked -> checkSome provider
                 _ -> pure KeyProvenByList
@@ -758,16 +594,12 @@ handleProviderTest env onTested rawName req = do
               pure $ case (listed, keyCheck) of
                 (Left err, _) -> pingFailed (testFailureCause err)
                 (Right _, KeyRejected err) -> pingFailed (testFailureCause err)
-                -- "verified" only when the provider was asked and the key
-                -- was really checked; a built-in list proves nothing.
                 (Right models, _) -> setupJson status200 (object (
                   [ "ok" .= True
                   , "detail" .= ("credentials resolved" :: Text)
                   , "models" .= length models
                   , "verified" .= verified
                   ] <> [ "latencyMs" .= latencyMs | verified ]
-                    -- Names only from a real listing, in the provider's
-                    -- order; a built-in list says nothing worth offering.
                     <> [ "modelNames" .= capListed models | asked ]))
 
 checkSome :: SomeProvider -> IO KeyCheck
@@ -776,10 +608,6 @@ checkSome (SomeProvider p) = checkKey p
 asksProvider :: SomeProvider -> Bool
 asksProvider (SomeProvider p) = modelListAsksProvider p
 
--- | A failed ping is not an HTTP error: the wizard renders it inline next to
--- the field (design §9.4). It carries a cause code and that cause's fixed
--- headline, never the provider's own text: that text can hold a response body
--- (stack traces, HTML) and advice worded for the terminal.
 pingFailed :: FailureCause -> Response
 pingFailed cause = setupJson status200 (object
   [ "ok" .= False
@@ -787,9 +615,6 @@ pingFailed cause = setupJson status200 (object
   , "error" .= headlineFor cause
   ])
 
--- | The cause of a failed model-list read. A list that came back but could
--- not be read is an unusable answer; the rest is sorted as a turn's provider
--- error is.
 testFailureCause :: Text -> FailureCause
 testFailureCause err
   | any (`T.isInfixOf` err) unusable = CauseUnusableResponse
@@ -801,9 +626,6 @@ testFailureCause err
       , "model list has entries without an id"
       ]
 
--- | The model the ping uses: the request's @model@ when given, else what a new
--- session would use (global default, then the provider's configured default,
--- then the provider's hardcoded default).
 testModel :: SetupEnv -> Text -> Request -> IO ModelId
 testModel env name req = do
   raw <- collectBodyLimited maxSetupBodyBytes req
@@ -822,21 +644,9 @@ testModel env name req = do
           ModelId fallback = resolveDefaultModelForName cfg name
       pure $ ModelId $ fromMaybe fallback (rcDefaultModel cfg)
 
--- ---------------------------------------------------------------------------
--- Plumbing
--- ---------------------------------------------------------------------------
-
--- | Setup request bodies are small JSON documents (a backend tag, a recipient,
--- a path). 8 KiB is two orders of magnitude above the largest legitimate body
--- and keeps a hostile peer from buffering a gigabyte.
 maxSetupBodyBytes :: Int
 maxSetupBodyBytes = 8192
 
--- | Read a request body, counting bytes as they arrive.
---
--- 'Left' means the body exceeded the limit; the caller answers @413@. Reading
--- stops at the cap, so the excess is never buffered (the reason to prefer this
--- over a @Content-Length@ check alone, which a chunked request can omit).
 collectBodyLimited :: Int -> Request -> IO (Either () ByteString)
 collectBodyLimited limit req = go 0 []
   where
@@ -859,8 +669,6 @@ isJsonRequest req = case lookup hContentType (requestHeaders req) of
   where
     decodeHeader = TE.decodeUtf8Lenient
 
--- | A JSON response for a setup handler (no CORS grant, matching the rest of
--- the mutation surface after the guard landed).
 setupJson :: Status -> Value -> Response
 setupJson st = responseLBS st [jsonHeader] . A.encode
 
@@ -871,13 +679,9 @@ setupJsonNoStore :: Status -> Value -> Response
 setupJsonNoStore st =
   responseLBS st [jsonHeader, noStoreHeader, noSniffHeader] . A.encode
 
--- | The shared error envelope: @{"error": …, "code": …, "hint": …?}@. The
--- hint is a copy-pasteable next step (a command, a path to repair); it never
--- carries key material or an identity file's contents.
 setupErr :: Status -> Text -> Maybe Text -> Response
 setupErr st = setupErrCode st (codeForStatus st)
 
--- | 'setupErr' with a code of its own instead of the one its status gives.
 setupErrCode :: Status -> ApiErrorCode -> Text -> Maybe Text -> Response
 setupErrCode st code err mHint = setupJson st $ object $
   ["error" .= err, "code" .= code] <> maybe [] (\h -> ["hint" .= h]) mHint

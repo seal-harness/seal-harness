@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.ISA.RepeatDetect' (session-read hardening WU4): the
--- pure verdict core, the canonical key, and the process-lifetime
--- per-session registry. Maintainer-confirmed thresholds: warn at ≥2
--- identical calls within the window, block at ≥4, window = last 16 calls.
 module Seal.ISA.RepeatDetectSpec (spec) where
 
 import Control.Monad (replicateM)
@@ -26,9 +22,6 @@ sessionManage = OpName "SESSION_MANAGE"
 sessionGet :: OpName
 sessionGet = OpName "SESSION_GET"
 
--- | A small, bounded JSON value: depth ≤ 2, short strings, ≤ 3 object
--- keys / array elements. Big enough to exercise the encoder's object and
--- array paths; small enough to keep the suite sub-second.
 newtype SmallJson = SmallJson { unSmallJson :: Value }
   deriving (Eq, Show)
 
@@ -55,27 +48,20 @@ genSmallValue depth
       , elements [Bool True, Bool False, Null]
       ]
 
--- | A bounded window over a 4-key alphabet (≤ 50 entries).
 genWindow :: Gen [Text]
 genWindow = do
   n <- chooseInt (0, 50)
   vectorOf n (elements ["k", "x", "y", "z"])
 
--- | Fold a list of canonical keys into a window (most recent first).
 pushMany :: [Text] -> [Text]
 pushMany = foldl' (flip stepWindow) []
 
--- | Count a key's occurrences in a window.
 countIn :: Text -> [Text] -> Int
 countIn key = length . filter (== key)
 
--- | Distinct filler keys ("o1", "o2", …) — distinct from each other and
--- from the key under test, matching the eviction scenario's "intervening
--- distinct calls".
 fillers :: Int -> [Text]
 fillers n = ["o" <> T.pack (show i) | i <- [1 .. n]]
 
--- | The canonical SESSION_MANAGE get input used by the behavioral tests.
 getInput :: Value
 getInput = object ["action" .= ("get" :: Text)]
 
@@ -107,7 +93,6 @@ spec = describe "Seal.ISA.RepeatDetect" $ do
 
     it "window eviction: 16 intervening distinct calls make the key fresh again" $ do
       let window = pushMany (["k"] <> fillers 16)
-      -- The original "k" was pushed out by the 16 fillers.
       countIn "k" window `shouldBe` 0
       windowVerdict "k" (stepWindow "k" window) `shouldBe` RvAllow
 
@@ -214,11 +199,9 @@ spec = describe "Seal.ISA.RepeatDetect" $ do
     it "process-lifetime: the window survives two separate lookups (a per-request registry fails this)" $ do
       reg <- newSessionRepeatRegistry
       let sid = mkSystemSessionId "s1"
-      -- First "turn": look up, record one identical call.
       t1 <- lookupOrCreateRepeatTrack reg sid
       first_ <- recordCall t1 sessionManage getInput
       first_ `shouldBe` RvAllow
-      -- Second "turn": a FRESH lookup must observe the SAME window.
       t2 <- lookupOrCreateRepeatTrack reg sid
       second_ <- recordCall t2 sessionManage getInput
       second_ `shouldBe` RvWarn
