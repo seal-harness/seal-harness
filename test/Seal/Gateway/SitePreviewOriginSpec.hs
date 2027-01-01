@@ -60,7 +60,7 @@ import Seal.Gateway.SitePreviewOrigin
   , previewOriginApp, previewOriginUrl, resolvePreviewSite
   , previewOriginBaseUrl, setPreviewOriginBase, runPreviewOrigin
   , previewOriginAt, previewPortPlan, BindFailClass (..), PreviewBindError (..)
-  , PreviewBind (..), bindPreviewSocket, previewOriginPlan )
+  , PreviewBind (..), bindFailureLine, bindPreviewSocket, previewOriginPlan )
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (SessionRuntime (..))
@@ -362,13 +362,32 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
         Left (PreviewBindFailed BindPermissionDenied 9444) -> pure ()
         Left e -> expectationFailure ("unexpected error: " <> show e)
         Right pb -> close (pbSocket pb) >> expectationFailure "expected a failure"
-    it "gives up with PreviewAvoided when the OS keeps choosing the gateway port" $ do
-      let attemptAvoid _ = Right <$> freeSocketBinding 8443
+    it "gives up with PreviewAvoided after 3 attempts when the OS keeps choosing the gateway port" $ do
+      calls <- newIORef (0 :: Int)
+      let attemptAvoid p
+            | p == 8444 = pure (Left BindOtherFailure)   -- port + 1 taken
+            | otherwise = do
+                modifyIORef' calls (+ 1)
+                Right <$> freeSocketBinding 8443          -- always the gateway's port
       r <- previewOriginPlan attemptAvoid [8444, 0] 8443
+      n <- readIORef calls
+      n `shouldBe` 3
       case r of
         Left (PreviewAvoided 8443) -> pure ()
         Left e -> expectationFailure ("unexpected error: " <> show e)
         Right pb -> close (pbSocket pb) >> expectationFailure "expected PreviewAvoided"
+    it "the failure line for a failed 0 entry says 'an OS-chosen port', not 'port 0'" $ do
+      let line = bindFailureLine defaultGatewayConfig (PreviewBindFailed BindOtherFailure 0)
+      line `shouldSatisfy` T.isInfixOf "an OS-chosen port"
+      line `shouldSatisfy` (not . T.isInfixOf "port 0")
+      line `shouldSatisfy` (not . T.isInfixOf " (")
+    it "a pinned port on the gateway port is PreviewBindFailed, never PreviewAvoided" $ do
+      let attempt _ = Right <$> freeSocketBinding 8443
+      r <- previewOriginPlan attempt [8443] 8443
+      case r of
+        Left (PreviewBindFailed BindOtherFailure 8443) -> pure ()
+        Left (PreviewAvoided _) -> expectationFailure "pinned must not be PreviewAvoided"
+        other -> expectationFailure ("unexpected: " <> show (either show (const "bound") other))
     it "retries the 0 entry when the OS hands out the gateway port, then answers the free port" $ do
       -- the 0 entry yields the gateway's own port (8432) on the first try and a
       -- free one on the retry: the plan must close the first and answer the second
@@ -438,18 +457,26 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
         text `shouldSatisfy` (not . T.isInfixOf "IOException")
         text `shouldSatisfy` (not . T.isInfixOf "user error")
 
-    it "default taken -> fallback: binds an OS port and the base URL names it" $ do
+    it "default taken -> fallback: binds an OS port, names it in the base URL and logs the sentence" $ do
       q <- Raw.freePort
       hold <- bindHold q
       withSite $ \_ deps -> do
         h <- newPreviewOrigin
         let cfg = defaultGatewayConfig { gcHost = "127.0.0.1", gcPort = q - 1 }
-        withAsync (runPreviewOrigin testLogger cfg deps h) $ \_ -> do
-          base <- waitForBase h
-          let portText = T.takeWhileEnd (/= ':') base
-              bound = read (T.unpack portText) :: Int
-          bound `shouldSatisfy` (\p -> p /= q && p /= q - 1)
-          base `shouldBe` "http://127.0.0.1:" <> T.pack (show bound)
+        (_, logged) <- withCaptureLogger $ \logger ->
+          withAsync (runPreviewOrigin logger cfg deps h) $ \_ -> do
+            base <- waitForBase h
+            let portText = T.takeWhileEnd (/= ':') base
+                bound = read (T.unpack portText) :: Int
+            bound `shouldSatisfy` (\p -> p /= q && p /= q - 1)
+            base `shouldBe` "http://127.0.0.1:" <> T.pack (show bound)
+            threadDelay 100_000
+            pure ()
+        let text = T.concat logged
+        text `shouldSatisfy` T.isInfixOf (T.pack (show q))
+        text `shouldSatisfy` T.isInfixOf "already in use"
+        text `shouldSatisfy` T.isInfixOf "instead"
+        text `shouldSatisfy` T.isInfixOf "preview_port"
       releaseHold hold
 
     it "default free: binds exactly gateway port + 1" $ do

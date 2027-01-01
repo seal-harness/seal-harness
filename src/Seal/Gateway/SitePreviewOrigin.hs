@@ -40,6 +40,7 @@ module Seal.Gateway.SitePreviewOrigin
   , previewOriginPlan
   , bindPreviewSocket
   , phraseSlot
+  , bindFailureLine
   , PreviewOriginHandle
   , newPreviewOrigin
   , mintPreviewSite
@@ -200,7 +201,7 @@ classifyIOError e
 previewOriginPlan
   :: BindAttempt -> [Int] -> Int
   -> IO (Either PreviewBindError PreviewBind)
-previewOriginPlan attempt plan avoid = go plan (3 :: Int)
+previewOriginPlan attempt plan avoid = go plan (2 :: Int)  -- 3 attempts in total on the 0 entry
   where
     pinned = length plan == 1
     go [] _ = pure (Left (PreviewBindFailed BindOtherFailure 0))
@@ -219,7 +220,8 @@ previewOriginPlan attempt plan avoid = go plan (3 :: Int)
               close sock
               if p == 0 && retries > 0
                 then go (0 : ps) (retries - 1)
-                else pure (Left (PreviewAvoided avoid))
+                else pure (Left (if p == 0 then PreviewAvoided avoid
+                                else PreviewBindFailed BindOtherFailure p))
             else pure (Right (PreviewBind sock bound))
 
 -- | Bind the preview origin for the configured host, total on the invariant
