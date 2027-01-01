@@ -4,7 +4,8 @@ import { defineConfig, devices } from '@playwright/test'
  * Playwright config for the app tests against the real `seal serve` gateway.
  *
  * Every worker starts a gateway of its own (e2e/fixtures.ts) on port
- * SEAL_E2E_PORT + 1 + its slot, with its own home, its own scripted Ollama
+ * SEAL_E2E_PORT + 1 + 2 x its slot (stride 2, leaving the preview port free),
+ * with its own home, its own scripted Ollama
  * and OpenAI mock, and sets it up once; so tests run fully parallel and
  * none depends on another having run first. globalSetup only makes sure
  * there is a built app and one gateway binary (SEAL_BIN, or built once).

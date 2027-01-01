@@ -5,8 +5,9 @@ import { addVirtualPasskey, enrollmentToken } from './passkey'
 
 /**
  * Every spec imports `test` and `expect` from here. Each Playwright worker
- * gets its own gateway (see gateway.ts) on port SEAL_E2E_PORT + 1 + its
- * slot, set up once through the real first-run flow: a passkey, a vault and
+ * gets its own gateway (see gateway.ts) on port SEAL_E2E_PORT + 1 + 2 x its
+ * slot (stride 2, so the static site preview's default port+1 is free),
+ * set up once through the real first-run flow: a passkey, a vault and
  * the scripted Ollama as the provider. Its tests start signed in, from the
  * state that setup saved. A spec that tests setup itself asks for a fresh
  * gateway with `test.use({ setUpGateway: false })` and gets a worker of its own.
@@ -34,7 +35,7 @@ export const test = base.extend<{ forgetChoices: void }, WorkerFixtures>({
 
   gateway: [async ({ browser, setUpGateway, fileExplorerEnabled }, use, workerInfo) => {
     const gateway = await startGateway({
-      port: BASE_PORT + 1 + workerInfo.parallelIndex,
+      port: BASE_PORT + 1 + workerInfo.parallelIndex * 2,
       staticDir: join(workerInfo.project.testDir, '..', 'dist'),
       log: join(workerInfo.project.outputDir, `gateway-${workerInfo.workerIndex}.log`),
       fileExplorerEnabled,
