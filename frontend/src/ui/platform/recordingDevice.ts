@@ -1,4 +1,5 @@
-import type { RecordingBytes, RecordingDevice, RecordingHandle, RecordingSupport, StartRefusal } from '../../core/recording/recorder'
+import type { RecordingBytes, RecordingDevice, RecordingHandle, RecordingSupport } from '../../core/recording/recorder'
+import { displaySupport, refusalOf } from './displayCapture'
 
 /** How often the recorder emits a chunk. Without one, a stop that times out yields nothing. */
 export const TIMESLICE_MS = 1000
@@ -20,9 +21,10 @@ function stopTracks(stream: MediaStream) {
 }
 
 /**
- * The browser's screen capture. The only place `getDisplayMedia` and
- * `MediaRecorder` appear, as `passkeyDevice.ts` is the only place
- * `navigator.credentials` does.
+ * The browser's video capture. Together with `screenshotDevice.ts`, the only
+ * places `getDisplayMedia` appears — the gate and the refusal mapping are shared
+ * through `displayCapture.ts`. `MediaRecorder` appears here alone, as
+ * `passkeyDevice.ts` is the only place `navigator.credentials` does.
  *
  * Every exit stops the tracks: the picker's rejection, a stop, the track ending
  * by itself, an encoder error, and a stop that does not settle within
@@ -31,8 +33,8 @@ function stopTracks(stream: MediaStream) {
  */
 export const browserRecording: RecordingDevice = {
   support(): RecordingSupport {
-    if (window.isSecureContext !== true) return 'insecure'
-    if (typeof navigator.mediaDevices?.getDisplayMedia !== 'function') return 'unsupported'
+    const gate = displaySupport()
+    if (gate !== 'ok') return gate
     if (typeof MediaRecorder === 'undefined') return 'unsupported'
     return 'ok'
   },
@@ -43,12 +45,9 @@ export const browserRecording: RecordingDevice = {
       // No audio: it is never asked for, rather than stripped afterwards.
       stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
     } catch (e) {
-      // A dismissed picker and a refused permission are the same error to the
-      // page, so both are `dismissed`. A block at the browser or policy level is
-      // `failed`. The browser's own words can name the picked window: never kept.
-      const name = (e as { name?: string } | null)?.name
-      const why: StartRefusal = name === 'NotAllowedError' || name === 'AbortError' ? 'dismissed' : 'failed'
-      throw why
+      // The mapping lives in displayCapture.ts; the browser's own words can name
+      // the picked window and are never kept.
+      throw refusalOf(e)
     }
 
     const mimeType = supportedType()
