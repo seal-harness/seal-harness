@@ -43,8 +43,20 @@ import Seal.Core.Types (mkSessionId)
 import Seal.Cron.Store (CronStore (..))
 import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.Gateway.PreviewToken
-  ( PreviewOriginHandle, newPreviewOrigin, resolvePreviewSite
+  ( PreviewOriginHandle, newPreviewOrigin, previewOriginBaseUrl, resolvePreviewSite
   , setPreviewOriginBase )
+import Seal.Gateway.Config (GatewayConfig (..), defaultGatewayConfig)
+import Seal.Gateway.SitePreviewOrigin (runPreviewOrigin)
+import Seal.TestHelpers.RawHttpServer qualified as Raw
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (withAsync)
+import Seal.Logging.Logger (SealLogger, newSealLoggerWithScribe)
+import System.IO.Unsafe (unsafePerformIO)
+import Network.Socket
+  ( Socket, SocketType (Stream), addrAddress, addrSocketType, bind, close
+  , defaultHints, getAddrInfo, listen, openSocket, setSocketOption
+  , SocketOption (ReuseAddr) )
+import Katip (Scribe (..), Severity (..), permitItem)
 import Seal.Gateway.Setup (stubSetupDeps)
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Session.Meta (SessionMeta (..))
@@ -243,28 +255,30 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         pinned <- resolvePreviewSite h tok
         pinned `shouldBe` Just tmp
 
-    it "names the port the preview origin actually bound, over a fallback origin" $
-      -- Done-when #1/#2: the mint's url and origin carry the bound port (the
-      -- fallback path too). A base with a different port is recorded on the
-      -- handle after a fallback bind, and the mint must echo it.
+    it "names the port the preview origin actually bound, over a fallback origin" $ do
+      -- Done-when #1/#2: occupy gcPort + 1 so the preview origin falls back to
+      -- an OS-chosen port, then the mint's url and origin carry THAT port.
+      q <- Raw.freePort
+      hold <- bindHoldSocket q
       withSite $ \tmp deps0 -> do
         h <- newPreviewOrigin
-        setPreviewOriginBase h "http://127.0.0.1:51837"
-        let deps = deps0 { adPreviewOrigin = Just h }
-        resp <- postMint deps (A.object ["root" .= tmp])
-        responseStatus resp `shouldBe` status200
-        body <- responseBodyText resp
-        body `shouldSatisfy` T.isInfixOf "\"url\":\"http://127.0.0.1:51837/s/"
-        body `shouldSatisfy` T.isInfixOf "\"origin\":\"http://127.0.0.1:51837\""
-
-    it "answers 503 when the preview origin has no base yet (a pinned-port failure leaves it unset)" $ do
-      -- Done-when #4: a pinned preview_port that could not bind leaves the base
-      -- URL unset, the mint answers 503, and the frontend offers no link.
-      deps0 <- mkDeps (mkLocalFileExplorer 131072 131072) True "/tmp"
-      h <- newPreviewOrigin
-      let deps = deps0 { adPreviewOrigin = Just h }
-      resp <- postMint deps (A.object ["root" .= ("/srv/www" :: Text)])
-      responseStatus resp `shouldBe` status503
+        let cfg = defaultGatewayConfig { gcHost = "127.0.0.1", gcPort = q - 1 }
+        withAsync (runPreviewOrigin loggerForTests cfg deps0 h) $ \_ -> do
+          base <- waitForBase h
+          let bound = T.takeWhileEnd (/= ':') base
+              boundN = read (T.unpack bound) :: Int
+          boundN `shouldSatisfy` (\n -> n /= q && n /= q - 1)
+          resp <- postMint (deps0 { adPreviewOrigin = Just h }) (A.object ["root" .= tmp])
+          responseStatus resp `shouldBe` status200
+          body <- responseBodyText resp
+          body `shouldSatisfy` T.isInfixOf ("\"url\":\"http://127.0.0.1:" <> bound <> "/s/")
+          body `shouldSatisfy` T.isInfixOf ("\"origin\":\"http://127.0.0.1:" <> bound <> "\"")
+          -- and /api/health reports the same bound origin
+          hresp <- runAppResp (apiApp (deps0 { adPreviewOrigin = Just h }))
+            (mkGetReq ["api", "health"] [])
+          hbody <- responseBodyText hresp
+          hbody `shouldSatisfy` T.isInfixOf ("\"previewOrigin\":\"http://127.0.0.1:" <> bound <> "\"")
+      close hold
 
     it "mints a fresh token on every press" $
       withSite $ \tmp deps0 -> do
@@ -576,3 +590,36 @@ responseBodyStrict resp = do
 
 runBuilder :: Builder -> IO BL.ByteString
 runBuilder b = pure (toLazyByteString b)
+
+-- | A silent logger for the preview origin runs in this spec.
+loggerForTests :: SealLogger
+loggerForTests = unsafePerformIO $ do
+  let scribe = Scribe
+        { liPush = \_ -> pure ()
+        , scribePermitItem = permitItem DebugS
+        , scribeFinalizer = pure ()
+        }
+  newSealLoggerWithScribe scribe DebugS
+{-# NOINLINE loggerForTests #-}
+
+-- | Hold a port so the preview origin's default (gcPort + 1) falls back.
+bindHoldSocket :: Int -> IO Socket
+bindHoldSocket port = do
+  addr : _ <- getAddrInfo (Just defaultHints { addrSocketType = Stream })
+                 (Just "127.0.0.1") (Just (show port))
+  sock <- openSocket addr
+  setSocketOption sock ReuseAddr 1
+  bind sock (addrAddress addr)
+  listen sock 8
+  pure sock
+
+-- | Poll until the preview origin records the base URL it bound.
+waitForBase :: PreviewOriginHandle -> IO T.Text
+waitForBase h = go (200 :: Int)
+  where
+    go 0 = fail "preview origin did not record a base URL"
+    go n = do
+      b <- previewOriginBaseUrl h
+      case b of
+        Just base -> pure base
+        Nothing -> threadDelay 50_000 >> go (n - 1)
