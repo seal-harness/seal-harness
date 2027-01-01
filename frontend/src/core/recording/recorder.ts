@@ -198,7 +198,7 @@ export function createRecorder(device: RecordingDevice, deps: RecorderDeps): Rec
     save() {
       const s = store.get()
       if (s.s !== 'ready' || !s.bytes) return null
-      const name = fileName(s.startedAt, s.type)
+      const name = fileName(s.startedAt, 'video', s.type)
       try { save(name, s.bytes) } catch { return null }
       store.set({ s: 'idle' })
       return name
