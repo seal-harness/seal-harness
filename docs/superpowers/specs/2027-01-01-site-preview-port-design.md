@@ -166,13 +166,19 @@ previewPortConfigError :: GatewayConfig -> Maybe Text
    `["gateway", "preview_port"]` (the bare spelling is what tomland yields for a
    top-level key — `scGateway` is `Nothing` then, and the refusal fires all the
    same; §0 r4 #4). When the path is present while `scGateway`'s `pgcPreviewPort`
-   is `Nothing`, return
+   is `Nothing`, return the refusal — the check is one pure helper
+   (`previewPortPresenceRefusal :: Toml.TOML -> Maybe Text`) which reads the
+   effective gateway port for its fix line from the **same document** (`pgcPort`
+   of its `[gateway]` table, else `8080`), so a bare top-level key is refused
+   without needing `scGateway`. A **parsable** bare `preview_port = 8444` is
+   `Right` with `scGateway = Nothing` — a stray top-level key is not gateway
+   config (plan rev 5, §0 Feas r2 #1-2):
    ```
    [gateway] preview_port must be a port between 1 and 65535, got "8444".
      Set [gateway] preview_port to a port between 1 and 65535, or remove the line to use port + 1 (8444).
    ```
    The raw value is quoted from the parsed `AnyValue` with `Toml.matchText` /
-   `Toml.matchInt` / `Toml.matchDouble`: text is quoted (`"8444"`), an integer as
+   `Toml.matchInteger` / `Toml.matchDouble`: text is quoted (`"8444"`), an integer as
    `8444`, a **float** as its literal (`8444.5` — measured 2027-01-01: a float
    also decodes to `Success Nothing`, so the presence check is what catches it);
    a non-scalar value (array, table, date) renders as the fixed words `not a
@@ -230,7 +236,7 @@ previewPortPlan :: GatewayConfig -> [Int]
 data BindFailClass
   = BindAlreadyInUse            -- ^ the port was taken (isAlreadyInUseError)
   | BindPermissionDenied        -- ^ isPermissionError
-  | BindAddressNotAvailable     -- ^ unsupported operation / no address
+  | BindAddressNotAvailable     -- ^ unsupported operation (no such IOErrorType as NoAddress: measured 2027-01-01)
   | BindOtherFailure            -- ^ anything else
   deriving stock (Eq, Show)
 
@@ -305,9 +311,10 @@ distinction**: a one-entry plan is *pinned*, a plan containing the `0` entry is
 (measured on macOS 2027-01-01: a taken port gives `ioeGetErrorType = resource
 busy` and `isAlreadyInUseError == True`); `BindPermissionDenied` from
 `isPermissionError` (`127.0.0.1:80` → `permission denied`);
-`BindAddressNotAvailable` from `UnsupportedOperation`/`NoAddress` (a non-local
-host `192.0.2.1` → `unsupported operation`); else `BindOtherFailure`. A
-`getAddrInfo` failure lands in the same classification.
+`BindAddressNotAvailable` from `UnsupportedOperation` (a non-local host
+`192.0.2.1` → `unsupported operation`; `IOErrorType` has no `NoAddress`
+constructor — measured 2027-01-01); else `BindOtherFailure`. A `getAddrInfo`
+failure lands in the same classification.
 
 `runPreviewOrigin` takes a logger — `runPreviewOrigin :: SealLogger -> GatewayConfig
 -> ApiDeps -> PreviewOriginHandle -> IO ()` (precedent: `gatewayApp :: SealLogger ->
@@ -376,7 +383,7 @@ The preview fork (`Serve.hs:1069-1074`) runs **before** `runGateway` (`Serve.hs:
 - `PreviewToken.hs`, the token store, the CSP, the route table: unchanged.
 - `API.hs`'s mint and `/api/health`: unchanged.
 - `seal access-control configure`, `printHints`, `printConfigure`, `status`: unchanged (§3.1).
-- **Export lists (§0 r1 #16):** `Seal.Gateway.Config` (`Config.hs:12-26`) adds `previewPortConfigError`; `Seal.Gateway.SitePreviewOrigin` (`SitePreviewOrigin.hs:30-41`) adds `previewPortPlan`, `BindFailClass (..)`, `PreviewBindError (..)`, `PreviewBind (..)`, `BindAttempt`, `bindAttempt`, `previewOriginPlan`, `bindPreviewSocket`. `Gateway/Config.hs`'s module header comment gains the key's one line; `SitePreviewOrigin.hs`'s header comment (which says the port is ephemeral, `:106-110`) is rewritten.
+- **Export lists (§0 r1 #16):** `Seal.Gateway.Config` (`Config.hs:12-27`) adds `previewPortConfigError`; `Seal.Gateway.SitePreviewOrigin` (`SitePreviewOrigin.hs:30-41`) adds `previewPortPlan`, `BindFailClass (..)`, `PreviewBindError (..)`, `PreviewBind (..)`, `BindAttempt`, `bindAttempt`, `previewOriginPlan`, `bindPreviewSocket`. `Gateway/Config.hs`'s module header comment gains the key's one line; `SitePreviewOrigin.hs`'s header comment (which says the port is ephemeral, `:106-110`) is rewritten.
 - **One `show e` remains, by design (§0 r3 #10):** `Serve.hs:1073` still logs `site preview origin did not start: ` <> `show e` for an `SomeException` that `runPreviewOrigin` did not classify. It is the last-resort arm for an error the typed path could not name — there is no better wording for an exception whose class is unknown — and it is reachable only if `runPreviewOrigin` itself fails outside the bind (e.g. `runSettingsSocket`).
 - The boot refusal (§3) is the **only** gate on an equal pair; the migration path can move an equal pair into `security.toml` and the next `seal serve` refuses (§0 r2 #14).
 - **Pre-existing (issues to file with this PR):** `socketPort` (`SitePreviewOrigin.hs:143-146`) matches only `SockAddrInet`, so an IPv6 `host` (`::1`, `::`) fails the bind with a pattern-match error; and the four `gatewayKeys` omissions (§2).
