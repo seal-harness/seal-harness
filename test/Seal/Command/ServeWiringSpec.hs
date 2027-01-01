@@ -99,6 +99,25 @@ spec = describe "Seal.Command.Serve wiring (source assertions, call-site scoped)
         (Just warnAt, Just gwAt) -> warnAt `shouldSatisfy` (< gwAt)
         _ -> expectationFailure "resolveContextThreshold or runGateway not found"
 
+  -- Plan WU-2 DoD 4 — the preview_port boot checks are wired: the refusal is
+  -- called before the preview fork, and the legacy config.toml check after the
+  -- migration. Needles carry an argument (the file's own precedent) so the
+  -- import lines cannot satisfy them.
+  describe "preview_port boot checks (arguments included in every needle)" $ do
+
+    it "calls previewPortConfigError gwCfgAccess before runPreviewOrigin logger" $
+      case (lineOf "previewPortConfigError gwCfgAccess" src,
+            lineOf "runPreviewOrigin logger" src) of
+        (Just checkAt, Just forkAt) -> checkAt `shouldSatisfy` (< forkAt)
+        (Nothing, _) -> expectationFailure "no previewPortConfigError gwCfgAccess call found"
+        (_, Nothing) -> expectationFailure "no runPreviewOrigin logger call found"
+
+    it "calls legacyPreviewPortError after migrateSecurityConfig paths" $
+      case (lineOf "legacyPreviewPortError " src, lineOf "migrateSecurityConfig paths" src) of
+        (Just checkAt, Just migAt) -> checkAt `shouldSatisfy` (> migAt)
+        (Nothing, _) -> expectationFailure "no legacyPreviewPortError call found"
+        (_, Nothing) -> expectationFailure "no migrateSecurityConfig paths call found"
+
 -- ---------------------------------------------------------------------------
 -- helpers
 -- ---------------------------------------------------------------------------

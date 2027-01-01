@@ -11,7 +11,14 @@ import Seal.Config.Paths (SealPaths (..))
 import Seal.Gateway.API
 import Seal.Version (sealCommit, sealSystem, sealVersion)
 import Seal.Gateway.Stream (StreamHealth (..))
-import Seal.Gateway.PreviewToken (newPreviewOrigin, setPreviewOriginBase)
+import Seal.Gateway.PreviewToken (PreviewOriginHandle, newPreviewOrigin, setPreviewOriginBase)
+import Seal.Gateway.Config (GatewayConfig (..), defaultGatewayConfig)
+import Seal.Gateway.SitePreviewOrigin (previewOriginBaseUrl, runPreviewOrigin)
+import Seal.TestHelpers.RawHttpServer qualified as Raw
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (withAsync)
+import Seal.Logging.Logger (testSealLogger)
+
 import Seal.Gateway.ApiFixtures
 
 -- | Takes the state dir the aggregate created, so the suite keeps
@@ -53,6 +60,21 @@ specWith sharedStateDir = do
     (_, body) <- runAppBody app (testRequest methodGet ["api", "health"])
     healthField "previewOrigin" (A.decode body) `shouldBe` Just A.Null
 
+  it "GET /api/health reports the preview origin's bound port (Done-when #1)" $ do
+    -- a preview origin bound on a chosen port: the health payload carries it
+    p <- Raw.freePort
+    h <- newPreviewOrigin
+    deps0 <- mkDepsFor mkPaths
+    let cfg = defaultGatewayConfig { gcHost = "127.0.0.1", gcPreviewPort = Just p }
+    logger <- testSealLogger
+    withAsync (runPreviewOrigin logger cfg deps0 h) $ \_ -> do
+      base <- waitForBase h
+      base `shouldBe` "http://127.0.0.1:" <> T.pack (show p)
+      (_, body) <- runAppBody (apiApp deps0 { adPreviewOrigin = Just h })
+        (testRequest methodGet ["api", "health"])
+      healthField "previewOrigin" (A.decode body)
+        `shouldBe` Just (A.String ("http://127.0.0.1:" <> T.pack (show p)))
+
   it "GET /api/health reports the preview origin when its listener is running" $ do
     deps <- mkDepsFor mkPaths
     h <- newPreviewOrigin
@@ -84,3 +106,14 @@ specWith sharedStateDir = do
       status `shouldBe` 200
       A.decode body `shouldBe` Just (A.object
         [ "version" A..= sealVersion, "commit" A..= sealCommit, "system" A..= sealSystem ])
+
+-- | Poll until the preview origin has recorded the base URL it bound.
+waitForBase :: PreviewOriginHandle -> IO T.Text
+waitForBase h = go (200 :: Int)
+  where
+    go 0 = fail "preview origin did not record a base URL"
+    go n = do
+      b <- previewOriginBaseUrl h
+      case b of
+        Just base -> pure base
+        Nothing -> threadDelay 50_000 >> go (n - 1)

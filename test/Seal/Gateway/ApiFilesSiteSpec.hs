@@ -243,6 +243,29 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         pinned <- resolvePreviewSite h tok
         pinned `shouldBe` Just tmp
 
+    it "names the port the preview origin actually bound, over a fallback origin" $
+      -- Done-when #1/#2: the mint's url and origin carry the bound port (the
+      -- fallback path too). A base with a different port is recorded on the
+      -- handle after a fallback bind, and the mint must echo it.
+      withSite $ \tmp deps0 -> do
+        h <- newPreviewOrigin
+        setPreviewOriginBase h "http://127.0.0.1:51837"
+        let deps = deps0 { adPreviewOrigin = Just h }
+        resp <- postMint deps (A.object ["root" .= tmp])
+        responseStatus resp `shouldBe` status200
+        body <- responseBodyText resp
+        body `shouldSatisfy` T.isInfixOf "\"url\":\"http://127.0.0.1:51837/s/"
+        body `shouldSatisfy` T.isInfixOf "\"origin\":\"http://127.0.0.1:51837\""
+
+    it "answers 503 when the preview origin has no base yet (a pinned-port failure leaves it unset)" $ do
+      -- Done-when #4: a pinned preview_port that could not bind leaves the base
+      -- URL unset, the mint answers 503, and the frontend offers no link.
+      deps0 <- mkDeps (mkLocalFileExplorer 131072 131072) True "/tmp"
+      h <- newPreviewOrigin
+      let deps = deps0 { adPreviewOrigin = Just h }
+      resp <- postMint deps (A.object ["root" .= ("/srv/www" :: Text)])
+      responseStatus resp `shouldBe` status503
+
     it "mints a fresh token on every press" $
       withSite $ \tmp deps0 -> do
         h <- newPreviewOrigin
