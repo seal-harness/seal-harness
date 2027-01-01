@@ -58,8 +58,10 @@ function FolderProblem({ problem, onRetry }: { problem: Problem; onRetry: () => 
     <div className="col" style={{ padding: 16 }} role="alert">
       <span className="t-label">{problem.kind === 'missing' ? "This folder isn't there any more." : problem.text}</span>
       {problem.kind === 'off' ? <span className="muted">Whoever runs this Seal can switch them on in its gateway settings.</span> : null}
+      {/* `machine` is here too: the execution machine did not answer, so the
+          location was never judged. A retry is the one useful thing to offer. */}
       <span className="row" style={{ marginTop: 8 }}>
-        {problem.kind === 'unreachable' || problem.kind === 'other' ? <button type="button" className="btn btn-sm" onClick={onRetry}>Try again</button> : null}
+        {problem.kind === 'unreachable' || problem.kind === 'machine' || problem.kind === 'other' ? <button type="button" className="btn btn-sm" onClick={onRetry}>Try again</button> : null}
         {problem.kind === 'missing' || problem.kind === 'blocked' || problem.kind === 'denied'
           ? <AppLink to={{ page: 'files' }} className="btn btn-sm">Go to your home folder</AppLink> : null}
       </span>

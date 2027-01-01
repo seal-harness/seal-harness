@@ -7,6 +7,7 @@
 module Seal.Session.Workdir
   ( WorkdirError (..)
   , withMachineKeyRunner
+  , mkVaultArmedRunner
   , withDirectSecret
   , ensureSessionWorkdir
   , cleanupSessionWorkdir
@@ -722,6 +723,75 @@ withMachineKeyRunner paths name mVault sshCfg runner =
     noSecretMsg =
       "this machine signs in with a password, but no password is stored for it. "
         <> "Add one in the machine's settings."
+
+-- | Build a runner that arms itself from the vault on every call.
+--
+-- For a long-lived handle that outlives the vault: the file explorer is built
+-- once at gateway boot from a bare 'mkRealRemoteRunner' and was never armed at
+-- all. On a machine whose ssh key has a passphrase that is a silent failure —
+-- it only shows when ssh must decrypt the key, which is exactly when the
+-- multiplexed master is saturated and ssh falls back to a direct dial.
+--
+-- The vault handle is read from @getVault@ PER CALL rather than captured once:
+-- the vault can be opened or reopened after this runner is built (the setup
+-- endpoints write a fresh handle into the ref at any time), and a captured
+-- 'Nothing' would leave the runner unarmed for the process's life.
+--
+-- This looks the secret up itself rather than calling 'withMachineKeyRunner',
+-- because that function probes the key file with @ssh-keygen@ whenever a key
+-- is configured and no secret is stored — a subprocess per explorer request on
+-- a perfectly healthy machine with an unencrypted key. The place a secret
+-- lives still comes from 'secretVaultKey', the same owner both paths use, so
+-- the two cannot disagree about where to look.
+--
+-- When no vault is open, or no secret is stored, the call runs UNARMED rather
+-- than failing: an unencrypted key needs no secret, and refusing here would
+-- break the common case that works today.
+--
+-- @runRemoteBytes@ and @runRemoteStream@ are left as the base runner's: they
+-- take no env overrides, so 'armRunner' passes them through too, and arming
+-- them here would only write the askpass helper once per chunk of a download
+-- for no effect. (That they cannot be armed at all is the gap #505's follow-up
+-- records; it is not this change.)
+mkVaultArmedRunner
+  :: SealPaths
+  -> MachineName
+  -> IO (Maybe VaultHandle)
+  -> SshConfig
+  -> RemoteRunner
+  -> RemoteRunner
+mkVaultArmedRunner paths name getVault sshCfg base =
+  RemoteRunner
+    { runRemote      = \mSink argv ->
+        armed (\r -> runRemote r mSink argv)
+    , runRemoteStdin = \mSink argv stdinBytes ->
+        armed (\r -> runRemoteStdin r mSink argv stdinBytes)
+    , runRemoteStdinEnv = \mSink extra argv stdinBytes ->
+        armed (\r -> runRemoteStdinEnv r mSink extra argv stdinBytes)
+    , runRemoteEnv   = \mSink extra argv ->
+        armed (\r -> runRemoteEnv r mSink extra argv)
+    , runRemoteBytes = runRemoteBytes base
+    , runRemoteStream = runRemoteStream base
+    }
+  where
+    -- Arm for THIS call when a secret is stored; otherwise run the base runner
+    -- unchanged.
+    armed :: (RemoteRunner -> IO a) -> IO a
+    armed act =
+      case secretVaultKey name (scKey sshCfg) of
+        -- No key, or a key with no secret: nothing to decrypt.
+        Nothing -> act base
+        Just vaultKey -> do
+          mVault <- getVault
+          case mVault of
+            Nothing -> act base
+            Just vh -> do
+              eSecret <- vhGet vh vaultKey
+              case eSecret of
+                Left _ -> act base
+                Right bytes -> do
+                  armedRunner <- armRunner paths (TE.decodeUtf8Lenient bytes) base
+                  act armedRunner
 
 -- | Arm a base runner with a secret that is already in hand (a typed password
 -- for one probe). Writes nothing to the vault.
