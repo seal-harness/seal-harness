@@ -35,6 +35,7 @@ module Seal.Agent.Runtime.AgentRecord
   , settleAgentRecord
   , activityOf
   , settleRunRecord
+  , readPeer
   ) where
 
 import Data.Aeson
@@ -42,10 +43,13 @@ import Data.Aeson
 import Data.Text (Text)
 import GHC.Generics (Generic)
 import Data.Time (UTCTime, getCurrentTime)
+import Control.Exception (SomeException, catch, evaluate)
+import Data.Maybe (fromMaybe)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
 import Seal.Agent.Runtime.Delegation (ChildExitReason (..), ChildStatus (..))
+import Seal.Config.Paths (SealPaths, sessionDir)
 import Seal.Core.Types (SessionId, mkSystemSessionId, sessionIdText)
 import Seal.Session.Store (writeJsonFileAtomic)
 import Seal.Util.StrictIO (decodeFileStrict)
@@ -120,6 +124,12 @@ data AgentRecord = AgentRecord
   , arContext       :: !(Maybe Text)
     -- ^ The optional context that came with the goal, preserved for the same
     -- reason.
+  , arNotify        :: !(Maybe Bool)
+    -- ^ Whether this run's spawning session wants a notice when this peer
+    -- stops thinking. 'Nothing' (a record written before the field existed)
+    -- and @Just True@ both mean on; @Just False@ is the handoff's
+    -- @notify=false@. Written once at spawn; every later write is a
+    -- read-modify-write, so it survives.
   } deriving stock (Eq, Show, Generic)
 
 -- | Every field defaults on decode, so a record written before a field was
@@ -139,6 +149,7 @@ instance ToJSON AgentRecord where
     , "activity"       .= arActivity r
     , "goal"           .= arGoal r
     , "context"        .= arContext r
+    , "notify"         .= arNotify r
     ]
 
 instance FromJSON AgentRecord where
@@ -156,6 +167,7 @@ instance FromJSON AgentRecord where
     <*> o .:? "activity"
     <*> o .:? "goal"
     <*> o .:? "context"
+    <*> o .:? "notify"
 
 -- | The record's file, inside the child's own directory.
 agentRecordPath :: FilePath -> FilePath
@@ -168,6 +180,33 @@ readAgentRecord dir = do
   let path = agentRecordPath dir
   exists <- doesFileExist path
   if exists then decodeFileStrict path else pure Nothing
+
+-- | The originator of a handoff peer, and whether it wants notices.
+--
+-- 'Nothing' means this session is not a handoff peer: only a peer has
+-- @sessions\/\<sid\>\/agent.json@ (a nested child's record lives under
+-- @\<parent\>\/agents\/\<child\>@, and an ordinary top-level session has
+-- none). @Just (originator, notify)@ means notify the originator when this
+-- peer stops thinking; @False@ is the handoff's @notify=false@, which is
+-- silenced for the peer's whole life.
+--
+-- Every failure — a missing file, a corrupt one, a record whose ids do not
+-- parse — is 'Nothing': a read that could not answer must never throw out of
+-- a turn's cleanup, and the safe answer is "not a peer".
+readPeer :: SealPaths -> SessionId -> IO (Maybe (SessionId, Bool))
+readPeer paths sid =
+  (do rec <- readAgentRecord (sessionDir paths sid)
+      -- Force the pair here, inside the catch: the FromJSON parse of the ids
+      -- is lazy, so a record with an invalid id throws only when the field is
+      -- demanded.
+      case rec of
+        Nothing -> pure Nothing
+        Just r  -> do
+          let pair = (arParentSession r, fromMaybe True (arNotify r))
+          _ <- evaluate (fst pair)
+          _ <- evaluate (snd pair)
+          pure (Just pair))
+    `catch` \(_ :: SomeException) -> pure Nothing
 
 -- | Write a run's record, atomically and 0600, creating the child directory
 -- 0700 if needed (the same durability as @session.json@).

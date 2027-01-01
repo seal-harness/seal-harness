@@ -7,7 +7,7 @@
 -- Equally important is the NEGATIVE: ordinary prose must not be
 -- classified, even when it merely contains a marker mid-string.
 --
--- 'WU1 literal pinning' below asserts each of the five markers VERBATIM.
+-- 'WU1 literal pinning' below asserts each marker VERBATIM.
 -- That test is the regression guard for the constants: it is written
 -- before the constants are redefined in terms of 'injectionMarker', so a
 -- later edit to a prompt cannot silently change what the harness writes
@@ -55,7 +55,7 @@ spec = describe "Seal.Agent.Injection" $ do
         in T.null prose || not (isHarnessAuthored prose)
 
   describe "WU1 literal pinning — each marker VERBATIM" $ do
-    -- These five assertions are the regression guard. If a prompt is
+    -- These assertions are the regression guard. If a prompt is
     -- edited, this fails and the author must consciously update the
     -- recogniser too.
     it "pins the continuation prompt" $
@@ -80,12 +80,74 @@ spec = describe "Seal.Agent.Injection" $ do
     it "pins the idle-wake marker" $
       injectionMarker InIdleWake `shouldBe` "[harness: idle wake]"
 
+    it "pins the peer-notice marker (a complete synthetic header)" $
+      injectionMarker InPeerNotice `shouldBe` "[session x is waiting for input]"
+
   describe "idle wake" $ do
     it "idleWakeText is the InIdleWake marker" $
       idleWakeText `shouldBe` injectionMarker InIdleWake
 
     it "a human typing a bare dot is NOT harness-authored" $
       isHarnessAuthored "." `shouldBe` False
+
+  describe "peer notices" $ do
+    it "recognises the three header shapes" $ do
+      classifyInjected "[session 20261230-142233-901-a1b2 \"Setup repo step\" is waiting for input]"
+        `shouldBe` Just InPeerNotice
+      classifyInjected "[session 20261230-142233-901-a1b2 \"Setup repo step\" is waiting for an answer]"
+        `shouldBe` Just InPeerNotice
+      classifyInjected "[session 20261230-142233-901-a1b2 \"Setup repo step\" failed]"
+        `shouldBe` Just InPeerNotice
+
+    it "recognises the no-title and no-agent forms" $ do
+      classifyInjected "[session 20261230-142233-901-a1b2 seal-coder is waiting for input]"
+        `shouldBe` Just InPeerNotice
+      classifyInjected "[session 20261230-142233-901-a1b2 is waiting for input]"
+        `shouldBe` Just InPeerNotice
+
+    it "recognises a real notice with a body" $
+      classifyInjected
+        "[session 20261230-142233-901-a1b2 \"Setup repo step\" is waiting for input]\nagent=seal-coder child_session=20261230-142233-901-a1b2\nIt finished its turn."
+        `shouldBe` Just InPeerNotice
+
+    it "a human message that merely starts with [session  is NOT harness-authored" $ do
+      isHarnessAuthored "[session notes from the meeting]" `shouldBe` False
+      isHarnessAuthored "[session ] is waiting for input]" `shouldBe` False
+      isHarnessAuthored "[session abc is doing something else]" `shouldBe` False
+      -- a non-id character in the id position
+      isHarnessAuthored "[session a!b is waiting for input]" `shouldBe` False
+      -- an id with no space after it, so no state word can follow
+      isHarnessAuthored "[session abc" `shouldBe` False
+
+    it "accepts a real header whose agent name has spaces (no title form)" $ do
+      -- the no-title header names the agent, and adName may be free text
+      isHarnessAuthored "[session 20261230-142233-901-a1b2 Project (agents.md) is waiting for input]"
+        `shouldBe` True
+      isHarnessAuthored "[session 20261230-142233-901-a1b2 User Agent failed]"
+        `shouldBe` True
+
+    it "a notice header must end its line, not appear mid-text" $
+      isHarnessAuthored "I read [session abc is waiting for input] earlier" `shouldBe` False
+
+    it "the peer-notice marker is not matched by the generic prefix path alone" $ do
+      -- "[session " alone must not classify, nor a prefix with an id but no
+      -- state word — the actual regression shape if InPeerNotice were matched
+      -- by the generic prefix comprehension
+      classifyInjected "[session " `shouldBe` Nothing
+      classifyInjected "[session abc" `shouldBe` Nothing
+      classifyInjected "[session abc is" `shouldBe` Nothing
+
+    it "pins the accepted residual: a human who types a whole grammatical header" $ do
+      -- design §3: the recogniser matches the whole first-line grammar; a
+      -- human reproducing one exactly is the same accepted residual as
+      -- quoting any other marker verbatim.
+      classifyInjected "[session abc failed]" `shouldBe` Just InPeerNotice
+
+    it "an agent name with a repo prefix or a hyphen is accepted as the middle" $ do
+      classifyInjected "[session abc vtag--coder is waiting for input]"
+        `shouldBe` Just InPeerNotice
+      classifyInjected "[session abc seal-coder is waiting for input]"
+        `shouldBe` Just InPeerNotice
 
   describe "completion messages" $ do
     it "recognises a real completion header" $
@@ -96,7 +158,7 @@ spec = describe "Seal.Agent.Injection" $ do
 allInjections :: [Injection]
 allInjections =
   [ InContinuation, InCompactionCheckpoint, InCompletion
-  , InSkillFollowUp, InIdleWake ]
+  , InSkillFollowUp, InIdleWake, InPeerNotice ]
 
 -- A newtype wrapper keeps the 'Arbitrary' instance non-orphan and local to
 -- this spec (the repo rejects orphan instances under -Werror).

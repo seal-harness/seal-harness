@@ -238,6 +238,23 @@ spec = describe "Seal.Session.Search (engine)" $ do
           h <- runEngine (qAs FilterUser "truncated by the output length") dir
           totalOf h `shouldBe` 0
 
+    it "does NOT match a handoff-peer notice under FilterUser, does under FilterAny" $
+      withTranscript
+        [ userMsg "hi"
+        , userMsg (injectionMarker InPeerNotice <> "\nagent=seal-coder child_session=x\nIt finished its turn.")
+        ] $ \dir -> do
+          hUser <- runEngine (qAs FilterUser "finished its turn") dir
+          totalOf hUser `shouldBe` 0
+          hAny <- runEngine (qAs FilterAny "finished its turn") dir
+          totalOf hAny `shouldBe` 1
+          map hitAuthor (shHits hAny) `shouldBe` [AuthorHarness]
+
+    it "a human message that merely starts with [session  still matches FilterUser" $
+      withTranscript [userMsg "note: [session notes from the meeting]"] $ \dir -> do
+        h <- runEngine (qAs FilterUser "notes from the meeting") dir
+        totalOf h `shouldBe` 1
+        map hitAuthor (shHits h) `shouldBe` [AuthorUser]
+
     it "does NOT match the idle wake under FilterUser but does under FilterAny" $
       withTranscript [userMsg "hi", userMsg idleWakeText] $ \dir -> do
         h1 <- runEngine (qAs FilterUser "idle wake") dir

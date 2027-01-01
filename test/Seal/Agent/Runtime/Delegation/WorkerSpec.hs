@@ -5,8 +5,9 @@
 -- depth plumb) lives in Gateway.AgentIntegrationSpec.
 module Seal.Agent.Runtime.Delegation.WorkerSpec (spec) where
 
+import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, catch, throwIO)
-import Data.Aeson (Value (..), object, withObject, (.:), (.:?))
+import Data.Aeson (Value (..), object, withObject, (.:), (.:?), (.=))
 import Data.Aeson.Types (parseMaybe)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Control.Monad (join)
@@ -23,9 +24,11 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import Test.QuickCheck
 
+import Seal.Agent.Def.Backend (noneBackend)
 import Seal.Agent.Def.Types (AgentDef (..), AgentDefId (..), agentDefIdText)
 import Seal.Agent.Runtime.AgentRecord (AgentRecord (..), AgentState (..), readAgentRecord)
 import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
+  , defaultDelegationConfig, newSpawnPauseFlag
   , ChildProviderInfo (..)
   , ChildRunHooks (..)
   , ChildTask (..)
@@ -33,6 +36,7 @@ import Seal.Agent.Runtime.Delegation ( ChildExitReason (..)
   , RepoSpec (..)
   )
 import Seal.Agent.Runtime.Delegation.Worker
+import Seal.Agent.Runtime.Registry (newAgentRuntime)
 import Seal.Core.TurnEngine (broadcastSessionEntries)
 import Seal.Gateway.StreamBroker (newStreamBroker, readEntryCursor)
 import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
@@ -47,7 +51,9 @@ import Seal.Core.Types
   , sessionIdText )
 import Seal.Handles.AskReply (AskKind (..), newApprovalCache, noPromptReply)
 import Seal.Handles.Transcript (readEntries, withIndexedTranscript)
-import Seal.ISA.Opcode (Opcode (..), OpResult (..))
+import Seal.ISA.Opcode (Opcode (..), OpResult (..), localBackend, opRun)
+import Seal.ISA.Ops.Agent
+  ( AgentHandoffDeps (..), AgentStartWiring (..), agentDefWriteOp, agentManageOp, gateOpen )
 import Seal.ISA.Registry (lookupOp, mkRegistry)
 import Seal.ISA.RepeatDetect (newSessionRepeatRegistry, lookupOrCreateRepeatTrack)
 import Seal.Logging.Logger (testSealLogger)
@@ -208,7 +214,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
             parentSid = dwdParentSid deps
         hooks <- mkHooks
         _ <- mkDelegateWorker deps sampleAgentDef childSid
-               (ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing) hooks
+               (ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True) hooks
         mRec <- readAgentRecord (agentSessionDir (dwdPaths deps) parentSid childSid)
         case mRec of
           Nothing -> expectationFailure "no run record was written"
@@ -232,7 +238,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
             parentSid = dwdParentSid deps
         hooks <- mkHooks
         _ <- mkDelegateWorker deps sampleAgentDef childSid
-               (ChildTask "a1" "go" Nothing Nothing False Nothing Nothing) hooks
+               (ChildTask "a1" "go" Nothing Nothing False Nothing Nothing True) hooks
         mRec <- readAgentRecord (agentSessionDir (dwdPaths deps) parentSid childSid)
         (mRec >>= arModel) `shouldBe` Just "glm-5"
 
@@ -245,7 +251,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
         let deps = deps0 { dwdOnEntry = writeIORef hookSidRef . Just }
             worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
@@ -253,6 +259,79 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         -- must have fired with the CHILD's sid.
         mSeen <- readIORef hookSidRef
         mSeen `shouldBe` Just childSid
+
+  describe "one notice per run end on the real first-turn path (WU-4 DoD 7)" $ do
+    it "the production first turn appends exactly one peer notice to the originator" $ do
+      withSystemTempDirectory "seal-worker-firstturn" $ \tmp -> do
+        logger <- testSealLogger
+        appEnv <- mkEnv logger defaultConfig
+        deps <- sampleWorkerDeps tmp
+        let paths = dwdPaths deps
+            originator = mkSystemSessionId "originator-1"
+        createDirectoryIfMissing True (sessionDir paths originator)
+        now <- getCurrentTime
+        saveSessionMeta paths (nestedMeta originator Nothing "test" "llama3" now True)
+        backend <- noneBackend
+        _ <- runApp appEnv $ opRun (agentDefWriteOp backend originator) localBackend
+               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                       , "provider" .= ("test" :: Text), "model" .= ("test-model" :: Text)])
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        ranRef <- newIORef (0 :: Int)
+        wokeRef <- newIORef (0 :: Int)
+        let realWorker = mkDelegateWorker deps { dwdTopLevel = True }
+            countingWorker d childSid task hooks = do
+              modifyIORef' ranRef (+1)
+              realWorker d childSid task hooks
+            wiring = AgentStartWiring
+              { aswDefBackend = backend
+              , aswRuntime = rt
+              , aswConfig = pure defaultDelegationConfig
+              , aswPauseFlag = pauseFlag
+              , aswParentActivity = Nothing
+              , aswMintSession = pure (mkSystemSessionId "peer-first-turn")
+              , aswParentDepth = 0
+              , aswWorker = \_ _ _ _ -> pure (ChildWorkerOutcome Nothing CerError 0 0 Nothing)
+              , aswGate = gateOpen
+              , aswPaths = paths
+              , aswParentSession = originator
+              , aswRunRecords = Nothing
+              , aswOnIdleCompletion = Just (modifyIORef' wokeRef (+1))
+              , aswOnSubagentSpawn = Nothing
+              , aswOnSubagentSettle = Nothing
+              }
+            handoffDeps = AgentHandoffDeps { ahdWorker = countingWorker, ahdEnsureTab = Nothing }
+        _ <- runApp appEnv $ opRun (agentManageOp wiring handoffDeps) localBackend
+               (object ["action" .= ("handoff" :: Text), "id" .= ("a1" :: Text)
+                       , "goal" .= ("go" :: Text)])
+        threadDelay 400000
+        readIORef ranRef `shouldReturn` 1
+        sidecar <- readFile (sessionDir paths originator </> "agent-completions.jsonl")
+        let ls = filter (not . T.null) (T.lines (T.pack sidecar))
+        length ls `shouldBe` 1
+        T.isInfixOf "[session " (T.pack sidecar) `shouldBe` True
+        T.isInfixOf "[subagent " (T.pack sidecar) `shouldBe` False
+
+  describe "writeSpawnRecord writes arNotify from ctNotify (WU-4)" $ do
+    let spawnWith :: Bool -> IO (Maybe (Maybe Bool))
+        spawnWith notify = withSystemTempDirectory "seal-worker-notify" $ \tmp -> do
+          anchorRef <- newIORef Nothing
+          deps0 <- sampleWorkerDeps tmp
+          let deps = deps0 { dwdTopLevel = True }
+              worker = mkDelegateWorker deps
+              childSid = mkSystemSessionId "handoff-notify-child"
+              task = ChildTask "a1" "go" Nothing Nothing True Nothing Nothing notify
+          hooks <- mkHooks
+          _ <- worker sampleAgentDef childSid task hooks
+                 `catch` \(_e :: SomeException) ->
+                   pure (ChildWorkerOutcome Nothing CerError 0 0 (Just childSid))
+          _ <- readIORef anchorRef
+          rec <- readAgentRecord (sessionDir (dwdPaths deps) childSid)
+          pure (fmap arNotify rec)
+    it "writes Just True when the task says notify" $
+      spawnWith True `shouldReturn` Just (Just True)
+    it "writes Just False when the task says no notify" $
+      spawnWith False `shouldReturn` Just (Just False)
 
   describe "dwdRunStarted (a handoff session shows as working)" $ do
     let runWith :: Bool -> (FilePath -> IO DelegationWorkerDeps) -> IO [Either SessionId Bool]
@@ -267,7 +346,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
                 }
           hooks <- mkHooks
           _ <- mkDelegateWorker deps sampleAgentDef (mkSystemSessionId "child")
-                 (ChildTask "a1" "go" Nothing Nothing True Nothing Nothing) hooks
+                 (ChildTask "a1" "go" Nothing Nothing True Nothing Nothing True) hooks
           reverse <$> readIORef seen
         child = mkSystemSessionId "child"
     it "tells when the run starts and that it completed" $
@@ -293,7 +372,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
               }
             worker = mkDelegateWorker deps
             task = ChildTask (agentDefIdText (adId sampleAgentDef)) "continue the work"
-                             Nothing Nothing True Nothing Nothing
+                             Nothing Nothing True Nothing Nothing True
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
                   `catch` \(_e :: SomeException) ->
@@ -324,7 +403,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
               }
             worker = mkDelegateWorker deps
             task = ChildTask (agentDefIdText (adId sampleAgentDef)) "continue the work"
-                             Nothing Nothing False Nothing Nothing
+                             Nothing Nothing False Nothing Nothing True
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
                   `catch` \(_e :: SomeException) ->
@@ -356,7 +435,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
                  (SomeProvider (CountingProvider (scriptRef, countRef)))
         let deps = deps0 { dwdMaxTurns = 2 }
             worker = mkDelegateWorker deps
-            task = ChildTask "a1" "go" Nothing Nothing False Nothing Nothing
+            task = ChildTask "a1" "go" Nothing Nothing False Nothing Nothing True
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         outcome <- worker sampleAgentDef childSid task hooks
@@ -375,7 +454,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
                  (SomeProvider (CountingProvider (scriptRef, countRef)))
         let deps = deps0 { dwdMaxModelRetries = 1, dwdRetryBaseDelayMs = 1 }
             worker = mkDelegateWorker deps
-            task = ChildTask "a1" "go" Nothing Nothing False Nothing Nothing
+            task = ChildTask "a1" "go" Nothing Nothing False Nothing Nothing True
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
@@ -398,7 +477,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
                  (SomeProvider (CountingProvider (scriptRef, countRef)))
         let deps = deps0 { dwdMaxModelRetries = 3, dwdRetryBaseDelayMs = 40 }
             worker = mkDelegateWorker deps
-            task = ChildTask "a1" "go" Nothing Nothing False Nothing Nothing
+            task = ChildTask "a1" "go" Nothing Nothing False Nothing Nothing True
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         start <- getCurrentTime
@@ -426,7 +505,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         lineageRef <- newIORef Nothing
         deps <- mkWorkerDepsIO tmp anchorRef lineageRef
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         outcome <- worker sampleAgentDef childSid task hooks
@@ -439,7 +518,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
       withSystemTempDirectory "seal-worker-crash" $ \tmp -> do
         deps <- mkCrashingWorkerDepsIO tmp
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         outcome <- worker sampleAgentDef childSid task hooks
@@ -482,7 +561,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
         deps <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         -- The worker may fail (no real provider round-trip is wired),
@@ -499,7 +578,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
         deps <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing True Nothing Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing True Nothing Nothing True
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
@@ -531,7 +610,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
         deps <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
@@ -577,7 +656,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         deps0 <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
         let deps = deps0 { dwdParentSid = l1, dwdParentLineage = [l1, l0] }
             worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True
             l2 = mkSystemSessionId "20260701-120002-l2"
         hooks <- mkHooks
         _ <- worker sampleAgentDef l2 task hooks
@@ -610,7 +689,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         deps0 <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
         let deps = deps0 { dwdParentSid = l1, dwdParentLineage = [l1, l0] }
             worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True
             l2 = mkSystemSessionId "20260701-120002-l2"
         hooks <- mkHooks
         _ <- worker sampleAgentDef l2 task hooks
@@ -683,7 +762,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
         deps <- mkWorkerDepsIO tmp anchorRef lineageRef
         let worker = mkDelegateWorker deps
-            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing
+            task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
@@ -1157,7 +1236,7 @@ runHandoffWorkerWith agentDef tmp childSid mRepo mTitle = do
   let deps = deps0 { dwdTopLevel = True }
       worker = mkDelegateWorker deps
       task = ChildTask (agentDefIdText (adId agentDef)) "continue the work"
-                       Nothing Nothing True mRepo mTitle
+                       Nothing Nothing True mRepo mTitle True
   hooks <- mkHooks
   _ <- worker agentDef childSid task hooks
          `catch` \(_e :: SomeException) ->

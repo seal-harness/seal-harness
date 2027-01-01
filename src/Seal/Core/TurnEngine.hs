@@ -35,14 +35,16 @@ module Seal.Core.TurnEngine
   , loadSessionMeta
   , broadcastSessionEntries
   , announceContextWarning
+  , notifyOriginator
   ) where
 
 import Control.Exception (SomeException, bracket, catch, throwIO)
+import Control.Applicative ((<|>))
 import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
 import Data.Aeson qualified as Aeson
 import Data.Foldable (for_)
-import Data.IORef (IORef, newIORef, readIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Set (member, fromList)
 import Data.Map.Strict qualified as Map
 import Data.Either (fromRight)
@@ -69,7 +71,7 @@ import Seal.Agent.Runtime.Delegation
 import Seal.Agent.Runtime.Delegation.Worker
   (mkDelegateWorker, DelegationWorkerDeps (..), resolveChildProvider)
 import Seal.Agent.Runtime.Registry (hasRunningChildren)
-import Seal.Channel.Caps (ChannelCaps)
+import Seal.Channel.Caps (ChannelCaps (..), AskPrompt (..))
 import Seal.Command.Provider (ProviderRuntime (..), resolveDefProvider)
 import Seal.Config.File
   ( RuntimeConfig, defaultRetrievalMaxScanBytes, defaultMaxTurns, loadRuntimeConfig
@@ -106,7 +108,7 @@ import Seal.Gateway.Transcript (readTranscriptEntries, sessionEntryFactsFast, Se
 import Seal.Agent.ContextUsage
   ( ContextOccupancy (..), contextWarning, renderContextWarning )
 import Seal.Providers.ContextWindow (modelContextWindow)
-import Seal.Handles.AskReply (ApprovalCache)
+import Seal.Handles.AskReply (ApprovalCache, AskKind (..))
 import Seal.Handles.Tab (TabKind (KindAi))
 import Seal.Tools.OutputLog (OutputLogDir (..))
 import Seal.Tools.OutputTransform (defaultTransform)
@@ -115,7 +117,7 @@ import Seal.Handles.Transcript
   , itwLastFailure
   , itwRecordAndAck, itwReadConversation, IndexedTranscriptWrite (..)
   , TranscriptError (..), completionHarnessTag, pendingCompletionCount
-  , readAndClearCompletions )
+  , readAndClearCompletions, appendCompletionToSidecar )
 import Seal.Session.Log (appendSessionLog)
 import Seal.Harness.Id (newHarnessId, harnessIdToText)
 import Seal.Harness.Registry (HarnessRegistry)
@@ -151,7 +153,7 @@ import qualified Seal.ISA.Registry as ISA
 import Seal.Logging.Exceptions (withExceptionLoggingRef)
 import Seal.Transcript.TurnFailure
   ( FailureCause (..), TurnFailure (..), classify, failureDetail, renderForChat
-  , renderForLog, renderForUser )
+  , renderForLog, renderForUser, renderCause )
 import Seal.Logging.Logger (SealLogger)
 import Seal.Providers.Class
   (ContentBlock (..), Message (..), pattern Message, Role (..), SomeProvider
@@ -160,6 +162,11 @@ import Seal.Transcript.Entries
   ( EntryKind (..), EntryRecord (..), EnvelopeDelta (..) )
 import Seal.Transcript.InFlight (recordTurnFailureEntry, withTurnInFlight)
 import Seal.Transcript.ConvIndex (convLineCount, ensureIndex, readConvLines)
+import Seal.Agent.Runtime.AgentRecord (AgentRecord (..), readPeer, readAgentRecord)
+import Seal.Agent.PeerNotice
+  ( PeerNotice (..), PeerQuestion (..), PeerState (..), gateOpcodeOf, peerNoticeMessage )
+import Seal.Agent.Injection (classifyInjected, Injection (..), idleWakeText)
+import Seal.Transcript.LastTurn (sessionLastTurnCause, sessionLastTurnFailed)
 import Seal.Session.ExecCache
   ( SessionExecCache, cachedSessionExec, cachedWorkdirScan
   , invalidateWorkdirScan
@@ -695,6 +702,19 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
          void (reportTurnFailure td tHandle meta mSrc paths failure (Just err))))
         `catch` \(_ :: SomeException) -> pure ()
       appendSessionLog (Just (sessionLogPath paths sid)) "ERROR" err
+      -- WU-5: a peer whose turn died here never enters the bracket, so no
+      -- idle cleanup fires — tell its originator it failed (DoD 1/5). No
+      -- hasRunningChildren gate: a resolution failure is terminal.
+      mAgent <- peerAgentOf paths sid meta
+      notifyOriginator td sid PeerNotice
+        { pnPeer = sid
+        , pnTitle = smDescription meta
+        , pnAgent = mAgent
+        , pnState = PeerFailed
+        , pnReply = Nothing
+        , pnQuestion = Nothing
+        , pnCause = Just (renderCause CauseProviderUnresolved)
+        }
       pure (TurnOutcome (Just (renderForUser failure)))
     Right (prov, model) -> do
       createDirectoryIfMissing True sessionDirPath
@@ -727,6 +747,11 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
       -- @reply-delivered@ signal on every path; the idle broadcast is
       -- skipped when background children are still running.
       stopFanoutDoneRef <- newIORef False
+      -- WU-5: Nothing = the drain never happened (a prologue throw); Just
+      -- True = the batch was non-empty and all peer notices; Just False
+      -- otherwise. The wake guard treats Nothing as "suppress" on a wake
+      -- turn — never cascade when we could not tell.
+      peerNoticesOnlyRef <- newIORef (Nothing :: Maybe Bool)
       mErr <- bracket
         (pure ())
         (\_ -> do
@@ -752,6 +777,16 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
             else do
               globalLogIO K2.DebugS (K2.ls ("[idle-diag] bracket cleanup: BROADCASTING IDLE (hasChildren=false) for sid=" <> sessionIdText sid))
               broadcastHarnessStatus (tdBroker td) sid "idle"
+              -- WU-5: a handoff peer that has stopped thinking tells its
+              -- originator. Disjoint from the first turn: that runs the
+              -- worker's runTurn (Worker.hs:555), never this cleanup.
+              peerOnly <- readIORef peerNoticesOnlyRef
+              -- On a synthetic wake turn: suppress when the drained batch was
+              -- peer notices only, and also when the drain never happened
+              -- (Nothing — a prologue throw could not tell us).
+              let cascade = t == idleWakeText && peerOnly /= Just False
+              unless cascade $
+                notifyIdle td sid sessionDirPath
           stopFanoutDone <- readIORef stopFanoutDoneRef
           if stopFanoutDone
             then broadcastReplyDelivered (tdBroker td) sid
@@ -808,7 +843,7 @@ runSessionTurnWithAttachments td adapter meta mSrc t attachments = do
             -- dies during it leaves the mark for the next start to report
             -- ('Seal.Transcript.InFlight').
             withTurnInFlight sessionDirPath (runTurnBody td adapter meta mSrc t attachments sid paths prov model
-              stopFanoutDoneRef tHandle
+              stopFanoutDoneRef peerNoticesOnlyRef tHandle
               `catch` \(e :: SomeException) -> do
                      -- A prologue throw. Report it, then rethrow so the
                      -- bracket cleanup and the caller still see it.
@@ -883,9 +918,9 @@ metaCacheEnvFor td paths eSecCfg = do
 runTurnBody
   :: TurnDeps -> TurnAdapter -> SessionMeta -> Maybe MessageSource -> Text -> [AttachmentRef]
   -> SessionId -> SealPaths
-  -> SomeProvider -> ModelId -> IORef Bool -> IndexedTranscriptHandle
+  -> SomeProvider -> ModelId -> IORef Bool -> IORef (Maybe Bool) -> IndexedTranscriptHandle
   -> IO (Maybe Text)
-runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDoneRef tHandle = do
+runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDoneRef peerNoticesOnlyRef tHandle = do
   appEnv <- mkEnv (tdLogger td) defaultConfig
   eCfg <- loadRuntimeConfig (prConfigPath (tdProvider td))
   eSecCfg <- loadSecurityConfig (securityFilePath paths)
@@ -936,6 +971,10 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
   turnAbortFlag <- maybe id acceptedAfterStops (taAcceptedStops adapter)
     <$> lookupOrCreateAbortFlag (tdAbortReg td) sid
   turnRepeatTrack <- lookupOrCreateRepeatTrack (tdRepeatReg td) sid
+  -- WU-5: the per-turn dedup list for the asking notice (a question identity
+  -- seen this turn is not notified twice — the gate re-prompt loop re-asks
+  -- the same prompt).
+  askingSeenRef <- newIORef []
   let onDemand = either (const False) onDemandSchemas eCfg
       startWiring = taStartWiring adapter sessionBackends sid appEnv eCfg operatorCeiling meta'
       channelLabel = taChannelLabel adapter meta'
@@ -947,7 +986,11 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       -- broadcast idle → thinking around the blocking ccPrompt call. This
       -- keeps the web frontend's status indicator correct while the turn
       -- is waiting for human input (not stuck on "thinking").
-      askAwareCaps = wrapCapsForAskStatus (tdBroker td) sid (taCaps adapter)
+      -- WU-5: and wrap so a blocked ask tells a handoff peer's originator.
+      -- One wrapped value feeds both teCaps and the registry's caps (never
+      -- wrapped twice — two wraps would mint two dedup refs and notify twice).
+      askAwareCaps = wrapCapsForAsking td sid askingSeenRef
+                       (wrapCapsForAskStatus (tdBroker td) sid (taCaps adapter))
       loopCaps = askAwareCaps
       isaReg = buildSessionRegistry (tdVault td) paths cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                  (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
@@ -1008,6 +1051,11 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
   -- length as the caller's, so the writer's positional diff stays aligned
   -- and the parent's own messages are not dropped from the transcript.
   completions <- readAndClearCompletions paths sid
+  -- WU-5: a non-empty batch that is all peer notices. A synthetic wake turn
+  -- that drained such a batch must not re-notify (a notice never causes a
+  -- notice); one that drained a sub-agent completion still notifies.
+  writeIORef peerNoticesOnlyRef
+    (Just (not (null completions) && all isPeerNoticeText completions))
   unless (null completions) $ do
     prior <- itwReadConversation tHandle
     globalLogIO K2.DebugS
@@ -1295,6 +1343,184 @@ broadcastSessionEntries mBroker paths sid = do
   mMeta <- loadSessionMeta paths sid
   for_ mMeta $ \meta ->
     broadcastNewEntries mBroker paths sid (smModel meta) (smCreatedAt meta)
+
+-- | Wrap the caps so a blocked ask notifies a handoff peer's originator.
+--
+-- Fires immediately BEFORE the inner ccPrompt (the only ordering a
+-- ChannelCaps wrapper can produce — ccPrompt blocks), dedups on the question
+-- identity in a per-turn list (AskKind is Eq-only), honours notify and the
+-- peer gate through 'notifyOriginator', and never wraps the inner ccPrompt in
+-- the catch. A gate renders only its opcode (no prompt JSON, no SESSION_SEND).
+wrapCapsForAsking :: TurnDeps -> SessionId -> IORef [(Text, AskKind)] -> ChannelCaps -> ChannelCaps
+wrapCapsForAsking td sid seenRef caps = caps { ccPrompt = \prompt -> do
+    seen <- readIORef seenRef
+    let key = (apQuestion prompt, apKind prompt)
+    unless (key `elem` seen) $ do
+      writeIORef seenRef (key : seen)
+      notifyAsking td sid prompt
+    ccPrompt caps prompt
+  }
+
+-- | Tell a handoff peer's originator that the peer is blocked on an ask.
+--
+-- The question is the prompt's text (for an approval gate, only the opcode
+-- 'gateOpcodeOf' pulls out of it — never the prompt's JSON, which is the
+-- opcode's tool input). Guarded like 'notifyIdle': a failure to build the
+-- notice must never escape into @ccPrompt@, and the inner prompt is never
+-- inside the catch (a @ThreadKilled@ arriving while the peer sits blocked at
+-- an ask must reach it).
+notifyAsking :: TurnDeps -> SessionId -> AskPrompt -> IO ()
+notifyAsking td sid prompt = guarded sid $ do
+  mPeer <- readPeer (tdPaths td) sid
+  case mPeer of
+    -- An ordinary session: a cheap no-op, and none of the reads below run.
+    Nothing -> pure ()
+    Just _  -> do
+      mMeta <- loadSessionMeta (tdPaths td) sid
+      mRec <- readAgentRecord (sessionDir (tdPaths td) sid)
+      let q = case apKind prompt of
+            AkAskHuman -> PeerQuestion (Just (apQuestion prompt)) Nothing
+            -- Just "" = a gate whose prompt did not parse: the notice then
+            -- says "an approval" and still never offers SESSION_SEND.
+            AkGate     ->
+              PeerQuestion Nothing (Just (fromMaybe "" (gateOpcodeOf (apQuestion prompt))))
+      notifyOriginator td sid PeerNotice
+        { pnPeer = sid
+        , pnTitle = mMeta >>= smDescription
+        , pnAgent = peerAgent mMeta mRec
+        , pnState = PeerAsking
+        , pnReply = Nothing
+        , pnQuestion = Just q
+        , pnCause = Nothing
+        }
+
+-- | The agent a peer runs, for the notice's @agent=@ line: its session's
+-- display name ('smAgentName', written by the handoff from the def's name),
+-- else the def id the run record carries ('arAgent').
+peerAgent :: Maybe SessionMeta -> Maybe AgentRecord -> Maybe Text
+peerAgent mMeta mRec = (mMeta >>= smAgentName) <|> (arAgent <$> mRec)
+
+-- | 'peerAgent' with the run record read from the session's own directory.
+--
+-- The read is guarded: the provider-resolution path calls this outside
+-- 'guarded', and a damaged or unreadable @agent.json@ must never fail a turn
+-- (the notice then simply loses its agent).
+peerAgentOf :: SealPaths -> SessionId -> SessionMeta -> IO (Maybe Text)
+peerAgentOf paths sid meta = do
+  mRec <- readAgentRecord (sessionDir paths sid)
+            `catch` \(_ :: SomeException) -> pure Nothing
+  pure (peerAgent (Just meta) mRec)
+
+-- | Run a notice action, swallowing whatever it throws.
+--
+-- Both hooks run where a throw would do damage — a bracket release action
+-- (where it would mask the turn's own exception and skip the reply fan-out
+-- and the end-of-turn wake hook) and inside @ccPrompt@ — so the notify is
+-- guarded. Only the notify action is: the inner prompt is never inside this
+-- catch.
+guarded :: SessionId -> IO () -> IO ()
+guarded sid act =
+  act `catch` \(e :: SomeException) -> do
+    let msg = "[peer-notice] could not notify the originator of "
+                <> sessionIdText sid <> ": " <> T.pack (take 200 (show e))
+    globalLogIO K2.WarningS (K2.ls msg)
+
+isPeerNoticeText :: Message -> Bool
+isPeerNoticeText m = any isPeer (msgContent m)
+  where
+    isPeer (CbText t) = classifyInjected t == Just InPeerNotice
+    isPeer _          = False
+
+-- | The idle-path notice: build the peer notice from the session's own files
+-- and hand it to 'notifyOriginator'.
+--
+-- Gated on 'readPeer' FIRST: an ordinary session is a cheap no-op, and the
+-- four file reads below never run for it. Everything — the reads included —
+-- is inside a catch: this runs in the bracket release action, where a throw
+-- would mask the turn's own exception and skip the reply fan-out, the
+-- context warning and the end-of-turn wake hook that follow it.
+notifyIdle :: TurnDeps -> SessionId -> FilePath -> IO ()
+notifyIdle td sid sessionDirPath =
+  guarded sid $ do
+    mPeer <- readPeer (tdPaths td) sid
+    case mPeer of
+      Nothing -> pure ()
+      Just _  -> buildAndNotify
+  where
+    buildAndNotify = do
+      abortedFlag <- lookupOrCreateAbortFlag (tdAbortReg td) sid
+      aborted <- isAborted abortedFlag
+      failed <- sessionLastTurnFailed sessionDirPath
+      mMeta <- loadSessionMeta (tdPaths td) sid
+      mRec <- readAgentRecord (sessionDir (tdPaths td) sid)
+      let failedTurn = failed || aborted
+      -- A failed peer quotes no reply, and its cause is the closed
+      -- vocabulary the turn-failure entry carries ('renderCause') — never
+      -- exception text. A stop is the operator's doing: a peer stopped is
+      -- not waiting for input.
+      (mReply, cause) <- if failedTurn
+        then do
+          -- A cause the entry could not name leaves the wording to
+          -- 'Seal.Agent.PeerNotice' ("unknown error") rather than inventing
+          -- one here.
+          mCause <- sessionLastTurnCause sessionDirPath
+          pure ( Nothing
+               , if aborted
+                   then Just "stopped by the operator"
+                   else renderCause <$> mCause )
+        else do
+          r <- lastReplyOf (tdPaths td) sid
+          pure (r, Nothing)
+      notifyOriginator td sid PeerNotice
+        { pnPeer = sid
+        , pnTitle = mMeta >>= smDescription
+        , pnAgent = peerAgent mMeta mRec
+        , pnState = if failedTurn then PeerFailed else PeerIdle
+        , pnReply = mReply
+        , pnQuestion = Nothing
+        , pnCause = cause
+        }
+
+-- | The last assistant reply text, read from a tail of the conversation (the
+-- same read 'fanoutLastReply' does). 'Nothing' when the session has no
+-- conversation yet.
+lastReplyOf :: SealPaths -> SessionId -> IO (Maybe Text)
+lastReplyOf paths sid = do
+  let convPath = sessionConversationPath paths sid
+      idxPath  = sessionConversationIndexPath paths sid
+  exists <- doesFileExist convPath
+  if not exists
+    then pure Nothing
+    else do
+      _ <- ensureIndex convPath idxPath
+      totalLines <- convLineCount idxPath
+      let readStart = max 0 (totalLines - 50)
+          readCount = totalLines - readStart
+      eMsgs <- if readCount > 0
+        then readConvLines convPath idxPath readStart totalLines
+        else pure (Right [])
+      pure (either (const Nothing) lastAssistantText eMsgs)
+
+-- | Tell a handoff peer's originator that the peer has stopped thinking.
+--
+-- The guarded delivery point for both hooks (the idle cleanup and the
+-- asking wrap): appends the notice to the originator's sidecar and fires the
+-- wake hook for the originator. 'Nothing' (not a peer) and @Just (_, False)@
+-- (notify=false) are no-ops — nothing delivered, nothing woken.
+--
+-- The whole thing is wrapped in a catch: it runs inside a bracket release
+-- action and inside ccPrompt, and a failure there must never fail the turn.
+notifyOriginator
+  :: TurnDeps -> SessionId -> PeerNotice -> IO ()
+notifyOriginator td sid mkNotice = guarded sid $ do
+  mPeer <- readPeer (tdPaths td) sid
+  case mPeer of
+    Nothing -> pure ()
+    Just (originator, notify)
+      | not notify -> pure ()
+      | otherwise -> do
+          appendCompletionToSidecar (tdPaths td) originator (peerNoticeMessage mkNotice)
+          forM_ (tdOnIdleCompletion td) ($ originator)
 
 -- | Fan out the last assistant reply to subscribed chat channels, and emit
 -- a @reply-delivered@ signal when ≥1 chat channel received it (so the web

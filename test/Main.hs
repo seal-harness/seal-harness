@@ -278,6 +278,7 @@ import qualified Seal.Providers.RegistrySpec
 import qualified Seal.Agent.LoopSpec
 
 import qualified Seal.Agent.InjectionSpec
+import qualified Seal.Agent.PeerNoticeSpec
 import qualified Seal.Transcript.ConvIndexReadSpec
 import qualified Seal.Agent.ImagesSpec
 import qualified Seal.Agent.StreamTimeoutSpec
@@ -385,6 +386,7 @@ specs = do
   Seal.Gateway.PatIngestionSpec.spec
   Seal.Gateway.SendSpec.spec
   Seal.Gateway.SendSpec.turnFailureSpec
+  Seal.Gateway.SendSpec.peerNotifySpec
   Seal.Gateway.SendPlainSpec.spec
   Seal.Gateway.ServerSpec.spec
   Seal.Gateway.StreamBrokerSpec.spec
@@ -622,6 +624,7 @@ specs = do
   Seal.Agent.LoopSpec.spec
 
   Seal.Agent.InjectionSpec.spec
+  Seal.Agent.PeerNoticeSpec.spec
   Seal.Transcript.ConvIndexReadSpec.spec
   Seal.Agent.ImagesSpec.spec
   Seal.Agent.StreamTimeoutSpec.spec

@@ -41,6 +41,7 @@ module Seal.Agent.Injection
   , injectionMarkers
   ) where
 
+import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Text (Text)
 import Data.Maybe (isJust)
 import Data.Text qualified as T
@@ -69,6 +70,10 @@ data Injection
     -- ('Seal.Command.Skill.skillLoadFollowUpText').
   | InIdleWake
     -- ^ The synthetic wake-up message ('Seal.Gateway.Send').
+  | InPeerNotice
+    -- ^ A handoff peer's status notice ('Seal.Agent.PeerNotice'): the
+    -- originator is told its peer stopped thinking. Recognised by the whole
+    -- first-line grammar, not a prefix — see 'classifyInjected'.
   deriving stock (Eq, Show, Generic)
 
 -- | Every 'Injection', in a stable order. Exhaustive by construction: a new
@@ -77,7 +82,7 @@ data Injection
 injectionMarkers :: [Injection]
 injectionMarkers =
   [ InContinuation, InCompactionCheckpoint, InCompletion
-  , InSkillFollowUp, InIdleWake ]
+  , InSkillFollowUp, InIdleWake, InPeerNotice ]
 
 -- | The literal text the harness writes for each injection. This is the
 -- single source of truth: the constants in the calling modules are defined
@@ -95,6 +100,10 @@ injectionMarker InCompletion = "[subagent "
 injectionMarker InSkillFollowUp =
   "Skill loaded. Follow the instructions in the skill above."
 injectionMarker InIdleWake = "[harness: idle wake]"
+-- A complete synthetic header, not a bare prefix: the notice's header is
+-- parameterised (session id, title, state), and the round-trip property
+-- requires this literal to classify back to 'InPeerNotice'.
+injectionMarker InPeerNotice = "[session x is waiting for input]"
 
 -- | The closing line of a conversation checkpoint message. The message is
 -- recognised only when it both starts with the opening marker and ends with
@@ -121,13 +130,50 @@ classifyInjected t
   | t == injectionMarker InIdleWake = Just InIdleWake
   | checkpointOpenLine `T.isPrefixOf` t
   , checkpointCloseLine `T.isSuffixOf` t = Just InCompactionCheckpoint
+  | peerNoticeHeader (firstLine t) = Just InPeerNotice
   | otherwise = case [ i | i <- injectionMarkers, matches i ] of
       (i : _) -> Just i
       []      -> Nothing
   where
     matches InIdleWake = False  -- exact-match only, handled above
     matches InCompactionCheckpoint = False  -- handled above
+    matches InPeerNotice = False  -- whole-first-line grammar, handled above
     matches i          = injectionMarker i `T.isPrefixOf` t
+
+-- | The first line of a message.
+firstLine :: Text -> Text
+firstLine = T.takeWhile (/= '\n')
+
+-- | Does this line look like a handoff-peer notice header?
+--
+-- The grammar is @[session \<id\> \<rest\>\<state-word\>]@ where the state
+-- word is one of the three the peer notice writes. A bare @[session @ prefix
+-- would reclassify a human who pasted a notice back, so the whole line has to
+-- match (the checkpoint's bracket-at-both-ends precedent).
+peerNoticeHeader :: Text -> Bool
+peerNoticeHeader line =
+  case T.stripPrefix "[session " line of
+    Nothing   -> False
+    Just rest -> case T.breakOn " " rest of
+      (sid, afterSid)
+        | not (validSid sid) -> False
+        -- per design §3: a valid id, then `"` (the quoted title) or a space
+        -- (the agent name, or nothing), and the line ends with a state suffix
+        | not (T.null afterSid) -> any (`T.isSuffixOf` line) stateSuffixes
+        | otherwise -> False
+  where
+    stateSuffixes =
+      [ " is waiting for input]"
+      , " is waiting for an answer]"
+      , " failed]"
+      ]
+
+-- | A session id's charset: non-empty, and all in @[A-Za-z0-9_-]@. A valid
+-- 'Seal.Core.Types.SessionId' starts with a letter or digit (never a dot), so
+-- this accepts every id the harness can write.
+validSid :: Text -> Bool
+validSid t = not (T.null t)
+  && T.all (\c -> isAsciiUpper c || isAsciiLower c || isDigit c || c == '_' || c == '-') t
 
 -- | Is this text one the harness wrote?
 isHarnessAuthored :: Text -> Bool

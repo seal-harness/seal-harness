@@ -1,36 +1,38 @@
-# Execution State — Setup wizard machine step
+# Execution State — handoff peer idle notification
 
-<!-- updated: 2026-12-17 (WU-0 .. WU-6 committed; WU-7 in progress) -->
+<!-- updated: 2026-12-31 (all work units complete; WU-6 close-out) -->
 
 ## Task
-- Requirements (frozen): `docs/superpowers/requirements/2026-12-17-setup-wizard-machines-step-requirements.md`
-- Design (gate PASSED 5/5): `docs/superpowers/specs/2026-12-17-setup-wizard-machines-step-design.md` (rev 5)
-- Plan (gate PASSED 3/3): `docs/superpowers/plans/2026-12-17-setup-wizard-machines-step-plan.md` (rev 4)
-- Branch: `feat/setup-machines-step`
+- Requirements (frozen): `docs/superpowers/requirements/2026-12-30-handoff-peer-idle-notification-requirements.md`
+- Design (gate complete): `docs/superpowers/specs/2026-12-30-handoff-peer-idle-notification-design.md` (rev 13)
+- Plan (gate PASSED 3/3): `docs/superpowers/plans/2026-12-30-handoff-peer-idle-notification-plan.md` (rev 8)
+- Branch: `feat/handoff-peer-idle-notice`
 - Method: Orchestrated execution (operator choice)
 
 ## Work Unit Status
 | WU | Status | Commit | Notes |
 |----|--------|--------|-------|
-| WU-0 | COMPLETE | 4e688d3 | UntrustedExecFileConfig 2-field + local_execution_recorded codec |
-| WU-1 | COMPLETE | f38adb9 | reachedMachines, 4th step `machines`, 6 JSON facts, Setup.Build.hardenBuild |
-| WU-2a | COMPLETE | 1f7864f | updateAllowLocalhostSection; migration carries a recorded choice through |
-| WU-2b | COMPLETE | df8b917 | adSecurityConfig IO ref fail-closed; sdRecordLocalExecution; 39 literals |
-| WU-2c | COMPLETE | 6e8a671 | POST /api/setup/local-execution; personOnlyPaths; 6 route tables; 3 codes; promotion |
-| WU-3 | COMPLETE | be340b9 | delete-race restore; promotion tests |
-| WU-4 | COMPLETE | 3f8b3cf | frontend flow + API client (tolerant decode, machines page, setLocalAllowed) |
-| WU-5 | COMPLETE | 01455b3 | the machine page, the local-execution card, 5-step rail/eyebrows/bar, DoneStep Machines row |
-| WU-6 | COMPLETE | c1b91a1 | e2e 43 + walkers; Onb5Machines scene; visual refs are linux-only |
-| WU-7 | COMPLETE | 30d3b56 + 64defa5 + docs | docs, issues (#470, #471, #472), hardened green, PR #474 (draft) |
+| WU-1 | COMPLETE | 98c5123 | Seal.Agent.PeerNotice + PeerNoticeSpec (34 examples) |
+| WU-2 | COMPLETE | f57e3c4 | AgentRecord.arNotify + readPeer |
+| WU-3 | COMPLETE | c08153b | InPeerNotice marker + whole-first-line recogniser |
+| WU-4 | COMPLETE | 8bab458 | notify option, spawn record, result text, callback notice |
+| WU-5 | COMPLETE | 1fd5745 | idle + asking hooks in TurnEngine; peerNotifySpec 22 examples; LastTurn causes |
+| WU-6 | COMPLETE | — | make check, self-reflect, PR body |
 
-## Verified at HEAD (before WU-7)
-- Haskell: 6759 examples, 0 failures; hlint No hints; `make build` green.
-- Frontend: 1517 tests, tsc clean, coverage thresholds pass; oxlint 3 pre-existing
-  errors on main (src/ui/session/AgentsPanel.tsx), none new.
-- e2e: 43-setup-machines (new), 01-setup, 42-setup-repository + 4 walkers (11 tests) pass.
-- Visual: references are Linux-only; this machine is darwin → comparison skipped,
-  re-approval is a Linux/CI step.
+## Current Position
+- Active work unit: none (WU-6 close-out)
+- Current phase: COMMIT (PR body)
+- Retry count: 0
 
-## PRE-EXISTING issues filed
-- #470 repoRow failed read is `bad` on the completion page (deliberately unchanged).
-- #471 machine delete and the setup local-execution write take different locks.
+## Gate results (WU-6)
+- `cabal build all`: clean (-Werror)
+- `hlint src/ test/ src-test-harness/`: No hints
+- `make frontend-test`: 185 files / 1613 tests passed
+- `make check-agents`: pass (known drift/missing only)
+- `cabal test` (full): 7340 examples, 2 failures, 49 pending — BOTH pre-existing
+  and unrelated: `Seal.Command.Model` (live ollama daemon on localhost:11434)
+  and `Seal.Gateway.AgentIntegration #C2` (elapsed < 2.0s timing budget; 3.93s
+  on untouched branch HEAD with all changes stashed)
+
+## Blocked / Escalated
+(none)

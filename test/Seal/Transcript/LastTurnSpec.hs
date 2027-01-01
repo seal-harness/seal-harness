@@ -2,6 +2,7 @@
 {-# LANGUAGE PatternSynonyms #-}
 module Seal.Transcript.LastTurnSpec (spec) where
 
+import Data.Aeson qualified as A
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -111,3 +112,35 @@ spec = describe "Seal.Transcript.LastTurn" $ do
         sessionLastTurnFailed dir `shouldReturn` True
         turn dir False
         sessionLastTurnFailed dir `shouldReturn` False
+
+  describe "lastTurnCause / sessionLastTurnCause" $ do
+    it "names the cause of the newest failed turn from the closed vocabulary" $ do
+      now <- getCurrentTime
+      let failedEntry = (entry now EKHarness (Just "turn-failure"))
+            { erMeta = Map.fromList
+                [ ("headline", A.String (tfHeadline failure))
+                , ("failure", A.toJSON failure) ] }
+      lastTurnCause [entry now EKRequest Nothing, failedEntry]
+        `shouldBe` Just CauseProviderError
+
+    it "is Nothing when the newest turn ended well" $ do
+      now <- getCurrentTime
+      lastTurnCause
+        [ entry now EKRequest Nothing
+        , entry now EKHarness (Just "turn-failure")
+        , entry now EKRequest Nothing
+        , entry now EKResponse Nothing ]
+        `shouldBe` Nothing
+
+    it "is Nothing when the failure entry carries no decodable cause" $ do
+      now <- getCurrentTime
+      lastTurnCause [ entry now EKRequest Nothing, entry now EKHarness (Just "turn-failure") ]
+        `shouldBe` Nothing
+
+    it "reads it from the session's transcript" $
+      withSystemTempDirectory "seal-lastturn-cause" $ \root -> do
+        let dir = root </> "s"
+        turn dir True
+        sessionLastTurnCause dir `shouldReturn` Just CauseProviderError
+        turn dir False
+        sessionLastTurnCause dir `shouldReturn` Nothing
