@@ -1109,6 +1109,7 @@ gateTestWiring gate = do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
     }
 
 -- | AGENT_DEF_WRITE args with a role.

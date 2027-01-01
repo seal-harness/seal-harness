@@ -157,7 +157,7 @@ spec = describe "Seal.Analyze.Render" $ do
       let ctx = ctxWith
             [KindRow "thinking" (Just 4000) 1000, KindRow "text" (Just 20) 5]
             [MsgRow 0 RoleUser [TagText] 2 1]
-            [CalibRow 1 100 100 80 False 1.25]
+            [CalibRow 1 100 100 80 False 1.25 False]
             [truncRow True]
             emptyLoopHealth { lhMaxTurns = [671], lhRepeats = [("SHELL_EXEC", 3, 2)]
                             , lhRepeatExtra = 2, lhFailedByOp = [("SHELL_EXEC", 1)] }
@@ -177,10 +177,10 @@ spec = describe "Seal.Analyze.Render" $ do
       out `shouldSatisfy` T.isInfixOf "1,500"
 
     it "the calibration summary computes its numbers from the printed rows" $ do
-      let cs = [ CalibRow 1 100 100 80 False 1.25
-               , CalibRow 2 300 300 100 True 3.0    -- truncated, NOT the highest
-               , CalibRow 3 500 500 100 True 5.0    -- truncated, the highest
-               , CalibRow 4 400 900 0 False 0 ]    -- no recorded count
+      let cs = [ CalibRow 1 100 100 80 False 1.25 False
+               , CalibRow 2 300 300 100 True 3.0 True    -- truncated, NOT the highest
+               , CalibRow 3 500 500 100 True 5.0 True    -- truncated, the highest
+               , CalibRow 4 400 900 0 False 0 False ]    -- no recorded count
           ctx = ctxWith [] [] cs [] emptyLoopHealth
           out = renderReport (inputCtx ctx)
       -- rows 2 (3.0x) and 3 (5.0x) are above 1.25x; row 1 is exactly 1.25x

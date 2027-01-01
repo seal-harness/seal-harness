@@ -4,6 +4,7 @@ module Seal.Handles.TranscriptSpec (spec) where
 
 import Control.Exception (try, evaluate, throwIO, fromException, SomeException)
 import Data.Aeson (object, (.=))
+import Data.Aeson qualified as Aeson
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.Either (isLeft)
@@ -105,6 +106,45 @@ bulkMessage n = Message User [CbText (T.replicate n "x")]
 
 spec :: Spec
 spec = describe "Seal.Handles.Transcript" $ do
+  describe "recordSessionNoticeEntry (the context-window notice)" $ do
+    it "writes one zero-delta EKHarness entry carrying sessionNotice" $ do
+      (h, readState) <- fakeIndexedTranscript
+      recordSessionNoticeEntry h "Request not sent: no choice was made."
+      (conv, entries) <- readState
+      length conv `shouldBe` 0
+      length entries `shouldBe` 1
+      case entries of
+        [e] -> do
+          erKind e `shouldBe` EKHarness
+          erConvLen e `shouldBe` 0
+          erHarness e `shouldBe` Just "session-notice"
+          Map.lookup "sessionNotice" (erMeta e)
+            `shouldBe` Just (Aeson.String "Request not sent: no choice was made.")
+        _ -> expectationFailure "expected one entry"
+
+    it "does not move the cursor: a later write with convLen N keeps it N" $ do
+      (h, readState) <- fakeIndexedTranscript
+      let msg = Message User [CbText "hi"]
+      e1 <- mkEntryRecordAtAt EKRequest 1
+      itwRecordAndAck h (IndexedTranscriptWrite [msg] e1)
+      recordSessionNoticeEntry h "notice"
+      e2 <- mkEntryRecordAtAt EKResponse 2
+      itwRecordAndAck h (IndexedTranscriptWrite [msg, msg] e2)
+      (conv, entries) <- readState
+      length conv `shouldBe` 2
+      length entries `shouldBe` 3
+      map erConvLen entries `shouldBe` [1, 0, 2]
+
+    it "a notice survives a fresh readEntries (reload/restart)" $ do
+      withSystemTempDirectory "seal-notice" $ \dir ->
+        withIndexedTranscript dir $ \h -> do
+          recordSessionNoticeEntry h "the notice sentence"
+          entries <- readEntries (dir </> "entries.jsonl")
+          case entries of
+            [e] -> Map.lookup "sessionNotice" (erMeta e)
+                     `shouldBe` Just (Aeson.String "the notice sentence")
+            _ -> expectationFailure "expected the notice entry on re-read"
+
   describe "legacy single-file" $ do
     it "recordAndAck durably appends one JSONL line per entry" $
       withSystemTempDirectory "seal-tx" $ \dir -> do

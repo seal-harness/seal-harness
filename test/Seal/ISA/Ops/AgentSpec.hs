@@ -463,6 +463,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
@@ -504,6 +505,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Just (\sid -> modifyIORef' spawned (sid :))
             , aswOnSubagentSettle = Just (\sid -> modifyIORef' settled (sid :))
+            , aswDefaultAgent = pure Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
@@ -548,6 +550,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
@@ -584,6 +587,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("nope" :: Text), "goal" .= ("x" :: Text)]))
@@ -620,6 +624,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend (object ["id" .= ("a1" :: Text)]))
       orIsError r `shouldBe` True
@@ -647,6 +652,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["tasks" .= [ object ["id" .= ("a1" :: Text), "goal" .= ("task one" :: Text)]
@@ -679,6 +685,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["tasks" .= [ object ["id" .= ("a1" :: Text), "goal" .= ("t1" :: Text)]
@@ -720,6 +727,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text)]))
@@ -751,6 +759,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text), "isolate_workdir" .= True]))
@@ -784,6 +793,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text)]))
@@ -817,6 +827,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["tasks" .= [ object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text), "isolate_workdir" .= True] ]]))
@@ -1184,6 +1195,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
           }
         validInput = object ["id" .= ("a1" :: Text), "goal" .= ("g" :: Text)]
         auth gate = authorizeStart (mkWiring gate) validInput
@@ -1247,6 +1259,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
               , aswOnIdleCompletion = Nothing
               , aswOnSubagentSpawn = Nothing
               , aswOnSubagentSettle = Nothing
+              , aswDefaultAgent = pure Nothing
               }
         r <- runTestApp (opRun (agentStartOp wiring) localBackend
                               (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))

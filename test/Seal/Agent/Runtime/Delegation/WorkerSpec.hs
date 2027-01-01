@@ -49,6 +49,7 @@ import Seal.Config.Paths
 import Seal.Core.Types
   ( ModelId (..), OpName (..), SessionId, ToolCallId (..), mkSystemSessionId
   , sessionIdText )
+import Seal.Agent.ContextChoice (ChoiceAnswer (..))
 import Seal.Handles.AskReply (AskKind (..), newApprovalCache, noPromptReply)
 import Seal.Handles.Transcript (readEntries, withIndexedTranscript)
 import Seal.ISA.Opcode (Opcode (..), OpResult (..), localBackend, opRun)
@@ -260,6 +261,40 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         mSeen <- readIORef hookSidRef
         mSeen `shouldBe` Just childSid
 
+  describe "the child's caps (WU-4: nobody to ask)" $ do
+    it "ccContextChoice is fail-closed (ChoiceNoPerson) and ccContextNotice writes the child transcript" $
+      withSystemTempDirectory "seal-worker-choice" $ \tmp -> do
+        capsRef <- newIORef Nothing
+        anchorRef <- newIORef Nothing
+        lineageRef <- newIORef Nothing
+        deps0 <- mkWorkerDepsIO tmp anchorRef lineageRef
+        written <- newIORef False
+        let deps = deps0
+              { dwdChildRegistry = \lineage _def _depth _role _sid caps -> do
+                  writeIORef capsRef (Just caps)
+                  writeIORef lineageRef (Just lineage)
+                  -- the child transcript handle is live only inside the
+                  -- worker's bracket, so exercise the notice writer here
+                  ccContextNotice caps "Request not sent: no person is available."
+                  writeIORef written True
+                  pure (mkRegistry [])
+              }
+            childSid = mkSystemSessionId "choicechild"
+        hooks <- mkHooks
+        _ <- mkDelegateWorker deps sampleAgentDef childSid
+               (ChildTask "a1" "go" Nothing Nothing False Nothing Nothing True) hooks
+        readIORef written `shouldReturn` True
+        mCaps <- readIORef capsRef
+        case mCaps of
+          Nothing -> expectationFailure "the child caps were not handed to the registry"
+          Just caps -> do
+            capAnswer <- ccContextChoice caps (AskPrompt "q" [] AkAskHuman)
+            capAnswer `shouldBe` ChoiceNoPerson
+        entries <- readEntries (agentSessionDir (dwdPaths deps) sampleSession childSid </> "entries.jsonl")
+        let notices = [ v | e <- entries
+                          , Just (String v) <- [Map.lookup "sessionNotice" (erMeta e)] ]
+        notices `shouldBe` ["Request not sent: no person is available."]
+
   describe "one notice per run end on the real first-turn path (WU-4 DoD 7)" $ do
     it "the production first turn appends exactly one peer notice to the originator" $ do
       withSystemTempDirectory "seal-worker-firstturn" $ \tmp -> do
@@ -299,6 +334,7 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
               , aswOnIdleCompletion = Just (modifyIORef' wokeRef (+1))
               , aswOnSubagentSpawn = Nothing
               , aswOnSubagentSettle = Nothing
+              , aswDefaultAgent = pure Nothing
               }
             handoffDeps = AgentHandoffDeps { ahdWorker = countingWorker, ahdEnsureTab = Nothing }
         _ <- runApp appEnv $ opRun (agentManageOp wiring handoffDeps) localBackend

@@ -94,8 +94,8 @@ import Seal.Providers.Class
   , attachmentPart
   , Message
   , pattern Message
-  , KeyCheck (..)
-  , Provider (checkKey, complete, listModels, modelListAsksProvider, streamComplete, supportsImages)
+  ,   KeyCheck (..)
+  , Provider (checkKey, complete, listModels, modelListAsksProvider, replaysThinking, streamComplete, supportsImages)
   , Role (Assistant, User)
   , StopReason (StopEnd)
   , StreamEvent (..)
@@ -569,6 +569,10 @@ instance Provider OpenRouter where
     Just key ->
       withApiKey key $ \bytes ->
         sendChatCompletion (orManager prov) (orBaseUrl prov) (bearerHeaders bytes) (encodeRequest cr)
+
+  -- 'msgOpenAi' drops 'CbThinking' blocks (no OpenAI equivalent), so the
+  -- estimator must not count them for this encoder.
+  replaysThinking _ = False
 
   -- The reply is asked for as a stream, so a person sees it grow while it
   -- is written (the same as with Ollama).

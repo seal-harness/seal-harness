@@ -27,7 +27,7 @@ import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 
-import Seal.Agent.ContextUsage (ImageCostModel (..), estimateTokenCount)
+import Seal.Agent.ContextUsage (ImageCostModel (..), TokenCost (..), estimateTokenCount)
 import Seal.Agent.Injection (classifyInjected)
 import Seal.Attachment (attachmentNote)
 import Seal.Core.Types (OpName (..), ToolCallId (..))
@@ -148,7 +148,7 @@ smartKeep msgs users baseKeep =
       | otherwise -> grow (baseKeep + 1) baseKeep
   where
     total = length users
-    tokensFrom idx = estimateTokenCount ImageCostUnknown Nothing (drop idx msgs) []
+    tokensFrom idx = estimateTokenCount vccCost Nothing (drop idx msgs) []
     grow k best
       | k > total = best
       | otherwise =
@@ -163,6 +163,9 @@ indexMaybe xs i
       (x : _) -> Just x
       [] -> Nothing
 
+vccCost :: TokenCost
+vccCost = TokenCost ImageCostUnknown True
+
 -- | pi-vcc's token-budget cut: keep the largest suffix that fits the token
 -- budget at a boundary that does not split a tool-use/tool-result pair.
 budgetCut :: [Message] -> Int -> Maybe Int
@@ -176,7 +179,7 @@ budgetCut msgs maxTokens
 
 suffixTokens :: [Message] -> Int -> Int
 suffixTokens msgs c =
-  estimateTokenCount ImageCostUnknown Nothing (drop c msgs) []
+  estimateTokenCount vccCost Nothing (drop c msgs) []
 
 -- | Cut positions that do not split a tool-use/tool-result pair. A cut @c@
 -- means the first @c@ messages are before the cut.

@@ -26,6 +26,7 @@ module Seal.Providers.Class
   , CompletionResponse (..)
   , Provider (..)
   , SomeProvider (..)
+  , replaysThinkingSome
   , KeyCheck (..)
   , StreamEvent (..)
   , StreamOutcome (..)
@@ -319,6 +320,13 @@ class Provider p where
   -- for a provider whose model list already needs the key.
   checkKey :: p -> IO KeyCheck
   checkKey _ = pure KeyProvenByList
+  -- | Whether this provider's request encoder sends 'CbThinking' blocks on
+  -- replay. 'True' is the safe default: counting content that is in fact
+  -- dropped over-estimates (an early prompt), while not counting content that
+  -- is sent under-estimates (a request that cannot fit). A named instance
+  -- cannot be misclassified because it is the actual client that answers.
+  replaysThinking :: p -> Bool
+  replaysThinking _ = True
   -- | Stream a completion request, invoking the callback for each 'StreamEvent'
   -- as it arrives. The callback returns 'True' to continue streaming or 'False'
   -- to abort early (e.g. the consumer is no longer interested). The final
@@ -353,6 +361,11 @@ emitBlock k block = case block of
   CbAttachment{} -> pure ()  -- attachments come from people, not the model
 
 data SomeProvider = forall p. Provider p => SomeProvider p
+
+-- | 'replaysThinking' through the existential, named like 'completeSome' and
+-- 'listSome'.
+replaysThinkingSome :: SomeProvider -> Bool
+replaysThinkingSome (SomeProvider p) = replaysThinking p
 
 -- | What a provider found out about its stored key, beyond its model list.
 data KeyCheck

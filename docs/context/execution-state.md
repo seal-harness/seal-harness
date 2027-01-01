@@ -1,38 +1,25 @@
-# Execution State — handoff peer idle notification
+# Execution State — context-window choice prompt
 
-<!-- updated: 2026-12-31 (all work units complete; WU-6 close-out) -->
+<!-- updated: 2026-12-27 (all WUs complete; self-reflect done; PR next) -->
 
 ## Task
-- Requirements (frozen): `docs/superpowers/requirements/2026-12-30-handoff-peer-idle-notification-requirements.md`
-- Design (gate complete): `docs/superpowers/specs/2026-12-30-handoff-peer-idle-notification-design.md` (rev 13)
-- Plan (gate PASSED 3/3): `docs/superpowers/plans/2026-12-30-handoff-peer-idle-notification-plan.md` (rev 8)
-- Branch: `feat/handoff-peer-idle-notice`
+- Requirements (frozen): `docs/superpowers/requirements/2026-12-27-context-window-choice-requirements.md`
+- Design (gate PASSED): `docs/superpowers/specs/2026-12-27-context-window-choice-design.md` (rev 3)
+- Plan (gate PASSED 3/3): `docs/superpowers/plans/2026-12-27-context-window-choice-plan.md` (rev 2)
+- Branch: `fix/context-window-prompt`
 - Method: Orchestrated execution (operator choice)
 
 ## Work Unit Status
 | WU | Status | Commit | Notes |
 |----|--------|--------|-------|
-| WU-1 | COMPLETE | 98c5123 | Seal.Agent.PeerNotice + PeerNoticeSpec (34 examples) |
-| WU-2 | COMPLETE | f57e3c4 | AgentRecord.arNotify + readPeer |
-| WU-3 | COMPLETE | c08153b | InPeerNotice marker + whole-first-line recogniser |
-| WU-4 | COMPLETE | 8bab458 | notify option, spawn record, result text, callback notice |
-| WU-5 | COMPLETE | 1fd5745 | idle + asking hooks in TurnEngine; peerNotifySpec 22 examples; LastTurn causes |
-| WU-6 | COMPLETE | — | make check, self-reflect, PR body |
+| WU-1 | COMPLETE | 40c7393 | Seal.Agent.ContextChoice (pure module) |
+| WU-2 | COMPLETE | 16ad855 | ChannelCaps fields + recordSessionNoticeEntry |
+| WU-3 | COMPLETE | ff6a00e | AGENT_MANAGE handoff without an agent id |
+| WU-4 | COMPLETE | db76a45 | the loop asks; every-turn warning; wiring |
+| WU-4b | COMPLETE | 0b5b1d2 | mayAnswer delivery guard |
+| WU-5 | COMPLETE | 55b4d41 | make check; opcodeCaps applied (final review) |
 
-## Current Position
-- Active work unit: none (WU-6 close-out)
-- Current phase: COMMIT (PR body)
-- Retry count: 0
-
-## Gate results (WU-6)
-- `cabal build all`: clean (-Werror)
-- `hlint src/ test/ src-test-harness/`: No hints
-- `make frontend-test`: 185 files / 1613 tests passed
-- `make check-agents`: pass (known drift/missing only)
-- `cabal test` (full): 7340 examples, 2 failures, 49 pending — BOTH pre-existing
-  and unrelated: `Seal.Command.Model` (live ollama daemon on localhost:11434)
-  and `Seal.Gateway.AgentIntegration #C2` (elapsed < 2.0s timing budget; 3.93s
-  on untouched branch HEAD with all changes stashed)
-
-## Blocked / Escalated
-(none)
+## Notes
+- Pre-existing failure: `Seal.Command.Model > list shows a configured section default`
+  (fails on a clean main on this host; host ollama config).
+- The latch test's mutation check did NOT discriminate (reported honestly to reviewer).

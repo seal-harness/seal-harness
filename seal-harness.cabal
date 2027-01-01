@@ -384,6 +384,7 @@ library
 
         Seal.Agent.ContextUsage
         Seal.Agent.ContextCompaction
+        Seal.Agent.ContextChoice
         Seal.Agent.VccCompaction
         Seal.Agent.VccRecall
         Seal.Agent.Images
@@ -601,6 +602,7 @@ test-suite tests
         Seal.Core.TypesSpec
         Seal.Core.PagingSpec
         Seal.Core.SystemPromptSpec
+        Seal.Core.TurnEngineChoiceSpec
         Seal.Gateway.ConfigSpec
         Seal.Gateway.EmbeddedSpec
         Seal.Gateway.ProviderIconSpec
@@ -739,6 +741,7 @@ test-suite tests
         Seal.Telegram.ConfigSpec
         Seal.Channels.ConfigSpec
         Seal.Channel.CliSpec
+        Seal.Channel.CapsSpec
         Seal.Channel.WiringSpec
         Seal.Channels.Chat.RouteSpec
         Seal.Channels.Chat.TabRenderSpec
@@ -917,6 +920,7 @@ test-suite tests
 
         Seal.Agent.ContextUsageSpec
         Seal.Agent.ContextCompactionSpec
+        Seal.Agent.ContextChoiceSpec
         Seal.Agent.VccCompactionSpec
         Seal.Agent.VccRecallSpec
         Seal.Agent.ContextWarningSpec

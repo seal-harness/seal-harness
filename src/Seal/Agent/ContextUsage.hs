@@ -8,6 +8,9 @@ module Seal.Agent.ContextUsage
   , imageCostModelFor
   , imageTokenEstimate
   , legacyImageTokens
+  , TokenCost (..)
+  , tokenCostFor
+  , thinkingOnWireFor
   , ContextOccupancy (..)
   , ContextWarning (..)
   , contextWarning
@@ -43,6 +46,32 @@ imageCostModelFor provider model
   where
     m = T.toLower model
     bare = T.takeWhileEnd (/= '/') m
+
+-- | What a provider's request encoder charges our content in tokens: how an
+-- image is counted, and whether 'CbThinking' reaches the wire at all.
+data TokenCost = TokenCost
+  { _tokenCost_image    :: !ImageCostModel
+  , _tokenCost_thinking :: !Bool
+  } deriving stock (Eq, Show)
+
+-- | Whether a provider label's encoder sends 'CbThinking' blocks on replay.
+-- A label table of literals because this module is io-free and must not pull
+-- in 'Seal.Providers.Registry'; an unknown label (a named instance) defaults
+-- to counted — over-estimating rather than under-estimating.
+thinkingOnWireFor :: Text -> Bool
+thinkingOnWireFor label = case T.toLower label of
+  "anthropic"         -> True
+  "ollama"            -> True
+  "ollama-cloud"      -> False
+  "openrouter"        -> False
+  "openai"            -> False
+  "openai-compatible" -> False
+  _                   -> True
+
+-- | The token cost for a provider label and model id.
+tokenCostFor :: Text -> Text -> TokenCost
+tokenCostFor provider model =
+  TokenCost (imageCostModelFor provider model) (thinkingOnWireFor provider)
 
 -- | The fixed cost counted for an image whose size is not known (a
 -- reference recorded before sizes were kept).
@@ -163,8 +192,8 @@ compactCount n
 -- prompt + tool definitions + messages. Uses the chars/4 approximation
 -- (the standard rough estimate; a proper tokenizer is out of scope for MVP);
 -- images count by 'imageTokenEstimate'.
-estimateTokenCount :: ImageCostModel -> Maybe Text -> [Message] -> [ToolDefinition] -> Int
-estimateTokenCount imageCost mSystem msgs tools =
+estimateTokenCount :: TokenCost -> Maybe Text -> [Message] -> [ToolDefinition] -> Int
+estimateTokenCount cost mSystem msgs tools =
   systemTokens + toolTokens + messageTokens
   where
     systemTokens = maybe 0 textTokens mSystem
@@ -182,7 +211,8 @@ estimateTokenCount imageCost mSystem msgs tools =
     messageTokens' (Message _ blocks) =
       sum (map blockTokens' blocks)
     blockTokens' (CbText t) = textTokens t
-    blockTokens' (CbThinking t) = textTokens t
+    blockTokens' (CbThinking t) =
+      if _tokenCost_thinking cost then textTokens t else 0
     blockTokens' (CbToolUse _ _ v) =
       let bs = A.encode v
           charLen = BL.length bs
@@ -191,6 +221,6 @@ estimateTokenCount imageCost mSystem msgs tools =
       sum (map partTokens' parts)
     -- An image costs by its size; a file is only its note.
     blockTokens' (CbAttachment ref d) = case attachmentPart ref d of
-      PartImage _ _ -> imageTokenEstimate imageCost (_attachmentRef_pixels ref)
+      PartImage _ _ -> imageTokenEstimate (_tokenCost_image cost) (_attachmentRef_pixels ref)
       PartText t -> textTokens t
     partTokens' (TrpText t) = textTokens t

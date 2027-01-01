@@ -13,6 +13,7 @@ import qualified Seal.Core.GroupNameSpec
 import qualified Seal.Core.TypesSpec
 import qualified Seal.Core.PagingSpec
 import qualified Seal.Core.SystemPromptSpec
+import qualified Seal.Core.TurnEngineChoiceSpec
 import qualified Seal.Gateway.ConfigSpec
 import qualified Seal.Gateway.EmbeddedSpec
 import qualified Seal.Gateway.ProviderIconSpec
@@ -163,6 +164,7 @@ import qualified Seal.Vault.IdentityPathScopingFailSpec
 import qualified Seal.Vault.CommandsSpec
 import qualified Seal.IngestSpec
 import qualified Seal.Channel.CliSpec
+import qualified Seal.Channel.CapsSpec
 import qualified Seal.Channel.WiringSpec
 import qualified Seal.Channels.Chat.TypesSpec
 import qualified Seal.Channels.CursorSpec
@@ -288,6 +290,7 @@ import qualified Seal.Agent.StreamTimeoutSpec
 
 import qualified Seal.Agent.ContextUsageSpec
 import qualified Seal.Agent.ContextCompactionSpec
+import qualified Seal.Agent.ContextChoiceSpec
 import qualified Seal.Agent.VccCompactionSpec
 import qualified Seal.Agent.VccRecallSpec
 import qualified Seal.Agent.ContextWarningSpec
@@ -356,6 +359,7 @@ specs = do
   Seal.Core.TypesSpec.spec
   Seal.Core.PagingSpec.spec
   Seal.Core.SystemPromptSpec.spec
+  Seal.Core.TurnEngineChoiceSpec.spec
   Seal.Gateway.ConfigSpec.spec
   Seal.Gateway.EmbeddedSpec.spec
   Seal.Gateway.ProviderIconSpec.spec
@@ -512,6 +516,7 @@ specs = do
   Seal.Vault.CommandsSpec.spec
   Seal.IngestSpec.spec
   Seal.Channel.CliSpec.spec
+  Seal.Channel.CapsSpec.spec
   Seal.Channel.WiringSpec.spec
   Seal.Channels.Chat.TypesSpec.spec
   Seal.Channels.CursorSpec.spec
@@ -637,6 +642,7 @@ specs = do
 
   Seal.Agent.ContextUsageSpec.spec
   Seal.Agent.ContextCompactionSpec.spec
+  Seal.Agent.ContextChoiceSpec.spec
   Seal.Agent.VccCompactionSpec.spec
   Seal.Agent.VccRecallSpec.spec
   Seal.Agent.ContextWarningSpec.spec

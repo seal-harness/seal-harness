@@ -2,6 +2,7 @@
 module Seal.ISA.Ops.AgentHandoffSpec (spec) where
 
 import Control.Concurrent (threadDelay, myThreadId)
+import Control.Monad (forM_, void)
 import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.IORef
@@ -13,7 +14,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Seal.Agent.Def.Backend
-import Seal.Agent.Def.Types (mkAgentDefId)
+import Seal.Agent.Def.Types (adId, agentDefIdText, mkAgentDefId)
 import Seal.Agent.Runtime.Delegation qualified as Del
 import Seal.Agent.Runtime.Delegation
   ( ChildWorkerOutcome (..)
@@ -72,6 +73,39 @@ recordingWorker ref _ _ _ _ = do
   modifyIORef' ref (+1)
   pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "handoff-child")))
 
+-- | A worker that records the def id it was given and that it ran.
+recordingWorkerSeen :: IORef (Maybe Text) -> IORef Int -> Del.AgentWorkerBuilder
+recordingWorkerSeen seenRef ref def _ _ _ = do
+  writeIORef seenRef (Just (agentDefIdText (adId def)))
+  modifyIORef' ref (+1)
+  pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "handoff-child")))
+
+-- | A caller meta with the given bound agent, at the sample session id.
+boundAgentMeta :: Text -> SessionMeta
+boundAgentMeta aid = boundAgentMeta' { smAgent = Just (either (error . T.unpack) id (mkAgentDefId aid)) }
+
+-- | A caller meta with no bound agent, at the sample session id.
+boundAgentMeta' :: SessionMeta
+boundAgentMeta' =
+  SessionMeta
+    { smId = sampleSession
+    , smProvider = "ollama"
+    , smModel = "llama3"
+    , smChannel = "web"
+    , smParent = Nothing
+    , smAgent = Nothing
+    , smSystemOverride = Nothing
+    , smAgentName = Nothing
+    , smDescription = Nothing
+    , smSealFrontMatter = True
+    , smRepoUrl = Nothing
+    , smMachine = Nothing
+    , smRepoBranch = Nothing
+    , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
+    , smCreatedAt = read "1970-01-01 00:00:00 UTC"
+    , smLastActive = read "1970-01-01 00:00:00 UTC"
+    }
+
 -- | A stub worker that should never be called (used in authorize tests).
 stubWorker :: Del.AgentWorkerBuilder
 stubWorker _ _ _ _ = pure (ChildWorkerOutcome (Just "stub") CerCompleted 0 0 Nothing)
@@ -94,6 +128,7 @@ mkWiring backend rt pauseFlag = AgentStartWiring
   , aswOnIdleCompletion = Nothing
   , aswOnSubagentSpawn = Nothing
   , aswOnSubagentSettle = Nothing
+  , aswDefaultAgent = pure Nothing
   }
 
 -- | Handoff deps with a stub worker and no tab callback (tests).
@@ -130,15 +165,25 @@ spec = describe "Seal.ISA.Ops.AgentHandoff" $ do
         Left e   -> T.isInfixOf "goal" e `shouldBe` True
         Right () -> expectationFailure "expected authorize to reject missing goal"
 
-    it "rejects missing id" $ do
+    it "accepts goal-only (no id): the agent is resolved at run time" $ do
       backend <- noneBackend
       rt <- newAgentRuntime
       pauseFlag <- newSpawnPauseFlag
       let wiring = mkWiring backend rt pauseFlag
       case opAuthorize (agentManageOp wiring (stubDeps stubWorker))
                        (object ["action" .= ("handoff" :: Text), "goal" .= ("do stuff" :: Text)]) of
-        Left e   -> T.isInfixOf "id" e `shouldBe` True
-        Right () -> expectationFailure "expected authorize to reject missing id"
+        Right () -> pure ()
+        Left e   -> expectationFailure ("expected authorize to accept goal-only, got: " <> T.unpack e)
+
+    it "rejects a blank goal" $ do
+      backend <- noneBackend
+      rt <- newAgentRuntime
+      pauseFlag <- newSpawnPauseFlag
+      let wiring = mkWiring backend rt pauseFlag
+      case opAuthorize (agentManageOp wiring (stubDeps stubWorker))
+                       (object ["action" .= ("handoff" :: Text), "goal" .= ("   " :: Text)]) of
+        Left e   -> T.isInfixOf "goal" e `shouldBe` True
+        Right () -> expectationFailure "expected authorize to reject a blank goal"
 
     it "accepts notify true and false" $ do
       backend <- noneBackend
@@ -166,7 +211,7 @@ spec = describe "Seal.ISA.Ops.AgentHandoff" $ do
         Left e -> T.isInfixOf "notify" e `shouldBe` True
         Right () -> expectationFailure "expected a null notify to be refused"
 
-    it "rejects batch mode (tasks array instead of id+goal)" $ do
+    it "rejects batch mode (tasks array instead of goal)" $ do
       backend <- noneBackend
       rt <- newAgentRuntime
       pauseFlag <- newSpawnPauseFlag
@@ -174,8 +219,95 @@ spec = describe "Seal.ISA.Ops.AgentHandoff" $ do
       case opAuthorize (agentManageOp wiring (stubDeps stubWorker))
                        (object ["action" .= ("handoff" :: Text)
                                , "tasks" .= [object ["id" .= ("a1" :: Text), "goal" .= ("go" :: Text)]]]) of
-        Left e   -> T.isInfixOf "id" e `shouldBe` True
-        Right () -> expectationFailure "expected authorize to reject batch mode (no top-level id)"
+        Left e   -> T.isInfixOf "goal" e `shouldBe` True
+        Right () -> expectationFailure "expected authorize to reject batch mode (no top-level goal)"
+
+  describe "AGENT_MANAGE action=handoff (goal-only: which agent?)" $ do
+    it "uses the session's bound agent (smAgent) when no id is given" $
+      withSystemTempDirectory "seal-handoff-bound" $ \tmp -> do
+        let paths = samplePathsAt tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        ran <- newIORef (0 :: Int)
+        seen <- newIORef (Nothing :: Maybe Text)
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        saveSessionMeta paths (boundAgentMeta "a1")
+        let wiring = (mkWiring backend rt pauseFlag) { aswPaths = paths }
+            deps = stubDeps (recordingWorkerSeen seen ran)
+        r <- runTestApp (opRun (agentManageOp wiring deps) localBackend
+                              (object ["action" .= ("handoff" :: Text), "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 100000
+        readIORef ran `shouldReturn` 1
+        readIORef seen `shouldReturn` Just "a1"
+
+    it "falls back to the configured default agent when the session has none" $
+      withSystemTempDirectory "seal-handoff-default" $ \tmp -> do
+        let paths = samplePathsAt tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        ran <- newIORef (0 :: Int)
+        seen <- newIORef (Nothing :: Maybe Text)
+        _ <- runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                               (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text)
+                                       , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)]))
+        saveSessionMeta paths boundAgentMeta'
+        let wiring = (mkWiring backend rt pauseFlag)
+              { aswPaths = paths
+              , aswDefaultAgent = pure (Just (either (error . T.unpack) id (mkAgentDefId "a1"))) }
+            deps = stubDeps (recordingWorkerSeen seen ran)
+        r <- runTestApp (opRun (agentManageOp wiring deps) localBackend
+                              (object ["action" .= ("handoff" :: Text), "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 100000
+        readIORef ran `shouldReturn` 1
+        readIORef seen `shouldReturn` Just "a1"
+
+    it "fails truthfully when no agent is named, none is bound, and no default exists" $
+      withSystemTempDirectory "seal-handoff-none" $ \tmp -> do
+        let paths = samplePathsAt tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        ran <- newIORef (0 :: Int)
+        saveSessionMeta paths boundAgentMeta'
+        let wiring = (mkWiring backend rt pauseFlag) { aswPaths = paths }
+            deps = stubDeps (recordingWorker ran)
+        r <- runTestApp (opRun (agentManageOp wiring deps) localBackend
+                              (object ["action" .= ("handoff" :: Text), "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` True
+        case orParts r of
+          [TrpText t] -> T.isInfixOf "no agent" t `shouldBe` True
+          _ -> expectationFailure "expected one text part naming the missing agent"
+        readIORef ran `shouldReturn` 0
+
+  describe "AGENT_MANAGE action=handoff (goal-only precedence)" $ do
+    it "prefers the session's bound agent over the configured default" $
+      withSystemTempDirectory "seal-handoff-precedence" $ \tmp -> do
+        let paths = samplePathsAt tmp
+        backend <- noneBackend
+        rt <- newAgentRuntime
+        pauseFlag <- newSpawnPauseFlag
+        ran <- newIORef (0 :: Int)
+        seen <- newIORef (Nothing :: Maybe Text)
+        forM_ (["a1", "a2"] :: [Text]) $ \aid ->
+          void (runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
+                                 (object ["id" .= aid, "name" .= ("g" :: Text)
+                                         , "provider" .= ("ollama" :: Text), "model" .= ("llama3" :: Text)])))
+        saveSessionMeta paths (boundAgentMeta "a1")
+        let wiring = (mkWiring backend rt pauseFlag)
+              { aswPaths = paths
+              , aswDefaultAgent = pure (Just (either (error . T.unpack) id (mkAgentDefId "a2"))) }
+            deps = stubDeps (recordingWorkerSeen seen ran)
+        r <- runTestApp (opRun (agentManageOp wiring deps) localBackend
+                              (object ["action" .= ("handoff" :: Text), "goal" .= ("go" :: Text)]))
+        orIsError r `shouldBe` False
+        threadDelay 100000
+        readIORef seen `shouldReturn` Just "a1"
 
   describe "AGENT_MANAGE action=handoff (run)" $ do
     it "returns immediately with session_id + subagent_id (running)" $ do

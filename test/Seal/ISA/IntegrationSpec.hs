@@ -776,6 +776,7 @@ spec = describe "Seal.ISA.Integration" $ do
             , aswOnIdleCompletion = Nothing
             , aswOnSubagentSpawn = Nothing
             , aswOnSubagentSettle = Nothing
+            , aswDefaultAgent = pure Nothing
             }
           op = agentStartOp wiring
           reg = Registry.mkRegistry [op]

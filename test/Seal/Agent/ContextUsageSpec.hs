@@ -23,38 +23,72 @@ newtype NonEmptyText = NonEmptyText Text deriving stock (Eq, Show)
 instance Arbitrary NonEmptyText where
   arbitrary = NonEmptyText . T.pack <$> listOf1 (elements "abcdefghij ")
 
+unknownCost :: TokenCost
+unknownCost = TokenCost ImageCostUnknown True
+
+anthropicCost :: TokenCost
+anthropicCost = TokenCost ImageCostAnthropic True
+
 spec :: Spec
 spec = do
   describe "Seal.Agent.ContextUsage" $ do
 
     describe "estimateTokenCount" $ do
       it "returns >= 0 for empty messages and no system prompt" $
-        estimateTokenCount ImageCostUnknown Nothing [] [] `shouldSatisfy` (>= 0)
+        estimateTokenCount unknownCost Nothing [] [] `shouldSatisfy` (>= 0)
 
       it "returns >= 0 for empty messages with empty system" $
-        estimateTokenCount ImageCostUnknown (Just "") [] [] `shouldSatisfy` (>= 0)
+        estimateTokenCount unknownCost (Just "") [] [] `shouldSatisfy` (>= 0)
 
       it "estimates tokens for system prompt only (chars/4)" $ do
         let sys = T.replicate 400 "x"  -- 400 chars → ~100 tokens
-        estimateTokenCount ImageCostUnknown (Just sys) [] [] `shouldSatisfy` (> 80)
+        estimateTokenCount unknownCost (Just sys) [] [] `shouldSatisfy` (> 80)
 
       it "estimates tokens for messages" $ do
         let msgs = [mkTextMsg User (T.replicate 400 "a")]  -- 400 chars → ~100 tokens
-        estimateTokenCount ImageCostUnknown Nothing msgs [] `shouldSatisfy` (> 80)
+        estimateTokenCount unknownCost Nothing msgs [] `shouldSatisfy` (> 80)
 
       it "estimates tokens for tool definitions" $ do
         let tools = [ToolDefinition (OpName "SOME_OP") (T.replicate 400 "d") (object [])]
-        estimateTokenCount ImageCostUnknown Nothing [] tools `shouldSatisfy` (> 80)
+        estimateTokenCount unknownCost Nothing [] tools `shouldSatisfy` (> 80)
 
       it "scales with message count" $ do
         let small = [mkTextMsg User "hello"]
             large = replicate 100 (mkTextMsg User "hello")
-            s = estimateTokenCount ImageCostUnknown Nothing small []
-            l = estimateTokenCount ImageCostUnknown Nothing large []
+            s = estimateTokenCount unknownCost Nothing small []
+            l = estimateTokenCount unknownCost Nothing large []
         l `shouldSatisfy` (> s)
 
       prop "always returns non-negative" $ \(NonEmptyText t) ->
-        estimateTokenCount ImageCostUnknown (Just t) [mkTextMsg User t] [] >= 0
+        estimateTokenCount unknownCost (Just t) [mkTextMsg User t] [] >= 0
+
+    describe "thinking on the wire" $ do
+      it "does not count CbThinking when the provider drops it" $ do
+        let m = Message Assistant [CbThinking (T.replicate 400 "x")]
+            dropped = TokenCost ImageCostUnknown False
+        estimateTokenCount dropped Nothing [m] [] `shouldBe` 0
+        estimateTokenCount unknownCost Nothing [m] [] `shouldBe` 100
+
+      it "counts every other block unchanged when thinking is dropped" $ do
+        let m = Message Assistant [CbThinking (T.replicate 400 "x"), CbText (T.replicate 400 "a")]
+            dropped = TokenCost ImageCostUnknown False
+        estimateTokenCount dropped Nothing [m] []
+          `shouldBe` estimateTokenCount unknownCost Nothing [Message Assistant [CbText (T.replicate 400 "a")]] []
+
+      it "maps provider labels case-insensitively" $ do
+        thinkingOnWireFor "anthropic" `shouldBe` True
+        thinkingOnWireFor "Anthropic" `shouldBe` True
+        thinkingOnWireFor "ollama" `shouldBe` True
+        thinkingOnWireFor "ollama-cloud" `shouldBe` False
+        thinkingOnWireFor "OpenRouter" `shouldBe` False
+        thinkingOnWireFor "openai" `shouldBe` False
+        thinkingOnWireFor "openai-compatible" `shouldBe` False
+        thinkingOnWireFor "my-instance" `shouldBe` True
+
+      it "builds a TokenCost from the label and model" $ do
+        _tokenCost_thinking (tokenCostFor "ollama-cloud" "gpt-4o") `shouldBe` False
+        _tokenCost_image (tokenCostFor "anthropic" "claude-opus-4-8")
+          `shouldBe` ImageCostAnthropic
 
     describe "imageTokenEstimate" $ do
       it "keeps the old fixed cost for an image of unknown size" $
@@ -87,5 +121,5 @@ spec = do
         let ref = AttachmentRef "att_1" "cat.png"
               (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc"
             withImage px = [Message User [CbAttachment (ref px) (ImageData (Just "PNG"))]]
-        estimateTokenCount ImageCostAnthropic Nothing (withImage (Just (ImageSize 200 200))) [] `shouldBe` 54
-        estimateTokenCount ImageCostAnthropic Nothing (withImage Nothing) [] `shouldBe` legacyImageTokens
+        estimateTokenCount anthropicCost Nothing (withImage (Just (ImageSize 200 200))) [] `shouldBe` 54
+        estimateTokenCount anthropicCost Nothing (withImage Nothing) [] `shouldBe` legacyImageTokens

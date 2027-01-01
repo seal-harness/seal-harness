@@ -1863,6 +1863,53 @@ spec = describe "Seal.Gateway.Send auto-tab" $ do
         mapM_ (\info ->
           void (deliverAnswer store (pqiId info) (AskReply ScopeOnce "main"))) ps
 
+    -- A peer session's SESSION_SEND cannot answer another session's question:
+    -- the sender is stamped Agent (mkAgentMessageSource), and mayAnswer refuses
+    -- it, so the question stays pending and the text routes as a plain turn.
+    it "an Agent-origin send does NOT answer a pending question" $
+      withSystemTempDirectory "ask-agent" $ \tmp -> do
+        let paths = askPaths tmp
+        firstRef <- newIORef True
+        recRef <- newIORef []
+        let recResolve _ = pure (Right
+              (SomeProvider (RecordingProvider recRef firstRef Nothing)
+              , ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths recResolve
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            sid = mkSid "20261104-080418-121"
+            store = sdAskReply sendDeps
+        seedSession paths sid
+        _ <- forkPendingAsk store sid "Compact / Automatic handoff / Manual handoff?" branchOpts
+        let agentSrc = mkAgentSource "some-peer-session"
+        outcome <- handleSendTurn sendDeps "t_agent" SendAnswersQuestion sid (Just agentSrc) "2"
+        -- the question was NOT answered
+        case outcome of
+          SendAnswer _ -> expectationFailure "an Agent send answered the question"
+          _ -> pure ()
+        ps <- pendingForSession store sid
+        length ps `shouldBe` 1
+
+    it "a Nothing-origin send still answers a pending question (the pre-existing rule)" $
+      withSystemTempDirectory "ask-nosrc" $ \tmp -> do
+        let paths = askPaths tmp
+        firstRef <- newIORef True
+        recRef <- newIORef []
+        let recResolve _ = pure (Right
+              (SomeProvider (RecordingProvider recRef firstRef Nothing)
+              , ModelId "test-model"))
+        baseDeps <- mkSendDepsWith paths recResolve
+        tabsH <- newTabsHandle
+        let sendDeps = baseDeps { sdTabsHandle = tabsH }
+            sid = mkSid "20261104-080418-122"
+            store = sdAskReply sendDeps
+        seedSession paths sid
+        getAnswer <- forkPendingAsk store sid "which branch?" branchOpts
+        outcome <- handleSend sendDeps sid Nothing "2"
+        outcome `shouldBe` SendAnswer "develop"
+        mAnswer <- timeout 2000000 getAnswer
+        mAnswer `shouldBe` Just (Right "develop")
+
     it "encodes a delivered answer as kind=answer with a ✓ confirmation" $ do
       let (code, body) = sendOutcomeJson (SendAnswer "develop")
       code `shouldBe` 200
@@ -3797,6 +3844,16 @@ runWithRecordedHook deps sid = do
       meta = SessionMeta sid "ollama" "test-model" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing sampleTime sampleTime False False
   outcome <- runSessionTurn td (testTurnAdapter td) meta Nothing "hello"
   pure (outcome, hookRef)
+
+-- | An Agent-kind MessageSource (what SESSION_SEND stamps for a peer session).
+mkAgentSource :: Text -> MessageSource
+mkAgentSource fromSid =
+  case mkConversationId ("agent:" <> fromSid) of
+    Left _ -> error "mkAgentSource: bad conversation id"
+    Right cid ->
+      case mkMessageSource cid Agent (Just (either (error "uid") id (mkUserId fromSid))) mempty of
+        Left _ -> error "mkAgentSource: bad message source"
+        Right ms -> ms
 
 -- | A Telegram 'MessageSource' for the provenance tests.
 sendSampleSource :: Maybe Text -> MessageSource

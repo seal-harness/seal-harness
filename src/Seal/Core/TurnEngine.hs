@@ -35,6 +35,10 @@ module Seal.Core.TurnEngine
   , loadSessionMeta
   , broadcastSessionEntries
   , announceContextWarning
+  , wireChoiceCaps
+  , scrubbedGoal
+  , childSessionOf
+  , choicePromptTimeoutUs
   , notifyOriginator
   ) where
 
@@ -43,6 +47,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..))
 import Data.Aeson qualified as Aeson
+import Data.Aeson.Types (parseMaybe, withObject, (.:))
 import Data.Foldable (for_)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Set (member, fromList)
@@ -58,7 +63,7 @@ import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Random (randomRIO)
 
 import Seal.Agent.Def.Backend qualified as Def
-import Seal.Agent.Def.Types (adSystem, AgentDef (..))
+import Seal.Agent.Def.Types (adSystem, AgentDef (..), AgentDefId)
 import Seal.Agent.Env (AgentEnv (..), TurnEnv (..), mkSessionAgentEnv)
 import Seal.Agent.StreamTimeout (defaultStreamTimeoutConfig)
 import Seal.Agent.Loop (runTurnWithCompletions, defaultMaxTokens)
@@ -71,7 +76,9 @@ import Seal.Agent.Runtime.Delegation
 import Seal.Agent.Runtime.Delegation.Worker
   (mkDelegateWorker, DelegationWorkerDeps (..), resolveChildProvider)
 import Seal.Agent.Runtime.Registry (hasRunningChildren)
-import Seal.Channel.Caps (ChannelCaps (..), AskPrompt (..))
+import Seal.Agent.ContextChoice
+  ( ChoiceAnswer (..), noPersonTurn )
+import Seal.Channel.Caps (ChannelCaps (..), AskPrompt (..), opcodeCaps)
 import Seal.Command.Provider (ProviderRuntime (..), resolveDefProvider)
 import Seal.Config.File
   ( RuntimeConfig, defaultRetrievalMaxScanBytes, defaultMaxTurns, loadRuntimeConfig
@@ -117,7 +124,7 @@ import Seal.Handles.Transcript
   , itwLastFailure
   , itwRecordAndAck, itwReadConversation, IndexedTranscriptWrite (..)
   , TranscriptError (..), completionHarnessTag, pendingCompletionCount
-  , readAndClearCompletions, appendCompletionToSidecar )
+  , readAndClearCompletions, appendCompletionToSidecar, recordSessionNoticeEntry )
 import Seal.Session.Log (appendSessionLog)
 import Seal.Harness.Id (newHarnessId, harnessIdToText)
 import Seal.Harness.Registry (HarnessRegistry)
@@ -150,7 +157,7 @@ import Seal.ISA.Ops.Skills
 import Seal.ISA.Ops.Cron (cronManageOp)
 import Seal.ISA.Opcode (Opcode, OpResult (..), localBackend, opName, orIsError)
 import qualified Seal.ISA.Registry as ISA
-import Seal.Logging.Exceptions (withExceptionLoggingRef)
+import Seal.Logging.Exceptions (catchSyncIO, withExceptionLoggingRef)
 import Seal.Transcript.TurnFailure
   ( FailureCause (..), TurnFailure (..), classify, failureDetail, renderForChat
   , renderForLog, renderForUser, renderCause )
@@ -177,7 +184,7 @@ import Seal.Session.Lock
    SessionLocks, tryWithSessionLock, withSessionLock)
 import Seal.Session.Meta (SessionMeta (..), readSessionMeta)
 import Seal.Session.Store
-  ( autoBindRepoAgentWith, formatSessionId
+  ( autoBindRepoAgentWith, formatSessionId, resolveDefaultAgent
   , saveSessionMeta, updateSessionRepo )
 import Seal.Session.Workdir (SessionExec (..), failClosedSessionExec)
 import Seal.Security.Path (WorkspaceRoot)
@@ -203,6 +210,7 @@ import Seal.Tools.Exec.UIO.Internal (UIOEnv (..))
 import Seal.Tools.Exec.WorkdirFs
   ( WorkdirFs (..), snapIsDirectoryAt, snapTopDirs )
 import Seal.Tools.Timeout (defaultToolTimeoutConfig)
+import System.Timeout (timeout)
 import Seal.Tabs (TabsHandle)
 import Seal.Tools.Args (branchNameText)
 import Seal.Types.App (runApp)
@@ -210,7 +218,7 @@ import Seal.Types.Config (defaultConfig)
 import Seal.Types.Env (Env, mkEnv)
 import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Providers.Registry (configuredProviderNames)
-import Seal.Security.Scrub (Scrubbed, scrubDetail)
+import Seal.Security.Scrub (Scrubbed, scrubDetail, scrubbedText)
 import Seal.Security.Vault (VaultHandle (..), VaultStatus (..))
 import Seal.Web.Fetch (webFetchOp, WebFetchConfig (..))
 import Seal.Web.Search (webSearchOp, WebSearchConfig (..), parseProvider)
@@ -991,10 +999,32 @@ runTurnBody td adapter meta mSrc t attachments sid paths prov model stopFanoutDo
       -- wrapped twice — two wraps would mint two dedup refs and notify twice).
       askAwareCaps = wrapCapsForAsking td sid askingSeenRef
                        (wrapCapsForAskStatus (tdBroker td) sid (taCaps adapter))
-      loopCaps = askAwareCaps
+      -- The context-window choice, its durable notice and the automatic
+      -- handoff. A turn with nobody in front of it (idle wake, a message
+      -- another session sent, a bg/cron/agent/child session) cannot ask and
+      -- fails the turn visibly instead (design §3.1).
+      loopCaps = wireChoiceCaps
+        askAwareCaps
+        (noPersonTurn meta' mSrc t)
+        (\sentence -> do
+            recordSessionNoticeEntry tHandle sentence
+            catchSyncIO (ccShowHuman askAwareCaps sentence) ())
+        (\candidate -> do
+            goal <- scrubbedGoal (tdVault td) candidate
+            (r, _mMachine) <- runApp appEnv $
+              dispatchOn isaReg tHandle localBackend uioEnv
+                (either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg)
+                turnAbortFlag Nothing (OpName "AGENT_MANAGE")
+                (Aeson.object ["action" Aeson..= ("handoff" :: Text), "goal" Aeson..= goal])
+            pure $ case r of
+              Right res | not (orIsError res) -> childSessionOf (orRecorded res)
+              _ -> Nothing)
+      -- The registry gets the opcode-neutralised caps: an opcode (ASK_HUMAN,
+      -- SECRET_MANAGE, …) must not be able to ask the context-window choice,
+      -- write its notice, or perform its handoff.
       isaReg = buildSessionRegistry (tdVault td) paths cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                  (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
-                 (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) askAwareCaps onDemand (vccFromConfig eCfg)
+                 (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) (opcodeCaps askAwareCaps) onDemand (vccFromConfig eCfg)
   itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
   let onEntry = broadcastNewEntries (tdBroker td) paths sid (modelText model) (smCreatedAt meta')
       env = (mkSessionAgentEnv TurnEnv
@@ -1193,10 +1223,15 @@ reportTurnFailure td tHandle meta mSrc paths failure mRaw = do
 captureDetail :: VaultRuntime -> Maybe Text -> IO (Maybe Scrubbed)
 captureDetail _ Nothing = pure Nothing
 captureDetail rt (Just raw) = do
-  known <- vaultValues `catch` \(_ :: SomeException) -> pure Nothing
+  known <- vaultKnownValues rt
   pure (Just (scrubDetail known raw))
-  where
-    vaultValues = readIORef (vrHandleRef rt) >>= \case
+
+-- | The vault's secret VALUES, for 'scrubDetail' to remove. 'Nothing' when
+-- the vault is closed / locked (only the patterns are scrubbed then). Shared
+-- by the failure-detail path and the context-window handoff goal.
+vaultKnownValues :: VaultRuntime -> IO (Maybe [Text])
+vaultKnownValues rt =
+  (readIORef (vrHandleRef rt) >>= \case
       Nothing -> pure Nothing
       Just h -> do
         status <- vhStatus h
@@ -1206,10 +1241,57 @@ captureDetail rt (Just raw) = do
             Left _ -> pure Nothing
             Right names -> do
               values <- traverse (vhGet h) names
-              pure (concatMap asTexts <$> traverse (either (const Nothing) Just) values)
+              pure (concatMap asTexts <$> traverse (either (const Nothing) Just) values))
+    `catch` \(_ :: SomeException) -> pure Nothing
+  where
     asTexts bytes =
       let t = TE.decodeUtf8Lenient bytes
       in if T.strip t == t then [t] else [t, T.strip t]
+
+-- | How long the context-window choice prompt waits before treating no
+-- answer as no choice (matches the deleted truncation gate's timeout).
+choicePromptTimeoutUs :: Int
+choicePromptTimeoutUs = 120 * 1000000
+
+-- | Wrap a channel's caps with the context-window choice (design §3.1, §5):
+-- a turn with nobody in front of it answers 'ChoiceNoPerson' (fail closed —
+-- the loop fails the turn visibly); otherwise the prompt runs under
+-- 'choicePromptTimeoutUs' and a timeout is a no-answer. The notice and the
+-- handoff are the caller's writers.
+wireChoiceCaps :: ChannelCaps -> Bool -> (Text -> IO ()) -> (Text -> IO (Maybe Text)) -> ChannelCaps
+wireChoiceCaps base noPerson writeNotice writeHandoff =
+  base
+    { ccContextChoice =
+        if noPerson
+          then \_ -> pure ChoiceNoPerson
+          else \p -> do
+            mReply <- catchSyncIO (timeout choicePromptTimeoutUs (ccPrompt base p)) Nothing
+            pure (ChoiceReply (fromMaybe "" mReply))
+    , ccContextNotice = writeNotice
+    , ccContextHandoff = writeHandoff
+    }
+
+-- | The automatic handoff's goal: the loop's candidate text, scrubbed with
+-- the vault's known secret values (pattern-only when the vault is locked)
+-- and capped to 300 chars (design §6).
+scrubbedGoal :: VaultRuntime -> Text -> IO Text
+scrubbedGoal rt candidate = do
+  known <- vaultKnownValues rt
+  pure (T.take 300 (scrubbedText (scrubDetail known candidate)))
+
+-- | The new session id from @AGENT_MANAGE handoff@'s recorded result
+-- (@{"results":[{"child_session":"…"}]}@), re-validated with 'mkSessionId'.
+childSessionOf :: Value -> Maybe Text
+childSessionOf v = do
+  raw <- parseMaybe (withObject "handoff result" parse) v
+  either (const Nothing) (const (Just raw)) (mkSessionId raw)
+  where
+    parse o = do
+      results <- o .: "results"
+      first <- case (results :: [Value]) of
+        (r : _) -> pure r
+        [] -> fail "no results"
+      withObject "spawn info" (.: "child_session") first
 
 -- | Write the durable failure entry ("the model sees its own prior failures",
 -- decision 1) and push it so the focused client sees it without a reload.
@@ -1759,7 +1841,7 @@ callDispatcher td caps sid channelLabel callOpName val = do
           }
         isaReg = buildSessionRegistry (tdVault td) (tdPaths td) cloneDeps sessionBackends wsRoot (rtSelectable (uieMachines uioEnv)) sid operatorCeiling
                    (tdAutonomy td) (either (const Nothing) rcWeb eCfg) startWiring handoffDeps (tdSessionSend td)
-                   (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) caps onDemand (vccFromConfig eCfg)
+                   (tdHarnessReg td) (tdTmuxRunner td) (tdHttpManager td) (opcodeCaps caps) onDemand (vccFromConfig eCfg)
     itwSetSecretOps tHandle (ISA.secretOpNames isaReg)
     callAbortFlag <- lookupOrCreateAbortFlag (tdAbortReg td) sid
     (res, mRanOn) <- runApp appEnv (dispatchOn isaReg tHandle localBackend uioEnv (either (const defaultToolTimeoutConfig) toolTimeoutConfig eCfg) callAbortFlag Nothing callOpName val)
@@ -1929,7 +2011,19 @@ buildStartWiring td sessionBackends parentSid appEnv eCfg operatorCeiling channe
     -- calls a callback and never learns what a broker is.
     , aswOnSubagentSpawn = Just (broadcastSubagentChanged (tdBroker td))
     , aswOnSubagentSettle = Just (broadcastSubagentSettled (tdBroker td))
+    , aswDefaultAgent = defaultAgentId sessionBackends eCfg
     }
+
+-- | The configured default agent (@default_agent@), for a handoff that names
+-- no agent and starts from a session with no bound agent. 'Nothing' when the
+-- config could not be read or names no def.
+defaultAgentId :: Backends -> Either a RuntimeConfig -> IO (Maybe AgentDefId)
+defaultAgentId sessionBackends eCfg =
+  case eCfg of
+    Left _ -> pure Nothing
+    Right cfg -> do
+      (mDef, _, _) <- resolveDefaultAgent (bAgentDefs sessionBackends) cfg
+      pure mDef
 
 -- | Mint a fresh 'SessionId' for a forked agent instance (mirrors the three
 -- @*MintSession@ helpers). Each start gets its own timestamped id with a
@@ -2224,6 +2318,7 @@ buildChildRegistryAdapter lineage td sessionBackends eCfg operatorCeiling adapte
           -- same frames.
           , aswOnSubagentSpawn = Just (broadcastSubagentChanged (tdBroker td))
           , aswOnSubagentSettle = Just (broadcastSubagentSettled (tdBroker td))
+          , aswDefaultAgent = defaultAgentId sessionBackends eCfg
           }
       nestedWorker = case tdMkWorker td of
         Just stub

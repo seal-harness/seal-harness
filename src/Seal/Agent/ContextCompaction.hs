@@ -39,6 +39,11 @@ module Seal.Agent.ContextCompaction
   , memoryFlushDue
     -- * Request replay
   , RequestPlan (..)
+  , ContextAnchor (..)
+  , AnchorCover (..)
+  , anchorFor
+  , newestAnchor
+  , isMeasurement
   , planRequest
     -- * Structured checkpoint
   , SummarySection (..)
@@ -67,6 +72,7 @@ module Seal.Agent.ContextCompaction
   , Checkpoint (..)
   , checkpointMessage
   , checkpointMeta
+  , checkpointFromMeta
   , newestCheckpoint
   , compactionSystemPrompt
     -- * Helpers
@@ -85,16 +91,18 @@ import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Encoding qualified as TLE
 
 import Seal.Agent.ContextUsage
-  ( ImageCostModel (..), estimateTokenCount )
+  ( ImageCostModel (..), TokenCost (..), estimateTokenCount )
 import Seal.Agent.Injection
   ( Author (..), MessageContext (..), checkpointCloseLine,
     checkpointOpenLine, classifyMessage )
 import Seal.Attachment (attachmentNote)
-import Seal.Core.Types (OpName (..), ToolCallId (..))
-import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
+import Seal.Core.Types (ModelId (..), OpName (..), ToolCallId (..))
+import Seal.Transcript.Entries
+  ( Envelope (..), EntryKind (..), EntryRecord (..), effectiveEnvelope )
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), MessageOrigin (..), Role (..)
-  , ToolDefinition, ToolResultPart (..), noImageData, textMsg )
+  , ToolChoice (..), ToolDefinition, ToolResultPart (..), Usage (..)
+  , noImageData, textMsg )
 import Seal.Providers.ContextWindow (modelContextWindow, modelMaxOutputTokens)
 
 -- ---------------------------------------------------------------------------
@@ -248,6 +256,96 @@ memoryFlushDue cfg used =
 -- Request replay
 -- ---------------------------------------------------------------------------
 
+-- | A token count the provider itself reported, and the request shape it was
+-- measured on. Usable only for that shape: the provider, model, system
+-- prompt, tool set and checkpoint must all be unchanged since, and the message
+-- it covered must still be in the conversation.
+data ContextAnchor = ContextAnchor
+  { caTokens   :: !Int               -- ^ the provider's reported input (uInput)
+  , caFrom     :: !Int               -- ^ conversation index the next message starts at
+  , caProvider :: !Text
+  , caModel    :: !ModelId
+  , caSystem   :: !(Maybe Text)
+  , caTools    :: ![ToolDefinition]
+  , caKeptFrom :: !(Maybe Int)       -- ^ the checkpoint in view when measured, if any
+  } deriving stock (Eq, Show)
+
+-- | What an anchor still covers: the token count, and where its delta starts.
+-- A record, not a pair: @ContextOccupancy@ in 'ContextUsage' exists precisely
+-- because two same-typed positional arguments can be transposed silently.
+data AnchorCover = AnchorCover
+  { acTokens :: !Int
+  , acFrom   :: !Int
+  } deriving stock (Eq, Show)
+
+-- | The part of an anchor that is about this request: 'Nothing' when it does
+-- not describe it.
+anchorFor
+  :: ContextAnchor -> Text -> ModelId -> Maybe Text -> [ToolDefinition]
+  -> Maybe Int            -- ^ the checkpoint in view now, if any (its keptFrom)
+  -> Int                  -- ^ the conversation length now
+  -> Maybe AnchorCover
+anchorFor anchor provider model mSystem tools mKeptFrom convLen
+  | caProvider anchor /= provider = Nothing
+  | caModel anchor /= model = Nothing
+  | caSystem anchor /= mSystem = Nothing
+  | caTools anchor /= tools = Nothing
+  | caKeptFrom anchor /= mKeptFrom = Nothing
+  | from < 0 || from > convLen = Nothing
+  | otherwise = Just (AnchorCover (caTokens anchor) from)
+  where
+    from = caFrom anchor
+
+-- | A reported input count is a measurement when it is positive. Zero is the
+-- local Ollama path ending a stream without a usage frame (see
+-- 'lastNonZeroUsageTokens'); a response that only reported output tokens tells
+-- us nothing about the input.
+isMeasurement :: Usage -> Bool
+isMeasurement u = uInput u > 0
+
+-- | The newest usable anchor in the entry stream, seeded at turn start. A
+-- compaction invalidates every older anchor, so the walk stops at the newest
+-- @EKCompaction@; a response after it is taken only when the checkpoint in
+-- view matches. The provider label is not recorded on entries, so it is left
+-- empty here and stamped by the caller that knows it.
+newestAnchor :: [EntryRecord] -> Maybe ContextAnchor
+newestAnchor entries =
+  case [ (e, env, usage)
+       | (e, env) <- reverse relevantEnvs
+       , erKind e == EKResponse
+       , Just usage <- [erUsage e]
+       , isMeasurement usage
+       ] of
+    ((e, env, usage) : _) -> Just ContextAnchor
+      { caTokens   = uInput usage
+      , caFrom     = erConvLen e - 1
+      , caProvider = ""
+      , caModel    = envModel env
+      , caSystem   = envSystem env
+      , caTools    = envTools env
+      , caKeptFrom = keptFrom
+      }
+    [] -> Nothing
+  where
+    (keptFrom, relevant) = splitAfterLastCompaction entries
+    allEnvs = effectiveEnvelope defaultEnvelope entries
+    dropCount = max 0 (length entries - length relevant)
+    relevantEnvs = drop dropCount allEnvs
+
+defaultEnvelope :: Envelope
+defaultEnvelope = Envelope (ModelId "") Nothing [] ToolAuto 0
+
+-- | Split the entry stream at its newest @EKCompaction@: the checkpoint kept
+-- position in effect after it (if parseable), and the entries newer than it.
+splitAfterLastCompaction :: [EntryRecord] -> (Maybe Int, [EntryRecord])
+splitAfterLastCompaction = finish . foldl' step (Nothing, [])
+  where
+    step (kept, revAfter) e
+      | erKind e == EKCompaction =
+          (cpKeptFrom <$> checkpointFromMeta (erMeta e), [])
+      | otherwise = (kept, e : revAfter)
+    finish (kept, revAfter) = (kept, reverse revAfter)
+
 -- | Everything the loop decides about one request's context window, and
 -- everything the analysis needs to report on it. Pure: no IO, no AgentEnv.
 --
@@ -260,7 +358,8 @@ data RequestPlan = RequestPlan
   { rpModel      :: !Text
   , rpWindow     :: !Int            -- ^ the model's context window (0 = unknown)
   , rpImageCost  :: !ImageCostModel
-  , rpEstimate   :: !Int            -- ^ estimateTokenCount over system+tools+messages
+  , rpEstimate   :: !Int            -- ^ the figure the decision compared
+  , rpAnchored   :: !Bool           -- ^ the decision used a provider-reported anchor
   , rpMaxTokens  :: !Int            -- ^ the output cap asked for
   , rpBudget     :: !(Maybe Int)    -- ^ trigger budget for messages; Nothing when window = 0
   , rpTruncate   :: !Bool           -- ^ compaction is due for this request
@@ -275,13 +374,14 @@ data RequestPlan = RequestPlan
 -- decision rested on. The loop and the analysis both call the compaction
 -- planner, so the numbers cannot drift as the loop's arithmetic changes.
 planRequest
-  :: ImageCostModel -> Text -> Maybe Text -> [Message] -> [ToolDefinition]
-  -> Int -> RequestPlan
-planRequest imageCost modelText mSystem msgs tools maxTokens = RequestPlan
+  :: TokenCost -> Text -> Text -> Maybe Text -> [Message] -> [ToolDefinition]
+  -> Int -> Maybe ContextAnchor -> RequestPlan
+planRequest cost provider modelText mSystem msgs tools maxTokens mAnchor = RequestPlan
   { rpModel     = modelText
   , rpWindow    = contextWindow
-  , rpImageCost = imageCost
+  , rpImageCost = _tokenCost_image cost
   , rpEstimate  = totalEstimate
+  , rpAnchored  = isJust cover
   , rpMaxTokens = maxTokens
   , rpBudget    = budget
   , rpTruncate  = due
@@ -291,10 +391,17 @@ planRequest imageCost modelText mSystem msgs tools maxTokens = RequestPlan
   , rpSend      = sendMsgs
   }
   where
-    cfg = compactionConfigFor maxTokens modelText imageCost
+    cfg = compactionConfigFor maxTokens modelText (_tokenCost_image cost)
     contextWindow = modelContextWindow modelText
-    totalEstimate = estimateTokenCount imageCost mSystem msgs tools
-    systemTools = estimateTokenCount imageCost mSystem [] tools
+    cover = mAnchor >>= \anchor ->
+      anchorFor anchor provider (ModelId modelText) mSystem tools
+        (caKeptFrom anchor) (length msgs)
+    totalEstimate = case cover of
+      Just c ->
+        acTokens c
+          + estimateTokenCount cost Nothing (drop (acFrom c) msgs) []
+      Nothing -> estimateTokenCount cost mSystem msgs tools
+    systemTools = estimateTokenCount cost mSystem [] tools
     -- Nothing when the window is unknown: compaction cannot fire, and a
     -- computed "budget" would be a large negative number.
     budget
@@ -1062,7 +1169,7 @@ compactionSystemPrompt =
 
 msgTokens :: CompactionConfig -> [Message] -> Int
 msgTokens cfg msgs =
-  estimateTokenCount (_compactionConfig_imageCost cfg) Nothing msgs []
+  estimateTokenCount (TokenCost (_compactionConfig_imageCost cfg) True) Nothing msgs []
 
 textTokens :: Text -> Int
 textTokens text = if T.null text then 0 else max 1 (T.length text `div` 4)
