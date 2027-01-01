@@ -140,32 +140,43 @@ for (const width of [1440, 1100, 390]) {
   test(`the bug bar, band and dialog footer fit the window at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await page.goto('/')
-    await stubCapture(page)
+    // A WIDE source (1280x720): the frozen frame and the artifact are wider than
+    // the dialog body at 390 px, so `max-width: 100%` is what keeps the dialog
+    // from scrolling sideways - a 320 px stub would fit regardless.
+    await stubCapture(page, 1280, 720)
     await page.reload()
     await expect(page.getByRole('button', { name: 'Report a bug' })).toBeVisible()
     await pick(page, 'Screenshot a region')
     await expect(page.getByRole('dialog', { name: 'Drag a rectangle. Escape cancels.' })).toBeVisible()
     const box = (await page.getByAltText(/Frozen screen/).boundingBox())!
-    await page.mouse.move(box.x + 10, box.y + 10)
+    // Drag the WHOLE frozen frame, so the artifact is as wide as the source
+    // (320 px): at 390 px that is wider than the dialog body and would scroll it
+    // sideways without `max-width: 100%`.
+    await page.mouse.move(box.x + 1, box.y + 1)
     await page.mouse.down()
-    await page.mouse.move(box.x + 60, box.y + 50)
+    await page.mouse.move(box.x + box.width - 1, box.y + box.height - 1)
     await page.mouse.up()
     await expect(page.getByRole('heading', { name: 'Bug report' })).toBeVisible()
 
     const out = await page.evaluate(() => {
       const width = document.documentElement.clientWidth
-      const els = [...document.querySelectorAll('.topbar *, .rec-note, .bug-report, .bug-report .dialog-actions > *')]
+      // The band is not in the DOM on the screenshot path (a screenshot that
+      // freezes produces no note); it is exercised in 43-recording.spec.ts.
+      const els = [...document.querySelectorAll('.topbar *, .bug-report, .bug-report .dialog-actions > *')]
       return els.flatMap((el) => {
         const r = el.getBoundingClientRect()
         return r.width > 0 && r.right > width + 1 ? [`${el.tagName}.${el.className} ends at ${Math.round(r.right)} of ${width}`] : []
       })
     })
     expect(out).toEqual([])
-    // The screenshot is contained, not scrolled sideways.
-    const scrolled = await page.evaluate(() => {
-      const body = document.querySelector('.bug-report .dialog-body')
-      return body ? body.scrollWidth - body.clientWidth : 0
+    // A 1280-px-wide artifact is contained in the dialog body, not scrolled sideways.
+    const fit = await page.evaluate(() => {
+      const body = document.querySelector('.bug-report .dialog-body') as HTMLElement
+      const img = document.querySelector('.bug-artifact') as HTMLImageElement
+      return { scroll: body.scrollWidth - body.clientWidth, cw: body.clientWidth, imgW: img.getBoundingClientRect().width, natural: img.naturalWidth }
     })
-    expect(scrolled).toBeLessThanOrEqual(1)
+    expect(fit.natural).toBeGreaterThan(fit.cw) // the source really is wider than the body
+    expect(fit.imgW).toBeLessThanOrEqual(fit.cw)
+    expect(fit.scroll).toBeLessThanOrEqual(1)
   })
 }
