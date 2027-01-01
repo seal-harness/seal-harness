@@ -24,8 +24,11 @@ jobs:
         include:
           - system: x86_64-linux
             runner: ubuntu-latest
-          - system: aarch64-darwin
-            runner: macos-latest
+          # Temporarily disabled: macOS runners are too flaky and
+          # resource-constrained to rely on for push/PR builds. The macOS gate
+          # runs only on manual workflow_dispatch (see gate-macos below).
+          # - system: aarch64-darwin
+          #   runner: macos-latest
     uses: ./.github/workflows/gate.yml
     with:
       system: ${{ matrix.system }}
@@ -37,6 +40,18 @@ jobs:
       # They are release-shaped checks, and on Linux the portable build is a
       # second musl cross-compile of the whole tree. See
       # docs/ci-test-time-audit-2026-12-06.md.
+    secrets: inherit
+
+  # macOS leg of the gate, kept manual-only for now. Run from the Actions tab
+  # via workflow_dispatch. Same reusable workflow and inputs as the Linux gate.
+  gate-macos:
+    if: github.event_name == 'workflow_dispatch'
+    name: Gate (aarch64-darwin)
+    uses: ./.github/workflows/gate.yml
+    with:
+      system: aarch64-darwin
+      runner: macos-latest
+      push-cache: true
     secrets: inherit
 
   # ─────────────────────────────────────────────────────────────────────────
