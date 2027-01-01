@@ -104,6 +104,83 @@ export default defineConfig({
     // The one place that creates the real ports: it may use the browser's request and timer APIs.
     { files: ['**/src/ui/platform/**'], rules: rules(named(noPolling, 'setInterval'), [...onGlobals(noPolling, 'setInterval'), ...appProperties.filter((p) => !/fetch|WebSocket|XMLHttpRequest|EventSource/.test(p.property))]) },
     { files: ['**/src/core/**'], rules: rules(coreGlobals, [...coreProperties, httpCall, socketCall], [coreImports, requestImport]) },
+
+    // The recorder: nothing it captures may leave the browser, so the paths and
+    // rules that carry bytes out or keep them are removed here rather than left
+    // to the person writing the code. Each override restates the set it narrows
+    // (a later override replaces a rule's options, it does not add to them), then
+    // extends it. Placed before the test overrides so a test keeps `setTimeout`.
+    {
+      files: ['**/src/core/recording/**'],
+      rules: rules(
+        [...coreGlobals, ...named('Nothing a recording captures may be sent or stored.', 'console')],
+        [...coreProperties, httpCall, socketCall, { property: 'upload', message: 'A recording is never uploaded.' }],
+        [coreImports, requestImport, { group: ['**/api/**'], message: 'A recording is never sent anywhere.' }],
+      ),
+    },
+    {
+      files: ['**/src/ui/recording/**'],
+      rules: rules(
+        [...appGlobals, ...named('Nothing a recording captures may be sent or stored.', 'console', 'localStorage', 'sessionStorage')],
+        [...appProperties, httpCall, socketCall, { property: 'upload', message: 'A recording is never uploaded.' }],
+        [requestImport, { group: ['**/api/**'], message: 'A recording is never sent anywhere.' }],
+      ),
+    },
+    // The one file in the permissive ui/platform tree that must not fetch: it owns
+    // the captured stream. Note it must RE-ADD fetch, XHR, WebSocket and
+    // EventSource, which the platform override above filters out.
+    {
+      files: ['**/src/ui/platform/recordingDevice.ts'],
+      rules: rules(
+        // The globals the platform set keeps, plus the fetch family it filters
+        // out and this one file must not have, and the stores.
+        named(noPolling, 'setInterval', 'fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'localStorage', 'sessionStorage'),
+        [...onGlobals(noPolling, 'setInterval'), ...appProperties.filter((p) => !/fetch|WebSocket|XMLHttpRequest|EventSource/.test(p.property)),
+          ...onGlobals('The captured stream is never uploaded.', 'fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource'),
+          { property: 'sendBeacon', message: 'The captured stream is never uploaded.' },
+          { property: 'upload', message: 'A recording is never uploaded.' },
+          ...onGlobals(viaPorts, 'localStorage', 'sessionStorage')],
+      ),
+    },
+    // The screenshot side of the bug report: nothing a capture holds may leave the
+    // browser either. Built from the same shared parts as the recording overrides
+    // above, then extended — the api ban is the bare `**/api/**` group (a different
+    // rule from `requestImport`, which bans only the NAME `request`).
+    {
+      files: ['**/src/core/capture/**'],
+      rules: rules(
+        [...coreGlobals, ...named('Nothing a screenshot captures may be sent or stored.', 'console')],
+        [...coreProperties, httpCall, socketCall, { property: 'upload', message: 'A screenshot is never uploaded.' }],
+        [coreImports, requestImport, { group: ['**/api/**'], message: 'A screenshot is never sent anywhere.' }],
+      ),
+    },
+    {
+      files: ['**/src/ui/bugreport/**'],
+      rules: rules(
+        [...appGlobals, ...named('Nothing a screenshot captures may be sent or stored.', 'console', 'localStorage', 'sessionStorage')],
+        [...appProperties, httpCall, socketCall, { property: 'upload', message: 'A screenshot is never uploaded.' }],
+        [requestImport, { group: ['**/api/**'], message: 'A screenshot is never sent anywhere.' }],
+      ),
+    },
+    // The three platform files that hold a capture or read the page for a report.
+    // One override, the recordingDevice set plus what it lacks: the `**/api/**`
+    // module ban, sendBeacon, console and the stores.
+    {
+      files: [
+        '**/src/ui/platform/screenshotDevice.ts',
+        '**/src/ui/platform/displayCapture.ts',
+        '**/src/ui/platform/pageFacts.ts',
+      ],
+      rules: rules(
+        [...named(noPolling, 'setInterval', 'fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'localStorage', 'sessionStorage'), ...named('Nothing a capture holds may be logged.', 'console')],
+        [...onGlobals(noPolling, 'setInterval'), ...appProperties.filter((p) => !/fetch|WebSocket|XMLHttpRequest|EventSource/.test(p.property)),
+          ...onGlobals('The captured stream is never uploaded.', 'fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource'),
+          { property: 'sendBeacon', message: 'The captured stream is never uploaded.' },
+          { property: 'upload', message: 'A screenshot is never uploaded.' },
+          ...onGlobals(viaPorts, 'localStorage', 'sessionStorage')],
+        [{ group: ['**/api/**'], message: 'These files hold a capture and never call the api.' }],
+      ),
+    },
     { files: ['**/src/core/api/**'], rules: rules(coreGlobals, [...coreProperties, socketCall], [coreImports]) },
     { files: ['**/src/core/connection/**'], rules: rules(coreGlobals, [...coreProperties, httpCall], [coreImports, requestImport]) },
     // Tests may drive fakes directly (ports.http), but never wait out real time.
