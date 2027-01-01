@@ -15,7 +15,7 @@ import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Builder (toLazyByteString)
 import Data.CaseInsensitive qualified as CI
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -25,6 +25,12 @@ import Data.Time (UTCTime (..), fromGregorian)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Network.HTTP.Client qualified as HC
+import Seal.TestHelpers.RawHttpServer qualified as Raw
+import Network.Socket
+  ( Socket, close, SocketType (Stream), addrAddress
+  , addrSocketType, bind, defaultHints, getAddrInfo, listen
+  , openSocket, setSocketOption, SocketOption (ReuseAddr) )
+import System.IO.Unsafe (unsafePerformIO)
 import Network.HTTP.Client (defaultManagerSettings, newManager, parseRequest)
 
 import Network.HTTP.Types (status200, status301, status403, status404)
@@ -38,6 +44,8 @@ import System.Directory (createDirectoryIfMissing, createFileLink)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import Katip (Scribe (..), Severity (..), Verbosity (V2), permitItem, jsonFormat)
+import Seal.Logging.Logger (SealLogger, closeSealLogger, newSealLoggerWithScribe)
 
 import Seal.Config.Paths (SealPaths (..))
 import Seal.Config.Security (defaultSecurityConfig)
@@ -51,7 +59,8 @@ import Seal.Gateway.SitePreviewOrigin
   ( PreviewOriginHandle, mintPreviewSite, newPreviewOrigin
   , previewOriginApp, previewOriginUrl, resolvePreviewSite
   , previewOriginBaseUrl, setPreviewOriginBase, runPreviewOrigin
-  , previewOriginAt )
+  , previewOriginAt, previewPortPlan, BindFailClass (..), PreviewBindError (..)
+  , PreviewBind (..), bindPreviewSocket, previewOriginPlan )
 import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (SessionRuntime (..))
@@ -323,6 +332,136 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
           resp <- httpGet port "/api/health"
           fetchStatus resp `shouldBe` 404
 
+  describe "previewPortPlan — which ports the preview listener may bind" $ do
+    it "is [p] when preview_port is set (pinned, no fallback)" $
+      previewPortPlan (defaultGatewayConfig { gcPreviewPort = Just 9444 })
+        `shouldBe` [9444]
+    it "is [port + 1, 0] when preview_port is unset" $
+      previewPortPlan (defaultGatewayConfig { gcPort = 8443 })
+        `shouldBe` [8444, 0]
+    it "is [0] when the gateway is on 65535 (there is no port + 1)" $
+      previewPortPlan (defaultGatewayConfig { gcPort = 65535 })
+        `shouldBe` [0]
+
+  describe "previewOriginPlan with an injected BindAttempt" $ do
+    it "a defaulted plan falls through to the 0 entry after a permission-denied failure" $ do
+      let attempt p
+            | p == 8444 = pure (Left BindPermissionDenied)
+            | p == 0 = Right <$> freeSocketBinding 0
+            | otherwise = pure (Left BindOtherFailure)
+      r <- previewOriginPlan attempt [8444, 0] 8443
+      case r of
+        Left e -> expectationFailure ("expected a bind, got " <> show e)
+        Right pb -> do
+          pbPort pb `shouldSatisfy` (/= 8444)
+          close (pbSocket pb)
+    it "a pinned plan stops at its first failure with no retry" $ do
+      let attempt _ = pure (Left BindPermissionDenied)
+      r <- previewOriginPlan attempt [9444] 8443
+      case r of
+        Left (PreviewBindFailed BindPermissionDenied 9444) -> pure ()
+        Left e -> expectationFailure ("unexpected error: " <> show e)
+        Right pb -> close (pbSocket pb) >> expectationFailure "expected a failure"
+    it "gives up with PreviewAvoided when the OS keeps choosing the gateway port" $ do
+      let attemptAvoid _ = Right <$> freeSocketBinding 8443
+      r <- previewOriginPlan attemptAvoid [8444, 0] 8443
+      case r of
+        Left (PreviewAvoided 8443) -> pure ()
+        Left e -> expectationFailure ("unexpected error: " <> show e)
+        Right pb -> close (pbSocket pb) >> expectationFailure "expected PreviewAvoided"
+    it "a defaulted plan reports its last failure when nothing binds" $ do
+      let attempt p = pure (Left (if p == 8444 then BindPermissionDenied else BindOtherFailure))
+      r <- previewOriginPlan attempt [8444, 0] 8443
+      case r of
+        Left (PreviewBindFailed BindOtherFailure 0) -> pure ()
+        Left e -> expectationFailure ("unexpected error: " <> show e)
+        Right pb -> close (pbSocket pb) >> expectationFailure "expected a failure"
+
+  describe "preview_port binding over real sockets" $ do
+    it "pinned honoured: preview_port = Just p binds exactly p" $ do
+      p <- Raw.freePort
+      withSite $ \_ deps -> do
+        h <- newPreviewOrigin
+        let cfg = defaultGatewayConfig { gcHost = "127.0.0.1", gcPreviewPort = Just p }
+        withAsync (runPreviewOrigin testLogger cfg deps h) $ \_ -> do
+          base <- waitForBase h
+          base `shouldSatisfy` T.isSuffixOf (":" <> T.pack (show p))
+          resp <- httpGet p "/s/never-minted/index.html"
+          fetchStatus resp `shouldBe` 404
+
+    it "pinned taken: returns with no base URL, and the log names the port and preview_port" $ do
+      p <- Raw.freePort
+      hold <- bindHold p
+      withSite $ \_ deps -> do
+        h <- newPreviewOrigin
+        let cfg = defaultGatewayConfig { gcHost = "127.0.0.1", gcPreviewPort = Just p }
+        (_, logged) <- withCaptureLogger $ \logger ->
+          withAsync (runPreviewOrigin logger cfg deps h) $ \_ -> threadDelay 300_000
+        previewOriginBaseUrl h `shouldReturn` Nothing
+        let text = T.concat logged
+        text `shouldSatisfy` T.isInfixOf (T.pack (show p))
+        text `shouldSatisfy` T.isInfixOf "preview_port"
+        text `shouldSatisfy` T.isInfixOf "already in use"
+      releaseHold hold
+
+    it "pinned other failure: non-local host logs 'could not be bound', not 'already in use'" $ do
+      withSite $ \_ deps -> do
+        h <- newPreviewOrigin
+        let cfg = defaultGatewayConfig { gcHost = "192.0.2.1", gcPreviewPort = Just 9444 }
+        (_, logged) <- withCaptureLogger $ \logger ->
+          withAsync (runPreviewOrigin logger cfg deps h) $ \_ -> threadDelay 500_000
+        previewOriginBaseUrl h `shouldReturn` Nothing
+        let text = T.concat logged
+        text `shouldSatisfy` T.isInfixOf "could not be bound"
+        text `shouldSatisfy` T.isInfixOf "preview_port"
+        text `shouldSatisfy` (not . T.isInfixOf "already in use")
+        text `shouldSatisfy` (not . T.isInfixOf "IOException")
+        text `shouldSatisfy` (not . T.isInfixOf "user error")
+
+    it "default taken -> fallback: binds an OS port and the base URL names it" $ do
+      q <- Raw.freePort
+      hold <- bindHold q
+      withSite $ \_ deps -> do
+        h <- newPreviewOrigin
+        let cfg = defaultGatewayConfig { gcHost = "127.0.0.1", gcPort = q - 1 }
+        withAsync (runPreviewOrigin testLogger cfg deps h) $ \_ -> do
+          base <- waitForBase h
+          let portText = T.takeWhileEnd (/= ':') base
+          read (T.unpack portText) `shouldSatisfy` (\p -> p /= q && p /= q - 1)
+          base `shouldSatisfy` T.isSuffixOf (":" <> portText)
+      releaseHold hold
+
+    it "default free: binds exactly gateway port + 1" $ do
+      q <- Raw.freePort
+      withSite $ \_ deps -> do
+        h <- newPreviewOrigin
+        let cfg = defaultGatewayConfig { gcHost = "127.0.0.1", gcPort = q - 1 }
+        withAsync (runPreviewOrigin testLogger cfg deps h) $ \_ -> do
+          base <- waitForBase h
+          base `shouldSatisfy` T.isSuffixOf (":" <> T.pack (show q))
+
+    it "port = 65535: binds an OS port and never says 'already in use'" $ do
+      withSite $ \_ deps -> do
+        h <- newPreviewOrigin
+        let cfg = defaultGatewayConfig { gcHost = "127.0.0.1", gcPort = 65535 }
+        (_, logged) <- withCaptureLogger $ \logger ->
+          withAsync (runPreviewOrigin logger cfg deps h) $ \_ -> do
+            _ <- waitForBase h
+            threadDelay 200_000
+        let text = T.concat logged
+        text `shouldSatisfy` (not . T.isInfixOf "already in use")
+        base <- previewOriginBaseUrl h
+        base `shouldSatisfy` maybe False (T.isPrefixOf "http://127.0.0.1:")
+
+    it "bindPreviewSocket is total on the avoid invariant: pbPort /= gcPort" $ do
+      let cfg = defaultGatewayConfig { gcHost = "127.0.0.1", gcPort = 65535 }
+      r <- bindPreviewSocket "127.0.0.1" cfg
+      case r of
+        Right pb -> do
+          pbPort pb `shouldSatisfy` (/= gcPort cfg)
+          close (pbSocket pb)
+        Left _ -> pure ()
+
   describe "previewOriginAt — the origin the listener serves at" $ do
     it "is http on a gateway without TLS" $
       previewOriginAt defaultGatewayConfig "localhost" 18081
@@ -461,6 +600,35 @@ runAppResp app req = do
   _rr <- app req (\resp -> putMVar mv resp >> pure ResponseReceived)
   takeMVar mv
 
+-- | A capture scribe, copied from ShutdownSpec (module-local there).
+mkCaptureScribe :: IO (Scribe, IORef [Text])
+mkCaptureScribe = do
+  ref <- newIORef []
+  let scribe = Scribe
+        { liPush = \item ->
+            let rendered = jsonFormat False V2 item
+            in modifyIORef' ref (T.pack (show rendered) :)
+        , scribePermitItem = permitItem DebugS
+        , scribeFinalizer = pure ()
+        }
+  pure (scribe, ref)
+
+withCaptureLogger :: (SealLogger -> IO a) -> IO (a, [Text])
+withCaptureLogger action = do
+  (scribe, ref) <- mkCaptureScribe
+  logger <- newSealLoggerWithScribe scribe DebugS
+  result <- action logger
+  closeSealLogger logger
+  lines_ <- readIORef ref
+  pure (result, lines_)
+
+-- | The logger for the existing listener tests (assertions only on the bind).
+testLogger :: SealLogger
+testLogger = unsafePerformIO $ do
+  (scribe, _) <- mkCaptureScribe
+  newSealLoggerWithScribe scribe WarningS
+{-# NOINLINE testLogger #-}
+
 -- | Run a body against the real preview-origin listener, on an ephemeral
 -- port bound by 'runPreviewOrigin' itself — so the test exercises the same
 -- bind the gateway does. The async is cancelled when the body ends, so no
@@ -469,7 +637,7 @@ withPreviewOrigin
   :: Text -> ApiDeps -> PreviewOriginHandle -> (Int -> IO a) -> IO a
 withPreviewOrigin host deps h act =
   let cfg = defaultGatewayConfig { gcHost = host }
-  in withAsync (runPreviewOrigin cfg deps h) $ \_ ->
+  in withAsync (runPreviewOrigin testLogger cfg deps h) $ \_ ->
     -- wait for the listener to record its origin, then read the port back
     waitForBase h >>= \base -> do
       let portText = T.takeWhileEnd (/= ':') base
@@ -520,3 +688,21 @@ responseBodyText resp@ResponseStream {} = do
       (\b -> modifyIORef' chunks (BL.toStrict (toLazyByteString b) :))
       (pure ())
     decodeUtf8 . BC.concat . reverse <$> readIORef chunks
+
+-- | A listening socket on 127.0.0.1 at the given port (0 = OS picks).
+freeSocketBinding :: Int -> IO Socket
+freeSocketBinding port = do
+  addr : _ <- getAddrInfo (Just defaultHints { addrSocketType = Stream })
+                 (Just "127.0.0.1") (Just (show port))
+  sock <- openSocket addr
+  setSocketOption sock ReuseAddr 1
+  bind sock (addrAddress addr)
+  listen sock 8
+  pure sock
+
+-- | Hold a port so a later bind fails "already in use"; returns the socket.
+bindHold :: Int -> IO Socket
+bindHold = freeSocketBinding
+
+releaseHold :: Socket -> IO ()
+releaseHold = close

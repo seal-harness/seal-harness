@@ -813,6 +813,7 @@ whenE False _      = Right ()
 emptyGateway :: PartialGatewayConfig
 emptyGateway = PartialGatewayConfig
   { pgcPort = Nothing
+  , pgcPreviewPort = Nothing
   , pgcHost = Nothing
   , pgcStaticDir = Nothing
   , pgcAllowedOrigins = []

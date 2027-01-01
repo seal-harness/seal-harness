@@ -24,7 +24,7 @@ import Seal.Config.Security
   , gatewayConfigFromSecurity, openUniqueTemp, saveSecurityConfig, tomlKeyPaths
   , untrustedExecConfigFromSecurity, updateAccessControlSection
   , LocalExecutionRefusal (..), updateAllowLocalhostSection
-  , updateSecurityConfig, updateVaultKeySection )
+  , updateSecurityConfig, updateVaultKeySection, decodeSecurityConfig )
 import Seal.Gateway.Config
   ( GatewayConfig (..), PartialGatewayConfig (..), defaultGatewayConfig )
 import Seal.Tools.Exec.Untrusted (UntrustedExecConfig (..))
@@ -118,6 +118,42 @@ spec = describe "Seal.Config.Security" $ do
         saveSecurityConfig path defaultSecurityConfig PreserveCredentials `shouldReturn` Right ()
         stat <- getFileStatus path
         (fileMode stat .&. 0o777) `shouldBe` 0o600
+
+  describe "preview_port is refused when it will not decode" $ do
+    it "bare preview_port = \"8444\" is refused, naming the key and the value" $
+      case decodeSecurityConfig "preview_port = \"8444\"\n" of
+        Right _ -> expectationFailure "expected a refusal"
+        Left err -> do
+          err `shouldSatisfy` T.isInfixOf "preview_port"
+          err `shouldSatisfy` T.isInfixOf "8444"
+    it "[gateway] preview_port = \"8444\" is refused, with port + 1 from the same document" $
+      case decodeSecurityConfig "[gateway]\nport = 8443\npreview_port = \"8444\"\n" of
+        Right _ -> expectationFailure "expected a refusal"
+        Left err -> err `shouldSatisfy` T.isInfixOf "8444"
+    it "dotted gateway.preview_port = \"8444\" is refused" $
+      case decodeSecurityConfig "gateway.preview_port = \"8444\"\n" of
+        Right _ -> expectationFailure "expected a refusal"
+        Left _ -> pure ()
+    it "a fractional [gateway] preview_port = 8444.5 is refused" $
+      case decodeSecurityConfig "[gateway]\npreview_port = 8444.5\n" of
+        Right _ -> expectationFailure "expected a refusal"
+        Left err -> err `shouldSatisfy` T.isInfixOf "8444.5"
+    it "a non-scalar [gateway] preview_port = [1, 2] is refused as not a number" $
+      case decodeSecurityConfig "[gateway]\npreview_port = [1, 2]\n" of
+        Right _ -> expectationFailure "expected a refusal"
+        Left err -> err `shouldSatisfy` T.isInfixOf "not a number"
+    it "a whole-number [gateway] preview_port = 8444 decodes to Just 8444" $
+      case decodeSecurityConfig "[gateway]\npreview_port = 8444\n" of
+        Left err -> expectationFailure (T.unpack err)
+        Right cfg -> (scGateway cfg >>= pgcPreviewPort) `shouldBe` Just 8444
+    it "a bare preview_port = 8444 is not gateway config (Right, scGateway Nothing)" $
+      case decodeSecurityConfig "preview_port = 8444\n" of
+        Left err -> expectationFailure (T.unpack err)
+        Right cfg -> scGateway cfg `shouldBe` Nothing
+    it "an absent preview_port decodes to Nothing" $
+      case decodeSecurityConfig "vault_path = \"/tmp/vault.age\"\n" of
+        Left err -> expectationFailure (T.unpack err)
+        Right cfg -> (scGateway cfg >>= pgcPreviewPort) `shouldBe` Nothing
 
   describe "untrusted_execution section" $ do
 
@@ -449,6 +485,7 @@ spec = describe "Seal.Config.Security" $ do
   describe "gateway section" $ do
     let partial = PartialGatewayConfig
           { pgcPort = Just 8443
+          , pgcPreviewPort = Nothing
           , pgcHost = Just "0.0.0.0"
           , pgcStaticDir = Just "/srv/seal/frontend-dist"
           , pgcAllowedOrigins = ["https://seal.example.com"]

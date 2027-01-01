@@ -29,6 +29,7 @@ module Seal.Config.Migrate
   ( migrateSecurityConfig
   , configHasLegacySecurityFields
   , migrateExecutionMachines
+  , legacyPreviewPortError
   ) where
 
 import Control.Exception (try, SomeException)
@@ -55,7 +56,8 @@ import Seal.Config.Machines
 import Seal.Config.Paths
   ( SealPaths, configFilePath, machinesFilePath, securityFilePath )
 import Seal.Config.Security
-  ( SecurityConfig (..), UntrustedExecFileConfig (..), expandDottedKeys
+  ( SecurityConfig (..), UntrustedExecFileConfig (..), documentGatewayPort
+  , expandDottedKeys, previewPortPresenceRefusal
   , securityConfigCodec, writeSecretFile
   , WriteMode (PreserveCredentials), loadSecurityConfig, saveSecurityConfig
   , tomlKeyPaths )
@@ -126,7 +128,7 @@ legacyMarkers =
 -- by the loader and loses no setting when it is dropped.
 gatewayKeys :: [Text]
 gatewayKeys =
-  [ "port", "host", "static_dir", "allowed_origins"
+  [ "port", "preview_port", "host", "static_dir", "allowed_origins"
   , "tls_cert", "tls_key", "tls", "tls_hosts"
   ]
 
@@ -617,3 +619,27 @@ warnStripFailed path err =
   say ("[seal] WARNING: could not rewrite " <> T.pack path <> " - " <> err
         <> "\n  The old [untrusted_execution] block is still there. Fix permissions "
         <> "at ~/.seal/ and restart; the next boot retries.")
+
+-- | Refuse a legacy @config.toml@ @[gateway]@ table whose @preview_port@ is
+-- present but not a whole number.
+--
+-- The migration itself warns and moves nothing for such a table
+-- ('gatewayTableSurvives' returns 'False'), so the table stays in @config.toml@
+-- and the gateway would never read it; this check — run at boot after
+-- 'migrateSecurityConfig' — turns a bad value there into the same boot refusal
+-- the @security.toml@ spelling gets.
+legacyPreviewPortError :: Text -> Either Text ()
+legacyPreviewPortError contents = case Toml.parse contents of
+  Left _ -> Right ()
+  Right toml -> case previewPortPresenceRefusal toml of
+    Nothing -> Right ()
+    Just refusal -> Left (T.unlines
+      [ T.takeWhile (/= '\n') refusal
+      , "  The value is in config.toml. Set [gateway] preview_port there to a port"
+          <> " between 1 and 65535, or " <> legacyFixTail toml <> ", then restart."
+      ])
+  where
+    legacyFixTail toml
+      | documentGatewayPort toml == 65535 = "remove the line to let the OS choose a port"
+      | otherwise = "remove the line to use port + 1 ("
+          <> T.pack (show (documentGatewayPort toml + 1)) <> ")"

@@ -177,7 +177,7 @@ spec = describe "seal access-control" $ do
     -- one is the post-migration shape and must refuse for the same reason.
     it "refuses on a non-loopback bind configured in security.toml" $ withHome $ \paths -> do
       writeGateway paths (PartialGatewayConfig
-        { pgcPort = Just 8443, pgcHost = Just "0.0.0.0"
+        { pgcPort = Just 8443, pgcPreviewPort = Nothing, pgcHost = Just "0.0.0.0"
         , pgcStaticDir = Nothing, pgcAllowedOrigins = []
         , pgcFileExplorerEnabled = Nothing
 , pgcFileDownloadPromptBytes = Nothing
@@ -191,7 +191,7 @@ spec = describe "seal access-control" $ do
     it "lets security.toml win over a stale table left in config.toml" $ withHome $ \paths -> do
       TIO.writeFile (configFilePath paths) "[gateway]\nhost = \"0.0.0.0\"\n"
       writeGateway paths (PartialGatewayConfig
-        { pgcPort = Nothing, pgcHost = Just "localhost"
+        { pgcPort = Nothing, pgcPreviewPort = Nothing, pgcHost = Just "localhost"
         , pgcStaticDir = Nothing, pgcAllowedOrigins = []
         , pgcFileExplorerEnabled = Nothing
 , pgcFileDownloadPromptBytes = Nothing
@@ -249,6 +249,27 @@ spec = describe "seal access-control" $ do
       (scAccessControl cfg >>= acfcRpId) `shouldBe` Just "seal.example.com"
       (scAccessControl cfg >>= acfcMode) `shouldBe` Nothing
 
+    it "preserves preview_port as it was (set stays set)" $ withHome $ \paths -> do
+      writeGateway paths (PartialGatewayConfig
+        { pgcPort = Just 8443, pgcPreviewPort = Just 9444, pgcHost = Just "localhost"
+        , pgcStaticDir = Nothing, pgcAllowedOrigins = []
+        , pgcFileExplorerEnabled = Nothing
+        , pgcFileDownloadPromptBytes = Nothing
+        , pgcFileDownloadChunkBytes = Nothing
+        , pgcFileDownloadAllowBlocked = Nothing
+        , pgcTlsCert = Nothing, pgcTlsKey = Nothing, pgcTls = Nothing
+        , pgcTlsHosts = [] })
+      _ <- configureWith quiet (const (pure True)) paths configureOpts { coPort = Just "9000" }
+      Right cfg <- loadSecurityConfig (securityFilePath paths)
+      let gw = gatewayConfigFromSecurity cfg
+      gcPort gw `shouldBe` 9000
+      gcPreviewPort gw `shouldBe` Just 9444
+
+    it "preserves preview_port as it was (unset stays unset)" $ withHome $ \paths -> do
+      _ <- configureWith quiet (const (pure True)) paths configureOpts { coPort = Just "9000" }
+      Right cfg <- loadSecurityConfig (securityFilePath paths)
+      gcPreviewPort (gatewayConfigFromSecurity cfg) `shouldBe` Nothing
+
     it "leaves the first-run setup wizard incomplete" $ withHome $ \paths -> do
       _ <- configureWith quiet (const (pure True)) paths
              configureOpts { coHost = Just "localhost", coPort = Just "9090" }
@@ -259,7 +280,7 @@ spec = describe "seal access-control" $ do
     it "replaces the previously managed origin in allowed_origins" $ withHome $ \paths -> do
       saveSecurityConfig (securityFilePath paths)
         defaultSecurityConfig
-          { scGateway = Just (PartialGatewayConfig Nothing Nothing Nothing
+          { scGateway = Just (PartialGatewayConfig Nothing Nothing Nothing Nothing
                                ["https://old.example.com"] Nothing Nothing Nothing
                                Nothing Nothing Nothing Nothing [])
           , scAccessControl = Just (AccessControlFileConfig Nothing
@@ -286,7 +307,7 @@ spec = describe "seal access-control" $ do
     it "clears the TLS pair and SANs with --no-tls" $ withHome $ \paths -> do
       saveSecurityConfig (securityFilePath paths)
         defaultSecurityConfig
-          { scGateway = Just (PartialGatewayConfig (Just 443) (Just "localhost") Nothing
+          { scGateway = Just (PartialGatewayConfig (Just 443) Nothing (Just "localhost") Nothing
                                [] Nothing Nothing Nothing Nothing
                                (Just "/tmp/cert.pem") (Just "/tmp/key.pem")
                                (Just True) ["seal.example.com"])
@@ -383,7 +404,7 @@ spec = describe "seal access-control" $ do
         -- where nothing can be composed. The token still has to be printed —
         -- dropping to a single line must not shift the secret off line 1.
         writeGateway paths (PartialGatewayConfig
-          { pgcPort = Just 8443, pgcHost = Just "0.0.0.0"
+          { pgcPort = Just 8443, pgcPreviewPort = Nothing, pgcHost = Just "0.0.0.0"
           , pgcStaticDir = Nothing, pgcAllowedOrigins = []
           , pgcFileExplorerEnabled = Nothing
           , pgcFileDownloadPromptBytes = Nothing

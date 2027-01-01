@@ -86,7 +86,7 @@ import Seal.Gateway.Send
 import Seal.Tools.Exec.HostKeyAdoption.Internal (newAdoptionState)
 import Seal.Logging.Logger (SealLogger, logIO)
 import Seal.Config.File (RuntimeConfig (..), defaultRuntimeConfig, loadRuntimeConfig, resolveContextThreshold)
-import Seal.Config.Migrate (migrateSecurityConfig)
+import Seal.Config.Migrate (legacyPreviewPortError, migrateSecurityConfig)
 import Seal.Config.Templates (ensureConfigTemplates)
 import Seal.Config.BootPlan
   ( BindCoordinates (..), BootPlan (bpOrigin, bpMintGrant), bootPlan, bootRefusalMessage, preflight )
@@ -118,8 +118,8 @@ import Seal.Gateway.ProviderIcon (newIconCache)
 import Seal.Gateway.ToolResultPreview (newPartCache)
 import Seal.Gateway.Config
   ( GatewayConfig (..), gatewayHostError
-  , gatewayHostResolutionError, hostResolves, tlsConfigError, tlsEnabled, tlsOriginError
-  , effectiveTlsPaths )
+  , gatewayHostResolutionError, hostResolves, previewPortConfigError, tlsConfigError
+  , tlsEnabled, tlsOriginError, effectiveTlsPaths )
 import Seal.Tools.Exec.FileExplorer (mkLocalFileExplorer, mkRemoteFileExplorer)
 import Seal.Tools.Exec.Remote (mkRealRemoteRunner)
 import Seal.Gateway.Server (runGateway)
@@ -233,6 +233,18 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- newest N entries, drop the rest. Best-effort — failures are ignored.
   gcAgentMetaCache (agentMetaCacheDir paths) agentMetaCacheKeepN
   migrateSecurityConfig paths
+  -- A legacy [gateway] table in config.toml whose preview_port will not decode
+  -- is a boot refusal too (the migration leaves the table in place).
+  do
+    let cfgPath' = configFilePath paths
+    exists' <- doesFileExist cfgPath'
+    when exists' $ do
+      raw' <- TIO.readFile cfgPath'
+      case legacyPreviewPortError raw' of
+        Left err -> do
+          logIO logger ErrorS ("gateway: " <> ls err)
+          ioError (userError (T.unpack err))
+        Right () -> pure ()
   -- First-run scaffolding, after the migration so the security template cannot
   -- pre-empt it (see 'Seal.Config.Templates.seedSecurity'). Never overwrites and
   -- never fatal: a missing template must not keep the harness from booting.
@@ -300,6 +312,13 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- harmless (it only fed the printed URL) and now aborts inside Warp, after
   -- the banner. Both halves run here, beside the TLS check, before anything
   -- binds.
+  -- `preview_port` is validated before anything binds, beside the TLS and
+  -- host checks: an equal pair or an out-of-range value is a boot refusal.
+  case previewPortConfigError gwCfgAccess of
+    Just err -> do
+      logIO logger ErrorS ("gateway: " <> ls err)
+      ioError (userError (T.unpack err))
+    Nothing -> pure ()
   case gatewayHostError (gcHost gwCfgAccess) of
     Just err -> do
       logIO logger ErrorS ("gateway: " <> ls err)
@@ -1068,7 +1087,7 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- serves, it just cannot preview a site on its own origin.
   for_ previewOrigin $ \h ->
     void . forkIO $
-      runPreviewOrigin gwCfg deps h
+      runPreviewOrigin logger gwCfg deps h
         `catch` \(e :: SomeException) ->
           logIO logger WarningS ("site preview origin did not start: "
             <> ls (T.pack (show e)))

@@ -12,7 +12,7 @@ import Data.Map.Strict qualified as Map
 import Seal.Config.File (RuntimeConfig (..), loadRuntimeConfig)
 import Seal.Config.Machines
   ( MachineFileConfig (..), MachinesConfig (..), loadMachinesConfig )
-import Seal.Config.Migrate (migrateSecurityConfig)
+import Seal.Config.Migrate (legacyPreviewPortError, migrateSecurityConfig)
 import Seal.Config.Paths
   ( SealPaths (..), configFilePath, machinesFilePath, securityFilePath )
 import Seal.Config.Security
@@ -34,6 +34,37 @@ spec = describe "Seal.Config.Migrate" $ do
         , spKeys   = tmp </> "keys"
         , spCache  = tmp </> "cache"
         }
+
+  describe "legacyPreviewPortError — a config.toml [gateway] preview_port that will not decode" $ do
+    it "refuses a quoted value, naming the key, the value and config.toml" $
+      case legacyPreviewPortError "[gateway]\nport = 8443\npreview_port = \"8444\"\n" of
+        Right () -> expectationFailure "expected a refusal"
+        Left err -> do
+          err `shouldSatisfy` T.isInfixOf "preview_port"
+          err `shouldSatisfy` T.isInfixOf "8444"
+          err `shouldSatisfy` T.isInfixOf "config.toml"
+    it "refuses a fractional value" $
+      case legacyPreviewPortError "[gateway]\npreview_port = 8444.5\n" of
+        Right () -> expectationFailure "expected a refusal"
+        Left _ -> pure ()
+    it "refuses an array value" $
+      case legacyPreviewPortError "[gateway]\npreview_port = [1, 2]\n" of
+        Right () -> expectationFailure "expected a refusal"
+        Left err -> err `shouldSatisfy` T.isInfixOf "not a number"
+    it "accepts a whole number and an absent key" $ do
+      legacyPreviewPortError "[gateway]\npreview_port = 8444\n" `shouldBe` Right ()
+      legacyPreviewPortError "[gateway]\nport = 8443\n" `shouldBe` Right ()
+    it "the migration moves nothing and leaves config.toml for the refusal" $
+      withSystemTempDirectory "seal-migrate" $ \tmp -> do
+        let paths = makePaths tmp
+            cfgPath = configFilePath paths
+            secPath = securityFilePath paths
+        createDirectoryIfMissing True (tmp </> "config")
+        TIO.writeFile cfgPath "[gateway]\nport = 8443\npreview_port = \"8444\"\n"
+        migrateSecurityConfig paths
+        doesFileExist secPath `shouldReturn` False
+        raw <- TIO.readFile cfgPath
+        legacyPreviewPortError raw `shouldSatisfy` either (const True) (const False)
 
   describe "Case 1: security.toml absent, config.toml has legacy fields" $ do
     it "migrates [untrusted_execution] and vault_* from config.toml to security.toml" $

@@ -381,7 +381,7 @@ sampleSecurityConfig = SecurityConfig
                                (Just "https://seal.example.com")
                                (Just "seal.example.com"))
   , scGateway        = Just (PartialGatewayConfig
-      { pgcPort = Just 8080, pgcHost = Just "sample-host"
+      { pgcPort = Just 8080, pgcPreviewPort = Just 8444, pgcHost = Just "sample-host"
       , pgcStaticDir = Just "/srv/sample", pgcAllowedOrigins = ["https://sample"]
       , pgcFileExplorerEnabled = Just True
 , pgcFileDownloadPromptBytes = Nothing

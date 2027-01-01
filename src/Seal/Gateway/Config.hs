@@ -20,6 +20,7 @@ module Seal.Gateway.Config
   , tlsEnabled
   , effectiveTlsPaths
   , tlsConfigError
+  , previewPortConfigError
   , tlsOriginError
   , gatewayHostError
   , hostResolves
@@ -44,6 +45,10 @@ import Toml qualified
 -- | The gateway config section.
 data GatewayConfig = GatewayConfig
   { gcPort           :: Int        -- ^ default 8080 (REST + static + the WS stream)
+  , gcPreviewPort    :: Maybe Int
+    -- ^ the static-site preview origin's listener port. Nothing = unset (the
+    -- default rule: the gateway port + 1, falling back to an OS-chosen port
+    -- when that one cannot be bound). Just p = pinned: that port and no other.
   , gcHost           :: Text
     -- ^ default "localhost" — the one loopback name browsers treat as a
     -- passkey-capable secure context. Handed to Warp as the bind address.
@@ -73,6 +78,7 @@ data GatewayConfig = GatewayConfig
 defaultGatewayConfig :: GatewayConfig
 defaultGatewayConfig = GatewayConfig
   { gcPort = 8080
+  , gcPreviewPort = Nothing
   , gcHost = "localhost"
   , gcStaticDir = Nothing
   , gcAllowedOrigins = ["http://localhost:8080"]
@@ -160,6 +166,7 @@ gatewayHostResolutionError resolves raw = do
 gatewayConfigCodec :: Toml.TomlCodec PartialGatewayConfig
 gatewayConfigCodec = PartialGatewayConfig
   <$> Toml.dimap (fmap fromIntegral) (fmap fromIntegral) (Toml.dioptional (Toml.integer "port")) .= pgcPort
+  <*> Toml.dimap (fmap fromIntegral) (fmap fromIntegral) (Toml.dioptional (Toml.integer "preview_port")) .= pgcPreviewPort
   <*> Toml.dioptional (Toml.text "host") .= pgcHost
   <*> Toml.dioptional (Toml.text "static_dir") .= pgcStaticDir
   <*> originsCodec .= pgcAllowedOrigins
@@ -205,6 +212,7 @@ loadLegacyGatewayTable path = do
 -- merges it with 'defaultGatewayConfig' to produce a complete 'GatewayConfig'.
 data PartialGatewayConfig = PartialGatewayConfig
   { pgcPort           :: Maybe Int
+  , pgcPreviewPort    :: Maybe Int
   , pgcHost           :: Maybe Text
   , pgcStaticDir      :: Maybe Text
   , pgcAllowedOrigins :: [Text]
@@ -226,6 +234,7 @@ data PartialGatewayConfig = PartialGatewayConfig
 withGatewayDefaults :: PartialGatewayConfig -> GatewayConfig
 withGatewayDefaults p = GatewayConfig
   { gcPort           = fromMaybe (gcPort defaultGatewayConfig) (pgcPort p)
+  , gcPreviewPort    = pgcPreviewPort p
   , gcHost           = fromMaybe (gcHost defaultGatewayConfig) (pgcHost p)
   , gcStaticDir      = pgcStaticDir p  -- Nothing = no static serving (the default)
   , gcAllowedOrigins = if null (pgcAllowedOrigins p)
@@ -286,6 +295,36 @@ tlsConfigError cfg = case (gcTlsCert cfg, gcTlsKey cfg) of
     Just "[gateway] tls_cert is set but tls_key is not: both are required to serve HTTPS."
   (Nothing, Just _)  ->
     Just "[gateway] tls_key is set but tls_cert is not: both are required to serve HTTPS."
+
+-- | A @[gateway] preview_port@ that cannot be served.
+--
+-- Two refusals, both at boot before anything binds and in the same shape as
+-- 'gatewayHostError' / 'tlsOriginError': the key and the offending value on the
+-- first line, an imperative fix on the indented second. An unparsable value is
+-- refused earlier, at decode time ('Seal.Config.Security.previewPortPresenceRefusal'):
+-- @Toml.dioptional@ has already demoted it to 'Nothing' by the time this
+-- function sees the config.
+previewPortConfigError :: GatewayConfig -> Maybe Text
+previewPortConfigError cfg = case gcPreviewPort cfg of
+  Nothing -> Nothing
+  Just p
+    | p < 1 || p > 65535 ->
+        Just ("[gateway] preview_port must be a port between 1 and 65535, got "
+               <> T.pack (show p) <> ".\n  "
+               <> fixLine cfg)
+    | p == gcPort cfg ->
+        Just ("[gateway] preview_port is the same as [gateway] port ("
+               <> T.pack (show p) <> ").\n  Set [gateway] preview_port to a port"
+               <> " between 1 and 65535 (not " <> T.pack (show p) <> "), or "
+               <> lowerFixTail cfg)
+    | otherwise -> Nothing
+  where
+    fixLine c = "Set [gateway] preview_port to a port between 1 and 65535, or "
+      <> lowerFixTail c
+    lowerFixTail c
+      | gcPort c == 65535 = "remove the line to let the OS choose a port."
+      | otherwise = "remove the line to use port + 1 ("
+          <> T.pack (show (gcPort c + 1)) <> ")."
 
 -- | Is the configured origin consistent with serving HTTPS?
 --

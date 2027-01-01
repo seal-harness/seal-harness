@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Seal.Gateway.ConfigSpec (spec) where
 
-import Control.Monad (unless)
+import Control.Monad (unless, forM_)
 import Data.Text qualified as T
 import Data.Maybe (isJust)
 import Data.Text.IO qualified as TIO
@@ -51,6 +51,32 @@ spec = describe "Seal.Gateway.Config" $ do
     it "names the key it wants changed" $
       gatewayHostError "" `shouldSatisfy` maybe False (T.isInfixOf "[gateway] host")
 
+  describe "previewPortConfigError" $ do
+    let cfgWith port previewPort = defaultGatewayConfig
+          { gcPort = port, gcPreviewPort = previewPort }
+    it "is Nothing for the default and for a valid, distinct port" $ do
+      previewPortConfigError defaultGatewayConfig `shouldBe` Nothing
+      previewPortConfigError (cfgWith 8443 (Just 8444)) `shouldBe` Nothing
+    it "refuses preview_port equal to the gateway port, naming both keys and the fix" $ do
+      case previewPortConfigError (cfgWith 8443 (Just 8443)) of
+        Nothing -> expectationFailure "expected a refusal"
+        Just err -> do
+          err `shouldSatisfy` T.isInfixOf "preview_port"
+          err `shouldSatisfy` T.isInfixOf "8443"
+          err `shouldSatisfy` T.isInfixOf "8444"
+    it "refuses an out-of-range value, interpolating the offending value" $ do
+      forM_ [(0, "0"), (negate 1, "-1"), (65536, "65536")] $ \(p, shown) ->
+        case previewPortConfigError (cfgWith 8443 (Just p)) of
+          Nothing -> expectationFailure ("expected a refusal for " <> T.unpack shown)
+          Just err -> do
+            err `shouldSatisfy` T.isInfixOf shown
+            err `shouldSatisfy` T.isInfixOf "65535"
+            err `shouldSatisfy` T.isInfixOf "remove"
+    it "says the OS chooses when the gateway port is 65535" $ do
+      case previewPortConfigError (cfgWith 65535 (Just 65535)) of
+        Nothing -> expectationFailure "expected a refusal"
+        Just err -> err `shouldSatisfy` T.isInfixOf "OS"
+
   describe "gatewayHostResolutionError" $ do
     it "refuses a host that does not resolve, naming the key" $ do
       e <- gatewayHostResolutionError (const (pure False)) "seal.invalid"
@@ -70,7 +96,7 @@ spec = describe "Seal.Gateway.Config" $ do
 
   describe "withGatewayDefaults" $ do
     it "fills in defaults for missing fields" $ do
-      let partial = PartialGatewayConfig { pgcPort = Just 9090, pgcHost = Just "0.0.0.0", pgcStaticDir = Nothing, pgcAllowedOrigins = [], pgcFileExplorerEnabled = Nothing, pgcFileDownloadPromptBytes = Nothing, pgcFileDownloadChunkBytes = Nothing, pgcFileDownloadAllowBlocked = Nothing, pgcTlsCert = Nothing, pgcTlsKey = Nothing, pgcTls = Nothing, pgcTlsHosts = [] }
+      let partial = PartialGatewayConfig { pgcPort = Just 9090, pgcPreviewPort = Nothing, pgcHost = Just "0.0.0.0", pgcStaticDir = Nothing, pgcAllowedOrigins = [], pgcFileExplorerEnabled = Nothing, pgcFileDownloadPromptBytes = Nothing, pgcFileDownloadChunkBytes = Nothing, pgcFileDownloadAllowBlocked = Nothing, pgcTlsCert = Nothing, pgcTlsKey = Nothing, pgcTls = Nothing, pgcTlsHosts = [] }
           full = withGatewayDefaults partial
       gcPort full `shouldBe` 9090
       gcHost full `shouldBe` "0.0.0.0"
@@ -78,7 +104,7 @@ spec = describe "Seal.Gateway.Config" $ do
       gcAllowedOrigins full `shouldBe` ["http://localhost:8080"]  -- default (empty → safe default)
 
     it "preserves all set fields" $ do
-      let partial = PartialGatewayConfig { pgcPort = Just 9090, pgcHost = Just "0.0.0.0", pgcStaticDir = Just "/srv/seal", pgcAllowedOrigins = ["http://example.com"], pgcFileExplorerEnabled = Nothing, pgcFileDownloadPromptBytes = Nothing, pgcFileDownloadChunkBytes = Nothing, pgcFileDownloadAllowBlocked = Nothing, pgcTlsCert = Nothing, pgcTlsKey = Nothing, pgcTls = Nothing, pgcTlsHosts = [] }
+      let partial = PartialGatewayConfig { pgcPort = Just 9090, pgcPreviewPort = Nothing, pgcHost = Just "0.0.0.0", pgcStaticDir = Just "/srv/seal", pgcAllowedOrigins = ["http://example.com"], pgcFileExplorerEnabled = Nothing, pgcFileDownloadPromptBytes = Nothing, pgcFileDownloadChunkBytes = Nothing, pgcFileDownloadAllowBlocked = Nothing, pgcTlsCert = Nothing, pgcTlsKey = Nothing, pgcTls = Nothing, pgcTlsHosts = [] }
           full = withGatewayDefaults partial
       gcPort full `shouldBe` 9090
       gcHost full `shouldBe` "0.0.0.0"
@@ -90,6 +116,7 @@ spec = describe "Seal.Gateway.Config" $ do
   describe "gatewayTableCodec / loadLegacyGatewayTable" $ do
     let full = PartialGatewayConfig
           { pgcPort = Just 9090
+          , pgcPreviewPort = Nothing
           , pgcHost = Just "0.0.0.0"
           , pgcStaticDir = Just "/srv/seal"
           , pgcAllowedOrigins = ["http://example.com", "http://localhost:8080"]
@@ -108,6 +135,19 @@ spec = describe "Seal.Gateway.Config" $ do
         Left err -> expectationFailure (T.unpack (Toml.unTomlParseError err))
         Right toml ->
           Toml.runTomlCodec gatewayTableCodec toml `shouldBe` Success (Just full)
+
+    it "decodes preview_port to Just 9444, and absent to Nothing" $ do
+      let withIt = Toml.parse "[gateway]\nport = 8443\npreview_port = 9444\n"
+      case withIt of
+        Left e -> expectationFailure (show e)
+        Right toml -> case Toml.runTomlCodec gatewayTableCodec toml of
+          Success (Just gw) -> pgcPreviewPort gw `shouldBe` Just 9444
+          other -> expectationFailure ("unexpected decode: " <> show other)
+      case Toml.parse "[gateway]\nport = 8443\n" of
+        Left e -> expectationFailure (show e)
+        Right toml -> case Toml.runTomlCodec gatewayTableCodec toml of
+          Success (Just gw) -> pgcPreviewPort gw `shouldBe` Nothing
+          other -> expectationFailure ("unexpected decode: " <> show other)
 
     it "decodes the table out of a document that holds other sections" $
       withSystemTempDirectory "seal-gw-cfg" $ \dir -> do

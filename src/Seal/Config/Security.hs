@@ -1,4 +1,5 @@
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | The security-critical, boot-only configuration that lives in
 -- @~\/.seal\/security.toml@ — a separate file from @config.toml@ (which holds
@@ -68,6 +69,8 @@ module Seal.Config.Security
   , securityConfigCodec
   , loadSecurityConfig
   , decodeSecurityConfig
+  , previewPortPresenceRefusal
+  , documentGatewayPort
   , saveSecurityConfig
   , updateSecurityConfig
   , untrustedExecConfigFromSecurity
@@ -102,7 +105,7 @@ import Toml ((.=))
 import Toml qualified
 
 import Seal.Gateway.Config
-  ( GatewayConfig, PartialGatewayConfig, defaultGatewayConfig, gatewayTableCodec
+  ( GatewayConfig, PartialGatewayConfig (..), defaultGatewayConfig, gatewayTableCodec
   , withGatewayDefaults )
 import Seal.Tools.Exec.Untrusted (UntrustedExecConfig (..))
 
@@ -523,7 +526,89 @@ decodeSecurityConfig contents = case Toml.parse contents of
             , "leftover from a failed migration. Refusing to boot rather than"
             , "assuming the default, because the default permits local execution."
             ])
+      | isNothing (scGateway cfg >>= pgcPreviewPort) ->
+          maybe (Right cfg) Left (previewPortPresenceRefusal toml)
       | otherwise -> Right cfg
+
+-- | Refuse a @preview_port@ that is present in the document but is not a whole
+-- number.
+--
+-- @Toml.dioptional@ demotes a type mismatch (@preview_port = "8444"@), a float
+-- (@8444.5@) and any other value the integer codec cannot read to "absent", so
+-- the check has to be at the AST level — the same reason
+-- 'Seal.Config.File.contextSectionMalformed' walks the document itself. Every
+-- spelling tomland accepts is considered: a bare top-level @preview_port@, a
+-- @[gateway]@ table's @preview_port@, and a sub-table @[gateway.preview_port]@.
+--
+-- The fix line's @port + 1 (8444)@ is read from the same document's
+-- @[gateway] port@ (else the default 8080), so the message needs no second
+-- parameter. A @Nothing@ answer means the key is absent or is a whole number.
+previewPortPresenceRefusal :: Toml.TOML -> Maybe Text
+previewPortPresenceRefusal toml
+  | null found = Nothing
+  | any isWhole found = Nothing
+  | otherwise = Just refusal
+  where
+    found = previewPortValues toml
+    isWhole (Toml.AnyValue v) = case v of
+      Toml.Integer _ -> True
+      _              -> False
+    refusal = "[gateway] preview_port must be a port between 1 and 65535, got "
+      <> shownValue toml <> ".\n  Set [gateway] preview_port to a port"
+      <> " between 1 and 65535, or " <> fixTail toml
+
+-- | The @AnyValue@s written for @preview_port@, under every spelling.
+previewPortValues :: Toml.TOML -> [Toml.AnyValue]
+previewPortValues toml =
+  [ pv | (key, pv) <- HashMap.toList (Toml.tomlPairs toml)
+       , pieces key == ["preview_port"] || pieces key == ["gateway", "preview_port"] ]
+  <> [ pv | (piece, node) <- HashMap.toList (Toml.tomlTables toml)
+          , Toml.unPiece piece == "gateway"
+          , Toml.Leaf _ leaf <- [node]
+          , (key, pv) <- HashMap.toList (Toml.tomlPairs leaf)
+          , pieces key == ["preview_port"] ]
+  <> [ Toml.AnyValue (Toml.Bool False)
+     | (piece, node) <- HashMap.toList (Toml.tomlTables toml)
+     , Toml.unPiece piece == "gateway"
+     , Toml.Branch _ _ children <- [node]
+     , any (\(p, _) -> Toml.unPiece p == "preview_port") (HashMap.toList children) ]
+  where
+    pieces = map Toml.unPiece . NonEmpty.toList . Toml.unKey
+
+-- | The offending value as the operator wrote it (never a bare @show@).
+shownValue :: Toml.TOML -> Text
+shownValue toml = case previewPortValues toml of
+  (Toml.AnyValue v : _) -> case v of
+    Toml.Text t  -> "\"" <> t <> "\""
+    Toml.Integer i -> T.pack (show i)
+    Toml.Double d -> T.pack (show d)
+    _             -> "not a number"
+  [] -> "not a number"
+
+-- | The gateway port the fix line names: the document's own @[gateway] port@,
+-- else the compiled-in default (8080).
+documentGatewayPort :: Toml.TOML -> Int
+documentGatewayPort toml = case gatewayPortValues of
+  (Toml.AnyValue v : _) -> case v of
+    Toml.Integer i -> fromIntegral i
+    _              -> 8080
+  [] -> 8080
+  where
+    gatewayPortValues =
+      [ pv | (piece, node) <- HashMap.toList (Toml.tomlTables toml)
+           , Toml.unPiece piece == "gateway"
+           , Toml.Leaf _ leaf <- [node]
+           , (key, pv) <- HashMap.toList (Toml.tomlPairs leaf)
+           , pieces key == ["port"] ]
+      <> [ pv | (key, pv) <- HashMap.toList (Toml.tomlPairs toml)
+              , pieces key == ["gateway", "port"] ]
+    pieces = map Toml.unPiece . NonEmpty.toList . Toml.unKey
+
+fixTail :: Toml.TOML -> Text
+fixTail toml
+  | documentGatewayPort toml == 65535 = "remove the line to let the OS choose a port."
+  | otherwise = "remove the line to use port + 1 ("
+      <> T.pack (show (documentGatewayPort toml + 1)) <> ")."
 
 -- | Is a top-level table of this name present in the parsed document?
 --
