@@ -624,6 +624,46 @@ function matchEmphasis(
   }
 }
 
+// ── Does formatting change the reading? ───────────────────────────────────
+
+/** The inline nodes' text as a reader sees it: emphasis and links become their
+ *  words, a code span its code, a hard break a line end. */
+function inlineReading(nodes: MdInline[]): string {
+  return nodes
+    .map((n) => {
+      switch (n.kind) {
+        case 'text': return n.text
+        case 'break': return '\n'
+        case 'code': return n.code
+        case 'link': return inlineReading(n.inline)
+        case 'bold':
+        case 'italic':
+        case 'strike': return inlineReading(n.inline)
+      }
+    })
+    .join('')
+}
+
+/**
+ * True when the formatted view of `text` would read differently from the text
+ * as written.
+ *
+ * A question that is one line of plain sentences formats to itself: showing a
+ * switch between the two views would offer the reader a control that cannot
+ * change what they read, so the card leaves it out. Anything the parser turns
+ * into structure — a heading, a list, a table, emphasis, a code span, a hard
+ * break, a soft wrap joined — reads differently and gets the switch.
+ */
+export function formatsMarkdown(text: string): boolean {
+  const source = text.replace(/\r\n?/g, '\n').trim()
+  if (source === '') return false
+  const parsed = parseMarkdownCached(text)
+  const only = parsed.length === 1 ? parsed[0]! : null
+  if (only === null || only.kind !== 'para') return true
+  if (only.inline.some((n) => n.kind !== 'text')) return true
+  return inlineReading(only.inline) !== source
+}
+
 // ── Parse cache ───────────────────────────────────────────────────────────
 
 /** Bounded LRU-ish cache: transcript rows re-render on every streamed token,

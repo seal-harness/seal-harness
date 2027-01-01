@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { chooseDetail, chooseModel, test, expect } from './fixtures'
+import { FAKE_MODEL } from './fake-ollama'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -244,6 +245,39 @@ test('an open question shows as a card with its choices', async ({ page }) => {
   await expect(card.getByRole('button', { name: 'Green' })).toBeVisible()
   // No choice looks chosen or recommended: both are drawn alike.
   expect(await card.getByRole('button', { name: 'Blue' }).getAttribute('class')).toBe(await card.getByRole('button', { name: 'Green' }).getAttribute('class'))
+})
+
+/** A session whose turn waits on a question, asked of the stand-in model (whose token counts are tiny, so the context-window prompt stays out of the way). */
+async function sessionAskingFake(page: Page, ask: string): Promise<string> {
+  const created = await (await page.request.post('/api/sessions/new', { data: { provider: 'ollama', model: FAKE_MODEL } })).json()
+  const id = created.session_id as string
+  expect((await page.request.post(`/api/sessions/${id}/send`, { data: { message: ask } })).ok()).toBe(true)
+  await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}/questions`)).json()).length, { timeout: 30_000 }).toBe(1)
+  return id
+}
+
+test('a question with Markdown is shown formatted, and the switch turns it back to the text as written', async ({ page }) => {
+  const id = await sessionAskingFake(page, 'ask: Which **colour** should the badge be? | Blue | Green')
+  await page.goto(`/sessions/${id}`)
+  // Production opens at position 1; this spec asserts fully-expanded shapes, so it sets the last position.
+  await expect(page.getByRole('region', { name: 'Messages' })).not.toHaveAttribute('aria-busy', 'true')
+  await chooseDetail(page, 3)
+  const card = page.getByRole('region', { name: 'Question' })
+  // Formatted: the emphasis is a <strong>, and the asterisks are not shown.
+  await expect(card.locator('p.msg-body strong')).toHaveText('colour')
+  await expect(card).not.toContainText('**colour**')
+  const raw = card.getByRole('button', { name: 'Raw' })
+  const rendered = card.getByRole('button', { name: 'Rendered' })
+  await expect(rendered).toHaveAttribute('aria-pressed', 'true')
+  await expect(raw).toHaveAttribute('aria-pressed', 'false')
+  // As written: the asterisks are there, and the question is still answerable.
+  await raw.click()
+  await expect(card).toContainText('Which **colour** should the badge be?')
+  await expect(card.locator('strong')).toHaveCount(0)
+  await expect(raw).toHaveAttribute('aria-pressed', 'true')
+  await expect(rendered).toHaveAttribute('aria-pressed', 'false')
+  await rendered.click()
+  await expect(card.locator('p.msg-body strong')).toHaveText('colour')
 })
 
 test('a question asked while the page is open appears without reloading', async ({ page }) => {

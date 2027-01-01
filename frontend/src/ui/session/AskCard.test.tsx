@@ -11,6 +11,76 @@ const ask = (over: Partial<OpenAsk> = {}): OpenAsk => ({
   ...over,
 })
 
+const MD = 'Which **colour** should the badge be?\n\n- blue\n- green'
+
+it('shows the question formatted, with a switch to the text as written and back', () => {
+  render(<AskCard ask={ask({ question: MD, options: [] })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  // Formatted to begin with: the emphasis and the list are elements, not asterisks and dashes.
+  expect(card.querySelector('p.msg-body strong.strong')).toHaveTextContent('colour')
+  expect(card.querySelectorAll('ul.msg-body > li')).toHaveLength(2)
+  expect(card).not.toHaveTextContent('**colour**')
+  const rendered = screen.getByRole('button', { name: 'Rendered' })
+  const raw = screen.getByRole('button', { name: 'Raw' })
+  expect(rendered).toHaveAttribute('aria-pressed', 'true')
+  expect(raw).toHaveAttribute('aria-pressed', 'false')
+
+  fireEvent.click(raw)
+  expect(raw).toHaveAttribute('aria-pressed', 'true')
+  expect(rendered).toHaveAttribute('aria-pressed', 'false')
+  // As written: the markers are there, and nothing was turned into a list.
+  expect(card).toHaveTextContent('**colour**')
+  expect(card.querySelector('p.msg-body, ul, li, strong')).toBeNull()
+  // Its own line breaks are kept, and nothing runs past the card.
+  const shown = card.querySelector('.t-body')!
+  expect(shown.textContent).toBe(MD)
+  expect(shown).toHaveStyle({ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' })
+
+  fireEvent.click(rendered)
+  expect(card.querySelector('p.msg-body strong.strong')).toHaveTextContent('colour')
+  expect(card).not.toHaveTextContent('**colour**')
+})
+
+it('the switch names what it changes, which of the two is showing, and lives in the header', () => {
+  render(<AskCard ask={ask({ question: MD, options: [] })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  const head = card.querySelector('.ask-head')!
+  const group = screen.getByRole('group', { name: 'Show the question as' })
+  // In the header, where a person looks for the card's own controls — not a row of its
+  // own at the top of the body, where it cost the question a line the dock cannot spare.
+  expect(head).toContainElement(group)
+  expect(card.querySelector('.card-pad')).not.toContainElement(group)
+  // Both ways of reading the question are a real button, so either is one press away by keyboard or touch.
+  expect(within(group).getByRole('button', { name: 'Rendered' })).toHaveAttribute('aria-pressed', 'true')
+  expect(within(group).getByRole('button', { name: 'Raw' })).toHaveAttribute('aria-pressed', 'false')
+})
+
+it('a one-line plain question formats to itself, so the card offers no switch to flip', () => {
+  render(<AskCard ask={ask()} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  expect(card).toHaveTextContent('Update the pull request description?')
+  expect(within(card).queryByRole('group', { name: 'Show the question as' })).toBeNull()
+  expect(within(card).queryByRole('button', { name: 'Raw' })).toBeNull()
+})
+
+it('a folded card puts the switch away with the text, and remembers the choice it was left in', () => {
+  render(<AskCard ask={ask({ question: MD, options: [] })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  fireEvent.click(screen.getByRole('button', { name: 'Raw' }))
+  fireEvent.click(fold(card, 'Question details'))
+  expect(within(card).queryByRole('group', { name: 'Show the question as' })).toBeNull()
+  fireEvent.click(fold(card, 'Question details'))
+  expect(screen.getByRole('button', { name: 'Raw' })).toHaveAttribute('aria-pressed', 'true')
+  expect(card).toHaveTextContent('**colour**')
+})
+
+it('a question no longer open shows its text, and no switch to flip', () => {
+  render(<AskCard ask={ask({ question: MD, state: { phase: 'closed' } })} agent="seal-coder" onAnswer={() => {}} onDecide={() => {}} />)
+  const card = screen.getByRole('region', { name: 'Question' })
+  expect(card).toHaveTextContent('This question is no longer open')
+  expect(within(card).queryByRole('group', { name: 'Show the question as' })).toBeNull()
+})
+
 /** The control in a card's header; its name stays the same while the description flips. */
 const fold = (card: HTMLElement, name: string) => within(card).getByRole('button', { name })
 const described = (button: HTMLElement) => document.getElementById(button.getAttribute('aria-describedby')!)!
@@ -43,6 +113,8 @@ it('an approval names the tool and shows its input, with every decision the gate
   expect(scopes).toEqual(['once', 'for_session', 'always', 'rejected'])
   // Never a free-text answer: an approval is decided, not answered.
   expect(card.querySelector('input, textarea')).toBeNull()
+  // And no switch over its input: that is JSON, shown as the gateway sent it.
+  expect(within(card).queryByRole('group', { name: 'Show the question as' })).toBeNull()
 })
 
 it('an approval of a tool that handles secrets says its input is not shown', () => {

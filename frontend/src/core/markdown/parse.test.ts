@@ -10,6 +10,7 @@
 
 import { describe, it, expect } from 'vitest'
 import {
+  formatsMarkdown,
   parseMarkdown,
   parseInline,
   parseMarkdownCached,
@@ -296,6 +297,41 @@ describe('sanitizeHref', () => {
     expect(sanitizeHref('\u0001javascript:alert(1)')).toBeNull()
     expect(sanitizeHref('data:text/html,<script>')).toBeNull()
     expect(sanitizeHref('vbscript:x')).toBeNull()
+  })
+})
+
+describe('formatsMarkdown', () => {
+  it('is false for text that reads the same formatted or as written', () => {
+    expect(formatsMarkdown('Which colour should the badge be?')).toBe(false)
+    // Soft-wrapped prose joins to one line either way only if it was one line; a wrap is a difference.
+    expect(formatsMarkdown('  Ready?  ')).toBe(false)
+    expect(formatsMarkdown('')).toBe(false)
+    expect(formatsMarkdown('   ')).toBe(false)
+    // Asterisks the parser leaves literal are just characters.
+    expect(formatsMarkdown('Is 2 * 3 = 6 still true?')).toBe(false)
+  })
+
+  it('is true for anything the parser turns into structure or drops markers for', () => {
+    // Emphasis, code spans, links, hard breaks.
+    expect(formatsMarkdown('Which **colour** should the badge be?')).toBe(true)
+    expect(formatsMarkdown('Run `make check` first?')).toBe(true)
+    expect(formatsMarkdown('See [the guide](https://example.com/g)?')).toBe(true)
+    expect(formatsMarkdown('One line  \nthen another')).toBe(true)
+    // Blocks: lists, headings, fences, quotes, tables, rules, more than one paragraph.
+    expect(formatsMarkdown('Which colour?\n\n- blue\n- green')).toBe(true)
+    expect(formatsMarkdown('Which colour?\n- blue')).toBe(true)
+    expect(formatsMarkdown('# Which colour?')).toBe(true)
+    expect(formatsMarkdown('```\nmake check\n```')).toBe(true)
+    expect(formatsMarkdown('> Which colour?')).toBe(true)
+    expect(formatsMarkdown('a | b\n--- | ---\n1 | 2')).toBe(true)
+    expect(formatsMarkdown('---')).toBe(true)
+    // Two lines the parser joins: the formatted view shows one line, the raw view two.
+    expect(formatsMarkdown('Which colour\nshould the badge be?')).toBe(true)
+  })
+
+  it('treats a Windows line ending the same as a Unix one', () => {
+    expect(formatsMarkdown('Which colour?\r\n')).toBe(false)
+    expect(formatsMarkdown('Which colour?\r\n\r\n- blue')).toBe(true)
   })
 })
 
