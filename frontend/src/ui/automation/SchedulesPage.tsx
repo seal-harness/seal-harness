@@ -32,7 +32,7 @@ export function SchedulesPage() {
           <ItemRow title="New schedule" meta="Fill in the form" active onOpen={startNew}><span className="unsaved push">Not created</span></ItemRow>
         ) : null}
         {schedules.length === 0 ? (
-          <ListEmpty title="No schedules yet" text="A schedule sends a message to an agent at set times, such as every morning at 08:00. Each run opens its own session.">
+          <ListEmpty title="No schedules yet" text="A schedule sends a message to an agent, or runs a program, at set times, such as every morning at 08:00.">
             {sel.kind === 'new' ? null : <button type="button" className="btn btn-primary" onClick={startNew}><Plus />Create a schedule</button>}
           </ListEmpty>
         ) : schedules.map((s) => (

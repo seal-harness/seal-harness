@@ -12,12 +12,17 @@ export function NewScheduleEditor({ page }: { page: SchedulesPage }) {
   const agents = useStore(page.agents).data
   const providers = useStore(page.providers).data
   const f = page.newForm()
-  const typed = f.name !== '' || f.schedule !== '' || f.message !== ''
+  const typed = f.name !== '' || f.schedule !== '' || f.kind !== 'message'
+    || f.program !== '' || f.args !== '' || f.workdir !== '' || f.messageAfter || f.message !== ''
   const problems = fieldProblems(f)
   // An empty form is not wrong yet: its fields are marked only once something is typed.
   const shown = typed ? problems : {}
-  const missing = !f.name.trim() || !f.schedule.trim() || !f.message.trim()
-  const why = missing ? 'Add a name, schedule and message.' : Object.keys(problems).length > 0 ? 'Fix the fields marked above first.' : null
+  // A program schedule needs a program, not a message; a message schedule
+  // needs a message.
+  const missing = !f.name.trim() || !f.schedule.trim() || (f.kind === 'program' ? !f.program.trim() : !f.message.trim())
+  const why = missing
+    ? (f.kind === 'program' ? 'Add a name, schedule and program.' : 'Add a name, schedule and message.')
+    : Object.keys(problems).length > 0 ? 'Fix the fields marked above first.' : null
   const [at, setAt] = useState(0)
   const [create] = useState(() => createAction(async () => {
     const r = await page.create()

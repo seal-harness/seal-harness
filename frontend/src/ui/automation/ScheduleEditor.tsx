@@ -56,7 +56,7 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
         <h2 className="t-head">{schedule.name}</h2>
         <ScheduleStatePill schedule={schedule} />
         {draft ? <span className="unsaved">Unsaved</span> : null}
-        <span className="t-meta">{draft && blocked && schedule.enabled ? 'Keeps running as saved until a valid change is saved' : 'Sends a message to an agent on a schedule'}</span>
+        <span className="t-meta">{draft && blocked && schedule.enabled ? 'Keeps running as saved until a valid change is saved' : schedule.kind === 'program' ? 'Runs a program on a schedule' : 'Sends a message to an agent on a schedule'}</span>
       </div>
       <div className="editor-body">
         <div className="editor-form">
@@ -86,10 +86,15 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
             { label: 'Name', mine: draft.name, saved: schedule.name },
             { label: 'Schedule', mine: draft.schedule, saved: schedule.schedule },
             { label: 'Time zone', mine: draft.timezone || 'UTC', saved: schedule.timezone ?? 'UTC' },
+            { label: 'What it runs', mine: draft.kind === 'program' ? 'Run a program' : 'Message an agent', saved: schedule.kind === 'program' ? 'Run a program' : 'Message an agent' },
+            { label: 'Program', mine: draft.program, saved: schedule.program },
+            { label: 'Arguments', mine: draft.args, saved: schedule.args },
+            { label: 'Working directory', mine: draft.workdir || '(home directory)', saved: schedule.workdir ?? '(home directory)' },
+            { label: 'Message after', mine: draft.messageAfter ? 'Yes' : 'No', saved: schedule.messageAfter ? 'Yes' : 'No' },
             { label: 'Agent', mine: draft.agentId || 'Default agent', saved: schedule.agentId ?? 'Default agent' },
             { label: 'Provider', mine: draft.provider || 'Default', saved: schedule.provider ?? 'Default' },
             { label: 'Model', mine: draft.model || 'Default', saved: schedule.model ?? 'Default' },
-            { label: 'Message', mine: draft.message, saved: schedule.message },
+            { label: 'Message', mine: draft.message || '(none)', saved: schedule.message || '(none)' },
             { label: 'Run once', mine: draft.oneShot ? 'Yes' : 'No', saved: schedule.oneShot ? 'Yes' : 'No' },
           ]}
           onKeepMine={() => page.keepMine(schedule)}
@@ -104,7 +109,7 @@ export function ScheduleEditor({ schedule, page }: { schedule: Schedule; page: S
           {removing.phase === 'unknown' ? <span className="warn">No answer from Seal. The schedule is still listed, so it was probably not deleted.</span>
             : conflicted ? <ChooseVersion />
             : !quiet && saving.phase !== 'refused' && saving.phase !== 'failed' ? <SaveStatus state={saving} at={at} what="the schedule" />
-            : draft && blocked ? <span className="unsaved" id="scSaveWhy">Not saved. Fix the {Object.keys(problems).length > 1 ? 'fields marked above' : problems.schedule ? 'schedule' : problems.name ? 'name' : 'message'} first.</span>
+            : draft && blocked ? <span className="unsaved" id="scSaveWhy">Not saved. Fix the {Object.keys(problems).length > 1 ? 'fields marked above' : problems.schedule ? 'schedule' : problems.name ? 'name' : problems.program ? 'program' : problems.args ? 'arguments' : problems.workdir ? 'working directory' : 'message'} first.</span>
             : draft ? <span className="unsaved">{drafts.kept ? 'Edited, not saved yet. Kept in this browser tab if you leave the page.' : 'Edited, not saved yet. This browser would not keep it, so it is lost if you leave the page.'}</span>
             : null}
         </div>
