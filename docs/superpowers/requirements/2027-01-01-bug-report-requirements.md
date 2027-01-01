@@ -283,8 +283,8 @@ Each is a real gap; none is *this* problem.
 5. The report dialog shows the artifact, its size, the metadata rows and the
    "what went wrong" box; **Copy report** copies exactly the rows shown;
    **Save** downloads the artifact; **Discard** and Escape drop it.
-6. The metadata contains the page **path and query, with no host and no
-   query and no `#fragment`** (Amendment 4); the build version; the time; the browser; the window; and the
+6. The metadata contains the page **path, with no host, no query and no
+   `#fragment`** (Amendment 4); the build version; the time; the browser; the window; and the
    capture's own dimensions or length.
 7. **No request carrying any part of the capture, the metadata or the report
    is made** (amended: see Amendment 3 — the one exception is the same-origin
