@@ -111,9 +111,6 @@ spec = describe "Seal.Providers.OllamaReadiness" $ do
     it "a remote hostname is OhOtherHost" $
       hostKindFor "https://gpu-box.example.com:11434" `shouldBe` OhOtherHost
 
-    -- A hostname is not a loopback literal; only the exact localhost and
-    -- 127/8 spellings refine to RdNotInstalled. This is the guard that stops
-    -- "localhost.attacker.tld" from being treated as the default URL.
     it "localhost.attacker.tld is OhOtherHost, not OhLoopback" $
       hostKindFor "http://localhost.attacker.tld:11434" `shouldBe` OhOtherHost
 
@@ -137,8 +134,6 @@ spec = describe "Seal.Providers.OllamaReadiness" $ do
       readinessText (RdReady 1) `shouldBe` "Ready · 1 Model"
       readinessText (RdReady 3) `shouldBe` "Ready · 3 Models"
 
-  -- ── WU-B: the RAM-fit judgement (design D5) ──────────────────────────
-
   describe "isCloudModel (15: four explicit assertions)" $ do
 
     it "15a: remote_host set -> cloud" $
@@ -158,33 +153,23 @@ spec = describe "Seal.Providers.OllamaReadiness" $ do
         `shouldBe` False
 
     it "15e: remote_host is authoritative when the suffix disagrees" $ do
-      -- A daemon build that omits remote_host but names the model ':cloud'.
       isCloudModel (OllamaTag "x:cloud" Nothing Nothing) `shouldBe` True
-      -- And one that reports a remote host without the suffix.
       isCloudModel (OllamaTag "x:latest" Nothing (Just "https://ollama.com"))
         `shouldBe` True
 
   describe "the fit predicate (13, D5.2: exact integers, 1.25x headroom)" $ do
 
-    -- 1.25x headroom: fits iff size * 5 < ram * 4. 10 GB on 16 GB RAM fits
-    -- (50 < 64); 13 GB on 16 GB does not (65 >= 64).
     it "13: a model that does not fit with RAM known -> RdNoFittingModel" $
       classifyOllamaReadiness (probeWithRam (Just 16_000_000_000)
         (Right [OllamaTag "big" (Just 51_000_000_000) Nothing]))
         `shouldBe` RdNoFittingModel
 
     it "13b: exactly at the boundary does not fit (size * 5 >= ram * 4)" $
-      -- size * 5 == ram * 4 exactly: 12.8 GB on 16 GB.
       classifyOllamaReadiness (probeWithRam (Just 16_000_000_000)
         (Right [OllamaTag "edge" (Just 12_800_000_000) Nothing]))
         `shouldBe` RdNoFittingModel
 
     it "13c: a wrapping Word64 size is not reported as fitting" $
-      -- A hostile or buggy daemon reports a size of 2^64/5 + 1. In Word64
-      -- arithmetic `size * 5` wraps to exactly 4, which is smaller than
-      -- ram * 4, so the model would compare as FITTING — the worst possible
-      -- direction for an absurd size. The comparison is therefore done in
-      -- Integer. (Verified: this test fails if the Word64 form is restored.)
       classifyOllamaReadiness (probeWithRam (Just 16_000_000_000)
         (Right [OllamaTag "absurd" (Just 3_689_348_814_741_910_324) Nothing]))
         `shouldBe` RdNoFittingModel
@@ -261,16 +246,12 @@ spec = describe "Seal.Providers.OllamaReadiness" $ do
           { opTotalRam = Just 16_000_000_000 }
         `shouldBe` RdNoFittingModel
 
-    -- Amendment A1: a remote refusal is RdUnknown — never a verdict about a
-    -- machine Seal cannot see.
     it "11b: an OhOtherHost refusal is RdUnknown, never RdNotRunning or RdNotInstalled" $ do
       classifyOllamaReadiness
         (probe OhOtherHost (Left OpeRefused) True) `shouldBe` RdUnknown
       classifyOllamaReadiness
         (probe OhOtherHost (Left OpeRefused) False) `shouldBe` RdUnknown
 
-    -- A remote host with a known-fitting model is unaffected (the withholding
-    -- only removes a NEGATIVE claim).
     it "10c: a remote host whose model does fit still reports RdReady" $
       classifyOllamaReadiness
         (probe OhOtherHost (Right [OllamaTag "small" (Just 1_000_000_000) Nothing]) False)
@@ -331,21 +312,15 @@ spec = describe "Seal.Providers.OllamaReadiness" $ do
 
   describe "classifyProbeFailure (16: only errno separates a refusal from a DNS failure)" $ do
 
-    -- (a) A REAL refused connect to a definitely-closed loopback port.
     it "(a) a real refused connect is OpeRefused" $
       withFreePort $ \port -> do
         e <- tryGet ("http://127.0.0.1:" <> T.pack (show port) <> "/api/tags")
         classifyProbeFailure e `shouldBe` OpeRefused
 
-    -- (b) A REAL DNS failure. `.invalid` is reserved (RFC 6761) and never
-    -- resolves. The exception type and message are byte-identical to (a);
-    -- only errno separates them, which is the whole point of D3.1.
     it "(b) a real DNS failure is NOT OpeRefused" $ do
       e <- tryGet "http://seal-readiness-does-not-exist.invalid/api/tags"
       classifyProbeFailure e `shouldSatisfy` (/= OpeRefused)
 
-    -- (c) A synthetic connection reset. Synthetic is allowed here, but the
-    -- record must carry every field so -Wmissing-fields stays clean.
     it "(c) a synthetic eCONNRESET is NOT OpeRefused" $ do
       let Errno n = eCONNRESET
           ioe = IOError
@@ -416,10 +391,6 @@ spec = describe "Seal.Providers.OllamaReadiness" $ do
       singleFlightKey "http://localhost:11434"
         `shouldBe` singleFlightKey "http://localhost:11434/"
 
--- ---------------------------------------------------------------------------
--- helpers
--- ---------------------------------------------------------------------------
-
 probe :: OllamaHostKind -> Either OllamaProbeError [OllamaTag] -> Bool -> OllamaProbe
 probe kind tags binary = OllamaProbe
   { opHostKind      = kind
@@ -428,20 +399,14 @@ probe kind tags binary = OllamaProbe
   , opTotalRam      = Nothing
   }
 
--- | A probe on the default loopback URL with an explicit RAM figure.
 probeWithRam :: Maybe Word64 -> Either OllamaProbeError [OllamaTag] -> OllamaProbe
 probeWithRam ram tags = (probe OhDefaultLoopback tags True) { opTotalRam = ram }
 
--- | The usable count a probe would report at a given RAM figure, or 0 when the
--- state is not 'RdReady' (monotonicity is stated over the count).
 usableCountAt :: Word64 -> [OllamaTag] -> Int
 usableCountAt ram tags = case classifyOllamaReadiness (probeWithRam (Just ram) (Right tags)) of
   RdReady n -> n
   _         -> 0
 
--- | Bounded tag lists: a name, an optional size, an optional remote host. Sizes
--- span the interesting boundary (a few GB to a few tens of GB) so the
--- monotonicity property exercises both sides of the predicate.
 arbitraryTags :: Gen [OllamaTag]
 arbitraryTags = listOf (OllamaTag <$> genName <*> genSize <*> genRemote)
   where
@@ -455,21 +420,17 @@ tag name = OllamaTag { otName = name, otSizeBytes = Nothing, otRemoteHost = Noth
 authorityHeaderName :: CI.CI B.ByteString
 authorityHeaderName = "authorization"
 
--- | Wrap an 'IOException' payload the way http-client does. A real
--- 'ConnectionFailure' carries a 'SomeException', not an 'IOException'.
 connFailure :: IOException -> HttpException
 connFailure = HttpExceptionRequest neverInspected . ConnectionFailure . toSome
 
 toSome :: IOException -> SomeException
 toSome = toException
 
--- | A 'Request' that 'classifyProbeFailure' never inspects.
 neverInspected :: Request
 neverInspected = case parseRequest "http://localhost:11434/api/tags" of
   Right r -> r
   Left e  -> error ("neverInspected: " <> show e)
 
--- | Run a GET expected to fail, returning the 'HttpException'.
 tryGet :: Text -> IO HttpException
 tryGet url = do
   mreq <- parseRequest ("GET " <> T.unpack url)

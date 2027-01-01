@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Reading an OpenAI-compatible streamed reply: server-sent events in,
--- 'StreamEvent's out.
 module Seal.Providers.OpenAIStreamSpec (spec) where
 
 import Data.Aeson (Value (Bool, Null, Object), decode, encode, object, (.=))
@@ -27,14 +25,12 @@ import Seal.TestHelpers.RawHttpServer
   ( chunked, chunkedCut, closeDelimited, freePort, serveOnce, withLength, lengthCut, status )
 import Seal.Transcript.TurnFailure (FailureCause (..), classifyProviderError)
 
--- | Feed every piece, then flush at the end of the body.
 eventsOf :: [ByteString] -> [ByteString]
 eventsOf pieces =
   let (st, evs) = foldl' step (initialSseState, []) pieces
       step (s, acc) p = let (s', new) = feedSse s p in (s', acc <> new)
   in evs <> finishSse st
 
--- | Decode every payload in order.
 decodeAll :: [ByteString] -> Either Text ([StreamEvent], ChunkState)
 decodeAll = go initialChunkState []
   where
@@ -43,7 +39,6 @@ decodeAll = go initialChunkState []
       Left e -> Left e
       Right (st', evs) -> go st' (acc <> evs) ps
 
--- | Decode every payload, failing the test on an error.
 decoded :: [ByteString] -> IO ([StreamEvent], ChunkState)
 decoded ps = either (\e -> expectationFailure (show e) >> fail "decode") pure (decodeAll ps)
 
@@ -114,7 +109,6 @@ spec = do
         , StreamToolEnd (ToolCallId "call_b") (OpName "FILE_READ") (object [])
         , StreamDone StopToolUse (Usage 0 0) ]
 
-    -- Some servers send each complete call as its own chunk, all at index 0.
     it "starts a new tool call when a piece at the same index brings another id" $ do
       let whole i n a = toStrictJson (textDelta (object ["tool_calls" .=
             [object ["index" .= (0 :: Int), "id" .= (i :: Text), "function" .= object ["name" .= (n :: Text), "arguments" .= (a :: Text)]]]]))
@@ -216,14 +210,11 @@ spec = do
       r <- streamChatCompletion mgr ("http://127.0.0.1:" <> T.pack (show port) <> "/v1") (bearerHeaders "k") streamReq (\_ -> pure True)
       fmap classifyProviderError (either Just (const Nothing) r) `shouldBe` Just CauseProviderUnreachable
 
--- ── Helpers for the local-server tests ──────────────────────────────────────
-
 streamReq :: CompletionRequest
 streamReq = CompletionRequest
   { crModel = ModelId "m", crSystem = Nothing, crMessages = [textMsg User "hi"]
   , crTools = [], crToolChoice = ToolAuto, crMaxTokens = 64 }
 
--- | Stream 'streamReq' from the server at @port@, collecting the events.
 runStream :: Int -> IO (Either Text StreamOutcome, [StreamEvent])
 runStream port = do
   mgr <- newManager defaultManagerSettings

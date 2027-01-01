@@ -102,7 +102,7 @@ spec = do
       _ <- atomically (mergeReconcile reg [ObservedHarness h1 LvThinking Nothing Nothing])
       snap <- snapshot reg
       let m = Map.fromList [(heId e, heLiveness e) | e <- snap]
-      m `shouldBe` Map.fromList [(h1, LvThinking), (h2, LvThinking)]  -- h2 untouched
+      m `shouldBe` Map.fromList [(h1, LvThinking), (h2, LvThinking)]
 
     prop "lost-update safe: two disjoint merges in one transaction both land" $
       \(xs :: [SmallId]) (ys :: [SmallId]) ->
@@ -113,14 +113,9 @@ spec = do
                reg <- newHarnessRegistry
                _ <- atomically (mergeReconcile reg observed1 >> mergeReconcile reg observed2)
                snap <- snapshot reg
-               -- every observed id is present
                let presentIds = Set.fromList (map heId snap)
                    expectedIds = Set.fromList ([smallId x | x <- xs] <> [smallId y | y <- ys])
                pure (presentIds === expectedIds)
-
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
 
 testEntry :: HarnessId -> HarnessEntry
 testEntry hid = HarnessEntry
@@ -144,7 +139,6 @@ sortById = sortBy (compare `on` heId)
 on :: (b -> b -> c) -> (a -> b) -> a -> a -> c
 on f g x y = f (g x) (g y)
 
--- | A small Int wrapper for QuickCheck — generates distinct ids via a counter.
 newtype SmallId = SmallId Int deriving stock (Eq, Show)
 
 instance Arbitrary SmallId where
@@ -153,8 +147,4 @@ instance Arbitrary SmallId where
 smallId :: SmallId -> HarnessId
 smallId (SmallId n) = HarnessId (T.pack (pad n <> "-0000-0000-0000-000000000000"))
   where
-    -- Build a UUID-shaped string so isValidHarnessIdText passes... but
-    -- HarnessId is a constructor that doesn't validate on construction
-    -- (only parseHarnessId validates). For tests we use the constructor
-    -- directly with a distinct text per n.
     pad k = let s = show k in replicate (8 - length s) '0' <> s

@@ -77,17 +77,7 @@ spec = describe "Capability scoping — WorkdirFs/UIOEnv grep guard (W6 DoD)" $ 
     bad <- filterM (\f -> hasFieldType <$> readSrc f <*> pure "UIOEnv") offenders
     bad `shouldBe` []
 
-  -- -----------------------------------------------------------------------
-  -- WU-14: the ~/.seal agent-immutability guard, extended to the machines
-  -- feature's files. Rule 3: ~/.seal holds security-critical, agent-immutable
-  -- state. 'blockedNames' already covers ".seal", so mkSafePath refuses these
-  -- paths — these assertions pin that the NEW files inherit that refusal, and
-  -- that no opcode module can reach the config machinery that reads them.
-  -- -----------------------------------------------------------------------
-
   it "mkSafePath refuses ~/.seal/machines.toml" $ do
-    -- A relative path whose segment list contains .seal is blocked before any
-    -- filesystem access, so this is deterministic and needs no fixture file.
     res <- mkSafePath (WorkspaceRoot "/tmp/ws") ".seal/machines.toml"
     res `shouldSatisfy` isLeft
 
@@ -96,8 +86,6 @@ spec = describe "Capability scoping — WorkdirFs/UIOEnv grep guard (W6 DoD)" $ 
     res `shouldSatisfy` isLeft
 
   it "mkSafePath refuses an ABSOLUTE path into ~/.seal" $ do
-    -- The AllowAbs variants canonicalise; the blocked-name check runs on the
-    -- requested segments first, so an absolute spelling is refused too.
     res <- mkSafePath (WorkspaceRoot "/tmp/ws") "/home/someone/.seal/machines.toml"
     res `shouldSatisfy` isLeft
 
@@ -107,12 +95,6 @@ spec = describe "Capability scoping — WorkdirFs/UIOEnv grep guard (W6 DoD)" $ 
   -- when the suite ran outside the package root). The capability boundary is
   -- the WorkdirFs/UIOEnv/HostKeyAdoption guard above.
 
--- | Read a source file as Text. Fail-soft to @""@ when the file is absent
--- (mirroring 'Seal.Agent.Def.BackendNoDirectFsFailSpec.readWorkdirSource'):
--- the assertions below fire on a non-empty source, so a missing file yields
--- vacuous passes — which is the desired behaviour when the test CWD
--- (cabal's build dir) doesn't contain the @src/@ tree. CI runs from the
--- package root, where the files are present and the assertions are live.
 readSrc :: FilePath -> IO Text
 readSrc path = do
   exists <- doesFileExist path
@@ -120,25 +102,12 @@ readSrc path = do
     then pure ""
     else TIO.readFile path `catch` \(_ :: IOException) -> pure ""
 
--- | Does the source contain a record-field type annotation of the form
--- @:: <typeName>@ (allowing an optional leading @!@ strictness marker)?
--- This matches field declarations like
---
--- > , envFoo :: WorkdirFs
--- > , envBar :: !WorkdirFs
---
--- but NOT comments that merely mention the word @WorkdirFs@ without the
--- @:: @ prefix.
 hasFieldType :: Text -> String -> Bool
 hasFieldType src typeName =
   let needle = T.pack (":: " ++ typeName)
       needleStrict = T.pack (":: !" ++ typeName)
   in any (`T.isInfixOf` src) [needle, needleStrict]
 
--- | Does the module at @path@ import @modName@ (a whole-module import line
--- like @import Seal.Tools.Exec.WorkdirFs@ or
--- @import qualified Seal.Tools.Exec.WorkdirFs@)? Matches an @import@ line
--- whose module path starts with the given module name.
 moduleImports :: Text -> FilePath -> IO Bool
 moduleImports modName path = do
   src <- readSrc path
@@ -149,8 +118,6 @@ moduleImports modName path = do
       in T.pack ("import " ++ T.unpack modName) `T.isPrefixOf` s
          || T.pack ("import qualified " ++ T.unpack modName) `T.isPrefixOf` s
 
--- | List all @.hs@ files under @src/Seal/ISA/Ops/@. Fail-soft to @[]@ when
--- the directory is absent (mirroring 'readSrc').
 collectOpModules :: IO [FilePath]
 collectOpModules = do
   let dir = "src/Seal/ISA/Ops"
@@ -161,7 +128,6 @@ collectOpModules = do
       entries <- listDirectory dir `catch` \(_ :: IOException) -> pure []
       pure [ dir </> e | e <- entries, ".hs" `isSuffixOf` e ]
 
--- | A small filterM helper (avoids importing Control.Monad for one combinator).
 filterM :: (a -> IO Bool) -> [a] -> IO [a]
 filterM _ [] = pure []
 filterM p (x:xs) = do

@@ -36,7 +36,6 @@ spec = describe "Seal.Transcript.Types" $ do
   it "encodeEntryRaw equals the canonical aeson encoding (view-raw hides nothing)" $
     encodeEntryRaw sampleEntry `shouldBe` BL.toStrict (A.encode sampleEntry)
 
-  -- WU-1: the branch anchor rides on the wire as `convLen`.
   it "encodes the conversation anchor as `convLen`" $
     A.toJSON sampleEntry `shouldBe` object
       [ "id"          .= ("uuid-1" :: String)
@@ -54,10 +53,6 @@ spec = describe "Seal.Transcript.Types" $ do
     let e = sampleEntry { teConvLen = Nothing }
     in decode (A.encode e) `shouldBe` Just e
 
-  -- Backwards compatibility: legacy on-disk lines predate `convLen`, and
-  -- `TranscriptEntry` IS decoded from JSON on the legacy title-snippet path
-  -- (Gateway/Transcript.hs:1006). A required field would silently blank the
-  -- sidebar title for every old session.
   it "decodes a legacy line that has NO convLen key" $ do
     let legacyJson = A.object
           [ "id"        .= ("uuid-legacy" :: String)
@@ -68,8 +63,6 @@ spec = describe "Seal.Transcript.Types" $ do
           , "durationMs" .= (Nothing :: Maybe Int)
           , "correlation" .= (Nothing :: Maybe String)
           , "meta"      .= (Map.empty :: Map.Map String A.Value)
-          -- NOTE: deliberately NO "convLen" key — this is the pre-change
-          -- on-disk shape.
           ]
     (teConvLen <$> (decode (A.encode legacyJson) :: Maybe TranscriptEntry))
       `shouldBe` Just Nothing

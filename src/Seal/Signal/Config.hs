@@ -1,13 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The @[signal]@ config section + the smart-constructed 'SignalAccount'
--- newtype (the option-injection defense for the signal-cli argv). Lives in
--- its own module so "Seal.Config.File" can add the section without a cycle:
--- this module exports the codec; Seal.Config.File imports it and wires the
--- @[signal]@ table. Resolution takes the section directly (not the whole
--- 'RuntimeConfig') to keep the modules acyclic.
---
--- 'allowListCodec' is imported from 'Seal.Core.AllowList' (consolidated
--- across Signal, Telegram, and Channels config modules).
 module Seal.Signal.Config
   ( SignalAccount (..)
   , mkSignalAccount
@@ -31,14 +22,6 @@ import Toml qualified
 import Seal.Core.AllowList (AllowList (..), allowListCodec)
 import Seal.Core.MessageSource (UserId, mkUserId)
 
--- ---------------------------------------------------------------------------
--- SignalAccount — the validated account label for the signal-cli argv
--- ---------------------------------------------------------------------------
-
--- | The signal-cli account label (a phone number or UUID). Smart-constructed:
--- non-empty, no leading dash (option-injection defense — a leading-dash
--- value would be interpreted as a flag by signal-cli), charset
--- @[A-Za-z0-9+:-_@. The validated type that reaches the subprocess argv.
 newtype SignalAccount = SignalAccount Text
   deriving stock (Eq, Show)
 
@@ -60,30 +43,12 @@ validAccountChar c = c `Set.member` accountChars
 signalAccountText :: SignalAccount -> Text
 signalAccountText (SignalAccount t) = t
 
--- ---------------------------------------------------------------------------
--- SignalConfig — the [signal] config section
--- ---------------------------------------------------------------------------
-
--- | The @[signal]@ config section. All fields optional at the file level;
--- @seal signal@ fails fast via 'resolveSignalConfig' if 'scAccount' is
--- unset (no config account AND no vault-supplied account).
 data SignalConfig = SignalConfig
-  { scAccount        :: Maybe Text       -- ^ phone number or UUID
-  , scTextChunkLimit :: Maybe Int        -- ^ default 'defaultSignalChunkLimit'
-  , scAllowFrom      :: AllowList Text   -- ^ sender allow-list (phone or UUID)
+  { scAccount        :: Maybe Text
+  , scTextChunkLimit :: Maybe Int
+  , scAllowFrom      :: AllowList Text
   } deriving stock (Eq, Show)
 
--- | The byte budget for one Signal message body. Replies longer than this are
--- chunked via 'Seal.Channels.Chat.Signal.chunkMessage', which measures UTF-8
--- bytes (not characters) so a multi-byte body cannot overrun the limit, and
--- which breaks at the most natural boundary that fits (paragraph, line,
--- sentence, clause, word) rather than at an arbitrary character.
---
--- Signal inlines the first ~2048 bytes of a message and moves the remainder to
--- an attachment, so a body over that size is not fully shown inline;
--- Signal-Android additionally splits at 2000 UTF-16 code units. 4000 leaves
--- room for a single edited progress bubble to stay a plausible message while
--- still being split well before any client-side truncation of the whole body.
 defaultSignalChunkLimit :: Int
 defaultSignalChunkLimit = 4000
 
@@ -94,32 +59,12 @@ defaultSignalConfig = SignalConfig
   , scAllowFrom = AllowAll
   }
 
--- ---------------------------------------------------------------------------
--- TOML codec (bidirectional, used by Seal.Config.File)
--- ---------------------------------------------------------------------------
-
--- | Bidirectional tomland codec for the @[signal]@ section. 'scAllowFrom'
--- is a TOML array of strings (@allow_from = ["+1", "uuid:abc"]@); an absent
--- array decodes as 'AllowAll' via the shared 'allowListCodec' from
--- 'Seal.Core.AllowList'.
 signalConfigCodec :: Toml.TomlCodec SignalConfig
 signalConfigCodec = SignalConfig
   <$> Toml.dioptional (Toml.text "account")         .= scAccount
   <*> Toml.dioptional (Toml.int "text_chunk_limit") .= scTextChunkLimit
   <*> allowListCodec                                 .= scAllowFrom
 
--- ---------------------------------------------------------------------------
--- Resolution — config section + vault account -> validated (account, limit, allow)
--- ---------------------------------------------------------------------------
-
--- | Resolve the @[signal]@ section + an optional vault-supplied account
--- label into a validated 'SignalAccount', chunk limit, and
--- 'AllowList UserId' for the channel's sender check. The vault account (if
--- supplied) overrides the config account; either way it's smart-constructed
--- here. A missing account (no section, no vault account) is rejected. The
--- @allow_from@ 'AllowList Text' is mapped through 'mkUserId' to an
--- 'AllowList UserId' — a malformed entry fails the whole resolution with a
--- clear error.
 resolveSignalConfig
   :: Maybe SignalConfig -> Maybe Text
   -> Either Text (SignalAccount, Int, AllowList UserId)
@@ -133,9 +78,6 @@ resolveSignalConfig mSection mVaultAccount =
       allowUserId <- mapAllowUserId (scAllowFrom sigCfg)
       Right (acct, limit, allowUserId)
 
--- | Map an 'AllowList Text' through 'mkUserId' to an 'AllowList UserId'.
--- 'AllowAll' passes through; 'AllowOnly' maps each element (a malformed
--- entry fails the whole resolution).
 mapAllowUserId :: AllowList Text -> Either Text (AllowList UserId)
 mapAllowUserId AllowAll = Right AllowAll
 mapAllowUserId (AllowOnly txts) = do

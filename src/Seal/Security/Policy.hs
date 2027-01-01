@@ -23,7 +23,6 @@ data SecurityPolicy = SecurityPolicy
   , spAutonomy :: AutonomyLevel
   } deriving stock (Eq, Show)
 
--- | Deny everything: the safe default a config must explicitly widen.
 defaultPolicy :: SecurityPolicy
 defaultPolicy = SecurityPolicy (AllowOnly Set.empty) Deny
 

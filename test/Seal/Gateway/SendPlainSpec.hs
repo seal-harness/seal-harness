@@ -28,7 +28,6 @@ sender, receiver :: SessionId
 sender   = sid "20261208-145743-609-86ff"
 receiver = sid "20261208-150000-001"
 
--- | The source for @SESSION_SEND@ from 'sender', or a failure.
 agentSource :: MessageSource
 agentSource = case mkAgentMessageSource sender of
   Just ms -> ms

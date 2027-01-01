@@ -14,16 +14,11 @@ import Seal.Gateway.Send (SendDeps (..))
 import Seal.TestHelpers.ApiTestHarness (ApiTestEnv (..), defaultApiTestOptions, runApiTestLocal)
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
       mkApp = apiApp <$> mkDepsFor mkPaths
 
-  -- ── WU-3: the POST /api/sessions/:id/setup-repo body parser (widened from
-  -- the url-only 'parseRepoUrl') and the response mapper. Both are pure, so
-  -- they are pinned directly rather than through the HTTP wiring.
   describe "parseSetupRepoBody" $ do
     let url = "https://github.com/o/r" :: T.Text
     it "returns the url with no branch when the branch is absent" $
@@ -69,8 +64,6 @@ specWith sharedStateDir = do
       parseSetupRepoBody "[1,2,3]"
         `shouldBe` (Nothing :: Maybe (T.Text, Maybe T.Text))
 
-  -- The response mapper is pinned directly (rather than over HTTP): the route
-  -- hands 'handleSetupRepo's 'Either' straight to it.
   describe "handleSetupRepoResponse" $ do
     it "maps a Left to 400 carrying the error text" $ do
       let (st, body) = respStatusBody
@@ -88,8 +81,6 @@ specWith sharedStateDir = do
       lookupK "ok" o `shouldBe` Just (A.Bool True)
       lookupK "message" o `shouldBe` Just (A.String "cloned r (dev)")
 
-  -- ── WU-6: GET /api/commands — the slash-command menu the chat channels
-  -- render (/help on Signal/Telegram). Canonical names only, no aliases.
   describe "GET /api/commands (WU-6)" $ do
     it "returns [] when the send plumbing is unwired" $ do
       app <- mkApp

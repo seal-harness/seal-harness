@@ -45,18 +45,14 @@ import Seal.Providers.Class (ToolResultPart (..))
 import Seal.Vault.Commands (VaultRuntime)
 import Seal.Web.SearXngSetup (ensureSearXng)
 
--- | Which search backend to use. 'ProviderParallel' is the zero-config
--- default (free MCP endpoint, no API key needed).
 data SearchProvider
-  = ProviderParallel    -- ^ Parallel Search (free MCP or REST with key)
-  | ProviderSearXNG     -- ^ Self-hosted SearXNG instance
-  | ProviderExa         -- ^ Exa search API (requires key)
-  | ProviderFirecrawl   -- ^ Firecrawl search API (requires key)
-  | ProviderCustom      -- ^ User-configured custom endpoint (legacy behavior)
+  = ProviderParallel
+  | ProviderSearXNG
+  | ProviderExa
+  | ProviderFirecrawl
+  | ProviderCustom
   deriving stock (Eq, Show)
 
--- | Parse a provider name from config text. Unknown values default to
--- 'ProviderParallel' (the zero-config default).
 parseProvider :: Text -> SearchProvider
 parseProvider t = case T.toLower t of
   "searxng"   -> ProviderSearXNG
@@ -65,7 +61,6 @@ parseProvider t = case T.toLower t of
   "custom"    -> ProviderCustom
   _           -> ProviderParallel
 
--- | Render a provider to its canonical string name (for 'orRecorded').
 providerName :: SearchProvider -> Text
 providerName ProviderParallel  = "parallel"
 providerName ProviderSearXNG   = "searxng"
@@ -73,8 +68,6 @@ providerName ProviderExa       = "exa"
 providerName ProviderFirecrawl = "firecrawl"
 providerName ProviderCustom    = "custom"
 
--- | A single normalized search result. All providers decode their
--- provider-specific JSON into this shape before re-encoding for the model.
 data SearchResult = SearchResult
   { srTitle       :: Text
   , srUrl         :: Text
@@ -82,8 +75,6 @@ data SearchResult = SearchResult
   , srPosition    :: Int
   } deriving stock (Eq, Show)
 
--- | Encode search results as JSON for the model ('orParts'). The shape is
--- @{"results": [{"title","url","description","position"}, ...]}@.
 encodeResults :: [SearchResult] -> Text
 encodeResults results = TE.decodeUtf8 (BL.toStrict (A.encode body))
   where
@@ -95,21 +86,17 @@ encodeResults results = TE.decodeUtf8 (BL.toStrict (A.encode body))
       , "position"    .= pos
       ]
 
--- | The configuration for WEB_SEARCH.
 data WebSearchConfig = WebSearchConfig
-  { wscManager     :: Maybe Manager     -- ^ HTTP manager (Nothing = fail-closed)
-  , wscProvider    :: SearchProvider    -- ^ which backend to use
-  , wscEndpoint    :: Text             -- ^ endpoint URL (empty = use provider default)
-  , wscAllowList   :: [Text]           -- ^ allowed domains (empty = all allowed)
-  , wscAuthKey     :: Maybe Text       -- ^ vault key reference for API key
-  , wscMaxResults  :: Int              -- ^ max results to return (0 = provider default)
-  , wscVault       :: Maybe VaultRuntime  -- ^ vault for resolving API keys
-  , wscSearXngUrl  :: Maybe Text       -- ^ SearXNG instance URL (Nothing = localhost:8888)
+  { wscManager     :: Maybe Manager
+  , wscProvider    :: SearchProvider
+  , wscEndpoint    :: Text
+  , wscAllowList   :: [Text]
+  , wscAuthKey     :: Maybe Text
+  , wscMaxResults  :: Int
+  , wscVault       :: Maybe VaultRuntime
+  , wscSearXngUrl  :: Maybe Text
   }
 
--- | WEB_SEARCH opcode. Input: @{ query: Text, limit?: Int }@. Dispatches to
--- the configured provider ('wscProvider'). 'orRecorded' carries only the
--- query, result count, and provider name — never API keys or response bodies.
 webSearchOp :: WebSearchConfig -> Opcode
 webSearchOp cfg = UntrustedOpcode
   { uoName = OpName "WEB_SEARCH"
@@ -135,7 +122,6 @@ webSearchOp cfg = UntrustedOpcode
         Just mgr -> uioLiftIO (dispatchSearch mgr cfg' q)
   }
 
--- | Build the secret-free 'orRecorded' metadata value for a search call.
 recorded :: WebSearchConfig -> Text -> Int -> Value
 recorded cfg q n = object
   [ "query"        .= q
@@ -143,8 +129,6 @@ recorded cfg q n = object
   , "provider"     .= providerName (wscProvider cfg)
   ]
 
--- | A standalone 'recorded' that takes the provider name directly (used by
--- stub/error paths that don't have a full config in scope).
 recorded' :: Text -> Text -> Int -> Value
 recorded' q provider n = object
   [ "query"        .= q
@@ -152,17 +136,14 @@ recorded' q provider n = object
   , "provider"     .= provider
   ]
 
--- | Construct an error 'OpResult' with recorded metadata.
 mkError :: Text -> Text -> Text -> OpResult
 mkError q provider msg = OpResult
   [TrpText msg]
   True (recorded' q provider 0)
 
--- | Decode a response body to 'Text' (lenient — never throws on bad UTF-8).
 bodyText :: BL.ByteString -> Text
 bodyText = TE.decodeUtf8With TEE.lenientDecode . BL.toStrict
 
--- | Dispatch to the appropriate provider search function.
 dispatchSearch :: Manager -> WebSearchConfig -> Text -> IO OpResult
 dispatchSearch mgr cfg q = case wscProvider cfg of
   ProviderParallel  -> searchParallel mgr cfg q
@@ -171,19 +152,12 @@ dispatchSearch mgr cfg q = case wscProvider cfg of
   ProviderFirecrawl -> searchFirecrawl mgr cfg q
   ProviderCustom    -> searchCustom mgr cfg q
 
--- | Resolve an API key from the vault if configured. Returns 'Nothing' if
--- no vault key is configured or the vault is unavailable. The resolved key
--- never appears in 'orRecorded' — it is injected only into the HTTP request.
 resolveApiKey :: WebSearchConfig -> IO (Maybe Text)
 resolveApiKey cfg = case (wscVault cfg, wscAuthKey cfg) of
   (Just rt, Just keyName) -> do
     eVal <- vaultGetByName rt keyName
     pure (either (const Nothing) Just eVal)
   _ -> pure Nothing
-
--- ---------------------------------------------------------------------------
--- Provider 1: Parallel (zero-config MCP + REST with key)
--- ---------------------------------------------------------------------------
 
 searchParallel :: Manager -> WebSearchConfig -> Text -> IO OpResult
 searchParallel mgr cfg q = do
@@ -192,9 +166,6 @@ searchParallel mgr cfg q = do
     Just key -> searchParallelRest mgr cfg q key
     Nothing  -> searchParallelMcp mgr cfg q
 
--- | Mode A — MCP endpoint (zero-config, no API key). Uses JSON-RPC over HTTP
--- (Streamable HTTP transport). The response may be @application/json@
--- (plain JSON-RPC) or @text/event-stream@ (SSE).
 searchParallelMcp :: Manager -> WebSearchConfig -> Text -> IO OpResult
 searchParallelMcp mgr _cfg q = do
   eReq <- try (parseRequest "https://search.parallel.ai/mcp")
@@ -235,8 +206,6 @@ searchParallelMcp mgr _cfg q = do
               "WEB_SEARCH: Parallel MCP HTTP " <> T.pack (show code) <> ": "
               <> bodyText respBody)
 
--- | Extract text content from the MCP @result.content@ array. Each item has
--- @{type: "text", text: "..."}@; we concatenate all text items.
 extractMcpContentText :: Value -> Text
 extractMcpContentText val = fromMaybe "" $
   parseMaybe (withObject "result" (.: "content")) val >>= \case
@@ -250,9 +219,6 @@ extractMcpContentText val = fromMaybe "" $
     hasTextType v =
       parseMaybe (withObject "item" (.: "type")) v == Just ("text" :: Text)
 
--- | Parse the text content from Parallel MCP into a 'SearchResult' list.
--- The text may be JSON with a @results@ array, or a bare JSON array, or
--- plain text (in which case we return no structured results).
 parseParallelResults :: Text -> [SearchResult]
 parseParallelResults txt =
   case A.decode (BL.fromStrict (TE.encodeUtf8 txt)) :: Maybe Value of
@@ -289,7 +255,6 @@ parseParallelMcpResponse q respBody =
           [TrpText (encodeResults results)]
           False (recorded' q "parallel" (length results)))
 
--- | Mode B — REST API (with API key for higher limits).
 searchParallelRest :: Manager -> WebSearchConfig -> Text -> Text -> IO OpResult
 searchParallelRest mgr cfg q apiKey = do
   let endpoint = if T.null (wscEndpoint cfg)
@@ -349,11 +314,6 @@ parseParallelRestResponse q respBody =
     asText (A.String s) = s
     asText _ = ""
 
--- ---------------------------------------------------------------------------
--- Provider 2: SearXNG (self-hosted, free)
--- ---------------------------------------------------------------------------
-
--- | URL-encode a 'Text' for use in a query string.
 urlEncodeText :: Text -> Text
 urlEncodeText = TE.decodeUtf8 . urlEncode False . TE.encodeUtf8
 
@@ -424,10 +384,6 @@ parseSearXngResponse q maxR respBody =
         content <- obj .:? "content" .!= ""
         pure (SearchResult title url content pos)) v
 
--- ---------------------------------------------------------------------------
--- Provider 3: Exa (API key required)
--- ---------------------------------------------------------------------------
-
 searchExa :: Manager -> WebSearchConfig -> Text -> IO OpResult
 searchExa mgr cfg q = do
   mKey <- resolveApiKey cfg
@@ -491,10 +447,6 @@ parseExaResponse q respBody =
     asText (A.String s) = s
     asText _ = ""
 
--- ---------------------------------------------------------------------------
--- Provider 4: Firecrawl (API key required)
--- ---------------------------------------------------------------------------
-
 searchFirecrawl :: Manager -> WebSearchConfig -> Text -> IO OpResult
 searchFirecrawl mgr cfg q = do
   mKey <- resolveApiKey cfg
@@ -546,8 +498,6 @@ parseFirecrawlResponse q respBody =
         then pure (mkError q "firecrawl" "WEB_SEARCH: Firecrawl returned no results")
         else pure (OpResult [TrpText (encodeResults results)] False (recorded' q "firecrawl" (length results)))
 
--- | Extract results from a Firecrawl response, trying multiple shapes:
--- v2: @data.web[]@ → @data.results[]@ → @web[]@ → @results[]@ → @data@ (flat list, v1).
 extractFirecrawlResults :: Value -> [SearchResult]
 extractFirecrawlResults val =
   case tryPath [fromText "data", fromText "web"] val of
@@ -580,10 +530,6 @@ extractFirecrawlResults val =
         pos'  <- obj .:? "position" .!= pos
         pure (SearchResult title url desc pos')) v
 
--- ---------------------------------------------------------------------------
--- Provider 5: Custom (legacy single-endpoint compatibility)
--- ---------------------------------------------------------------------------
-
 searchCustom :: Manager -> WebSearchConfig -> Text -> IO OpResult
 searchCustom mgr cfg q
   | T.null (wscEndpoint cfg) = pure (mkError q "custom"
@@ -613,15 +559,11 @@ searchCustom mgr cfg q
                 else pure (mkError q "custom" $
                   "WEB_SEARCH: HTTP " <> T.pack (show code) <> ": " <> bodyText respBody)
 
--- | Best-effort count of search results from the response JSON. Tries to
--- parse the body as a JSON array and returns its length; falls back to 0
--- when the body is not a JSON array (the count is metadata only and not
--- security-critical).
 countResults :: BL.ByteString -> Int
 countResults bs =
   case A.decode bs :: Maybe Value of
     Just (A.Array arr) -> length arr
-    Just (A.Object _)  -> 1  -- single result object
+    Just (A.Object _)  -> 1
     _                  -> 0
 
 webSearchSchema :: Value
@@ -644,6 +586,5 @@ webSearchSchema =
 queryField :: Value -> Maybe Text
 queryField = parseMaybe (withObject "in" (.: "query"))
 
--- | Optional per-call limit override (overrides 'wscMaxResults').
 limitField :: Value -> Maybe Int
 limitField = parseMaybe (withObject "in" (.: "limit"))

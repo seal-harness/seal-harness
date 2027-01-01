@@ -1,19 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Pending machine keys: the journaled three-store promotion from
--- @.pending\/\<token\>@ to the machine's final key, its crash recovery, and the
--- sweeper that reaps abandoned pending artefacts.
---
--- The promotion touches the keyfile(s), the machine vault key and
--- @machines.toml@. Crash model is a process crash: every write is a whole-file
--- write or an atomic rename, and the journal names only a validated machine
--- name and token, never a path. Recovery re-derives every path from the
--- validated name and the current configuration.
---
--- This module imports no other @Seal.Gateway.*@ module, so the boot paths
--- ("Seal.Command.Serve", "Seal.Gateway.Setup", "Seal.Vault.Provision") can call
--- recovery without an import cycle. The lock discipline is
--- @machinesWriteLock -> machineKeysLock@; this module owns 'machineKeysLock'
--- but never takes either lock itself, so a caller decides the scope.
 module Seal.Gateway.MachineKeys
   ( machineKeysLock
   , commitMachineAuth
@@ -48,16 +33,9 @@ import Seal.Config.Paths (SealPaths, machineKeysDir)
 import Seal.Security.Vault (VaultHandle (..))
 import Seal.Security.Vault.Age (VaultError)
 
--- | Serialises recovery, sweeps and promotions against each other. Boot hooks
--- take it alone; the API machine handlers take 'machinesWriteLock' first and
--- this second, so no promotion can race a config write.
 {-# NOINLINE machineKeysLock #-}
 machineKeysLock :: MVar ()
 machineKeysLock = unsafePerformIO (newMVar ())
-
--- ---------------------------------------------------------------------------
--- Journal
--- ---------------------------------------------------------------------------
 
 data Phase = PhaseStarted | PhaseBackedUp | PhaseSwapped | PhaseSecret
   deriving stock (Eq, Ord, Show)
@@ -122,10 +100,6 @@ readJournal path = do
 removeJournal :: SealPaths -> Text -> IO ()
 removeJournal paths token = removeIfExists (journalPath paths token)
 
--- ---------------------------------------------------------------------------
--- Filesystem helpers
--- ---------------------------------------------------------------------------
-
 removeIfExists :: FilePath -> IO ()
 removeIfExists path = void (try (removeFile path) :: IO (Either IOException ()))
 
@@ -136,9 +110,6 @@ moveIfExists src dst = do
     createDirectoryIfMissing True (takeDirectory dst)
     renameFile src dst
 
--- | Move a pending artefact to its final path if the final one is not there.
--- When both exist the final one is authoritative and the pending copy is
--- discarded (a half-completed rename leaves a duplicate, never two keys).
 movePendingToFinal :: FilePath -> FilePath -> IO ()
 movePendingToFinal pending final = do
   pendingExists <- doesFileExist pending
@@ -149,10 +120,6 @@ movePendingToFinal pending final = do
       else do
         createDirectoryIfMissing True (takeDirectory final)
         renameFile pending final
-
--- ---------------------------------------------------------------------------
--- Vault helpers
--- ---------------------------------------------------------------------------
 
 vaultUsable :: VaultHandle -> IO Bool
 vaultUsable vh = do
@@ -170,17 +137,6 @@ vaultClosedMsg =
   "the vault is not open, so Seal cannot store a passphrase. Unlock the "
     <> "vault and try again."
 
--- ---------------------------------------------------------------------------
--- Promotion
--- ---------------------------------------------------------------------------
-
--- | Promote a pending keypair into the machine's final location and save the
--- fully-formed configuration row. The caller must hold both 'machinesWriteLock'
--- and 'machineKeysLock', must have inserted the row into @cfg@, and must have
--- set @mfcKey@ to 'generatedKeyPath'.
---
--- A failure after the point of no return rolls the three stores back in
--- process; a process crash is handled by 'recoverPendingMachineKeyPromotions'.
 commitMachineAuth
   :: SealPaths
   -> VaultHandle
@@ -211,11 +167,7 @@ commitMachineAuth paths vh name token cfg
     journal = Journal (machineNameText name) token
 
     promotePaths = do
-      -- Step 2: journal the intent before touching anything.
       writeJournal paths (journal PhaseStarted)
-      -- Step 3: always back up the current machine passphrase, then move a
-      -- Seal-owned keyfile aside. A supplied encrypted key's passphrase lives
-      -- under the same machine vault key even though its file is not moved.
       eBackup <- backupPassphrase
       case eBackup of
         Left why -> do
@@ -226,12 +178,10 @@ commitMachineAuth paths vh name token cfg
             moveIfExists finalKey oldKey
             moveIfExists finalPub oldPub
           writeJournal paths (journal PhaseBackedUp)
-          -- Step 4: the atomic swap of key and .pub (same filesystem).
           createDirectoryIfMissing True (takeDirectory finalKey)
           renameFile pendingKey finalKey
           renameFile pendingPub finalPub
           writeJournal paths (journal PhaseSwapped)
-          -- Step 5: overwrite the machine passphrase with the pending one.
           ePendingPass <- vhGet vh (pendingPassphraseVaultKey token)
           case ePendingPass of
             Left _ -> do
@@ -245,8 +195,6 @@ commitMachineAuth paths vh name token cfg
                   pure (Left vaultClosedMsg)
                 Right () -> do
                   writeJournal paths (journal PhaseSecret)
-                  -- Step 6: the commit. The config write is what makes the new
-                  -- key the machine's key.
                   eSave <- saveMachinesConfig paths cfg
                   case eSave of
                     Left why -> do
@@ -266,8 +214,6 @@ commitMachineAuth paths vh name token cfg
             Left _ -> Left "could not back up the current machine passphrase"
             Right () -> Right ()
 
--- | Step 7 of a successful promotion: no pending secret, old passphrase, old
--- file or journal is left behind.
 cleanupForward :: SealPaths -> VaultHandle -> MachineName -> Text -> IO ()
 cleanupForward paths vh _name token = do
   vhDeleteIgnore vh (pendingPassphraseVaultKey token)
@@ -280,14 +226,6 @@ cleanupForward paths vh _name token = do
   removeIfExists (pendingKey <> ".pub")
   removeJournal paths token
 
--- ---------------------------------------------------------------------------
--- Recovery
--- ---------------------------------------------------------------------------
-
--- | Complete or undo every journaled promotion. Probes the vault with 'vhList'
--- and defers, deleting nothing, when it is closed or locked. Never trusts a
--- path from the journal: the machine name is re-validated and every path is
--- re-derived from it.
 recoverPendingMachineKeyPromotions :: SealPaths -> Maybe VaultHandle -> IO ()
 recoverPendingMachineKeyPromotions paths mVault = case mVault of
   Nothing -> pure ()
@@ -331,7 +269,6 @@ rollForward paths vh name token = do
       pendingKey = pendingMachineKeyPath paths token
   movePendingToFinal pendingKey finalKey
   movePendingToFinal (pendingKey <> ".pub") finalPub
-  -- If step 5 had not run yet, the machine still needs the pending passphrase.
   ePass <- vhGet vh (pendingPassphraseVaultKey token)
   case ePass of
     Right bytes -> void (vhPut vh (machinePassphraseVaultKey name) bytes)
@@ -344,8 +281,6 @@ rollBack paths vh name token phase = do
       finalPub = finalKey <> ".pub"
       pendingKey = pendingMachineKeyPath paths token
       oldKey = pendingMachineKeyDir paths </> ("old-" <> T.unpack token)
-  -- A key already swapped in must go back to pending BEFORE the old key is
-  -- restored, so the restore is the only writer of the final path.
   when (phase >= PhaseSwapped) $ do
     moveIfExists finalKey pendingKey
     moveIfExists finalPub (pendingKey <> ".pub")
@@ -361,16 +296,10 @@ restorePassphrase vh name token phase = do
   eOld <- vhGet vh (pendingOldPassVaultKey token)
   case eOld of
     Right bytes -> void (vhPut vh (machinePassphraseVaultKey name) bytes)
-    -- At backed-up and later the backup step has completed, so no backup means
-    -- there was no previous passphrase; remove any secret this promotion wrote.
     Left _
       | phase >= PhaseBackedUp -> vhDeleteIgnore vh (machinePassphraseVaultKey name)
       | otherwise -> pure ()
   vhDeleteIgnore vh (pendingOldPassVaultKey token)
-
--- ---------------------------------------------------------------------------
--- Sweeper
--- ---------------------------------------------------------------------------
 
 -- | Reap pending keys abandoned for more than an hour, and orphaned pending
 -- vault entries whose file and journal are both gone. Only names that validate
@@ -419,8 +348,6 @@ sweepPendingMachineKeys paths mVault = do
       T.stripPrefix "machine-pending-key-passphrase:" key
         <|> T.stripPrefix "machine-pending-oldpass:" key
 
--- | Is @child@ inside @parent@? A lexical prefix test, matching the API's
--- delete guard. The final path is derived from a validated machine name.
 isUnder :: FilePath -> FilePath -> Bool
 isUnder parent child =
   let p = splitDirectories parent

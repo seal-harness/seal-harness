@@ -10,11 +10,6 @@ import Seal.Channel.Caps (ChannelCaps(..))
 import Data.Default (def)
 import Seal.Command.Spec
 
--- ---------------------------------------------------------------------------
--- Minimal throwaway CommandSpec used only in this test module.
--- A /ping command with a --loud flag; no vault or external dependencies.
--- ---------------------------------------------------------------------------
-
 newtype PingOpts = PingOpts Bool
 
 pPingOpts :: Parser PingOpts
@@ -48,8 +43,6 @@ echoSpec = CommandSpec
 
 testRegistry :: Registry
 testRegistry = mkRegistry [pingSpec, echoSpec]
-
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = describe "Seal.Command.Spec" $ do
@@ -97,7 +90,7 @@ spec = describe "Seal.Command.Spec" $ do
             { ccSend         = writeIORef ref . show
             , ccPrompt       = \_ -> pure ""
             , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
             }
           act = commandAction (`ccSend` "hello")
       void (runCommandAction act caps)

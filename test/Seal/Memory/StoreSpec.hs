@@ -10,7 +10,6 @@ import Test.Hspec
 import Seal.Memory.Path (MemoryPath, mkMemoryPath, memoryPathText)
 import Seal.Memory.Store
 
--- | Helper: create a path from a string, failing the test if invalid.
 path :: String -> MemoryPath
 path s = case mkMemoryPath (T.pack s) of
   Right p -> p
@@ -87,9 +86,7 @@ spec = describe "Seal.Memory.Store" $ do
           case r of
             Left e  -> expectationFailure ("archive failed: " <> T.unpack e)
             Right archivedPath -> do
-              -- The file is no longer in active/
               doesFileExist (root </> "active" </> "tz.md") `shouldReturn` False
-              -- The archived path contains the original filename with a timestamp
               let archivedText = memoryPathText archivedPath
               T.isInfixOf "tz" archivedText `shouldBe` True
 
@@ -106,7 +103,6 @@ spec = describe "Seal.Memory.Store" $ do
           _ <- msArchive store (path "tz")
           r <- msWrite store (path "tz") "UTC-8"
           r `shouldBe` Right ()
-          -- The new content is readable
           readResult <- msRead store (path "tz")
           readResult `shouldBe` Right ("UTC-8", False)
 

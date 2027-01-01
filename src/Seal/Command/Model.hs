@@ -1,25 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The @/model@ command group: list known providers/models and set the active
--- session's provider+model (persisted to session.json). Provider+model are named
--- explicitly (unambiguous once providers host arbitrary model names).
---
--- Two constructors mirror 'Seal.Command.Stop':
---
--- * 'modelCommandSpec' — single-session channels (CLI, TUI). Reads
---   'srActive' at dispatch time and saves back to it + its on-disk
---   @session.json@.
--- * 'modelCommandSpecForSession' — multi-session surfaces (the per-request web
---   gateway rebuild, the inbox channel-loop shadow). Closes over an explicit
---   'SessionId' resolver + 'SealPaths' so a @\/model use@ typed in tab N (or
---   from a Telegram conversation) targets THAT session's @session.json@, not
---   the process-global @srActive@ — which on those surfaces points at an
---   unrelated session and would silently lose the change on the next turn.
---
--- @\/model use@ records a @model-change@ note (an 'EKHarness' entry naming the
--- new provider and model) in the target session's transcript (via
--- 'ModelTranscriptWriter') so the change is visible cross-channel and survives
--- a @seal serve@ restart. The note adds nothing to the conversation the model
--- reads, and the command makes NO LLM request.
 module Seal.Command.Model
   ( modelCommandSpec
   , modelCommandSpecForSession
@@ -61,24 +40,11 @@ import Seal.Session.Store (SessionRuntime (..), saveSessionMeta)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 import Seal.Vault.Commands (VaultRuntime (..))
 
--- | A function that records a @\/model use@ change (the session, the new
--- provider, the new model) to the target session's transcript and broadcasts
--- the new entry to WS subscribers. Built at the wiring site from 'SealPaths' +
--- the broker. 'Nothing' (via 'noModelTranscriptWriter') skips the write —
--- used in tests or contexts without a transcript.
 newtype ModelTranscriptWriter = ModelTranscriptWriter (Maybe (SessionId -> Text -> Text -> IO ()))
 
--- | The no-op writer (no transcript write). Used in tests or contexts without
--- a transcript.
 noModelTranscriptWriter :: ModelTranscriptWriter
 noModelTranscriptWriter = ModelTranscriptWriter Nothing
 
--- | Build a 'ModelTranscriptWriter' from the shared dependencies. Opens the
--- session's transcript, writes a @model-change@ note (an 'EKHarness' entry
--- that adds no conversation line, with the provider and model in its
--- @modelChange@ meta), and broadcasts the new entry via the broker. The note
--- is skipped while a turn holds the session's lock, so it never lands beside
--- the turn's entries.
 mkModelTranscriptWriter :: SealPaths -> SessionLocks -> Maybe StreamBroker -> ModelTranscriptWriter
 mkModelTranscriptWriter paths locks mBroker =
   ModelTranscriptWriter $ Just $ \sid provider model -> do
@@ -91,8 +57,6 @@ mkModelTranscriptWriter paths locks mBroker =
       itwRecordAndAck h (IndexedTranscriptWrite [] (modelChangeEntry entryId now provider model))
       broadcastNewEntries mBroker paths sid model createdAt
 
--- | The note a model change leaves in the transcript: no conversation line
--- (@erConvLen@ 0 on a harness entry), the provider and model in its meta.
 modelChangeEntry :: Text -> UTCTime -> Text -> Text -> EntryRecord
 modelChangeEntry entryId now provider model = EntryRecord
   { erId = entryId
@@ -109,9 +73,6 @@ modelChangeEntry entryId now provider model = EntryRecord
       [ ("modelChange", object ["provider" .= provider, "model" .= model]) ]
   }
 
--- | The @\/model@ command spec for single-session channels (CLI, TUI).
--- Reads 'srActive' at dispatch time and saves back to it + its on-disk
--- @session.json@.
 modelCommandSpec :: ProviderRuntime -> SessionRuntime -> ModelTranscriptWriter -> CommandSpec
 modelCommandSpec pr sr (ModelTranscriptWriter mw) =
   modelCommandSpecWith pr (Just <$> readIORef (srActive sr)) save mw
@@ -120,8 +81,6 @@ modelCommandSpec pr sr (ModelTranscriptWriter mw) =
       writeIORef (srActive sr) m
       saveSessionMeta (srPaths sr) m
 
--- | The @\/model@ command spec for multi-session surfaces (web per-request,
--- channel loops). Closes over an explicit 'SessionId' resolver + 'SealPaths'.
 modelCommandSpecForSession
   :: ProviderRuntime -> SealPaths -> IO SessionId -> ModelTranscriptWriter -> CommandSpec
 modelCommandSpecForSession pr paths resolveSid (ModelTranscriptWriter mw) =
@@ -132,9 +91,6 @@ modelCommandSpecForSession pr paths resolveSid (ModelTranscriptWriter mw) =
       loadSessionMeta paths sid
     save = saveSessionMeta paths
 
--- | The core spec builder, parameterized by a session-meta resolver, a save
--- action, and an optional transcript writer. Both public constructors
--- delegate here.
 modelCommandSpecWith
   :: ProviderRuntime
   -> IO (Maybe SessionMeta)
@@ -208,12 +164,6 @@ listCmd pr _ (Just provLbl) = commandAction $ \caps ->
       let cfg = fromRight defaultRuntimeConfig eCfg
       reportProviderLoud pr caps cfg kp
 
--- | Render one provider for the bare @/model list@: its label followed by
--- either the live models reachable through a resolved provider, or — if
--- resolution or the live listing fails — the configured default model as a
--- fallback so the line is never empty and never noisy. Unconfigured
--- providers are filtered out before this runs, so a failure here means the
--- daemon is down, not that the provider is unconfigured.
 reportProviderQuiet
   :: ProviderRuntime -> ChannelCaps -> RuntimeConfig -> KnownProvider -> IO ()
 reportProviderQuiet pr caps cfg kp = do
@@ -231,9 +181,6 @@ reportProviderQuiet pr caps cfg kp = do
       ccSend caps (lbl <> " models (live):")
       mapM_ (\(ModelId m) -> ccSend caps ("  " <> m)) ms
 
--- | Render one provider for the explicit @/model list <provider>@: surfaces
--- resolution and listing failures as actionable error lines (the user asked
--- for this specific provider, so a silent fallback would hide the problem).
 reportProviderLoud
   :: ProviderRuntime -> ChannelCaps -> RuntimeConfig -> KnownProvider -> IO ()
 reportProviderLoud pr caps cfg kp = do

@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The Signal chat-channel adapter. Implements 'ChatChannel' for
--- 'SignalChatChannel', wrapping the transport + inbox + allow-list.
--- The reader thread parses signal-cli output, admits the sender through
--- 'Seal.Channels.Chat.Admit' (rejecting non-allow-listed senders before they
--- can be processed or retarget the channel), and pushes envelopes to the
--- inbox. Sends are chunked to the configured limit and addressed to the last
--- sender.
 module Seal.Channels.Chat.Signal
   ( SignalChatChannel (..)
   , withSignalChatChannel
@@ -63,44 +56,23 @@ import Seal.Gateway.Types.ChannelKind (ChannelKind (..))
 import Seal.Gateway.Types.MessageSource
   (ConversationId, MessageSource (..), mkMessageSource, mkConversationId, mkUserId, UserId)
 
--- | The testability seam over signal-cli. Mirrors the existing
--- 'Seal.Channels.Signal.Transport.SignalTransport' but in the
--- chat-channels package namespace.
 data SignalChatTransport = SignalChatTransport
   { sctReceive :: IO (Either Text ReceivedMessage)
-    -- ^ Next inbound message.
   , sctSend    :: Text -> Text -> IO ()
-    -- ^ Send a message: recipient, body.
   , sctSendWithId :: Text -> Text -> IO (Maybe Text)
-    -- ^ Send a message and return the timestamp (for editing).
   , sctEditMessage :: Text -> Text -> Text -> IO Bool
-    -- ^ Edit a previously sent message: recipient, timestamp, new content.
   , sctGetAttachment :: Text -> SignalAttachmentTarget -> IO (Either Text BS.ByteString)
-    -- ^ Fetch one attachment's bytes: attachment id, target.
   , sctClose   :: IO ()
   }
 
--- | Where an attachment came from, for @getAttachment@'s required parameter.
--- signal-cli wants @recipient@ for a DM and @groupId@ for a group message.
 data SignalAttachmentTarget
   = AttToRecipient !Text
   | AttToGroup !Text
   deriving stock (Eq, Show)
 
--- | Split a reply to Signal's byte budget, breaking at the most natural
--- boundary that fits (paragraph, line, sentence, clause, word).
---
--- Delegates to 'Seal.Channels.Chat.Bubble.chunkMessage' and measures in UTF-8
--- BYTES: Signal inlines only the first ~2048 bytes of a message and moves the
--- rest to an attachment, so a code-point budget would overrun it by up to 4x
--- for emoji or CJK text and silently demote the tail to a file.
 chunkMessage :: Int -> Text -> [Text]
 chunkMessage = Bubble.chunkMessage ChunkUtf8Bytes
 
--- | A mock transport backed by a 'TQueue' of inbound messages and an
--- 'IORef's of captured sends and captured edits. For testing. The third
--- return value exposes the captured @(timestamp, content)@ edit pairs so
--- streaming-edit cadence is observable in tests.
 mkMockSignalChatTransport :: [ReceivedMessage] -> IO (SignalChatTransport, IO [Text], IO [(Text, Text)])
 mkMockSignalChatTransport scripted = do
   (t, sent, edits, _) <- mkMockSignalChatTransportWith scripted fetchFails
@@ -109,13 +81,6 @@ mkMockSignalChatTransport scripted = do
     fetchFails :: Text -> SignalAttachmentTarget -> IO (Either Text BS.ByteString)
     fetchFails _ _ = pure (Left "no attachment transport in this mock")
 
--- | A mock transport whose attachment fetches are scripted.
---
--- Besides the transport, this returns the captured sends, the captured
--- @(timestamp, content)@ edits, and the @(attachment id, target)@ pairs the
--- fetch was asked for. That last one is what makes "a rejected sender's bytes
--- are never fetched" an assertion rather than a claim: the mock records every
--- request it received.
 mkMockSignalChatTransportWith
   :: [ReceivedMessage]
   -> (Text -> SignalAttachmentTarget -> IO (Either Text BS.ByteString))
@@ -137,7 +102,7 @@ mkMockSignalChatTransportWith scripted fetch = do
         , sctSendWithId = \_r b -> do
             n <- readIORef tsRef
             writeIORef tsRef (n + 1)
-            modifyIORef' capRef (b :)  -- sendWithId is also a visible send
+            modifyIORef' capRef (b :)
             pure (Just (T.pack (show (n + 1))))
         , sctEditMessage = \_r ts content -> do
             modifyIORef' editRef ((ts, content) :)
@@ -151,38 +116,17 @@ mkMockSignalChatTransportWith scripted fetch = do
       getFetches = reverse <$> readIORef fetchRef
   pure (transport, getCaptured, getEdits, getFetches)
 
--- ---------------------------------------------------------------------------
--- Real transport — signal-cli subprocess via JSON-RPC
--- ---------------------------------------------------------------------------
-
--- | Spawn @signal-cli --output=json --trust-new-identities=always
--- -u <account> jsonRpc@ as a child process, line-buffered JSON-RPC over
--- stdin/stdout. Returns 'Left' if signal-cli is not installed or fails to
--- start.
---
--- This is the default-program caller: 'signalCliDefault' is the bare
--- @signal-cli@ on PATH, as @seal serve@ has always run it.
 mkRealSignalChatTransport :: Text -> IO (Either Text SignalChatTransport)
 mkRealSignalChatTransport = mkRealSignalChatTransportWith signalCliDefault
 
--- | Which @signal-cli@ to run, and the argv to prepend.
---
--- 'scpPath' is the *program* argument of 'proc', never an argv element, so a
--- path with spaces is fine; 'scpArgs' lets a stand-in be an interpreted
--- script without a wrapper file. Neither is derived from message content.
 data SignalCliProgram = SignalCliProgram
   { scpPath :: !FilePath
   , scpArgs :: ![String]
   } deriving stock (Eq, Show)
 
--- | The production program: @signal-cli@ resolved on PATH, no extra argv.
 signalCliDefault :: SignalCliProgram
 signalCliDefault = SignalCliProgram "signal-cli" []
 
--- | The full argv for one invocation: 'scpArgs' first, then the transport's
--- own arguments (@--output=json --trust-new-identities=always -u <account>
--- jsonRpc@). Pure, so an out-of-tree suite can assert the shape without
--- spawning anything.
 signalCliArgv :: SignalCliProgram -> Text -> [String]
 signalCliArgv prog account =
   scpArgs prog
@@ -192,9 +136,6 @@ signalCliArgv prog account =
        , "jsonRpc"
        ]
 
--- | Spawn the real transport with a chosen program. The @--version@ probe
--- and the spawn take the same 'SignalCliProgram', so they can never disagree
--- about which binary runs.
 mkRealSignalChatTransportWith
   :: SignalCliProgram -> Text -> IO (Either Text SignalChatTransport)
 mkRealSignalChatTransportWith prog account = do
@@ -267,10 +208,6 @@ mkRealSignalChatTransportWith prog account = do
                 mResp <- sendRequest frame
                 pure (extractTimestamp =<< mResp)
             , sctEditMessage = \recipient ts content ->
-                -- The timestamp is an opaque identifier we produced ourselves,
-                -- but it still reaches a subprocess argument, so parse it
-                -- without a partial function: an unparseable value fails the
-                -- edit (the loop then falls back to a fresh send).
                 case TR.decimal ts of
                   Right (n, rest) | T.null rest, n >= 0 -> do
                     let frame = signalSendFrame recipient content (Just n)
@@ -280,9 +217,6 @@ mkRealSignalChatTransportWith prog account = do
                       Nothing -> False)
                   _ -> pure False
             , sctGetAttachment = \aid target -> do
-                -- signal-cli requires `account` and one of `recipient` /
-                -- `groupId`; without them it answers -32602. The reply is
-                -- {data: <base64>} at the 10s sendRequest bound.
                 let frame = signalGetAttachmentFrame account aid target
                 mResp <- sendRequest frame
                 pure $ case mResp of
@@ -299,20 +233,10 @@ mkRealSignalChatTransportWith prog account = do
                 pure ()
             })
 
--- | Report a failed @send@ so a dropped message is diagnosable instead of
--- silent. Carries ONLY a fixed classifier - never the message body, the
--- recipient (a phone number or group id), or a raw exception, since this
--- value reaches stderr and stderr reaches the operator's logs.
 logSendFailure :: Text -> IO ()
 logSendFailure reason =
   hPutStrLn stderr ("[signal] send failed: " <> T.unpack reason)
 
--- | The background demux reader: reads all lines from signal-cli's
--- stdout and classifies each:
--- * JSON-RPC response (has @result@ or @error@ + @id@) → route to the
---   waiting caller via the MVar keyed by @id@ in 'respMap'.
--- * JSON-RPC notification (has @method@ + @params@, no @id@) → parse
---   into a 'ReceivedMessage' and push to the inbox 'TQueue'.
 demuxReader
   :: Handle -> TQueue ReceivedMessage
   -> IORef (Map.Map Int (MVar (Maybe Value))) -> TVar Bool
@@ -332,9 +256,6 @@ demuxReader hOut inbox respMap readerDead = do
               hPutStrLn stderr ("[signal] " <> T.unpack (renderFrameError err)) >> go fr
           | otherwise -> atomically (writeTVar readerDead True)
         Right raw -> do
-          -- 'readFrame' hands back UTF-8 bytes, so a 28 MiB @getAttachment@
-          -- answer is decoded in place instead of being turned into a
-          -- 'String' and encoded back to bytes first.
           case A.decode (BL.fromStrict raw) of
             Nothing -> go fr
             Just v -> do
@@ -355,8 +276,6 @@ demuxReader hOut inbox respMap readerDead = do
       Frame.FrameEof -> "signal-cli closed its output"
       Frame.FrameReadFailed e -> "signal-cli read failed: " <> e
 
--- | Block until the demux reader's inbox yields a value; return 'Left'
--- only when the reader is dead AND the inbox is drained (EOF).
 receiveBlocking :: TQueue ReceivedMessage -> TVar Bool -> IO (Either Text ReceivedMessage)
 receiveBlocking inbox readerDead =
   atomically $
@@ -368,7 +287,6 @@ receiveBlocking inbox readerDead =
         check isEmpty
         pure (Left "signal inbox empty")
 
--- | Extract the @id@ field from a JSON-RPC response.
 extractResponseId :: Value -> Maybe Int
 extractResponseId v =
   case v of
@@ -377,7 +295,6 @@ extractResponseId v =
       _ -> Nothing
     _ -> Nothing
 
--- | Extract the @result.timestamp@ from a JSON-RPC @send@ response.
 extractTimestamp :: Value -> Maybe Text
 extractTimestamp v =
   case v of
@@ -388,7 +305,6 @@ extractTimestamp v =
       _ -> Nothing
     _ -> Nothing
 
--- | Preflight @signal-cli --version@ for the chosen program.
 probeSignalCli :: SignalCliProgram -> IO Bool
 probeSignalCli prog = do
   r <- try @IOException $
@@ -400,19 +316,11 @@ probeSignalCli prog = do
     Right ExitSuccess -> True
     _                 -> False
 
--- | Parse a raw signal-cli JSON value into a 'ReceivedMessage'. Handles
--- both raw envelopes (@{"envelope": {...}}@) and JSON-RPC-wrapped messages
--- (@{"jsonrpc":"2.0","method":"receive","params":{"envelope":{...}}}@).
 parseSignalEnvelope :: Value -> Either Text ReceivedMessage
 parseSignalEnvelope v = do
   env <- unwrapEnvelope v
   source <- fieldText "source" env
   let mUuid = fieldTextMaybe "sourceUuid" env
-      -- Check for a group ID in the dataMessage. V1 groups carry
-      -- @groupInfo.groupId@; V2 groups carry @groupV2.id@. Both are
-      -- base64-encoded. When present, the conversation is the group
-      -- (not the individual sender), so the conversation ID and reply
-      -- target must reference the group, not the sender's phone.
       mGroupId = extractGroupId env
   cid <- conversationIdForSignal (Just source) mUuid mGroupId
   let attachments = extractAttachments env
@@ -431,11 +339,6 @@ parseSignalEnvelope v = do
     , rmAttachments = attachments
     }
 
--- | Derive the 'ConversationId' from the peer's authenticated transport
--- metadata, or from the group ID when the message is from a group chat.
--- For group messages, the conversation ID is @sig:group:<sanitized-id>@
--- so watch state and session routing are per-group-chat, not per-sender.
--- For DMs, the conversation ID is @sig:<phone>:<uuid>@ as before.
 conversationIdForSignal :: Maybe Text -> Maybe Text -> Maybe Text -> Either Text ConversationId
 conversationIdForSignal mSource mUuid mGroupId =
   case mGroupId of
@@ -453,29 +356,16 @@ conversationIdForSignal mSource mUuid mGroupId =
               Nothing   -> "sig:" <> src
               Just uuid -> "sig:" <> src <> ":" <> uuid
 
--- | Extract a group ID from a signal-cli envelope. Checks V1 groups
--- (@dataMessage.groupInfo.groupId@) and V2 groups
--- (@dataMessage.groupV2.id@). Returns 'Nothing' for DMs.
 extractGroupId :: Value -> Maybe Text
 extractGroupId env = do
   dm <- fieldValueMaybe "dataMessage" env
-  -- V2 groups take precedence (modern Signal uses V2).
   case fieldTextMaybe "id" =<< fieldValueMaybe "groupV2" dm of
     Just gid -> Just gid
     Nothing  -> fieldTextMaybe "groupId" =<< fieldValueMaybe "groupInfo" dm
 
--- | Sanitize a base64 group ID for use in a 'ConversationId'. The valid
--- charset is @A-Za-z0-9_-:+@; base64 uses @A-Za-z0-9+/=@. Replace @/@
--- with @_@ and strip @=@ padding. The result is unique per group and
--- round-trippable (base64url without padding).
 sanitizeGroupId :: Text -> Text
 sanitizeGroupId = T.filter (/= '=') . T.map (\c -> if c == '/' then '_' else c)
 
--- | Build a signal-cli JSON-RPC send frame. If the recipient starts with
--- @group:@, the remainder is the group ID and the frame uses
--- @groupId@ instead of @recipient@ (signal-cli routes group messages
--- via @--group-id@, not @--recipient@). The optional edit timestamp is
--- included for message edits.
 signalSendFrame :: Text -> Text -> Maybe Int -> Value
 signalSendFrame recipient body mEditTs =
   A.object
@@ -488,9 +378,6 @@ signalSendFrame recipient body mEditTs =
       Just gid -> (["groupId" A..= gid], maybe [] (\ts -> ["editTimestamp" A..= ts]) mEditTs)
       Nothing  -> (["recipient" A..= [recipient]], maybe [] (\ts -> ["editTimestamp" A..= ts]) mEditTs)
 
--- | The JSON-RPC frame for @getAttachment@. @account@ is required (the
--- transport is spawned with @-u <account>@, so it is the same one), and the
--- target selects @recipient@ or @groupId@.
 signalGetAttachmentFrame :: Text -> Text -> SignalAttachmentTarget -> Value
 signalGetAttachmentFrame account aid target =
   A.object
@@ -504,13 +391,6 @@ signalGetAttachmentFrame account aid target =
                 AttToGroup g     -> [ "groupId" A..= g ])
     ]
 
--- | The base64 payload of a @getAttachment@ response: @result.data@.
---
--- A JSON-RPC @error@ reply reports signal-cli's own @error.message@ rather
--- than "no result object". That distinction is the whole diagnosis: signal-cli
--- answers -32602 "Method requires valid account parameter" when the account is
--- wrong and "Could not find attachment with ID" when the id is stale, and
--- collapsing both into one string makes a failure unactionable.
 extractAttachmentData :: Value -> Either Text Text
 extractAttachmentData v =
   case v of
@@ -527,7 +407,6 @@ extractAttachmentData v =
         _ -> "getAttachment failed with an error"
       _ -> "getAttachment response has no result object"
 
--- | Unwrap a raw envelope or a JSON-RPC-wrapped message.
 unwrapEnvelope :: Value -> Either Text Value
 unwrapEnvelope v =
   case v of
@@ -541,7 +420,6 @@ unwrapEnvelope v =
           _ -> Left "signal envelope: no envelope and no params"
     _ -> Left "signal envelope: not an object"
 
--- | Extract a required text field from an object.
 fieldText :: Text -> Value -> Either Text Text
 fieldText key v =
   case v of
@@ -550,7 +428,6 @@ fieldText key v =
       _ -> Left ("signal envelope missing or non-text field: " <> key)
     _ -> Left ("signal envelope field " <> key <> ": not an object")
 
--- | Extract an optional text field from an object.
 fieldTextMaybe :: Text -> Value -> Maybe Text
 fieldTextMaybe key v = do
   inner <- fieldValueMaybe key v
@@ -558,8 +435,6 @@ fieldTextMaybe key v = do
     A.String t -> Just t
     _ -> Nothing
 
--- | Extract an optional whole number from an object. A non-integral or
--- non-numeric value is 'Nothing' (the field is a hint, never a check).
 fieldNumberMaybe :: Text -> Value -> Maybe Int
 fieldNumberMaybe key v = do
   inner <- fieldValueMaybe key v
@@ -567,28 +442,15 @@ fieldNumberMaybe key v = do
     A.Number n -> Just (round n)
     _ -> Nothing
 
--- | Extract an optional sub-value from an object.
 fieldValueMaybe :: Text -> Value -> Maybe Value
 fieldValueMaybe key v =
   case v of
     A.Object o -> KeyMap.lookup (Key.fromString (T.unpack key)) o
     _ -> Nothing
 
--- | The most attachments worth parsing out of one envelope.
---
--- One past the largest per-message limit the settings allow (50), so a
--- message that is over its limit is recognisably over it without a 32 MiB
--- frame being able to materialise hundreds of thousands of records first.
 maxParsedAttachments :: Int
 maxParsedAttachments = 51
 
--- | Extract the files attached to a message, in order.
---
--- Metadata only — see 'ReceivedAttachment'. An entry with no @id@ is dropped:
--- it can never be fetched, and keeping it would make the count checks below
--- see a file that cannot be delivered. The list stops at
--- 'maxParsedAttachments' entries, which is the only bound on how much of a
--- hostile frame reaches the heap.
 extractAttachments :: Value -> [ReceivedAttachment]
 extractAttachments v =
   case fieldValueMaybe "dataMessage" v >>= fieldValueMaybe "attachments" of
@@ -607,14 +469,6 @@ extractAttachments v =
           , raCaption = fieldTextMaybe "caption" o
           }
 
--- | Extract the message body: @dataMessage.message@ when it has text, else the
--- first attachment's own caption.
---
--- Signal puts a photo's caption in the message body, but an attachment's
--- @caption@ field also occurs (a client can send one per attachment), so both
--- are read. A caption-less photo yields @""@ — and that is a complete
--- message, not a malformed one: the reader no longer drops it, because it
--- consults the attachment list too.
 extractBody :: Value -> [ReceivedAttachment] -> Text
 extractBody v attachments =
   case fromMaybe "" bodyText of
@@ -625,11 +479,6 @@ extractBody v attachments =
       dm <- fieldValueMaybe "dataMessage" v
       fieldTextMaybe "message" dm
 
--- ---------------------------------------------------------------------------
--- ChatChannel instance
--- ---------------------------------------------------------------------------
-
--- | The live Signal chat channel state.
 data SignalChatChannel = SignalChatChannel
   { sccAllowList   :: AllowList UserId
   , sccChunkLimit  :: Int
@@ -669,22 +518,12 @@ instance ChatChannel SignalChatChannel where
 
   ccLabel _ = "signal"
 
-  -- Signal supports editing a sent message: signal-cli >= 0.14 exposes
-  -- editTimestamp on the JSON-RPC `send` method, and `sctSendWithId` /
-  -- `sctEditMessage` above are built on it. Editing is what lets a turn
-  -- produce ONE notification instead of one per text segment and tool call,
-  -- so opts into the single-edited-bubble style. A failed edit falls back to
-  -- a fresh send, so unreliable edit support degrades to the old behaviour
-  -- rather than losing content.
   ccSupportsStreaming _ = True
 
   ccProgressStyle _ = PsSingleBubble
 
   ccChunkLimit ch = Just (sccChunkLimit ch)
 
-  -- Signal's budget is UTF-8 BYTES: it inlines the first ~2048 bytes and
-  -- moves the remainder to an attachment, so a code-point count undercounts
-  -- multi-byte text by up to 4x.
   ccChunkUnit _ = ChunkUtf8Bytes
 
   -- Fetch one attachment's bytes through the transport.
@@ -697,42 +536,27 @@ instance ChatChannel SignalChatChannel where
   ccFetchAttachment ch replyTo a =
     sctGetAttachment (sccTransport ch) (raId a) (attachmentTarget replyTo)
 
-  -- Channel-authored lines (refusals, "not attached") go to an explicit
-  -- target for the same reason. This is what stops a refusal for one
-  -- conversation being delivered to another.
-  -- The word Signal's refusals have always used. Kept explicit so the
-  -- rendered text stays byte-identical now that it travels through a
-  -- parameter.
   ccPlatformName _ = "Signal"
 
   ccSendTo ch target t =
     mapM_ (\chunk -> sctSend (sccTransport ch) target chunk)
           (chunkMessage (sccChunkLimit ch) t)
 
--- | Which @getAttachment@ parameter a Signal reply target selects.
 attachmentTarget :: Text -> SignalAttachmentTarget
 attachmentTarget replyTo = case T.stripPrefix "group:" replyTo of
   Just gid -> AttToGroup gid
   Nothing  -> AttToRecipient replyTo
 
--- | Send one chunk verbatim to the last sender.
 sendRaw :: SignalChatChannel -> Text -> IO ()
 sendRaw ch t = do
   mSender <- readIORef (sccLastSender ch)
   case mSender of
     Nothing -> pure ()
     Just sender -> sctSend (sccTransport ch) sender t
--- | Run the reader thread with cleanup. Spawns a background thread that
--- loops 'sctReceive', creates a 'MessageSource', and pushes
--- 'InboundMessage's to 'sccInbox'. On transport close or exception, the
--- thread exits. The initial backoff (microseconds) is used for retry
--- delays on transient errors; it doubles on each consecutive error
--- (capped at 30s) and resets on a successful receive.
 withSignalChatChannel
   :: AllowList UserId
   -> Int
   -> Int
-  -- ^ Initial backoff in microseconds (for retry on transient errors)
   -> SignalChatTransport
   -> (SignalChatChannel -> IO a)
   -> IO a
@@ -757,17 +581,10 @@ withSignalChatChannel allow chunkLimit initialBackoff transport action =
       killThread tid
       sctClose transport
 
--- | The background reader: loop 'sctReceive', construct a 'MessageSource'
--- from the received conversation id + sender, decide admission, and — only
--- when admitted — update the last sender and push to the inbox. The check
--- precedes the reply-target write on purpose: a non-allow-listed sender must
--- not be able to retarget the channel. Exits when 'sctReceive' returns
--- 'Left'.
--- Retries with exponential backoff on transient errors instead of dying.
 readerLoop :: SignalChatChannel -> Int -> IO ()
 readerLoop ch initialBackoff = go initialBackoff
   where
-    maxBackoff = 30_000_000  -- 30 seconds
+    maxBackoff = 30_000_000
     go backoff = do
       eVal <- try (sctReceive (sccTransport ch)) :: IO (Either SomeException (Either Text ReceivedMessage))
       case eVal of
@@ -780,18 +597,11 @@ readerLoop ch initialBackoff = go initialBackoff
           threadDelay backoff
           go (min (backoff * 2) maxBackoff)
         Right (Right rm)
-          -- A message with no text but with an attachment is complete, not
-          -- malformed: a caption-less photo is the ordinary case this feature
-          -- exists for. Only a message with NEITHER is dropped.
           | T.null (rmBody rm), null (rmAttachments rm) -> go initialBackoff
           | otherwise -> do
               case mkMessageSource (rmConversationId rm) Signal
                      (mkSender <$> rmSender rm) mempty of
                 Right ms -> do
-                  -- Admission control runs BEFORE the reply-target write.
-                  -- Checking after would still let a non-allow-listed sender
-                  -- win the retarget, since every send and edit reads
-                  -- 'sccLastSender' (issue #332).
                   case admission (sccAllowList ch) (msUserId ms) of
                     Admitted ->
                       writeIORef (sccLastSender ch) (Just (rmReplyTo rm))
@@ -803,10 +613,8 @@ readerLoop ch initialBackoff = go initialBackoff
                 Left _ -> pure ()
               go initialBackoff
     logErr msg = hPutStrLn stderr ("[signal] " <> T.unpack msg)
-    -- One line per rejection; the body is never logged.
     logRejected msg = hPutStrLn stderr ("[signal] " <> T.unpack msg)
 
--- | Construct a 'UserId' from a sender text, best-effort.
 mkSender :: Text -> UserId
 mkSender t = case mkUserId t of
   Right u -> u

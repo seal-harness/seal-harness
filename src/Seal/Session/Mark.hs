@@ -1,16 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The session /mark/: what a person has decided about a session's fate
--- (@On hold@, @Done@, @Abandoned@), or @active@ for one still in play.
---
--- Storage is a marker file, @\<sessionDir\>\/mark@ — not a field of
--- @session.json@. That is deliberate: @session.json@ has a dozen
--- whole-record writers across six threads, any of which could revert a field
--- with a stale snapshot. A file only this module writes cannot have that race.
---
--- 'MarkActive' means /no file/. A session that was never marked carries no
--- extra file, and clearing a mark removes it.
--- The other three store the word itself, so a human reading the directory can
--- see it, and a future mark needs no new filename.
 module Seal.Session.Mark
   ( SessionMark (..)
   , markWire
@@ -36,12 +24,9 @@ import System.Posix.Files (setFileMode)
 import Seal.Config.Paths (SealPaths, sessionMarkPath)
 import Seal.Core.Types (SessionId)
 
--- | A session's mark. 'MarkActive' is the default and the absence of a file.
 data SessionMark = MarkActive | MarkOnHold | MarkDone | MarkAbandoned
   deriving stock (Eq, Ord, Show, Enum, Bounded)
 
--- | The stored word, and the wire value. One vocabulary for both, so a bug
--- cannot make the file and the JSON disagree.
 markWire :: SessionMark -> Text
 markWire = \case
   MarkActive    -> "active"
@@ -62,8 +47,6 @@ parseMark raw = case raw of
   "abandoned" -> Right MarkAbandoned
   other       -> Left ("unknown session mark: " <> other)
 
--- | Whether a session with this mark may hold a tab. Only @active@ may: the
--- mark's whole point is that choosing one closes the tab and frees the slot.
 markAllowsTab :: SessionMark -> Bool
 markAllowsTab = \case
   MarkActive -> True
@@ -101,9 +84,6 @@ writeSessionMark :: SealPaths -> SessionId -> SessionMark -> IO ()
 writeSessionMark paths sid mark = case mark of
   MarkActive -> do
     let path = sessionMarkPath paths sid
-    -- Tolerant of a concurrent clear: two clears racing would otherwise make
-    -- the second removeFile throw ENOENT. "Already unmarked" is the state the
-    -- caller asked for, so it is success.
     _ <- try @IOException (removeFile path) :: IO (Either IOException ())
     pure ()
   _ -> do

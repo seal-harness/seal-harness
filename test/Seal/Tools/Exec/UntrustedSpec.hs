@@ -43,9 +43,6 @@ spec = describe "Seal.Tools.Exec.Untrusted" $ do
         `shouldSatisfy` isRight
 
     it "never yields Local, even when allow_localhost is true" $ do
-      -- This is the remote-only selector. `allow_localhost` decides whether
-      -- `local` is *offered*, which is resolution's job; it never turns this
-      -- function into one that hands out a local handle.
       selectUntrustedBackend (UntrustedExecConfig True) TbLocal
         `shouldBe` Left ExecLocalNotPermittedForUntrusted
 
@@ -56,11 +53,6 @@ spec = describe "Seal.Tools.Exec.Untrusted" $ do
              Right _ -> case b of TbSsh _ -> True; _ -> False
              Left _  -> case b of TbSsh _ -> False; _ -> True
 
-  -- Design 8 step 2, the corrected truth table. The two properties below are
-  -- the whole point of it: `allow_localhost` gates MtLocal and ONLY MtLocal.
-  -- Revision 1 gated remote machines on the same flag and so refused every
-  -- machine under the default configuration; these assertions fail against
-  -- that table.
   describe "selectExecBackend (the corrected truth table)" $ do
 
     it "MtLocal + allow_localhost = true -> EbLocal" $
@@ -116,16 +108,11 @@ spec = describe "Seal.Tools.Exec.Untrusted" $ do
         Right _ -> False
 
     it "rejects the default, which is allow_localhost = true" $ do
-      -- The state the check exists to reject: no [untrusted_execution] section
-      -- at all. It used to resolve to `Nothing`, which the check could not see
-      -- through, so a hardened build started and then failed every local call.
       let cfg = untrustedExecConfigFromSecurity defaultSecurityConfig
       enforceRemoteOnly cfg `shouldSatisfy` \case
         Left _ -> True
         Right _ -> False
 
--- | A generator covering all four 'TerminalBackend' constructors. Kept
--- local (no global Arbitrary instance) so the spec stays self-contained.
 genBackend :: Gen TerminalBackend
 genBackend = elements
   [ TbLocal
@@ -150,7 +137,6 @@ containerSpec = ContainerSpec
   , csImage  = "ubuntu:22.04"
   }
 
--- | Unused now; retained for future props that want an Arbitrary wrapper.
 newtype ArbBackend = ArbBackend TerminalBackend
 instance Arbitrary ArbBackend where
   arbitrary = ArbBackend <$> genBackend

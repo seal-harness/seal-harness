@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Analyze.Context' (design §3, §9 tests 4–12, 34–38).
 module Seal.Analyze.ContextSpec (spec) where
 
 import Data.Aeson ((.=))
@@ -55,7 +54,6 @@ spec = describe "Seal.Analyze.Context" $ do
   describe "message ledger (test 4)" $ do
 
     it "mrEstTokens is the loop's own estimateTokenCount on one message" $ do
-      -- 400 chars of text -> 100 tokens by the loop's chars/4 rule.
       let m = Message User [CbText (T.replicate 400 "a")]
           r = analyseContext "anthropic" [] [m]
       case ctxMessages r of
@@ -203,7 +201,6 @@ spec = describe "Seal.Analyze.Context" $ do
         (_ : c2 : _) -> do
           crAnchored c2 `shouldBe` True
           crTruncated c2 `shouldBe` False
-          -- crEstimate stays the from-scratch estimate, not the anchored figure
           crEstimate c2 `shouldSatisfy` (> 800000)
           crFull c2 `shouldSatisfy` (< 300000)
         other -> expectationFailure ("expected two calibration rows, got "
@@ -217,6 +214,5 @@ spec = describe "Seal.Analyze.Context" $ do
           es = [harnessInv 0 "SECRET_MANAGE" v, harnessInv 1 "SECRET_MANAGE" v]
           r = analyseContext "m" es []
           shown = T.pack (show (ctxLoopHealth r))
-      -- The opcode + counts are emitted; the key (and therefore the value) is not.
       lhRepeats (ctxLoopHealth r) `shouldBe` [("SECRET_MANAGE", 2, 1)]
       shown `shouldNotSatisfy` T.isInfixOf "TOKEN-VALUE-9f3a"

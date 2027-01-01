@@ -1,13 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | SHELL_EXEC (Untrusted): run a validated shell command via the
--- 'UntrustedIO' capability. The command is a validated 'ShellCommand'
--- (smart-constructed — NUL rejected, option-injection defense at the
--- executor's @\/bin\/sh -c@ single-arg boundary). The cwd is
--- SafePath-confined to the workspace root. The 'SecurityPolicy' gates the
--- call: a 'Deny' autonomy level rejects before any execution.
--- ACK-before-execute is inherited from the dispatcher (the opcode is
--- 'UntrustedOpcode'). All side-effecting IO is funnelled through
--- 'UntrustedIO'; this module never imports 'System.Process'.
 module Seal.ISA.Ops.Shell
   ( shellExecOp
   , shellExecSchema
@@ -29,8 +20,6 @@ import Seal.Tools.Exec.UIO (renderUntrustedErr, uioShellExec)
 import Seal.Tools.Exec.Types (mkRemotePath, shellStatusCommand)
 import Seal.Providers.Class (ToolResultPart (..))
 
--- | @gh auth@ subcommands that write secrets to disk or print them to
--- stdout. @gh auth status@ is read-only and allowed.
 dangerousGhAuthCmds :: [Text]
 dangerousGhAuthCmds =
   [ "gh auth login"

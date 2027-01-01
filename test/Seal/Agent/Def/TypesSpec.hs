@@ -18,11 +18,10 @@ import Seal.TestHelpers.Arbitrary ()
 sampleTime :: UTCTime
 sampleTime = UTCTime (fromGregorian 2026 7 5) (secondsToDiffTime 0)
 
--- | A known-good sample agent def id, total construction via 'mkAgentDefId'.
 sampleDefId :: AgentDefId
 sampleDefId = case mkAgentDefId "a1" of
   Right aid -> aid
-  Left _    -> AgentDefId "fallback"  -- unreachable; "a1" always validates
+  Left _    -> AgentDefId "fallback"
 
 sampleDef :: AgentDef
 sampleDef = AgentDef

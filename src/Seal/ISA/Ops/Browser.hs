@@ -1,15 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | BROWSER_MANAGE (Untrusted): consolidated action-based entry point for
--- all browser automation via the @agent-browser@ CLI
--- (<https://github.com/vercel-labs/agent-browser>). The opcode shells out
--- to @agent-browser@ via 'uioBinExec' — the existing 'UntrustedIO' capability
--- seam for named binaries with validated argv. This module never imports
--- 'System.Process'; all IO goes through the capability handle.
---
--- agent-browser manages its own daemon + Chromium lifecycle. Seal Harness
--- treats it as a black-box CLI that returns text or JSON on stdout. The
--- @--json@ flag is always passed so output is structured. The @--max-output@
--- flag bounds the response size (operator-configurable, default 15000 chars).
 module Seal.ISA.Ops.Browser
   ( browserManageOp
   , BrowserAction (..)
@@ -34,47 +23,41 @@ import Seal.Tools.Args (BinArg, BinName, mkBinArg, mkBinName)
 import Seal.Tools.Exec.Capture (ExecOutput (..), noCapture)
 import Seal.Tools.Exec.UIO (renderUntrustedErr, uioBinExec)
 
--- | The action enum — discriminates between browser operations.
 data BrowserAction
-  = BaOpen       Text           -- ^ url
+  = BaOpen       Text
   | BaSnapshot
-  | BaClick      Text           -- ^ ref (@eN) or CSS selector
-  | BaFill       Text Text      -- ^ ref/selector, text
-  | BaType       Text Text      -- ^ ref/selector, text
-  | BaPress      Text           -- ^ key (Enter, Tab, etc.)
-  | BaScroll     Text           -- ^ direction (up/down/left/right)
-  | BaRead       (Maybe Text)   -- ^ optional URL
-  | BaScreenshot (Maybe Text)   -- ^ optional path
-  | BaEval       Text           -- ^ JavaScript
-  | BaWait       Text           -- ^ selector or condition
+  | BaClick      Text
+  | BaFill       Text Text
+  | BaType       Text Text
+  | BaPress      Text
+  | BaScroll     Text
+  | BaRead       (Maybe Text)
+  | BaScreenshot (Maybe Text)
+  | BaEval       Text
+  | BaWait       Text
   | BaClose
   | BaSession
-  | BaNetworkRequests NetworkFilters  -- ^ network requests with optional filters
-  | BaNetworkRequest  Text            -- ^ requestId for a single request detail
-  | BaNetworkHar       HarAction      -- ^ HAR recording start/stop
+  | BaNetworkRequests NetworkFilters
+  | BaNetworkRequest  Text
+  | BaNetworkHar       HarAction
   deriving stock (Eq, Show)
 
--- | Optional filter flags for @network requests@.
 data NetworkFilters = NetworkFilters
-  { nfFilter :: Maybe Text   -- ^ @--filter <pattern>@: URL substring or pattern
-  , nfType   :: Maybe Text   -- ^ @--type <csv>@: resource type (script, image, xhr, fetch, ...)
-  , nfMethod :: Maybe Text   -- ^ @--method <method>@: HTTP method (GET, POST, ...)
-  , nfStatus :: Maybe Text   -- ^ @--status <status>@: exact status, family (2xx), or range
-  , nfClear  :: Bool          -- ^ @--clear@: clear the tracked request log
+  { nfFilter :: Maybe Text
+  , nfType   :: Maybe Text
+  , nfMethod :: Maybe Text
+  , nfStatus :: Maybe Text
+  , nfClear  :: Bool
   } deriving stock (Eq, Show)
 
--- | Discriminates between HAR start and stop sub-actions.
 data HarAction
-  = HarStart (Maybe Text)  -- ^ start recording; optional @--content@ mode (text, all, none)
-  | HarStop  (Maybe Text)  -- ^ stop recording; optional output file path
+  = HarStart (Maybe Text)
+  | HarStop  (Maybe Text)
   deriving stock (Eq, Show)
 
--- | The default max-output ceiling (characters). Operator-configurable
--- via config in a future task.
 defaultMaxOutput :: Int
 defaultMaxOutput = 15000
 
--- | BROWSER_MANAGE opcode. Input: @{ action: string, ...action-specific fields }@.
 browserManageOp :: SecurityPolicy -> Opcode
 browserManageOp policy = UntrustedOpcode
   { uoName = OpName "BROWSER_MANAGE"
@@ -105,7 +88,6 @@ browserManageOp policy = UntrustedOpcode
       Deny -> Left "BROWSER_MANAGE denied by autonomy policy"
       _    -> Right ()
 
--- | Parse the action + action-specific fields from the input JSON.
 parseBrowserAction :: Value -> Either Text BrowserAction
 parseBrowserAction v =
   case actionField v of
@@ -129,8 +111,6 @@ parseBrowserAction v =
       | a == "network-har"      -> BaNetworkHar <$> parseHarAction v
       | otherwise               -> Left ("BROWSER_MANAGE: unknown action \"" <> a <> "\"")
 
--- | Build the agent-browser argv from the parsed action.
--- Returns (binary name, argv args) or an error if a BinArg fails validation.
 buildBrowserArgs :: BrowserAction -> Maybe Text -> Int
                 -> Either Text (BinName, [BinArg])
 buildBrowserArgs action mSession maxOut = do
@@ -174,9 +154,6 @@ buildBrowserArgs action mSession maxOut = do
         HarStart mContent -> ["network", "har", "start"] ++ contentArgTexts mContent
         HarStop  mPath    -> ["network", "har", "stop"]  ++ maybeToList mPath
 
--- | The input schema — a flat object with an action enum and action-specific
--- fields. All fields are optional except @action@; the authorize gate
--- validates per-action requirements.
 browserManageSchema :: Value
 browserManageSchema =
   object
@@ -267,9 +244,6 @@ browserManageSchema =
       , "network-requests", "network-request", "network-har"
       ]
 
--- ── Network parsing helpers ──────────────────────────────────────────────
-
--- | Parse the optional filter fields for @network-requests@.
 parseNetworkFilters :: Value -> NetworkFilters
 parseNetworkFilters v = NetworkFilters
   { nfFilter = optionalField v "filter"
@@ -279,7 +253,6 @@ parseNetworkFilters v = NetworkFilters
   , nfClear  = boolField v "clear"
   }
 
--- | Parse the @harAction@ discriminator and its sub-fields for @network-har@.
 parseHarAction :: Value -> Either Text HarAction
 parseHarAction v =
   case optionalField v "harAction" of
@@ -289,7 +262,6 @@ parseHarAction v =
       | ha == "stop"  -> Right (HarStop (optionalField v "path"))
       | otherwise     -> Left ("BROWSER_MANAGE: network-har requires harAction \"start\" or \"stop\", got \"" <> ha <> "\"")
 
--- | Build the @--flag value@ argv tokens from 'NetworkFilters'.
 filterArgTexts :: NetworkFilters -> [Text]
 filterArgTexts f = concat
   [ maybe [] (\x -> ["--filter", x]) (nfFilter f)
@@ -299,11 +271,8 @@ filterArgTexts f = concat
   , ["--clear" | nfClear f]
   ]
 
--- | Build the @--content@ argv token from an optional content mode.
 contentArgTexts :: Maybe Text -> [Text]
 contentArgTexts = maybe [] (\c -> ["--content", c])
-
--- ── Field accessors ──────────────────────────────────────────────────────
 
 actionField :: Value -> Maybe Text
 actionField = parseMaybe (withObject "in" (.: "action"))
@@ -327,14 +296,12 @@ optionalField v field =
     Just (Just s) | not (T.null s) -> Just s
     _                              -> Nothing
 
--- | Read a boolean field from the input JSON (defaults to False).
 boolField :: Value -> Text -> Bool
 boolField v field =
   case parseMaybe (withObject "in" (.:? fromText field)) v :: Maybe (Maybe Bool) of
     Just (Just b) -> b
     _             -> False
 
--- | Get the ref or selector for click/fill/type actions.
 refOrSelector :: Text -> Value -> Either Text Text
 refOrSelector act v =
   case optionalField v "ref" of

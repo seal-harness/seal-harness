@@ -44,8 +44,6 @@ spec = describe "Seal.Tabs.TabsHandle" $ do
         snap <- snapshotTabs h
         map tRef (tlTabs snap) `shouldBe` [BoundSession (sid "a")]
 
-    -- The requirement's "the tab slot is freed": without this, a background
-    -- turn ending would re-open a tab the mark just closed.
     it "opens no tab for a session marked on hold, done or abandoned" $
       forM_ [MarkOnHold, MarkDone, MarkAbandoned] $ \mark ->
         withSystemTempDirectory "seal-tabs" $ \root -> do
@@ -57,7 +55,6 @@ spec = describe "Seal.Tabs.TabsHandle" $ do
           snap <- snapshotTabs h
           tabCount snap `shouldBe` 0
 
-    -- An absent mark file means no mark to respect.
     it "opens a tab when the mark file is absent" $
       withSystemTempDirectory "seal-tabs" $ \root -> do
         let paths = tmpPaths root
@@ -162,7 +159,6 @@ spec = describe "Seal.Tabs.TabsHandle" $ do
       h <- newTabsHandle
       _ <- insertTabH h (BoundSession (sid "a")) KindAi Nothing
       _ <- insertTabH h (BoundSession (sid "b")) KindAi Nothing
-      -- rebinding tab 1 to sid "a" (already on tab 0) must fail
       r <- rebindTabH h (mk 1) (BoundSession (sid "a"))
       r `shouldSatisfy` isLeft
       -- and must not have mutated either tab

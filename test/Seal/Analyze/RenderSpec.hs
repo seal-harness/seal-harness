@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Analyze.Render' — the eight text sections and the CSV
--- (design §5.1, §5.2, §9 tests 14-20c).
 module Seal.Analyze.RenderSpec (spec) where
 
 import Data.Text qualified as T
@@ -79,8 +77,6 @@ input rs = ReportInput
   , riContexts = []
   }
 
--- | Split one CSV line into cells, honouring RFC 4180 double quotes (a
--- doubled @""@ is a literal quote inside a quoted cell).
 csvCells :: T.Text -> [T.Text]
 csvCells = go "" False
   where
@@ -92,7 +88,6 @@ csvCells = go "" False
                        | T.null acc -> go acc True rest
       Just (c, rest) -> go (T.snoc acc c) inQ rest
 
--- | The same report, with one source's context analysis attached.
 inputCtx :: ContextResult -> ReportInput
 inputCtx ctx = (input [row CatModel 0 1000]) { riContexts = [("sid-1", ctx)] }
 
@@ -148,7 +143,6 @@ spec = describe "Seal.Analyze.Render" $ do
       let out = renderCsvText (input [row CatModel 0 1000])
           second = T.lines out !! 1
           cells = T.splitOn "," second
-      -- machine and program are unknown on this row
       (cells !! 7, cells !! 9) `shouldBe` ("", "")
 
   describe "§9-§11 render in one report (test 15)" $ do
@@ -178,16 +172,12 @@ spec = describe "Seal.Analyze.Render" $ do
 
     it "the calibration summary computes its numbers from the printed rows" $ do
       let cs = [ CalibRow 1 100 100 80 False 1.25 False
-               , CalibRow 2 300 300 100 True 3.0 True    -- truncated, NOT the highest
-               , CalibRow 3 500 500 100 True 5.0 True    -- truncated, the highest
-               , CalibRow 4 400 900 0 False 0 False ]    -- no recorded count
+               , CalibRow 2 300 300 100 True 3.0 True
+               , CalibRow 3 500 500 100 True 5.0 True
+               , CalibRow 4 400 900 0 False 0 False ]
           ctx = ctxWith [] [] cs [] emptyLoopHealth
           out = renderReport (inputCtx ctx)
-      -- rows 2 (3.0x) and 3 (5.0x) are above 1.25x; row 1 is exactly 1.25x
-      -- (not above); row 4 has no recorded count
       out `shouldSatisfy` T.isInfixOf "2 of 3 requests with a recorded count (of 4 total) above 1.25x"
-      -- highest is a MAXIMUM of the truncated ratios: request 2 (3.0x) is an
-      -- earlier truncated row, so the claim can only pass by computing the max
       out `shouldSatisfy` T.isInfixOf "highest truncated 5.00x at request 3"
       out `shouldNotSatisfy` T.isInfixOf "highest truncated 3.00x at request 2"
       out `shouldSatisfy` T.isInfixOf "\8592 over-est."
@@ -264,7 +254,6 @@ spec = describe "Seal.Analyze.Render" $ do
           ctx = ctxWith [KindRow "text" (Just 4) 1] msgs [] ts emptyLoopHealth
           out = renderReport ((inputCtx ctx) { riTop = 5 })
       out `shouldSatisfy` T.isInfixOf "\8592 first truncation"
-      -- the first row (0) and the last row (202) survive too
       out `shouldSatisfy` T.isInfixOf "\n0         1\n"
       out `shouldSatisfy` T.isInfixOf "202       203"
 
@@ -284,7 +273,6 @@ spec = describe "Seal.Analyze.Render" $ do
                 , prCtxKept = Just 20 }
           out = renderCsvText (input [r])
           line = T.lines out !! 1
-      -- the comma-joined block list is RFC-4180 quoted
       line `shouldSatisfy` T.isInfixOf "\"thinking,text\""
       let cells = csvCells line
       (cells !! 18) `shouldBe` "3"

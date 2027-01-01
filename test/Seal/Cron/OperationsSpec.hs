@@ -104,7 +104,6 @@ spec = do
 
     it "enforces the 100-job cap" $ do
       store <- memoryCronStore
-      -- Create 100 jobs
       mapM_ (\n -> createJob store (T.pack ("job-" <> show n)) "0 9 * * 1-5" Nothing "p" Nothing Nothing Nothing False False) [(1 :: Int)..100]
       eJob <- createJob store "overflow" "0 9 * * 1-5" Nothing "prompt" Nothing Nothing Nothing False False
       eJob `shouldSatisfy` isLeft
@@ -144,7 +143,6 @@ spec = do
           cjModel job `shouldBe` Nothing
         Left e -> expectationFailure (T.unpack e)
 
-    -- An empty form field means "no explicit choice", not a provider named "".
     it "treats an empty provider and model as absent" $ do
       store <- memoryCronStore
       eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing
@@ -175,8 +173,6 @@ spec = do
         Right job -> cjProvider job `shouldBe` Just "my-vllm"
         Left e -> expectationFailure (T.unpack e)
 
-    -- The fields are independent (D4): a model on its own is stored and will
-    -- be used against whatever provider resolves at fire time.
     it "stores a model with no provider" $ do
       store <- memoryCronStore
       eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing
@@ -188,9 +184,6 @@ spec = do
         Left e -> expectationFailure (T.unpack e)
 
   describe "prompt validation (slash guard)" $ do
-    -- A '/'-leading prompt is routed by the gateway to the slash-command path,
-    -- which never starts a plain turn, so the run could never report completion
-    -- and would look permanently in-flight. Rejected at the write boundary.
     it "rejects a create with a '/'-leading prompt" $ do
       store <- memoryCronStore
       eJob <- createJob store "test" "0 9 * * 1-5" Nothing "/new"
@@ -298,8 +291,6 @@ spec = do
       eUpdated `shouldSatisfy` isLeft
 
   describe "Seal.Cron.Operations.updateJob provider + model" $ do
-    -- Build a job that already carries a provider+model, so the update tests
-    -- can distinguish "left alone" from "cleared".
     let seededJob = do
           store <- memoryCronStore
           eJob <- createJob store "test" "0 9 * * 1-5" Nothing "prompt" Nothing
@@ -334,8 +325,6 @@ spec = do
           cjModel updated `shouldBe` Just "llama3.2"
         Left e -> expectationFailure (T.unpack e)
 
-    -- "" is the wire signal for "the operator emptied the field" (D4): the
-    -- field is cleared so the job falls back to the configured default.
     it "clears provider and model when given an empty string" $ do
       (store, job) <- seededJob
       eUpdated <- updateJob store (cjId job) (CronUpdate
@@ -364,8 +353,6 @@ spec = do
           cjPrompt updated `shouldBe` "prompt"
         Left e -> expectationFailure (T.unpack e)
 
-    -- The update path must apply the same validator as create, or it becomes a
-    -- way to smuggle in a value createJob would reject.
     it "rejects an invalid provider on update" $ do
       (store, job) <- seededJob
       eUpdated <- updateJob store (cjId job) (CronUpdate
@@ -422,8 +409,6 @@ spec = do
       r <- deleteJob store jid
       r `shouldBe` Right ()
 
--- Helper predicates (avoid importing Data.Either's isLeft/isJull to keep
--- the module self-contained for the test-suite).
 isLeft :: Either a b -> Bool
 isLeft (Left _) = True
 isLeft (Right _) = False

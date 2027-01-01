@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | In-process ChannelCaps for tests. ccSend appends (prepend + reverse on
--- read for O(1) writes); ccPrompt and ccPromptSecret both pop from the same
--- scripted-input queue in FIFO order.
 module Seal.TestHelpers.FakeCaps
   ( FakeCaps (..)
   , makeFakeCaps
@@ -16,12 +13,10 @@ import Seal.Channel.Caps (AskPrompt (..), ChannelCaps (..))
 import Data.Default (def)
 
 data FakeCaps = FakeCaps
-  { fcSent   :: IORef [Text]   -- reversed accumulator; read via getSent
-  , fcInputs :: IORef [Text]   -- remaining scripted answers (head = next)
+  { fcSent   :: IORef [Text]
+  , fcInputs :: IORef [Text]
   }
 
--- | Build a (FakeCaps, ChannelCaps) pair from a list of canned responses.
--- The pair shares mutable state; use FakeCaps for inspection after the action.
 makeFakeCaps :: [Text] -> IO (FakeCaps, ChannelCaps)
 makeFakeCaps inputs = do
   sentRef  <- newIORef []
@@ -33,11 +28,10 @@ makeFakeCaps inputs = do
         , ccShowHuman    = \t -> modifyIORef sentRef (t :)
         , ccPrompt       = popPrompt
         , ccPromptSecret = popSecret
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
         }
   pure (FakeCaps sentRef inputRef, caps)
 
--- | Pop the next scripted answer from the queue (FIFO). Fails if empty.
 popQueue :: IORef [Text] -> IO Text
 popQueue inputRef = do
   queue <- readIORef inputRef
@@ -45,6 +39,5 @@ popQueue inputRef = do
     []     -> fail "FakeCaps: scripted input queue exhausted"
     (x:xs) -> writeIORef inputRef xs $> x
 
--- | Retrieve sent messages in chronological (send) order.
 getSent :: FakeCaps -> IO [Text]
 getSent fc = reverse <$> readIORef (fcSent fc)

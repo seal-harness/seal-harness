@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Gateway.Route' — asserts 'allRoutes' matches the §3.2
--- route table (count + method + path shape). This is the W6 TDD red-green
--- spec: it was written before 'Seal.Gateway.Route' existed, then went green
--- once the module was implemented.
 module Seal.Gateway.ApiRouteSpec (spec) where
 
 import Test.Hspec
@@ -12,7 +8,6 @@ import qualified Trasa.Method as M
 
 import Seal.Gateway.Route (allRoutes, routeMeta, SealRoute (..))
 
--- | The expected route count: one per 'SealRoute' constructor.
 expectedRouteCount :: Int
 expectedRouteCount = 95
 
@@ -21,12 +16,6 @@ spec = do
   describe "Seal.Gateway.Route.allRoutes" $ do
     it "has the expected number of routes (§3.2 table)" $
       length allRoutes `shouldBe` expectedRouteCount
-
-    -- ── Channel CRUD route round-trip cases (W3) ──────────────────────
-    -- Each case verifies the route constructor maps to the expected HTTP
-    -- method via 'routeMeta'. The path shape is typed (trasa 'Path'), so
-    -- we assert the method (the last 'Meta' field) — the dispatch-relevant
-    -- signal that a wrong method or swapped constructor would violate.
 
     it "RouteChannelsList maps to GET" $
       case routeMeta RouteChannelsList of
@@ -43,12 +32,6 @@ spec = do
     it "RouteChannelDelete maps to DELETE" $
       case routeMeta RouteChannelDelete of
         Meta _ _ _ _ m -> m `shouldBe` M.delete
-
-    -- ── Machine CRUD route round-trip cases (WU-1) ────────────────────
-    -- Each case verifies the route constructor maps to the expected HTTP
-    -- method via 'routeMeta'. The path shape is typed (trasa 'Path'), so
-    -- we assert the method — the dispatch-relevant signal that a wrong
-    -- method or swapped constructor would violate.
 
     it "RouteMachineGet maps to GET" $
       case routeMeta RouteMachineGet of

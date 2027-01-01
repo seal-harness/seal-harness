@@ -9,7 +9,6 @@ import Test.Hspec
 import Seal.Handles.Harness (HarnessError (..))
 import Seal.Harness.Tmux
 
--- | Unwrap an Either expected to be Right.
 right :: Show e => Either e a -> a
 right (Right x) = x
 right (Left e)  = error ("expected Right, got Left: " <> show e)
@@ -58,9 +57,6 @@ spec = describe "Seal.Harness.Tmux IO wrappers" $ do
     r <- sendToWindowNamed runner win "x"
     r `shouldBe` Left HeTmuxMissing
 
--- | A fake TmuxRunner: scripts a queue of stdout replies (popped in order),
--- records every argv passed. The sentinel "__EXIT__127__" in the scripted
--- queue makes the runner return HeTmuxMissing (simulating tmux absent).
 mkFakeTmuxRunner :: [Text] -> IO (TmuxRunner, IO [[String]])
 mkFakeTmuxRunner scripted = do
   queueRef <- newIORef scripted

@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The Harness opcode group: HARNESS_LIST, HARNESS_START, HARNESS_STOP.
--- All Trusted — harness lifecycle is a control-plane action, not
--- agent-supplied arbitrary execution. The opcodes drive the
--- 'HarnessRegistry' + the 'TmuxRunner' seam; 'orRecorded' carries the
--- secret-free 'HarnessId' + op metadata.
 module Seal.ISA.Ops.Harness
   ( harnessListOp
   , harnessStartOp
@@ -31,8 +26,6 @@ import Seal.ISA.Opcode
 import Seal.Providers.Class (ToolResultPart (..))
 import Seal.Session.Kind (HarnessFlavour (..))
 
--- | HARNESS_LIST: return the registry snapshot as a JSON array of
--- {id, label, liveness, flavour} objects.
 harnessListOp :: HarnessRegistry -> Opcode
 harnessListOp reg = TrustedOpcode
   { toName = OpName "HARNESS_LIST"
@@ -63,10 +56,6 @@ harnessListOp reg = TrustedOpcode
       pure (OpResult [TrpText (T.pack (show arr))] False recorded)
   }
 
--- | HARNESS_START: spawn a harness in a tmux window, stamp the @seal_id
--- marker, insert a HarnessEntry (OriginSpawned), return the HarnessId.
--- The tmux session/window idents + the flavour are supplied by the caller
--- (the 6b wiring resolves them); 'mintId' mints the fresh durable id.
 harnessStartOp
   :: HarnessRegistry -> TmuxRunner -> TmuxIdent -> TmuxIdent
   -> HarnessFlavour -> IO HarnessId -> Opcode
@@ -115,8 +104,6 @@ harnessStartOp reg runner session window flavour mintId = TrustedOpcode
               pure (OpResult [TrpText (harnessIdToText hid)] False recorded)
   }
 
--- | HARNESS_STOP: stop a harness (kill the tmux window) + mark the entry
--- LvExited. Takes the harness id in the input.
 harnessStopOp :: HarnessRegistry -> TmuxRunner -> Opcode
 harnessStopOp reg runner = TrustedOpcode
   { toName = OpName "HARNESS_STOP"
@@ -140,10 +127,6 @@ harnessStopOp reg runner = TrustedOpcode
             case mEntry of
               Nothing -> pure (opErr "harness not found")
               Just _entry -> do
-                -- The coord->TmuxIdent split is simplified for 6a (the
-                -- real 6b wiring splits "session:window"); use the window
-                -- ident the entry was spawned with. For 6a's capstone the
-                -- test passes a known window.
                 let win = fromMaybe (either (error "ident") id (mkTmuxIdent "win")) Nothing
                 r <- stopHarnessWindowNamed runner win
                 case r of
@@ -152,10 +135,6 @@ harnessStopOp reg runner = TrustedOpcode
                     atomically (modify reg hid (\e -> e { heLiveness = LvExited }))
                     pure (OpResult [TrpText "stopped"] False (object ["id" .= harnessIdToText hid]))
   }
-
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
 
 opErr :: Text -> OpResult
 opErr t = OpResult [TrpText t] True (object ["error" .= t])

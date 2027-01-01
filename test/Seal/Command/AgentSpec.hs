@@ -36,8 +36,6 @@ mkDef did name prov =
       , adCreatedAt = aTime, adUpdatedAt = aTime, adSession = mkSystemSessionId "s1" }
     Left e   -> error ("invalid agent def id: " <> T.unpack e)
 
--- | Run a /agent command against a backend preloaded with the given defs and a
--- temp config file for default get/set.
 runAgentWith :: [AgentDef] -> [String] -> FakeCaps -> FilePath -> IO ()
 runAgentWith defs argv fc cfgPath = do
   backend <- noneBackend
@@ -46,7 +44,7 @@ runAgentWith defs argv fc cfgPath = do
         { ccSend         = \t -> modifyIORef' (fcSent fc) (t :)
         , ccPrompt       = \_ -> pure ""
         , ccPromptSecret = \_ -> pure ""
-  , ccStreaming    = True  -- tests: streaming by default
+  , ccStreaming    = True
         }
   case execParserPure defaultPrefs (csParserInfo (agentCommandSpec backend cfgPath)) argv of
     Success act -> void (runCommandAction act caps)
@@ -84,10 +82,8 @@ spec = describe "Seal.Command.Agent" $ do
         d2 <- mkDef "alpha" "alpha" "anthropic"
         runAgentWith [d1, d2] ["list"] fc (root <> "/config.toml")
         sent <- getSent fc
-        -- alpha (name) sorts before zeta (name)
         T.unlines sent `shouldSatisfy` ("alpha" `T.isInfixOf`)
         T.unlines sent `shouldSatisfy` ("zeta" `T.isInfixOf`)
-        -- alpha appears before zeta
         case sent of
           (a:z:_) -> do
             ("alpha" `T.isInfixOf` a) `shouldBe` True
@@ -133,7 +129,6 @@ spec = describe "Seal.Command.Agent" $ do
         runAgentWith [d] ["default", "worker"] fc cfgPath
         sent <- getSent fc
         sent `shouldBe` ["default agent set to: worker"]
-        -- persisted to config.toml
         eCfg <- loadRuntimeConfig cfgPath
         rcDefaultAgent <$> eCfg `shouldBe` Right (Just "worker")
 

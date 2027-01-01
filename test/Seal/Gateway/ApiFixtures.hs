@@ -2,12 +2,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE PatternSynonyms #-}
--- | Shared fixtures for the @Seal.Gateway.API@ specs.
---
--- Extracted verbatim from @Seal.Gateway.ApiSpec@ when that module was
--- split by resource. These are the request builders, body decoders and
--- @ApiDeps@ builders the specs share; the specs themselves live in the
--- @Seal.Gateway.Api*Spec@ modules. Nothing here asserts anything.
 module Seal.Gateway.ApiFixtures
   ( testAbortReg
   , testRepeatReg
@@ -139,20 +133,14 @@ import Seal.Logging.Global (setGlobalLogger, unsetGlobalLogger)
 import Seal.Logging.Logger (closeSealLogger, newSealLoggerWithScribe)
 import Seal.Memory.Embedding (nullEmbeddingBackend)
 
--- | A shared test abort registry (top-level, created once via unsafePerformIO).
 testAbortReg :: SessionAbortRegistry
 testAbortReg = unsafePerformIO newSessionAbortRegistry
 {-# NOINLINE testAbortReg #-}
 
--- | A shared test repeat registry (session-read hardening WU4; mirrors
--- 'testAbortReg').
 testRepeatReg :: SessionRepeatRegistry
 testRepeatReg = unsafePerformIO newSessionRepeatRegistry
 {-# NOINLINE testRepeatReg #-}
 
--- | A provider that returns a scripted list of responses, one per call
--- (mirrors the test helpers in LoopSpec/Phase5Spec). Used by the e2e send
--- test so it's deterministic (no live Ollama/Anthropic call).
 newtype ScriptProvider = ScriptProvider (IORef [CompletionResponse])
 instance Provider ScriptProvider where
   listModels _ = pure (Right [])
@@ -169,9 +157,6 @@ fakePaths :: SealPaths
 fakePaths = SealPaths
   { spHome = "", spState = "", spConfig = "", spKeys = "" , spCache = ""}
 
--- | A stub 'ChannelHandle' with no-op sends (mirrors the one in
--- LoopSpec). Tests override individual fields (e.g. chSend) with record
--- update syntax.
 stubHandle :: ChannelHandle
 stubHandle = ChannelHandle
   { chLabel       = "test"
@@ -194,12 +179,9 @@ fakeMeta =
   let sid = case mkSessionId "test" of Right s -> s; Left _ -> error "sid"
   in SessionMeta sid "ollama" "llama3" "cli" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing (UTCTime (fromGregorian 2026 1 1) 0) (UTCTime (fromGregorian 2026 1 1) 0) False False
 
--- | Look up a string-keyed field in an Aeson object, for test assertions.
--- | The @code@ of an error body.
 bodyCode :: BL.ByteString -> Maybe T.Text
 bodyCode = bodyField "code"
 
--- | The @error@ message of an error body.
 bodyError :: BL.ByteString -> Maybe T.Text
 bodyError = bodyField "error"
 
@@ -211,20 +193,16 @@ bodyField k body = case A.decode body of
 lookupK :: T.Text -> KeyMap.KeyMap A.Value -> Maybe A.Value
 lookupK key = KeyMap.lookup (Key.fromText key)
 
--- | Predicate: the 'Value' is a JSON array.
 isJustArray :: Maybe A.Value -> Bool
 isJustArray (Just (A.Array _)) = True
 isJustArray _                  = False
 
--- | Build a test request with a given method + path.
 testRequest :: BC.ByteString -> [T.Text] -> Request
 testRequest mth path = defaultRequest
   { requestMethod = mth
   , pathInfo = path
   }
 
--- | Build a test GET request with query-string parameters.
--- Each pair is (key, value); the value is URL-decoded by Wai.
 testRequestWithQuery :: [T.Text] -> [(BC.ByteString, Maybe BC.ByteString)] -> Request
 testRequestWithQuery path qs = defaultRequest
   { requestMethod = methodGet
@@ -232,21 +210,15 @@ testRequestWithQuery path qs = defaultRequest
   , queryString = qs
   }
 
--- | Build a POST request with a JSON body. The body is delivered as one
--- chunk (then empty, which signals end-of-body to wai). Runs in IO because
--- the body-chunk action holds a one-shot IORef.
 testPost :: [T.Text] -> BL.ByteString -> IO Request
 testPost = testWithBody methodPost
 
--- | Build a PUT request with a JSON body.
 testPut :: [T.Text] -> BL.ByteString -> IO Request
 testPut = testWithBody methodPut
 
--- | Build a DELETE request (no body).
 testDelete :: [T.Text] -> IO Request
 testDelete path = pure (defaultRequest { requestMethod = methodDelete, pathInfo = path })
 
--- | Build a request with a given method + a JSON body.
 testWithBody :: BC.ByteString -> [T.Text] -> BL.ByteString -> IO Request
 testWithBody mth path body = do
   usedRef <- newIORef False
@@ -258,17 +230,12 @@ testWithBody mth path body = do
                   pure (BL.toStrict body)
   pure (setRequestBodyChunks readChunk (defaultRequest { requestMethod = mth, pathInfo = path }))
 
--- | Run the app against a test request, capturing the HTTP status code.
 runAppStatus :: Application -> Request -> IO Int
 runAppStatus app req = do
   mv <- newEmptyMVar
   _rr <- app req (\resp -> putMVar mv (statusCode (responseStatus resp)) >> pure ResponseReceived)
   takeMVar mv
 
--- | Run the app against a test request, capturing the status code and body.
--- The API builds responses with `responseLBS` (a `ResponseBuilder`), so we
--- pattern-match on the constructor and run the builder to a lazy ByteString.
--- | A conversation.jsonl line carrying a single user text message.
 userConvLine :: T.Text -> BS.ByteString
 userConvLine t =
   BL.toStrict (A.encode (A.object
@@ -288,9 +255,6 @@ runAppBody app req = do
     pure ResponseReceived)
   takeMVar mv
 
--- | Run the app against a test request, capturing the status code, body, and
--- response headers. Used by tests that assert on headers (e.g. the
--- @Server-Timing@ header on @GET /transcript@).
 runAppBodyHeaders :: Application -> Request -> IO (Int, BL.ByteString, [Header])
 runAppBodyHeaders app req = do
   mv <- newEmptyMVar
@@ -303,9 +267,6 @@ runAppBodyHeaders app req = do
     pure ResponseReceived)
   takeMVar mv
 
--- | Extract the status code + body from a 'Response' the API built directly
--- (with `responseLBS`, so a `ResponseBuilder`), for unit-testing the pure
--- response mappers without going through 'Application'.
 respStatusBody :: Response -> (Int, BL.ByteString)
 respStatusBody resp =
   ( statusCode (responseStatus resp)
@@ -314,9 +275,6 @@ respStatusBody resp =
       _                     -> BL.fromStrict BC.empty
   )
 
--- | A test scribe that captures log items into an IORef for assertions.
--- Mirrors 'Seal.Logging.LoggerSpec.mkCaptureScribe' and the pattern in
--- 'Seal.Tools.Exec.LogRedactionSpec'.
 mkCaptureScribe :: IO (Scribe, IORef [T.Text])
 mkCaptureScribe = do
   ref <- newIORef []
@@ -329,10 +287,6 @@ mkCaptureScribe = do
         }
   pure (scribe, ref)
 
--- | Install a capture scribe as the global logger, run an action, then close
--- the logger and return the captured lines. The global logger ref is always
--- restored to the no-op default (Nothing) after, via 'unsetGlobalLogger', so
--- subsequent tests are unaffected.
 withCaptureGlobalLogger :: IO a -> IO (a, [T.Text])
 withCaptureGlobalLogger action = do
   (scribe, ref) <- mkCaptureScribe
@@ -344,8 +298,6 @@ withCaptureGlobalLogger action = do
   unsetGlobalLogger
   pure (result, lines_)
 
--- | Build 'ApiDeps' against the given paths with the common test fakes.
--- Used by the transcript tests that need a per-test temp dir.
 mkDepsFor :: SealPaths -> IO ApiDeps
 mkDepsFor paths = do
   tabsH <- newTabsHandle
@@ -390,16 +342,6 @@ mkDepsFor paths = do
     , adMkSessionExec = Nothing
     }
 
--- | Run a body against a FRESH state + config tree, with @config.toml@
--- written from the given 'RuntimeConfig' and an in-memory agent-def backend
--- the body can seed.
---
--- The rebind-new tests need their own sessions tree: the shared @mkApp@
--- state dir accumulates sessions from every other test, so "which session
--- did this call mint" is not attributable there. They also need a real
--- @config.toml@ path, because the config-default agent is resolved from it
--- (D8: @\/new@ always resolves the agent from config defaults — it never
--- inherits the old session's agent).
 withRebindNewEnv
   :: RuntimeConfig
   -> (AgentDefBackend -> IO ())
@@ -422,7 +364,6 @@ withRebindNewEnv cfg seed body = withSystemTempDirectory "seal-rebind-new" $ \tm
         }
   body deps paths
 
--- | The agent def the config-default-agent tests bind to.
 zoeIdForTest :: AgentDefId
 zoeIdForTest = case mkAgentDefId "zoe" of
   Right x -> x
@@ -434,13 +375,11 @@ zoeDef = AgentDef zoeIdForTest "zoe" "" (ModelId "") Nothing AllowAll
   where
     now = UTCTime (fromGregorian 2026 7 1) 0
 
--- | Decode a response body that must be a JSON object.
 decodedObject :: BL.ByteString -> IO (KeyMap.KeyMap A.Value)
 decodedObject body = case A.decode body :: Maybe A.Value of
   Just (A.Object o) -> pure o
   other             -> error ("expected a JSON object, got: " <> show other)
 
--- | Read the @session_id@ out of a POST @\/api\/sessions\/:id\/new@ response.
 sidFromRebindResponse :: BL.ByteString -> IO SessionId
 sidFromRebindResponse body = do
   o <- decodedObject body
@@ -450,7 +389,6 @@ sidFromRebindResponse body = do
       Left e    -> error ("invalid session_id in response: " <> T.unpack e)
     other -> error ("expected a session_id string, got: " <> show other)
 
--- | Read a session's @session.json@ back from disk.
 readSessionMeta :: SealPaths -> SessionId -> IO SessionMeta
 readSessionMeta paths sid = do
   mMeta <- decodeFileStrict (sessionMetaPath paths sid)
@@ -458,8 +396,6 @@ readSessionMeta paths sid = do
     Just m  -> pure m
     Nothing -> error ("expected session.json on disk for " <> T.unpack (sessionIdText sid))
 
--- | A minimal 'CommandSpec' for the @GET \/api\/commands@ tests. Carries an
--- alias so the test can pin "canonical names only, no aliases".
 menuSpec :: T.Text -> T.Text -> CommandSpec
 menuSpec nm syn = CommandSpec
   { csName         = CommandName nm
@@ -470,15 +406,11 @@ menuSpec nm syn = CommandSpec
   , csAvailability = AlwaysAvailable
   }
 
--- | The same deps, but with the WS health state overridden. Used to
--- assert that @\/api\/health@ reports the ACTUAL WS liveness rather than
--- the configured port.
 mkDepsWithHealth :: SealPaths -> StreamHealth -> IO ApiDeps
 mkDepsWithHealth paths health = do
   deps <- mkDepsFor paths
   pure deps { adWsHealth = pure health }
 
--- | Read a field from a decoded JSON object.
 healthField :: T.Text -> Maybe A.Value -> Maybe A.Value
 healthField key mv = case mv of
   Just (A.Object o) -> KeyMap.lookup (Key.fromText key) o
@@ -515,7 +447,6 @@ postSessionNewMeta body = withSystemTempDirectory "seal-api-new-session" $ \d ->
           Just (A.String s) | not (T.null s) -> s
           _ -> error ("expected a non-empty session_id string, got: " <> show respBody)
         _ -> error ("expected JSON object, got: " <> show respBody)
-  -- No tab may have been inserted for a bare session.
   (_, tabsBody) <- runAppBody app (testRequest methodGet ["api", "tabs"])
   case A.decode tabsBody :: Maybe [A.Value] of
     Just tabs -> tabs `shouldSatisfy` null
@@ -528,11 +459,6 @@ postSessionNewMeta body = withSystemTempDirectory "seal-api-new-session" $ \d ->
     Just m  -> pure m
     Nothing -> error ("expected session.json on disk for " <> T.unpack sid)
 
--- | Run a body against a fresh state tree that also carries a
--- @machines.toml@ with a default (@arrakis@) and a second machine
--- (@tokyo@). 'ApiDeps' is built from that tree so 'resolveMachineFromBody'
--- resolves against the SAME registry the test wrote — the machine-selection
--- tests need the real file, not a stub.
 withMachineSessionEnv :: (ApiDeps -> SealPaths -> IO ()) -> IO ()
 withMachineSessionEnv body = withSystemTempDirectory "seal-machine-session" $ \tmp -> do
   createDirectoryIfMissing True (tmp </> "sessions")
@@ -553,8 +479,6 @@ withMachineSessionEnv body = withSystemTempDirectory "seal-machine-session" $ \t
   deps <- mkDepsFor paths
   body deps paths
 
--- | The recorded machine of the session a @POST /api/sessions/new@ minted,
--- read back from disk. Fails the test on a non-200 or a missing id.
 machineOfNewSession :: ApiDeps -> SealPaths -> A.Value -> IO (Maybe T.Text)
 machineOfNewSession deps paths reqBody = do
   req <- testPost ["api", "sessions", "new"] (A.encode reqBody)
@@ -571,15 +495,10 @@ machineOfNewSession deps paths reqBody = do
   meta <- readSessionMeta paths sid
   pure (machineNameText <$> smMachine meta)
 
--- | A fake 'RepoRegistryHandle' whose @rrhList@ always returns an empty
--- registry and whose @rrhMutate@ always succeeds (no disk I/O). Used by
--- tests that need an 'ApiDeps' but don't exercise the repo CRUD path.
 mkFakeRepoRegistryHandle :: IO RepoRegistryHandle
 mkFakeRepoRegistryHandle = pure fakeRepoRegistryHandle
 
 
--- | Build ApiDeps for provider CRUD tests. Uses a real (fake) vault + a
--- temp config path so updateRuntimeConfig can write.
 mkProviderTestDeps :: FilePath -> FilePath -> VaultRuntime -> IO ApiDeps
 mkProviderTestDeps tmp cfgRoot vr = do
   tabsH <- newTabsHandle
@@ -628,27 +547,18 @@ mkProviderTestDeps tmp cfgRoot vr = do
     }
 
 
--- | The pure 'RepoRegistryHandle' value backing 'mkFakeRepoRegistryHandle'.
--- Used by the inline @deps = ApiDeps {…}@ literals (which are in a pure
--- @let@ context) so they don't need an IO action.
 fakeRepoRegistryHandle :: RepoRegistryHandle
 fakeRepoRegistryHandle = RepoRegistryHandle
   { rrhList   = pure (Right [])
   , rrhMutate = \_ -> pure (Right ())
   }
 
--- | A fake 'RepoRegistryHandle' whose @rrhList@ always returns 'Left'
--- (simulating a corrupt @repos.toml@). Used to assert GET /api/repos
--- surfaces a corrupt registry as 500 (the AC5/S2 mitigation), NOT a silent
--- empty list.
 mkCorruptRepoRegistryHandle :: IO RepoRegistryHandle
 mkCorruptRepoRegistryHandle = pure RepoRegistryHandle
   { rrhList   = pure (Left "corrupt repos.toml: parse error")
   , rrhMutate = \_ -> pure (Right ())
   }
 
--- | Poll an IO action until the predicate holds, or timeout after the
--- given microseconds (retrying every 10ms).
 waitForPoll :: Int -> IO a -> (a -> Bool) -> IO Bool
 waitForPoll totalWaitUs readAction predicate = go totalWaitUs
   where
@@ -677,8 +587,6 @@ stubCronStore = CronStore
   , csLock = error "cron store stub: csLock"
   }
 
--- | The deps with a fresh broker, and a reader of the areas it announced
--- as changed, in order.
 withChangeCapture :: ApiDeps -> IO (ApiDeps, IO [ChangedArea])
 withChangeCapture deps = do
   broker <- newStreamBroker 10
@@ -688,31 +596,21 @@ withChangeCapture deps = do
   pure (deps { adBroker = Just broker }, reverse <$> readIORef ref)
 
 
--- | The body of a JSON object reply, or an empty object.
 replyObject :: BL.ByteString -> KeyMap.KeyMap A.Value
 replyObject b = case A.decode b of
   Just (A.Object o) -> o
   _ -> KeyMap.empty
 
--- | A text field of a JSON object.
 textAt :: T.Text -> KeyMap.KeyMap A.Value -> Maybe T.Text
 textAt k o = case lookupK k o of
   Just (A.String t) -> Just t
   _ -> Nothing
 
--- | The @details@ object of an error reply.
 detailsOf :: BL.ByteString -> KeyMap.KeyMap A.Value
 detailsOf b = case lookupK "details" (replyObject b) of
   Just (A.Object o) -> o
   _ -> KeyMap.empty
 
--- | A save that names the version it read is refused when the item was
--- changed since; without one it is saved as before.
-
-
--- | The deps with a fresh broker, and a reader of how many @lists@ frames it
--- broadcast. Distinct from 'withChangeCapture', which records 'ChangedArea'
--- and not lists frames.
 withListsCapture :: ApiDeps -> IO (ApiDeps, IO Int)
 withListsCapture deps = do
   broker <- newStreamBroker 10
@@ -721,13 +619,11 @@ withListsCapture deps = do
   _ <- subscribe broker sid (\case BeListsSnapshot _ -> modifyIORef' ref (+ 1); _ -> pure ()) (pure ())
   pure (deps { adBroker = Just broker }, readIORef ref)
 
--- | A 'SessionMeta' for a mark test, on the @web@ channel.
 markMeta :: SessionId -> SessionMeta
 markMeta s = SessionMeta s "anthropic" "claude-sonnet-4" "web"
   Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing
   (UTCTime (fromGregorian 2026 7 1) 0) (UTCTime (fromGregorian 2026 7 1) 0) False False
 
--- | The @mark@ field of a @GET /api/sessions@ body, for the given id.
 markOf :: [T.Text] -> BL.ByteString -> Maybe T.Text
 markOf path body = do
   want <- listToMaybe path
@@ -741,8 +637,6 @@ markOf path body = do
     field _ _ = Nothing
 
 
--- | A session whose conversation holds one 1000-byte tool result, at
--- entry "2", and the gateway app serving it.
 withBigToolResult :: (Application -> T.Text -> T.Text -> IO a) -> IO a
 withBigToolResult act =
   withSystemTempDirectory "seal-api" $ \stateDir -> do
@@ -761,7 +655,6 @@ withBigToolResult act =
     deps <- mkDepsFor paths
     act (apiApp deps) sidTxt big
 
--- | The first part of an entry's first tool result.
 toolResultPart :: A.Value -> Maybe (KeyMap.KeyMap A.Value)
 toolResultPart e = do
   A.Object eo <- Just e
@@ -774,9 +667,6 @@ toolResultPart e = do
   A.Object part <- listToMaybe (V.toList ps)
   pure part
 
--- | An app whose default agent is read from and written to a real
--- config.toml under @tmp@, seeded with one empty def per id. Returns the
--- app and the config path.
 defaultAgentApp :: FilePath -> [T.Text] -> IO (Application, FilePath)
 defaultAgentApp tmp ids = do
   let cfgRoot = tmp </> "config"

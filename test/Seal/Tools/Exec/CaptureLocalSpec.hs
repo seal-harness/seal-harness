@@ -1,12 +1,5 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | U2: local capture by streaming the child's pipes.
---
--- These are real-subprocess tests: the point of capture is that the byte count
--- reported is the number of bytes actually written, so every size assertion
--- here compares against the file on disk. A test that read the size back from
--- a constant could not fail, which is the failure mode the repo's learnings
--- name ("a test that cannot fail is decoration").
 module Seal.Tools.Exec.CaptureLocalSpec (spec) where
 
 import Test.Hspec
@@ -38,7 +31,6 @@ spec = describe "Seal.Tools.Exec.CaptureLocal (omitted from this build)" $
   it "-f remote-only-untrusted omits the local executor" $
     pendingWith "local executor absent from the hardened build"
 #else
--- | Run a @sh -c@ command through the local executor with a capture spec.
 runSh :: FilePath -> CaptureSpec -> String -> IO (Either UntrustedErr ExecOutput)
 runSh wsRoot cs script =
   case (mkBinName "sh", traverse mkBinArg ["-c", T.pack script]) of
@@ -46,16 +38,11 @@ runSh wsRoot cs script =
       uioBinExec (mkLocalUntrustedIO (WorkspaceRoot wsRoot)) Nothing cs n as Nothing
     _ -> error "unreachable: literal bin/args rejected"
 
--- | The size of a file that the reply says is at @<wsRoot>/<rel>@.
 sizeOnDisk :: FilePath -> Text -> IO Integer
 sizeOnDisk wsRoot rel = getFileSize (wsRoot </> T.unpack rel)
 
 spec :: Spec
 spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
-
-  -- ---------------------------------------------------------------------
-  -- Sizes are what was written, measured on disk
-  -- ---------------------------------------------------------------------
 
   describe "stdout capture" $ do
 
@@ -70,14 +57,11 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
               Nothing -> expectationFailure "expected a captured stdout"
               Just (path, n) -> do
                 n `shouldBe` 5
-                -- the number is a copy count: assert it against the file
                 actual <- sizeOnDisk ws path
                 actual `shouldBe` n
 
     it "captures output larger than the 50 KB inline cap without truncating" $
       withSystemTempDirectory "seal-cap" $ \ws -> do
-        -- 200 KB, no newline: the shape that would make a truncating reader
-        -- report a suspiciously round number.
         r <- runSh ws (CaptureSpec CaptureStdout Nothing Nothing)
                     "head -c 200000 /dev/zero"
         case r of
@@ -89,10 +73,6 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
                 n `shouldBe` 200000
                 actual <- sizeOnDisk ws path
                 actual `shouldBe` n
-
-  -- ---------------------------------------------------------------------
-  -- Which stream goes where
-  -- ---------------------------------------------------------------------
 
   describe "stream selection" $ do
 
@@ -133,10 +113,6 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
                 errBytes `shouldBe` "ERR"
               other -> expectationFailure ("expected both captured, got " <> show other)
 
-  -- ---------------------------------------------------------------------
-  -- Combined: one file, the child's write order
-  -- ---------------------------------------------------------------------
-
   describe "combined capture" $ do
 
     it "puts both streams in one file, in the child's order, with one size" $
@@ -149,18 +125,12 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
             case crOut cr of
               Nothing -> expectationFailure "expected a combined capture"
               Just (path, n) -> do
-                -- Combined reports ONE file and ONE size; both fields carry
-                -- it. A second read of the (already drained) pipe would report
-                -- 0 here, so this is what makes double-streaming fail rather
-                -- than pass silently.
                 crErr cr `shouldBe` Just (path, n)
                 n `shouldSatisfy` (> 0)
                 path `shouldSatisfy` T.isPrefixOf "tmp/output-"
                 T.unpack path `shouldSatisfy` \p -> take 3 (drop 11 p) /= ""
                 content <- TE.decodeUtf8 <$> readFileBS (ws </> T.unpack path)
                 T.lines content `shouldBe` ["A", "B", "C", "D"]
-                -- the double-open bug loses all stdout and leaves 4 bytes;
-                -- 8 is the whole output
                 n `shouldBe` 8
                 actual <- sizeOnDisk ws path
                 actual `shouldBe` n
@@ -175,13 +145,9 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
             case crOut cr of
               Nothing -> expectationFailure "expected a combined capture"
               Just (path, n) -> do
-                n `shouldBe` 7   -- 5 + 2, not 2
+                n `shouldBe` 7
                 actual <- sizeOnDisk ws path
                 actual `shouldBe` n
-
-  -- ---------------------------------------------------------------------
-  -- Empty stream is visible, not indistinguishable from "not captured"
-  -- ---------------------------------------------------------------------
 
   it "creates an empty file (0 bytes) for a stream that produced nothing" $
     withSystemTempDirectory "seal-cap" $ \ws -> do
@@ -195,10 +161,6 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
               n `shouldBe` 0
               exists <- doesFileExist (ws </> T.unpack path)
               exists `shouldBe` True
-
-  -- ---------------------------------------------------------------------
-  -- stdin_file
-  -- ---------------------------------------------------------------------
 
   describe "stdin_file" $ do
 
@@ -221,10 +183,6 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
         case r of
           Right _ -> expectationFailure "expected a refusal for a missing stdin_file"
           Left e -> do
-            -- The regression this guards: every launch IOException used to map
-            -- to ExecNotImplemented, which renders as "the execution backend is
-            -- not available (not implemented)" — telling the model the machine
-            -- is broken when it typo'd a filename.
             show e `shouldNotSatisfy` \s -> "ExecNotImplemented" `isInfix` s
             renderUntrustedErr e `shouldSatisfy` \t ->
               "PathDoesNotExist" `T.isInfixOf` t
@@ -241,10 +199,6 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
               Right _  -> expectationFailure "expected a FIFO to be refused"
               Left _   -> pure ()
 
-  -- ---------------------------------------------------------------------
-  -- Collision (amendment A1): refuse, never retry, never clobber
-  -- ---------------------------------------------------------------------
-
   describe "name collision" $ do
 
     it "refuses on an existing name, leaves it untouched, and does not retry" $
@@ -257,16 +211,10 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
         case r of
           Right _ -> expectationFailure "expected a collision refusal"
           Left _  -> pure ()
-        -- not clobbered
         content <- readFile path
         content `shouldBe` "PREEXISTING"
-        -- not retried: exactly one capture file, the one that already existed
         names <- listDirectory (ws </> "tmp")
         names `shouldBe` ["out-deadbeef.log"]
-
-  -- ---------------------------------------------------------------------
-  -- Requirement 13: no capture => today's behaviour, cap included
-  -- ---------------------------------------------------------------------
 
   describe "no capture (requirement 13)" $ do
 
@@ -287,10 +235,6 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
             Left e -> show e `shouldSatisfy` \s -> "ExecNotImplemented" `isInfix` s
             Right _ -> expectationFailure "expected ExecNotImplemented"
 
-  -- ---------------------------------------------------------------------
-  -- The local arm's tmp/ directory
-  -- ---------------------------------------------------------------------
-
   describe "the tmp/ directory" $ do
 
     it "is created when absent, so the first capture in a fresh workdir works" $
@@ -310,9 +254,7 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
             then pendingWith "symlink creation unavailable"
             else do
               r <- runSh ws (CaptureSpec CaptureStdout Nothing Nothing) "printf hi"
-              -- refused, because tmp/ resolves outside the workdir
               r `shouldSatisfy` \case Left _ -> True; Right _ -> False
-              -- and nothing was written through the link
               leaked <- listDirectory outside
               leaked `shouldBe` []
 
@@ -327,10 +269,6 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
               Just (path, _) -> do
                 mode <- fileMode (ws </> T.unpack path)
                 mode `shouldBe` 0o600
-
-  -- ---------------------------------------------------------------------
-  -- cwd: with capture keeps the file in <workdir>/tmp
-  -- ---------------------------------------------------------------------
 
   it "keeps the capture in <workdir>/tmp even when cwd names a subdirectory" $
     withSystemTempDirectory "seal-cap" $ \ws -> do
@@ -355,10 +293,6 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
                       inSub `shouldBe` False
         _ -> error "unreachable"
 
-  -- ---------------------------------------------------------------------
-  -- Symlinked stdin_file, local arm
-  -- ---------------------------------------------------------------------
-
   it "refuses a stdin_file whose final component is a symlink" $
     withSystemTempDirectory "seal-cap" $ \ws ->
       withSystemTempDirectory "seal-secret" $ \secret -> do
@@ -372,32 +306,22 @@ spec = describe "Seal.Tools.Exec.Capture (local arm)" $ do
               Right _ -> expectationFailure "expected a symlinked stdin_file to be refused"
               Left _  -> pure ()
 
--- ---------------------------------------------------------------------------
--- Helpers (real implementations: a stub here would make the FIFO, symlink and
--- mode tests pass vacuously, which is the failure mode this suite exists to
--- avoid)
--- ---------------------------------------------------------------------------
-
 createDirectoryIfMissing' :: FilePath -> IO ()
 createDirectoryIfMissing' = System.Directory.createDirectoryIfMissing True
 
 readFileBS :: FilePath -> IO ByteString.ByteString
 readFileBS = ByteString.readFile
 
--- | Create a FIFO. Returns 'False' if the platform/utility cannot, so the
--- caller can 'pendingWith' rather than silently pass.
 makeFifo :: FilePath -> IO Bool
 makeFifo path = do
   r <- try (System.Posix.Files.createNamedPipe path 0o600) :: IO (Either IOException ())
   pure (either (const False) (const True) r)
 
--- | Create a symlink. 'False' when unsupported.
 makeSymlink :: FilePath -> FilePath -> IO Bool
 makeSymlink target link = do
   r <- try (System.Posix.Files.createSymbolicLink target link) :: IO (Either IOException ())
   pure (either (const False) (const True) r)
 
--- | The file's permission bits, e.g. @0o600@.
 fileMode :: FilePath -> IO Integer
 fileMode path = do
   st <- System.Posix.Files.getFileStatus path

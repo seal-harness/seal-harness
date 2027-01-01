@@ -31,7 +31,7 @@ spec = do
         `shouldBe` LvAwaitingInput
     it "plain output at prompt, not awaiting -> LvIdle" $
       observeClaudeCode "Welcome to Claude Code\n> " (Map.fromList [("seal_id","x")])
-        `shouldBe` LvAwaitingInput  -- the bare > suffix makes it awaiting
+        `shouldBe` LvAwaitingInput
     it "no seal_id + pane_dead -> LvExited" $
       observeClaudeCode "anything" (Map.fromList [("pane_dead","1")])
         `shouldBe` LvExited
@@ -76,7 +76,7 @@ spec = do
       evicted <- atomically (tickOrphans reg (Set.fromList [hid]) 3)
       evicted `shouldBe` []
       snap <- snapshot reg
-      fmap heOrphanTicks snap `shouldBe` [0]  -- untouched
+      fmap heOrphanTicks snap `shouldBe` [0]
 
     prop "never evicts an observed id" $ \n ->
       n >= 0 ==>
@@ -86,10 +86,6 @@ spec = do
           atomically (insert reg (testEntry hid) { heOrphanTicks = n })
           evicted <- atomically (tickOrphans reg (Set.fromList [hid]) 3)
           pure (evicted === [])
-
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
 
 testEntry :: HarnessId -> HarnessEntry
 testEntry hid = HarnessEntry

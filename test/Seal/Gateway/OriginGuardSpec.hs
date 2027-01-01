@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | RED tests for the mutation guard's pure verdict (issue #302, WU3).
---
--- The verdict is a pure function over two request headers and the canonical
--- origin the boot plan resolved once at startup (the same value WebAuthn
--- verifies @clientDataJSON.origin@ against). Keeping it pure is what makes the
--- whole 403 matrix — including the loopback-alias cases that keep @vite dev@ and
--- the e2e harness working — reachable without a socket or a config file.
 module Seal.Gateway.OriginGuardSpec (spec) where
 
 import Data.Text (Text)
@@ -143,8 +136,6 @@ spec = describe "Seal.Gateway.OriginGuard.sameOriginVerdict" $ do
             headers = GuardHeaders (pickOrigin b) (pickFetch c)
         in allowed (sameOriginVerdict canon headers) ==> acceptable canon headers
 
--- Helpers -------------------------------------------------------------------
-
 allowed :: GuardVerdict -> Bool
 allowed Allowed      = True
 allowed (Rejected _) = False
@@ -172,8 +163,6 @@ pickFetch n = case n `mod` 4 of
   2 -> Just "cross-site"
   _ -> Just "none"
 
--- | An independent restatement of the rule set, deliberately written against
--- the raw strings rather than reusing the implementation's parser.
 acceptable :: Maybe Text -> GuardHeaders -> Bool
 acceptable canon (GuardHeaders mOrigin mSfs) = case (canon, mOrigin) of
   (Nothing, _) -> True
@@ -207,7 +196,6 @@ hostOf t =
             | not (T.null pre) && not (T.null port) && T.all isDigit port -> T.dropEnd 1 pre
           _ -> a
 
--- | The effective port of an origin: explicit, else the scheme's default.
 portOf :: Text -> Int
 portOf t = case portString of
     Just digits -> read (T.unpack digits)

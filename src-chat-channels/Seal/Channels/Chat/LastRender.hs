@@ -1,13 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Pure helpers for the chat channel's @\/last@ command: argument parsing,
--- error text, and help.
---
--- This module is a leaf — it imports no chat-loop module, so
--- "Seal.Channels.Chat.Route" can carry the raw argument text
--- ('Seal.Channels.Chat.Route.ChatLast') without a module cycle.
---
--- The render half (extraction, resolution, and the user-visible strings) is
--- added by WU-B; this module currently holds only what WU-A needs.
 module Seal.Channels.Chat.LastRender
   ( lastHelp
   , isLastHelpArg
@@ -15,18 +6,15 @@ module Seal.Channels.Chat.LastRender
   , LastError (..)
   , parseLastArgs
   , renderLastError
-    -- * Extraction
   , EntryFacts (..)
   , ToolName (..)
   , extractEntry
   , safeOpLabel
   , isLegacyPayload
-    -- * Items
   , ToolState (..)
   , ToolOutcome (..)
   , AssistantItem (..)
   , assistantItems
-    -- * Views
   , TabHeading (..)
   , PendingQuestion (..)
   , LastView (..)
@@ -35,7 +23,6 @@ module Seal.Channels.Chat.LastRender
   , viewTag
   , renderedTools
   , mostRecentToolLine
-    -- * Rendering
   , renderLast
   , quoteBody
   , singleLine
@@ -55,34 +42,21 @@ import Seal.Channels.Chat.ToolRender (opEmoji)
 import Seal.Gateway.Types.Tab
   ( TabIndex, tabIndexFromText, tabIndexToText )
 
--- | Parsed @\/last@ arguments.
 data LastArgs = LastArgs
-  { laTab   :: Maybe TabIndex  -- ^ 'Nothing' means the focused tab.
-  , laCount :: Int             -- ^ Always clamped to @1..5@.
+  { laTab   :: Maybe TabIndex
+  , laCount :: Int
   } deriving stock (Eq, Show)
 
--- | Everything @\/last@ can tell the user went wrong.
---
--- A bespoke ADT rather than @Either Text@ because 'renderLastError' matches on
--- the constructor to build a distinct string for each, and the tests assert
--- every constructor.
 data LastError
-  = LENoSuchTab Text      -- ^ the token was not a tab index
-  | LEBadCount Text       -- ^ the second token was not a number
-  | LENoSession Text      -- ^ the tab is a harness tab (no session)
-  | LENoCurrentTab        -- ^ no focused tab to default to
-  | LETabs                -- ^ @GET \/api\/lists@ failed
-  | LETranscript Text     -- ^ the transcript fetch failed
-  | LEQuestions Text      -- ^ the pending-questions fetch failed
+  = LENoSuchTab Text
+  | LEBadCount Text
+  | LENoSession Text
+  | LENoCurrentTab
+  | LETabs
+  | LETranscript Text
+  | LEQuestions Text
   deriving stock (Eq, Show)
 
--- | Parse the raw argument text carried by
--- 'Seal.Channels.Chat.Route.ChatLast'.
---
--- The first token is a tab iff 'tabIndexFromText' accepts the whole token.
--- That is stricter than 'parseTabFocus' (which takes the first token of an
--- arbitrary line): @\/last bb@ naming a bad token back is better than
--- silently meaning tab @b@.
 parseLastArgs :: Text -> Either LastError LastArgs
 parseLastArgs raw =
   case T.words (T.strip raw) of
@@ -100,17 +74,12 @@ parseLastArgs raw =
         t = T.strip tok
         step acc c = acc * 10 + (fromEnum c - fromEnum '0')
 
--- | Clamp a requested count into the supported @1..5@ range.
 clamp :: Int -> Int
 clamp = max 1 . min 5
 
--- | Is this @\/last@'s help flag? Only as the sole argument, matching
--- @\/watch -h@ (which is not help either — see @handleWatchToggle@).
 isLastHelpArg :: Text -> Bool
 isLastHelpArg raw = T.strip raw `elem` ["-h", "--help"]
 
--- | The @\/last@ help text, in the same @T.unlines@ shape as @bgHelp@ and
--- @watchHelp@.
 lastHelp :: Text
 lastHelp = T.unlines
   [ "Show a tab's last message without switching to it"
@@ -153,12 +122,6 @@ renderLastError err = case err of
   LEQuestions t   -> "last failed: couldn't read tab " <> t
                      <> "'s question \8212 try again in a moment"
 
--- | Flatten and bound text that came from the user, before it is echoed back.
---
--- Without this an inbound message of arbitrary length could be echoed into the
--- chat, and its newlines would let a user spoof a harness-authored line (the
--- same argument that motivates block-quoting a question). 16 characters is
--- enough to show which token was rejected.
 singleLine :: Text -> Text
 singleLine t =
   let flattened = T.unwords (T.words (T.map newlineToSpace t))
@@ -168,38 +131,18 @@ singleLine t =
   where
     newlineToSpace c = if c == '\n' || c == '\r' || c == '\t' then ' ' else c
 
--- ---------------------------------------------------------------------------
--- Extraction
--- ---------------------------------------------------------------------------
-
--- | A tool call as the renderer sees it: an id (for the pass/fail join) and a
--- shape-gated name. The newtype keeps a raw model-authored string from
--- reaching the renderer by accident.
 data ToolName = ToolName
-  { tnId   :: Text          -- ^ @tool_use.id@, the join key (never rendered)
-  , tnName :: Maybe Text    -- ^ 'safeOpLabel' result; 'Nothing' ⇒ render as unknown
+  { tnId   :: Text
+  , tnName :: Maybe Text
   } deriving stock (Eq)
 
--- | What one transcript entry contributes. Deliberately has **no** field able
--- to hold a tool input, a tool-result body, the system prompt, or a thinking
--- block: the "never tool inputs" guarantee is structural, not testimonial.
 data EntryFacts = EntryFacts
-  { lefText    :: Text                 -- ^ response text blocks, joined "\n\n"
-  , lefTools   :: [ToolName]           -- ^ tool_use names, no inputs
-  , lefResults :: [(Text, Bool)]       -- ^ (tool_use_id, is_error) from requests
-  , lefLegacy  :: Bool                 -- ^ payload has neither content nor messages
+  { lefText    :: Text
+  , lefTools   :: [ToolName]
+  , lefResults :: [(Text, Bool)]
+  , lefLegacy  :: Bool
   } deriving stock (Eq)
 
--- | Shape-gate a model-authored tool name.
---
--- @tool_use.name@ arrives straight from the provider response with no
--- validation, so rendering it unbounded would let a model put arbitrary
--- content (JSON, paths, URLs, keys, newlines) into a trusted-looking tool
--- line. Every real opcode name matches @[A-Z][A-Z0-9_]{0,31}@; anything else
--- is rejected and rendered as @(unknown opcode)@.
---
--- This is a shape gate, not an allowlist: a model can still emit a real
--- opcode's name. It stops content injection, not lying.
 safeOpLabel :: Text -> Maybe Text
 safeOpLabel t
   | T.null t = Nothing
@@ -211,17 +154,6 @@ safeOpLabel t
     isUpperish c = c >= 'A' && c <= 'Z'
     isNameChar c = isUpperish c || (c >= '0' && c <= '9') || c == '_'
 
--- | Extract the facts one frontend-shaped transcript entry carries.
---
--- Rules, all allowlist-based:
---
--- * only @direction == "response"@ contributes text, and only from a block
---   whose @type@ is @\"text\"@ carrying a string @text@ — a @\"thinking\"@
---   block is dropped, and every other type is dropped with no fallback;
--- * only @direction == "request"@ contributes the pass/fail join, from
---   @type == \"tool_result\"@ blocks keyed by @tool_use_id@.
---
--- Tool inputs are never read into 'EntryFacts'.
 extractEntry :: Value -> EntryFacts
 extractEntry val =
   case val of
@@ -240,9 +172,6 @@ extractEntry val =
            _ -> EntryFacts "" [] [] legacy
     _ -> EntryFacts "" [] [] False
 
--- | Does this entry use the legacy payload shape (no @content@, no
--- @messages@)? Those predate the current encoding; the renderer reports that
--- honestly rather than claiming the session is empty.
 isLegacyPayload :: Value -> Bool
 isLegacyPayload val = case val of
   Object o -> case KeyMap.lookup (Key.fromText "payload") o of
@@ -252,8 +181,6 @@ isLegacyPayload val = case val of
     _ -> False
   _ -> False
 
--- | The response text: @text@ blocks joined with a blank line. Deliberately
--- not @extractEntryText@'s 'T.concat', which runs paragraphs together.
 textOf :: Value -> Text
 textOf payload = case blockArray payload of
   Just blocks -> T.intercalate "\n\n"
@@ -261,7 +188,6 @@ textOf payload = case blockArray payload of
         , Just t <- [strField "text" =<< asObject b] ]
   Nothing -> ""
 
--- | The @tool_use@ calls in a response, shape-gated.
 toolsOf :: Value -> [ToolName]
 toolsOf payload = case blockArray payload of
   Just blocks ->
@@ -274,8 +200,6 @@ toolsOf payload = case blockArray payload of
     ]
   Nothing -> []
 
--- | The @(tool_use_id, is_error)@ pairs a request entry carries. This is the
--- only thing read from tool-result blocks — never their content.
 resultsOf :: Value -> [(Text, Bool)]
 resultsOf payload =
   case KeyMap.lookup (Key.fromText "messages") =<< asObject payload of
@@ -315,32 +239,19 @@ boolField k o = case KeyMap.lookup (Key.fromText k) o of
   Just (Bool b) -> Just b
   _ -> Nothing
 
--- ---------------------------------------------------------------------------
--- Items
--- ---------------------------------------------------------------------------
-
--- | Whether a tool call succeeded. Tri-state because a 'Bool' cannot express
--- "no result in the window": a tool-only response must still name what ran
--- (DoD 2 wants the opcode), and rendering an unfinished call bare would
--- silently assert success.
 data ToolState = LtsOk | LtsFailed | LtsUnfinished
   deriving stock (Eq, Show)
 
 data ToolOutcome = ToolOutcome
-  { lsaName  :: Maybe Text   -- ^ 'safeOpLabel' result; 'Nothing' ⇒ unknown opcode
+  { lsaName  :: Maybe Text
   , lsaState :: !ToolState
-  } deriving stock (Eq)      -- no Show, as a rule for content-bearing types
+  } deriving stock (Eq)
 
 data AssistantItem
   = LriText Text
   | LriToolOnly ToolOutcome
   deriving stock (Eq)
 
--- | Pair responses with their text or their tool calls, chronologically,
--- resolving each tool's pass/fail by joining on @tool_use_id@.
---
--- The join needs both halves: @tool_use@ ids live in responses, their results
--- in requests. A @tool_use@ with no matching result is 'LtsUnfinished'.
 assistantItems :: [Value] -> [AssistantItem]
 assistantItems entries = mapMaybe toItem facts
   where
@@ -358,42 +269,32 @@ assistantItems entries = mapMaybe toItem facts
       Just False -> LtsOk
       Nothing    -> LtsUnfinished
 
--- ---------------------------------------------------------------------------
--- Views
--- ---------------------------------------------------------------------------
-
 data TabHeading = TabHeading
   { lthIndex :: TabIndex
-  , lthTitle :: Maybe Text   -- ^ may be a user snippet; never logged
-  } deriving stock (Eq)      -- no Show: lthTitle is content
+  , lthTitle :: Maybe Text
+  } deriving stock (Eq)
 
 data PendingQuestion = PendingQuestion
   { lqText    :: Text
   , lqOptions :: [QuestionOption]
-  } deriving stock (Eq)      -- no Show: holds question text
+  } deriving stock (Eq)
 
 data LastView
   = LastMessages TabHeading [AssistantItem]
   | LastQuestion TabHeading PendingQuestion
   | LastWorking  TabHeading (Maybe ToolOutcome)
   | LastEmpty    TabHeading
-  deriving stock (Eq)        -- no Show, as a rule for content-bearing types
+  deriving stock (Eq)
 
 data ResolveInput = ResolveInput
   { lriHeading   :: TabHeading
   , lriItems     :: [AssistantItem]
   , lriThinking  :: Bool
   , lriQuestion  :: Maybe PendingQuestion
-  , lriCount     :: Int        -- ^ requested n, already clamped 1..5
+  , lriCount     :: Int
   , lriLegacy    :: Bool
-  } deriving stock (Eq)        -- no Show: holds AssistantItem/PendingQuestion
+  } deriving stock (Eq)
 
--- | Pick the one view that describes this tab right now.
---
--- Precedence, and why: a pending question is the most actionable state and a
--- blocked turn is *also* thinking, so it must win or it is unreachable;
--- thinking beats messages so a busy tab never implies it finished; anything
--- else with items is 'LastMessages'; otherwise 'LastEmpty'. Pure.
 resolveLast :: ResolveInput -> LastView
 resolveLast ri
   | Just q <- lriQuestion ri = LastQuestion (lriHeading ri) q
@@ -404,19 +305,14 @@ resolveLast ri
       LastMessages (lriHeading ri) (takeLast (lriCount ri) (lriItems ri))
   | otherwise = LastEmpty (lriHeading ri)
   where
-    -- The newest *completed* tool, so "last completed" is never a lie.
     lastCompleted items =
       case [ o | LriToolOnly o <- items, lsaState o /= LtsUnfinished ] of
         [] -> Nothing
         os -> Just (last os)
 
--- | The newest @n@ items, in chronological order.
 takeLast :: Int -> [AssistantItem] -> [AssistantItem]
 takeLast n xs = drop (max 0 (length xs - n)) xs
 
--- | A stable tag for a view, for tests and callers that branch without
--- rendering. The view types carry no 'Show', so this is how structure is
--- asserted.
 viewTag :: LastView -> Text
 viewTag v = case v of
   LastMessages {} -> "messages"
@@ -424,7 +320,6 @@ viewTag v = case v of
   LastWorking {}  -> "working"
   LastEmpty {}    -> "empty"
 
--- | The tool lines a view contains, in order.
 renderedTools :: LastView -> [Text]
 renderedTools v = case v of
   LastMessages _ items -> [ toolLine o | LriToolOnly o <- items ]
@@ -433,20 +328,11 @@ renderedTools v = case v of
   LastQuestion {} -> []
   LastEmpty {} -> []
 
--- | The tool line for the newest tool in a turn, or 'Nothing' when the turn
--- ran no tool. Used by the watch notification, so a bodyless notification
--- names what ran instead of being empty.
---
--- Deliberately the same 3-state rendering as 'renderedTools', so a tool reads
--- identically wherever it appears.
 mostRecentToolLine :: [AssistantItem] -> Maybe Text
 mostRecentToolLine items = case [ o | LriToolOnly o <- items ] of
   [] -> Nothing
   os -> Just (toolLine (last os))
 
--- | One tool line. 'LtsUnfinished' is rendered distinctly from 'LtsOk',
--- because it means "no result in the window" — i.e. unknown — and a bare name
--- would assert success.
 toolLine :: ToolOutcome -> Text
 toolLine o =
   opEmoji nameText <> " " <> nameText <> suffix
@@ -457,14 +343,6 @@ toolLine o =
       LtsFailed     -> " (failed)"
       LtsUnfinished -> " (no result)"
 
--- ---------------------------------------------------------------------------
--- Rendering
--- ---------------------------------------------------------------------------
-
--- | Render a view to the exact bytes the channel sends.
---
--- One contract: a heading ends with @:@ iff a body follows, and the body
--- begins after exactly one blank line. A heading with no body ends with @.@.
 renderLast :: LastView -> Text
 renderLast view = case view of
   LastEmpty h -> heading h <> " \8212 no messages yet."
@@ -487,7 +365,6 @@ renderLast view = case view of
       | T.null desc = T.pack (show n) <> ") " <> lbl
       | otherwise   = T.pack (show n) <> ") " <> lbl <> " \8212 " <> desc
 
--- | @📔 Tab b (title)@ — the title is omitted when empty.
 heading :: TabHeading -> Text
 heading h =
   "\128212 Tab " <> tabIndexToText (lthIndex h) <> titlePart
@@ -500,22 +377,14 @@ countLabel :: Int -> Text
 countLabel 1 = "last message"
 countLabel n = "last " <> T.pack (show n) <> " messages"
 
--- | Items, each attributed with the tab char when there is more than one
--- (a chunk boundary then lands inside or between attributed items).
 renderItems :: TabIndex -> [AssistantItem] -> Text
 renderItems idx items = T.intercalate "\n\n" (map renderItem items)
   where
-    -- More than one item ⇒ each is attributed, so a chunk boundary that falls
-    -- between items still tells the reader which tab the text came from.
     prefix = if length items > 1 then tabIndexToText idx <> ": " else ""
     renderItem item = prefix <> case item of
       LriText t -> t
       LriToolOnly o -> toolLine o <> " \8212 no reply text."
 
--- | The "for more" hint, for a text-free block whose window was saturated (so
--- more may exist). Without the saturation gate the hint repeats forever, which
--- is the dead end it exists to avoid. It names the actual tab char, and never
--- re-offers the same count.
 hintFor :: TabIndex -> Int -> [AssistantItem] -> Text
 hintFor idx n items
   | any isText items = ""
@@ -525,21 +394,11 @@ hintFor idx n items
     isText (LriText _) = True
     isText _ = False
 
--- | Quote model-authored text so it cannot be mistaken for harness output.
---
--- Every non-blank line gets @"> "@; a blank line becomes a bare @">"@ (no
--- trailing space). Line separators other than @\n@ are normalised first,
--- because @\r@, U+0085, U+2028 and U+2029 render as line breaks but would
--- otherwise slip past 'T.lines' and escape the quote.
 quoteBody :: Text -> Text
 quoteBody t =
   T.intercalate "\n"
     [ if T.null l then ">" else "> " <> l | l <- T.lines (normalizeNewlines t) ]
 
--- | Fold the line separators that clients render as breaks into @\n@.
---
--- @\r\n@ collapses to a single newline first, so a CRLF does not become two
--- blank lines. The remaining separators are handled per character.
 normalizeNewlines :: Text -> Text
 normalizeNewlines = T.map other . T.replace "\r\n" "\n"
   where
@@ -549,8 +408,6 @@ normalizeNewlines = T.map other . T.replace "\r\n" "\n"
     other '\x2029' = '\n'
     other c = c
 
--- | The answer footer. Both ask kinds get the same one, because a gate ask and
--- an open-ended ask are indistinguishable on the wire (both carry no options).
 answerFooter :: TabIndex -> PendingQuestion -> Text
 answerFooter idx q = case lqOptions q of
   [] -> "Answer with /" <> c <> " <your answer>."

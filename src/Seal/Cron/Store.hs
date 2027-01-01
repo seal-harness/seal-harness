@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The cron store backend. Disk is canonical: jobs live as JSON files
--- under @config\/cron\/jobs\/\<id\>.json@ and run history as append-only
--- JSONL at @config\/cron\/runs\/\<id\>.jsonl@ (rotated to last 100).
 module Seal.Cron.Store
   ( CronStore (..)
   , fileCronStore
@@ -38,27 +35,11 @@ data CronStore = CronStore
   , csList      :: Bool -> IO [CronJob]
   , csSave      :: CronJob -> IO ()
   , csModify    :: CronJobId -> (CronJob -> CronJob) -> IO (Maybe CronJob)
-    -- ^ Change a job as it is stored now: read and write under 'csLock', so
-    -- a change Seal makes (after a run) can't overwrite an edit saved while
-    -- the run was in progress. A job that no longer exists is left absent.
-    -- Returns the job as it was found, before the change.
   , csDelete    :: CronJobId -> IO ()
   , csRecordRun :: CronJobId -> CronRun -> IO ()
   , csListRuns  :: CronJobId -> Int -> IO [CronRun]
   , csUpdateRun :: CronJobId -> (CronRun -> CronRun) -> IO ()
-    -- ^ Apply a pure transformation to every run row of a job. Keyed on the job,
-    -- not the session: a row exists from the moment a fire starts (before it
-    -- has a session id), and reconciliation must repair a whole history, not
-    -- just its newest row. Both callers pass a terminal-respecting
-    -- transformation, so mapping all rows is idempotent. A job with no runs is
-    -- a no-op.
   , csLock      :: MVar ()
-    -- ^ Serializes every mutation. The file backend does whole-file
-    -- read-modify-write on both jobs (one file) and runs (one JSONL), so two
-    -- writers (the scheduler tick and a turn-completion callback) would
-    -- otherwise lose updates — and a lost update is exactly what re-wedges a
-    -- job. 'seal serve' is single-process per SEAL_HOME, so an in-process lock
-    -- is sufficient.
   }
 
 fileCronStore :: FilePath -> ConfigRepo -> IO CronStore
@@ -144,12 +125,6 @@ recordRun runsDir repo jid run = do
   _ <- gitCommitAll repo rel ("seal: CRON run record " <> cronJobIdText jid)
   pure ()
 
--- | Apply a transformation to every run row of a job (order preserved, 100-run
--- cap preserved). Both callers pass a transformation that respects terminal
--- rows, so mapping the whole history is idempotent and is what lets startup
--- reconciliation repair every row a previous process wedged — not just the
--- newest. When nothing changes the file is not rewritten and no commit is made,
--- so the common case costs one read.
 updateRunFile :: FilePath -> ConfigRepo -> CronJobId -> (CronRun -> CronRun) -> IO ()
 updateRunFile runsDir repo jid f = do
   let path = runFilePath runsDir jid

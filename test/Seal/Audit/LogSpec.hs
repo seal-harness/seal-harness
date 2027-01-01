@@ -15,8 +15,6 @@ import Seal.Audit.Log
 import Seal.Audit.Predicate
 import Seal.Core.Types (OpName (..), SessionId, mkSessionId)
 
--- | Helper: construct a valid SessionId from a string, assuming it's valid
--- (all test inputs are known-valid).
 sid :: Text -> SessionId
 sid s = case mkSessionId s of
   Right x  -> x
@@ -157,24 +155,13 @@ spec = do
           withAuditLogger sink $ \logger ->
             auditWrite logger t (Just s) (OpName "SKILL_MANAGE") (Just "write")
                        "my-skill" (Just "a1b2c3d")
-          -- The sink writes to the month of the write, not of the event,
-          -- so the one file in this fresh directory is whatever month it is.
           files <- listDirectory dir
           let auditFiles = [f' | f' <- files, "audit-" `isPrefixOf` f', ".log" `isSuffixOf` f']
-          -- The monthly file is named from the wall clock inside
-          -- writeLineToFile, NOT from the timestamp the caller passes to
-          -- auditWrite. Asserting a hardcoded month here made the test pass
-          -- only while the calendar really was that month, and fail the day
-          -- the clock rolled over. Assert the file *shape* instead; the
-          -- exact month format is pinned by the auditFileName tests above.
           case auditFiles of
             [f] -> do
               f `shouldSatisfy` ("audit-" `isInfixOf`)
               f `shouldSatisfy` (".log" `isInfixOf`)
               content <- readFile (dir </> f)
-              -- The line records the *caller's* timestamp, not the wall
-              -- clock — the distinction the hardcoded-month assertion used
-              -- to blur.
               content `shouldSatisfy` ("2026-11-15T12:30:15.000Z" `isInfixOf`)
               content `shouldSatisfy` ("op=SKILL_MANAGE" `isInfixOf`)
               content `shouldSatisfy` ("action=write" `isInfixOf`)

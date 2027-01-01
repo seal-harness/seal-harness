@@ -38,9 +38,6 @@ import Seal.Tabs (insertTabH, snapshotTabs)
 import Seal.Tabs.Types (Tab (..), TabList (..), TabRef (BoundSession), tabCount)
 import Seal.Gateway.ApiFixtures
 
--- | Specs that read better as named values than as inline blocks: saved
--- settings announcing themselves, stale-version saves, the tools list, and
--- the session mark endpoint.
 spec :: Spec
 spec = do
   changedSpec
@@ -242,8 +239,6 @@ staleSaveSpec = describe "stale saves" $ do
         st `shouldBe` 200
         fmap cjPrompt <$> csRead store cid `shouldReturn` Just "mine"
 
--- | The tools an agent can be given: the names the model is offered, from
--- the registry every session builds.
 toolsSpec :: Spec
 toolsSpec = describe "the tools list" $ do
   it "is listed among the server's features as tools" $
@@ -281,14 +276,7 @@ toolsSpec = describe "the tools list" $ do
           (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
           (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True Nothing
         offered = [ n | ToolDefinition (OpName n) _ _ <- registryToolDefs registry ]
-    -- HARNESS_START only opens a bare tmux window (it never launches the
-    -- tool it is asked for), HARNESS_LIST can only show what HARNESS_START
-    -- inserted, and HARNESS_STOP kills a fixed window. So every session of
-    -- every user paid the catalog tokens for three tools that could not do
-    -- the job. They stay REGISTERED (a transcript naming one still
-    -- replays), they are just no longer advertised.
     offered `shouldNotContain` ["HARNESS_LIST", "HARNESS_START", "HARNESS_STOP"]
-    -- Not a blanket removal: the neighbour in the same list stays.
     offered `shouldContain` ["WEB_SEARCH"]
 
   it "still dispatches a harness opcode a transcript names, though it is not advertised" $ do
@@ -297,8 +285,6 @@ toolsSpec = describe "the tools list" $ do
         registry = buildSessionRegistry (unused "vault") (unused "paths") (unused "clone") (unused "backends")
           (unused "workspace") [] (unused "session") 0 Policy.Full Nothing (unused "start wiring")
           (unused "handoff") (SessionSendDeps { ssdSend = Nothing }) (unused "harness registry") (unused "tmux") Nothing (unused "caps") True Nothing
-    -- Hiding is not unregistering: 'hideOpcodes' leaves the dispatch map
-    -- intact, so an old transcript that called HARNESS_LIST still replays.
     isJust (lookupOp registry (OpName "HARNESS_LIST")) `shouldBe` True
 
 markSpec :: Spec
@@ -334,11 +320,8 @@ markSpec = describe "PUT /api/sessions/:id/mark" $ do
           (A.encode (A.object [ "mark" .= word ]))
         st `shouldBe` 200
         tl <- snapshotTabs (adTabsHandle deps)
-        -- Only this session's tab went; the other one is untouched.
         map tRef (tlTabs tl) `shouldBe` [BoundSession other]
 
-  -- Deliberate API totality with no requirement and no caller: it is named so
-  -- it is not mistaken for symmetry with /archived (design §5.3).
   it "accepts mark:active, removes the file, and creates no tab" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
@@ -382,9 +365,7 @@ markSpec = describe "PUT /api/sessions/:id/mark" $ do
         forM_ badBodies $ \(why, body) -> do
           (st, resp) <- runAppBody app =<< testPut ["api", "sessions", sidTxt, "mark"] body
           st `shouldBe` 400
-          -- The fixed 400 text never echoes the caller-supplied id.
           (why, noId (BL.toStrict resp) sidTxt) `shouldBe` (why :: T.Text, True)
-        -- The mark was never written by any of the refused requests.
         doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
 
     it "is 400 for a malformed session id, and the body does not echo it" $
@@ -397,8 +378,6 @@ markSpec = describe "PUT /api/sessions/:id/mark" $ do
         st `shouldBe` 400
         BL.toStrict resp `shouldSatisfy` not . BS.isInfixOf (TE.encodeUtf8 "not an id")
 
-  -- The mark does not read or write session.json, so a corrupt one cannot
-  -- block a mark change (contrast PUT …/description).
   it "succeeds for a corrupt session.json, and the list still skips that session" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }

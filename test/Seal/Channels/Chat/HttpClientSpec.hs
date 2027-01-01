@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.HttpClient' — the pure parsing functions.
--- Network-dependent tests (real HTTP requests) are guarded with
--- 'pendingWith' — they require a running gateway server.
 module Seal.Channels.Chat.HttpClientSpec (spec) where
 
 import Data.Aeson ((.=))
@@ -106,8 +103,6 @@ spec = do
       parseJsonBody "not json" `shouldBe` Left "failed to parse JSON"
 
   describe "answerBodyJson" $ do
-    -- The server's parseAnswerBody rejects a body carrying BOTH answer and
-    -- scope ("ambiguous"), so the request must send exactly one field.
     it "carries only the answer field" $
       answerBodyJson "green" `shouldBe` A.object ["answer" .= ("green" :: Text)]
 
@@ -124,7 +119,6 @@ spec = do
       tjKind tab `shouldBe` "session:ai"
       tjLabel tab `shouldBe` Just "my tab"
 
-  -- ── /new wire shapes (WU-7) ────────────────────────────────────────────
   describe "rebindBody" $ do
     it "sends every present override and omits absent ones (never null)" $
       rebindBody (Just "anthropic") (Just "claude") (Just "telegram") (Just "tokyo")
@@ -230,7 +224,6 @@ spec = do
       parseErrorBody 500 (A.encode (A.object ["error" .= ("" :: Text)]))
         `shouldBe` "HTTP 500"
 
--- | A Telegram 'MessageSource' for the send-body tests.
 sampleSource :: Maybe Text -> MessageSource
 sampleSource mUid =
   case mkConversationId "tg:12345" of

@@ -148,11 +148,6 @@ spec = describe "Seal.Config.Security" $ do
         Right cfg <- loadSecurityConfig path
         scUntrustedExec cfg `shouldBe` Just (UntrustedExecFileConfig False False)
 
-    -- Design 2.3's decode rule, and the guard against T-MIG-5's silent
-    -- downgrade: a section that is PRESENT but carries no allow_localhost is a
-    -- decode error, not a default. Without this, a failed migration from the
-    -- old mode="remote" shape leaves exactly this document behind and the next
-    -- boot resolves it to allow_localhost = true.
     it "present section without allow_localhost is a decode error" $
       withSystemTempDirectory "seal-sec-test" $ \dir -> do
         let path = dir </> "security.toml"
@@ -177,9 +172,6 @@ spec = describe "Seal.Config.Security" $ do
           Right _ -> expectationFailure
             "an empty [untrusted_execution] section decoded successfully"
 
-    -- The setup wizard's one-time record. An operator's hand-written section
-    -- predates the key, so its absence must decode as "not recorded" — never
-    -- as a decode failure, which would refuse boot.
     it "an old section without the marker decodes as not recorded" $
       withSystemTempDirectory "seal-sec-test" $ \dir -> do
         let path = dir </> "security.toml"
@@ -236,12 +228,6 @@ spec = describe "Seal.Config.Security" $ do
           Left err -> expectationFailure ("reload failed: " <> T.unpack err)
           Right back -> scUntrustedExec back `shouldBe` scUntrustedExec cfg
 
-  -- Design §10. The pre-split layout put credentials inside security.toml.
-  -- Once the store moves out, a write that rewrites security.toml without
-  -- noticing would drop every credential — silently, on a document whose next
-  -- boot then reads as unconfigured. Detection has to decode, not grep: the
-  -- same document has a second spelling (dotted keys under [access_control])
-  -- that a substring scan for "[access_control.credentials." misses entirely.
   describe "hasLegacyLayout" $ do
     it "detects the [access_control.credentials.<id>] header spelling" $
       hasLegacyLayout headerSpellingFixture `shouldBe` True
@@ -262,10 +248,6 @@ spec = describe "Seal.Config.Security" $ do
     it "is false for an unparseable file (that is a different refusal)" $
       hasLegacyLayout "[access_control.credentials.AA\npublic_key = " `shouldBe` False
 
-  -- Design §10. The refusal lives in saveSecurityConfig, the one function every
-  -- writer funnels through, so no current or future caller can forget it. It
-  -- reads the file as it is on disk: the caller has already decoded the
-  -- document, and decoding is precisely what loses a legacy table.
   describe "saveSecurityConfig WriteMode" $ do
     it "PreserveCredentials refuses a legacy credential table, leaving the bytes alone" $
       withSystemTempDirectory "seal-sec-test" $ \dir -> do
@@ -301,10 +283,6 @@ spec = describe "Seal.Config.Security" $ do
           `shouldReturn` Right ()
         loadSecurityConfig path `shouldReturn` Right defaultSecurityConfig
 
-  -- The rewrite path is load -> modify -> encode, and the codec only knows the
-  -- fields it declares. Anything else in the document survives only because the
-  -- encoder re-emits what the decoder kept, so "did the round trip keep it?" is
-  -- asked of the document, not of a hand-written field list.
   describe "rewrite collateral damage" $ do
     it "preserves every value-bearing path across a write (explicit tables)" $
       withSystemTempDirectory "seal-sec-test" $ \dir ->
@@ -319,14 +297,12 @@ spec = describe "Seal.Config.Security" $ do
         let path = dir </> "security.toml"
         TIO.writeFile path explicitTablesFixture
         pathsBefore <- valuePaths path
-        -- Simulate the codec losing a section outright.
         TIO.writeFile path "vault_recipient = \"age1abc\"\n"
         pathsAfter <- valuePaths path
         (pathsBefore == pathsAfter) `shouldBe` False
 
   describe "untrustedExecConfigFromSecurity" $ do
 
-    -- The two-absence rule, from the resolver's side.
     it "an absent section resolves to allow_localhost = true (today's behaviour)" $
       untrustedExecConfigFromSecurity defaultSecurityConfig
         `shouldBe` UntrustedExecConfig True
@@ -346,11 +322,6 @@ spec = describe "Seal.Config.Security" $ do
         allowLocalhostFromSecurity sc
           == uecAllowLocalhost (untrustedExecConfigFromSecurity sc)
 
-  -- Plan WU1 tests 26–28. The plan names 'updateSecurityConfigEither'; the
-  -- implementation keeps the base branch's "two narrow writers" guarantee by
-  -- adding 'updateVaultKeySection' (whose callback cannot name
-  -- access_control/untrusted_execution) instead of a general writer. The
-  -- assertions are otherwise the ones the plan specifies.
   describe "openUniqueTemp" $ do
     it "returns distinct 0600 temp files in the destination directory" $
       withSystemTempDirectory "seal-sec-test" $ \dir -> do
@@ -405,7 +376,6 @@ spec = describe "Seal.Config.Security" $ do
         let path = dir </> "security.toml"
         TIO.writeFile path "vault_key_type = \"x25519\"\n"
         _ <- updateAllowLocalhostSection path (\_ -> Right True)
-        -- The second callback decides from what is on disk: the marker is set.
         result <- updateAllowLocalhostSection path $ \cfg ->
           case scUntrustedExec cfg of
             Just u | uefcLocalExecutionRecorded u -> Left LocalExecutionRecorded
@@ -421,8 +391,6 @@ spec = describe "Seal.Config.Security" $ do
         result <- updateVaultKeySection path
           (\_ -> Left ("already recorded" :: Text) :: Either Text VaultKeyFields)
         result `shouldBe` Right (Left "already recorded")
-        -- The rejection is a compare-and-swap miss, not a crash: the file is
-        -- byte-identical and no temp file is left behind.
         TIO.readFile path `shouldReturn` "vault_recipient = \"age1already\"\n"
         doesFileExist (path <> ".tmp") `shouldReturn` False
 
@@ -510,7 +478,6 @@ spec = describe "Seal.Config.Security" $ do
         loaded <- loadSecurityConfig path
         fmap scGateway loaded `shouldBe` Right (Just partial)
 
--- | Generator for arbitrary SecurityConfig values (for the QuickCheck property).
 genSecurityConfig :: Gen SecurityConfig
 genSecurityConfig = do
   uefc <- oneof
@@ -528,7 +495,6 @@ genSecurityConfig = do
     , scGateway        = Nothing
     }
 
--- | One legacy credential, in the shape the pre-split file used.
 legacyCredentialLines :: Text -> [Text]
 legacyCredentialLines prefix =
   [ prefix <> "public_key = \"" <> T.replicate 86 "A" <> "\""
@@ -546,8 +512,6 @@ headerSpellingFixture = T.unlines
   ([ "[access_control.credentials." <> legacyCredentialId <> "]" ]
     <> legacyCredentialLines "")
 
--- | The same document written with dotted keys under @[access_control]@: no
--- @[access_control.credentials.@ substring appears anywhere in it.
 dottedKeyFixture :: Text
 dottedKeyFixture = T.unlines
   ( [ "[access_control]"
@@ -555,14 +519,10 @@ dottedKeyFixture = T.unlines
     ]
     <> legacyCredentialLines ("credentials." <> legacyCredentialId <> ".") )
 
--- | The refusal must name the command that fixes it, or the operator is told
--- "no" with no way forward.
 mentionsMigrate :: Either Text () -> Bool
 mentionsMigrate (Left msg) = "migrate-credentials" `T.isInfixOf` msg
 mentionsMigrate (Right ()) = False
 
--- | Both codec-owned sections, spelled with explicit table headers. Nothing
--- here is a credential, so a write is allowed and must be lossless.
 explicitTablesFixture :: Text
 explicitTablesFixture = T.unlines
   [ "[untrusted_execution]"
@@ -586,7 +546,6 @@ dottedTablesFixture = T.unlines
   , "origin = \"https://seal.example.com\""
   ]
 
--- | The document's data, as a set of value-bearing key paths.
 valuePaths :: FilePath -> IO (Set.Set [Text])
 valuePaths path = do
   raw <- TIO.readFile path
@@ -594,8 +553,6 @@ valuePaths path = do
     Left err -> error ("fixture must parse: " <> T.unpack (Toml.unTomlParseError err))
     Right toml -> Set.fromList (map (map Toml.unPiece) (tomlKeyPaths toml))
 
--- | Load @fixture@ into @dir@, rewrite it through the production path, and
--- assert the document still carries exactly the same data.
 assertPreserved :: FilePath -> Text -> Expectation
 assertPreserved dir fixture = do
   let path = dir </> "security.toml"

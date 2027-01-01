@@ -19,8 +19,6 @@ import Seal.Transcript.Entries
 import Seal.Transcript.InFlight
 import Seal.Transcript.TurnFailure
 
--- | A session directory whose transcript holds one user message, like a turn
--- that stored the person's message and then died.
 seedAskedSession :: FilePath -> IO ()
 seedAskedSession dir = do
   createDirectoryIfMissing True dir
@@ -41,7 +39,6 @@ failureOf e = case fromJSON <$> Map.lookup "failure" (erMeta e) of
   Just (Success f) -> Just f
   _ -> Nothing
 
--- | Like 'seedAskedSession', with the agent's reply asking the person something.
 seedQuestion :: FilePath -> IO ()
 seedQuestion dir = do
   seedAskedSession dir
@@ -86,7 +83,6 @@ spec = describe "Seal.Transcript.InFlight" $ do
         tfCause <$> failureOf failureEntry `shouldBe` Just CauseInterrupted
         tfHeadline <$> failureOf failureEntry `shouldBe` Just "the turn was cut off when Seal stopped"
         doesFileExist (turnInFlightPath dir) `shouldReturn` False
-        -- The model is told on the next turn: one conversation line after the message.
         conv <- withIndexedTranscript dir itwReadConversation
         length conv `shouldBe` 2
 
@@ -106,7 +102,6 @@ spec = describe "Seal.Transcript.InFlight" $ do
         seedAskedSession dir
         writeFile (turnInFlightPath dir) "entry-abc"
         _ <- repairInterruptedTurns root
-        -- As if the process died after the entry and before the mark went.
         writeFile (turnInFlightPath dir) "entry-abc"
         _ <- repairInterruptedTurns root
         length <$> entriesOf dir `shouldReturn` 2

@@ -1,21 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Passkey access control for the HTTP gateway: the runtime handle, the
--- request gate, and the @\/api\/auth\/*@ endpoints.
---
--- The shape is deliberately narrow:
---
--- * 'newAccessControlHandle' resolves the boot configuration once
---   ('Seal.Security.AccessControl.resolveAccessControl') and mints the
---   per-boot tokens;
--- * 'accessControlAuthorize' is the single decision function, used by the HTTP
---   middleware and by the WebSocket handshake, so the two cannot disagree;
--- * 'accessControlMiddleware' is **default-deny**: only the paths named in the
---   unauthenticated allowlist are reachable without a session, so a future
---   @\/api\/*@ route is protected the moment it is added.
---
--- Nothing here can reach the vault or @untrusted_execution@ settings: the only
--- writer is 'Seal.Config.Security.updateAccessControlSection', whose callback
--- type cannot express them.
 module Seal.Gateway.AccessControl
   ( AccessControlHandle
   , NewAccess (..)
@@ -89,39 +72,22 @@ import Seal.Security.WebAuthn
 import Seal.Security.WebAuthn.Types
   ( AccessMode (..), Credential (..), accessModeText )
 
--- ---------------------------------------------------------------------------
--- Runtime state
--- ---------------------------------------------------------------------------
-
--- | Which ceremony a challenge was issued for. A challenge cannot be redeemed
--- by a different one, which is what stops a login challenge being used to
--- register (or a step-up being used to log in).
 data ChallengeKind
   = ChallengeCreate
   | ChallengeGet
   | ChallengeStepUp
-    -- ^ @enroll/options@: prove an existing credential before adding another.
-    -- Bound to the session that asked for it.
   deriving stock (Eq, Show)
 
--- | A challenge issued for an in-flight ceremony. Removed on the first verify
--- attempt (consume-on-attempt), never reusable.
 data Challenge = Challenge
   { chIssuedAt :: !UTCTime
   , chKind     :: !ChallengeKind
   , chSession  :: !(Maybe Text)
-    -- ^ The session key a 'ChallengeStepUp' belongs to; 'Nothing' otherwise.
   } deriving stock (Eq, Show)
 
--- | One authenticated browser session.
 data Session = Session
   { sesIdleExpiry :: !UTCTime
-    -- ^ Sliding, refreshed on every authenticated request.
   , sesCreatedAt  :: !UTCTime
-    -- ^ Fixed absolute cap, so a continuously used stolen cookie still dies.
   , sesCredential :: !Text
-    -- ^ The passkey this browser signed in (or registered) with. Removing that
-    -- passkey ends the session.
   }
 
 data AccessControlState = AccessControlState
@@ -130,9 +96,6 @@ data AccessControlState = AccessControlState
   , acsChallenges        :: !(Map Text Challenge)
   , acsSessions          :: !(Map Text Session)
   , acsSessionGrants     :: !(Map Text Grant)
-    -- ^ Assertion grants, keyed by the session that earned them. Only the digest
-    -- is stored, and only for the session that presented the step-up: a cookie
-    -- alone can never redeem one (design §7.2, B-1).
   , acsSetupCode         :: !(Maybe Text)
   , acsSetupHash         :: !(Maybe Text)
   , acsServiceToken      :: !Text
@@ -145,64 +108,43 @@ data AccessControlState = AccessControlState
   , acsRetryAfter        :: !UTCTime
   }
 
--- | The handle. Opaque: mutations go through this module.
 data AccessControlHandle = AccessControlHandle
   { achState :: MVar AccessControlState
   , achPaths :: SealPaths
   , achAudit :: Audit.AuditGate
-    -- ^ Aggregation state for refusal events. Per-handle so a restart starts
-    -- with a clean table; the log itself is path-based and shared with the CLI.
   }
 
--- | What a fresh handle hands back for the boot banner.
 data NewAccess = NewAccess
   { naHandle       :: AccessControlHandle
   , naToken        :: Maybe Text
-    -- ^ The plaintext enrollment token minted by /this/ boot, when boot minted
-    -- one. Never the digest — the digest is in the grant file.
   , naServiceToken :: Text
   , naOrigin       :: Maybe Text
   , naGrant        :: Maybe GrantBanner
-    -- ^ The grant outstanding after boot, whether freshly minted or preserved.
   }
 
--- | What the banner says about the outstanding grant, without the secret.
 data GrantBanner = GrantBanner
   { gbSource    :: !GrantSource
   , gbRemaining :: !NominalDiffTime
   , gbFresh     :: !Bool
-    -- ^ 'True' when this boot minted it (so the token is 'naToken').
   } deriving stock (Eq, Show)
 
--- | The gate's verdict.
 data AuthDecision
   = AuthAllow
   | AuthUnauthorized
-    -- ^ @passkey@ mode and no valid session: 401.
   | AuthSetupRequired
-    -- ^ @unconfigured@: 403, only the setup screen is served.
   | AuthPersonOnly
     -- ^ A person-only path called with the per-run service token: 403. The
     -- token authenticates the app's own background callers; it must not make a
     -- bootstrap decision that is the operator's alone.
   deriving stock (Eq, Show)
 
--- | Who sent a request, as far as how it was authenticated shows. Nothing
--- the request says about itself (a body field, a header other than the
--- credential) can change it.
 data RequestCaller
   = CallerSignedIn
-    -- ^ A browser session cookie earned by signing in with a passkey.
   | CallerLocalOpen
-    -- ^ Access control is off, so the local app needs no sign-in.
   | CallerService
-    -- ^ Seal's own per-boot service token: chat channels and other
-    -- in-process callers, never a person.
   | CallerUnknown
-    -- ^ None of these.
   deriving stock (Eq, Show)
 
--- | Is the caller a person at a browser?
 callerIsPerson :: RequestCaller -> Bool
 callerIsPerson = \case
   CallerSignedIn -> True
@@ -210,16 +152,11 @@ callerIsPerson = \case
   CallerService -> False
   CallerUnknown -> False
 
--- Constants ------------------------------------------------------------------
-
 challengeTtlSeconds, sessionIdleSeconds, sessionAbsoluteSeconds :: Int
 challengeTtlSeconds    = 120
 sessionIdleSeconds     = 24 * 60 * 60
 sessionAbsoluteSeconds = 7 * 24 * 60 * 60
 
--- | Challenge issuance: burst of 20, refilled at 5 per second. At 5\//s a
--- sustained flood can keep at most 600 alive (5 x 120 s), under the map cap, so
--- it can never evict an operator's in-flight challenge.
 maxChallenges :: Int
 maxChallenges = 1024
 
@@ -232,25 +169,6 @@ challengeRefillPerSecond = 5
 maxAuthBody :: Int
 maxAuthBody = 64 * 1024
 
--- ---------------------------------------------------------------------------
--- Construction
--- ---------------------------------------------------------------------------
-
--- | Build the handle from an already-decided 'BootPlan'.
---
--- The plan is the whole input on purpose: the handle never reads
--- @security.toml@ or @credentials.toml@ again, so editing either file under a
--- running gateway cannot change what it trusts. Minting follows
--- 'bpMintGrant' — nothing is minted when a usable credential exists, because
--- there is already an authority the operator can present.
---
--- While nothing is enrolled, a live grant is *replaced* rather than preserved.
--- Only the digest is ever stored, so a token that was printed and then scrolled
--- past is unrecoverable, and there is no credential whose assertion could
--- authorize a new one: a restart that kept the old grant left the operator with
--- a gateway they could not enroll into (issue #417). Once any credential is
--- enrolled the grant is preserved as before — a token the operator minted must
--- not be invalidated by a restart.
 newAccessControlHandle :: SealPaths -> BootPlan -> IO NewAccess
 newAccessControlHandle paths plan = do
   serviceToken <- generateToken 32
@@ -258,15 +176,7 @@ newAccessControlHandle paths plan = do
   let creds = bpCreds plan
       mOrigin = bpOrigin plan
       mRpId = bpRpId plan
-      -- Nothing enrolled: no registered key can sign in here and no code is
-      -- recoverable, so boot is the only thing that can hand the operator one.
       nothingEnrolled = Map.null creds
-  -- Boot never clobbers an outstanding grant while a credential is enrolled
-  -- (design §7.3, §16.9): the CLI mints while the daemon runs, so a restart
-  -- that minted unconditionally would invalidate a token the operator is
-  -- holding. With nothing enrolled there is nothing to preserve — see
-  -- 'newAccessControlHandle'. Minting is skipped entirely when a usable
-  -- credential exists: an assertion is already the authority.
   (mCode, naBanner) <- case bpMintGrant plan of
     Nothing -> pure (Nothing, Nothing)
     Just source -> do
@@ -322,7 +232,6 @@ newAccessControlHandle paths plan = do
       , gbFresh     = fresh
       }
 
--- | Accessors for the boot banner and for tests.
 accessControlMode :: AccessControlHandle -> IO AccessMode
 accessControlMode h = withMVar (achState h) (pure . acsMode)
 
@@ -330,12 +239,6 @@ accessControlCredentialCount :: AccessControlHandle -> IO Int
 accessControlCredentialCount h =
   withMVar (achState h) (pure . Map.size . acsCredentials)
 
--- ---------------------------------------------------------------------------
--- The gate
--- ---------------------------------------------------------------------------
-
--- | The single authorization decision (design §7). Used by the HTTP middleware
--- and by the WebSocket handshake.
 accessControlAuthorize :: AccessControlHandle -> Request -> IO AuthDecision
 accessControlAuthorize h req = do
   now <- getCurrentTime
@@ -361,10 +264,6 @@ accessControlAuthorize h req = do
             | sessionValid now st (sessionKeyFromRequest req) -> AuthAllow
             | otherwise -> AuthUnauthorized
 
--- | Who sent the request ('RequestCaller'). The service token is checked
--- first, so a request carrying it is never a person, whatever else it
--- carries. In @passkey@ mode only the session cookie counts: a session token
--- sent as a bearer token is not a browser.
 accessControlCaller :: AccessControlHandle -> Request -> IO RequestCaller
 accessControlCaller h req = do
   now <- getCurrentTime
@@ -376,11 +275,6 @@ accessControlCaller h req = do
       | sessionValid now st (tokenKey <$> cookieValue cookieName req) -> CallerSignedIn
       | otherwise -> CallerUnknown
 
--- | Paths only a person at a browser may call. Checked BEFORE the service-token
--- arms above: the token authenticates the app's own background callers and must
--- not make a bootstrap decision that is the operator's alone. The list is
--- explicit, not a prefix rule: a future person-only setup writer must be added
--- to it.
 isPersonOnly :: [Text] -> Bool
 isPersonOnly path = path `elem` personOnlyPaths
 
@@ -412,8 +306,6 @@ isRegisterPath :: [Text] -> Bool
 isRegisterPath ["api", "auth", "register", _] = True
 isRegisterPath _                              = False
 
--- | The WAI middleware. Auth routes are dispatched here; everything else is
--- gated and then handed to the wrapped application.
 accessControlMiddleware :: AccessControlHandle -> Application -> Application
 accessControlMiddleware h inner req respond
   | isAuthPath (pathInfo req) = authApp h req respond
@@ -428,18 +320,10 @@ accessControlMiddleware h inner req respond
         AuthPersonOnly -> respond (authError status403 "forbidden"
                                  "this setup choice is the operator's alone and cannot be made with a service token")
 
--- ---------------------------------------------------------------------------
--- Status
--- ---------------------------------------------------------------------------
-
--- | The @\/api\/auth\/status@ payload (design §11): snake case, one @state@
--- enum, and no secret in it.
 accessControlStatusJson :: AccessControlHandle -> Request -> IO Value
 accessControlStatusJson h req = do
   now <- getCurrentTime
   st <- withMVar (achState h) pure
-  -- The file grant is read per request, never cached (design §7.3): the CLI
-  -- mints while the daemon runs and the UI polls this endpoint.
   filed <- loadGrantFile (enrollmentGrantPath (achPaths h))
   let liveFile = filed >>= \grant -> if grantLiveAt now grant then Just grant else Nothing
       sessKey = sessionKeyFromRequest req
@@ -447,7 +331,6 @@ accessControlStatusJson h req = do
       mismatch = rpMismatch (acsRpId st) (acsCredentials st)
       authenticated = acsMode st == AccessOpen
         || sessionValid now st sessKey
-      -- A timing signal ("authority is armed"), not a boolean the UI acts on.
       enrollmentVia = case (liveFile, sessGrant) of
         (Just grant, _)   -> grantSourceText (grSource grant)
         (Nothing, Just grant) -> grantSourceText (grSource grant)
@@ -464,8 +347,6 @@ accessControlStatusJson h req = do
     , "rp_mismatch" .= mismatch
     , "setup_required" .= (acsMode st == AccessUnconfigured || mismatch)
     , "credentials" .= Map.size (acsCredentials st)
-    -- Design §8.3: no `enrollment_available` boolean — rev 3 keyed a button on
-    -- the wrong one.
     , "enrollment_via" .= enrollmentVia
     , "usable_credentials" .= usable
     , "orphaned_credentials" .= (Map.size (acsCredentials st) - usable)
@@ -473,10 +354,6 @@ accessControlStatusJson h req = do
 
 authStatusState :: AccessControlState -> Text
 authStatusState = accessModeText . acsMode
-
--- ---------------------------------------------------------------------------
--- Tokens, cookies, sessions
--- ---------------------------------------------------------------------------
 
 tokenKey :: Text -> Text
 tokenKey = TE.decodeUtf8 . sha256Hash . TE.encodeUtf8
@@ -523,8 +400,6 @@ sessionValid now st mKey = case mKey >>= (`Map.lookup` acsSessions st) of
   Just ses -> now < sesIdleExpiry ses
     && now < addUTCTime (fromIntegral sessionAbsoluteSeconds) (sesCreatedAt ses)
 
--- | Mint a session for the passkey that was just used, and return the raw
--- token (the caller sets the cookie).
 mintSession :: AccessControlHandle -> Text -> IO Text
 mintSession h credentialId = do
   raw <- generateToken 32
@@ -551,7 +426,6 @@ sessionCookie h token = do
       <> "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" <> T.pack (show sessionIdleSeconds)
       <> (if secure then "; Secure" else "")))
 
--- | The @Set-Cookie@ that deletes the session cookie.
 clearedSessionCookie :: AccessControlHandle -> IO Header
 clearedSessionCookie h = do
   st <- withMVar (achState h) pure
@@ -559,10 +433,6 @@ clearedSessionCookie h = do
   pure ("Set-Cookie", TE.encodeUtf8
     (cookieName <> "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
       <> (if secure then "; Secure" else "")))
-
--- ---------------------------------------------------------------------------
--- Challenge lifecycle
--- ---------------------------------------------------------------------------
 
 refillChallenges :: UTCTime -> AccessControlState -> AccessControlState
 refillChallenges now st =
@@ -574,8 +444,6 @@ challengeFresh :: UTCTime -> Challenge -> Bool
 challengeFresh now ch =
   realToFrac (diffUTCTime now (chIssuedAt ch)) < (fromIntegral challengeTtlSeconds :: Double)
 
--- | Issue a challenge, or fail when the issuance budget or the map cap is
--- exhausted (never evicting a live entry).
 issueChallenge :: AccessControlHandle -> ChallengeKind -> Maybe Text -> IO (Either AuthErr Text)
 issueChallenge h kind mSession = do
   now <- getCurrentTime
@@ -596,34 +464,20 @@ issueChallenge h kind mSession = do
                      , acsChallengeTokens = acsChallengeTokens st' - 1 }
                , Right ch )
 
--- | Remove a challenge (consume-on-attempt) and report whether it was present,
--- fresh and of the right ceremony.
 consumeChallenge :: AccessControlHandle -> Text -> ChallengeKind -> Maybe Text -> IO Bool
 consumeChallenge h presented kind mSession = do
   now <- getCurrentTime
   modifyMVar (achState h) $ \st ->
     case Map.lookup presented (acsChallenges st) of
-      -- A step-up challenge belongs to exactly one session: a different session
-      -- presenting it consumes nothing, so a stolen challenge string is not
-      -- enough to redeem it.
       Just ch | chKind ch == kind
               , chSession ch == mSession
               , challengeFresh now ch ->
         pure (st { acsChallenges = Map.delete presented (acsChallenges st) }, True)
       _ -> pure (st, False)
 
--- ---------------------------------------------------------------------------
--- Responses
--- ---------------------------------------------------------------------------
-
 data AuthErr
   = AuthErr Status Text Text
   | AuthErrDetail Status Text Text Value
-    -- ^ A refusal that also carries machine-readable fields (the @code@ is
-    -- still the discriminator; the detail is what the panel renders). A
-    -- separate constructor rather than a fourth field on 'AuthErr' so the
-    -- ~28 positional construction sites keep working: only the two
-    -- response builders below have to learn about it.
   deriving stock (Eq, Show)
 
 -- | Auth responses carry NO @Access-Control-Allow-Origin@: the gateway's other
@@ -657,17 +511,11 @@ respondResult extra result = case result of
   Left (AuthErrDetail st code msg detail) -> authErrorWith st code msg detail
   Right v                                 -> authOk extra v
 
--- | Like 'respondResult', for handlers that mint a session and therefore carry
--- a @Set-Cookie@ header back.
 respondSession :: Either AuthErr (Value, [Header]) -> Response
 respondSession result = case result of
   Left (AuthErr st code msg)              -> authError st code msg
   Left (AuthErrDetail st code msg detail) -> authErrorWith st code msg detail
   Right (v, extra)                        -> authOk extra v
-
--- ---------------------------------------------------------------------------
--- The auth API
--- ---------------------------------------------------------------------------
 
 authApp :: AccessControlHandle -> Application
 authApp h req respond =
@@ -693,14 +541,9 @@ authApp h req respond =
 
     (m, ["api", "auth", "logout"]) | m == methodPost -> do
       logout h req
-      -- Clearing the cookie (not just forgetting the session) matters: the
-      -- cookie is persistent (24 h idle), so a browser would otherwise keep
-      -- presenting a token the server ignores for the rest of the day.
       cleared <- clearedSessionCookie h
       respond (authOk [cleared] (object ["ok" .= True]))
 
-    -- The step-up endpoint pair (design §8.1): a live session confirms itself
-    -- with an existing passkey and receives a short-lived assertion grant.
     (m, ["api", "auth", "enroll", "options"]) | m == methodPost -> do
       result <- enrollOptions h req
       respond (respondResult [] result)
@@ -735,14 +578,6 @@ authApp h req respond =
 
     _ -> respond (authError status404 "not_found" "no such endpoint")
 
--- ---------------------------------------------------------------------------
--- Enrollment authority
--- ---------------------------------------------------------------------------
-
--- | The header a client presents enrollment authority in.
---
--- Replaces @X-Seal-Setup-Token@: the setup code was a boot-time bearer token
--- with no expiry, and it is now a grant like any other (design §7.2, §8.2).
 enrollTokenHeader :: Request -> Maybe Text
 enrollTokenHeader req =
   case lookup "X-Seal-Enroll-Token" (requestHeaders req) of
@@ -780,7 +615,6 @@ resolveEnrollment h st req = do
     Left GrantInvalid | isJust presented -> Left GrantInvalid
     Left _ -> enrollmentAuthority ctx
 
--- | The wire response for each refusal. The constructors exist for this.
 enrollRefusal :: GrantDenied -> AuthErr
 enrollRefusal denied = case denied of
   GrantRequired ->
@@ -794,8 +628,6 @@ enrollRefusal denied = case denied of
       ("that enrollment token is not valid for this gateway; use the token the "
         <> "current `seal serve` printed, or run `seal access-control enroll --force`")
 
--- | Gate an enrollment endpoint on 'resolveEnrollment', handing the accepted
--- authority to the handler.
 withEnrollment
   :: AccessControlHandle -> Request
   -> (EnrollmentAuthority -> Request -> IO (Either AuthErr a))
@@ -809,11 +641,6 @@ withEnrollment h req action = do
       pure (Left (enrollRefusal denied))
     Right authority -> action authority req
 
--- | Record a refused enrollment attempt, aggregated.
---
--- Aggregation is what keeps a pre-auth flood from rotating the state-changing
--- evidence away (design §15): the key is the refusal code, never anything the
--- client chose.
 auditRefusal :: AccessControlHandle -> GrantDenied -> IO ()
 auditRefusal h denied = do
   now <- getCurrentTime
@@ -834,7 +661,6 @@ auditEvent h fields = do
   _ <- appendAudit (achPaths h) now fields
   pure ()
 
--- | Who may list and delete credentials (design §8.1).
 data CredentialAdmin
   = AdminSession
   | AdminCliToken
@@ -842,9 +668,6 @@ data CredentialAdmin
   | AdminDenied
   deriving stock (Eq, Show)
 
--- | Credential administration is session-or-CLI-token, plus unauthenticated in
--- @open@ mode (which is fully open anyway, and is what lets @\/access@ work
--- there at all). Window and assertion grants are enrollment-only.
 credentialAdminFor
   :: AccessControlHandle -> AccessControlState -> Request -> IO CredentialAdmin
 credentialAdminFor h st req = do
@@ -875,14 +698,6 @@ withCredentialAdmin h req action = do
     AdminDenied -> pure (Left (enrollRefusal GrantRequired))
     _           -> action req
 
--- | Bind the outstanding file grant to a challenge, exclusively.
---
--- @O_CREAT|O_EXCL@ on the claim file decides which ceremony wins, and the grant
--- is written back with its bound challenge so a grant bound to A cannot redeem
--- B (design §7.3). A grant in a session ('Assertion') is not bound here: it is
--- single-use through the challenge itself.
---
--- Retries supersede an abandoned claim: see 'bindClaimSuperseding'.
 bindGrant :: SealPaths -> Grant -> ChallengeId -> IO Bool
 bindGrant paths grant challenge = do
   now <- getCurrentTime
@@ -899,10 +714,6 @@ bindGrant paths grant challenge = do
       saved <- saveGrantFile (enrollmentGrantPath paths) grant { grPhase = GrantBound challenge }
       pure (either (const False) (const True) saved)
 
--- | Does the outstanding grant permit redeeming this challenge?
---
--- 'True' when there is no file grant (the authority was an assertion, carried
--- by the session), so the assertion path is unaffected by the file protocol.
 grantPermits :: SealPaths -> ChallengeId -> IO Bool
 grantPermits paths challenge = do
   filed <- loadGrantFile (enrollmentGrantPath paths)
@@ -913,10 +724,6 @@ grantPermits paths challenge = do
       held <- loadClaimFile (enrollmentClaimPath paths rawId)
       now <- getCurrentTime
       pure (grantRedeems challenge grant && maybe False (claimLiveAt now) held)
-
--- ---------------------------------------------------------------------------
--- Handlers
--- ---------------------------------------------------------------------------
 
 registerOptions
   :: AccessControlHandle -> EnrollmentAuthority -> Request
@@ -934,10 +741,6 @@ registerOptions h authority _req = do
       case challenge of
         Left e      -> pure (Left e)
         Right value -> do
-          -- Bind the outstanding grant to this challenge before handing out
-          -- the options (design §7.3): the O_EXCL claim is what makes one grant
-          -- redeemable exactly once, even across processes. An assertion grant
-          -- lives in the session and needs no file binding.
           bound <- case authority of
             Assertion -> pure True
             _ -> do
@@ -993,8 +796,6 @@ loginOptions h = do
               | cid <- Map.keys (acsCredentials st) ]
           ]))
 
--- | Verify a registration response. @isAdd@ distinguishes the
--- authenticated "add another passkey" path from first-run enrollment.
 verifyRegistrationEndpoints
   :: AccessControlHandle -> Bool -> EnrollmentAuthority -> Request
   -> IO (Either AuthErr (Value, [Header]))
@@ -1010,8 +811,6 @@ verifyRegistrationEndpoints h isAdd authority req = do
         Right (clientData, attestation, rawId) -> do
           now <- getCurrentTime
           let presentedChallenge = clientChallenge clientData
-          -- The grant must still be bound to this challenge and its claim must
-          -- still be inside the deadline; only then is the challenge consumed.
           permits <- case (authority, presentedChallenge) of
             (Assertion, Just c) -> pure (Just c)
             (_, Just c) -> do
@@ -1059,10 +858,6 @@ persistRegistration h authority isAdd result now = do
         , credRpId = fromMaybeText (acsRpId st)
         , credAddedVia = Just (grantSourceText authority)
         }
-  -- Raise the mode and write the credential as ONE operation (design §6.1):
-  -- two files, so neither is atomic alone, and two interleaved ceremonies could
-  -- otherwise leave a credential on a gateway whose mode still says "none".
-  -- 'enrollCredential' takes the write lock exactly once around both.
   written <- enrollCredential (securityFilePath (achPaths h))
                               (credentialsFilePath (achPaths h))
                               (Map.singleton rawId (credentialToFile cred))
@@ -1076,9 +871,6 @@ persistRegistration h authority isAdd result now = do
                       , acsSetupCode = Nothing
                       , acsSetupHash = Nothing
                       }
-          -- Success consumes the authority: file grant, claim marker and the
-          -- plaintext token all go, and any session-carried grant with them
-          -- (design §7.2). Sessions themselves are untouched.
           clearOutstandingGrants h
           auditEvent h (emptyAuditFields Audit.CredentialAdded)
             { afCredentialId = Just rawId
@@ -1168,18 +960,6 @@ loginVerify h req = do
                                     "this gateway has no origin configured"))
             Left e -> pure (Left e)
 
--- ---------------------------------------------------------------------------
--- enroll/*: prove an existing passkey, then add another
--- ---------------------------------------------------------------------------
-
--- | @enroll/options@ (design §8.1): the assertion that authorises adding a
--- second passkey.
---
--- Unlike @login/options@ this is not a session gate but a mode+availability
--- gate: it exists only in a healthy @passkey@ boot with at least one usable
--- credential, because there is nothing to prove anywhere else. The challenge is
--- single-use and bound to the calling session, so a challenge lifted from
--- another session cannot be redeemed here.
 enrollOptions :: AccessControlHandle -> Request -> IO (Either AuthErr Value)
 enrollOptions h req = do
   st <- withMVar (achState h) pure
@@ -1209,23 +989,12 @@ enrollOptions h req = do
       pure (Left (AuthErr status403 "grant_required"
         "adding a passkey is available only once one is enrolled and usable here"))
 
--- | @enroll/verify@: check the step-up assertion and return the grant the
--- client presents to @credentials/*@.
---
--- The grant is an 'Assertion' grant: 120 s, digest stored in this session only,
--- and presented as @X-Seal-Enroll-Token@ on the retried @credentials/options@.
--- No failure body carries @grant_token@ or @grant_expires_at@.
 enrollVerify :: AccessControlHandle -> Request -> IO (Either AuthErr Value)
 enrollVerify h req = do
   body <- readJsonBody req
   case body of
     Left e -> pure (Left e)
     Right obj ->
-      -- Order is part of the contract (design §4.1). The type checks, the
-      -- mode/session gate and the outstanding-grant check all run before
-      -- 'consumeChallenge', so a malformed body, an absent session or an
-      -- already-armed grant costs the operator no WebAuthn prompt and burns no
-      -- sign counter.
       case (parseGrantMode obj, boolField obj "force") of
         (Left e, _) -> pure (Left e)
         (_, Left e) -> pure (Left e)
@@ -1245,9 +1014,6 @@ enrollVerify h req = do
                 Just grant -> pure (Left (grantOutstandingRefusal grant))
                 Nothing    -> verifyStepUp h obj st sessKey portable
 
--- | The assertion half of @enroll/verify@: the body's base64url fields, the
--- challenge, the signature, the sign counter and the mint. Split out only so
--- the checks above read as the ordered contract they are.
 verifyStepUp
   :: AccessControlHandle -> Value -> AccessControlState -> Maybe Text -> Bool
   -> IO (Either AuthErr Value)
@@ -1262,8 +1028,6 @@ verifyStepUp h obj st sessKey portable =
       case Map.lookup claimedId (acsCredentials st) of
         Nothing -> pure (Left (enrollRefusal GrantInvalid))
         Just cred
-          -- The picker only offers usable credentials, so naming an orphaned
-          -- one is forged or racing (design §8.1).
           | Just (credRpId cred) /= acsRpId st ->
               pure (Left (enrollRefusal GrantInvalid))
           | otherwise -> do
@@ -1294,18 +1058,12 @@ verifyStepUp h obj st sessKey portable =
                             persisted <- persistSignCount h claimedId newCount
                             case persisted of
                               Left err -> pure (Left (AuthErr status500 "write_failed" err))
-                              -- One step-up, one mint: the portable branch
-                              -- deliberately does not also write a session
-                              -- grant, so there is never a live same-device
-                              -- token for the client to discard.
                               Right ()
                                 | portable  -> mintPortableGrant h
                                 | otherwise -> mintAssertionGrant h claimedId sessKey
                   _ -> pure (Left (AuthErr status400 "origin_mismatch"
                               "this gateway has no origin configured"))
 
--- | Which grant @enroll/verify@ should mint. Absent means the assertion grant,
--- so every pre-existing client keeps working unchanged.
 parseGrantMode :: Value -> Either AuthErr Bool
 parseGrantMode obj = case field obj "grant" of
   Nothing          -> Right False
@@ -1314,9 +1072,6 @@ parseGrantMode obj = case field obj "grant" of
   Just other       -> Left (AuthErr status400 "invalid_grant"
     ("grant must be \"assertion\" or \"portable\", not \"" <> other <> "\""))
 
--- | @force@ is a JSON boolean, and anything else is a refusal rather than a
--- silent 'fromMaybe False'. A typo here is the difference between "replace the
--- operator's live link" and "leave it alone", which is not a thing to guess at.
 boolField :: Value -> Text -> Either AuthErr Bool
 boolField (Object o) name = case KeyMap.lookup (Key.fromText name) o of
   Nothing       -> Right False
@@ -1325,17 +1080,11 @@ boolField (Object o) name = case KeyMap.lookup (Key.fromText name) o of
                     ("field \"" <> name <> "\" must be a boolean"))
 boolField _ _ = Right False
 
--- | The live file-backed grant, if any. A pure read: it never mints, reaps or
--- extends anything (design §4.1 step 3).
 liveFileGrant :: AccessControlHandle -> UTCTime -> IO (Maybe Grant)
 liveFileGrant h now = do
   filed <- loadGrantFile (enrollmentGrantPath (achPaths h))
   pure (filed >>= \grant -> if grantLiveAt now grant then Just grant else Nothing)
 
--- | 409 for "a grant is already armed". 'outstandingRefusal' is written for a
--- terminal ("re-run with --force, or run `seal access-control enroll
--- --cancel`"), so its prose is not reused here: the panel branches on @code@
--- and renders the remaining lifetime from @expires_at@.
 grantOutstandingRefusal :: Grant -> AuthErr
 grantOutstandingRefusal grant = AuthErrDetail status409 "grant_outstanding"
   ("an enrollment grant minted via " <> grantSourceText (grSource grant)
@@ -1345,14 +1094,6 @@ grantOutstandingRefusal grant = AuthErrDetail status409 "grant_outstanding"
     , "expires_at" .= isoTimeText (grExpiresAt grant)
     ])
 
--- | Mint the portable grant that makes the link work on another device.
---
--- A 'UiToken' file grant: the same authority a terminal-minted token carries,
--- differing only in provenance. Not an 'Assertion' grant — those are bound to
--- the session that earned them and cannot travel.
---
--- 'enrollGrant' runs with @force = True@ because the outstanding case was
--- decided above; any 'Left' here is a write failure, not a live grant.
 mintPortableGrant :: AccessControlHandle -> IO (Either AuthErr Value)
 mintPortableGrant h = do
   st <- withMVar (achState h) pure
@@ -1369,13 +1110,9 @@ mintPortableGrant h = do
         , "enroll_url" .= enrollUrlFrom (acsOrigin st) token
         ]))
 
--- | Compose the handoff link. Built from the boot-resolved origin, never from
--- the request: a link composed from @Host@ would fail the origin check on the
--- other machine, and under DNS rebinding it would be the attacker's origin.
 enrollUrlFrom :: Maybe Text -> Text -> Maybe Text
 enrollUrlFrom = enrollUrlFor
 
--- | Write the assertion grant into the session that earned it.
 mintAssertionGrant
   :: AccessControlHandle -> Text -> Maybe Text -> IO (Either AuthErr Value)
 mintAssertionGrant h _credId mSession = case mSession of
@@ -1400,16 +1137,12 @@ mintAssertionGrant h _credId mSession = case mSession of
       , "grant_expires_at" .= isoTimeText (grExpiresAt grant)
       ]))
 
--- | The assertion grant's lifetime (design §7.1). Short on purpose: it is the
--- window between "this is me" and "here is the credential I am adding".
 assertionGrantTtlSeconds :: Int
 assertionGrantTtlSeconds = 120
 
 isoTimeText :: UTCTime -> Text
 isoTimeText = T.pack . formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ"
 
--- | Atomically bump the stored counter only if it is still what we verified
--- against, so two concurrent replays of one assertion cannot both succeed.
 claimSignCount :: AccessControlHandle -> Text -> Int -> Int -> IO Bool
 claimSignCount h rawId expected newCount =
   modifyMVar (achState h) $ \st ->
@@ -1428,9 +1161,6 @@ persistSignCount h rawId newCount = do
     else pure (Right ())
 
 
--- | Exponential backoff on failed verifications: 250 ms doubling to a 2 s cap,
--- reset by any success. It delays; it never denies permanently, so it cannot be
--- used to lock the operator out.
 backoffAllows :: AccessControlHandle -> UTCTime -> IO Bool
 backoffAllows h now = withMVar (achState h) $ \st -> pure (now >= acsRetryAfter st)
 
@@ -1469,13 +1199,9 @@ deleteCredential :: AccessControlHandle -> Text -> IO (Either AuthErr Value)
 deleteCredential h cid = do
   st <- withMVar (achState h) pure
   let rpId = acsRpId st
-      -- With a wildcard bind every credential is usable (design §9.4).
       usable cred = case rpId of
         Nothing -> True
         Just rp -> cfcRpId cred == rp
-  -- The guard runs inside the writer, on the freshly loaded map, so two
-  -- concurrent deletes cannot each see "one other credential remains" and both
-  -- proceed. A read-then-write in the handler could.
   written <- updateCredentialsFile (credentialsFilePath (achPaths h)) $ \creds ->
     let remaining = Map.delete cid creds
         usableLeft = length (filter usable (Map.elems remaining))
@@ -1485,8 +1211,6 @@ deleteCredential h cid = do
   case written of
     Left err -> pure (Left (AuthErr status409 "last_credential" err))
     Right () -> do
-      -- Every browser signed in with the removed passkey is signed out with
-      -- it, and any step-up grant those sessions held goes too.
       modifyMVar_ (achState h) $ \s ->
         let (ended, kept) = Map.partition ((== cid) . sesCredential) (acsSessions s)
         in pure s { acsCredentials = Map.delete cid (acsCredentials s)
@@ -1500,16 +1224,6 @@ deleteCredential h cid = do
         }
       pure (Right (object ["ok" .= True, "removed" .= cid]))
 
--- | Rename one credential: the label the operator sees, nothing else.
---
--- The label never takes part in authentication, so this is the one credential
--- mutation that cannot lock anyone out and the last-usable-credential guard
--- does not apply. It is still a change to @credentials.toml@, so it is written
--- through 'updateCredentialsFile' (write lock, round-trip check) and audited.
---
--- Membership is decided against the handle's map — the same map the list came
--- from — because the handle never re-reads the store (design §5). A write that
--- then fails is a store error, not a missing credential.
 renameCredential :: AccessControlHandle -> Text -> Request -> IO (Either AuthErr Value)
 renameCredential h cid req = do
   body <- readJsonBody req
@@ -1544,23 +1258,11 @@ renameCredential h cid req = do
                   pure (Right (object ["ok" .= True, "id" .= cid, "label" .= label]))
 
 
--- | Consume every outstanding grant after a successful enrollment.
---
--- The file grant, every claim marker and the plaintext token file are removed;
--- session-carried assertion grants are dropped from memory. Sessions are never
--- touched — enrollment does not log anyone out.
 clearOutstandingGrants :: AccessControlHandle -> IO ()
 clearOutstandingGrants h = do
   cancelGrant (achPaths h)
   modifyMVar_ (achState h) $ \s -> pure s { acsSessionGrants = Map.empty }
 
--- | @POST /api/auth/waive@: write @mode = "none"@ to @security.toml@, turning
--- access control off from the browser. Gated on 'withEnrollment', so the
--- enrollment token (or a 'CliWindow' grant from @--no-enrollment-token@) is
--- required — a remote attacker cannot waive without the token. The grant is
--- consumed after the write. The in-memory mode is updated to AccessOpen
--- immediately, so the status endpoint reports open and the frontend
--- advances without a restart.
 waiveAccess
   :: AccessControlHandle
   -> EnrollmentAuthority
@@ -1586,10 +1288,6 @@ waiveAccess h _authority _req = do
         , "detail" .= ("access control waived" :: Text)
         ]))
 
--- ---------------------------------------------------------------------------
--- Body / JSON helpers
--- ---------------------------------------------------------------------------
-
 readJsonBody :: Request -> IO (Either AuthErr Value)
 readJsonBody req = do
   body <- readBoundedBody req maxAuthBody
@@ -1614,10 +1312,6 @@ readBoundedBody req limit = go 0 []
                then pure Nothing
                else go acc' (chunk : chunks)
 
--- | Read a base64url-encoded byte field and decode it. Every WebAuthn field the
--- browser sends (clientDataJSON, attestationObject, authenticatorData,
--- signature, rawId) is base64url, and the raw bytes are what the verifier and
--- the credential lookup need.
 b64Field :: Value -> Text -> Either AuthErr ByteString
 b64Field obj name = case field obj name of
   Nothing  -> Left (AuthErr status400 "malformed_request"
@@ -1633,8 +1327,6 @@ field (Object o) k = case KeyMap.lookup (Key.fromText k) o of
   _               -> Nothing
 field _ _ = Nothing
 
--- | Read the base64url challenge out of a clientDataJSON blob. The verifier
--- re-parses it; this is only used to find which issued challenge to consume.
 clientChallenge :: ByteString -> Maybe Text
 clientChallenge raw =
   case A.eitherDecodeStrict' raw :: Either String Value of
@@ -1648,10 +1340,6 @@ fromMaybeText = fromMaybe ""
 
 webAuthnFailure :: WebAuthnError -> AuthErr
 webAuthnFailure e = AuthErr status400 (webAuthnErrorCode e) (webAuthnErrorText e)
-
---------------------------------------------------------------------------------
--- Boot banner
---------------------------------------------------------------------------------
 
 -- | Tell the operator, on stderr, what access control is in and what authority
 -- is armed.

@@ -12,7 +12,7 @@ import Test.QuickCheck ()
 
 import Seal.Tools.Exec.Types
 
-import Seal.TestHelpers.Arbitrary ()  -- Arbitrary Text
+import Seal.TestHelpers.Arbitrary ()
 
 isBadTargetChar :: Char -> Bool
 isBadTargetChar c = c == '/' || c == '\\' || c == ':' || c < ' ' || c == '\DEL'

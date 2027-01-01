@@ -1,48 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TupleSections #-}
 {-# OPTIONS_GHC -Wno-partial-fields #-}
--- | The vault provisioning core: one place that turns a backend choice into a
--- recorded key, a fresh vault file, and a live 'VaultHandle'.
---
--- == What this module is
---
--- The CLI's @\/vault setup@ and the web setup wizard's @POST \/api\/setup\/vault@
--- both end up here. It performs the eight ordered steps of design §7.4:
---
--- 1. pre-check (config parses, no key recorded, no vault file) — no lock held;
--- 2. take the @O_CREAT|O_EXCL@ setup lock next to @security.toml@ (0600, stale
---    after 30 s);
--- 3. obtain the key from the injected 'SetupKeygen' seam;
--- 4. build the encryptor and round-trip a nonce (under 'timeout': a YubiKey
---    can sit waiting for a touch or a PIN);
--- 5. record the three vault fields through the narrow CAS writer;
--- 6. @vhInit@ the vault at the configured path;
--- 7. @vhList@ it, so success is never reported for a file this key cannot read;
--- 8. publish the handle in the runtime's 'IORef'.
---
--- Every partial state the ordering can produce is benign and resumable
--- (@resume@ is the one-click recovery for "key recorded, no vault file"),
--- which is why @VaultSpecResume@ is carved out of both the CAS write and the
--- "key already recorded" refusal.
---
--- == What this module is not
---
--- It does not authenticate the caller and it does not read key material back
--- out. @~\/.seal\/@ is writable by the operator's own processes, so a same-UID
--- local process that could call this could already edit @security.toml@
--- directly; this endpoint adds no capability for that class. Cross-UID and
--- LAN peers are covered by the gateway's passkey middleware, not here. See
--- design §7.3 and the PR body's residual-threat paragraph.
---
--- == Leakage rule
---
--- 'renderProvisionError' is the only rendering of a 'ProvisionError' that may
--- reach a response body, and it never echoes the constructor's detail text:
--- the detail can contain an identity path, a vault path, or @age@'s stderr.
--- The one permitted path-bearing field is the 'ProvisionNeedsTty' hint, which
--- is a runnable command built by 'defaultProvisionDeps' from the tilde form of
--- the keys directory (design §7.2 permits an absolute form for mutation errors
--- when @SEAL_HOME@ is non-default).
 module Seal.Vault.Provision
   ( VaultSpec (..)
   , ProvisionError (..)
@@ -111,11 +69,6 @@ import Seal.Vault.Backend
 import Seal.Vault.IdentityPath
   ( VaultIdentityPath, mkVaultIdentityPath, vaultIdentityPathText )
 
--- ---------------------------------------------------------------------------
--- Types
--- ---------------------------------------------------------------------------
-
--- | What the caller asked for. Mirrors the wire shapes in design §9.2.
 data VaultSpec
   = VaultSpecLocal
   | VaultSpecYubiKey { vsTouch :: Bool, vsPin :: Bool }
@@ -123,58 +76,39 @@ data VaultSpec
   | VaultSpecResume
   deriving stock (Eq, Show)
 
--- | A key the operator already has, supplied for recovery. A path is validated
--- by 'mkVaultIdentityPath'; text is saved under the keys directory (0600) by
--- the injected seam before it is used.
 data RecoveryKey
   = RecoveryKeyPath VaultIdentityPath
   | RecoveryKeyText Text
   deriving stock (Eq, Show)
 
--- | Everything that can go wrong, as a value. The handler maps these to HTTP
--- statuses (design §9.2); nothing here carries a response-ready message — that
--- is 'renderProvisionError'\'s job.
 data ProvisionError
   = ProvisionAlreadyExists
   | ProvisionInProgress
   | ProvisionKeygenMissing Text
-    -- ^ @age-keygen@ \/ @age-plugin-yubikey@ is not on PATH.
   | ProvisionNeedsTty Text
-    -- ^ The plugin needs a terminal; carries the runnable command.
   | ProvisionInvalidInput Text
   | ProvisionRoundTripFailed Text
-    -- ^ Detail is for the log. The rendered reason is fixed.
   | ProvisionKeygenFailed Text
   | ProvisionVaultInitFailed
   | ProvisionVaultUnreadable
   | ProvisionKeyMismatch
-    -- ^ A supplied key is valid but does not open the vault on this machine.
   | ProvisionConfigWriteFailed Text
   deriving stock (Eq, Show)
 
--- | What the caller gets to see: the public recipient and the display label.
--- Never the identity path, never the vault path, never any key material.
 data ProvisionOutcome = ProvisionOutcome
   { poRecipient :: Text
   , poKeyType   :: Text
   } deriving stock (Eq, Show)
 
--- | How a key is obtained. Injected so the core is testable without
--- @age-keygen@ or a YubiKey on the machine.
 data SetupKeygen = SetupKeygen
   { skLocal :: IO (Either ProvisionError ResolvedKey)
   , skYubi  :: Text -> Bool -> Bool -> IO (Either ProvisionError ResolvedKey)
-    -- ^ name, touch, pin. The name is always the server-side literal
-    -- @\"default\"@ (never request-derived).
   , skUser  :: AgeRecipient -> VaultIdentityPath -> Either Text ResolvedKey
   }
 
--- | How the encryptor is built and verified.
 data SetupEncryptor = SetupEncryptor
   { seMk     :: AgeRecipient -> AgeIdentity -> IO (Either VaultError VaultEncryptor)
   , seVerify :: VaultEncryptor -> IO (Either Text ())
-    -- ^ Encrypt/decrypt a nonce. This is the only real check of a recipient's
-    -- bech32 checksum (a wrong-but-well-formed key fails here).
   }
 
 data ProvisionDeps = ProvisionDeps
@@ -182,28 +116,12 @@ data ProvisionDeps = ProvisionDeps
   , pdEncryptor   :: SetupEncryptor
   , pdWriteConfig :: (SecurityConfig -> Either ProvisionError VaultKeyFields)
                   -> IO (Either Text (Either ProvisionError VaultKeyFields))
-    -- ^ The narrow CAS writer. Its callback sees the current config inside the
-    -- write lock, so "no key appeared between the pre-check and now" is a real
-    -- compare-and-swap, not a read-then-write race.
   , pdLockPath    :: FilePath
   , pdSaveIdentityText :: Text -> IO (Either Text FilePath)
-    -- ^ Save pasted key text under the keys directory (0600) and return its
-    -- path. The only writer of key material added by the recovery path.
   , pdRecipientFromIdentity :: FilePath -> IO (Either Text Text)
-    -- ^ The public recipient for an identity file, so recovery asks for one
-    -- thing (a key) rather than a path and a matching public key.
   , pdMoveAside :: FilePath -> IO (Either Text FilePath)
-    -- ^ Rename a vault file to a timestamped @.aside-…@ sibling. The only
-    -- filesystem write the "start this vault over" action adds.
   }
 
--- ---------------------------------------------------------------------------
--- Request parsing
--- ---------------------------------------------------------------------------
-
--- | Parse a setup request body. Pure shape checks happen here; the two
--- user-supplied credentials go through their smart constructors, so nothing
--- unvalidated can reach a 'VaultSpec'.
 parseVaultSpec :: Value -> IO (Either ProvisionError VaultSpec)
 parseVaultSpec v =
   case parseMaybe parseBackend v of
@@ -234,20 +152,12 @@ parseBackend = withObject "vault setup request" $ \o -> do
   case T.toLower backend of
     "local"   -> pure PBBackendLocal
     "resume"  -> pure PBBackendResume
-    -- The CLI's default for both policies is "on", so an omitted field means
-    -- "true" — the safe reading (a missing touch requirement would otherwise
-    -- silently downgrade the token).
     "yubikey" -> PBBackendYubi
       <$> o .:? "touch" .!= True
       <*> o .:? "pin" .!= True
     "user"    -> PBBackendUser <$> o .: "recipient" <*> o .: "identity_path"
     other     -> fail ("unknown backend: " <> T.unpack other)
 
--- ---------------------------------------------------------------------------
--- Provisioning
--- ---------------------------------------------------------------------------
-
--- | Run the eight ordered steps of design §7.4.
 provisionVault
   :: SealPaths
   -> IORef (Maybe VaultHandle)
@@ -284,18 +194,6 @@ provisionVault paths handleRef deps spec = do
                 Left err -> pure (Left err)
                 Right () -> initAndPublish paths handleRef key encryptor
 
--- | Record a key the operator already has. This is the deliberate bypass of
--- the "a recipient is already recorded" CAS, and it is only reached from the
--- setup wizard's broken-vault states:
---
--- * when a vault file exists, the key must open it ('vhList' decrypts it) — a
---   key that does not is refused with 'ProvisionKeyMismatch' and nothing is
---   written;
--- * when no vault file exists, any valid key is accepted and the vault is
---   created (the key is round-tripped first, as creation always does);
--- * a vault that the *current* key already opens is left alone.
---
--- On success the recorded triple is replaced and the opened handle published.
 provisionExistingKey
   :: SealPaths
   -> IORef (Maybe VaultHandle)
@@ -362,7 +260,6 @@ provisionExistingKey paths handleRef deps keyInput = do
                                   Right () ->
                                     initAndPublish paths handleRef resolved encryptor
 
--- | The 'ResolvedKey' for a recovery-supplied pair.
 resolvedKey :: FilePath -> AgeRecipient -> ResolvedKey
 resolvedKey identityPath recipient =
   ResolvedKey (recipientText recipient) (T.pack identityPath) (keyTypeFor recipient)
@@ -370,10 +267,6 @@ resolvedKey identityPath recipient =
 recipientText :: AgeRecipient -> Text
 recipientText (AgeRecipient recipient) = recipient
 
--- | Move the current vault file aside and make a fresh one under a new key.
--- Nothing is deleted; the moved file keeps whatever its old key could open.
--- A vault the current key already opens is refused: a healthy vault is left
--- alone (design constraint).
 startOverVault
   :: SealPaths
   -> IORef (Maybe VaultHandle)
@@ -421,8 +314,6 @@ startOverVault paths handleRef deps spec = do
                               outcome <- initAndPublish paths handleRef key encryptor
                               pure (fmap (, aside) outcome)
 
--- | The recovery path deliberately overwrites a recorded key; the caller has
--- already established that the current one is unusable (or absent).
 replaceKeyFields :: ProvisionDeps -> ResolvedKey -> IO (Either ProvisionError ())
 replaceKeyFields deps key = do
   result <- pdWriteConfig deps $ \_ -> Right VaultKeyFields
@@ -435,8 +326,6 @@ replaceKeyFields deps key = do
     Right (Left rejection) -> Left rejection
     Right (Right _) -> Right ()
 
--- | Does the key recorded in the config open the vault file? Uses the same
--- on-demand read the wizard's key-fit probe uses.
 currentKeyOpens :: ProvisionDeps -> SecurityConfig -> FilePath -> IO Bool
 currentKeyOpens deps cfg vaultPath =
   case (scVaultRecipient cfg, scVaultIdentity cfg) of
@@ -458,15 +347,11 @@ currentKeyOpens deps cfg vaultPath =
             _               -> False
     _ -> pure False
 
--- | The display label for a recovery-supplied key. The exact backend is not
--- recorded anywhere else, so a YubiKey recipient is named by its prefix.
 keyTypeFor :: AgeRecipient -> Text
 keyTypeFor (AgeRecipient recipient)
   | "age1yubikey1" `T.isPrefixOf` recipient = "yubikey"
   | otherwise = "user"
 
--- | Derive the public recipient from an identity file. The @age-keygen@
--- comment line is preferred (no subprocess); the tool is the fallback.
 recipientFromIdentityFile :: FilePath -> IO (Either Text Text)
 recipientFromIdentityFile path = do
   contents <- try @IOException (readFile' path)
@@ -495,9 +380,6 @@ ageKeygenRecipient path = do
         then Right recipient
         else Left "age-keygen could not read this identity file"
 
--- | Save pasted key text as an identity file under the keys directory. Written
--- @O_CREAT|O_EXCL|0600@ so the secret is never briefly world-readable, and
--- never to a name that already exists.
 saveIdentityTextUnderKeys :: SealPaths -> Text -> IO (Either Text FilePath)
 saveIdentityTextUnderKeys paths raw
   | T.null (T.strip raw) = pure (Left "the pasted key is empty")
@@ -527,8 +409,6 @@ saveIdentityTextUnderKeys paths raw
           taken <- doesPathExist (keysDir </> rel)
           if taken then go (n + 1) else pure rel
 
--- | Move a vault file beside itself as @vault.age.aside-<date>-<time>@. A name
--- that already exists gets a numeric suffix; nothing is overwritten.
 moveVaultAside :: FilePath -> IO (Either Text FilePath)
 moveVaultAside path = do
   now <- getPOSIXTime
@@ -546,8 +426,6 @@ moveVaultAside path = do
       taken <- doesPathExist candidate
       if taken then freeName base (n + 1) else pure candidate
 
--- | Steps 5–8, plus the @resume@ carve-out: @resume@ writes no config (the key
--- is already there) but still creates and verifies the vault file.
 recordKey
   :: ProvisionDeps -> VaultSpec -> ResolvedKey
   -> IO (Either ProvisionError ())
@@ -555,8 +433,6 @@ recordKey deps spec key = case spec of
   VaultSpecResume -> pure (Right ())
   _ -> do
     result <- pdWriteConfig deps $ \current ->
-      -- The CAS: a recipient that appeared since the pre-check means another
-      -- writer won; refuse rather than overwrite a live vault's key.
       case scVaultRecipient current of
         Just _  -> Left ProvisionAlreadyExists
         Nothing -> Right VaultKeyFields
@@ -582,9 +458,6 @@ initAndPublish paths handleRef key encryptor = do
       vaultCfg = VaultConfig
         { vcPath    = vaultPath
         , vcKeyType = rkKeyType key
-        -- 'UnlockOnDemand' (the CLI's choice): a freshly created vault has an
-        -- empty cache, and 'vhList' below must reach the disk rather than
-        -- report 'VaultLocked' for a vault that is perfectly readable.
         , vcUnlock  = UnlockOnDemand
         }
   h <- openVault vaultCfg encryptor
@@ -592,8 +465,6 @@ initAndPublish paths handleRef key encryptor = do
   case initialized of
     Left _ -> pure (Left ProvisionVaultInitFailed)
     Right () -> do
-      -- Step 7: never report success for a file this key cannot read. The file
-      -- is left in place (it may hold data a different key can open).
       readable <- vhList h
       case readable of
         Left _ -> pure (Left ProvisionVaultUnreadable)
@@ -604,7 +475,6 @@ initAndPublish paths handleRef key encryptor = do
             sweepPendingMachineKeys paths (Just h)
           pure (Right (ProvisionOutcome (rkRecipient key) (rkKeyType key)))
 
--- | Step 1: refuse before taking any lock or writing anything.
 precheck :: SealPaths -> VaultSpec -> SecurityConfig -> IO (Either ProvisionError ())
 precheck paths spec cfg = case spec of
   VaultSpecResume -> case (scVaultRecipient cfg, scVaultIdentity cfg) of
@@ -622,8 +492,6 @@ precheck paths spec cfg = case spec of
 vaultPathFor :: SealPaths -> SecurityConfig -> FilePath
 vaultPathFor paths cfg = maybe (vaultFilePath paths) T.unpack (scVaultPath cfg)
 
--- | Step 3. @resume@ takes the recorded key: that is the whole point of the
--- state (V5: key recorded, vault file missing).
 obtainKey
   :: ProvisionDeps -> SecurityConfig -> VaultSpec
   -> IO (Either ProvisionError ResolvedKey)
@@ -639,7 +507,6 @@ obtainKey deps cfg spec = case spec of
                      (fromMaybe "unknown" (scVaultKeyType cfg))))
     _ -> pure (Left (ProvisionInvalidInput "no recorded vault key to resume"))
 
--- | Step 4, under a timeout: a YubiKey identity can block on a touch or a PIN.
 roundTrip :: SetupEncryptor -> VaultEncryptor -> IO (Either ProvisionError ())
 roundTrip encryptorDeps encryptor = do
   outcome <- timeout roundTripTimeoutMicros (seVerify encryptorDeps encryptor)
@@ -648,18 +515,9 @@ roundTrip encryptorDeps encryptor = do
     Just (Left err) -> Left (ProvisionRoundTripFailed err)
     Just (Right ()) -> Right ()
 
--- | A touch plus a PIN prompt. Deliberately generous: this is a human-in-the-
--- loop path, and a timeout here is a failed setup, not a hung gateway.
 roundTripTimeoutMicros :: Int
 roundTripTimeoutMicros = 60 * 1000 * 1000
 
--- ---------------------------------------------------------------------------
--- Setup lock
--- ---------------------------------------------------------------------------
-
--- | Hold the setup lock for the duration of the action, or report that another
--- setup holds it. Released in a bracket, so an exception cannot leave the
--- operator locked out for the 30 s stale window.
 withSetupLock
   :: FilePath
   -> IO (Either ProvisionError a)
@@ -703,16 +561,12 @@ acquireSetupLock lockPath = do
     isStale = do
       result <- try @IOException (getFileStatus lockPath)
       case result of
-        -- It vanished between the failed create and this stat: treat it as
-        -- stale so the single retry below gets a fresh chance.
         Left _   -> pure True
         Right st -> do
           alive <- holderAlive
           now <- getPOSIXTime
           pure (not alive && now - modificationTimeHiRes st > staleLockSeconds)
 
-    -- The recorded holder is a running process. An unreadable or empty lock
-    -- (one from an older version, say) has no known holder.
     holderAlive = do
       contents <- try @IOException (readFile' lockPath)
       case contents of
@@ -727,16 +581,6 @@ staleLockSeconds = 30
 removeIfExists :: FilePath -> IO ()
 removeIfExists path = void (try @IOException (removeFile path))
 
--- ---------------------------------------------------------------------------
--- Rendering
--- ---------------------------------------------------------------------------
-
--- | The only rendering of a 'ProvisionError' allowed into a response body:
--- a fixed reason plus (sometimes) a copy-pasteable next step.
---
--- The detail text of every constructor is deliberately dropped here — it is
--- the caller's job to log it. Details can contain an identity path, a vault
--- path, or @age@'s stderr.
 renderProvisionError :: ProvisionError -> (Text, Maybe Text)
 renderProvisionError = \case
   ProvisionAlreadyExists ->
@@ -751,8 +595,6 @@ renderProvisionError = \case
   ProvisionNeedsTty command ->
     ( "this vault backend needs an interactive terminal"
     , Just command )
-  -- A refused own-key field is named, so the form can mark it; the
-  -- validator's own text (which may echo the input) is never rendered.
   ProvisionInvalidInput detail
     | "recipient:" `T.isPrefixOf` detail ->
         ( "recipient: not a valid age public key"
@@ -790,12 +632,6 @@ vaultErrorText err = case err of
   VaultAlreadyExists -> "vault already exists"
   VaultKeyNotFound key -> "secret not found: " <> key
 
--- ---------------------------------------------------------------------------
--- Production wiring
--- ---------------------------------------------------------------------------
-
--- | The real seams: @age-keygen@, the non-interactive @age-plugin-yubikey@
--- core, the narrow CAS writer, and the @age@ round-trip.
 defaultProvisionDeps :: SealPaths -> ProvisionDeps
 defaultProvisionDeps paths = ProvisionDeps
   { pdKeygen = SetupKeygen
@@ -826,8 +662,6 @@ defaultProvisionDeps paths = ProvisionDeps
       Left (KeySetupFailed detail) -> Left (ProvisionKeygenFailed detail)
       Right key -> Right key
 
--- | The nonce is fixed on purpose: this checks that the key can encrypt and
--- decrypt *something*, and a fixed value makes a failure reproducible.
 roundTripNonce :: ByteString
 roundTripNonce = "seal-vault-round-trip"
 

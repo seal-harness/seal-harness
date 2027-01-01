@@ -49,8 +49,6 @@ spec = describe "Seal.Memory.Path" $ do
     it "rejects a path with double slashes" $
       mkMemoryPath "foo//bar" `shouldSatisfy` isLeft
 
-  -- Issue #373: agents write paths ending in .md; the store appends the
-  -- extension itself, so a single trailing .md is accepted and stripped.
   describe "mkMemoryPath .md suffix" $ do
     it "accepts and strips a single trailing .md" $ do
       mkMemoryPath "foo.md" `shouldBe` Right (MemoryPath "foo")
@@ -100,8 +98,6 @@ spec = describe "Seal.Memory.Path" $ do
       memoryPathSegments <$> mkMemoryPath "a/b.md"
         `shouldBe` Right ["a", "b"]
 
--- | A valid segment character, mirrored here so the generators produce paths
--- that are valid by construction (independent of the implementation).
 segmentCharGen :: Gen Char
 segmentCharGen = elements (['A' .. 'Z'] <> ['a' .. 'z'] <> ['0' .. '9'] <> "_-")
 
@@ -110,7 +106,6 @@ genSegment = do
   n <- choose (1, 8)
   T.pack <$> vectorOf n segmentCharGen
 
--- | A non-empty, '/'-separated path of valid segments (no .md suffix).
 genBarePath :: Gen Text
 genBarePath = do
   n <- choose (1, 3)

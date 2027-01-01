@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the streaming file-reading helpers in 'Seal.Util.StrictIO'.
--- These verify that 'streamDecodeLines' and 'streamDecodeAfter' correctly
--- decode JSONL files line-by-line without materializing the entire file,
--- and that 'streamDecodeAfter' correctly skips the first N non-empty lines.
 module Seal.Util.StrictIOSpec (spec) where
 
 import Data.Aeson (Value (..), object, (.=))
@@ -19,21 +15,17 @@ import Test.Hspec
 
 import Seal.Util.StrictIO (streamDecodeLines, streamDecodeAfter)
 
--- | Encode a 'Value' as a strict 'ByteString' (one JSONL line, no newline).
 encVal :: Value -> ByteString
 encVal = BL.toStrict . A.encode
 
--- | Write JSONL lines to a file. Each 'Value' is encoded on its own line.
 writeJsonl :: FilePath -> [Value] -> IO ()
 writeJsonl path vals =
   BS.writeFile path (BS.concat (map (\v -> encVal v <> "\n") vals))
 
--- | Write raw lines (each followed by a newline) to a file.
 writeRawLines :: FilePath -> [ByteString] -> IO ()
 writeRawLines path lines' =
   BS.writeFile path (BS.concat (map (<> "\n") lines'))
 
--- | Extract the integer value of the "i" field from a JSON object.
 getInt :: Value -> Maybe Int
 getInt (Object o) = case KeyMap.lookup (Key.fromString "i") o of
   Just (Number n) -> Just (round n)
@@ -61,9 +53,9 @@ spec = describe "Seal.Util.StrictIO streaming" $ do
         let path = dir </> "test.jsonl"
         writeRawLines path
           [ encVal (object ["i" .= (1 :: Int)])
-          , ""  -- empty line
+          , ""
           , encVal (object ["i" .= (2 :: Int)])
-          , ""  -- empty line
+          , ""
           ]
         result <- streamDecodeLines path :: IO [Value]
         length result `shouldBe` 2
@@ -73,7 +65,6 @@ spec = describe "Seal.Util.StrictIO streaming" $ do
         let path = dir </> "test.jsonl"
             v1 = object ["i" .= (1 :: Int)]
             v2 = object ["i" .= (2 :: Int)]
-        -- Write without trailing newline
         BS.writeFile path (encVal v1 <> "\n" <> encVal v2)
         result <- streamDecodeLines path :: IO [Value]
         length result `shouldBe` 2
@@ -137,12 +128,11 @@ spec = describe "Seal.Util.StrictIO streaming" $ do
         let path = dir </> "test.jsonl"
         writeRawLines path
           [ encVal (object ["i" .= (1 :: Int)])
-          , ""  -- empty line (not counted)
+          , ""
           , encVal (object ["i" .= (2 :: Int)])
-          , ""  -- empty line (not counted)
+          , ""
           , encVal (object ["i" .= (3 :: Int)])
           ]
-        -- Skip 1 non-empty line -> should return items 2 and 3
         result <- streamDecodeAfter 1 path :: IO [Value]
         length result `shouldBe` 2
 
@@ -172,7 +162,5 @@ spec = describe "Seal.Util.StrictIO streaming" $ do
           , "not valid json{{"
           , encVal (object ["i" .= (3 :: Int)])
           ]
-        -- Skip 1 -> starts at line 2. Line 2 is valid, line 3 is junk
-        -- (dropped), line 4 is valid.
         result <- streamDecodeAfter 1 path :: IO [Value]
         length result `shouldBe` 2

@@ -27,17 +27,12 @@ import Seal.Types.Config
 import Seal.Types.Env
 import Seal.Logging.Logger (testSealLogger)
 
--- | Local replacement for the removed uoRunLegacy: runs the opcode's uoRun
--- in a UIOEnv built from the UntrustedIO + optional CloneDeps.
 runOp :: UntrustedIO -> Maybe CloneDeps -> Opcode -> Value -> App OpResult
 runOp uio mDeps op input =
   liftIO (runUIOWithEnv (mkTestUIOEnv uio (fromMaybe stubCloneDeps mDeps)) (uoRun op input))
 runTestApp :: App a -> IO a
 runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig; runApp env act
 
--- | A fake 'UntrustedIO' that records the 'ShellCommand' its 'uioShellExec'
--- received and returns a canned stdout. Other methods are the fail-closed
--- stub.
 fakeUio :: IORef [Text] -> Text -> UntrustedIO
 fakeUio seen canned = mkRemoteUntrustedIOStub
   { uioShellExec = \_sink cmd _cwd -> do
@@ -45,7 +40,6 @@ fakeUio seen canned = mkRemoteUntrustedIOStub
       pure (Right canned)
   }
 
--- | A fake 'UntrustedIO' whose 'uioShellExec' returns a fixed 'ExecError'.
 failUio :: ExecError -> UntrustedIO
 failUio e = mkRemoteUntrustedIOStub
   { uioShellExec = \_sink _ _ -> pure (Left (UeExec e))
@@ -66,7 +60,6 @@ spec = describe "Seal.ISA.Ops.Shell" $ do
       readIORef seen `shouldReturn` ["echo hello"]
 
     it "a non-zero exit is not a failure, and a benign one is explained" $ do
-      -- grep's 1 means "no matches": the command ran and answered.
       seen <- newIORef []
       let uio = fakeUio seen "\n[exit code: 1]"
           op = shellExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) []
@@ -102,7 +95,6 @@ spec = describe "Seal.ISA.Ops.Shell" $ do
 
     it "Deny policy -> Denied at the authorize gate (never runs the executor)" $ do
       let op = shellExecOp (WorkspaceRoot "/ws") (SecurityPolicy (AllowOnly Set.empty) Deny) []
-      -- The authorize gate rejects; the dispatcher would never call uoRun.
       uoAuthorize op (object ["command" .= ("rm -rf /" :: String)]) `shouldBe` Left "SHELL_EXEC denied by autonomy policy"
 
     it "missing command field -> error result, never runs" $ do

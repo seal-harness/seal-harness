@@ -30,7 +30,6 @@ spec = describe "Seal.Session.Log" $ do
       appendSessionLog (Just path) "ERROR" "boom"
       content <- readFile path
       length (lines content) `shouldBe` 3
-      -- Each line has the [LEVEL] tag
       content `shouldContain` "[TURN]"
       content `shouldContain` "[ERROR]"
 

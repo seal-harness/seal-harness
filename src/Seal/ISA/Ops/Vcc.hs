@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | VCC_RECALL (Trusted, read-only): recall earlier messages from the
--- current session's raw @conversation.jsonl@, including anything dropped
--- by compaction.
---
--- Ported from @sting8k\/pi-vcc@ (MIT License, Copyright (c) 2026 sting8k).
--- The @#N@ indices are the session's 0-based conversation line numbers, the
--- same refs VCC summaries emit.
 module Seal.ISA.Ops.Vcc
   ( vccRecallOp
   ) where
@@ -31,9 +24,6 @@ import Seal.ISA.Opcode (Opcode (..), OpResult (..))
 import Seal.Providers.Class (ToolResultPart (..))
 import Seal.Transcript.Conv (readConversation)
 
--- | The VCC recall opcode for one session. Reads @conversation.jsonl@ from
--- the session's resolved directory on every call, so it sees the current
--- turn and never holds stale history.
 vccRecallOp :: SealPaths -> SessionId -> Opcode
 vccRecallOp paths sid = TrustedOpcode
   { toName = OpName "VCC_RECALL"

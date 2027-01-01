@@ -40,26 +40,14 @@ import Seal.Config.Paths (SealPaths, SessionLocation (..), locateSession)
 import Seal.Core.Types (SessionId, mkSessionId, sessionIdText)
 import Seal.Logging.Global (globalLogIO)
 
--- | How deep the walk goes below the session it was asked about: a child is
--- depth 1, a grandchild depth 2. Three is where delegation stops spawning, but
--- this bounds the READ, which is a separate question from what spawning allows.
 subagentDepthCap :: Int
 subagentDepthCap = 3
 
--- | How many rows one response may carry.
 subagentCountCap :: Int
 subagentCountCap = 200
 
--- | One row of the panel.
---
--- Every field is one the requirements list for a row, or one the frontend needs
--- to address it. @steps@ and per-row token counts are absent on purpose:
--- nothing persists a step count, and the requirements ask for those only on the
--- child's own page, which computes them on load from the child's
--- @entries.jsonl@.
 data SubagentRow = SubagentRow
   { srRunAgent      :: !Text
-    -- ^ the agent-def id this run was spawned from
   , srRunChild      :: !SessionId
   , srRunParent     :: !SessionId
   , srRunDepth      :: !Int
@@ -68,41 +56,22 @@ data SubagentRow = SubagentRow
   , srRunEndedAt    :: !(Maybe UTCTime)
   , srRunCause      :: !(Maybe Text)
   , srRunProvider   :: !(Maybe Text)
-    -- ^ what it ran on: known from spawn onward, and what a failed row must
-    -- name so a person can act on it
   , srRunModel      :: !(Maybe Text)
   , srRunActivity   :: !(Maybe Activity)
   , srRunTranscript :: !Bool
-    -- ^ whether the child's transcript is still on disk. A row whose transcript
-    -- is gone is still listed: it ran, and its absence is information.
   } deriving stock (Eq, Show)
 
--- | The rows plus whether the walk hit a bound. A client must be told when it
--- is seeing a truncated list, or a missing agent looks like an agent that never
--- ran.
 data SubagentList = SubagentList
   { slRows      :: ![SubagentRow]
   , slTruncated :: !Bool
-    -- ^ a bound stopped the walk before the tree was exhausted
   } deriving stock (Eq, Show)
 
--- | Every descendant of @sid@, grouped by depth (shallowest first) and, within
--- a depth, most recently started first.
---
--- The shape is depth-grouped because the panel nests a child under the agent
--- that started it, and a parent always sorts before its own children. Use
--- 'subagentRows' when the truncation flag is not needed.
 subagentRows :: SealPaths -> SessionId -> IO [SubagentRow]
 subagentRows paths root = slRows <$> subagentListing paths root
 
--- | The walk, reporting whether a bound stopped it.
 subagentListing :: SealPaths -> SessionId -> IO SubagentList
 subagentListing paths root = go 1 [root] []
   where
-    -- Bounded twice: by depth (the loop cannot run deeper than the cap) and by
-    -- count (once enough rows are gathered, the walk stops rather than reading
-    -- the rest of the tree). The count check is on the accumulated total, not
-    -- per level, so a wide tree cannot overshoot.
     go depth frontier acc
       | length acc >= subagentCountCap = pure (cut True acc)
       | depth > subagentDepthCap       = pure (cut (not (null frontier)) acc)
@@ -113,9 +82,6 @@ subagentListing paths root = go 1 [root] []
             then pure (cut False acc)
             else go (depth + 1) (map srRunChild level) (reverse level ++ acc)
 
-    -- The walk stops as soon as it HAS enough; this is the belt-and-braces cut
-    -- for the level that took it past the cap. Either way the flag records that
-    -- the client is not seeing the whole tree.
     cut stopped acc = SubagentList
       { slRows      = take subagentCountCap (reverse acc)
       , slTruncated = stopped || length acc > subagentCountCap
@@ -132,9 +98,6 @@ subagentListing paths root = go 1 [root] []
             case mRec of
               Nothing -> pure Nothing
               Just rec -> do
-                -- The child dir is directly under the parent's, so it is
-                -- derived, not re-located: locating per child would scan the
-                -- whole sessions tree once per row.
                 hasTranscript <- anyTranscriptIn (childDirUnder pdir childSid)
                 pure (Just SubagentRow
                   { srRunAgent      = arAgent rec
@@ -158,12 +121,6 @@ subagentListing paths root = go 1 [root] []
         Located d -> Just d
         _         -> Nothing
 
--- | The child session ids directly under a parent's @agents\/@ dir.
---
--- The parent's directory is resolved ONCE by 'locateSession' in the caller and
--- passed in, so this is one @listDirectory@ per parent rather than one tree
--- scan per child. Directory names are re-validated with 'mkSessionId', so no raw
--- text from the filesystem reaches a path.
 childSessionsIn :: FilePath -> IO [SessionId]
 childSessionsIn parentDir = do
   let agentsDir = parentDir </> "agents"
@@ -190,16 +147,12 @@ readAgentRecordSafe :: FilePath -> SessionId -> IO (Maybe AgentRecord)
 readAgentRecordSafe parentDir child = do
   e <- try (readAgentRecord (childDirUnder parentDir child))
          :: IO (Either SomeException (Maybe AgentRecord))
-  -- A throw and an absent record both mean no row.
   pure (fromRight Nothing e)
 
--- | A child's directory, given its parent's REAL directory.
 childDirUnder :: FilePath -> SessionId -> FilePath
 childDirUnder parentDir child =
   parentDir </> "agents" </> T.unpack (sessionIdText child)
 
--- | Either transcript file counts: a child running the current writer has
--- @conversation.jsonl@, an older one may have only the legacy file.
 anyTranscriptIn :: FilePath -> IO Bool
 anyTranscriptIn dir = do
   conv <- doesFileExist (dir </> "conversation.jsonl")

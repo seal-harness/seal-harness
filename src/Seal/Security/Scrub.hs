@@ -1,30 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Cleaning an error text of secrets before it is kept anywhere new.
---
--- A failure's own text (a provider's answer, an exception's message) is what
--- a person needs to find out what went wrong, but it can carry a secret: a
--- provider that echoes the request, a URL with a password in it, a header
--- copied into a message. 'scrubDetail' is the only way to make a 'Scrubbed'
--- value, so code that keeps a detail can only keep a cleaned one.
---
--- What is removed, in order:
---
--- 1. every known secret value (the vault's values, which include the
---    providers' API keys), wherever it sits;
--- 2. the value after an @Authorization@ header, a @Bearer@ token, and the
---    value of fields like @api_key@, @access_token@, @password@ or @secret@
---    (as @name=value@, @name: value@ or JSON);
--- 3. tokens that announce themselves by a prefix (@sk-@, @ghp_@, @xoxb-@,
---    @glpat-@ and the like);
--- 4. the user and password in a URL (@https://user:pass\@host@).
---
--- Each is replaced by @[redacted]@. The result is at most 'detailCap'
--- characters; a longer text is cut on a character boundary and ends with
--- @(cut)@. When the vault's values are not known (the vault is locked or not
--- open), only the patterns are removed, and the text says so.
---
--- Pure and total: the values to remove are plain inputs, so this module needs
--- no access to the vault or to any secret type.
 module Seal.Security.Scrub
   ( Scrubbed
   , scrubbedText
@@ -40,7 +14,6 @@ import Data.Ord (Down (..))
 import Data.Text (Text)
 import Data.Text qualified as T
 
--- | A text that went through 'scrubDetail'.
 newtype Scrubbed = Scrubbed Text
   deriving stock (Eq, Show)
 
@@ -50,23 +23,16 @@ scrubbedText (Scrubbed t) = t
 instance ToJSON Scrubbed where
   toJSON = toJSON . scrubbedText
 
--- | Read back as stored, then cleaned of the patterns again: a line read from
--- disk is never trusted to have been cleaned.
 instance FromJSON Scrubbed where
   parseJSON = withText "Scrubbed" (pure . scrubDetail (Just []))
 
--- | The longest detail kept, in characters.
 detailCap :: Int
 detailCap = 4096
 
--- | Clean @raw@. @Just values@ are the known secret values to remove;
--- 'Nothing' means they could not be read (a locked vault), and the result
--- says so.
 scrubDetail :: Maybe [Text] -> Text -> Scrubbed
 scrubDetail known raw0 =
   let values = sortOn (Down . T.length) (concatMap (filter ((>= minSecretLength) . T.length)) known)
       notes = maybe lockedNote (const "") known
-      -- Cleaned before with the values unknown: the note is added once.
       raw = case known of
         Nothing -> fromMaybe raw0 (T.stripSuffix lockedNote raw0)
         Just _ -> raw0
@@ -80,14 +46,9 @@ scrubDetail known raw0 =
       out = capWith notes cleaned
   in Scrubbed (if any (`T.isInfixOf` out) values then withheld values else out)
 
--- | A value shorter than this is not looked for: it would mangle ordinary
--- words and could not be told from them anyway.
 minSecretLength :: Int
 minSecretLength = 4
 
--- | How much of a very long text is looked at. The end of what is looked at
--- is dropped by the longest secret's length, so no part of a secret is cut in
--- half there.
 inputLimit :: Int
 inputLimit = 65536
 
@@ -102,15 +63,11 @@ lockedNote =
   "\n(Seal could not read the vault's values, so only key and token \
   \patterns were removed.)"
 
--- | When a known value survived (it is part of the marker itself), keep
--- nothing of the text.
 withheld :: [Text] -> Text
 withheld values =
   let msg = "[the detail was withheld: it could not be cleaned of secrets]"
   in if any (`T.isInfixOf` msg) values then "" else msg
 
--- | Fit @t@ and @notes@ into 'detailCap', cutting @t@ when needed. A cut
--- never leaves part of a @[redacted]@ marker behind.
 capWith :: Text -> Text -> Text
 capWith notes t
   | T.length t + T.length notes <= detailCap = t <> notes
@@ -125,20 +82,14 @@ dropPartialMark t =
     (i : _) -> T.dropEnd i t
     [] -> t
 
--- ---------------------------------------------------------------------------
--- Patterns
--- ---------------------------------------------------------------------------
-
 mark :: String
 mark = T.unpack redactedMark
 
--- | Field names whose value is a secret.
 secretFields :: [String]
 secretFields =
   [ "api_key", "api-key", "apikey", "access_token", "refresh_token", "auth_token"
   , "id_token", "client_secret", "password", "passwd", "secret", "token" ]
 
--- | Prefixes that mark a token by themselves.
 tokenPrefixes :: [String]
 tokenPrefixes =
   [ "sk-", "sk_", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_"
@@ -167,13 +118,10 @@ scanPatterns = go Nothing
       , urlRule s
       ])
 
-    -- A field name, @Bearer@ or a token prefix counts only at the start of
-    -- a word.
     guarded prev r = if boundary prev then r else Nothing
 
     firstJust = listToMaybe . catMaybes
 
--- | Case-insensitive prefix: the prefix as it is in @s@, and the rest.
 ciPrefix :: String -> String -> Maybe (String, String)
 ciPrefix p s =
   let (h, rest) = splitAt (length p) s
@@ -182,9 +130,6 @@ ciPrefix p s =
 isBlank :: Char -> Bool
 isBlank c = c == ' ' || c == '\t'
 
--- | @name@, an optional closing quote, @:@ or @=@, then the value. The value
--- of a header (@wholeLine@) runs to the end of the line; any other unquoted
--- value ends at a space or a delimiter. A quoted value ends at its quote.
 fieldRule :: Bool -> String -> String -> Maybe (String, String)
 fieldRule wholeLine name s = do
   (n, r0) <- ciPrefix name s
@@ -211,7 +156,6 @@ fieldRule wholeLine name s = do
   where
     isValueEnd c = c `elem` (" \t\n\r&,;}])\"'<>" :: String)
 
--- | @Bearer@, blanks, then a token.
 bearerRule :: String -> Maybe (String, String)
 bearerRule s = do
   (b, r0) <- ciPrefix "bearer" s
@@ -222,7 +166,6 @@ bearerRule s = do
       let (tok, r2) = break (`elem` (" \t\n\r\"',;)}]<>" :: String)) r1
       in if null tok then Nothing else Just (b ++ sp ++ mark, r2)
 
--- | A self-announcing token: its prefix and at least 8 token characters.
 tokenRule :: String -> String -> Maybe (String, String)
 tokenRule prefix s = do
   (_, r0) <- ciPrefix prefix s
@@ -231,7 +174,6 @@ tokenRule prefix s = do
   where
     isTokenChar c = isAsciiLower c || isAsciiUpper c || isDigit c || c == '-' || c == '_'
 
--- | @://user:pass\@@ or @://token\@@: the part before the @\@@.
 urlRule :: String -> Maybe (String, String)
 urlRule s = do
   rest <- if "://" `isPrefixOf` s then Just (drop 3 s) else Nothing

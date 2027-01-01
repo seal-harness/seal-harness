@@ -1,14 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The @[gateway]@ config section: port, bind host, static dir, allowed
--- origins. The server binds loopback by default; a non-loopback host emits
--- a runtime warning (the full slash-command surface is reachable by
--- anything that can reach the address).
---
--- The section is defined here and configured in @~\/.seal\/security.toml@
--- (@[gateway]@ in 'Seal.Config.Security.SecurityConfig'), not in
--- @config.toml@: the bind address, the Origin allowlist and the TLS settings
--- decide who can reach the gateway, so no opcode or gateway config writer may
--- express a change to them.
 module Seal.Gateway.Config
   ( GatewayConfig (..)
   , PartialGatewayConfig (..)
@@ -41,35 +31,21 @@ import Validation (Validation (..))
 import Toml ((.=))
 import Toml qualified
 
--- | The gateway config section.
 data GatewayConfig = GatewayConfig
-  { gcPort           :: Int        -- ^ default 8080 (REST + static + the WS stream)
+  { gcPort           :: Int
   , gcHost           :: Text
-    -- ^ default "localhost" — the one loopback name browsers treat as a
-    -- passkey-capable secure context. Handed to Warp as the bind address.
-  , gcStaticDir      :: Maybe Text  -- ^ the frontend dist dir (Nothing = no static serving)
-  , gcAllowedOrigins :: [Text]     -- ^ the WS Origin allowlist (default localhost:8080)
-  , gcFileExplorerEnabled :: Maybe Bool -- ^ enable the file explorer (default True; set False to disable)
-  , gcFileDownloadPromptBytes :: Maybe Int -- ^ size threshold (bytes) above which the frontend prompts before download (default 256 MiB = 268435456)
-  , gcFileDownloadChunkBytes :: Maybe Int -- ^ chunk size for chunked downloads (default 4 MiB = 4194304)
-  , gcFileDownloadAllowBlocked :: Maybe Bool -- ^ override SEC-B3 blocked-path enforcement for downloads (default False)
+  , gcStaticDir      :: Maybe Text
+  , gcAllowedOrigins :: [Text]
+  , gcFileExplorerEnabled :: Maybe Bool
+  , gcFileDownloadPromptBytes :: Maybe Int
+  , gcFileDownloadChunkBytes :: Maybe Int
+  , gcFileDownloadAllowBlocked :: Maybe Bool
   , gcTlsCert        :: Maybe Text
-    -- ^ PEM certificate chain. Set together with 'gcTlsKey' to serve HTTPS
-    -- directly, with no reverse proxy in front.
   , gcTlsKey         :: Maybe Text
-    -- ^ PEM private key.
   , gcTls            :: Bool
-    -- ^ Serve HTTPS. The PEM paths default to @keys\/tls\/@{cert,key}@.on.pem
-    -- under @SEAL_HOME@, so this flag alone is the whole configuration.
   , gcTlsHosts       :: [Text]
-    -- ^ Names to put in a generated certificate's subject alternative name.
-    -- These come first, in order. Everything else is derived: the origin's
-    -- host, the bind host (if it names a machine), the machine hostname, every
-    -- local interface address, and loopback — see
-    -- 'Seal.Security.TlsCert.sanHostsFor'.
   } deriving stock (Eq, Show)
 
--- | The compiled-in default. Loopback + port 8080 + the local origin.
 defaultGatewayConfig :: GatewayConfig
 defaultGatewayConfig = GatewayConfig
   { gcPort = 8080
@@ -86,24 +62,6 @@ defaultGatewayConfig = GatewayConfig
   , gcTlsHosts = []
   }
 
--- ---------------------------------------------------------------------------
--- Host validation
--- ---------------------------------------------------------------------------
---
--- @[gateway] host@ is handed straight to Warp (see 'Seal.Gateway.Server.warpSettingsFor'),
--- so a value that cannot bind is now a boot refusal. Before the host was wired
--- to the listener, any string was survivable: it only fed the printed URL, the
--- derived origins, and the exposed-bind warning.
-
--- | A @[gateway] host@ value that could never be bound. Purely syntactic.
---
--- 'gatewayHostResolutionError' asks the resolver about the values that pass
--- this check, so the two refusals stay independently testable.
--- Every clause inspects @raw@, never a trimmed copy: the caller hands this
--- exact string to Warp ('Seal.Gateway.Server.warpSettingsFor'), so a value that
--- passes here has to be one the resolver will accept. Trimming first would let
--- @host = " localhost "@ through both gates and fail inside the bind, after the
--- banner, with a message that names neither the key nor the mistake.
 gatewayHostError :: Text -> Maybe Text
 gatewayHostError raw
   | T.null (T.strip raw) = Just (hostRefusal "it is empty or blank" emptyFix)
@@ -123,13 +81,6 @@ hostRefusal :: Text -> Text -> Text
 hostRefusal why fix =
   "[gateway] host is not a bindable address: " <> why <> ".\n  " <> fix
 
--- | Does @host@ resolve to at least one address?
---
--- "Resolvable", not "local": Warp may legitimately bind any address this
--- machine has, and a tailnet or LAN address is a normal @[gateway] host@ value.
--- A name that resolves to an address the machine does not own still fails at
--- bind time with Warp's own error; this check exists to catch typos and
--- unusable spellings before anything starts listening.
 hostResolves :: Text -> IO Bool
 hostResolves raw = do
   let hints = defaultHints { addrFlags = [AI_PASSIVE], addrSocketType = Stream }
@@ -138,10 +89,6 @@ hostResolves raw = do
       :: IO (Either IOException [AddrInfo])
   pure (either (const False) (not . null) resolved)
 
--- | The resolver-backed half of the host check.
---
--- The resolver is a parameter so the refusal branch is testable without DNS;
--- @seal serve@ passes 'hostResolves'.
 gatewayHostResolutionError :: (Text -> IO Bool) -> Text -> IO (Maybe Text)
 gatewayHostResolutionError resolves raw = do
   ok <- resolves raw
@@ -152,11 +99,6 @@ gatewayHostResolutionError resolves raw = do
         <> "  Fix or remove the line (the default is \"localhost\"), or set\n"
         <> "  host = \"0.0.0.0\" to bind every interface.")
 
--- | Bidirectional tomland codec for the @[gateway]@ section. Every field is
--- optional: a missing key decodes as 'Nothing', then 'withGatewayDefaults'
--- (called by 'Seal.Command.Serve.runServeMain') fills in the
--- 'defaultGatewayConfig' values. This lets a user set just @host@ or just
--- @port@ without specifying the rest.
 gatewayConfigCodec :: Toml.TomlCodec PartialGatewayConfig
 gatewayConfigCodec = PartialGatewayConfig
   <$> Toml.dimap (fmap fromIntegral) (fmap fromIntegral) (Toml.dioptional (Toml.integer "port")) .= pgcPort
@@ -172,22 +114,9 @@ gatewayConfigCodec = PartialGatewayConfig
   <*> Toml.dioptional (Toml.bool "tls") .= pgcTls
   <*> hostsCodec .= pgcTlsHosts
 
--- | Codec for the @[gateway]@ table itself — the one definition of where the
--- section lives. Three consumers share it: @security.toml@'s document codec
--- ('Seal.Config.Security.securityConfigCodec'), the pre-migration
--- read-through in @seal access-control@ ('loadLegacyGatewayTable'), and the
--- write guard that refuses to re-encode a @config.toml@ still carrying the
--- table ('Seal.Config.File.updateRuntimeConfig').
 gatewayTableCodec :: Toml.TomlCodec (Maybe PartialGatewayConfig)
 gatewayTableCodec = Toml.dioptional (Toml.table gatewayConfigCodec "gateway")
 
--- | Decode the @[gateway]@ table out of a TOML file, ignoring every other key.
--- 'Nothing' means the file is absent, does not parse, or has no table.
---
--- Only for the upgrade window: while an install still has its gateway settings
--- in @config.toml@, @seal access-control@ reads them from there instead of
--- silently resolving the loopback defaults. The first @seal serve@/@seal tui@
--- moves the table into @security.toml@ and this path goes quiet.
 loadLegacyGatewayTable :: FilePath -> IO (Maybe PartialGatewayConfig)
 loadLegacyGatewayTable path = do
   exists <- doesFileExist path
@@ -201,8 +130,6 @@ loadLegacyGatewayTable path = do
           Success table -> table
           Failure _     -> Nothing
 
--- | A partial gateway config where every field is optional. 'withGatewayDefaults'
--- merges it with 'defaultGatewayConfig' to produce a complete 'GatewayConfig'.
 data PartialGatewayConfig = PartialGatewayConfig
   { pgcPort           :: Maybe Int
   , pgcHost           :: Maybe Text
@@ -218,16 +145,11 @@ data PartialGatewayConfig = PartialGatewayConfig
   , pgcTlsHosts       :: [Text]
   } deriving stock (Eq, Show)
 
--- | Merge a partial gateway config with the compiled-in defaults, producing
--- a complete 'GatewayConfig'. Each 'Nothing' field falls back to
--- 'defaultGatewayConfig'; an empty 'pgcAllowedOrigins' also falls back (so
--- omitting @allowed_origins@ keeps the safe loopback default rather than
--- opening to all origins).
 withGatewayDefaults :: PartialGatewayConfig -> GatewayConfig
 withGatewayDefaults p = GatewayConfig
   { gcPort           = fromMaybe (gcPort defaultGatewayConfig) (pgcPort p)
   , gcHost           = fromMaybe (gcHost defaultGatewayConfig) (pgcHost p)
-  , gcStaticDir      = pgcStaticDir p  -- Nothing = no static serving (the default)
+  , gcStaticDir      = pgcStaticDir p
   , gcAllowedOrigins = if null (pgcAllowedOrigins p)
                          then gcAllowedOrigins defaultGatewayConfig
                          else pgcAllowedOrigins p
@@ -241,43 +163,26 @@ withGatewayDefaults p = GatewayConfig
   , gcTlsHosts       = pgcTlsHosts p
   }
 
--- | Codec for the @allowed_origins@ array (a TOML array of strings).
 originsCodec :: Toml.TomlCodec [Text]
 originsCodec = Toml.dimap Just maybeToList (Toml.dioptional (Toml.arrayOf Toml._Text "allowed_origins"))
   where
     maybeToList Nothing   = []
     maybeToList (Just xs) = xs
 
--- | Codec for the @tls_hosts@ array (a TOML array of strings).
 hostsCodec :: Toml.TomlCodec [Text]
 hostsCodec = Toml.dimap Just maybeToList (Toml.dioptional (Toml.arrayOf Toml._Text "tls_hosts"))
   where
     maybeToList Nothing   = []
     maybeToList (Just xs) = xs
 
--- | Is the gateway configured to terminate TLS itself?
---
--- Serving HTTPS in-process means no reverse proxy is needed, which matters for
--- passkeys: a WebAuthn ceremony requires a secure context, and a bare
--- @http://@ LAN address is not one.
 tlsEnabled :: GatewayConfig -> Bool
 tlsEnabled cfg = gcTls cfg || (isJust (gcTlsCert cfg) && isJust (gcTlsKey cfg))
 
--- | The PEM paths to load, given the defaults for this @SEAL_HOME@.
---
--- 'gcTls' opts in; an explicit path overrides the default; and setting both
--- paths still turns TLS on by itself, which is the spelling the README used
--- before the flag existed.
 effectiveTlsPaths :: FilePath -> FilePath -> GatewayConfig -> (FilePath, FilePath)
 effectiveTlsPaths defaultCert defaultKey cfg =
   ( maybe defaultCert T.unpack (gcTlsCert cfg)
   , maybe defaultKey T.unpack (gcTlsKey cfg) )
 
--- | A TLS setting that cannot be served.
---
--- The two PEM paths are only meaningful together. A certificate without its
--- key (or the reverse) is a typo, and saying so at boot beats failing inside
--- the TLS handshake on the first connection.
 tlsConfigError :: GatewayConfig -> Maybe Text
 tlsConfigError cfg = case (gcTlsCert cfg, gcTlsKey cfg) of
   (Nothing, Nothing) -> Nothing
@@ -287,13 +192,6 @@ tlsConfigError cfg = case (gcTlsCert cfg, gcTlsKey cfg) of
   (Nothing, Just _)  ->
     Just "[gateway] tls_key is set but tls_cert is not: both are required to serve HTTPS."
 
--- | Is the configured origin consistent with serving HTTPS?
---
--- Once TLS is on, browsers reach the gateway at @https:\/\/@, so a verified
--- origin that says @http:\/\/@ can never match: every registration and every
--- assertion would be refused as an origin mismatch. The derived loopback
--- origin (@http:\/\/localhost:\<port\>@) is exactly that case, so enabling TLS
--- on a loopback bind also requires an explicit @origin@.
 tlsOriginError :: Bool -> Maybe Text -> Maybe Text
 tlsOriginError tls mOrigin
   | not tls = Nothing

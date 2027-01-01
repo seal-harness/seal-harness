@@ -1,19 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The Registry introspection opcode group: OPCODE_DESCRIBE and
--- OPCODE_LIST. These are trusted, read-only opcodes that let the model
--- discover an opcode's full input/output JSON Schema on demand. They are
--- registered (alongside stub @input_schema@s emitted by
--- 'Seal.ISA.Registry.registryToolDefs'') only when the
--- @on_demand_schemas@ config flag is set, so sessions that keep full
--- schemas inline never see them.
---
--- 'OPCODE_DESCRIBE' mirrors the 'SKILL_LOAD' pattern: take an opcode
--- name, render name + description + input schema + output schema as
--- Markdown-ish text the model can read into its context before calling
--- the tool. 'OPCODE_LIST' mirrors 'SKILL_LIST': a cheap name +
--- description summary of every registered opcode (no schema bodies),
--- so the model can pick which opcode to describe without burning the
--- full schema set up front.
 module Seal.ISA.Ops.Registry
   ( opcodeDescribeOp
   , opcodeListOp
@@ -32,11 +17,6 @@ import Seal.ISA.Opcode
 import Seal.ISA.Registry (Registry, lookupOp, registryToolDefs')
 import Seal.Providers.Class (ToolDefinition (..), ToolResultPart (..))
 
--- | The full schema rendering used by 'OPCODE_DESCRIBE': a compact,
--- model-readable block with the opcode's name, description, and the
--- compact JSON input/output Schemas. The schemas are encoded as compact
--- JSON (no trailing newline) so the block is easy for the model to parse
--- and small to carry in-context.
 describeText :: Opcode -> Text
 describeText op =
   let OpName n = opName op
@@ -55,11 +35,6 @@ describeText op =
        , T.pack (BLC.unpack outJson)
        ]
 
--- | OPCODE_DESCRIBE: return one opcode's full name, description, and
--- input/output JSON Schemas by name. Trusted — introspection is a
--- read-only control-plane action. The result is a 'TrpText' the model
--- reads before calling the described tool. 'orRecorded' carries the
--- secret-free name + a flag for whether the opcode was found.
 opcodeDescribeOp :: Registry -> Opcode
 opcodeDescribeOp reg = TrustedOpcode
   { toName = OpName "OPCODE_DESCRIBE"
@@ -104,10 +79,6 @@ opcodeDescribeOp reg = TrustedOpcode
             pure (OpResult [TrpText rendered] False recorded)
   }
 
--- | OPCODE_LIST: enumerate every registered opcode's name + description
--- (no schema bodies). Cheap summary so the model can decide which
--- opcode to describe with 'OPCODE_DESCRIBE' without loading all
--- schemas. Trusted and read-only.
 opcodeListOp :: Registry -> Opcode
 opcodeListOp reg = TrustedOpcode
   { toName = OpName "OPCODE_LIST"
@@ -144,10 +115,5 @@ opcodeListOp reg = TrustedOpcode
       pure (OpResult [TrpText rendered] False recorded)
   }
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
--- | Extract the @name@ string field from a JSON object.
 nameField :: Value -> Maybe Text
 nameField = parseMaybe (withObject "in" (.: "name"))

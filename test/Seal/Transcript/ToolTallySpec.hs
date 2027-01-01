@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The tally of tool calls in one batch: how many came back fine and how
--- many failed, from the blocks the loop pairs up.
 module Seal.Transcript.ToolTallySpec (spec) where
 
 import Data.Aeson (Value (..), object, (.=))

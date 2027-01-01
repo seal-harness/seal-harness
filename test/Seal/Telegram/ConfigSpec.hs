@@ -101,10 +101,6 @@ spec = do
           Right loaded -> rcTelegram loaded `shouldBe` Nothing
           Left err -> expectationFailure ("load failed: " <> T.unpack err)
 
--- ---------------------------------------------------------------------------
--- Helpers / generators
--- ---------------------------------------------------------------------------
-
 isLeft :: Either a b -> Bool
 isLeft (Left _)  = True
 isLeft (Right _) = False

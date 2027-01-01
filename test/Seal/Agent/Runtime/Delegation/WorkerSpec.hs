@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Pure-function tests for the W2 delegation mechanics (issue #154):
--- the role-aware child blocklist, the effective-role resolver, and the
--- def-tools intersection. The integration behavior (nested AGENT_START,
--- depth plumb) lives in Gateway.AgentIntegrationSpec.
 module Seal.Agent.Runtime.Delegation.WorkerSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -83,10 +79,6 @@ import System.FilePath ((</>))
 agentStart :: OpName
 agentStart = OpName "AGENT_START"
 
--- | A provider that pops one scripted response per call and counts the calls,
--- so a test can assert how many model attempts a turn actually made. The
--- count is the observable for @max_model_retries@: retries are loop-internal,
--- but every retry is another @complete@.
 newtype CountingProvider = CountingProvider (IORef [CompletionResponse], IORef Int)
 
 instance Provider CountingProvider where
@@ -98,14 +90,9 @@ instance Provider CountingProvider where
     fmap Right (atomicModifyIORef' scriptRef pop)
   listModels _ = pure (Right [])
 
--- | One response that carries neither text nor a tool call: what the loop
--- calls a degenerate response and retries.
 degenerateResponse :: CompletionResponse
 degenerateResponse = CompletionResponse [] StopEnd (Usage 0 0)
 
--- | A response that asks for a tool call and never answers: a turn that will
--- keep going until the loop's own budget stops it. The opcode need not exist
--- in the child's registry — an unknown tool still consumes a turn.
 toolUseResponse :: Text -> CompletionResponse
 toolUseResponse tid =
   CompletionResponse [CbToolUse (ToolCallId tid) agentStart Null] StopToolUse (Usage 0 0)
@@ -202,10 +189,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
 
   describe "the child's durable run record is written before the provider resolves" $ do
     it "still records the run when the provider fails to resolve" $
-      -- The case the record exists for: a sub-agent that never starts has no
-      -- transcript at all (the worker returns before opening one), so without
-      -- a record written ahead of resolution this child leaves an empty
-      -- directory and the operator is told nothing.
       withSystemTempDirectory "seal-worker-record" $ \tmp -> do
         anchorRef <- newIORef Nothing
         lineageRef <- newIORef Nothing
@@ -256,8 +239,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
-        -- The worker completes (ScriptProvider yields "done"); the hook
-        -- must have fired with the CHILD's sid.
         mSeen <- readIORef hookSidRef
         mSeen `shouldBe` Just childSid
 
@@ -273,8 +254,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
               { dwdChildRegistry = \lineage _def _depth _role _sid caps -> do
                   writeIORef capsRef (Just caps)
                   writeIORef lineageRef (Just lineage)
-                  -- the child transcript handle is live only inside the
-                  -- worker's bracket, so exercise the notice writer here
                   ccContextNotice caps "Request not sent: no person is available."
                   writeIORef written True
                   pure (mkRegistry [])
@@ -393,9 +372,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
       runWith False sampleWorkerDeps `shouldReturn` []
 
   describe "broadcastSessionEntries — production path (WU-5)" $ do
-    -- The reviewer-found gap: the sid-threading test proves the hook
-    -- receives the child's sid, but nothing exercised the PRODUCTION
-    -- helper. These tests run the real helper against a real broker.
     it "a handoff child's entries are live-broadcast while it runs (cursor advances)" $ do
       withSystemTempDirectory "seal-wu5-broadcast" $ \tmp -> do
         broker <- newStreamBroker 4
@@ -413,21 +389,10 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         _ <- worker sampleAgentDef childSid task hooks
                   `catch` \(_e :: SomeException) ->
                     pure (ChildWorkerOutcome Nothing CerError 0 0 (Just childSid))
-        -- The worker recorded at least one transcript entry (the task
-        -- goal) and the hook broadcast it: the broker's per-session
-        -- entry cursor for the child must be > 0.
         cursor <- readEntryCursor broker childSid
         cursor `shouldSatisfy` (> 0)
 
     it "a nested child's entries ARE broadcast, because the reader resolves the child dir" $ do
-      -- This was a recorded limitation: 'broadcastSessionEntries' looked the
-      -- session's meta up with a top-level-only reader and read its transcript
-      -- from @sessions/<sid>@, so a nested child's entries were never
-      -- broadcast and the cursor stayed 0. Both halves were fixed —
-      -- 'readSessionMeta' locates the session, and the transcript reader
-      -- resolves the child dir — so a nested child now behaves like any other
-      -- session. Pinned in the positive direction so a regression to the old
-      -- behaviour is caught rather than silently restoring the limitation.
       withSystemTempDirectory "seal-wu5-nested" $ \tmp -> do
         broker <- newStreamBroker 4
         let paths = samplePaths tmp
@@ -448,23 +413,9 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         cursor `shouldSatisfy` (> 0)
 
   describe "loop limits come from config, not from the worker (#160)" $ do
-    -- The bug: the worker built the child's AgentEnv from literals —
-    -- aeMaxTurns = 90, aeMaxModelRetries = 3, aeRetryBaseDelayMs = 1000 — so a
-    -- delegated session (AGENT_START child and AGENT_MANAGE handoff alike)
-    -- ignored config.toml, while a top-level turn honoured it
-    -- (TurnEngine.hs:909 feeding Env.hs:275). Each test below drives a REAL
-    -- child turn whose behaviour depends on the value, so reverting the fix
-    -- turns the test red. They assert what the child DID, never that a field
-    -- was assigned.
 
     it "the child stops at the configured max_turns, not at 90" $
       withSystemTempDirectory "seal-worker-maxturns" $ \tmp -> do
-        -- The child asks for a tool call on every response and never produces
-        -- a final answer, so the only thing that can end the turn is the turn
-        -- budget. A 2-turn budget stops it on the third iteration. (The
-        -- opcode is not in the child's registry, so each call returns an
-        -- error result — an error result still consumes a turn, which is what
-        -- this test is measuring.)
         countRef <- newIORef 0
         scriptRef <- newIORef (repeat (toolUseResponse "t1"))
         deps0 <- mkDepsWithProvider tmp
@@ -481,9 +432,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
 
     it "the child retries a failed model call only as many times as configured" $
       withSystemTempDirectory "seal-worker-retries" $ \tmp -> do
-        -- Every response is degenerate, so each attempt is a retry until the
-        -- budget runs out. max_model_retries = 1 means two attempts total
-        -- (the first call plus one retry), not four (the old literal 3).
         countRef <- newIORef 0
         scriptRef <- newIORef (repeat degenerateResponse)
         deps0 <- mkDepsWithProvider tmp
@@ -494,19 +442,10 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
         _ <- worker sampleAgentDef childSid task hooks
-        -- 1 initial call + 1 retry. The `repeat` script means a run that
-        -- honoured the old literal 3 would make 4 calls instead.
         readIORef countRef `shouldReturn` 2
 
     it "the child retry delay follows the configured base delay" $
       withSystemTempDirectory "seal-worker-delay" $ \tmp -> do
-        -- One degenerate response, then a real answer: exactly one retry, so
-        -- the wall time is one backoff — base * 2^0, i.e. the base itself.
-        -- The assertion is bounded on BOTH sides so it pins the configured
-        -- value rather than merely "waited at all": 40ms sits far below the
-        -- old literal (1000ms) and far above the ~2ms the rest of the turn
-        -- costs. A one-sided "> 0.25s" would pass under the literal 1000 and
-        -- prove nothing, which is exactly what the mutation check catches.
         countRef <- newIORef 0
         scriptRef <- newIORef [degenerateResponse, CompletionResponse [CbText "ok"] StopEnd (Usage 0 0)]
         deps0 <- mkDepsWithProvider tmp
@@ -526,9 +465,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
 
     it "a child with the default deps still gets the compiled-in budget (no behaviour change when unconfigured)" $
       withSystemTempDirectory "seal-worker-defaults" $ \tmp -> do
-        -- 'sampleWorkerDeps' carries the compiled-in defaults, which is what a
-        -- worker resolves an absent config.toml to. This pins that the plumbing
-        -- did not change the unconfigured behaviour.
         deps <- sampleWorkerDeps tmp
         dwdMaxTurns deps `shouldBe` defaultMaxTurns
         dwdMaxModelRetries deps `shouldBe` defaultMaxModelRetries
@@ -547,9 +483,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         outcome <- worker sampleAgentDef childSid task hooks
         cwoExitReason outcome `shouldBe` CerCompleted
         cwoSummary outcome `shouldBe` Just "ollama/test-model> done"
-        -- ^ deliverFinal is called with the channel-prefixed text
-        --   (Loop.hs: "deliverFinal alreadySentText (prefix <> ...)");
-        --   the fan-out hook (aeOnStop) captures it verbatim.
     it "a synchronously crashing runTurn yields CerError with NO summary (the reason is structural, not textual)" $ do
       withSystemTempDirectory "seal-worker-crash" $ \tmp -> do
         deps <- mkCrashingWorkerDepsIO tmp
@@ -600,9 +533,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
             task = ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True
             childSid = mkSystemSessionId "child"
         hooks <- mkHooks
-        -- The worker may fail (no real provider round-trip is wired),
-        -- but dwdMkUIOEnv is called BEFORE runTurn, so the anchor is
-        -- captured regardless.
         _ <- worker sampleAgentDef childSid task hooks
           `catch` \(_e :: SomeException) -> pure (ChildWorkerOutcome Nothing CerError 0 0 (Just childSid))
         captured <- readIORef anchorRef
@@ -627,8 +557,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
     it "writes session.json with smParent = parent into the child dir" $ do
       withSystemTempDirectory "seal-worker-meta" $ \tmp -> do
         let paths = samplePaths tmp
-        -- Seed a parent session.json so the child meta inherits its
-        -- provider/model.
         now <- getCurrentTime
         let parentMeta = SessionMeta
               { smId = sampleSession, smProvider = "anthropic"
@@ -662,32 +590,19 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         fmap smModel mMeta `shouldBe` Just "claude-opus-4"
 
   describe "nested child placement (nested-session-meta WU-1)" $ do
-    -- The defect: a child's directory was derived from
-    -- @agentSessionDir paths parentSid childSid@, which is correct only when
-    -- the PARENT is top-level. For a nested parent the formula invents a
-    -- phantom @state/sessions/<parent-sid>/@ that no session owns. Observed in
-    -- session 20261213-194258-599: three explorers were mkdir'd under
-    -- @sessions/20261214-113836-230-abad/agents/@, a directory belonging to no
-    -- session, and then abandoned when provider resolution failed.
-    --
-    -- These tests pin the corrected placement: a nested child lands under its
-    -- grandparent's tree, and no phantom directory is created.
 
     it "places a level-2 child under its grandparent's tree, with no phantom" $
       withSystemTempDirectory "seal-worker-nested-placement" $ \tmp -> do
         let paths = samplePaths tmp
-        -- L0: a top-level session with real files, at state/sessions/<L0>/
         let l0 = sampleSession
         now <- getCurrentTime
         saveSessionMeta paths
           (nestedMeta l0 Nothing "anthropic" "claude-opus-4" now True)
-        -- L1: a nested child of L0, at state/sessions/<L0>/agents/<L1>/
         let l1 = mkSystemSessionId "20260701-120001-l1"
             l1Dir = agentSessionDir paths l0 l1
         createDirectoryIfMissing True l1Dir
         saveChildSessionMeta paths (sessionDir paths l0) l1
           (nestedMeta l1 (Just l0) "anthropic" "claude-opus-4" now True)
-        -- Spawn L2 from L1. The fixture's default is dwdTopLevel = False.
         anchorRef <- newIORef (Nothing :: Maybe (Maybe FilePath))
         deps0 <- mkWorkerDepsIO tmp anchorRef =<< newIORef Nothing
         let deps = deps0 { dwdParentSid = l1, dwdParentLineage = [l1, l0] }
@@ -698,19 +613,12 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         _ <- worker sampleAgentDef l2 task hooks
           `catch` \(_e :: SomeException) ->
             pure (ChildWorkerOutcome Nothing CerError 0 0 (Just l2))
-        -- The child's files are under L0's tree, two agents/ levels down.
         let expectedDir = l1Dir </> "agents" </> T.unpack (sessionIdText l2)
         doesFileExist (expectedDir </> "session.json") `shouldReturn` True
         doesFileExist (expectedDir </> "conversation.jsonl") `shouldReturn` True
-        -- 'seal.log' is WU-4's job (aeLogPath), not the placement fix; it is
-        -- asserted in that work unit's test instead.
-        -- And no phantom sibling exists for L1's id.
         doesDirectoryExist (sessionDir paths l1) `shouldReturn` False
 
     it "gives a nested child its own seal.log (WU-4, #398)" $
-      -- Children had 'aeLogPath = Nothing', so 'appendSessionLog' was a no-op
-      -- and no child session ever wrote a log. A child that died of a provider
-      -- error therefore left nothing an operator could read.
       withSystemTempDirectory "seal-worker-childlog" $ \tmp -> do
         let paths = samplePaths tmp
             l0 = sampleSession
@@ -731,15 +639,10 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         _ <- worker sampleAgentDef l2 task hooks
           `catch` \(_e :: SomeException) ->
             pure (ChildWorkerOutcome Nothing CerError 0 0 (Just l2))
-        -- The child ran a turn, so its log exists and has content.
         doesFileExist (l1Dir </> "agents" </> T.unpack (sessionIdText l2) </> "seal.log")
           `shouldReturn` True
 
     it "readSessionMeta finds a nested child's meta (defect A's real fix, WU-3)" $
-      -- 'resolveChild' reads the parent's meta through 'readSessionMeta' to
-      -- inherit its provider. For a nested parent that function looked only at
-      -- 'sessions/<sid>/session.json', which holds nothing, so provider
-      -- resolution failed and every depth-3 spawn died before its first turn.
       withSystemTempDirectory "seal-meta-nested" $ \tmp -> do
         let paths = samplePaths tmp
             l0 = sampleSession
@@ -750,7 +653,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         createDirectoryIfMissing True l1Dir
         saveChildSessionMeta paths (sessionDir paths l0) l1
           (nestedMeta l1 (Just l0) "anthropic" "claude-opus-4" now True)
-        -- The nested child's meta must be readable through the id alone.
         mMeta <- readSessionMeta paths l1
         fmap smId mMeta `shouldBe` Just l1
         fmap smProvider mMeta `shouldBe` Just "anthropic"
@@ -766,11 +668,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         mMeta `shouldBe` (Nothing :: Maybe SessionMeta)
 
     it "does not create a phantom when re-saving a nested session's meta" $
-      -- 'saveSessionMeta' is called on every wake-up turn and on every opcode
-      -- dispatch. It used to write to 'sessionMetaPath' (a 'sessionDir'
-      -- formula) and 'writeMetaFileAtomic' mkdir'd that path, so a nested
-      -- session's wake-up and its tool calls each recreated the phantom. This
-      -- pins the locate-first behaviour.
       withSystemTempDirectory "seal-worker-nested-resave" $ \tmp -> do
         let paths = samplePaths tmp
             l0 = sampleSession
@@ -781,13 +678,9 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         createDirectoryIfMissing True l1Dir
         saveChildSessionMeta paths (sessionDir paths l0) l1
           (nestedMeta l1 (Just l0) "anthropic" "claude-opus-4" now True)
-        -- Re-saving L1's meta must land in L1's REAL dir, not the phantom.
         saveSessionMeta paths (nestedMeta l1 (Just l0) "anthropic" "claude-opus-4" now True)
         doesFileExist (l1Dir </> "session.json") `shouldReturn` True
         doesDirectoryExist (sessionDir paths l1) `shouldReturn` False
-        -- Diagnostic: today the child lands in the PHANTOM instead. This
-        -- assertion documents the defect and must keep failing until the
-        -- placement is fixed; it is not part of the corrected contract.
         doesDirectoryExist (sessionDir paths l1 </> "agents")
           `shouldReturn` False
 
@@ -804,8 +697,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         _ <- worker sampleAgentDef childSid task hooks
           `catch` \(_e :: SomeException) -> pure (ChildWorkerOutcome Nothing CerError 0 0 (Just childSid))
         captured <- readIORef lineageRef
-        -- The seam must receive the CHILD's full lineage: the child's own
-        -- id prepended to the parent's baked chain (self first).
         captured `shouldBe` Just [childSid, sampleSession, grandparentSid]
 
   describe "handoffMachine (where a handoff session runs)" $ do
@@ -900,7 +791,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         runHandoffWorker tmp childSid Nothing
         mMeta <- readSessionMeta paths childSid
         fmap smRepoUrl mMeta `shouldBe` Just (Just "https://a/b.git")
-        -- the *branch* is inherited too: same repo, same checkout
         fmap smRepoBranch mMeta `shouldBe` Just (Just "main")
         fmap smParent mMeta `shouldBe` Just Nothing
         fmap smAgent mMeta `shouldBe` Just (Just (adId sampleAgentDef))
@@ -925,11 +815,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         fmap smAgentName mMeta `shouldBe` Just Nothing
 
   describe "the handoff session's title (#160)" $ do
-    -- The caller is the only party that knows what the session is for, so
-    -- AGENT_MANAGE action=handoff takes an optional `description` and uses it
-    -- as the new session's title (smDescription). Absent, the session keeps
-    -- its previous name — the agent's. Titles must be 3-5 words and never name
-    -- the repository (the sidebar already shows the repo).
 
     it "names the session from the task's description" $
       withSystemTempDirectory "seal-handoff-title" $ \tmp -> do
@@ -947,8 +832,6 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
         saveSessionMeta paths (callerMeta (Just "https://a/b.git") (Just "main"))
         runHandoffWorkerWith sampleAgentDef tmp childSid Nothing Nothing
         mMeta <- readSessionMeta paths childSid
-        -- Today's behaviour: no title, so the UI falls back to the agent's
-        -- name (the agent is still bound and named).
         fmap smDescription mMeta `shouldBe` Just Nothing
         fmap smAgentName mMeta `shouldBe` Just (Just "test-agent")
 
@@ -1019,19 +902,10 @@ spec = describe "Seal.Agent.Runtime.Delegation.Worker" $ do
       "" -> "leaf"
       r  -> r
 
--- Placeholder base set for the intersection property (the real base ops
--- list lives in buildChildRegistry; the property only needs SOME universe).
 baseSet :: Set.Set OpName
 baseSet = Set.fromList
   [ agentStart, OpName "FILE_READ", OpName "FILE_WRITE", OpName "MEMORY_READ" ]
 
--- | Like 'mkWorkerDepsIO', but 'dwdOnEntry' throws synchronously. The
--- on-entry hook fires inside 'runTurn' (after each transcript-entry
--- write), i.e. INSIDE the guarded region — the sync exception reaches
--- the 'catchChildSync' guard rather than escaping the worker. This is
--- the production crash shape (any sync exception inside the child's
--- turn): WU-2 must report the reason structurally, never as a fake
--- summary in the outcome.
 mkCrashingWorkerDepsIO :: FilePath -> IO DelegationWorkerDeps
 mkCrashingWorkerDepsIO tmp = do
   anchorRef <- newIORef Nothing
@@ -1041,15 +915,9 @@ mkCrashingWorkerDepsIO tmp = do
     { dwdOnEntry = \_ -> throwIO (userError "crash: on-entry hook blew up")
     }
 
--- ---------------------------------------------------------------------------
--- WU-4 workdir anchoring + WU3 lineage test helpers
--- ---------------------------------------------------------------------------
-
 sampleSession :: SessionId
 sampleSession = mkSystemSessionId "parent"
 
--- | A fixed ancestor of 'sampleSession' so the lineage chain in the
--- worker-deps tests is more than one entry long.
 grandparentSid :: SessionId
 grandparentSid = mkSystemSessionId "grandparent"
 
@@ -1070,15 +938,6 @@ sampleAgentDef = AgentDef
   , adSession = sampleSession
   }
 
--- | Build the 'DelegationWorkerDeps' for the anchoring + lineage tests.
--- The 'dwdMkUIOEnv' records the anchor arg and the 'dwdChildRegistry'
--- records its lineage argument (both to their IORefs) and return stubs.
--- The provider resolver returns a 'ScriptProvider' that immediately
--- yields @\"done\"@ so runTurn completes (or at least reaches the
--- dwdMkUIOEnv call before any failure).
--- | Build a 'SessionMeta' for the nested-placement tests without repeating the
--- fifteen fields at every call site. 'sealFrontMatter' is a parameter because
--- one test exercises the non-front-matter path.
 nestedMeta :: SessionId -> Maybe SessionId -> Text -> Text -> UTCTime -> Bool
            -> SessionMeta
 nestedMeta sid mParent prov mdl now frontMatter = SessionMeta
@@ -1099,13 +958,7 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
   appEnv <- mkEnv logger defaultConfig
   approvals <- newApprovalCache
   repeatReg <- newSessionRepeatRegistry
-  -- A nested child is now placed under its PARENT's real directory, which the
-  -- worker resolves with 'locateSession'. Seed the parent so the lookup
-  -- succeeds: a fixture whose parent has no directory would (correctly) refuse
-  -- to place the child at all.
   let paths' = samplePaths tmp
-  -- Seed the parent ONLY when nothing is there yet: several tests write their
-  -- own parent meta (repo, provider) before building deps, and must win.
   parentExists <- doesFileExist (sessionDir paths' sampleSession </> "session.json")
   now <- getCurrentTime
   if parentExists
@@ -1139,16 +992,9 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
     , dwdChannel = "test"
     , dwdAbortFlag = const newAbortFlag
     , dwdRepeatTrack = lookupOrCreateRepeatTrack repeatReg
-      -- ^ Mirrors the production wiring (TurnEngine.buildWorker): the
-      -- registry is created once per test deps-build, the worker resolves
-      -- the CHILD's own track from the minted child sid at spawn time
-      -- (session-read hardening WU4).
     , dwdToolTimeout = defaultToolTimeoutConfig
     , dwdStreamTimeout = defaultStreamTimeoutConfig
     , dwdOutputTransform = defaultTransform
-    -- The loop limits: the fixture uses the compiled-in defaults (a real
-    -- config.toml is not on this path), which is also what a worker given an
-    -- absent config resolves to. The config-plumbing tests override these.
     , dwdMaxTurns = defaultMaxTurns
     , dwdMaxModelRetries = defaultMaxModelRetries
     , dwdRetryBaseDelayMs = defaultModelRetryBaseDelayMs
@@ -1156,9 +1002,6 @@ mkWorkerDepsIO tmp anchorRef lineageRef = do
     , dwdRunStarted = \_ -> pure (const (pure ()))
     }
 
--- | Worker deps whose child provider is the caller's — for the loop-limit
--- tests, where what the child DOES (how many attempts it makes, what budget
--- stops it) is the assertion. Everything else is the standard fixture.
 mkDepsWithProvider :: FilePath -> SomeProvider -> IO DelegationWorkerDeps
 mkDepsWithProvider tmp prov = do
   deps <- sampleWorkerDeps tmp
@@ -1167,9 +1010,6 @@ mkDepsWithProvider tmp prov = do
         pure (Right (prov, ModelId "test-model", ChildProviderInfo "test" Nothing Nothing))
     }
 
--- | A minimal 'SealPaths' fixture rooted at @tmp@.
--- | Worker deps for the broadcast tests: the standard fixture with the
--- on-entry hook overridden by the caller and a Nothing-refs setup.
 sampleWorkerDeps :: FilePath -> IO DelegationWorkerDeps
 sampleWorkerDeps tmp = do
   anchorRef <- newIORef Nothing
@@ -1185,7 +1025,6 @@ samplePaths tmp = SealPaths
   , spCache = tmp </> "cache"
   }
 
--- | Construct the 'ChildRunHooks' accumulators (all empty/fresh).
 mkHooks :: IO ChildRunHooks
 mkHooks = do
   traceRef <- newIORef []
@@ -1195,7 +1034,6 @@ mkHooks = do
   providerRef <- newIORef Nothing
   pure (ChildRunHooks traceRef readRef writtenRef interruptedRef providerRef)
 
--- | A minimal 'SessionMeta' for @parent@ carrying the given repo.
 sampleMetaWithRepo :: Maybe Text -> SessionMeta
 sampleMetaWithRepo mRepo = SessionMeta
   { smId = sampleSession
@@ -1218,13 +1056,9 @@ sampleMetaWithRepo mRepo = SessionMeta
   where
     t = read "1970-01-01 00:00:00 UTC"
 
--- | A caller session meta with a repo *and* a branch.
 callerMeta :: Maybe Text -> Maybe Text -> SessionMeta
 callerMeta mRepo mBranch = (sampleMetaWithRepo mRepo) { smRepoBranch = mBranch }
 
--- | A fake SETUP_REPO that records the URL it was handed and returns a
--- canned result (no clone): lets 'dispatchHandoffRepo' be tested without a
--- real git binary or credentials.
 fakeSetupRepoOp :: IORef [(Text, Maybe Text)] -> OpResult -> Opcode
 fakeSetupRepoOp seen result = UntrustedOpcode
   { uoName = OpName "SETUP_REPO"
@@ -1239,14 +1073,11 @@ fakeSetupRepoOp seen result = UntrustedOpcode
       pure result
   }
 
--- | Is this transcript entry a SETUP_REPO invocation/result record?
 isSetupRepoEntry :: EntryRecord -> Bool
 isSetupRepoEntry e = case Map.lookup "op" (erMeta e) of
   Nothing -> False
   Just v  -> (parseMaybe (withObject "op" (.: "name")) v :: Maybe Text) == Just "SETUP_REPO"
 
--- | Dispatch a fake SETUP_REPO through 'dispatchHandoffRepo' against a real
--- (temporary) transcript.
 runDispatch :: SealPaths -> SessionId -> IORef [(Text, Maybe Text)] -> OpResult -> IO ()
 runDispatch paths sid seen result = do
   logger <- testSealLogger
@@ -1259,8 +1090,6 @@ runDispatch paths sid seen result = do
                     defaultToolTimeoutConfig abortFlag
                     (RepoSpec "https://a/b.git" (Just "main")) (Just "web"))
 
--- | Run the delegation worker in TOP-LEVEL (handoff) mode: own workdir
--- (@ctIsolateWorkdir@) and the given explicit repo.
 runHandoffWorker :: FilePath -> SessionId -> Maybe RepoSpec -> IO ()
 runHandoffWorker tmp childSid mRepo =
   runHandoffWorkerWith sampleAgentDef tmp childSid mRepo Nothing

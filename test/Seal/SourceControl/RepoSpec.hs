@@ -19,10 +19,6 @@ import Validation (Validation (..))
 
 import Seal.SourceControl.Repo
 
-----------------------------------------------------------------------------
--- Helpers
-----------------------------------------------------------------------------
-
 mkRepo :: Text -> Text -> VcsKind -> RepoCredential -> (RepoId, SourceRepo)
 mkRepo rid url kind cred =
   case mkRepoId rid of
@@ -50,7 +46,6 @@ machineRepo = mkRepo "acme-infra"
 sampleMap :: Map RepoId SourceRepo
 sampleMap = Map.fromList [patRepo, deployRepo, machineRepo]
 
--- | Round-trip a map through encode -> parse -> normalize -> decode.
 roundTrip :: Map RepoId SourceRepo -> Validation [Toml.TomlDecodeError] (Map RepoId SourceRepo)
 roundTrip m =
   let encoded = Toml.encode repoRegistryCodec m
@@ -58,7 +53,6 @@ roundTrip m =
        Left err   -> Failure [Toml.ParseError err]
        Right toml -> Toml.runTomlCodec repoRegistryCodec (normalizeReposTable toml)
 
--- | Decode a raw TOML text as a repo registry (with normalization).
 decodeText :: Text -> Validation [Toml.TomlDecodeError] (Map RepoId SourceRepo)
 decodeText txt =
   case Toml.parse txt of
@@ -77,16 +71,9 @@ fromRight' :: Either a b -> b
 fromRight' (Right b) = b
 fromRight' (Left _)  = error "fromRight' on Left"
 
-----------------------------------------------------------------------------
--- Spec
-----------------------------------------------------------------------------
-
 spec :: Spec
 spec = describe "Seal.SourceControl.Repo" $ do
 
-  --------------------------------------------------------------------------
-  -- mkRepoId
-  --------------------------------------------------------------------------
   describe "mkRepoId" $ do
     let bad = ["", "bad/id", "../x", "a/b", "with space", "dot.x", "has.dot"]
         good = ["ok", "ok-1", "ok_2", "Aaa-Bbb_123", "x"]
@@ -99,9 +86,6 @@ spec = describe "Seal.SourceControl.Repo" $ do
           Right i  -> repoIdText i `shouldBe` t
           Left err -> expectationFailure ("expected Right, got Left: " <> T.unpack err)
 
-  --------------------------------------------------------------------------
-  -- Codec round-trip
-  --------------------------------------------------------------------------
   describe "repoRegistryCodec round-trip" $ do
     it "round-trips a map with all three credential kinds" $
       roundTrip sampleMap `shouldBe` Success sampleMap
@@ -126,9 +110,6 @@ spec = describe "Seal.SourceControl.Repo" $ do
           m = Map.fromList [(i, r)]
       in roundTrip m `shouldBe` Success m
 
-  --------------------------------------------------------------------------
-  -- Absent -> empty
-  --------------------------------------------------------------------------
   describe "absent repos table" $ do
     it "decodes empty TOML to an empty map" $
       Toml.runTomlCodec repoRegistryCodec mempty `shouldBe` Success Map.empty
@@ -136,9 +117,6 @@ spec = describe "Seal.SourceControl.Repo" $ do
     it "decodes a TOML with no [repos] table to an empty map" $
       decodeText "default_provider = \"ollama\"\n" `shouldBe` Success Map.empty
 
-  --------------------------------------------------------------------------
-  -- Fail-closed edges
-  --------------------------------------------------------------------------
   describe "fail-closed decode" $ do
     it "rejects an unknown credential_kind" $ do
       let txt = T.unlines
@@ -211,9 +189,6 @@ spec = describe "Seal.SourceControl.Repo" $ do
         Success m   -> Map.size m `shouldBe` 1
         Failure err -> expectationFailure ("decode failed: " <> T.unpack (Toml.prettyTomlDecodeErrors err))
 
-  --------------------------------------------------------------------------
-  -- normalizeReposTable
-  --------------------------------------------------------------------------
   describe "normalizeReposTable" $ do
     let handWritten = T.unlines
           [ "[repos.foo]"
@@ -235,9 +210,6 @@ spec = describe "Seal.SourceControl.Repo" $ do
             Failure err -> expectationFailure ("decode failed: " <> T.unpack (Toml.prettyTomlDecodeErrors err))
         Left err -> expectationFailure ("parse failed: " <> T.unpack (Toml.unTomlParseError err))
 
-  --------------------------------------------------------------------------
-  -- URL helpers
-  --------------------------------------------------------------------------
   describe "parseRepoHost" $ do
     it "parses an SSH GitHub URL" $
       parseRepoHost "git@github.com:seal-harness/seal-harness.git" `shouldBe` Right "github.com"
@@ -293,9 +265,6 @@ spec = describe "Seal.SourceControl.Repo" $ do
              , urlShapeValid https === True
              ]
 
-  --------------------------------------------------------------------------
-  -- vcsKindText / parseVcsKind / repoCredentialKindText / parseCredentialKind
-  --------------------------------------------------------------------------
   describe "vcsKindText / parseVcsKind" $ do
     it "vcsKindText rounds git/github" $ do
       vcsKindText VcsGit `shouldBe` "git"
@@ -324,9 +293,6 @@ spec = describe "Seal.SourceControl.Repo" $ do
     it "parseCredentialKind rejects an empty vault_key" $
       parseCredentialKind "pat" "" Nothing `shouldSatisfy` isLeft
 
-  --------------------------------------------------------------------------
-  -- JSON round-trip
-  --------------------------------------------------------------------------
   describe "SourceRepo JSON" $ do
     it "round-trips a PAT repo" $ do
       let (_, r) = patRepo
@@ -383,9 +349,6 @@ spec = describe "Seal.SourceControl.Repo" $ do
         let r = SourceRepo i url kind cred Nothing Nothing
         in (decode (encode r) :: Maybe SourceRepo) === Just r
 
-  --------------------------------------------------------------------------
-  -- W1: lookupRepoByUrl (cross-scheme URL matching)
-  --------------------------------------------------------------------------
   describe "lookupRepoByUrl" $ do
     let (crossSchemeId, sshRepo) = mkRepo "cross-scheme"
           "git@github.com:seal-harness/seal-harness.git"
@@ -423,9 +386,6 @@ spec = describe "Seal.SourceControl.Repo" $ do
       lookupRepoByUrl "git@github.com:seal-harness/seal-harness.git" (RepoRegistry Map.empty)
         `shouldBe` Nothing
 
-  --------------------------------------------------------------------------
-  -- W1: normalizeRepoUrl (shared — lives in SourceControl.Repo now)
-  --------------------------------------------------------------------------
   describe "normalizeRepoUrl (shared)" $ do
     it "strips https:// scheme" $
       normalizeRepoUrl "https://github.com/o/r.git" `shouldBe` "github.com/o/r"
@@ -439,9 +399,6 @@ spec = describe "Seal.SourceControl.Repo" $ do
       normalizeRepoUrl "git@github.com:o/r.git"
         `shouldBe` normalizeRepoUrl "https://github.com/o/r.git"
 
-  --------------------------------------------------------------------------
-  -- W1: CredAccountKey codec fail-closed (reserved constructor)
-  --------------------------------------------------------------------------
   describe "account_key codec fail-closed" $ do
     it "parseCredentialKind rejects account_key" $
       parseCredentialKind "account_key" "K" Nothing `shouldSatisfy` isLeft
@@ -466,11 +423,6 @@ spec = describe "Seal.SourceControl.Repo" $ do
             ]
       (decode (encode (v :: Value)) :: Maybe SourceRepo) `shouldBe` Nothing
 
-----------------------------------------------------------------------------
--- QuickCheck helpers
-----------------------------------------------------------------------------
-
--- | A non-empty Text restricted to the RepoId charset.
 newtype NonEmptyText' = NonEmptyText' Text
   deriving stock (Eq, Show)
 
@@ -478,7 +430,6 @@ instance Arbitrary NonEmptyText' where
   arbitrary = NonEmptyText' . T.pack <$> listOf1 (elements charset)
     where charset = ['A'..'Z'] <> ['a'..'z'] <> ['0'..'9'] <> "_-"
 
--- | A generated SourceRepo with a valid RepoId and a github.com URL shape.
 data GenRepo = GenRepo RepoId Text VcsKind RepoCredential
   deriving stock (Eq, Show)
 
@@ -505,10 +456,8 @@ instance Arbitrary GenRepo where
       keyCharset = ['A'..'Z'] <> ['0'..'9'] <> "_"
       userCharset = ['a'..'z'] <> ['0'..'9'] <> "-_"
 
--- | Parse the @kind@ text field out of a credential JSON object.
 credKind :: Value -> Parser Text
 credKind = withObject "credential" (.: "kind")
 
--- | Parse the optional @username@ field out of a credential JSON object.
 credUsername :: Value -> Parser (Maybe Text)
 credUsername = withObject "credential" (.:? "username")

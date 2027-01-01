@@ -36,8 +36,6 @@ mkSkill sid desc body =
       , skCreatedAt = aTime, skUpdatedAt = aTime, skSession = mkSystemSessionId "s1" }
     Left e   -> error ("invalid skill id: " <> T.unpack e)
 
--- | Create a skill with a group. The id is qualified with the group so
--- two skills with the same bare name in different groups don't collide.
 mkGroupedSkill :: Text -> Text -> Text -> Text -> IO Skill
 mkGroupedSkill group sid desc body =
   case mkSkillId (group <> "/" <> sid) of
@@ -46,19 +44,13 @@ mkGroupedSkill group sid desc body =
       , skCreatedAt = aTime, skUpdatedAt = aTime, skSession = mkSystemSessionId "s1" }
     Left e   -> error ("invalid skill id: " <> T.unpack e)
 
--- | A canned 'Right' dispatcher that returns a fixed text body. Used for the
--- /skill load happy path.
 fakeLoadDispatcher :: [Text] -> Bool -> CallDispatcher
 fakeLoadDispatcher parts isErr _opName _val =
   pure (Right (OpResult (map TrpText parts) isErr (object [])))
 
--- | A canned 'Left' dispatcher for the /skill load error path.
 fakeErrorDispatcher :: DispatchError -> CallDispatcher
 fakeErrorDispatcher e _opName _val = pure (Left e)
 
--- | A recording dispatcher that captures the input Value it was called with
--- and returns a successful result. Used to verify the /skill load parser
--- forwards the trailing message in the opcode input.
 recordingDispatcher :: IO (CallDispatcher, IO A.Value)
 recordingDispatcher = do
   ref <- newIORef (A.Null :: A.Value)
@@ -67,8 +59,6 @@ recordingDispatcher = do
         pure (Right (OpResult [TrpText "ok"] False (object [])))
   pure (disp, readIORef ref)
 
--- | Extract a required text field from an Aeson object Value, failing the
--- test if the value isn't an object or the field is absent/non-string.
 requireTextField :: A.Value -> Text -> IO Text
 requireTextField v key =
   case v of
@@ -77,9 +67,6 @@ requireTextField v key =
       other -> expectationFailure ("expected field " <> T.unpack key <> " (string) in input, got " <> show other) >> pure ""
     _ -> expectationFailure ("expected object input, got " <> show v) >> pure ""
 
--- | Run a /skill command against a backend preloaded with the given skills,
--- using a supplied CallDispatcher for /skill load. Returns the optional
--- follow-up turn text ('Nothing' for non-load commands).
 runSkillWith :: [Skill] -> CallDispatcher -> [String] -> FakeCaps -> IO (Maybe Text)
 runSkillWith skills dispatcher argv fc = do
   backend <- noneBackend
@@ -88,7 +75,7 @@ runSkillWith skills dispatcher argv fc = do
         { ccSend         = \t -> modifyIORef' (fcSent fc) (t :)
         , ccPrompt       = \_ -> pure ""
         , ccPromptSecret = \_ -> pure ""
-        , ccStreaming    = True  -- tests: streaming by default
+        , ccStreaming    = True
         }
   case execParserPure defaultPrefs (csParserInfo (skillCommandSpec backend dispatcher)) argv of
     Success act -> runCommandActionMaybe act caps
@@ -109,7 +96,6 @@ spec = describe "Seal.Command.Skill" $ do
       ls `shouldSatisfy` ("say hello warmly" `T.isInfixOf`)
 
   describe "/skill commands" $ do
-    -- A placeholder dispatcher for the list/info tests (which don't invoke it).
     let noLoad = fakeErrorDispatcher (OpNotFound (OpName "SKILL_MANAGE"))
 
     it "list shows defined skills" $ do
@@ -200,9 +186,6 @@ spec = describe "Seal.Command.Skill" $ do
       mTurn `shouldBe` Nothing
 
     it "forwards the trailing message in the opcode input" $ do
-      -- /skill load start #123 should dispatch SKILL_MANAGE with
-      -- input.message = "#123" so recordSkillLoadResult appends it to
-      -- conversation.jsonl after the skill body.
       (fc, _) <- makeFakeCaps []
       (dispatcher, getInput) <- recordingDispatcher
       mTurn <- runSkillWith [] dispatcher ["load", "start", "#123"] fc

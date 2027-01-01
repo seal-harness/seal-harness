@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | @Seal.Core.TurnEngine@'s context-window caps wiring: 'wireChoiceCaps'
--- (design §5), 'childSessionOf' (the handoff result's session id) and
--- 'choicePromptTimeoutUs'.
 module Seal.Core.TurnEngineChoiceSpec (spec) where
 
 import Control.Concurrent (forkIO)
@@ -59,9 +56,6 @@ spec = describe "Seal.Core.TurnEngineContextChoice" $ do
       choicePromptTimeoutUs `shouldSatisfy` (> 0)
 
   describe "a timed-out prompt leaves no pending ask" $ do
-    -- wireChoiceCaps runs ccPrompt under System.timeout; the async exception
-    -- unwinds askHumanCore's wait, whose onException reaps the pending entry.
-    -- A lingering ask would stay on the web AskCard after the turn ended.
     it "the ask is reaped when the timeout fires" $ do
       store <- newAskReplyStore 0
       let sid = either (error "sid") id (mkSessionId "s1")
@@ -72,7 +66,7 @@ spec = describe "Seal.Core.TurnEngineContextChoice" $ do
       nBefore `shouldBe` 1
       _ <- timeout 20000 (askHumanWithOptions store sid "timed out" [] (\_ -> pure ()))
       nAfter <- length <$> pendingForSession store sid
-      nAfter `shouldBe` 1   -- only the kept ask; the timed-out one was reaped
+      nAfter `shouldBe` 1
 
   describe "childSessionOf" $ do
     it "reads the child_session from the recorded handoff result" $

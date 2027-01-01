@@ -46,9 +46,6 @@ spec = describe "WU-15 the self-key guard" $ do
       found `shouldBe` False
 
   it "compares the KEY MATERIAL, not the whole line" $
-    -- ssh-keyscan writes `<host> <type> <key>`; /etc/ssh writes `<type> <key>
-    -- [comment]`. Comparing whole lines would never match, and the guard would
-    -- silently never fire — the worst failure mode for a security check.
     withSystemTempDirectory "selfkeys" $ \dir -> do
       writeFile (dir <> "/ssh_host_ed25519_key.pub")
         "ssh-ed25519 AAAAMATCHME harness-comment\n"
@@ -57,9 +54,6 @@ spec = describe "WU-15 the self-key guard" $ do
       found `shouldBe` True
 
   it "skips unreadable key paths rather than failing open or crashing" $
-    -- Design §3.2 layer 3: "Unreadable ⇒ skipped, degrading from two defences
-    -- to one." A guard that threw would take the whole connect path down on a
-    -- distro that stores keys elsewhere.
     withSystemTempDirectory "selfkeys" $ \dir -> do
       let paths = defaultHostKeyPaths
             { hkpSystemKeys = [dir <> "/does-not-exist.pub"] }
@@ -85,7 +79,5 @@ spec = describe "WU-15 the self-key guard" $ do
       found `shouldBe` True
 
   it "the production default reads /etc/ssh, not ~/.ssh" $ do
-    -- The bug design §3.2 records: revision 1 looked in ~/.ssh, where sshd does
-    -- not keep its host keys, so the guard never fired in production.
     let isEtcSsh p = "/etc/ssh" `T.isPrefixOf` T.pack p
     hkpSystemKeys defaultHostKeyPaths `shouldSatisfy` all isEtcSsh

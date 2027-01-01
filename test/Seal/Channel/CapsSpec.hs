@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The context-window capability fields on 'ChannelCaps': the fail-closed
--- defaults and 'opcodeCaps' neutralising the three of them.
 module Seal.Channel.CapsSpec (spec) where
 
 import Data.IORef (newIORef, readIORef, modifyIORef', writeIORef)

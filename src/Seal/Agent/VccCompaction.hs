@@ -34,12 +34,6 @@ import Seal.Core.Types (OpName (..), ToolCallId (..))
 import Seal.Providers.Class
   ( ContentBlock (..), Message (..), Role (..), ToolResultPart (..) )
 
--- ---------------------------------------------------------------------------
--- Configuration
--- ---------------------------------------------------------------------------
-
--- | Tunables for the VCC compactor. The feature is off unless the runtime
--- config enables it; the defaults match pi-vcc's own defaults.
 data VccConfig = VccConfig
   { _vccConfig_keepUserTurns :: !Int
   , _vccConfig_smartKeepTail :: !Bool
@@ -53,13 +47,6 @@ defaultVccConfig = VccConfig
   , _vccConfig_trackCommands = []
   }
 
--- ---------------------------------------------------------------------------
--- Public entry points
--- ---------------------------------------------------------------------------
-
--- | Compile one window of the conversation into a VCC summary, merging a
--- previous VCC summary when present. @baseOffset@ is the global index of
--- the first message in the window, so @(#N)@ refs agree with recall.
 vccCompile :: VccConfig -> Int -> Maybe Text -> [Message] -> Text
 vccCompile config baseOffset previous msgs =
   let blocks = filterNoise (normalize baseOffset msgs)
@@ -69,9 +56,6 @@ vccCompile config baseOffset previous msgs =
        then ""
        else merged <> separator <> recallNote
 
--- | Select the kept tail, summarize everything before it, and return the
--- summary plus the absolute index where the verbatim tail starts. Returns
--- 'Nothing' when the folded window has nothing renderable.
 vccCompaction :: VccConfig -> Int -> Maybe Text -> [Message] -> Maybe (Text, Int)
 vccCompaction config baseOffset previous msgs
   | null msgs = Nothing
@@ -89,10 +73,6 @@ vccCompaction config baseOffset previous msgs
                   then Nothing
                   else Just (allFolded, baseOffset + length msgs)
            else Just (folded, keptFrom)
-
--- ---------------------------------------------------------------------------
--- Cut selection
--- ---------------------------------------------------------------------------
 
 userTurnIndices :: [Message] -> [Int]
 userTurnIndices msgs =
@@ -121,24 +101,18 @@ chooseCut config msgs =
         case budgetCut msgs 25000 of
           Just c | c > cut -> c
           _ -> totalMsgs
-      -- Explicit keep:0 compacts everything and is never rescued.
       normalCut
         | requested == 0 = totalMsgs
         | keep > total = budgetRescue 0
         | otherwise =
             case indexMaybe users (total - keep) of
               Just cutIdx | cutIdx > 0 ->
-                -- pi-vcc Case B: a user-anchored tail larger than 2.5x the
-                -- keep limit is re-cut by token budget (default path only).
                 if smart && suffixTokens msgs cutIdx > 62500
                   then fromMaybe cutIdx (budgetCut msgs 25000)
                   else cutIdx
               _ -> budgetRescue 0
   in normalCut
 
--- | pi-vcc's smart keep-tail: when the default @keep:1@ tail is under 5k
--- tokens, grow the keep to the largest number of user turns whose tail
--- stays within 25k tokens.
 smartKeep :: [Message] -> [Int] -> Int -> Int
 smartKeep msgs users baseKeep =
   case indexMaybe users (total - baseKeep) of
@@ -166,8 +140,6 @@ indexMaybe xs i
 vccCost :: TokenCost
 vccCost = TokenCost ImageCostUnknown True
 
--- | pi-vcc's token-budget cut: keep the largest suffix that fits the token
--- budget at a boundary that does not split a tool-use/tool-result pair.
 budgetCut :: [Message] -> Int -> Maybe Int
 budgetCut msgs maxTokens
   | suffixTokens msgs 0 <= maxTokens = Nothing
@@ -207,10 +179,6 @@ safeCutIndices msgs =
       | (cid, useIndex) <- uses
       , Just resultIndex <- [Map.lookup cid results]
       ]
-
--- ---------------------------------------------------------------------------
--- Normalization
--- ---------------------------------------------------------------------------
 
 data VccBlock
   = VbUser !Text !Int !Bool
@@ -301,10 +269,6 @@ stripXmlWrappers = go
                   then t
                   else before <> go (T.drop (T.length ("</" <> tag <> ">")) afterClose)
 
--- ---------------------------------------------------------------------------
--- Summary sections
--- ---------------------------------------------------------------------------
-
 renderSummary :: VccConfig -> [VccBlock] -> Text
 renderSummary config blocks =
   let headers =
@@ -329,8 +293,6 @@ recallNote =
 section :: Text -> [Text] -> Text
 section _ [] = ""
 section title items = "[" <> title <> "]\n" <> T.intercalate "\n" (map ("- " <>) items)
-
--- -- Files And Changes ------------------------------------------------------
 
 formatFiles :: [VccBlock] -> [Text]
 formatFiles blocks =
@@ -381,8 +343,6 @@ extractPaths (Object o) =
       ]
     toList = foldr (:) []
 extractPaths _ = []
-
--- -- Commits -----------------------------------------------------------------
 
 formatCommits :: [VccBlock] -> [Text]
 formatCommits blocks =
@@ -484,8 +444,6 @@ bareCommit line =
       | not (T.null rest), isHash prefix -> T.drop 2 rest
       | otherwise -> line
 
--- -- Tracked Commands --------------------------------------------------------
-
 formatTrackedCommands :: [Text] -> [VccBlock] -> [Text]
 formatTrackedCommands names blocks
   | null names = []
@@ -556,8 +514,6 @@ matchesName name seg =
       tok `elem` ["sudo", "env", "nohup", "time", "command"]
         || ("=" `T.isInfixOf` tok && not ("=" `T.isPrefixOf` tok))
 
--- -- User Messages ----------------------------------------------------------
-
 formatUserMessages :: [VccBlock] -> [Text]
 formatUserMessages blocks =
   keepNewest 15 [line | VbUser t _ injected <- blocks, not injected, Just line <- [userLine t]]
@@ -580,8 +536,6 @@ dedupMoveEnd = foldl' step []
 
 takeEndList :: Int -> [a] -> [a]
 takeEndList n xs = drop (max 0 (length xs - n)) xs
-
--- -- Brief transcript -------------------------------------------------------
 
 buildBrief :: [VccBlock] -> Text
 buildBrief blocks =
@@ -638,10 +592,6 @@ capBriefLines maxLines txt =
                _ -> kept
              omitted' = length ls - length clean
          in "...(" <> tshow omitted' <> " earlier lines omitted)\n\n" <> T.intercalate "\n" clean
-
--- ---------------------------------------------------------------------------
--- Merging a previous summary
--- ---------------------------------------------------------------------------
 
 stripRecallNote :: Text -> Text
 stripRecallNote txt =
@@ -775,10 +725,6 @@ cleanLines txt =
   , "- " `T.isPrefixOf` l
   , not ("<skill" `T.isInfixOf` l)
   ]
-
--- ---------------------------------------------------------------------------
--- Small helpers
--- ---------------------------------------------------------------------------
 
 jsonStringField :: Text -> Value -> Maybe Text
 jsonStringField key (Object o) =

@@ -1,22 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the SESSION_MANAGE @search@ schema and its pure filter layer
--- (WU-4).
---
--- Two things are pinned here, and they are different in kind:
---
--- * __validation__ — what the opcode REFUSES. A guessed @since@, an unknown
---   @from@, a malformed session id must be an error result, never a silent
---   no-match: a model that receives "0 results" for @from: "human"@ would
---   conclude the operator never said it, which is the requirements' DoD 2
---   failing silently. Every rejection is tested through 'authorizeManage'
---   with a real 'Value', so the schema and the gate cannot drift apart.
--- * __narrowing__ — what 'matchesFilters' KEEPS. Table-driven over a fixed
---   fixture set, so "each filter narrows correctly" (DoD 5) is checked by
---   expected id sets rather than by inspecting a rendered string.
---
--- @include_children@ is tested BOTH ways. Testing only the negative would
--- pass even if the positive path were unimplementable — which it was in an
--- earlier revision of the design.
 module Seal.ISA.Ops.Session.SearchFilterSpec (spec) where
 
 import Data.Aeson (Value, object, (.=))
@@ -37,18 +19,12 @@ import Seal.ISA.Ops.Session.SearchSchema
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Search (AuthorFilter (..))
 
--- ---------------------------------------------------------------------------
--- Fixture set — one session per distinguishing property
--- ---------------------------------------------------------------------------
-
--- | A UTC midnight for a @YYYY-MM-DD@ literal.
 day :: Text -> UTCTime
 day t = parseTimeOrError True defaultTimeLocale "%Y-%m-%d" (T.unpack t)
 
 sidOf :: Text -> SessionId
 sidOf t = fromRight (error ("bad fixture session id: " <> T.unpack t)) (mkSessionId t)
 
--- | Build a fixture session.
 meta :: Text -> Text -> Text -> Text -> Maybe Text -> SessionMeta
 meta sid repo channel agent desc = SessionMeta
   { smId = sidOf sid
@@ -71,7 +47,6 @@ meta sid repo channel agent desc = SessionMeta
   , smLastActive = day "2026-03-10"
   }
 
--- | Five sessions spanning two repos, three channels, two agents.
 fixtures :: [SessionMeta]
 fixtures =
   [ meta "20260301-100000-001" "github.com/acme/api"  "cli"      "coder"    (Just "flaky auth test")
@@ -84,13 +59,11 @@ fixtures =
 ids :: [SessionMeta] -> [Text]
 ids = map (sessionIdText . smId)
 
--- | The first fixture, total rather than partial.
 firstFixture :: SessionMeta
 firstFixture = case fixtures of
   (m : _) -> m
   [] -> error "fixtures is empty"
 
--- | The filters every test starts from: no narrowing at all.
 neutral :: SearchFilters
 neutral = defaultSearchFilters
 
@@ -105,14 +78,11 @@ archivedMeta sid = (meta sid "github.com/acme/api" "cli" "coder" Nothing)
 isLeft :: Either a b -> Bool
 isLeft = either (const True) (const False)
 
--- | One row of the narrowing table: a label, the filters, and the ids that
--- must survive.
 oneCase :: (String, SearchFilters, [Text]) -> Spec
 oneCase (label, fs, expected) = describe label $
   it ("keeps " <> show expected) $
     ids (filter (matchesFilters [] fs) fixtures) `shouldBe` expected
 
--- | A well-formed search request with extra fields.
 searchObj :: [Pair] -> Value
 searchObj extra = object
   (["action" .= ("search" :: Text), "query" .= ("q" :: Text)] <> extra)
@@ -120,9 +90,6 @@ searchObj extra = object
 spec :: Spec
 spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
 
-  -- -------------------------------------------------------------------------
-  -- DoD 1 — every documented field parses
-  -- -------------------------------------------------------------------------
   describe "schema (DoD 1)" $ do
     it "parses every documented search field" $ do
       let v = object
@@ -146,8 +113,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
           ssiRepo si `shouldBe` Just "acme"
           ssiChannel si `shouldBe` Just "cli"
           ssiAgent si `shouldBe` Just "coder"
-          -- since is the START OF THAT DAY; before is the start of the
-          -- NEXT day, so "on/before 2026-03-31" includes the 31st.
           fmap show (ssiSince si) `shouldBe` Just "2026-03-01 00:00:00 UTC"
           fmap show (ssiBefore si) `shouldBe` Just "2026-04-01 00:00:00 UTC"
           ssiIncludeChildren si `shouldBe` True
@@ -168,9 +133,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
           ssiIncludeChildren si `shouldBe` False
           ssiLimit si `shouldBe` 20
 
-  -- -------------------------------------------------------------------------
-  -- DoD 2 — an unknown `from` REJECTS at authorize time
-  -- -------------------------------------------------------------------------
   describe "from rejects unknown values (DoD 2)" $ do
     it "accepts user, assistant and any" $
       mapM_ (\f -> authorizeManage (object
@@ -184,9 +146,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
       authorizeSearchInput (searchObj [ "from" .= ("human" :: Text) ])
         `shouldSatisfy` isLeft
 
-  -- -------------------------------------------------------------------------
-  -- DoD 3 — malformed input is an ERROR, not a silent no-match
-  -- -------------------------------------------------------------------------
   describe "malformed input rejects (DoD 3)" $ do
     it "rejects a malformed since date" $
       authorizeSearchInput (searchObj [ "since" .= ("last tuesday" :: Text) ])
@@ -235,9 +194,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
         Left e -> expectationFailure (T.unpack e)
         Right si -> ssiSessionsGiven si `shouldBe` False
 
-  -- -------------------------------------------------------------------------
-  -- DoD 4 — limits
-  -- -------------------------------------------------------------------------
   describe "limits (DoD 4)" $ do
     it "clamps limit below the floor" $
       fmap ssiLimit (parseSearchInput (searchObj [ "limit" .= (0 :: Int) ]))
@@ -259,9 +215,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
         , "query" .= T.replicate 500 "x" ])
         `shouldBe` Right ()
 
-  -- -------------------------------------------------------------------------
-  -- DoD 5 — each filter narrows, table-driven
-  -- -------------------------------------------------------------------------
   describe "each filter narrows (DoD 5)" $
     mapM_ oneCase
       [ ( "repo substring, case-insensitive"
@@ -295,11 +248,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
         , [] )
       ]
 
-  -- -------------------------------------------------------------------------
-  -- The archived option was removed; a request that still carries it is
-  -- REFUSED, not ignored (ignoring would return every session to a caller
-  -- who asked for archived only).
-  -- -------------------------------------------------------------------------
   describe "archived (removed)" $ do
     it "refuses a string, a boolean or a non-boolean archived value" $ do
       mapM_ (\v -> authorizeSearchInput (searchObj [ "archived" .= (v :: Text) ]) `shouldSatisfy` isLeft)
@@ -316,9 +264,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
         Right _ -> expectationFailure "expected the archived option to be refused"
         Left e -> e `shouldSatisfy` T.isInfixOf "archived option was removed"
 
-  -- -------------------------------------------------------------------------
-  -- DoD 7/8 — include_children, both ways, and the sessions interactions
-  -- -------------------------------------------------------------------------
   describe "include_children (DoD 7)" $ do
     it "defaults to false, which EXCLUDES a child id" $
       matchesFilters [] defaultSearchFilters (childMeta "20260301-100000-901")
@@ -344,9 +289,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
         (childMeta "20260301-100000-901")
         `shouldBe` True
 
-  -- -------------------------------------------------------------------------
-  -- DoD 8 — a named session survives the sessions filter, and nothing more.
-  -- -------------------------------------------------------------------------
   describe "sessions (DoD 8)" $ do
     it "admits a named session" $
       matchesFilters []
@@ -355,9 +297,6 @@ spec = describe "SESSION_MANAGE search schema + filters (WU-4)" $ do
         (archivedMeta "20260301-100000-005")
         `shouldBe` True
 
-  -- -------------------------------------------------------------------------
-  -- The lineage is subtracted, and it is subtracted from `sessions` too
-  -- -------------------------------------------------------------------------
   describe "before includes the named day" $
     it "parses before=2026-03-10 as the START OF 2026-03-11" $
       fmap (fmap show . ssiBefore) (parseSearchInput (searchObj [ "before" .= ("2026-03-10" :: Text) ]))

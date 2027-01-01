@@ -281,7 +281,6 @@ spec = describe "Seal.ISA.Ops.Cron" $ do
           cjProvider job `shouldBe` Just "anthropic"
           cjModel job `shouldBe` Just "claude-opus-4-8"
         Nothing -> expectationFailure "job not stored"
-      -- `read` renders the job; the fields must be visible to the agent.
       r <- runTestApp (opRun op localBackend (object
         [ "action" .= ("read" :: Text)
         , "id" .= ("test" :: Text)
@@ -387,8 +386,6 @@ spec = describe "Seal.ISA.Ops.Cron" $ do
         ]))
       orIsError r `shouldBe` True
 
-    -- An update whose ONLY field is provider must pass the "at least one
-    -- field to update" authorization check.
     it "authorizes an update whose only field is provider" $ do
       store <- memoryCronStore
       let op = cronManageOp Nothing store sampleSession

@@ -51,10 +51,6 @@ import Seal.Util.StrictIO (decodeFileStrict)
 sampleTime :: UTCTime
 sampleTime = UTCTime (fromGregorian 2026 11 17) (secondsToDiffTime 0)
 
--- ---------------------------------------------------------------------------
--- Character fixtures (T.singleton avoids hex-escape continuation surprises)
--- ---------------------------------------------------------------------------
-
 esc, nul, rlo, zwsp, zwnj, zwj, ls, ps, combining, privUse :: Text
 esc       = T.singleton '\ESC'
 nul       = T.singleton '\NUL'
@@ -67,16 +63,9 @@ ps        = T.singleton '\x2029'
 combining = T.singleton '\x0301'
 privUse   = T.singleton '\xE000'
 
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
-
 sid :: SessionId
 sid = fromRight (error "invalid session id fixture") (mkSessionId "20260101-000000-000")
 
--- | An invalid 'SessionId', built through @FromJSON@ — the constructor is
--- hidden, so this is the only way a test can hold one (and the same shape a
--- raw-constructor leak would produce).
 badSid :: SessionId
 badSid = fromMaybe (error "could not decode an invalid session id")
   (A.decode "\"../escape\"")
@@ -109,21 +98,12 @@ freshMeta s = SessionMeta
   , smLastActive = sampleTime
   }
 
--- | A temp root with one real session (a @session.json@ saved through the
--- single writer, so 'setOwnTitle' can read its meta).
 withSession :: (SealPaths -> SessionId -> IO a) -> IO a
 withSession act = withSystemTempDirectory "seal-title" $ \root -> do
   let paths = mkPaths root
   saveSessionMeta paths (freshMeta sid)
   act paths sid
 
--- ---------------------------------------------------------------------------
--- Generators
--- ---------------------------------------------------------------------------
-
--- | A title-shaped string of at most 300 characters: letters, digits, the
--- whitespace characters that matter, the dropped categories, the kept
--- joiners, and some arbitrary Unicode.
 genTitle :: Gen Text
 genTitle = T.take 300 . T.pack <$> listOf genChar
   where
@@ -136,10 +116,6 @@ genTitle = T.take 300 . T.pack <$> listOf genChar
       , (2, elements ("!-.,;:?" :: String))
       , (1, elements "\x0301\x05b0\xe000\xfffd")
       ]
-
--- ---------------------------------------------------------------------------
--- Spec
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = describe "Seal.Session.Title" $ do
@@ -199,9 +175,6 @@ spec = describe "Seal.Session.Title" $ do
           t `shouldBe` T.replicate 78 "a" <> "…"
           T.length t `shouldSatisfy` (<= 80)
 
-    -- The letter/number check must run AFTER the cut, or the result would not
-    -- be a fixed point: "!"*79 ++ "ok" would pass the check and then cut to an
-    -- all-punctuation title, which re-normalizing refuses.
     it "refuses a title whose letters are cut away (\"!\"*79 ++ \"ok\")" $
       normalizeSessionTitle (T.replicate 79 "!" <> "ok") `shouldBe` Nothing
 
@@ -233,7 +206,6 @@ spec = describe "Seal.Session.Title" $ do
       sessionOwnTitlePath (mkPaths "/h") sid
         `shouldBe` "/h/state/sessions/20260101-000000-000/own-title"
 
-    -- The write path's assert, mirroring 'sessionWorkdir'.
     it "asserts on an invalid session id" $
       evaluate (sessionOwnTitlePath (mkPaths "/h") badSid)
         `shouldThrow` anyErrorCall
@@ -410,8 +382,6 @@ spec = describe "Seal.Session.Title" $ do
         mMeta <- decodeFileStrict (sessionMetaPath paths s)
         fmap smDescription mMeta `shouldBe` Just (Just "Mine")
 
-    -- A hand-written blank description counts as not named (the same
-    -- tolerance 'updateSessionDescription' applies on its way in).
     it "treats a whitespace-only smDescription as not named and leaves it be" $
       withSession $ \paths s -> do
         mMeta0 <- decodeFileStrict (sessionMetaPath paths s)
@@ -434,17 +404,9 @@ spec = describe "Seal.Session.Title" $ do
         out `shouldBe` OwnTitleRefused
         readOwnTitle paths s `shouldReturn` Just "Earlier title"
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
--- | Force an 'IO' action that must throw. 'evaluate' alone would not force a
--- @FilePath@ (a lazily produced String) far enough to reach the assert.
 evaluate' :: IO a -> IO a
 evaluate' act = act >>= evaluate
 
--- | No character that could mislead a reader in a rail or a terminal. ZWNJ and
--- ZWJ are the two deliberate survivors.
 harmless :: Char -> Bool
 harmless c =
   not (isControl c)

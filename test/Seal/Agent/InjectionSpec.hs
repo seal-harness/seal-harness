@@ -55,9 +55,6 @@ spec = describe "Seal.Agent.Injection" $ do
         in T.null prose || not (isHarnessAuthored prose)
 
   describe "WU1 literal pinning — each marker VERBATIM" $ do
-    -- These assertions are the regression guard. If a prompt is
-    -- edited, this fails and the author must consciously update the
-    -- recogniser too.
     it "pins the continuation prompt" $
       injectionMarker InContinuation `shouldBe`
         "[System: Your previous response was truncated by the output length \
@@ -114,13 +111,10 @@ spec = describe "Seal.Agent.Injection" $ do
       isHarnessAuthored "[session notes from the meeting]" `shouldBe` False
       isHarnessAuthored "[session ] is waiting for input]" `shouldBe` False
       isHarnessAuthored "[session abc is doing something else]" `shouldBe` False
-      -- a non-id character in the id position
       isHarnessAuthored "[session a!b is waiting for input]" `shouldBe` False
-      -- an id with no space after it, so no state word can follow
       isHarnessAuthored "[session abc" `shouldBe` False
 
     it "accepts a real header whose agent name has spaces (no title form)" $ do
-      -- the no-title header names the agent, and adName may be free text
       isHarnessAuthored "[session 20261230-142233-901-a1b2 Project (agents.md) is waiting for input]"
         `shouldBe` True
       isHarnessAuthored "[session 20261230-142233-901-a1b2 User Agent failed]"
@@ -138,9 +132,6 @@ spec = describe "Seal.Agent.Injection" $ do
       classifyInjected "[session abc is" `shouldBe` Nothing
 
     it "pins the accepted residual: a human who types a whole grammatical header" $ do
-      -- design §3: the recogniser matches the whole first-line grammar; a
-      -- human reproducing one exactly is the same accepted residual as
-      -- quoting any other marker verbatim.
       classifyInjected "[session abc failed]" `shouldBe` Just InPeerNotice
 
     it "an agent name with a repo prefix or a hyphen is accepted as the middle" $ do
@@ -160,15 +151,11 @@ allInjections =
   [ InContinuation, InCompactionCheckpoint, InCompletion
   , InSkillFollowUp, InIdleWake, InPeerNotice ]
 
--- A newtype wrapper keeps the 'Arbitrary' instance non-orphan and local to
--- this spec (the repo rejects orphan instances under -Werror).
 newtype AnyInjection = AnyInjection Injection
   deriving stock (Show)
 
 instance Arbitrary AnyInjection where
   arbitrary = AnyInjection <$> elements allInjections
 
--- A fixed vocabulary for the prose property: realistic words, none of which
--- begins with an injected marker.
 vocab :: [Text]
 vocab = [ "please", "fix", "the", "failing", "test", "and", "then", "ship" ]

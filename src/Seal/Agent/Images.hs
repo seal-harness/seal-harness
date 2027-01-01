@@ -1,12 +1,3 @@
--- | Loading attached images into a provider request.
---
--- The transcript keeps only an 'AttachmentRef' per attachment. Just before a
--- request is sent, 'loadImages' reads each image's bytes from the working
--- copy (through the untrusted-side capability, so local and remote mode
--- behave the same) and checks them against the recorded SHA-256. A file that
--- is gone or no longer matches is not sent: the model reads a note saying so
--- instead. A provider that takes no images fails the turn with
--- 'CauseImagesNotSupported'; the image is never silently dropped.
 module Seal.Agent.Images
   ( ImageLoader (..)
   , newImageCache
@@ -27,16 +18,11 @@ import Seal.Providers.Class
 import Seal.Security.Crypto (sha256Hash)
 import Seal.Transcript.TurnFailure (FailureCause (..))
 
--- | Where 'loadImages' gets its answers.
 data ImageLoader = ImageLoader
   { _imageLoader_supported :: IO Bool
-    -- ^ does the provider's model take images?
   , _imageLoader_read :: UploadName -> Int -> IO (Either Text ByteString)
-    -- ^ read a stored upload, at most the given number of bytes
   }
 
--- | Per-turn memory: the support answer and the bytes already read, keyed
--- by SHA-256, so a turn with several model calls reads each image once.
 data ImageCache = ImageCache
   { _imageCache_supported :: IORef (Maybe Bool)
   , _imageCache_bytes :: IORef (Map Text (Maybe ByteString))
@@ -45,14 +31,10 @@ data ImageCache = ImageCache
 newImageCache :: IO ImageCache
 newImageCache = ImageCache <$> newIORef Nothing <*> newIORef Map.empty
 
--- | Whether any message carries an image attachment.
 hasImages :: [Message] -> Bool
 hasImages msgs =
   not (null [ () | m <- msgs, CbAttachment ref _ <- msgContent m, _attachmentRef_kind ref == KindImage ])
 
--- | Fill in the bytes of every image attachment in the request, or fail
--- with 'CauseImagesNotSupported' when the request has images and the
--- provider takes none.
 loadImages :: ImageLoader -> ImageCache -> CompletionRequest -> IO (Either FailureCause CompletionRequest)
 loadImages loader cache req
   | not (hasImages (crMessages req)) = pure (Right req)

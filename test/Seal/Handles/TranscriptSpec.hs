@@ -45,7 +45,6 @@ mkEntry = do
     , teMeta = Map.empty
     }
 
--- | A minimal entry record for the indexed transcript writer tests.
 mkEntryRecord :: Int -> IO EntryRecord
 mkEntryRecord convLen = do
   now <- getCurrentTime
@@ -63,7 +62,6 @@ mkEntryRecord convLen = do
     , erMeta = Map.empty
     }
 
--- | A configurable entry record for the indexed transcript writer tests.
 mkEntryRecordAt :: UTCTime -> EntryKind -> Int -> Maybe EnvelopeDelta -> EntryRecord
 mkEntryRecordAt ts kind convLen env = EntryRecord
   { erId = "r1"
@@ -79,9 +77,6 @@ mkEntryRecordAt ts kind convLen env = EntryRecord
   , erMeta = Map.empty
   }
 
--- | A harness entry that injects a completed sub-agent's message into the
--- conversation. @convLen@ is the DELTA (the number of injected messages),
--- matching what the turn engine writes.
 mkCompletionEntry :: Int -> IO EntryRecord
 mkCompletionEntry injected = do
   now <- getCurrentTime
@@ -99,8 +94,6 @@ mkCompletionEntry injected = do
     , erMeta = Map.empty
     }
 
--- | A message big enough to keep the writer daemon busy for a few
--- milliseconds, so a test can observe the daemon mid-write.
 bulkMessage :: Int -> Message
 bulkMessage n = Message User [CbText (T.replicate n "x")]
 
@@ -194,7 +187,6 @@ spec = describe "Seal.Handles.Transcript" $ do
           itwRecordAndAck h (IndexedTranscriptWrite turn1 e1)
           itwRecordAndAck h (IndexedTranscriptWrite turn2 e2)
         convContents <- BS8.readFile (dir </> "conversation.jsonl")
-        -- turn1 writes 1 line ("a"); turn2 diffs and writes only "b".
         length (BS8.lines convContents) `shouldBe` 2
 
     it "redacts CbToolResult parts from secret-producing opcodes so secret values never reach disk" $
@@ -220,7 +212,6 @@ spec = describe "Seal.Handles.Transcript" $ do
           itwSetSecretOps h (Set.fromList [OpName "SECRET_MANAGE"])
           itwRecordAndAck h (IndexedTranscriptWrite [toolUse, resultMsg] e)
         convContents <- BS8.readFile (dir </> "conversation.jsonl")
-        -- Shell output passes through verbatim — NOT redacted.
         BS8.unpack convContents `shouldContain` "total used free"
         BS8.unpack convContents `shouldNotContain` "<redacted:secret>"
 
@@ -230,13 +221,10 @@ spec = describe "Seal.Handles.Transcript" $ do
         let conv = [Message User [CbText "hi"], Message Assistant [CbText "bye"]]
         withIndexedTranscript dir $ \h -> do
           itwRecordAndAck h (IndexedTranscriptWrite conv e)
-          -- read back through the handle
           msgs <- itwReadConversation h
-          -- The first message is plain text; the round-trip preserves it.
           case msgs of
             (m : _) -> msgRole m `shouldBe` User
             []      -> expectationFailure "no messages read back"
-        -- entries file also readable
         withIndexedTranscript dir $ \h -> do
           es <- itwReadEntries h
           case es of
@@ -275,16 +263,6 @@ spec = describe "Seal.Handles.Transcript" $ do
         Right _ -> expectationFailure "expected an exception but got none"
 
     it "itwRecordAndAck raises TranscriptError after the writer is closed" $
-      -- The completion handoff is now a DURABLE write, so the turn engine
-      -- has to survive the writer being gone: a handoff that cannot be
-      -- recorded is caught and logged, not thrown into the turn. This
-      -- test is the writer-side half of that contract - a durable write
-      -- against a closed writer must raise promptly rather than hang.
-      --
-      -- The writer is a bare `forkIO` with no exposed ThreadId, so
-      -- `itwCloseTranscript` is the only way to stop it; it used to be a
-      -- no-op, which is why this test previously only asserted that a
-      -- healthy write succeeds.
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
         e <- mkEntryRecord 1
         withIndexedTranscript dir $ \h -> do
@@ -300,10 +278,6 @@ spec = describe "Seal.Handles.Transcript" $ do
             Right _ -> expectationFailure "expected a TranscriptError but got none"
 
     it "itwLastFailure exposes the daemon's fatal cause after it dies" $
-      -- The motivating incident: the daemon died of a strict UTF-8 decode, but
-      -- the caller only ever saw "the writer died". Carrying the daemon's own
-      -- exception out of the bracket is what lets the failure report name the
-      -- real cause instead of the wrapper.
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
         e <- mkEntryRecord 1
         let badText = TE.decodeUtf8 (BS.pack [0xe8])
@@ -328,42 +302,19 @@ spec = describe "Seal.Handles.Transcript" $ do
       itwLastFailure h >>= \m -> m `shouldSatisfy` isNothing
 
     it "leaving the bracket terminates promptly when the writer died mid-turn" $
-      -- Regression: when the writer daemon dies inside 'writeOne' it sets
-      -- 'aliveRef' False and exits, so NOTHING consumes the 'ITShutdown'
-      -- the bracket's release action queues. 'shutdown' used to block on
-      -- an unconditional 'takeTMVar done' and hung there forever. That
-      -- stranded the turn thread ("thread blocked indefinitely in an STM
-      -- transaction") and skipped the three 'closeFd' calls, leaking a
-      -- descriptor set per failed turn — a crashed session was observed
-      -- holding four leaked sets. The release action must observe the
-      -- dead daemon and close the handles regardless.
-      --
-      -- The daemon is killed the same way production killed it: a Text
-      -- thunk that throws when the writer forces it to encode the line.
-      -- (Production's thunk was a strict 'decodeUtf8' of non-UTF-8
-      -- process output; 'badText' is that exception, constructed
-      -- directly, so the test does not depend on a subprocess.)
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
         e <- mkEntryRecord 1
         let badText = TE.decodeUtf8 (BS.pack [0xe8])
         outcome <- timeout 5000000 $
           withIndexedTranscript dir $ \h -> do
-            -- The write is enqueued, so the throw lands in the daemon.
             r <- try (itwRecordAndAck h (IndexedTranscriptWrite [Message User [CbText badText]] e)) :: IO (Either SomeException ())
             r `shouldSatisfy` isLeft
             alive <- itwIsAlive h
             alive `shouldBe` False
-        -- 'Nothing' means the bracket never returned: the shutdown hang.
         outcome `shouldSatisfy` isJust
 
     it "emits a minimal envelope delta (only changed fields) on the second request" $
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
-        -- Two request entries with IDENTICAL envelopes. The writer should
-        -- emit the full envelope on the first request (no prior to delta
-        -- against) and an EMPTY delta on the second (nothing changed). The
-        -- `envelope` field must be ABSENT from the second entry's on-disk
-        -- JSON — not present with all fields, which would waste ~50KB per
-        -- turn on stable-system-prompt sessions.
         let sys = Just ("you are helpful" :: Text)
             tools = [] :: [ToolDefinition]
             env0 = emptyEnvelopeDelta
@@ -391,16 +342,6 @@ spec = describe "Seal.Handles.Transcript" $ do
 
     it "does not duplicate the conversation when a secret result is followed by another write" $
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
-        -- Regression: the agent loop sends the FULL in-memory message list
-        -- (with UNREDACTED tool results) on every write. The daemon redacts
-        -- the new suffix before writing to disk and updates itsWritten with
-        -- the REDACTED version. On the NEXT write, the incoming list still
-        -- has the UNREDACTED tool result, but itsWritten has the REDACTED
-        -- one. The diff (stripPrefix) fails, and the fallback re-appends
-        -- the entire conversation — causing O(N²) duplication.
-        --
-        -- The fix: redact the full incoming list BEFORE diffing, so the
-        -- comparison is redacted-vs-redacted.
         e1 <- mkEntryRecord 2
         e2 <- mkEntryRecord 3
         let secret = TrpText "super-secret-api-key"
@@ -408,21 +349,13 @@ spec = describe "Seal.Handles.Transcript" $ do
               [CbToolUse (ToolCallId "tc1") (OpName "SECRET_MANAGE") (object [])]
             resultMsg = Message User
               [CbToolResult (ToolCallId "tc1") [secret] False]
-            -- Write A: the full conversation with the unredacted tool result.
             convA = [toolUse, resultMsg]
-            -- Write B: same conversation + a new assistant response.
-            -- The in-memory list still has the UNREDACTED tool result.
             convB = convA <> [Message Assistant [CbText "ok"]]
         withIndexedTranscript dir $ \h -> do
           itwSetSecretOps h (Set.fromList [OpName "SECRET_MANAGE"])
           itwRecordAndAck h (IndexedTranscriptWrite convA e1)
           itwRecordAndAck h (IndexedTranscriptWrite convB e2)
         convContents <- BS8.readFile (dir </> "conversation.jsonl")
-        -- Without the fix: convA writes 2 lines (toolUse + redacted result),
-        -- then convB's diff fails (unredacted vs redacted) and the fallback
-        -- re-appends all 3 lines -> 5 total. With the fix: convA writes 2
-        -- lines, convB diffs correctly (redacted-vs-redacted) and appends
-        -- only 1 new line -> 3 total.
         length (BS8.lines convContents) `shouldBe` 3
         -- The secret must never appear on disk.
         BS8.unpack convContents `shouldNotContain` "super-secret-api-key"
@@ -431,28 +364,11 @@ spec = describe "Seal.Handles.Transcript" $ do
 
     it "does not duplicate the conversation when itsWritten diverges from incoming" $
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
-        -- Regression: diffMessages used a prefix-match with a fallback that
-        -- re-appended the FULL incoming list when the prefix didn't match.
-        -- This happened when itsWritten (the in-memory copy of what's on
-        -- disk) diverged from the incoming messages — e.g. after a daemon
-        -- restart where existingConv was read from a file that already had
-        -- duplicates, or when the in-memory list and the on-disk file
-        -- disagree due to redaction or other transformations.
-        --
-        -- The fix: use erConvLen (the entry's logical conversation length)
-        -- to compute the suffix positionally — drop (length itsWritten)
-        -- from the incoming list, take (erConvLen - length itsWritten).
-        -- This is deterministic and never re-appends the full conversation.
         now1 <- getCurrentTime
         let e1 = mkEntryRecordAt now1 EKRequest 2 Nothing
             conv1 = [Message User [CbText "a"], Message Assistant [CbText "b"]]
         now2 <- getCurrentTime
         let e2 = mkEntryRecordAt now2 EKRequest 4 Nothing
-            -- conv2 has the same logical content as conv1 plus 2 new messages,
-            -- but the MIDDLE message has been modified (simulating divergence
-            -- — e.g. redaction changed the on-disk version). The prefix match
-            -- would fail at position 1, causing the fallback to re-append all
-            -- 4 messages. The positional fix takes only the last 2.
             conv2 = [ Message User [CbText "a"]
                     , Message Assistant [CbText "CHANGED"]
                     , Message User [CbText "c"]
@@ -462,11 +378,6 @@ spec = describe "Seal.Handles.Transcript" $ do
           itwRecordAndAck h (IndexedTranscriptWrite conv1 e1)
           itwRecordAndAck h (IndexedTranscriptWrite conv2 e2)
         convContents <- BS8.readFile (dir </> "conversation.jsonl")
-        -- Without the fix: conv1 writes 2 lines, conv2's diff fails (b ≠
-        -- CHANGED) and the fallback re-appends all 4 → 6 total. With the
-        -- positional fix: conv2 appends only the 2 new messages (c, d)
-        -- → 4 total. The divergent "CHANGED" message at position 1 is
-        -- NOT re-written (it's in the already-written range).
         length (BS8.lines convContents) `shouldBe` 4
         BS8.unpack convContents `shouldContain` "\"a\""
         BS8.unpack convContents `shouldContain` "\"b\""
@@ -475,31 +386,18 @@ spec = describe "Seal.Handles.Transcript" $ do
 
   describe "completion-delivery diagnostics" $ do
     it "counts a read that misses a completion injection the writer was asked to record" $
-      -- Regression net for the incident in session 20261021-204208-162: the
-      -- completion injection was enqueued asynchronously and the reader that
-      -- builds the model's context read the file before the writer had
-      -- flushed it. The model then reported a finished sub-agent as still
-      -- running while its verdict sat in the transcript.
-      --
-      -- The writer daemon is kept busy with a bulk write first, so the
-      -- injection is provably still queued when the reader runs.
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
         completionEntry <- mkCompletionEntry 1
         let prior = [Message User [CbText "q1"]]
             injected = [Message User [CbText "[subagent x completed]"]]
             bulk = [bulkMessage 4000 | _ <- [1 :: Int .. 400]]
         withIndexedTranscript dir $ \h -> do
-          -- A bulk write first: the daemon is now busy redacting, writing
-          -- and fsyncing ~1.6MB.
           bulkEntry <- mkEntryRecordAtAt EKHarness 400
           itwRecordAsync h (IndexedTranscriptWrite bulk bulkEntry)
-          -- Now the completion injection, and a reader that runs while the
-          -- daemon is still on the bulk write.
           itwRecordAsync h (IndexedTranscriptWrite (prior <> injected) completionEntry)
           snapshot <- itwReadConversation h
           diag <- itwDiagnostics h
           tdInjectedTailMisses diag `shouldSatisfy` (> 0)
-          -- The reader really did miss the injected completion.
           any (`elem` injected) snapshot `shouldBe` False
 
     it "does not count a read that sees the completion injection" $
@@ -508,13 +406,8 @@ spec = describe "Seal.Handles.Transcript" $ do
         let prior = [Message User [CbText "q1"]]
             injected = [Message User [CbText "[subagent x completed]"]]
         withIndexedTranscript dir $ \h -> do
-          -- The prior conversation first, then the injection. A harness
-          -- entry's erConvLen is a DELTA, so the writer takes the new
-          -- messages from the position the writer has reached.
           priorEntry <- mkEntryRecordAtAt EKRequest 1
           itwRecordAndAck h (IndexedTranscriptWrite prior priorEntry)
-          -- Acked: the write is durable before the read, so the reader
-          -- cannot miss it.
           itwRecordAndAck h (IndexedTranscriptWrite (prior <> injected) completionEntry)
           snapshot <- itwReadConversation h
           any (`elem` injected) snapshot `shouldBe` True
@@ -522,24 +415,16 @@ spec = describe "Seal.Handles.Transcript" $ do
           tdInjectedTailMisses diag `shouldBe` 0
 
     it "counts a write whose conversation is shorter than the writer's" $
-      -- The other half of the incident: after an injection the writer is
-      -- ahead of the caller's in-memory conversation, so the caller's next
-      -- writes are sliced against the wrong offset and messages are silently
-      -- dropped from conversation.jsonl.
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
         completionEntry <- mkCompletionEntry 2
         let prior = [Message User [CbText "q1"]]
             injected = [ Message User [CbText "[subagent a completed]"]
                        , Message User [CbText "[subagent b completed]"] ]
-            -- The caller's list: the prior conversation plus a nudge, but
-            -- WITHOUT the two injected completions.
             callerList = prior <> [Message User [CbText "."]]
         withIndexedTranscript dir $ \h -> do
           priorEntry <- mkEntryRecordAtAt EKRequest 1
           itwRecordAndAck h (IndexedTranscriptWrite prior priorEntry)
           itwRecordAndAck h (IndexedTranscriptWrite (prior <> injected) completionEntry)
-          -- The caller now writes a conversation that is one message
-          -- shorter than the writer has recorded.
           callerEntry <- mkEntryRecordAtAt EKRequest 2
           itwRecordAndAck h (IndexedTranscriptWrite callerList callerEntry)
           diag <- itwDiagnostics h
@@ -547,17 +432,10 @@ spec = describe "Seal.Handles.Transcript" $ do
           tdDesyncDroppedMessages diag `shouldSatisfy` (> 0)
 
     it "counts a write whose conversation is the same length but different content" $
-      -- The shape the incident actually took: the writer recorded the
-      -- injected completion, and the caller's own conversation has the same
-      -- number of messages but a different one at the boundary (the wake-up
-      -- nudge instead of the completion). The lengths agree, so only a
-      -- content comparison catches it.
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
         completionEntry <- mkCompletionEntry 1
         let prior = [Message User [CbText "q1"]]
             injected = [Message User [CbText "[subagent a completed]"]]
-            -- The caller's list: the prior conversation plus the wake-up
-            -- nudge, but WITHOUT the injected completion.
             callerList = prior <> [Message User [CbText "."]]
         withIndexedTranscript dir $ \h -> do
           priorEntry <- mkEntryRecordAtAt EKRequest 1
@@ -567,8 +445,6 @@ spec = describe "Seal.Handles.Transcript" $ do
           itwRecordAndAck h (IndexedTranscriptWrite callerList callerEntry)
           diag <- itwDiagnostics h
           tdDesyncEvents diag `shouldSatisfy` (> 0)
-          -- Same length, so nothing is dropped — but the file and the
-          -- model's context disagree about the last message.
           tdDesyncDroppedMessages diag `shouldBe` 0
 
     it "does not count a desync for aligned writes" $
@@ -590,32 +466,18 @@ spec = describe "Seal.Handles.Transcript" $ do
           recorded `shouldBe` 3
 
     it "R4: a durable handoff is visible to the next reader, even when the writer is busy" $
-      -- The property the fix relies on: a handoff that has been recorded
-      -- durably is in the conversation the next reader sees, even when
-      -- the writer still has a backlog to get through. This is what the
-      -- turn engine needs from the transcript once it records the
-      -- completion handoff durably.
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
         completionEntry <- mkCompletionEntry 1
         let injected = [Message User [CbText "[subagent x completed]"]]
             bulk = [bulkMessage 4000 | _ <- [1 .. (400 :: Int)]]
         withIndexedTranscript dir $ \h -> do
-          -- A bulk write first: the daemon is busy redacting, writing and
-          -- fsyncing ~1.6MB while the handoff is queued behind it.
           bulkEntry <- mkEntryRecordAtAt EKHarness (length bulk)
           itwRecordAsync h (IndexedTranscriptWrite bulk bulkEntry)
-          -- The handoff, recorded DURABLY, and positioned so the writer
-          -- will write it once it gets past the bulk write (the list
-          -- continues the writer's state).
           itwRecordAndAck h (IndexedTranscriptWrite (bulk <> injected) completionEntry)
           modelContext <- itwReadConversation h
           any (`elem` injected) modelContext `shouldBe` True
 
     it "does not count a desync for a write that carries no conversation messages" $
-      -- The ACK-before-execute entries and the session preamble hand the
-      -- writer an EMPTY message list: they append a line to entries.jsonl
-      -- and nothing to conversation.jsonl. Such a write cannot desync the
-      -- conversation, however long the writer's conversation already is.
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
         withIndexedTranscript dir $ \h -> do
           let conv1 = [Message User [CbText "q1"]]
@@ -624,7 +486,6 @@ spec = describe "Seal.Handles.Transcript" $ do
           itwRecordAndAck h (IndexedTranscriptWrite conv1 e1)
           e2 <- mkEntryRecordAtAt EKResponse 2
           itwRecordAndAck h (IndexedTranscriptWrite conv2 e2)
-          -- An entries-only write: no messages, convLen 0.
           e3 <- mkEntryRecordAtAt EKRequest 0
           itwRecordAndAck h (IndexedTranscriptWrite [] e3)
           diag <- itwDiagnostics h
@@ -632,11 +493,6 @@ spec = describe "Seal.Handles.Transcript" $ do
           tdDesyncDroppedMessages diag `shouldBe` 0
 
     it "does not count a desync for a write of a different conversation" $
-      -- The /model and /stop commands append a notice to a session whose
-      -- conversation they never read: they hand the writer a one-message
-      -- list that is not the session's conversation. That is not a desync
-      -- (it cannot corrupt anything), and flagging it would bury the real
-      -- signal under noise on every /model and /stop.
       withSystemTempDirectory "seal-indexed-tx" $ \dir -> do
         withIndexedTranscript dir $ \h -> do
           let conv1 = [Message User [CbText "q1"]]
@@ -646,14 +502,12 @@ spec = describe "Seal.Handles.Transcript" $ do
           itwRecordAndAck h (IndexedTranscriptWrite conv1 e1)
           e2 <- mkEntryRecordAtAt EKResponse 2
           itwRecordAndAck h (IndexedTranscriptWrite conv2 e2)
-          -- A one-message write that is not the session's conversation.
           e3 <- mkEntryRecordAtAt EKResponse 1
           itwRecordAndAck h (IndexedTranscriptWrite notice e3)
           diag <- itwDiagnostics h
           tdDesyncEvents diag `shouldBe` 0
           tdDesyncDroppedMessages diag `shouldBe` 0
 
--- | An entry record with a fixed conversation length and no envelope.
 mkEntryRecordAtAt :: EntryKind -> Int -> IO EntryRecord
 mkEntryRecordAtAt kind convLen = do
   now <- getCurrentTime

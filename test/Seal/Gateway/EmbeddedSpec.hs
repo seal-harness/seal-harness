@@ -15,8 +15,6 @@ spec = do
       embeddedAssetCount `shouldSatisfy` (>= 0)
 
     context "when assets are embedded (count > 0)" $ do
-      -- These tests only run when frontend/dist exists at compile time.
-      -- In a fresh checkout or pure nix build, count == 0 and we skip.
       it "contains index.html as a key" $
         when (embeddedAssetCount > 0) $
           Map.member "index.html" embeddedAssets `shouldBe` True
@@ -33,10 +31,6 @@ spec = do
         when (embeddedAssetCount > 0) $
           not (any (".." `isInfixOf`) (Map.keys embeddedAssets)) `shouldBe` True
 
-      -- The sentinel and the asset map come from the same build. If the map
-      -- is populated but the sentinel still reads the fallback, a binary
-      -- would report itself as UI-less while carrying a UI — the kind of
-      -- skew that makes "which UI is in this binary?" unanswerable.
       it "distManifest is not the absent-fallback when assets are embedded" $
         when (embeddedAssetCount > 0) $
           distManifest `shouldNotBe` "absent"

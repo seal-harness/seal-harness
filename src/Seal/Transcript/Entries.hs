@@ -1,15 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The @entries.jsonl@ model: one line per event, 1:1 with the old
--- 'TranscriptEntry' stream but payload-free. The giant 'tePayload' is replaced
--- by a @convLen@ prefix pointer (into @conversation.jsonl@) plus, for 'Request'
--- events, an envelope-delta recorded only when changed from the prior request
--- (omit-if-unchanged). 'Response' events store all 'CompletionResponse' fields
--- /except/ the content blocks (those live in @conversation.jsonl@ and are
--- re-inserted on reconstruction). 'Harness' and 'compaction' events keep their
--- metadata columns and a @convLen@.
---
--- Integrity, like the conversation file, rests on the append-only single-writer
--- + fsync — not a hash chain.
 module Seal.Transcript.Entries
   ( EntryKind (..)
   , Envelope (..)
@@ -39,8 +28,6 @@ import GHC.Generics (Generic)
 import Seal.Core.Types (ModelId)
 import Seal.Providers.Class (StopReason, ToolChoice (..), ToolDefinition (..), Usage (..))
 
--- | Event discriminator. Mirrors the old 'Direction' plus the two call-less
--- kinds ('EKHarness', 'EKCompaction').
 data EntryKind
   = EKRequest
   | EKResponse
@@ -63,7 +50,6 @@ instance FromJSON EntryKind where
       "compaction" -> pure EKCompaction
       _            -> fail ("unknown EntryKind: " <> T.unpack t)
 
--- | The full envelope in effect at a given turn. Folded from deltas.
 data Envelope = Envelope
   { envModel      :: ModelId
   , envSystem     :: Maybe Text
@@ -72,10 +58,6 @@ data Envelope = Envelope
   , envMaxTokens  :: Int
   } deriving stock (Eq, Show)
 
--- | A per-request change to the envelope. Each field is 'Maybe'; 'Nothing'
--- means \"inherit from the prior request\" (omit-if-unchanged). For
--- 'envSystem' the 'Maybe' is nested: 'Nothing' = inherit, @'Just' 'Nothing'@ =
--- clear the system prompt, @'Just' ('Just' t)@ = set it to @t@.
 data EnvelopeDelta = EnvelopeDelta
   { edModel      :: Maybe ModelId
   , edSystem     :: Maybe (Maybe Text)
@@ -84,9 +66,6 @@ data EnvelopeDelta = EnvelopeDelta
   , edMaxTokens  :: Maybe Int
   } deriving stock (Eq, Show)
 
--- | The neutral delta: inherit everything. The writer compares the current
--- request's envelope against the prior effective envelope and emits a delta
--- with 'Just' only on the fields that differ.
 emptyEnvelopeDelta :: EnvelopeDelta
 emptyEnvelopeDelta = EnvelopeDelta Nothing Nothing Nothing Nothing Nothing
 
@@ -98,10 +77,6 @@ instance ToJSON EnvelopeDelta where
     , ("maxTokens" .=)  <$> edMaxTokens d
     ] <> systemField)
     where
-      -- The nested Maybe on system distinguishes inherit (omit the key) from
-      -- clear ("system": null) from set ("system": "text"). Omitting the key
-      -- is the default aeson behavior for the outer Nothing; the inner cases
-      -- are encoded explicitly so a clear is distinguishable from an inherit.
       systemField = case edSystem d of
         Nothing       -> []
         Just Nothing  -> ["system" .= A.Null]
@@ -109,16 +84,12 @@ instance ToJSON EnvelopeDelta where
 
 instance FromJSON EnvelopeDelta where
   parseJSON = withObject "EnvelopeDelta" $ \o -> do
-    -- The nested Maybe on system distinguishes inherit (key absent) from clear
-    -- (key present, value null) from set (key present, value string). aeson's
-    -- '.:?' conflates absent and null, so we use 'KeyMap.lookup' to detect
-    -- presence, then decode the value when present.
     let mSystem = case KeyMap.lookup (Key.fromString "system") o of
-          Nothing -> Nothing                         -- inherit
+          Nothing -> Nothing
           Just v  -> Just (case v of
-            A.Null     -> Nothing                     -- clear
-            A.String t -> Just t                      -- set
-            _          -> Nothing)                    -- malformed: treat as clear
+            A.Null     -> Nothing
+            A.String t -> Just t
+            _          -> Nothing)
     EnvelopeDelta
       <$> o .:? "model"
       <*> pure mSystem
@@ -126,9 +97,6 @@ instance FromJSON EnvelopeDelta where
       <*> o .:? "toolChoice"
       <*> o .:? "maxTokens"
 
--- | Apply a delta to an envelope, producing the next effective envelope.
--- 'Nothing' fields inherit; the nested 'Maybe' on system distinguishes
--- inherit from clear.
 applyDelta :: Envelope -> EnvelopeDelta -> Envelope
 applyDelta env d = Envelope
   { envModel      = fromMaybe (envModel env) (edModel d)
@@ -140,13 +108,6 @@ applyDelta env d = Envelope
   , envMaxTokens  = fromMaybe (envMaxTokens env) (edMaxTokens d)
   }
 
--- | Left-fold over the entry stream, returning the effective envelope at each
--- 'EKRequest' entry. Non-request entries inherit the prior envelope (so a
--- 'Response' knows the envelope in effect for its paired request). The fold
--- starts from the given initial envelope (typically the first request's full
--- envelope, since there is no prior to delta against).
---
--- Returns the pairs @(entry, effective-envelope-at-entry)@ in input order.
 effectiveEnvelope :: Envelope -> [EntryRecord] -> [(EntryRecord, Envelope)]
 effectiveEnvelope = go
   where
@@ -159,30 +120,17 @@ effectiveEnvelope = go
             _ -> env
       in (e, env') : go env' es
 
--- | One event line. Fields are kind-specific; the 'Maybe' columns are present
--- only for the kinds that use them (e.g. 'erEnvelope' is 'Just' only for
--- 'EKRequest', 'erUsage' only for 'EKResponse'). The on-disk encoding omits
--- 'Nothing' fields (aeson's @omitIfNothing@ would do this; we encode manually to
--- keep the shape explicit and stable for reconstruction).
 data EntryRecord = EntryRecord
   { erId          :: Text
   , erTimestamp   :: UTCTime
   , erKind        :: EntryKind
   , erConvLen     :: Int
-  -- | 'EKRequest' only: the envelope delta vs the prior request. 'Nothing' on
-  -- non-request kinds.
   , erEnvelope    :: Maybe EnvelopeDelta
-  -- | 'EKResponse' only: token usage.
   , erUsage       :: Maybe Usage
-  -- | 'EKResponse' only: stop reason.
   , erStop        :: Maybe StopReason
-  -- | 'EKResponse' / 'EKHarness' only: wall-clock duration in ms.
   , erDurationMs  :: Maybe Int
-  -- | 'EKHarness' only: the harness name.
   , erHarness     :: Maybe Text
-  -- | Common: correlation id linking a request to its response.
   , erCorrelation :: Maybe Text
-  -- | Common: extensible metadata (e.g. @op@ for opcode invocations).
   , erMeta        :: Map Text A.Value
   } deriving stock (Eq, Show)
 
@@ -224,12 +172,8 @@ instance FromJSON EntryRecord where
       <*> o .:? "correlation"
       <*> o .:? "meta" .!= mempty
 
--- | Canonical strict encoding of one entry line, no trailing newline. The
--- writer appends the newline.
 encodeEntryRecordRaw :: EntryRecord -> ByteString
 encodeEntryRecordRaw = BL.toStrict . A.encode
 
--- | A small 'catMaybes' for key-value pairs that keeps the code warning-clean
--- under @-Wincomplete-record-updates@.
 catMaybes' :: [Maybe (a, b)] -> [(a, b)]
 catMaybes' = foldr (\mx acc -> maybe acc (: acc) mx) []

@@ -11,8 +11,6 @@ import Seal.Config.Paths (SealPaths (..))
 import Seal.Gateway.API
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }

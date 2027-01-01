@@ -22,8 +22,6 @@ import Seal.Session.Meta (SessionMeta (..))
 import Seal.Session.Store (saveSessionMeta)
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
@@ -167,7 +165,6 @@ specWith sharedStateDir = do
         (A.encode (A.object [ "agent" .= ("zoe" :: T.Text) ]))
       status <- runAppStatus app req
       status `shouldBe` 200
-      -- Reload session.json and verify smAgent=zoe, smSystemOverride=Nothing
       let mp = sessionMetaPath paths sid
       mSaved <- A.decode <$> BL.readFile mp :: IO (Maybe A.Value)
       case mSaved of
@@ -229,9 +226,6 @@ specWith sharedStateDir = do
           lookupK "system_override" o `shouldBe` Just (A.String "one-off")
         _ -> expectationFailure "session.json missing or unparseable"
 
-  -- The "Add Seal Harness front matter" toggle. The endpoint persists the
-  -- choice to session.json so subsequent turns resolve the system prompt
-  -- accordingly (the agent's prompt alone when the front matter is off).
   it "PUT /api/sessions/<sid>/seal-front-matter sets seal_front_matter to false" $
     withSystemTempDirectory "seal-api" $ \stateDir -> do
       let paths = fakePaths { spState = stateDir }
@@ -271,12 +265,10 @@ specWith sharedStateDir = do
       saveSessionMeta paths meta
       deps <- mkDepsFor paths
       let app = apiApp deps
-      -- Turn it off first.
       req0 <- testPut ["api", "sessions", sidTxt, "seal-front-matter"]
         (A.encode (A.object [ "enabled" .= False ]))
       s0 <- runAppStatus app req0
       s0 `shouldBe` 200
-      -- Then back on.
       req <- testPut ["api", "sessions", sidTxt, "seal-front-matter"]
         (A.encode (A.object [ "enabled" .= True ]))
       status <- runAppStatus app req
@@ -432,9 +424,6 @@ specWith sharedStateDir = do
           other -> expectationFailure ("expected path string, got: " <> show other)
         _ -> expectationFailure ("expected JSON object, got: " <> show body)
 
-  -- WU-6b: the reported workdir must be the one on the machine the session is
-  -- RECORDED on, not the one on the current default. A resumed session reports
-  -- where its work actually is.
   it "GET /api/sessions/:id/workdir follows the session's recorded machine" $
     withSystemTempDirectory "seal-api-machine" $ \stateDir -> do
       let cacheDir = stateDir </> "cache"
@@ -444,8 +433,6 @@ specWith sharedStateDir = do
           sid = case mkSessionId sidTxt of Right s -> s; Left _ -> error "sid"
           sdir = sessionDir paths sid
       createDirectoryIfMissing True sdir
-      -- machines.toml: "default" is the default, but this session is recorded on
-      -- "builder", whose workspace differs.
       createDirectoryIfMissing True homeDir
       TIO.writeFile (homeDir </> "machines.toml") $ T.unlines
         [ "default = \"default\""
@@ -471,7 +458,6 @@ specWith sharedStateDir = do
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> case lookupK "path" o of
           Just (A.String p) ->
-            -- The recorded machine's workspace, NOT the default's.
             p `shouldBe` T.pack ("/srv/builder-ws/workdirs/" <> T.unpack sidTxt)
           other -> expectationFailure ("expected path string, got: " <> show other)
         _ -> expectationFailure ("expected JSON object, got: " <> show body)

@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The pure context-window choice module: the prompt text, the answer
--- parser, the six durable notices, the "still context-blocked?" derivation,
--- and the who-may-be-asked predicates.
 module Seal.Agent.ContextChoiceSpec (spec) where
 
 import Data.Aeson (Value (..))
@@ -25,7 +22,6 @@ import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 baseTime :: UTCTime
 baseTime = UTCTime (fromGregorian 2026 12 27) (secondsToDiffTime 0)
 
--- | A minimal SessionMeta for the channel/parent predicates.
 mkMeta :: Text -> Maybe Text -> SessionMeta
 mkMeta chan mParent =
   SessionMeta
@@ -45,7 +41,6 @@ mkSource kind =
     (mkMessageSource (fromRight (error "cid") (mkConversationId "c1"))
                      kind Nothing Map.empty)
 
--- | One harness entry carrying a sessionNotice sentence.
 noticeEntry :: Text -> EntryRecord
 noticeEntry sentence =
   EntryRecord
@@ -111,8 +106,6 @@ spec = describe "Seal.Agent.ContextChoice" $ do
         \you like to do? Nothing is sent until you choose."
 
   describe "the fixed notices" $ do
-    -- Exact sentences: the text is session-recorded verbatim (design §2.2), so
-    -- a reworded sentence must fail the test, not slip past a substring check.
     it "pins the compact notice verbatim" $
       noticeCompact `shouldBe`
         "Older messages were summarised for the request just sent. The full \

@@ -17,7 +17,6 @@ import Test.QuickCheck
 import Seal.Gateway.Stream (gatewayFeatures)
 import Seal.Gateway.ToolResultPreview
 
--- | Text mixing one- to four-byte characters, at most 60 of them.
 newtype Mixed = Mixed Text deriving stock (Show)
 
 instance Arbitrary Mixed where
@@ -26,7 +25,6 @@ instance Arbitrary Mixed where
 bytes :: Text -> Int
 bytes = BS.length . TE.encodeUtf8
 
--- | Every slice from offset 0, following nextOffset.
 allSlices :: Int -> Text -> Either Text [Slice]
 allSlices limit t = go (0 :: Int) 0
   where
@@ -65,7 +63,6 @@ field k = \case
   Object o -> KeyMap.lookup (Key.fromText k) o
   _ -> Nothing
 
--- | The parts of the entry's first tool result.
 resultParts :: Value -> [Value]
 resultParts e = case field "payload" e >>= field "messages" of
   Just (Array ms) -> concat

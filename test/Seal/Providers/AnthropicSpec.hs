@@ -16,7 +16,6 @@ import Seal.Providers.Class
 import Seal.Security.Secrets (mkBearerToken, mkRefreshToken)
 
 
--- | An attached image and an attached file, as the transcript records them.
 imageRef, fileRef :: AttachmentRef
 imageRef = AttachmentRef "att_img" "cat.png"
   (either (error . T.unpack) id (mkUploadName "abc-cat.png")) KindImage "image/png" 3 "abc" Nothing
@@ -178,9 +177,9 @@ spec = describe "Seal.Providers.Anthropic" $ do
   describe "ensureFresh" $ do
     it "refreshes, updates the ref, and persists when the token is expired" $ do
       let stale = OAuthTokens (mkBearerToken "old") (mkRefreshToken "old-r")
-                              (posixSecondsToUTCTime 0)          -- 1970: expired
+                              (posixSecondsToUTCTime 0)
           fresh = OAuthTokens (mkBearerToken "new") (mkRefreshToken "new-r")
-                              (posixSecondsToUTCTime 4102444800) -- 2100: valid
+                              (posixSecondsToUTCTime 4102444800)
       ref       <- newIORef stale
       persisted <- newIORef (Nothing :: Maybe OAuthTokens)
       let sess = OAuthSession
@@ -198,7 +197,7 @@ spec = describe "Seal.Providers.Anthropic" $ do
 
     it "does NOT refresh when the token is still valid" $ do
       let valid = OAuthTokens (mkBearerToken "ok") (mkRefreshToken "ok-r")
-                              (posixSecondsToUTCTime 4102444800) -- 2100
+                              (posixSecondsToUTCTime 4102444800)
       ref    <- newIORef valid
       called <- newIORef (0 :: Int)
       let sess = OAuthSession

@@ -19,19 +19,15 @@ import Seal.TestHelpers.Arbitrary ()
 import Seal.Transcript.Conv (ConvLine (..), encodeConvLine)
 import Seal.Transcript.ConvIndex
 
--- | Encode a message as a conversation line (with trailing newline).
 encodeLine :: Message -> BS.ByteString
 encodeLine m = encodeConvLine (ConvLine m) <> "\n"
 
--- | Write messages as a conversation.jsonl file (one JSON line per message).
 writeConvFile :: FilePath -> [Message] -> IO ()
 writeConvFile path msgs = BS.writeFile path (BS8.concat (map encodeLine msgs))
 
--- | A simple user text message.
 textMsg :: Text -> Message
 textMsg t = Message User [CbText t]
 
--- | Write a list of Word64 offsets directly to a file (for corrupt-index tests).
 writeIndexFileRaw :: FilePath -> [Word64] -> IO ()
 writeIndexFileRaw path offsets = do
   let bs = BL.toStrict (BL.concat (map (toLazyByteString . word64LE) offsets))
@@ -93,8 +89,6 @@ spec = describe "Seal.Transcript.ConvIndex" $ do
       withSystemTempDirectory "seal-convindex" $ \dir -> do
         let convPath = dir <> "/conversation.jsonl"
             idxPath  = dir <> "/conversation.idx"
-            -- The text "line1\nline2" is JSON-encoded as "line1\\nline2"
-            -- (no actual 0x0a byte in the file)
             msgs = [textMsg "line1\nline2", textMsg "ok"]
         writeConvFile convPath msgs
         _ <- buildIndex convPath idxPath
@@ -129,10 +123,8 @@ spec = describe "Seal.Transcript.ConvIndex" $ do
             idxPath  = dir <> "/conversation.idx"
             msgs = [textMsg "a", textMsg "b", textMsg "c"]
         writeConvFile convPath msgs
-        -- No index file yet
         eResult <- ensureIndex convPath idxPath
         eResult `shouldBe` Right ()
-        -- Index should now exist and work
         eLines <- readConvLines convPath idxPath 0 3
         eLines `shouldBe` Right msgs
 
@@ -142,17 +134,12 @@ spec = describe "Seal.Transcript.ConvIndex" $ do
             idxPath  = dir <> "/conversation.idx"
             msgs = [textMsg "a", textMsg "b", textMsg "c", textMsg "d", textMsg "e"]
         writeConvFile convPath msgs
-        -- Build a partial index covering only the first 3 lines
         let partialMsgs = take 3 msgs
         writeConvFile convPath msgs
         _ <- buildIndex convPath idxPath
-        -- Now truncate the conversation to only 3 lines and rebuild,
-        -- then restore the full 5-line conversation (simulating the
-        -- index being built before all lines were written)
         writeConvFile convPath partialMsgs
         _ <- buildIndex convPath idxPath
         writeConvFile convPath msgs
-        -- ensureIndex should detect the stale index and recover the tail
         eResult <- ensureIndex convPath idxPath
         eResult `shouldBe` Right ()
         lc <- convLineCount idxPath
@@ -167,7 +154,6 @@ spec = describe "Seal.Transcript.ConvIndex" $ do
             msgs = [textMsg "a", textMsg "b"]
         writeConvFile convPath msgs
         _ <- buildIndex convPath idxPath
-        -- Call ensureIndex again — should be a no-op
         eResult <- ensureIndex convPath idxPath
         eResult `shouldBe` Right ()
         eLines <- readConvLines convPath idxPath 0 2
@@ -177,7 +163,6 @@ spec = describe "Seal.Transcript.ConvIndex" $ do
       withSystemTempDirectory "seal-convindex" $ \dir -> do
         let convPath = dir <> "/conversation.jsonl"
             idxPath  = dir <> "/conversation.idx"
-        -- Build index for 5 lines, then truncate conversation to 2
         writeConvFile convPath [textMsg "a", textMsg "b", textMsg "c", textMsg "d", textMsg "e"]
         _ <- buildIndex convPath idxPath
         writeConvFile convPath [textMsg "a", textMsg "b"]
@@ -189,7 +174,6 @@ spec = describe "Seal.Transcript.ConvIndex" $ do
         let convPath = dir <> "/conversation.jsonl"
             idxPath  = dir <> "/conversation.idx"
         writeConvFile convPath [textMsg "a", textMsg "b", textMsg "c"]
-        -- Write a corrupt index: first offset is 10 (should be 0)
         writeIndexFileRaw idxPath [10, 50, 100, 150]
         eResult <- ensureIndex convPath idxPath
         eResult `shouldBe` Left IndexCorrupt
@@ -199,7 +183,6 @@ spec = describe "Seal.Transcript.ConvIndex" $ do
         let convPath = dir <> "/conversation.jsonl"
             idxPath  = dir <> "/conversation.idx"
         writeConvFile convPath [textMsg "a", textMsg "b", textMsg "c"]
-        -- Write a corrupt index: last offset is way too large
         writeIndexFileRaw idxPath [0, 50, 100, 999999]
         eResult <- ensureIndex convPath idxPath
         eResult `shouldBe` Left IndexCorrupt
@@ -209,12 +192,10 @@ spec = describe "Seal.Transcript.ConvIndex" $ do
             idxPath  = dir <> "/conversation.idx"
             msgs = [textMsg "a", textMsg "b", textMsg "c"]
         writeConvFile convPath msgs
-        -- Run two ensureIndex calls concurrently
         e1 <- ensureIndex convPath idxPath
         e2 <- ensureIndex convPath idxPath
         e1 `shouldBe` Right ()
         e2 `shouldBe` Right ()
-        -- Index should be valid
         eLines <- readConvLines convPath idxPath 0 3
         eLines `shouldBe` Right msgs
 
@@ -228,7 +209,5 @@ spec = describe "Seal.Transcript.ConvIndex" $ do
         perms <- getPermissions idxPath
         readable perms `shouldBe` True
         writable perms `shouldBe` True
-        -- 0o600 means owner-only; on macOS we check via getModificationTime
-        -- not failing (file exists and is accessible)
         lc <- convLineCount idxPath
         lc `shouldBe` 1

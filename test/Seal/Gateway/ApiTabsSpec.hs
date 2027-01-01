@@ -28,8 +28,6 @@ import Seal.Tabs (insertTabH)
 import Seal.Tabs.Types (TabRef (BoundHarness))
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
@@ -43,9 +41,6 @@ specWith sharedStateDir = do
     status `shouldBe` 200
 
   it "POST /api/tabs/new with kind=provider does NOT leave an orphan session when the tab insert fails (full tab list)" $ do
-    -- Use a FRESH temp dir so sessions from other tests don't leak in and
-    -- masquerade as orphans (every test gets its own TabsHandle, so a
-    -- session created by another test has no backing tab in THIS handle).
     dir <- withSystemTempDirectory "seal-api-orphan" $ \d -> do
       createDirectoryIfMissing True (d </> "sessions")
       pure d
@@ -58,16 +53,11 @@ specWith sharedStateDir = do
     replicateM_ maxTabCount $ do
       hid <- newHarnessId
       void $ insertTabH (adTabsHandle deps) (BoundHarness hid) KindHarness Nothing
-    -- Drive the request through the real handler so the orphan-prevention
-    -- logic in handleTabNew is exercised.
     let appFull = apiApp deps
     req <- testPost ["api", "tabs", "new"]
       (A.encode (A.object [ "kind" .= ("provider" :: T.Text), "provider" .= ("anthropic" :: T.Text), "model" .= ("claude-sonnet-4" :: T.Text) ]))
     status <- runAppStatus appFull req
     status `shouldBe` 400
-    -- No session.json should have been written for the failed insert —
-    -- the fresh dir started empty, and the harness tabs carry no
-    -- session, so any on-disk session here is an orphan from this call.
     sessions <- listSessions paths
     sessions `shouldSatisfy` null
 
@@ -121,7 +111,6 @@ specWith sharedStateDir = do
     let pathsB = fakePaths { spState = dir }
     deps <- mkDepsFor pathsB
     let appB = apiApp deps
-    -- 1. Create a parent session via the real endpoint.
     reqParent <- testPost ["api", "tabs", "new"]
       (A.encode (A.object
         [ "kind" .= ("provider" :: T.Text)
@@ -138,17 +127,10 @@ specWith sharedStateDir = do
     parentSid <- case mkSessionId parentSidText of
       Right x  -> pure x
       Left err -> expectationFailure (T.unpack err) >> fail "bad sid"
-    -- 2. Give the parent a conversation.
     createDirectoryIfMissing True (sessionDir pathsB parentSid)
     BS.writeFile (sessionConversationPath pathsB parentSid)
       (BS.concat [ userConvLine "one", userConvLine "two", userConvLine "three" ])
-    -- 2b. Session ids are timestamp-derived to the MILLISECOND, so minting
-    -- the child in the same millisecond as the parent yields the SAME id —
-    -- and branchSession refuses to clobber an existing session (a
-    -- deliberate guard). Pause past a millisecond before branching. Real
-    -- usage always has a human click between the two.
     threadDelay 20000
-    -- 3. Branch from it at 2 lines.
     reqBranch <- testPost ["api", "tabs", "new"]
       (A.encode (A.object
         [ "kind" .= ("provider" :: T.Text)
@@ -170,13 +152,10 @@ specWith sharedStateDir = do
     childSid <- case mkSessionId childSidText of
       Right x  -> pure x
       Left err -> expectationFailure (T.unpack err) >> fail "bad child sid"
-    -- 4. The child has exactly the first two conversation lines.
     childConv <- BS.readFile (sessionConversationPath pathsB childSid)
     childConv `shouldBe` BS.concat [ userConvLine "one", userConvLine "two" ]
-    -- 5. The child's workdir does not exist (empty by construction).
     wdExists <- doesDirectoryExist (sessionWorkdir pathsB childSid)
     wdExists `shouldBe` False
-    -- 6. The child does not inherit the parent's repo metadata.
     meta <- readSessionMeta pathsB childSid
     smRepoUrl meta `shouldBe` Nothing
 
@@ -200,7 +179,6 @@ specWith sharedStateDir = do
     full <- runAppStatus appF =<< forkReq
     full `shouldBe` 400
     listDirectory (dir </> "sessions") `shouldReturn` [T.unpack (sessionIdText parent)]
-    -- The same state with tabs free: the fork is made and links back.
     appFree <- apiApp <$> mkDepsFor pathsF
     (status, body) <- runAppBody appFree =<< forkReq
     status `shouldBe` 200
@@ -222,7 +200,6 @@ specWith sharedStateDir = do
     parent <- postSessionNewIn appF (A.object [])
     BS.writeFile (sessionConversationPath pathsF parent)
       (BS.concat [ userConvLine "one", userConvLine "two", userConvLine "three" ])
-    -- Session ids are minted to the millisecond.
     threadDelay 20000
     (status, body) <- runAppBody appF =<< testPost ["api", "sessions", "new"]
       (A.encode (A.object [ "branch_from" .= sessionIdText parent, "branch_conv_len" .= (2 :: Int) ]))
@@ -247,7 +224,6 @@ specWith sharedStateDir = do
     appF <- apiApp <$> mkDepsFor pathsF
     parent <- postSessionNewIn appF (A.object [])
     BS.writeFile (sessionConversationPath pathsF parent) (userConvLine "one")
-    -- The conversation is copied, then reading the entries fails.
     let entries = sessionEntriesPath pathsF parent
     BS.writeFile entries "{}\n"
     setPermissions entries emptyPermissions

@@ -28,12 +28,10 @@ sampleParentSession = mkSystemSessionId "parent"
 sampleSubagentId :: SubagentId
 sampleSubagentId = SubagentId "sa-a1-00000001"
 
--- | A worker that records it ran, then blocks (so the instance stays Running
--- for status assertions). The registry marks it Running once the fork succeeds.
 blockingWorker :: IORef Bool -> IO ()
 blockingWorker ref = do
   writeIORef ref True
-  threadDelay 1000000  -- 1s; the test stops the agent before this elapses
+  threadDelay 1000000
 
 spec :: Spec
 spec = describe "Seal.Agent.Runtime.Registry" $ do
@@ -43,11 +41,9 @@ spec = describe "Seal.Agent.Runtime.Registry" $ do
       ran <- newIORef False
       res <- startAgent rt sampleDefId sampleSubagentId sampleParentSession sampleSession 0 (blockingWorker ran)
       res `shouldSatisfy` isRight
-      -- give the fork a moment to run the worker
       threadDelay 50000
       readIORef ran `shouldReturn` True
       agentStatus rt sampleSubagentId `shouldReturn` Just Running
-      -- cleanup
       _ <- stopAgent rt sampleSubagentId
       pure ()
 
@@ -59,9 +55,6 @@ spec = describe "Seal.Agent.Runtime.Registry" $ do
     it "records Crashed when the worker throws" $ do
       rt <- newAgentRuntime
       _ <- startAgent rt sampleDefId sampleSubagentId sampleParentSession sampleSession 0 (throwIO (userError "boom"))
-      -- Poll for the async crash transition instead of one fixed sleep:
-      -- under full-suite load a bare 50ms wait can observe Running and
-      -- flake. Bounded at ~2s (200 × 10ms) so the suite stays fast.
       crashed <- pollUntilCrashed rt sampleSubagentId 200
       crashed `shouldBe` True
       _ <- stopAgent rt sampleSubagentId
@@ -91,7 +84,6 @@ spec = describe "Seal.Agent.Runtime.Registry" $ do
       _ <- startAgent rt sampleDefId sampleSubagentId sampleParentSession sampleSession 0 (blockingWorker ran)
       _ <- stopAgent rt sampleSubagentId
       agentStatus rt sampleSubagentId `shouldReturn` Nothing
-      -- a fresh start succeeds after stop
       let sid2 = SubagentId "sa-a1-00000002"
       r2 <- startAgent rt sampleDefId sid2 sampleParentSession sampleSession 0 (blockingWorker ran)
       r2 `shouldSatisfy` isRight
@@ -141,7 +133,7 @@ spec = describe "Seal.Agent.Runtime.Registry" $ do
       rt <- newAgentRuntime
       ran <- newIORef False
       _ <- startAgent rt sampleDefId sampleSubagentId sampleParentSession sampleSession 0 (blockingWorker ran)
-      threadDelay 50000  -- let the fork record the instance
+      threadDelay 50000
       hasRunningChildren rt sampleParentSession `shouldReturn` True
       _ <- stopAgent rt sampleSubagentId
       pure ()
@@ -198,8 +190,8 @@ spec = describe "Seal.Agent.Runtime.Registry" $ do
       registerCompletedAgentResult rt sampleSubagentId (mkResult sampleSubagentId CsTimeout CerTimeout)
       mStatus <- agentStatus rt sampleSubagentId
       case mStatus of
-        Just (Crashed _) -> pure ()  -- would be wrong: not an error
-        Just Interrupted -> pure () -- acceptable truthful mapping
+        Just (Crashed _) -> pure ()
+        Just Interrupted -> pure ()
         Just s -> expectationFailure ("timed-out child mapped to: " <> show s)
         Nothing -> expectationFailure "instance vanished"
     it "maps CsError to Crashed (unchanged)" $ do
@@ -234,7 +226,6 @@ isRight :: Either a b -> Bool
 isRight (Right _) = True
 isRight (Left _)  = False
 
--- | Poll a subagent's status until it is 'Crashed', for at most @n * 10ms@.
 pollUntilCrashed :: AgentRuntime -> SubagentId -> Int -> IO Bool
 pollUntilCrashed rt sid n
   | n <= (0 :: Int) = pure False

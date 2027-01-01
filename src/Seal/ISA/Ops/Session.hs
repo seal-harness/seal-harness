@@ -1,32 +1,16 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
--- | The Sessions opcode group. The consolidated entry point is
--- 'sessionManageOp' (\"SESSION_MANAGE\"), which dispatches on an @action@
--- field to one of four handlers: @new@, @list@, @search@, @get@.
---
--- The legacy opcodes ('sessionNewOp', 'sessionListOp', 'sessionSearchOp',
--- 'sessionGetOp') remain as thin shims that delegate to the same handlers.
---
--- All session opcodes are 'Trusted' — harness-internal operations that
--- manage the on-disk session store. 'orRecorded' carries secret-free
--- metadata only (session ids, provider/model labels, entry counts);
--- transcript content returned by the @get@ action goes in 'orParts'
--- (agent-visible) but never in 'orRecorded'.
 module Seal.ISA.Ops.Session
-  ( -- * Consolidated opcode
+  (
     sessionManageOp
-    -- * Authorize gate (exported for its own spec)
   , authorizeManage
   , authorizeRetitle
   , retitleQuote
-    -- * Legacy shims
   , sessionNewOp
   , sessionListOp
   , sessionSearchOp
   , sessionGetOp
-    -- * Narrowed child-registry opcode
   , sessionSearchOnlyOp
-    -- * Session send
   , SessionSendDeps (..)
   , sessionSendOp
   ) where
@@ -90,10 +74,6 @@ import Seal.Session.Store
 import Seal.Transcript.ConvIndex (convLineCount, readConvLines)
 import Seal.Util.StrictIO (readFileTextStrict, decodeFileStrict)
 
--- ---------------------------------------------------------------------------
--- Action enum
--- ---------------------------------------------------------------------------
-
 data SessionAction
   = SessNew
   | SessList
@@ -117,18 +97,9 @@ parseSessionAction v =
       other    -> Left ("unknown session action: " <> other)
     Nothing -> Left "missing or invalid action field"
 
--- ---------------------------------------------------------------------------
--- Read order (front-to-back vs back-to-front)
--- ---------------------------------------------------------------------------
-
--- | Controls whether transcript pagination starts from the beginning
--- (front-to-back) or the end (back-to-front) of the session.
 data ReadOrder = OrderAsc | OrderDesc
   deriving stock (Eq, Show)
 
--- | Parse the @order@ field from the input JSON. Absent → 'OrderDesc'
--- (back-to-front is the default, since the end of the session is usually
--- what the caller wants). Unrecognized values also default to 'OrderDesc'.
 parseReadOrder :: Value -> ReadOrder
 parseReadOrder v =
   case textField v "order" of
@@ -136,100 +107,47 @@ parseReadOrder v =
     Just "back-to-front" -> OrderDesc
     _                    -> OrderDesc
 
--- | Dispatch to 'paginate' (front-to-back) or 'paginateDesc' (back-to-front).
 paginateBy :: ReadOrder -> PageParams -> Int -> Maybe Int -> [a] -> Page a
 paginateBy OrderAsc = paginate
 paginateBy OrderDesc = paginateDesc
 
--- | Render the order as a JSON string value for the @orRecorded@ metadata.
 renderOrderJson :: ReadOrder -> Text
 renderOrderJson OrderAsc = "front-to-back"
 renderOrderJson OrderDesc = "back-to-front"
 
--- ---------------------------------------------------------------------------
--- Page parameters
--- ---------------------------------------------------------------------------
-
--- | Page parameters for the @get@ action transcript pagination. A flat
--- 50-message default with a 200-message hard ceiling.
 sessionPageParams :: PageParams
 sessionPageParams = PageParams { ppFloor = 50, ppCeiling = 200, ppCoeff = 0.0 }
 
--- | Default window size for an around-anchored read (@around_index@):
--- when the caller passes no explicit @limit@, the anchored window covers
--- this many messages. Passed downstream as an explicit limit so the
--- 'sessionPageParams' floor (50) cannot enlarge it.
 getAroundDefaultLimit :: Int
 getAroundDefaultLimit = 20
 
--- ---------------------------------------------------------------------------
--- Get render budget
--- ---------------------------------------------------------------------------
-
--- | Total rendered-output budget for a single @get@ page: the rendered
--- text (header, message body, footer) never exceeds this many UTF-8
--- bytes, so no foreign-session read can flood the caller's context.
--- Oversized windows are cut with a truncation notice instead.
--- 96 KiB (98304 bytes).
 getRenderBudgetBytes :: Int
 getRenderBudgetBytes = 98304
 
--- | Per-message render cap: a single message whose rendered text exceeds
--- this many bytes is cut at the cap and marked @[content truncated]@, so
--- one huge tool result cannot consume the whole page budget. 8 KiB
--- (8192 bytes).
 getRenderMessageBytes :: Int
 getRenderMessageBytes = 8192
 
--- | Rendered-header cap: the rendered session-meta header line is capped
--- to this many UTF-8 bytes. The header embeds the session description
--- verbatim, and a description is unbounded agent-controlled input —
--- without this cap a single oversized description would blow the page
--- budget ('getRenderBudgetBytes') on its own. 2 KiB (2048 bytes).
 getRenderHeaderBytes :: Int
 getRenderHeaderBytes = 2048
 
--- | Byte headroom for the page footer (paging info plus the truncation
--- notice) so a fully-budgeted page still fits within 'getRenderBudgetBytes'
--- once header and footer are appended.
 getRenderFooterReserveBytes :: Int
 getRenderFooterReserveBytes = 512
 
--- | Marker line appended to a message whose rendered text was cut at
--- 'getRenderMessageBytes'.
 contentTruncatedMarker :: Text
 contentTruncatedMarker = "\n[content truncated]"
 
--- ---------------------------------------------------------------------------
--- Windowed transcript reads
--- ---------------------------------------------------------------------------
-
--- | A count-selected transcript window plus the pagination metadata the
--- page footer and recorded fields need.
 data WindowedRead = WindowedRead
-  { wrMessages :: [Message]  -- ^ the window's messages, in transcript order
-  , wrMargin :: [Message]    -- ^ the messages just before the window start
-                             -- (up to 'redactionScanMargin'), not rendered;
-                             -- widens the secret-opcode scan of
-                             -- 'redactWindowedRead'
-  , wrWindowCount :: !Int   -- ^ count-based window size (line count on the idx path)
-  , wrTotal :: !Int         -- ^ total messages (line count on the idx path)
-  , wrOffset :: !Int        -- ^ 0-based start index of the window
-  , wrHasMore :: !Bool      -- ^ more messages outside the window
+  { wrMessages :: [Message]
+  , wrMargin :: [Message]
+  , wrWindowCount :: !Int
+  , wrTotal :: !Int
+  , wrOffset :: !Int
+  , wrHasMore :: !Bool
   }
 
--- | Number of messages before the window start that the read also loads
--- ('wrMargin') for the secret-opcode scan: a tool-use block typically
--- precedes its tool-result block in the same or the immediately previous
--- message, so a 2-message margin is enough to associate a window-edge
--- tool result with the tool-use that produced it.
 redactionScanMargin :: Int
 redactionScanMargin = 2
 
--- | Resolve the transcript directory a @get@ read should use: the
--- session's own dir when it has a conversation file, otherwise the
--- child (sub-agent) dir when one exists (mirrors the whole-file read's
--- directory choice).
 sessionReadDir :: SealPaths -> SessionId -> IO FilePath
 sessionReadDir paths sid = do
   let convPath = sessionConversationPath paths sid
@@ -240,19 +158,6 @@ sessionReadDir paths sid = do
       mChild <- resolveChildSessionPath paths sid
       pure (maybe (sessionDir paths sid) snd mChild)
 
--- | Resolve the effective window parameters for a transcript read. An
--- around-anchor (@around_index@), when present, overrides the caller's
--- offset: the window becomes @limit@ messages starting at
--- @max 0 (around_index - limit div 2)@, read front-to-back so the
--- anchored message sits at the window's center. The caller's explicit
--- limit is honored; without one the around-mode default is
--- 'getAroundDefaultLimit' (resolved through 'windowSize', so it is
--- passed as an explicit limit — the pagination floor cannot resize it).
--- The start clamps to @[0, max 0 (total - limit)]@, so an anchor before
--- the transcript reads from message 0 and an anchor beyond the end
--- yields the window ending at the tail — out-of-range anchors clamp,
--- never error. Without an anchor the caller's order, offset, and limit
--- pass through unchanged.
 effectiveWindowParams
   :: ReadOrder -> PageParams -> Int -> Maybe Int -> Maybe Int -> Int
   -> (ReadOrder, Int, Maybe Int)
@@ -266,20 +171,6 @@ effectiveWindowParams order params offset mLimit mAround total =
             (max 0 (around - limit `div` 2))
       in (OrderAsc, start, Just limit)
 
--- | Read the count-selected message window from a transcript directory.
--- Window selection is count-based ('paginateBy') on both paths; when
--- @conversation.idx@ exists only the window's byte range is read
--- ('readConvLines'), otherwise the whole file is read and sliced. An
--- around-anchor ('effectiveWindowParams') is translated here — where the
--- message total is known — into an equivalent front-to-back window, so
--- the anchored read runs through the same windowing machinery. On
--- the idx path the counts are the index's line counts — equal to the
--- decoded-message counts for well-formed files, diverging only on
--- malformed lines (accepted: guard behavior is identical, only the
--- count-based totals can differ). Any index read failure (missing
--- conversation file, corrupt index) falls back to the whole-file read.
--- Both paths also load a 'redactionScanMargin'-sized margin of messages
--- before the window start ('wrMargin').
 readTranscriptWindow
   :: ReadOrder -> PageParams -> Int -> Maybe Int -> Maybe Int -> FilePath -> IO WindowedRead
 readTranscriptWindow order params offset mLimit mAround dir = do
@@ -293,9 +184,6 @@ readTranscriptWindow order params offset mLimit mAround dir = do
       if lineTotal <= 0
         then viaWholeFile
         else do
-          -- Window selection is pure count math; the unit list reuses
-          -- 'paginateBy' itself so the idx path cannot drift from the
-          -- whole-file path's windowing.
           let (order', offset', mLimit') =
                 effectiveWindowParams order params offset mLimit mAround lineTotal
               page = paginateBy order' params offset' mLimit' (replicate lineTotal ())
@@ -333,50 +221,15 @@ readTranscriptWindow order params offset mLimit mAround dir = do
         , wrHasMore = pgHasMore page
         }
 
--- | Redact secret-opcode tool results from a windowed read's messages
--- before rendering: 'redactMessages' scans the window plus its pre-window
--- margin ('wrMargin') for 'CbToolUse' blocks of secret opcodes and
--- replaces the matching 'CbToolResult' parts inside the window with the
--- transcript placeholder. Foreign transcripts written before their
--- handle had secret ops configured would otherwise leak raw secret-op
--- results to any reader. The margin is only scanned, never rendered.
 redactWindowedRead :: WindowedRead -> WindowedRead
 redactWindowedRead wr = wr
   { wrMessages =
       redactMessages secretOpcodes (wrMargin wr <> wrMessages wr) (wrMessages wr)
   }
 
--- ---------------------------------------------------------------------------
--- Search result cap + snippet clamp
--- ---------------------------------------------------------------------------
-
--- | Maximum length, in characters of snippet content, of a rendered
--- search-result snippet. Backend snippets arrive up to ~200 chars; the
--- render clamp (via 'truncateSnippet') keeps every result a short
--- reference — the full transcript still requires a targeted @get@.
 searchSnippetCap :: Int
 searchSnippetCap = 120
 
--- ---------------------------------------------------------------------------
--- Handlers (shared between SESSION_MANAGE and legacy shims)
--- ---------------------------------------------------------------------------
-
--- | Parse the @machine@ field of a session-creation request: the execution
--- machine the new session should run on.
---
--- Absent or blank means "let it resolve at call time", which is what every
--- session created before this argument existed does — the machine follows
--- @machines.toml@ until something pins it. A named machine is recorded on the
--- session, so it keeps running where it started even if the config default
--- changes later.
---
--- Only the *name* is validated here (charset and length). Whether a machine of
--- that name is configured is decided when the session first runs, exactly as
--- for a session created in the web UI: a session whose machine has since been
--- removed fails with a message naming it rather than silently running
--- somewhere else. Validating against the registry here would make session
--- creation depend on @machines.toml@ being readable, which it otherwise need
--- not be.
 parseMachineField :: Value -> Either Text (Maybe MachineName)
 parseMachineField v = case textField v "machine" of
   Nothing -> Right Nothing
@@ -389,18 +242,11 @@ handleNew :: SealPaths -> Value -> App OpResult
 handleNew paths v = case parseMachineField v of
   Left err -> pure (OpResult [TrpText err] True (object []))
   Right mMachine -> do
-    -- Provider and model default to the operator's configured defaults, the
-    -- same pair the web's new-session path resolves: naming neither means
-    -- "the system default", not a hardcoded pair that may not even be
-    -- installed. A provider the caller names keeps its own default model.
     eCfg <- liftIO (loadRuntimeConfig (configFilePath paths))
     let cfg = fromRight defaultRuntimeConfig eCfg
         (cfgProv, cfgModel) = defaultSessionSelection cfg
         mProvider = textField v "provider"
         provider = fromMaybe cfgProv mProvider
-        -- A caller that names a provider but no model gets THAT provider's
-        -- default, not the configured default model (which belongs to the
-        -- configured provider). Naming neither gets the config's pair.
         model = case textField v "model" of
           Just m -> m
           Nothing -> case mProvider of
@@ -451,25 +297,6 @@ handleList paths v =
             ]
       pure (OpResult [TrpText rendered] False recorded)
 
--- | Search sessions (design §6.1-§6.5).
---
--- The handler is deliberately thin: the ENGINE decides what matched and who
--- authored it, 'Seal.ISA.Ops.Session.SearchSchema' decides what the input
--- means, and this function only resolves scope, renders rows, and reports.
---
--- Scope resolution order matters and is §6.2's:
---
--- 1. enumerate the session metas on disk;
--- 2. apply the metadata filters (which also subtract the lineage, and gate
---    child sessions on @include_children@);
--- 3. subtract @sessions@ narrowing — already done by the filter;
--- 4. add child transcripts, but ONLY when @include_children@;
--- 5. hand the candidates to the engine and drop sessions it found nothing
---    in — except sessions retained solely by 'shOtherAuthor', which exist to
---    feed the cross-filter hint.
---
--- Steps 1-2 run BEFORE any transcript is read, so a narrowing filter costs
--- nothing in IO.
 handleSearch :: SessionSearchBackend -> SealPaths -> [SessionId] -> Value -> App OpResult
 handleSearch searchBackend paths lineage v =
   case authorizeSearchInput v of
@@ -479,14 +306,11 @@ handleSearch searchBackend paths lineage v =
       Right si -> do
         let filters = searchFiltersOf si
         parentMetas <- liftIO (listSessions paths)
-        -- Child transcripts are not in the parent store at all; they are
-        -- enumerated separately and only when asked for.
         children <- if ssiIncludeChildren si
                       then liftIO (listChildSessions paths)
                       else pure []
         childCandidates <- liftIO (mapM (childCandidate paths) children)
-        let -- A child's own meta is synthesised so the same filter and
-            -- engine paths apply; its parent link is what marks it a child.
+        let
             candidates =
               [ m | m <- parentMetas, matchesFilters lineage filters m ]
               <> [ m | Just m <- childCandidates
@@ -501,32 +325,13 @@ handleSearch searchBackend paths lineage v =
                                  , m <- metaOf sid ]
                 descOnly = [ m | (sid, h) <- pairs, shDescOnly h
                                , m <- metaOf sid ]
-                -- The row cap counts SESSIONS, and a description-only row
-                -- is a session too, so both lists are capped TOGETHER --
-                -- otherwise 20 message rows plus N description rows would
-                -- silently exceed the documented limit.
                 shown = take (ssiLimit si) found
                 shownDesc = take (max 0 (ssiLimit si - length shown)) descOnly
-                -- The hint counts SESSIONS whose only matches the author
-                -- filter rejected. Rows are not rendered for them; only the
-                -- count survives, so `from: user` can tell the caller that
-                -- something matched elsewhere.
                 otherAuthorSessions =
                   length [ () | (_, h) <- pairs
                                , shTotal h == 0, not (shDescOnly h)
                                , shOtherAuthor h > 0 ]
                 unreadableCount = length [ () | (_, h) <- pairs, shUnreadable h ]
-                -- Did the lineage subtraction actually drop a session the
-                -- store would otherwise have offered? The design pins the
-                -- answer WITHOUT a count: a step-3 session was never
-                -- searched, so "n matching" is unknowable without a second
-                -- scan. This flag distinguishes "excluded by design" from
-                -- "nothing matched", which is the difference between an
-                -- honest reply and a falsehood the agent repeats.
-                -- Every candidate the caller's lineage removed counts,
-                -- including a CHILD transcript: a child can be the caller
-                -- itself, and reporting "no sessions found" for it would be
-                -- the same falsehood the parent case avoids.
                 lineageExcluded =
                   any isLineageSession
                     (parentMetas <> catMaybes childCandidates)
@@ -538,12 +343,6 @@ handleSearch searchBackend paths lineage v =
                 recorded = object
                   [ "query" .= ssiQuery si
                   , "from" .= renderAuthorFilter (ssiFrom si)
-                  -- orRecorded is DURABLE (entries.jsonl). The filter echo
-                  -- is built from caller-supplied values, so echoing them
-                  -- verbatim would write a model-supplied string -- which
-                  -- can be a secret -- into the audit log forever. Only the
-                  -- WHITELISTED keys are recorded, and their values are the
-                  -- schema enum/boolean literals rather than raw input.
                   , "filters" .= renderRecordedFilters si
                   , "match_count" .= length shown
                   , "match_total" .= (length found + length descOnly)
@@ -551,37 +350,17 @@ handleSearch searchBackend paths lineage v =
                   ]
             pure (OpResult [TrpText rendered] False recorded)
 
--- | Does this session get a MESSAGE-HIT row?
---
--- Only a session with at least one admitted message hit does. A
--- description-only session gets its own row shape (no index, no @hits:@
--- line), and a session retained solely for the cross-filter hint gets no row
--- at all — so the two sets are disjoint by construction rather than by
--- luck.
 isMessageHit :: SessionHits -> Bool
 isMessageHit h = shTotal h > 0
 
--- | A child transcript's synthesised meta, so the same filter and engine
--- path applies to it. 'smParent' is what marks it a child, so
--- @include_children = false@ excludes it without a special case.
 childCandidate :: SealPaths -> (SessionId, SessionId) -> IO (Maybe SessionMeta)
 childCandidate paths' (parentSid, childSid) = do
-  -- A child's session.json lives at
-  -- sessions/<parent>/agents/<child>/session.json, NOT at the top-level
-  -- sessions/<child>/ path that 'readSessionMeta' derives from a SessionId.
-  -- Reading through the wrong path would silently fall back to the
-  -- synthesised record -- which carries no description, so a child could
-  -- never match the agent filter or a description either way -- and, worse,
-  -- would hide a child's recorded state.
   let childMetaPath =
         agentSessionDir paths' parentSid childSid </> "session.json"
   exists <- doesFileExist childMetaPath
   mChild <- if exists then decodeFileStrict childMetaPath else pure Nothing
   pure $ Just $ case mChild of
     Just m -> m { smParent = Just parentSid }
-    -- A child written before child metas existed: synthesise just enough
-    -- for the filter and the row header. Its transcript is found through
-    -- resolveChildSessionPath, so no path is stored here.
     Nothing -> SessionMeta
       { smId = childSid
       , smProvider = "unknown"
@@ -603,11 +382,6 @@ childCandidate paths' (parentSid, childSid) = do
       , smLastActive = zeroTime
       }
 
--- | The engine query a parsed input implies.
---
--- 'sqDescription' is left 'Nothing' here on purpose: the HANDLE fills it
--- per session from that session's meta ('Seal.Session.Search.perSessionQuery'),
--- because the description belongs to the session, not to the request.
 engineQuery :: SessionSearchInput -> SearchQuery
 engineQuery si = (defaultSearchQuery (ssiQuery si))
   { sqAuthor = ssiFrom si
@@ -615,18 +389,17 @@ engineQuery si = (defaultSearchQuery (ssiQuery si))
   , sqSnippetWidth = searchSnippetCap
   }
 
--- | Render the reply (§6.3).
 renderSearchReply
   :: SessionSearchInput
   -> [(SessionMeta, SessionHits)]
   -> [SessionMeta]
   -> [(SessionMeta, SessionHits)]
   -> [SessionMeta]
-  -> Int   -- ^ sessions whose only hits another author owned
-  -> Int   -- ^ sessions whose transcript could not be read
-  -> Int   -- ^ candidates searched
-  -> Int   -- ^ parent sessions enumerated
-  -> Bool  -- ^ the lineage subtraction excluded a stored session
+  -> Int
+  -> Int
+  -> Int
+  -> Int
+  -> Bool
   -> Text
 renderSearchReply si found descOnly shown shownDesc otherAuthor unreadable
                   candidateCount enumeratedCount lineageExcluded
@@ -637,17 +410,10 @@ renderSearchReply si found descOnly shown shownDesc otherAuthor unreadable
     rows = T.intercalate "\n\n"
       ( [ renderHitRow m h | (m, h) <- shown ]
         <> [ renderDescRow m | m <- shownDesc ] )
-    -- The footers are the ONLY signal that some sessions were not rendered
-    -- or not searched at all. Keeping them out of `rows` is what stops the
-    -- budget from eating them: a cut reply loses its tail, and the tail
-    -- would otherwise be the very lines that say "there is more" and "this
-    -- one could not be read".
     footers = truncationFooter (length found + length descOnly)
                                (length shown + length shownDesc)
                 <> unreadableFooter unreadable
 
--- | The row-cap footer: the true total, so a narrowed reply never reads as
--- "this is everything".
 truncationFooter :: Int -> Int -> Text
 truncationFooter total shownCount
   | total <= shownCount = ""
@@ -662,8 +428,6 @@ unreadableFooter n
   | otherwise = "\n\n(" <> T.pack (show n)
       <> " session(s) could not be read — index corrupt)"
 
--- | One message-hit row: header, @hits:@ count, then up to three
--- @#N [tag] snippet@ lines.
 renderHitRow :: SessionMeta -> SessionHits -> Text
 renderHitRow m h = T.intercalate "\n"
   ( [ renderSearchHeader m
@@ -673,16 +437,9 @@ renderHitRow m h = T.intercalate "\n"
            <> hitSnippet hit
        | hit <- shHits h ] )
 
--- | A description-only row: no index (there is none), no @hits: 0@.
 renderDescRow :: SessionMeta -> Text
 renderDescRow m = renderSearchHeader m <> "\n  description matched (not a message hit)"
 
--- | The row header: id, provider/model, clamped description, last-active.
---
--- The description is COLLAPSED before clamping. @smDescription@ is
--- model-settable and unbounded ('handleNew' writes it verbatim), so an
--- uncollapsed one can forge @hits:@ / @#N [user]@ lines in a later search's
--- output — a model reading the reply would see a row that does not exist.
 renderSearchHeader :: SessionMeta -> Text
 renderSearchHeader m =
   let (desc, _) = capHeader searchHeaderBytes (collapse (smDescription m))
@@ -695,22 +452,15 @@ renderSearchHeader m =
        <> " | " <> desc
        <> " | last active: " <> active
 
--- | Collapse every whitespace run to one space and trim.
 collapse :: Maybe Text -> Text
 collapse = T.unwords . T.words . fromMaybe "(no description)"
 
--- | Per-row header budget in UTF-8 bytes.
 searchHeaderBytes :: Int
 searchHeaderBytes = 240
 
--- | The total reply budget, in UTF-8 bytes. 12 KiB is roughly three chat
--- chunks on both Telegram (3900) and Signal (4000), which is the actual
--- intent; a larger number was rejected in review as "nine chunks".
 searchRenderBudgetBytes :: Int
 searchRenderBudgetBytes = 12288
 
--- | Cut the reply at 'searchRenderBudgetBytes', appending the documented
--- notice. Cutting UTF-8 safely reuses 'truncateToBytes'.
 budgeted :: SessionSearchInput -> Text -> Text -> Text
 budgeted _si rows footers
   | utf8Bytes whole <= searchRenderBudgetBytes = whole
@@ -722,7 +472,6 @@ budgeted _si rows footers
                    - utf8Bytes searchBudgetNotice
                    - utf8Bytes footers)
                 rows
-            -- Re-attached AFTER the cut, not dropped with the rows.
             , footers
             , searchBudgetNotice
             ] )
@@ -732,17 +481,12 @@ budgeted _si rows footers
 searchBudgetNotice :: Text
 searchBudgetNotice = "\n\n[output truncated — narrow the search]"
 
--- | The empty states (§6.3). Precedence is stated by the design: the
--- @from: user@ miss wins when @from = user@, because it is the most
--- actionable message.
 renderEmptyState
   :: SessionSearchInput -> Int -> Int -> Int -> Int -> Bool -> Text
 renderEmptyState si otherAuthor _unreadable _candidateCount _enumeratedCount
                   lineageExcluded
   | ssiSessionsGiven si, null (ssiSessions si) =
       "(sessions: [] selected no sessions)"
-  -- The lineage state outranks the generic miss: it says WHY nothing came
-  -- back, where "no sessions found" would read as "nothing exists".
   | lineageExcluded =
       "(a matching session was not searched — a session cannot search its "
         <> "own lineage)"
@@ -755,21 +499,11 @@ renderEmptyState si otherAuthor _unreadable _candidateCount _enumeratedCount
   | otherwise = "(no sessions found for \"" <> ssiQuery si <> "\""
       <> echoSuffix <> ")"
   where
-    -- The echo is only worth showing when something narrowed. An empty echo
-    -- would render a dangling " — )", so it is omitted entirely.
     echo = renderFilterEcho si
     echoSuffix
       | T.null echo = ""
       | otherwise = " — " <> echo
 
--- | The @orRecorded@ filter summary.
---
--- Deliberately NOT the rendered echo. That echo is for the model and lives
--- in @orParts@; this is durable metadata, so it carries only the keys whose
--- values are NOT caller-supplied free text (an enum or a boolean). @repo@,
--- @channel@, @agent@ and @sessions@ are excluded: a repo filter value can be
--- anything the caller typed, including a secret, and a durable copy would
--- outlive the conversation.
 renderRecordedFilters :: SessionSearchInput -> Text
 renderRecordedFilters si =
   let pairs =
@@ -778,9 +512,6 @@ renderRecordedFilters si =
         ]
   in T.intercalate ", " [ k <> "=" <> v | (k, v) <- pairs ]
 
--- | The filter echo: @k=v@ pairs in a pinned order, defaults omitted, at
--- most four then @+n more@. The keys are the REAL schema property names —
--- a model copies back what it reads, so @children@ would be rejected.
 renderFilterEcho :: SessionSearchInput -> Text
 renderFilterEcho si =
   let pairs =
@@ -802,11 +533,9 @@ renderFilterEcho si =
        then T.intercalate ", " front
        else T.intercalate ", " front <> ", +" <> T.pack (show (length rest)) <> " more"
   where
-    -- A default is omitted so the echo shows only what NARROWED.
     isDefault "from" v = v == "any"
     isDefault _ _ = False
 
--- | A UTC day as @YYYY-MM-DD@.
 renderDay :: UTCTime -> Text
 renderDay = T.pack . formatTime defaultTimeLocale "%Y-%m-%d"
 
@@ -815,7 +544,6 @@ renderAuthorFilter FilterUser = "user"
 renderAuthorFilter FilterAssistant = "assistant"
 renderAuthorFilter FilterAny = "any"
 
--- | The human/machine-facing author tag (§6.3).
 renderAuthor :: Author -> Text
 renderAuthor AuthorUser = "user"
 renderAuthor AuthorAssistant = "assistant"
@@ -823,11 +551,6 @@ renderAuthor AuthorHarness = "harness"
 renderAuthor AuthorTool = "tool"
 renderAuthor AuthorThinking = "thinking"
 
--- | Refusal message for a session attempting to read its own transcript.
--- Reading own transcript content appends the read result to that same
--- transcript, so each successive read includes the outputs of every
--- previous read — an unbounded feedback loop that can exhaust the context
--- window in minutes.
 selfReadRefusal :: Text
 selfReadRefusal =
   T.concat
@@ -837,11 +560,6 @@ selfReadRefusal =
     , "or search to find other sessions, or AGENT_STATUS for sub-agent progress."
     ]
 
--- | Refusal message for a session attempting to read the transcript of an
--- ancestor session (its spawner, or any earlier generation). The ancestor
--- transcript can contain reads of this session's own work; reading it
--- back appends those reads to this session's transcript in the same
--- feedback loop the self-read guard exists to prevent.
 ancestorReadRefusal :: SessionId -> Text
 ancestorReadRefusal sid =
   T.concat
@@ -901,17 +619,6 @@ handleGet paths lineage v = do
                 , "child_of" .= sessionIdText parentSid
                 ] (redactWindowedRead wr))
 
--- | Assemble the @get@ page from a windowed read: header line (capped at
--- 'getRenderHeaderBytes' UTF-8 bytes), byte-budgeted message body, and
--- footer (the count-based paging footer plus a truncation notice when the
--- byte budget cut the body). The @userOffset@ is the caller-supplied
--- offset, used for the footer's paging guidance; @mAround@ is the
--- caller-supplied @around_index@ anchor — when present the window was
--- read front-to-back around that anchor, the footer points at
--- @around_index@ for the adjacent windows, and the recorded metadata
--- reports the effective window start plus the echoed anchor. The
--- recorded metadata stays content-free; @truncated@ is true when any
--- output was cut — the header, a single message, or the page budget.
 renderGetPage :: Text -> ReadOrder -> Int -> Maybe Int -> [Pair] -> WindowedRead -> OpResult
 renderGetPage rawHeader order userOffset mAround extraRecorded wr =
   let (header, headerTruncated) = capHeader getRenderHeaderBytes rawHeader
@@ -945,10 +652,6 @@ renderGetPage rawHeader order userOffset mAround extraRecorded wr =
           ] )
   in OpResult [TrpText rendered] False recorded
 
--- ---------------------------------------------------------------------------
--- Authorize gate helpers
--- ---------------------------------------------------------------------------
-
 authorizeSearch :: Value -> Either Text ()
 authorizeSearch = authorizeSearchInput
 
@@ -960,9 +663,6 @@ authorizeGet v =
       | T.null (T.strip sid) -> Left "get: session_id is empty"
       | otherwise -> Right ()
 
--- | Resolve the current session's tool-output file. The file name has already
--- been validated by 'authorizeOutputFile'; this adds the canonical-path check
--- under the session's own @tool-output/@ directory.
 resolveLogFile :: SealPaths -> [SessionId] -> Text -> IO (Either Text (Integer, FilePath))
 resolveLogFile paths lineage file = case lineage of
   [] -> pure (Left "no current session")
@@ -1062,7 +762,6 @@ authorizeSummarizeOutput v = do
 authorizeReadOutput :: Value -> Either Text ()
 authorizeReadOutput = authorizeOutputFile "read_output"
 
--- | Authorize gate for SESSION_MANAGE — dispatches per-action validation.
 authorizeManage :: Value -> Either Text ()
 authorizeManage v =
   case parseSessionAction v of
@@ -1076,12 +775,6 @@ authorizeManage v =
       SessReadOutput -> authorizeReadOutput v
       SessRetitle -> authorizeRetitle v
 
--- | Authorize gate for @retitle@. Pure, exported for its spec.
---
--- The key set is ALLOW-listed: every key of the input object must be in
--- @{action, title}@. A deny-list of targeting-looking names would leave a
--- hole (@sessionID@, @sessionId_@, a typo) through which a model believing it
--- is renaming another session gets a misleading \"title set\" confirmation.
 authorizeRetitle :: Value -> Either Text ()
 authorizeRetitle v = case v of
   Object o
@@ -1094,30 +787,18 @@ authorizeRetitle v = case v of
         _ -> Left "retitle requires {title:string}"
   _ -> Left "retitle requires {title:string}"
 
--- | The longest title a @retitle@ reply quotes, ellipsis included. Keeps the
--- whole applied sentence within 90 characters for the transcript row.
 retitleQuoteMaxChars :: Int
 retitleQuoteMaxChars = 60
 
--- | Cut a stored title to 'retitleQuoteMaxChars' for the applied reply, with
--- an ellipsis when it was cut. Pure and exported for its spec.
 retitleQuote :: Text -> Text
 retitleQuote t
   | T.length t <= retitleQuoteMaxChars = t
   | otherwise = T.dropWhileEnd (== ' ') (T.take (retitleQuoteMaxChars - 1) t) <> "…"
 
--- | The result for a retitle with no session record to name (an empty lineage
--- or a missing @session.json@): a wiring fault, so 'orIsError' is 'True'.
 noSessionRecordResult :: OpResult
 noSessionRecordResult =
   OpResult [TrpText "retitle: this session has no session record to name"] True (object [])
 
--- | Handle @retitle@: name THIS session and only this session.
---
--- The target is the head of @lineage@ (self first, the 'handleGet'
--- convention) — the caller. It reads ONLY @title@; 'authorizeRetitle' has
--- already refused any targeting key. A person-named refusal is not an error
--- ('orIsError' is 'False') and quotes no title.
 handleRetitle :: SealPaths -> [SessionId] -> Value -> App OpResult
 handleRetitle paths lineage v = case lineage of
   [] -> pure noSessionRecordResult
@@ -1151,13 +832,6 @@ handleRetitle paths lineage v = case lineage of
                   ])
       OwnTitleNoSession -> noSessionRecordResult
 
--- ---------------------------------------------------------------------------
--- Consolidated opcode: SESSION_MANAGE
--- ---------------------------------------------------------------------------
-
--- | SESSION_MANAGE: action-based entry point for all session operations.
--- The @lineage@ is the current session's chain, self first — the head is
--- the current session.
 sessionManageOp :: SealPaths -> SessionSearchBackend -> [SessionId] -> Opcode
 sessionManageOp paths searchBackend lineage = TrustedOpcode
   { toName = OpName "SESSION_MANAGE"
@@ -1284,8 +958,6 @@ manageDescription = T.concat
   , "retry with from=any. limit defaults to 20 sessions (max 50); query is "
   , "capped at 500 characters. include_children defaults false." ] <> retitleClause
 
--- | The @retitle@ clause of 'manageDescription'. A separate binding so the
--- child registry can drop it in one place ('childManageDescription').
 retitleClause :: Text
 retitleClause = T.concat
   [ " retitle sets this session's own short name, shown in the session "
@@ -1293,10 +965,6 @@ retitleClause = T.concat
   , "person's title always wins). One line, at most 80 characters, and it is "
   , "shown to people — never put a secret, token or key in it." ]
 
--- | 'manageDescription' narrowed for a SUB-AGENT: the action list drops
--- @new@ and @retitle@, and the @retitle@ clause goes with them. The literal
--- replaced here must track 'manageDescription' — a drift makes 'T.replace' a
--- silent no-op that would re-advertise the dropped actions.
 childManageDescription :: Text
 childManageDescription =
   T.replace
@@ -1304,14 +972,6 @@ childManageDescription =
     "action to select: list, search, get, summarize_output, read_output"
     (T.replace retitleClause "" manageDescription)
 
--- | The @search@-only opcode a SUB-AGENT may call.
---
--- §4 wanted @sessionManageOp@ added to the child registry so the two
--- registries cannot drift. Registering the consolidated opcode would also
--- hand a sub-agent @action=new@, because 'authorizeManage' returns
--- @Right ()@ for @SessNew@ — a capability nobody asked for. This opcode is
--- the same search implementation with the action enum narrowed, so the
--- de-drift goal is met and the widening is not.
 sessionSearchOnlyOp
   :: SealPaths -> SessionSearchBackend -> [SessionId] -> Opcode
 sessionSearchOnlyOp paths searchBackend lineage = TrustedOpcode
@@ -1371,9 +1031,6 @@ sessionSearchOnlyOp paths searchBackend lineage = TrustedOpcode
       , "required" .= (["action"] :: [Text])
       ]
   , toOutSchema = object []
-  -- The authorizer is the CONSOLIDATED one, which is what refuses `new`:
-  -- its action enum is validated before the handler runs, and the handler's
-  -- own dispatch only knows list/search/get anyway.
   , toAuthorize = authorizeSearchOnly
   , toBlocking = False
   , toRun = \_ v ->
@@ -1395,8 +1052,6 @@ sessionSearchOnlyOp paths searchBackend lineage = TrustedOpcode
             True (object []))
   }
 
--- | Gate for the narrowed opcode: no @new@, and the search checks still
--- apply.
 authorizeSearchOnly :: Value -> Either Text ()
 authorizeSearchOnly v =
   case parseSessionAction v of
@@ -1410,11 +1065,6 @@ authorizeSearchOnly v =
     Right SessRetitle ->
       Left "SESSION_MANAGE action=retitle is not available to a sub-agent"
 
--- ---------------------------------------------------------------------------
--- Legacy shims (backward compatibility)
--- ---------------------------------------------------------------------------
-
--- | SESSION_NEW (legacy shim): delegates to the new handler.
 sessionNewOp :: SealPaths -> Opcode
 sessionNewOp paths = TrustedOpcode
   { toName = OpName "SESSION_NEW"
@@ -1451,7 +1101,6 @@ sessionNewOp paths = TrustedOpcode
   , toRun = \_ v -> handleNew paths v
   }
 
--- | SESSION_LIST (legacy shim): delegates to the list handler.
 sessionListOp :: SealPaths -> Opcode
 sessionListOp paths = TrustedOpcode
   { toName = OpName "SESSION_LIST"
@@ -1472,8 +1121,6 @@ sessionListOp paths = TrustedOpcode
   , toRun = \_ v -> handleList paths v
   }
 
--- | SESSION_SEARCH (legacy shim): delegates to the search handler. The
--- @lineage@ is the current session's chain, self first.
 sessionSearchOp :: SealPaths -> SessionSearchBackend -> [SessionId] -> Opcode
 sessionSearchOp paths searchBackend lineage = TrustedOpcode
   { toName = OpName "SESSION_SEARCH"
@@ -1495,8 +1142,6 @@ sessionSearchOp paths searchBackend lineage = TrustedOpcode
   , toRun = \_ v -> handleSearch searchBackend paths lineage v
   }
 
--- | SESSION_GET (legacy shim): delegates to the get handler. The @lineage@
--- is the current session's chain, self first.
 sessionGetOp :: SealPaths -> [SessionId] -> Opcode
 sessionGetOp paths lineage = TrustedOpcode
   { toName = OpName "SESSION_GET"
@@ -1535,29 +1180,20 @@ sessionGetOp paths lineage = TrustedOpcode
   , toRun = \_ v -> handleGet paths lineage v
   }
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
 fieldValue :: Value -> Text -> Maybe Value
 fieldValue v key = join (parseMaybe (withObject "in" (.:? fromText key)) v)
 
--- | Extract a string field from a JSON object. Returns 'Nothing' when the
--- field is absent or the value is not a string.
 textField :: Value -> Text -> Maybe Text
 textField v key = case fieldValue v key of
   Just (String t) -> Just t
   _ -> Nothing
 
--- | Extract a boolean field from a JSON object.
 boolField :: Value -> Text -> Maybe Bool
 boolField v key = join (parseMaybe (withObject "in" (.:? fromText key)) v)
 
--- | Extract an integer field from a JSON object.
 intField :: Value -> Text -> Maybe Int
 intField v key = join (parseMaybe (withObject "in" (.:? fromText key)) v)
 
--- | Render a SessionMeta as a compact one-line summary.
 renderSessionMeta :: SessionMeta -> Text
 renderSessionMeta m =
   let sid = sessionIdText (smId m)
@@ -1568,26 +1204,17 @@ renderSessionMeta m =
        <> " | " <> desc
        <> " | created: " <> created <> " | last active: " <> active
 
--- | Render a one-line summary for a child (sub-agent) session, attributing it
--- to its parent. The marker @[child of \<parent\>]@ distinguishes child
--- sessions from top-level ones in SESSION_LIST output.
 renderChildSummary :: SessionId -> SessionId -> Text
 renderChildSummary parentSid childSid =
   "[child of " <> sessionIdText parentSid <> "] " <> sessionIdText childSid
 
--- | The outcome of rendering a message window under the byte budget.
 data BudgetedRender = BudgetedRender
-  { brParts :: [Text]        -- ^ rendered messages, in window order
-  , brAnyTruncated :: !Bool  -- ^ any content was cut (per message or budget)
-  , brBudgetHit :: !Bool     -- ^ the budget stopped further messages
-  , brRenderedBytes :: !Int  -- ^ UTF-8 bytes of the rendered body
+  { brParts :: [Text]
+  , brAnyTruncated :: !Bool
+  , brBudgetHit :: !Bool
+  , brRenderedBytes :: !Int
   }
 
--- | Render window messages in order under the byte budget: each message
--- is capped at @perMsgCap@ bytes (marked 'contentTruncatedMarker' when
--- cut), and rendering stops before the first message that would push the
--- accumulated body past @bodyBudget@. Callers floor the budget so at
--- least one (capped) message always renders.
 renderBudgetedWindow :: Int -> Int -> Int -> [Message] -> BudgetedRender
 renderBudgetedWindow bodyBudget perMsgCap displayOffset = go 0 0 False []
   where
@@ -1602,18 +1229,12 @@ renderBudgetedWindow bodyBudget perMsgCap displayOffset = go 0 0 False []
            then BudgetedRender (reverse out) anyTrunc True acc
            else go (relIdx + 1) acc' (anyTrunc || msgTrunc) (capped : out) rest
 
--- | Cap a single rendered message at @perMsgCap@ UTF-8 bytes, appending
--- the truncation marker when the text was cut.
 capMessage :: Int -> Text -> (Text, Bool)
 capMessage perMsgCap rendered
   | utf8Bytes rendered > perMsgCap =
       (truncateToBytes perMsgCap rendered <> contentTruncatedMarker, True)
   | otherwise = (rendered, False)
 
--- | Cap the rendered header at @cap@ UTF-8 bytes, marker included: an
--- oversized header is cut to @cap@ minus the marker's bytes and
--- 'contentTruncatedMarker' is appended, so the capped header never
--- exceeds @cap@ even with the marker (same technique as 'capMessage').
 capHeader :: Int -> Text -> (Text, Bool)
 capHeader cap raw
   | utf8Bytes raw > cap =
@@ -1622,8 +1243,6 @@ capHeader cap raw
       , True )
   | otherwise = (raw, False)
 
--- | Truncate text to at most @cap@ UTF-8 bytes without splitting a code
--- point (the cut walks back over continuation bytes).
 truncateToBytes :: Int -> Text -> Text
 truncateToBytes cap t =
   let bs = TE.encodeUtf8 t
@@ -1631,9 +1250,6 @@ truncateToBytes cap t =
        then t
        else TE.decodeUtf8With lenientDecode (BS.take (cutBoundary cap bs) bs)
 
--- | The largest cut point @<= cap@ that does not split a UTF-8 code
--- point: walks back from @cap@ while the byte at the cut is a
--- continuation byte (@0b10xxxxxx@).
 cutBoundary :: Int -> BS.ByteString -> Int
 cutBoundary cap bs = go (min cap (BS.length bs))
   where
@@ -1644,12 +1260,9 @@ cutBoundary cap bs = go (min cap (BS.length bs))
       | otherwise = p
     isContinuation w = w >= 0x80 && w <= 0xBF
 
--- | UTF-8 encoded byte length of a text.
 utf8Bytes :: Text -> Int
 utf8Bytes = BS.length . TE.encodeUtf8
 
--- | Read all messages from a @conversation.jsonl@ in the given directory.
--- Returns @[]@ when the file is absent.
 readMessagesFromDir :: FilePath -> IO [Message]
 readMessagesFromDir dir = do
   let convPath = dir </> "conversation.jsonl"
@@ -1660,13 +1273,9 @@ readMessagesFromDir dir = do
       raw <- readFileTextStrict convPath
       pure (mapMaybe decodeMsg (T.lines raw))
 
--- | Decode a JSON line into a Message.
 decodeMsg :: Text -> Maybe Message
 decodeMsg line = A.decode (BL.fromStrict (TE.encodeUtf8 line))
 
--- | Render a single message as readable text. The index is the 0-based
--- position within the full transcript (offset + relative index), shown
--- so the model can reference specific messages.
 renderMessage :: Int -> Int -> Message -> Text
 renderMessage offset relIdx msg =
   let globalIdx = offset + relIdx
@@ -1676,20 +1285,9 @@ renderMessage offset relIdx msg =
       contentText = T.intercalate "\n" (map renderBlock (msgContent msg))
   in "## [" <> roleStr <> "] (#" <> T.pack (show globalIdx) <> ")\n" <> contentText
 
--- | Render a content block as readable text.
---
--- A one-line alias, not a second implementation: 'snippetText' lives in
--- 'Seal.Session.Search' because search matches exactly the text @get@
--- renders, and this module already imports that one. Defining the rule
--- twice would let a snippet and the message it points at disagree.
 renderBlock :: ContentBlock -> Text
 renderBlock = snippetText
 
--- | Render the pagination footer, telling the model how to page further.
--- The @displayOffset@ is the 0-based index in the transcript where the
--- window starts (used for "messages X-Y"). The @userOffset@ is the offset
--- value the caller passed (used for "read with offset=Z" guidance) — in
--- front-to-back mode these are the same; in back-to-front mode they differ.
 renderPageFooter :: ReadOrder -> Int -> Int -> Int -> Int -> Bool -> Text
 renderPageFooter order displayOffset userOffset count total hasMore
   | total == 0 = "(0 messages in transcript)"
@@ -1725,12 +1323,6 @@ renderPageFooter order displayOffset userOffset count total hasMore
       OrderDesc ->
         "[messages " <> rangeText <> " of " <> totalText <> " (beginning of transcript)]"
 
--- | Render the around-mode page footer: the count-based global range
--- (the same @messages X-Y of Z@ the offset footer reports) plus guidance
--- pointing at @around_index@ anchors for the adjacent windows. The
--- anchors are the message indices just outside each window edge; an
--- anchored window always contains its anchor message, so stepping to
--- the edge anchors never skips messages.
 renderAroundPageFooter :: Int -> Int -> Int -> Text
 renderAroundPageFooter displayOffset count total
   | total == 0 = "(0 messages in transcript)"
@@ -1755,20 +1347,10 @@ renderAroundPageFooter displayOffset count total
         <> [ "around_index=" <> T.pack (show windowEnd)
                <> " for a later window" | after > 0 ]
 
--- ---------------------------------------------------------------------------
--- SESSION_SEND
--- ---------------------------------------------------------------------------
-
--- | Dependencies for @SESSION_SEND@. The callback writes a user message
--- to the target session, starts (or queues) a turn, ensures a tab, and
--- returns the outcome. 'Nothing' in test wirings without send plumbing.
 newtype SessionSendDeps = SessionSendDeps
   { ssdSend :: Maybe (PlainSendRequest -> IO SendPlainOutcome)
   }
 
--- | Refusal message for a session attempting to send to itself. Sending to
--- yourself creates a re-entrancy hazard — the message would be processed
--- while the send is still in flight.
 selfSendRefusal :: Text
 selfSendRefusal =
   T.concat
@@ -1777,8 +1359,6 @@ selfSendRefusal =
     , "or search to find other sessions."
     ]
 
--- | Refusal message for a session attempting to send to an ancestor.
--- Sending to an ancestor can create a feedback loop.
 ancestorSendRefusal :: SessionId -> Text
 ancestorSendRefusal sid =
   T.concat
@@ -1789,11 +1369,6 @@ ancestorSendRefusal sid =
     , "sessions."
     ]
 
--- | Refusal message for a wiring that gives @SESSION_SEND@ no lineage. The
--- lineage head is the sender, so without it the message could only be
--- delivered unattributed — and for a message no person wrote, unattributed
--- means the receiving transcript presents it as the operator's own. Refusing
--- is the honest answer; every production wiring supplies a lineage.
 noSenderRefusal :: Text
 noSenderRefusal =
   T.concat
@@ -1801,32 +1376,22 @@ noSenderRefusal =
     , "lineage, so the message could not be attributed to a sending session."
     ]
 
--- | The maximum message size accepted by @SESSION_SEND@, in UTF-8 bytes.
--- Prevents an agent from sending arbitrarily large messages that could
--- exhaust the target session's context window.
 sendMessageByteLimit :: Int
-sendMessageByteLimit = 102400  -- 100 KiB
+sendMessageByteLimit = 102400
 
--- | Parse and validate the @mode@ field. @\"answer\"@ maps to
--- 'SendAnswersQuestion'; anything else (i.e. @\"queue\"@, already
--- validated by authorization) maps to 'SendQueued'.
 parseSendModeField :: Value -> SendMode
 parseSendModeField v =
   case textField v "mode" of
     Just "answer" -> SendAnswersQuestion
     _              -> SendQueued
 
--- | Authorize @SESSION_SEND@: validate @session_id@, @message@, and @mode@.
--- Pure — no side effects, no callback invocation.
 authorizeSend :: Value -> Either Text ()
 authorizeSend v = do
-  -- session_id must be present and parseable
   sidText <- maybe (Left "SESSION_SEND requires {session_id:string}") Right
                (textField v "session_id")
   case mkSessionId (T.strip sidText) of
     Left e  -> Left ("SESSION_SEND: invalid session_id: " <> e)
     Right _ -> Right ()
-  -- message must be present and non-empty after trim
   msg <- maybe (Left "SESSION_SEND requires {message:string}") Right
           (textField v "message")
   when (T.null (T.strip msg)) $
@@ -1835,17 +1400,11 @@ authorizeSend v = do
   let msgBytes = BS.length (TE.encodeUtf8 msg)
   when (msgBytes > sendMessageByteLimit) $
     Left "SESSION_SEND: message exceeds the 100 KiB limit."
-  -- mode must be valid if present
   case textField v "mode" of
     Nothing -> Right ()
     Just m | m `elem` ["queue", "answer"] -> Right ()
            | otherwise -> Left "SESSION_SEND: mode must be \"queue\" or \"answer\"."
 
--- | SESSION_SEND: send a plain text message to an existing session by id.
--- The target session's harness loop wakes (if stopped) or queues the
--- message (if running). A frontend tab is created unless the session is
--- filed (marked on_hold/done/abandoned). Returns immediately — does not
--- block on turn completion.
 sessionSendOp :: [SessionId] -> SessionSendDeps -> Opcode
 sessionSendOp lineage sendDeps = TrustedOpcode
   { toName = OpName "SESSION_SEND"
@@ -1904,14 +1463,6 @@ sessionSendOp lineage sendDeps = TrustedOpcode
                            [TrpText "SESSION_SEND is not available in this wiring."] True
                            (object ["session_id" .= sessionIdText sid, "outcome" .= ("error" :: Text)]))
                          Just sendFn -> case lineage of
-                           -- The session this opcode runs in is the sender:
-                           -- the lineage head is always the current session
-                           -- (the guards above already use it as @self@), and
-                           -- it rides to the gateway so the receiving turn can
-                           -- record who wrote the message. A wiring with an
-                           -- empty lineage knows of no sender, and refuses
-                           -- rather than delivering a message it cannot
-                           -- attribute.
                            [] -> pure (OpResult
                              [TrpText noSenderRefusal] True
                              (object ["session_id" .= sessionIdText sid, "outcome" .= ("error" :: Text)]))

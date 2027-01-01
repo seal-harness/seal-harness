@@ -1,13 +1,3 @@
--- | The declarative route spec for the Seal Harness REST API (design §4.2).
---
--- One 'SealRoute' constructor per route. The 'routeMeta' table maps each
--- constructor to its path shape + HTTP method + capture/body codecs.
---
--- This module is pure: no 'IO', no 'ApiDeps'. The handler functions live in
--- 'Seal.Gateway.API' and are dispatched by the wrapper there.
---
--- This module is now a thin re-export from 'Seal.Gateway.Types.Route' (the
--- canonical home in the 'seal-gateway-types' library stanza).
 module Seal.Gateway.Route
   ( SealRoute (..)
   , routeMeta

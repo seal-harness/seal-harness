@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Integration tests for the file explorer API routes (design §5.4).
---
--- Tests all three routes (list, content, download) against a local
--- 'FileExplorerHandle' backed by a temp directory. Covers success, 404,
--- 400, and 403 (disabled) cases.
 module Seal.Gateway.ApiFilesSpec (spec) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
@@ -88,7 +83,6 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
             ])
         responseStatus resp `shouldBe` status200
         body <- responseBodyText resp
-        -- both rail listings are present, in request order
         body `shouldSatisfy` T.isInfixOf "\"rail\""
         body `shouldSatisfy` T.isInfixOf "one.txt"
         body `shouldSatisfy` T.isInfixOf "two.txt"
@@ -188,9 +182,6 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
       resp <- runAppResp (apiApp deps) (mkGetReq ["api", "files", "download"] [("path", Just "/nonexistent/file.bin")])
       responseStatus resp `shouldBe` status404
 
-  -- Inline image preview: `inline=1` on the download route swaps the
-  -- hardened octet-stream contract for a renderable Content-Type, gated by
-  -- the MediaType allowlist and a size ceiling.
   describe "GET /api/files/download?inline=1" $ do
     it "serves a PNG with a real Content-Type and inline disposition" $
       withSystemTempDirectory "seal-inline" $ \tmp -> do
@@ -203,11 +194,8 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
                     [("path", Just (T.pack p)), ("inline", Just "1")])
         responseStatus resp `shouldBe` status200
         let hdrs = responseHeaders resp
-        -- The whole point: a type the browser will decode as an image.
         lookup "Content-Type" hdrs `shouldBe` Just "image/png"
-        -- Still nosniff: our declared type wins over content sniffing.
         lookup "X-Content-Type-Options" hdrs `shouldBe` Just "nosniff"
-        -- inline, not attachment, so <img> renders rather than downloads.
         lookup "Content-Disposition" hdrs `shouldBe` Just "inline; filename=\"photo.png\""
         body <- responseBodyStrict resp
         body `shouldBe` payload
@@ -230,9 +218,6 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
 
     it "streams a preview across many bounded chunks with exact bytes" $
       withSystemTempDirectory "seal-inline-stream" $ \tmp -> do
-        -- Force many chunks so the streaming loop's offset arithmetic is
-        -- exercised. The bytes vary, so an overlap/duplication bug shows up
-        -- as a content mismatch rather than merely a length mismatch.
         let p = tmp </> "big.png"
             payload = BC.pack
               [ toEnum (i `mod` 251) | i <- [0 .. 399999 :: Int] ]
@@ -252,7 +237,6 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
       withSystemTempDirectory "seal-inline-huge" $ \tmp -> do
         let p = tmp </> "huge.png"
         BC.writeFile p (BC.replicate 200 'y')
-        -- Explorer + deps wired with a tiny ceiling via a local override.
         deps0 <- mkDeps (mkLocalFileExplorer 131072 4194304) True
         let deps = deps0 { adMediaPreviewBytes = 100 }
         resp <- runAppResp (apiApp deps)
@@ -273,10 +257,6 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
         lookup "Content-Type" hdrs `shouldBe` Just "application/octet-stream"
         lookup "Content-Disposition" hdrs `shouldBe` Just "attachment; filename=\"page.html\""
 
-    -- SVG is served inline (users want to see the drawing, not the markup),
-    -- but ONLY with the hardening CSP. The file stays reachable as a
-    -- document at this same URL; without the CSP, navigating there runs its
-    -- script in the gateway's authenticated origin.
     it "serves an SVG inline as image/svg+xml" $
       withSystemTempDirectory "seal-inline-svg2" $ \tmp -> do
         let p = tmp </> "drawing.svg"
@@ -302,11 +282,9 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
         let csp = lookup "Content-Security-Policy" (responseHeaders resp)
         csp `shouldSatisfy` isJust
         let policy = fromMaybe "" csp
-        -- The directives that stop document-mode script execution.
         policy `shouldSatisfy` BC.isInfixOf "sandbox"
         policy `shouldSatisfy` BC.isInfixOf "script-src 'none'"
         policy `shouldSatisfy` BC.isInfixOf "object-src 'none'"
-        -- `allow-scripts` would defeat the sandbox entirely.
         policy `shouldNotSatisfy` BC.isInfixOf "allow-scripts"
 
     -- Raster images must NOT carry the SVG sandbox policy: it is
@@ -349,10 +327,6 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
                   [("path", Just "/nonexistent/x.png"), ("inline", Just "1")])
       responseStatus resp `shouldBe` status404
 
-  -- The harness's per-session workdirs live under ~/.seal/cache/workdirs, so
-  -- the SEC-B3 blocklist would otherwise make the operator's own agent output
-  -- undownloadable. Downloads must be allowed there, while a symlink that
-  -- resolves out of the workdir is still blocked.
   describe "workdirs-cache download exemption" $ do
     it "serves a stat for a file under <cache>/workdirs" $ do
       withSystemTempDirectory "seal-workdir-download" $ \tmp -> do
@@ -423,8 +397,6 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
           (mkGetReq ["api", "files", "download", "manifest"] [("path", Just (T.pack link))])
         responseStatus resp `shouldBe` status403
 
-  -- Every file route resolves the real path (after links) and refuses a
-  -- blocked location the same way the download routes do.
   describe "file routes refuse blocked locations" $ do
     let withTree act = withSystemTempDirectory "seal-files-blocked" $ \tmp -> do
           createDirectoryIfMissing True (tmp </> ".ssh")
@@ -491,16 +463,9 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
       (st3, b3) <- fetch download (tmp </> "plain" </> "notes.txt") deps
       st3 `shouldBe` status200
       b3 `shouldBe` "fine"
-      -- A folder that merely contains a blocked folder is still listed.
       (st4, _) <- fetch listing tmp deps
       st4 `shouldBe` status200
 
-    -- The blocked-path check canonicalizes the requested path through the
-    -- explorer's handle. On a remote machine that is an SSH round trip, and it
-    -- can fail for reasons that have nothing to do with the path: a mux that
-    -- will not open another channel, a dropped connection, a rejected key.
-    -- Reporting that as a refusal told the operator "Seal doesn't show this
-    -- location" and offered no retry, when the machine had simply not answered.
     describe "an unreachable execution machine is not a refusal" $ do
       let unreachable = (mkLocalFileExplorer 131072 131072)
             { feCanonicalize = \_ -> pure (Left (FeExec "ExecRemoteUnreachable")) }
@@ -523,8 +488,6 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
         withTree $ \tmp deps -> refused listing (tmp </> ".ssh") deps
 
       it "does not blame the machine for a local I/O error" $ do
-        -- FeIo is the local arm's failure: it keeps its own answer rather than
-        -- being reported as an unreachable execution machine.
         let ioFail = (mkLocalFileExplorer 131072 131072)
               { feCanonicalize = \_ -> pure (Left (FeIo "permission denied")) }
         deps <- mkDeps ioFail True
@@ -532,18 +495,9 @@ spec = describe "Seal.Gateway.ApiFilesSpec" $ do
         st `shouldBe` status500
         body `shouldSatisfy` (not . T.isInfixOf "execution machine")
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
--- | Build minimal ApiDeps for file explorer tests. Uses 'undefined' for
--- fields the file explorer routes never touch (the dispatch is a pure
--- pattern match on method + pathInfo before any field is read).
 mkDeps :: FileExplorerHandle -> Bool -> IO ApiDeps
 mkDeps = mkDepsWithCache "/tmp"
 
--- | Build deps with a specific @spCache@ so the workdirs-cache download
--- exemption can be exercised against a temp directory.
 mkDepsWithCache :: FilePath -> FileExplorerHandle -> Bool -> IO ApiDeps
 mkDepsWithCache cacheRoot fe enabled = do
   abortReg <- newSessionAbortRegistry
@@ -599,7 +553,6 @@ mkDepsWithCache cacheRoot fe enabled = do
 , adPartCache = Nothing
     }
 
--- | Build a GET request with path segments and query params.
 mkGetReq :: [Text] -> [(Text, Maybe Text)] -> Request
 mkGetReq segments params = defaultRequest
   { requestMethod = "GET"
@@ -608,15 +561,12 @@ mkGetReq segments params = defaultRequest
   , requestHeaders = []
   }
 
--- | Run an app against a request and capture the full Response.
 runAppResp :: Application -> Request -> IO Response
 runAppResp app req = do
   mv <- newEmptyMVar
   _rr <- app req (\resp -> putMVar mv resp >> pure ResponseReceived)
   takeMVar mv
 
--- | Read a 'Response' body as strict 'Text' for assertions. The file-explorer
--- handlers reply with 'responseLBS', so the body is always 'ResponseBuilder'.
 responseBodyText :: Response -> IO Text
 responseBodyText (ResponseBuilder _ _ builderBody) =
   decodeUtf8 . BL.toStrict <$> runBuilder builderBody
@@ -638,11 +588,9 @@ responseBodyStrict resp = do
       (pure ())
     BC.concat . reverse <$> readIORef chunks
 
--- | Run a Builder into a lazy ByteString.
 runBuilder :: Builder -> IO BL.ByteString
 runBuilder b = pure (toLazyByteString b)
 
--- | Check that a Maybe is Just.
 isJust :: Maybe a -> Bool
 isJust Nothing = False
 isJust (Just _) = True

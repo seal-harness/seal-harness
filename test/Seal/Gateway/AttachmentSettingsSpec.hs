@@ -1,8 +1,6 @@
 {-# LANGUAGE TupleSections #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | The attachment-limit settings: the pure JSON shape and change check, and
--- the @GET@ / @PUT /api/settings/attachments@ routes end to end.
 module Seal.Gateway.AttachmentSettingsSpec (spec) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
@@ -92,11 +90,9 @@ spec = describe "Seal.Gateway.AttachmentSettings" $ do
     st1 `shouldBe` 200
     field "maxUnsentMbPerSession" v1 `shouldBe` Just (A.Number 300)
     field "maxFilesPerMessage" v1 `shouldBe` Just (A.Number 20)
-    -- Written to the settings file.
     Right cfg <- loadRuntimeConfig (configFilePath (atePaths env))
     rcAttachments cfg `shouldBe` Just emptyAttachmentsFileConfig
       { afcMaxUnsentMbPerSession = Just 300, afcMaxFilesPerMessage = Just 20 }
-    -- Out of range: refused, nothing written.
     (st2, v2) <- put env (A.object ["maxUnsentMbPerSession" A..= (5000 :: Int)])
     st2 `shouldBe` 400
     field "code" v2 `shouldBe` Just "bad_request"

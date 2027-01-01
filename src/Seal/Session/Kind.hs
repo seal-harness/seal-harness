@@ -1,11 +1,5 @@
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | The session-kind enumeration: a session is either a provider-backed chat
--- or a harness-backed external-tool drive. 'HarnessSpec' carries its
--- 'TmuxConfig' coordinates directly (a harness backend has exactly one
--- viable form — tmux — so 'HarnessSpec' hard-codes it; a tool-call
--- execution backend is genuinely plural and is modelled by the
--- 'TerminalBackend' family in Phase 4, not here).
 module Seal.Session.Kind
   ( HarnessFlavour (..)
   , mkHCustom
@@ -31,9 +25,6 @@ data HarnessFlavour
   | HCustom Text
   deriving stock (Eq, Show, Generic)
 
--- | Smart-construct an 'HCustom' flavour: non-empty, no path separators
--- (@/@ @\\@ — argv injection defense for a custom-tool launch command),
--- no control chars, no leading dash.
 mkHCustom :: Text -> Either Text HarnessFlavour
 mkHCustom t
   | T.null t              = Left "custom harness flavour is empty"
@@ -47,22 +38,19 @@ mkHCustom t
     flavourChars = Set.fromList
       $ ['A'..'Z'] <> ['a'..'z'] <> ['0'..'9'] <> "_.-+:@"
 
--- | A harness spec: the flavour + the tmux coordinates + the launch args.
 data HarnessSpec = HarnessSpec
   { hsFlavour     :: HarnessFlavour
-  , hsTmuxSession :: TmuxIdent          -- ^ the tmux session the harness lives in
+  , hsTmuxSession :: TmuxIdent
   , hsCwd         :: Maybe FilePath
   , hsArgs        :: [Text]
-  , hsDurableId   :: Maybe HarnessId    -- ^ adopt an existing id (re-attach)
+  , hsDurableId   :: Maybe HarnessId
   } deriving stock (Eq, Show)
 
--- | A provider-backed chat session spec (provider label + model).
 data ProviderSpec = ProviderSpec
   { psProvider :: Text
   , psModel    :: Text
   } deriving stock (Eq, Show)
 
--- | The session-kind enumeration.
 data SessionKind
   = SkProvider ProviderSpec
   | SkHarness HarnessSpec

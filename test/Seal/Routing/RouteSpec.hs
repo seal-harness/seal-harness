@@ -8,7 +8,7 @@ import Test.QuickCheck
 
 import Seal.Handles.Tab
 import Seal.Routing.Route
-import Seal.TestHelpers.Arbitrary ()  -- Arbitrary Text
+import Seal.TestHelpers.Arbitrary ()
 
 mk :: Int -> TabIndex
 mk n = case mkTabIndex n of

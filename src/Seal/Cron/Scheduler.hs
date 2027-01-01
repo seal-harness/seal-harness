@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The cron scheduler: a background thread that ticks at a configurable
--- interval, checks for due jobs, and fires them via a 'CronFireDelegate'.
--- Includes anti-runaway blocklist, overlap protection, max concurrent runs,
--- error handling (backoff + auto-disable), and one-shot auto-disable.
 module Seal.Cron.Scheduler
   ( CronScheduler (..)
   , startCronScheduler
@@ -38,9 +34,6 @@ import Seal.Cron.Types
 import Seal.Cron.Store
 import Seal.ISA.Ops.Cron (CronFireDelegate)
 
--- | Opcodes removed from cron-spawned session registries.
--- These are removed via 'filterBlocklistedWith' (ops-list removal, not
--- catalog hiding) so 'lookupOp' returns 'Nothing' for them.
 cronSpawnBlocklist :: Set OpName
 cronSpawnBlocklist = Set.fromList
   [ OpName "CRON_MANAGE"
@@ -49,36 +42,25 @@ cronSpawnBlocklist = Set.fromList
   , OpName "AGENT_DEF_MANAGE"
   ]
 
--- | Default tick interval in seconds (60s).
 defaultTickInterval :: Int
 defaultTickInterval = 60
 
--- | Default max concurrent cron runs.
 defaultMaxConcurrent :: Int
 defaultMaxConcurrent = 5
 
--- | Max consecutive failures before auto-disable.
 maxConsecutiveFailures :: Int
 maxConsecutiveFailures = 5
 
--- | The scheduler configuration. The 'csFireDelegate' fires a job and
--- returns the spawned session id. The 'csNotifyHuman' callback is used
--- for SHOW_HUMAN notifications (e.g. auto-disable after failures).
--- The 'csClock' is injectable for deterministic testing.
 data CronScheduler = CronScheduler
   { csStore         :: CronStore
   , csFireDelegate  :: CronFireDelegate
   , csClock         :: IO UTCTime
-  , csTickInterval  :: Int               -- ^ seconds
+  , csTickInterval  :: Int
   , csStopSignal    :: TVar Bool
   , csMaxConcurrent :: Int
-  , csNotifyHuman   :: Text -> IO ()     -- ^ SHOW_HUMAN callback
+  , csNotifyHuman   :: Text -> IO ()
   }
 
--- | Run the cron scheduler: tick, check for due jobs and fire them, then
--- sleep until just after the next whole 'csTickInterval' (counted from the
--- epoch, so whole minutes for the default), when schedules fall due. Runs
--- until the stop signal is set; the caller forks it.
 startCronScheduler :: CronScheduler -> IO ()
 startCronScheduler scheduler = do
   stop <- readTVarIO (csStopSignal scheduler)
@@ -88,32 +70,21 @@ startCronScheduler scheduler = do
     threadDelay (untilNextTick (csTickInterval scheduler) now)
     startCronScheduler scheduler
 
--- | How long after a whole interval the scheduler wakes, in microseconds, so
--- the clock it reads then is past the moment a schedule fell due.
 tickMargin :: Int
 tickMargin = 50_000
 
--- | Microseconds from @now@ until 'tickMargin' after the next whole
--- @interval@ seconds since the epoch. On a whole interval it is a full one.
 untilNextTick :: Int -> UTCTime -> Int
 untilNextTick interval now =
   let period = toInteger (max 1 interval) * 1_000_000
       micros = floor (utcTimeToPOSIXSeconds now * 1_000_000) :: Integer
   in fromInteger (period - micros `mod` period) + tickMargin
 
--- | One tick: check for due jobs and fire them.
 tick :: CronScheduler -> IO ()
 tick scheduler = do
   now <- csClock scheduler
-  jobs <- csList (csStore scheduler) True  -- enabled only
+  jobs <- csList (csStore scheduler) True
   mapM_ (fireIfDue scheduler now) jobs
 
--- | Fire a job if it's due (next_fire <= now) and not overlapping.
--- The next fire time is computed from the job's last fire time (or
--- creation time if never fired), not from @now@ — this is the standard
--- cron pattern: "the scheduled time for the next run has arrived."
--- Computing from @now@ would always return a future time (the next
--- minute boundary after now), so no job would ever be due.
 fireIfDue :: CronScheduler -> UTCTime -> CronJob -> IO ()
 fireIfDue scheduler now job = do
   let refTime = fromMaybe (cjCreatedAt job) (cjLastFire job)
@@ -121,19 +92,16 @@ fireIfDue scheduler now job = do
   case mNextFire of
     Nothing -> pure ()
     Just nextFire
-      | nextFire > now -> pure ()  -- next scheduled fire is still in the future
+      | nextFire > now -> pure ()
       | otherwise -> do
-          -- Check overlap: previous run still pending/running
           runs <- csListRuns (csStore scheduler) (cjId job) 1
           case runs of
-            (r:_) | isRunActive now r -> pure ()  -- overlap, skip
+            (r:_) | isRunActive now r -> pure ()
             _ -> do
-              -- Check max concurrent
               activeCount <- countActiveRuns scheduler now
               when (activeCount < csMaxConcurrent scheduler) $ do
                 fireJob scheduler now job
 
--- | Count currently active runs (Pending or Running) across all jobs.
 countActiveRuns :: CronScheduler -> UTCTime -> IO Int
 countActiveRuns scheduler now = do
   allJobs <- csList (csStore scheduler) True
@@ -144,70 +112,40 @@ countActiveRuns scheduler now = do
       runs <- csListRuns (csStore scheduler) (cjId job) 10
       pure (length (filter (isRunActive now) runs))
 
--- | Fire a single job: record a Pending run, call the fire delegate,
--- update the run status on completion.
 fireJob :: CronScheduler -> UTCTime -> CronJob -> IO ()
 fireJob scheduler now job = do
   let jid = cjId job
-  -- Record a Pending run
   let pendingRun = CronRun
         { crJobId = jid
-        , crSessionId = ""  -- stamped once the delegate returns a session id
+        , crSessionId = ""
         , crStartedAt = now
         , crEndedAt = Nothing
         , crStatus = CrPending
         , crError = Nothing
         }
-  -- Persist the run BEFORE firing. The dispatcher's ACK-before-execute
-  -- principle applies here for the same reason: a completion callback can
-  -- arrive as soon as the turn starts, and it can only update a row that
-  -- already exists. (The original code only wrote a row after the delegate
-  -- returned, so a fast turn's completion matched nothing and the job wedged.)
   csRecordRun (csStore scheduler) jid pendingRun
-  -- Fire the job
   eResult <- csFireDelegate scheduler job
   case eResult of
     Left err -> do
-      -- Fire failed: move the pending row to Failed
       csUpdateRun (csStore scheduler) jid
         (applyRunOutcome now (Left err))
-      -- Check consecutive failures for auto-disable
       checkAutoDisable (csStore scheduler) (csNotifyHuman scheduler) now job
     Right sessionId -> do
-      -- Fire succeeded: stamp the session id and move Pending -> Running.
-      -- If a completion already landed, markRunning leaves the terminal row
-      -- alone (terminal rows are never regressed).
       csUpdateRun (csStore scheduler) jid
         (markRunning (SCT.sessionIdText sessionId) now)
-      -- Update job's lastFire and runCount
       updateJobAfterFire scheduler now job
-      -- One-shot auto-disable
       when (cjOneShot job) $ do
         now' <- csClock scheduler
         void $ csModify (csStore scheduler) jid $ \j -> j { cjEnabled = False, cjUpdatedAt = now' }
 
--- | Is this run still occupying a concurrency slot at @now@?
---
--- A run counts as active only while it is genuinely in flight. Two things make
--- that false: a terminal status, and a run older than 'cronStaleAfterSeconds'
--- (whose completion callback was lost, or which belonged to a process that
--- died). Without the age bound, a single lost completion wedges scheduling
--- until restart; that is the bug this predicate exists to prevent.
 isRunActive :: UTCTime -> CronRun -> Bool
 isRunActive now r =
   (crStatus r == CrPending || crStatus r == CrRunning)
     && diffUTCTime now (crStartedAt r) < fromIntegral cronStaleAfterSeconds
 
--- | How long a Pending/Running run is trusted before it is treated as stale.
--- Six hours: long enough that no realistic turn is cut off (a turn that runs
--- longer has its own problems), short enough that a lost completion recovers
--- without an operator restarting the daemon.
 cronStaleAfterSeconds :: Int64
 cronStaleAfterSeconds = 6 * 60 * 60
 
--- | Apply a turn outcome to a run row. Idempotent: an already-terminal row is
--- returned unchanged, so a duplicate completion callback cannot regress a
--- completed run back to failed.
 applyRunOutcome :: UTCTime -> Either Text () -> CronRun -> CronRun
 applyRunOutcome now outcome r
   | isTerminal (crStatus r) = r
@@ -228,23 +166,12 @@ isTerminal CrCompleted = True
 isTerminal CrFailed    = True
 isTerminal _           = False
 
--- | Mark every run left @Pending@/@Running@ as failed, returning how many were
--- repaired. Called once at startup: a row still active at process start cannot
--- belong to the current process, so no turn can be in flight for it. Without
--- this, a store wedged by the completion bug would stay wedged after the fix
--- ships.
 reconcileStaleRuns :: CronStore -> UTCTime -> IO Int
 reconcileStaleRuns store now = do
   jobs <- csList store False
   counts <- mapM (reconcileJob store now) jobs
   pure (sum counts)
 
--- | Reconcile one job's run history. Every row still marked Pending/Running is
--- repairable regardless of age: at startup the current process has performed no
--- fires, so *any* active row belongs to a previous process, and no turn can be
--- in flight for it. 'csUpdateRun' maps the transformation over the whole
--- history, which is what repairs a store wedged by repeated fires rather than
--- only its newest row.
 reconcileJob :: CronStore -> UTCTime -> CronJob -> IO Int
 reconcileJob store now job = do
   runs <- csListRuns store (cjId job) maxRetainedRuns
@@ -255,8 +182,6 @@ reconcileJob store now job = do
   where
     isStillActive r = crStatus r == CrPending || crStatus r == CrRunning
 
--- | The store's run-retention window. Reconciliation inspects this many rows so
--- no row the store would show is left unrepaired.
 maxRetainedRuns :: Int
 maxRetainedRuns = 100
 
@@ -264,8 +189,6 @@ reconcileMessage :: Text
 reconcileMessage =
   "reconciled at startup: run did not complete before the previous process exited"
 
--- | Update job's lastFire and runCount after a successful fire. Only those
--- fields change, on the job as it is stored now.
 updateJobAfterFire :: CronScheduler -> UTCTime -> CronJob -> IO ()
 updateJobAfterFire scheduler now job =
   void $ csModify (csStore scheduler) (cjId job) $ \j -> j
@@ -274,22 +197,16 @@ updateJobAfterFire scheduler now job =
     , cjUpdatedAt = now
     }
 
--- | Check if a job should be auto-disabled after consecutive failures.
--- @job@ may be the copy read when the run started; only the switch-off
--- fields are changed, on the job as it is stored now, so edits saved during
--- the run are kept.
 checkAutoDisable :: CronStore -> (Text -> IO ()) -> UTCTime -> CronJob -> IO ()
 checkAutoDisable store notifyHuman now job = do
   runs <- csListRuns store (cjId job) maxConsecutiveFailures
   let recentFailures = length (filter (\r -> crStatus r == CrFailed) runs)
   when (recentFailures >= maxConsecutiveFailures) $ do
-    -- Auto-disable the job
     void $ csModify store (cjId job) $ \j -> j
       { cjEnabled = False
       , cjUpdatedAt = now
       , cjConsecutiveFailures = recentFailures
       }
-    -- Notify operator via SHOW_HUMAN
     notifyHuman
       ("cron job '" <> cjName job <> "' (id: " <> cronJobIdText (cjId job)
        <> ") auto-disabled after " <> T.pack (show maxConsecutiveFailures) <> " consecutive failures")

@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Cron types: smart-constructed newtypes for job IDs, cron expressions,
--- and timezones, plus the 'CronJob' and 'CronRun' data types.
 module Seal.Cron.Types
   ( CronJobId (..)
   , mkCronJobId
@@ -39,10 +37,6 @@ import System.Cron.Internal.Check (Expanded (..), expand)
 import Data.Time.Zones (TZ, loadSystemTZ, utcToLocalTimeTZ, localTimeToUTCTZ)
 import qualified Data.Time.Zones.All as ZonesAll
 
--- ---------------------------------------------------------------------------
--- CronJobId
--- ---------------------------------------------------------------------------
-
 newtype CronJobId = CronJobId { unCronJobId :: Text }
   deriving stock (Eq, Ord, Show)
   deriving newtype (ToJSON)
@@ -68,12 +62,6 @@ instance FromJSON CronJobId where
       Left e -> fail (T.unpack e)
       Right cid -> pure cid
 
--- ---------------------------------------------------------------------------
--- CronExpr
--- ---------------------------------------------------------------------------
-
--- | A validated 5-field cron expression (e.g. @"0 9 * * 1-5"@). The
--- underlying 'CronSchedule' is parsed at construction time.
 data CronExpr = CronExpr
   { ceSchedule :: !CronSchedule
   , ceText     :: !Text
@@ -108,10 +96,6 @@ instance Eq CronExpr where
 instance Ord CronExpr where
   compare a b = compare (ceText a) (ceText b)
 
--- ---------------------------------------------------------------------------
--- CronTimeZone
--- ---------------------------------------------------------------------------
-
 newtype CronTimeZone = CronTimeZone { unCronTimeZone :: Text }
   deriving stock (Eq, Ord, Show)
   deriving newtype (ToJSON)
@@ -122,12 +106,6 @@ mkCronTimeZone t
   | not (isValidIanaTz t) = Left "timezone must be a valid IANA identifier (e.g. America/New_York)"
   | otherwise = Right (CronTimeZone t)
 
--- | Validate a 'CronTimeZone' against the tz database. The pure
--- 'mkCronTimeZone' constructor checks format only; this IO function
--- additionally verifies the zone exists in the database (e.g.
--- @"Not/AZone"@ passes the format check but is not a real zone). Used
--- at the write boundary on both the opcode and web paths so a bad zone
--- can never enter the store and kill the scheduler thread.
 validateCronTimeZone :: CronTimeZone -> IO (Either Text ())
 validateCronTimeZone tz = do
   eEx <- loadCronTZ tz
@@ -146,10 +124,6 @@ isValidTzComponent = T.all (\c -> isAscii c && (isAlphaNum c || c == '_' || c ==
 cronTimeZoneText :: CronTimeZone -> Text
 cronTimeZoneText = unCronTimeZone
 
--- | Load a zone from the host tz database, falling back to the database
--- embedded in @tzdata@. The fallback keeps static release binaries portable:
--- 'loadTZFromDB' resolves to a build-time Nix store data path that does not
--- exist on a machine without Nix.
 loadCronTZ :: CronTimeZone -> IO (Either SomeException TZ)
 loadCronTZ zone = do
   let name = T.unpack (cronTimeZoneText zone)
@@ -167,10 +141,6 @@ instance FromJSON CronTimeZone where
       Left e -> fail (T.unpack e)
       Right tz -> pure tz
 
--- ---------------------------------------------------------------------------
--- CronJob
--- ---------------------------------------------------------------------------
-
 data CronJob = CronJob
   { cjId          :: !CronJobId
   , cjName        :: !Text
@@ -179,13 +149,7 @@ data CronJob = CronJob
   , cjPrompt      :: !Text
   , cjAgentDefId  :: !(Maybe Text)
   , cjProvider    :: !(Maybe Text)
-    -- ^ Optional provider override. 'Nothing' means "use Seal's configured
-    -- default provider". Validated at the write boundary by 'isProviderName'
-    -- (syntactic only — an unconfigured-but-valid name is caught at fire time).
   , cjModel       :: !(Maybe Text)
-    -- ^ Optional model override. 'Nothing' means "use Seal's configured
-    -- default model". Independent of 'cjProvider': a model with no provider
-    -- applies to whichever provider resolves at fire time.
   , cjEnabled     :: !Bool
   , cjOneShot     :: !Bool
   , cjCreatedAt   :: !UTCTime
@@ -250,10 +214,6 @@ instance FromJSON CronJob where
       , cjConsecutiveFailures = failCount
       }
 
--- ---------------------------------------------------------------------------
--- CronRun + CronRunStatus
--- ---------------------------------------------------------------------------
-
 data CronRunStatus = CrPending | CrRunning | CrCompleted | CrFailed
   deriving stock (Eq, Show, Generic)
 
@@ -311,10 +271,6 @@ instance FromJSON CronRun where
       , crError = mErr
       }
 
--- ---------------------------------------------------------------------------
--- Slug
--- ---------------------------------------------------------------------------
-
 slugify :: Text -> Text
 slugify name =
   let lowered = T.map toLower name
@@ -330,32 +286,18 @@ slugify name =
 collapseDashes :: Text -> Text
 collapseDashes = T.intercalate "-" . filter (not . T.null) . T.splitOn "-"
 
--- ---------------------------------------------------------------------------
--- Next fire computation
--- ---------------------------------------------------------------------------
-
--- | Compute the next fire time for a cron job, given the reference time
--- (usually @now@). Uses the @cron@ package's 'expand' for schedule matching
--- and the @tz@ package for timezone-aware computation.
---
--- When the job has a timezone, the reference time is converted to local
--- time, the next fire is computed in local time, and the result is
--- converted back to UTC.
 computeNextFire :: CronExpr -> Maybe CronTimeZone -> UTCTime -> IO (Maybe UTCTime)
 computeNextFire expr mTz refTime =
   case mTz of
     Nothing -> pure (nextFireUTC (ceSchedule expr) refTime)
     Just tz -> nextFireTZ (ceSchedule expr) tz refTime
 
--- | Compute next fire in UTC (no timezone). Searches minute by minute
--- from the reference time forward, up to a reasonable limit (366 days).
 nextFireUTC :: CronSchedule -> UTCTime -> Maybe UTCTime
 nextFireUTC sched refTime =
   case expand sched of
     Nothing -> Nothing
     Just ex -> findNextMatch ex refTime
 
--- | Compute next fire with timezone awareness.
 nextFireTZ :: CronSchedule -> CronTimeZone -> UTCTime -> IO (Maybe UTCTime)
 nextFireTZ sched tz refTime = do
   eLoaded <- loadCronTZ tz
@@ -370,8 +312,6 @@ nextFireTZ sched tz refTime = do
           let nextLocal = utcToLocalTime utc nextPseudoUtc
           pure (Just (localTimeToUTCTZ loadedTz nextLocal))
 
--- | Find the next time after @refTime@ that matches all cron fields.
--- Searches up to 366 days forward (527040 minutes).
 findNextMatch :: Expanded -> UTCTime -> Maybe UTCTime
 findNextMatch ex refTime =
   let truncated = truncateToMinute refTime
@@ -384,7 +324,6 @@ findNextMatch ex refTime =
       | matchesExpanded ex t = Just t
       | otherwise = go (n + 1) (addOneMinute t)
 
--- | Check if a 'UTCTime' matches all fields of an 'Expanded' cron schedule.
 matchesExpanded :: Expanded -> UTCTime -> Bool
 matchesExpanded ex t =
   let (_year, month, day) = toGregorian (utctDay t)
@@ -399,12 +338,9 @@ matchesExpanded ex t =
       && inSet month (monthF ex)
       && inSet dowNum (dowF ex)
 
--- | Check if an 'Int' is in the expanded field's 'NonEmpty Int' list.
 inSet :: Int -> NonEmpty Int -> Bool
 inSet x = elem x . toList
 
--- | Convert 'DayOfWeek' to cron integer (0=Sunday, 7=Sunday, 1=Monday..6=Saturday).
--- The cron package uses 0-7 where both 0 and 7 mean Sunday.
 dowToInt :: DayOfWeek -> Int
 dowToInt Sunday = 0
 dowToInt Monday = 1
@@ -414,12 +350,9 @@ dowToInt Thursday = 4
 dowToInt Friday = 5
 dowToInt Saturday = 6
 
--- | Add one minute to a 'UTCTime'.
 addOneMinute :: UTCTime -> UTCTime
 addOneMinute = addUTCTime 60
 
--- | Truncate a 'UTCTime' to the minute boundary (zero out seconds).
--- Ensures cron fire times are always at second 0.
 truncateToMinute :: UTCTime -> UTCTime
 truncateToMinute t =
   let secs = floor (utctDayTime t) :: Int

@@ -37,10 +37,6 @@ import Seal.Security.Vault
 import Seal.Types.App (App)
 import Seal.Vault.Commands
 
--- ---------------------------------------------------------------------------
--- Action enum
--- ---------------------------------------------------------------------------
-
 data SecretAction
   = SecretGet
   | SecretPut
@@ -58,19 +54,11 @@ parseSecretAction v =
       other    -> Left ("unknown secret action: " <> other)
     Nothing -> Left "missing or invalid action field"
 
--- ---------------------------------------------------------------------------
--- Field extractors
--- ---------------------------------------------------------------------------
-
 nameField :: Value -> Maybe Text
 nameField = parseMaybe (withObject "in" (.: "name"))
 
 valueField :: Value -> Maybe Text
 valueField = parseMaybe (withObject "in" (.: "value"))
-
--- ---------------------------------------------------------------------------
--- Vault helpers
--- ---------------------------------------------------------------------------
 
 -- | Look up a secret by name from the vault handle in the runtime.
 -- Returns 'Left' with a human-readable message if the vault is unconfigured
@@ -88,8 +76,6 @@ vaultGetByName rt key = do
         Left e  -> Left (T.pack (show e))
         Right bs -> Right (TE.decodeUtf8Lenient bs)
 
--- | Store a secret value under the given key (upsert). Returns 'Left' on
--- vault errors. The value is never included in the returned 'Text'.
 vaultPutByName :: VaultRuntime -> Text -> Text -> IO (Either Text ())
 vaultPutByName rt key val = do
   mh <- readIORef (vrHandleRef rt)
@@ -101,8 +87,6 @@ vaultPutByName rt key val = do
         Left e  -> Left (T.pack (show e))
         Right _ -> Right ()
 
--- | Delete a secret by key. Returns 'Left' if the vault is unconfigured or
--- the key is absent.
 vaultDeleteByName :: VaultRuntime -> Text -> IO (Either Text ())
 vaultDeleteByName rt key = do
   mh <- readIORef (vrHandleRef rt)
@@ -114,7 +98,6 @@ vaultDeleteByName rt key = do
         Left e  -> Left (T.pack (show e))
         Right _ -> Right ()
 
--- | List all secret key names in the vault. Values are never returned.
 vaultListNames :: VaultRuntime -> IO (Either Text [Text])
 vaultListNames rt = do
   mh <- readIORef (vrHandleRef rt)
@@ -125,10 +108,6 @@ vaultListNames rt = do
       pure $ case r of
         Left e   -> Left (T.pack (show e))
         Right ks -> Right ks
-
--- ---------------------------------------------------------------------------
--- Authorization
--- ---------------------------------------------------------------------------
 
 authorizeGet :: Value -> Either Text ()
 authorizeGet v =
@@ -150,7 +129,6 @@ authorizeDelete v =
 authorizeList :: Value -> Either Text ()
 authorizeList _ = Right ()
 
--- | Authorize gate for SECRET_MANAGE — dispatches per-action validation.
 authorizeManage :: Value -> Either Text ()
 authorizeManage v =
   case parseSecretAction v of
@@ -160,10 +138,6 @@ authorizeManage v =
       SecretPut    -> authorizePut v
       SecretDelete -> authorizeDelete v
       SecretList   -> authorizeList v
-
--- ---------------------------------------------------------------------------
--- Handlers
--- ---------------------------------------------------------------------------
 
 handleGet :: VaultRuntime -> Value -> App OpResult
 handleGet rt v = do
@@ -191,9 +165,6 @@ handleDelete rt caps v = do
   let key = fromMaybe "" (nameField v)
       prompt = "Delete vault secret \"" <> key <> "\"? This cannot be undone."
   ans <- liftIO (ccPrompt caps (AskPrompt prompt [] AkAskHuman))
-  -- The confirmation gate (web UI) returns "once"/"for_session"/"always"
-  -- for approval and "rejected" for denial. The CLI returns typed text.
-  -- Treat any non-empty, non-rejection response as approval.
   if T.toLower (T.strip ans) `elem` ["rejected", "", "no", "n", "cancel", "denied"]
     then pure (OpResult [TrpText "delete denied by operator"] True (object ["name" .= key]))
     else do
@@ -217,14 +188,6 @@ handleList rt _v = do
             <> "\n---\n" <> T.pack (show (length keys)) <> " secrets"
       OpResult [TrpText rendered] False (object ["count" .= length keys])
 
--- ---------------------------------------------------------------------------
--- Consolidated opcode: SECRET_MANAGE
--- ---------------------------------------------------------------------------
-
--- | SECRET_MANAGE: action-based entry point for all vault secret operations.
--- The @action@ field discriminates between @get@, @put@, @delete@, and
--- @list@. The @delete@ action ALWAYS prompts the human operator for
--- approval before proceeding — it is a blocking opcode.
 secretManageOp :: VaultRuntime -> ChannelCaps -> Opcode
 secretManageOp rt caps = TrustedOpcode
   { toName = OpName "SECRET_MANAGE"

@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Auto-setup for SearXNG: checks if a local instance is reachable,
--- and if not, starts one via Docker with JSON format enabled.
 module Seal.Web.SearXngSetup
   ( ensureSearXng
   ) where
@@ -16,8 +14,6 @@ import Network.HTTP.Types (statusCode)
 import System.Exit (ExitCode (..))
 import System.Process (readProcessWithExitCode)
 
--- | Check if SearXNG is reachable at the given URL. Returns 'True' if
--- the instance responds with HTTP 200 on the @/search@ endpoint.
 isSearXngRunning :: Manager -> Text -> IO Bool
 isSearXngRunning mgr url = do
   eReq <- try (parseRequest (T.unpack (url <> "/search?q=test&format=json")))
@@ -29,10 +25,6 @@ isSearXngRunning mgr url = do
         Left (_ :: HttpException) -> pure False
         Right resp -> pure (statusCode (responseStatus resp) == 200)
 
--- | Ensure a SearXNG instance is running. If the configured URL is the
--- default localhost:8888 and no instance is reachable, attempt to start
--- one via Docker. Returns 'True' if an instance is reachable after setup.
--- Returns 'False' if Docker is not available or the container fails to start.
 ensureSearXng :: Manager -> Text -> IO Bool
 ensureSearXng mgr url = do
   running <- isSearXngRunning mgr url
@@ -60,7 +52,7 @@ ensureSearXng mgr url = do
                 then do
                   _ <- readProcessWithExitCode "docker"
                     ["start", "seal-harness-searxng"] ""
-                  threadDelay 3000000  -- 3 seconds
+                  threadDelay 3000000
                   isSearXngRunning mgr url
                 else do
                   _ <- readProcessWithExitCode "docker"
@@ -76,7 +68,7 @@ ensureSearXng mgr url = do
                   case ec2 of
                     ExitFailure _ -> pure False
                     ExitSuccess -> do
-                      threadDelay 5000000  -- 5 seconds
+                      threadDelay 5000000
                       _ <- readProcessWithExitCode "docker"
                         ["exec", "seal-harness-searxng"
                         , "sh", "-c"
@@ -84,5 +76,5 @@ ensureSearXng mgr url = do
                         ] ""
                       _ <- readProcessWithExitCode "docker"
                         ["restart", "seal-harness-searxng"] ""
-                      threadDelay 3000000  -- 3 seconds
+                      threadDelay 3000000
                       isSearXngRunning mgr url

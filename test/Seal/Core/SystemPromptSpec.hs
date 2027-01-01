@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Unit tests for the "Add Seal Harness front matter" toggle: when the
--- session's 'smSealFrontMatter' is 'False', the resolved system prompt is
--- the selected agent's prompt and NOTHING else — no static guidance
--- blocks, no auto-loaded skill, no codegraph skill, no available-skills
--- catalog, no available-agents catalog.
 module Seal.Core.SystemPromptSpec (spec) where
 
 import Data.Either (fromRight)
@@ -28,13 +23,9 @@ spec = describe "resolveSystemPrompt (Seal Harness front matter toggle)" $ do
   frontMatterOnSpec
   frontMatterOffSpec
 
--- ── Helpers ────────────────────────────────────────────────────────────
-
 sampleTime :: UTCTime
 sampleTime = UTCTime (fromGregorian 2026 7 1) 0
 
--- | A session bound to the @zoe@ agent, with the given front-matter
--- setting.
 metaWith :: Bool -> SessionMeta
 metaWith frontMatter =
   let sid = fromRight (error "bad sid") (mkSessionId "20260701-120000-001")
@@ -50,8 +41,6 @@ metaWith frontMatter =
        , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
        , smCreatedAt = sampleTime, smLastActive = sampleTime }
 
--- | An agent def whose system prompt is a distinctive marker, so the test
--- can assert the agent's prompt IS (and IS ONLY) in the result.
 defBackend :: IO Def.AgentDefBackend
 defBackend = Def.staticAgentDefBackend [agentDef]
 
@@ -68,8 +57,6 @@ agentDef =
        , adCreatedAt = sampleTime, adUpdatedAt = sampleTime
        , adSession = fromRight (error "bad sid") (mkSessionId "20260701-120000-001") }
 
--- | A skill backend holding one skill, so the available-skills catalog and
--- the autoload injection have something to add.
 skillBackend :: IO Skill.SkillBackend
 skillBackend = Skill.staticSkillBackend [skill]
 
@@ -82,24 +69,20 @@ skill =
        , skCreatedAt = sampleTime, skUpdatedAt = sampleTime
        , skSession = fromRight (error "bad sid") (mkSessionId "20260701-120000-001") }
 
--- | Resolve the prompt with the front matter ENABLED (all injections on).
 resolveOn :: SessionMeta -> IO (Maybe Text)
 resolveOn meta = do
   defs <- defBackend
   skills <- skillBackend
   resolveSystemPrompt defs skills
-    (Just "seal-usage")   -- autoload the skill
-    True                  -- inject the available-skills catalog
-    True                  -- inject the available-agents catalog
+    (Just "seal-usage")
+    True
+    True
     [agentDef]
     (Just "CODEGRAPH_MARKER")
     meta
 
--- | Resolve the prompt with the front matter DISABLED.
 resolveOff :: SessionMeta -> IO (Maybe Text)
 resolveOff = resolveOn
-
--- ── Front matter ON (the default) ──────────────────────────────────────
 
 frontMatterOnSpec :: Spec
 frontMatterOnSpec = describe "front matter ON (default)" $ do
@@ -113,8 +96,6 @@ frontMatterOnSpec = describe "front matter ON (default)" $ do
         T.isInfixOf "<available_skills>" s `shouldBe` True
         T.isInfixOf "<available_agents>" s `shouldBe` True
       Nothing -> expectationFailure "expected a system prompt"
-
--- ── Front matter OFF ───────────────────────────────────────────────────
 
 frontMatterOffSpec :: Spec
 frontMatterOffSpec = describe "front matter OFF (toggle off)" $ do

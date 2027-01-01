@@ -1,4 +1,3 @@
--- | The restricted monad for untrusted opcode execution. Carries an
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 -- 'UntrustedIO' handle (+ the Git 'CloneDeps' surface) internally; the only
 -- IO an opcode can perform is the lifted 'UntrustedIO'/'CloneDeps' surface.
@@ -63,7 +62,7 @@ import Seal.Tools.Exec.Types (RemotePath)
 import Seal.Tools.OutputLog (OutputSink)
 import Seal.Tools.Exec.Capture (CaptureSpec, ExecOutput)
 import Seal.Tools.Exec.UntrustedIO
-  ( UntrustedIO  -- the type only; record fields accessed via UIORec.*
+  ( UntrustedIO
   , WriteMode (..)
   , UntrustedErr (..)
   , renderUntrustedErr
@@ -75,51 +74,22 @@ import Seal.Tools.Exec.UntrustedIO qualified as UIORec
   , uioProcessList, uioProcessKill, uioSearchFiles
   , uioBinExecEnv, uioBinExecGitEnv )
 
--- | The restricted monad. Exposes 'Functor', 'Applicative', 'Monad' — and
--- deliberately **no** 'MonadIO', no 'MonadReader', no 'MonadThrow', no
--- 'Katip'. An opcode body typed @UIO OpResult@ literally cannot call
--- 'liftIO', 'ask', 'throwM', or import 'System.Directory' (compile error).
--- The only IO is the module-level 'uio*' functions below.
 newtype UIO a = UIO { unUIO :: ReaderT UIOEnv IO a }
   deriving newtype (Functor, Applicative, Monad)
-  -- deliberately NOT: MonadIO, MonadReader, MonadThrow
 
--- | The environment carried by 'UIO'. Holds the 'UntrustedIO' handle + the
--- Git 'CloneDeps' surface. NOT exported (opaque — no caller can forge
--- one); only 'mkLocalUIO'\/'mkRemoteUIO'\/'mkUIOStub'\/'mkTestUIOEnv'
--- construct it.
 data UIOEnv = UIOEnv
   { uieUntrustedIO :: !UntrustedIO
   , uieCloneDeps   :: !CloneDeps
   , uieMachines    :: !MachineRouting
   , uieOutputSink  :: !(Maybe OutputSink)
-    -- ^ The per-call routing table. 'dispatch' resolves the target machine
-    -- from the input and builds a per-call copy of this env with
-    -- 'uieUntrustedIO' and 'uieCloneDeps' swapped (design §6.2) — so no
-    -- @uio*@ signature changes and no opcode needs to know a machine.
   }
 
--- | Run a 'UIO' action with a pre-built 'UIOEnv'. Exported to the
--- dispatcher + 'WorkdirFs' (NOT to opcode modules — W6 grep check). The
--- 'UIOEnv' is opaque; callers obtain one from 'mkSessionExec'
--- ('seUIOEnv') or 'mkTestUIOEnv'.
 runUIOWithEnv :: UIOEnv -> UIO a -> IO a
 runUIOWithEnv env (UIO action) = runReaderT action env
 
--- | Build a 'UIOEnv' from an 'UntrustedIO' + 'CloneDeps'. Exported with
--- the 'Test' prefix as the naming gate (matching
--- 'mkFakeRemoteRunnerRecording' — the @Fake@\/@Test@ prefix is the
--- convention; no @#ifdef TESTING@). Used by the 'uoRunLegacy' back-compat
--- wrapper (W-A3) + tests (Git specs seed a stub 'CloneDeps' into the
--- 'UIOEnv' via this helper).
 mkTestUIOEnv :: UntrustedIO -> CloneDeps -> UIOEnv
 mkTestUIOEnv uio deps = mkTestUIOEnvWith uio deps (singletonRoutingFor uio deps)
 
--- | A routing table with exactly one machine — the session machine — wrapping
--- the supplied handle. Kept total and IO-free so the ~90 existing
--- 'mkTestUIOEnv' call sites keep compiling and behaving unchanged; a call
--- naming any /other/ machine simply fails with 'MachineUnknown', which is the
--- correct behaviour for an env that was built without one.
 singletonRoutingFor :: UntrustedIO -> CloneDeps -> MachineRouting
 singletonRoutingFor uio deps =
   mkStaticRouting testSessionName [(testSessionName, uio, deps)]
@@ -131,102 +101,70 @@ testSessionName =
   either (\e -> error ("Seal.Tools.Exec.UIO.Internal: " <> T.unpack e)) id
     (mkMachineName (T.pack "default"))
 
--- | Build a 'UIOEnv' from an explicit routing table. The multi-machine seam:
--- tests needing two or more machines build routing with 'mkMachineRouting' +
--- 'seedRouting' and pass it here, so a call naming another machine resolves.
 mkTestUIOEnvWith :: UntrustedIO -> CloneDeps -> MachineRouting -> UIOEnv
 mkTestUIOEnvWith u d r = UIOEnv u d r Nothing
 
--- ---------------------------------------------------------------------------
--- Smart constructors (the only way to obtain a 'UIO' execution context)
--- ---------------------------------------------------------------------------
-
--- | @mode=local@: the workdir is a local path; 'UntrustedIO' is local.
--- Builds a local 'UntrustedIO' + a local 'CloneDeps' internally, runs the
--- action via 'runUIOWithEnv'.
 mkLocalUIO :: WorkspaceRoot -> CloneDeps -> UIO a -> IO a
 mkLocalUIO wsRoot cloneDeps action =
   let uio = mkLocalUntrustedIO wsRoot
       env = UIOEnv uio cloneDeps (singletonRoutingFor uio cloneDeps) Nothing
   in runUIOWithEnv env action
 
--- | Fail-closed: every operation returns 'Left'\/stub. For misconfigured
--- or unreachable remotes; mirrors 'mkRemoteUntrustedIOStub'.
 mkUIOStub :: CloneDeps -> UIO a -> IO a
 mkUIOStub cloneDeps action =
   let env = UIOEnv mkRemoteUntrustedIOStub cloneDeps (singletonRoutingFor mkRemoteUntrustedIOStub cloneDeps) Nothing
   in runUIOWithEnv env action
 
--- ---------------------------------------------------------------------------
--- Lifted 'UntrustedIO' operations (module-level 'UIO'-typed functions)
--- ---------------------------------------------------------------------------
-
--- | Read a workspace-relative file as a 'LineWindow' (paged, bounded).
 uioRead :: RemotePath -> Int -> UIO (Either UntrustedErr LineWindow)
 uioRead rp scanBytes = UIO $ do
   env <- ask
   liftIO' (UIORec.uioReadFile (uieUntrustedIO env) rp scanBytes)
 
--- | Write or append content to a workspace-relative file (bounded).
 uioWrite :: RemotePath -> Text -> WriteMode -> Int
          -> UIO (Either UntrustedErr Int)
 uioWrite rp content mode ceiling' = UIO $ do
   env <- ask
   liftIO' (UIORec.uioWriteFile (uieUntrustedIO env) rp content mode ceiling')
 
--- | Apply a unified diff to a workspace-relative file (atomic write).
 uioPatch :: RemotePath -> Text -> UIO (Either UntrustedErr ())
 uioPatch rp patch = UIO $ do
   env <- ask
   liftIO' (UIORec.uioPatchFile (uieUntrustedIO env) rp patch)
 
--- | Run a validated shell command (single arg to @/bin/sh -c@), with an
--- optional SafePath-confined cwd.
 uioShellExec :: ShellCommand -> Maybe RemotePath
              -> UIO (Either UntrustedErr Text)
 uioShellExec cmd mCwd = UIO $ do
   env <- ask
   liftIO' (UIORec.uioShellExec (uieUntrustedIO env) (uieOutputSink env) cmd mCwd)
 
--- | Run a named binary (no shell, fixed argv) with an optional cwd, capturing
--- the streams the 'CaptureSpec' names.
 uioBinExec :: CaptureSpec -> BinName -> [BinArg] -> Maybe RemotePath
            -> UIO (Either UntrustedErr ExecOutput)
 uioBinExec cs bin bargs mCwd = UIO $ do
   env <- ask
   liftIO' (UIORec.uioBinExec (uieUntrustedIO env) (uieOutputSink env) cs bin bargs mCwd)
 
--- | List processes on the untrusted plane (bounded output).
 uioProcessList :: UIO (Either UntrustedErr Text)
 uioProcessList = UIO $ do
   env <- ask
   liftIO' (UIORec.uioProcessList (uieUntrustedIO env) (uieOutputSink env))
 
--- | Kill a process by PID (validated positive integer) on the untrusted plane.
 uioProcessKill :: Int -> UIO (Either UntrustedErr ())
 uioProcessKill pid = UIO $ do
   env <- ask
   liftIO' (UIORec.uioProcessKill (uieUntrustedIO env) (uieOutputSink env) pid)
 
--- | Search workspace files for a pattern (@rg -n -- <pattern> <path>@).
 uioSearchFiles :: SearchPattern -> Maybe RemotePath -> Int
                -> UIO (Either UntrustedErr Text)
 uioSearchFiles pat mPath limit = UIO $ do
   env <- ask
   liftIO' (UIORec.uioSearchFiles (uieUntrustedIO env) (uieOutputSink env) pat mPath limit)
 
--- | Like 'uioBinExec' but with env overrides + an optional cwd. Used by
--- the PAT clone path.
 uioBinExecEnv :: [(String, String)] -> CaptureSpec -> BinName -> [BinArg]
               -> Maybe RemotePath -> UIO (Either UntrustedErr ExecOutput)
 uioBinExecEnv extras cs bin bargs mCwd = UIO $ do
   env <- ask
   liftIO' (UIORec.uioBinExecEnv (uieUntrustedIO env) (uieOutputSink env) extras cs bin bargs mCwd)
 
--- | Like 'uioBinExecEnv' but with optional @known_hosts@ content for the
--- REMOTE deploy-key path (mirrors 'uioShellExecGitEnv'). Used by BIN_EXEC
--- when @binary == "git"@ and the cwd is inside a registered repo with a
--- deploy-key credential.
 uioBinExecGitEnv :: [(String, String)] -> Maybe ByteString -> CaptureSpec
                  -> BinName -> [BinArg] -> Maybe RemotePath
                  -> UIO (Either UntrustedErr ExecOutput)
@@ -234,33 +172,14 @@ uioBinExecGitEnv extras mKnownHosts cs bin bargs mCwd = UIO $ do
   env <- ask
   liftIO' (UIORec.uioBinExecGitEnv (uieUntrustedIO env) (uieOutputSink env) extras mKnownHosts cs bin bargs mCwd)
 
--- | Internal: lift an 'IO' action into the 'ReaderT' carrier. This is the
--- ONE place 'liftIO' is used in this module — it is NOT exposed to opcode
--- modules (the 'UIO' newtype hides 'ReaderT' and its 'MonadIO' instance).
--- Opcode bodies call the 'uio*' functions above, never 'liftIO' directly.
 liftIO' :: IO a -> ReaderT UIOEnv IO a
 liftIO' = liftIO
 
--- | The escape hatch for untrusted opcodes that perform IO NOT through
--- 'UntrustedIO' (e.g. 'WEB_FETCH' uses an HTTP @Manager@, 'IMAGE_ANALYZE'
--- uses a vision API). These opcodes live outside @src\/Seal\/ISA\/Ops\/@
--- (in @src\/Seal\/Web\/@, @src\/Seal\/Media\/@) — the W-A2 compile-fail
--- fixture asserts that @liftIO@ (from 'MonadIO') does NOT work in a 'UIO'
--- body, and the ISA opcode modules (File\/Shell\/Search\/Bin\/Process\/
--- Git\/Repo) use the typed 'uio*' surface instead. This function is the
--- explicit, audited escape hatch for the Web\/Media opcodes that need
--- direct IO access.
 uioLiftIO :: IO a -> UIO a
 uioLiftIO = UIO . liftIO'
 
--- | Read the 'UntrustedIO' handle from the 'UIOEnv'. Escape hatch for
--- opcodes that delegate to functions taking a raw 'UntrustedIO' (e.g.
--- 'cloneRepoIO' in 'Seal.ISA.Ops.Repo', which is shared between the opcode
--- path and the API endpoint). W6 will fully migrate these to the 'uio*'
--- surface.
 uioUntrustedIO :: UIO UntrustedIO
 uioUntrustedIO = UIO $ asks uieUntrustedIO
 
--- | The per-call output sink, if the dispatcher set one.
 uioOutputSink :: UIO (Maybe OutputSink)
 uioOutputSink = UIO $ asks uieOutputSink

@@ -124,9 +124,6 @@ spec = do
         (r:_) -> crStatus r `shouldBe` CrCompleted
         [] -> expectationFailure "expected a run row"
 
-    -- The transformation is applied to every row, which is what lets startup
-    -- reconciliation repair a whole wedged history (one stuck row per fire)
-    -- rather than only the newest. Order and identity are preserved.
     it "maps the transformation over every row, preserving order" $ do
       store <- memoryCronStore
       csRecordRun store sampleJobId sampleRun { crSessionId = "older" }
@@ -161,9 +158,6 @@ spec = do
       runs <- csListRuns store other 10
       runs `shouldBe` []
 
-    -- The lock exists because a lost update re-wedges a job: the scheduler
-    -- writes Running while a turn-completion writes Completed. Serializing
-    -- both must preserve the last writer rather than corrupting the file.
     it "does not lose updates when many writers run concurrently (memory backend)" $ do
       store <- memoryCronStore
       csRecordRun store sampleJobId sampleRun

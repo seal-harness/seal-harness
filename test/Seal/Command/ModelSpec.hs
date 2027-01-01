@@ -43,7 +43,6 @@ import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Handles.Transcript (IndexedTranscriptHandle (..), IndexedTranscriptWrite (..), withIndexedTranscript)
 import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 
--- | A bare entry of the given kind and conversation length.
 plainEntry :: EntryKind -> Int -> EntryRecord
 plainEntry kind n = EntryRecord
   { erId = "e"
@@ -85,8 +84,6 @@ runModel pr sr argv caps =
     Success act -> void (runCommandAction act caps)
     _           -> expectationFailure ("parse failed: " <> show argv)
 
--- | Run /model against a per-sid spec (the web-gateway / channel-loop shape),
--- closing over an explicit SessionId rather than srActive.
 runModelForSession
   :: ProviderRuntime -> SealPaths -> IO SessionId
   -> Maybe ModelTranscriptWriter -> [String] -> ChannelCaps -> IO ()
@@ -97,14 +94,10 @@ runModelForSession pr paths resolveSid mWriter argv caps =
        Success act -> void (runCommandAction act caps)
        _           -> expectationFailure ("parse failed: " <> show argv)
 
--- | Run a mock ollama @/api/tags@ server on an ephemeral port for the
--- duration of the action, yielding the chosen port.
 bracketMockOllama :: Network.Wai.Application -> (Int -> IO a) -> IO a
 bracketMockOllama app =
   Network.Wai.Handler.Warp.testWithApplication (pure app)
 
--- | Variant of 'mkPR' that points ollama at a specific base URL (the mock
--- daemon). Writes the base URL into the config so 'listCmd' resolves it.
 mkPRWithOllama :: FilePath -> VaultHandle -> Int -> IO ProviderRuntime
 mkPRWithOllama cfgPath vh port = do
   ref <- newIORef (Just vh)
@@ -132,9 +125,6 @@ spec = describe "Seal.Command.Model" $ do
       (fc, caps) <- makeFakeCaps []
       runModel pr sr ["list"] caps
       sent <- getSent fc
-      -- No vault ⇒ only the keyless local ollama is configured; anthropic is
-      -- hidden until a credential is stored. (The active line may still
-      -- mention anthropic as the session's current provider.)
       let out = T.unlines sent
       out `shouldSatisfy` ("ollama" `T.isInfixOf`)
       out `shouldNotSatisfy` ("anthropic (default model" `T.isInfixOf`)
@@ -160,7 +150,7 @@ spec = describe "Seal.Command.Model" $ do
       (fc, caps) <- makeFakeCaps []
       runModel pr sr ["use", "bogus", "x"] caps
       active <- readIORef (srActive sr)
-      smModel active `shouldBe` "claude-opus-4-8"   -- unchanged
+      smModel active `shouldBe` "claude-opus-4-8"
       sent <- getSent fc
       T.unlines sent `shouldSatisfy` ("unknown provider" `T.isInfixOf`)
 
@@ -249,7 +239,6 @@ spec = describe "Seal.Command.Model" $ do
 
   it "list shows live ollama models from a running daemon" $
     withSystemTempDirectory "seal-model" $ \root -> do
-      -- A mock ollama /api/tags endpoint on an ephemeral port.
       let tagsBody =
             "{\"models\":[{\"name\":\"llama3.2\"},{\"name\":\"glm-5.2:cloud\"}]}"
           app _req respond = respond (responseLBS status200 [] tagsBody)
@@ -269,17 +258,12 @@ spec = describe "Seal.Command.Model" $ do
     withSystemTempDirectory "seal-model" $ \root -> do
       vh <- makeFakeVault []
       sr <- mkSR root
-      pr <- mkPRWithOllama (root </> "config.toml") vh 1 -- nothing on port 1
+      pr <- mkPRWithOllama (root </> "config.toml") vh 1
       (fc, caps) <- makeFakeCaps []
       runModel pr sr ["list"] caps
       sent <- getSent fc
       let out = T.unlines sent
       out `shouldSatisfy` ("ollama" `T.isInfixOf`)
-
-  -- ── Per-turn session targeting (the web-gateway / channel-loop shape) ──
-  -- /model use must mutate the session bound to the resolver, NOT the
-  -- process-global srActive. This is the regression guard for the Telegram
-  -- "model change lost on the next turn" bug.
 
   let mkPaths root = SealPaths root (root </> "state") (root </> "config")
                                 (root </> "keys") (root </> "cache")
@@ -289,8 +273,6 @@ spec = describe "Seal.Command.Model" $ do
     withSystemTempDirectory "seal-model-forsession" $ \root -> do
       let paths = mkPaths root
       pr <- mkPR (root </> "config.toml") Nothing
-      -- Two sessions on disk; srActive points at "active", but the resolver
-      -- points at "target". /model use must update "target"'s session.json.
       let activeSid = mkSid "20260825-120000-active"
           targetSid = mkSid "20260825-120000-target"
       saveSessionMeta paths (SessionMeta activeSid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing aTime aTime False False)
@@ -299,10 +281,8 @@ spec = describe "Seal.Command.Model" $ do
       runModelForSession pr paths (pure targetSid) Nothing ["use","ollama","qwen3.8"] caps
       sent <- getSent fc
       T.unlines sent `shouldSatisfy` ("session model set to ollama/qwen3.8" `T.isInfixOf`)
-      -- The TARGET session's on-disk meta must reflect the new model.
       mTarget <- loadSessionMeta paths targetSid
       smModel (fromMaybe (error "target meta missing") mTarget) `shouldBe` "qwen3.8"
-      -- The ACTIVE session's meta must be UNCHANGED.
       mActive <- loadSessionMeta paths activeSid
       smModel (fromMaybe (error "active meta missing") mActive) `shouldBe` "llama3.2"
 
@@ -315,7 +295,6 @@ spec = describe "Seal.Command.Model" $ do
       (fc, caps) <- makeFakeCaps []
       runModelForSession pr paths (pure sid) Nothing ["use","ollama","glm-5.2:cloud"] caps
       _ <- getSent fc
-      -- Re-load from disk as a fresh process would.
       mMeta <- loadSessionMeta paths sid
       smProvider (fromMaybe (error "meta missing") mMeta) `shouldBe` "ollama"
       smModel    (fromMaybe (error "meta missing") mMeta) `shouldBe` "glm-5.2:cloud"
@@ -328,7 +307,6 @@ spec = describe "Seal.Command.Model" $ do
           dir = sessionDir paths sid
           earlier = [Message User [CbText "hi"], Message Assistant [CbText "hello"]]
       saveSessionMeta paths (SessionMeta sid "ollama" "llama3.2" "web" Nothing Nothing Nothing Nothing Nothing True Nothing Nothing Nothing Nothing aTime aTime False False)
-      -- A session that already holds a conversation.
       withIndexedTranscript dir $ \h ->
         itwRecordAndAck h (IndexedTranscriptWrite earlier (plainEntry EKResponse 2))
       (fc, caps) <- makeFakeCaps []
@@ -365,7 +343,7 @@ spec = describe "Seal.Command.Model" $ do
     withSystemTempDirectory "seal-model-nosession" $ \root -> do
       let paths = mkPaths root
       pr <- mkPR (root </> "config.toml") Nothing
-      let sid = mkSid "20260825-120000-missing"  -- never seeded on disk
+      let sid = mkSid "20260825-120000-missing"
       (fc, caps) <- makeFakeCaps []
       runModelForSession pr paths (pure sid) Nothing ["use","ollama","qwen3.8"] caps
       sent <- getSent fc

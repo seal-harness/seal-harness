@@ -1,21 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The notice a handoff peer's originator receives when the peer has stopped
--- thinking — idle, blocked on a question, blocked on an approval gate, or
--- failed.
---
--- This module owns the wording. It is pure and total: given the facts, it
--- renders the exact text the originator's model reads. Nothing else in the
--- harness writes a peer notice.
---
--- Two invariants are enforced here rather than at the call sites:
---
---   * a gate notice names only the opcode — /never/ the confirmation prompt's
---     JSON, which carries the opcode's tool input, and never offers
---     @SESSION_SEND@ (that can never answer a gate);
---   * every line drawn from the peer is prefixed @| @ and every peer-supplied
---     field drops control\/bidi characters and neutralises brackets and quotes,
---     so a peer's reply cannot forge a harness-looking line or close the header
---     early.
 module Seal.Agent.PeerNotice
   ( PeerState (..)
   , PeerQuestion (..)
@@ -32,27 +15,17 @@ import Data.Text qualified as T
 
 import Seal.Core.Types (SessionId, sessionIdText)
 
--- | What the peer is doing. Exactly the three words the requirements fix —
--- never a fourth.
 data PeerState
   = PeerIdle
-    -- ^ finished its turn and is waiting for input
   | PeerAsking
-    -- ^ blocked on a question or an approval gate
   | PeerFailed
-    -- ^ its last turn failed
   deriving stock (Eq, Show)
 
--- | What a blocked peer is waiting on: a question's text, or the opcode of an
--- approval gate (never the gate's prompt text).
 data PeerQuestion = PeerQuestion
   { pqText       :: !(Maybe Text)
   , pqGateOpcode :: !(Maybe Text)
-    -- ^ @Just op@ for an approval gate; @Just \"\"@ or @Nothing@ when the
-    -- prompt could not be parsed as a gate but the ask is still a gate.
   } deriving stock (Eq, Show)
 
--- | Everything the notice needs.
 data PeerNotice = PeerNotice
   { pnPeer     :: !SessionId
   , pnTitle    :: !(Maybe Text)
@@ -63,7 +36,6 @@ data PeerNotice = PeerNotice
   , pnCause    :: !(Maybe Text)
   } deriving stock (Eq, Show)
 
--- | Render the notice.
 peerNoticeMessage :: PeerNotice -> Text
 peerNoticeMessage n =
   T.intercalate "\n" (header : agentLine : body) <> "\n"
@@ -95,10 +67,6 @@ idleBody n =
        <> ", or NO_REPLY if no action is needed."
      ]
 
--- | A blocked peer. Which arm it takes is decided by the question's shape:
--- /any/ @pqGateOpcode@ (including @Just \"\"@) is a gate, and a
--- @PeerQuestion@ with neither field is treated as a gate too — never the
--- question arm, because a gate cannot be answered with SESSION_SEND.
 askingBody :: PeerNotice -> [Text]
 askingBody n = case pnQuestion n of
   Just q | Just op <- pqGateOpcode q -> gateBody (Just (cleanField op))
@@ -149,13 +117,6 @@ replyBlock n = case fmap (T.strip . cleanReply) (pnReply n) of
     ["Its last reply:"] <> prefixedBlock replyCap r
   _ -> []
 
--- ---------------------------------------------------------------------------
--- Sanitisation
--- ---------------------------------------------------------------------------
-
--- | Drop the control, format (bidi\/zero-width) and separator characters that
--- could break a line or reorder it, then neutralise the three characters that
--- would close the header early or open a new one.
 cleanField :: Text -> Text
 cleanField = neutralise . T.filter keep . collapseNewlines
   where
@@ -180,8 +141,6 @@ neutralise = T.map f
 cleanTitle :: Text -> Text
 cleanTitle = T.strip . cleanField
 
--- | A reply keeps its newlines (it is quoted as a block) but every other
--- character is cleaned; the caller prefixes its lines.
 cleanReply :: Text -> Text
 cleanReply = T.filter keep
   where
@@ -192,28 +151,18 @@ cleanReply = T.filter keep
       ParagraphSeparator -> False
       _                  -> True
 
--- ---------------------------------------------------------------------------
--- Caps
--- ---------------------------------------------------------------------------
-
 replyCap :: Int
 replyCap = 600
 
 pqQuestionCap :: Int
 pqQuestionCap = 240
 
--- | A peer-supplied block: each of its lines prefixed @| @ so none sits at
--- column 0, capped at @cap@ characters. A cut appends the harness's own
--- truncation marker on its own line — deliberately /not/ prefixed, because it
--- is harness text, not peer text.
 prefixedBlock :: Int -> Text -> [Text]
 prefixedBlock cap t =
   map ("| " <>) (T.lines body) <> ["[content truncated]" | cut]
   where
     (body, cut) = capText cap t
 
--- | Split @t@ at @cap@ characters (leaving room for the marker). Returns the
--- kept text and whether anything was cut.
 capText :: Int -> Text -> (Text, Bool)
 capText cap t
   | T.length t <= cap = (t, False)
@@ -221,10 +170,6 @@ capText cap t
 
 truncationMarker :: Text
 truncationMarker = "\n[content truncated]"
-
--- ---------------------------------------------------------------------------
--- Gate prompt
--- ---------------------------------------------------------------------------
 
 -- | Pull the opcode out of a confirmation prompt
 -- (@\"Allow \<NAME\> \<json>? [y/N] \"@).
@@ -239,15 +184,8 @@ gateOpcodeOf t
       ("Allow" : name : _) | validOpcode name -> Just name
       _                                        -> Nothing
   where
-    -- an opcode name is the charset the harness uses: [A-Za-z0-9_]
     validOpcode = T.all (\c -> isAsciiUpper c || isAsciiLower c || isDigit c || c == '_')
 
--- ---------------------------------------------------------------------------
--- The handoff result paragraph
--- ---------------------------------------------------------------------------
-
--- | The paragraph the handoff result carries, so the originator knows whether
--- it will be told.
 resultTextFor :: Bool -> Text
 resultTextFor on
   | on = T.unlines

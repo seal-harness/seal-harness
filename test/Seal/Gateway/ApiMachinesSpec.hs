@@ -39,14 +39,11 @@ import Seal.Security.Vault (VaultHandle (..))
 import Seal.TestHelpers.FakeVault (makeFakeVaultRuntime)
 import Seal.Vault.Commands (VaultRuntime (..))
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
       mkApp = apiApp <$> mkDepsFor mkPaths
 
-  -- ── WU-10: GET /api/machines — the web new-tab picker's data source.
   describe "GET /api/machines (WU-10)" $ do
     it "returns 200 with a machines array and a default field" $ do
       app <- mkApp
@@ -54,9 +51,6 @@ specWith sharedStateDir = do
       status `shouldBe` 200
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> do
-          -- The new shape: a `machines` array with per-entry config fields,
-          -- and a top-level `default` field (string or null) for picker
-          -- backward compat.
           o `shouldSatisfy` KeyMap.member (Key.fromText "machines")
           o `shouldSatisfy` KeyMap.member (Key.fromText "default")
         other -> expectationFailure ("expected an object, got " <> show other)
@@ -106,16 +100,6 @@ specWith sharedStateDir = do
             other -> expectationFailure ("expected an array, got " <> show other)
         other -> expectationFailure ("expected an object, got " <> show other)
 
-  -- ── WU-3: Machine CRUD API integration tests ─────────────────────────
-  --
-  -- Integration tests for the five new machine endpoints, exercising the
-  -- full WAI router → handler → load/save cycle. Each test gets a fresh
-  -- temp dir with its own machines.toml so assertions are isolated.
-  --
-  -- Pattern mirrors the /api/cron tests: a local helper builds a fresh
-  -- ApiDeps against a temp home dir, writes an optional seed
-  -- machines.toml, and calls the body with the assembled Application.
-
   let withMachineEnv :: Maybe T.Text -> (Application -> IO a) -> IO a
       withMachineEnv mSeed body =
         withSystemTempDirectory "seal-machine-crud" $ \tmp -> do
@@ -162,8 +146,6 @@ specWith sharedStateDir = do
         , "identity = \"/home/seal/.ssh/builder_key\""
         ]
 
-      -- A machine env with a working fake vault and a keys root, so key
-      -- material lands under the temp home rather than the repo.
       withMachineVaultEnv :: Maybe T.Text -> Maybe [(T.Text, BS.ByteString)]
                           -> (Application -> SealPaths -> VaultRuntime -> IO a) -> IO a
       withMachineVaultEnv mSeed mSecrets body =
@@ -204,7 +186,6 @@ specWith sharedStateDir = do
           other -> expectationFailure ("expected pending_key, got " <> show other) >> pure ""
         other -> expectationFailure ("expected object, got " <> show other) >> pure ""
 
-  -- ── GET /api/machines/:name ──────────────────────────────────────────
   describe "GET /api/machines/:name (WU-3)" $ do
 
     it "returns 200 with config fields for a known machine" $
@@ -242,7 +223,6 @@ specWith sharedStateDir = do
             lookupK "host" o `shouldBe` Just (A.String "this machine")
           other -> expectationFailure ("expected object, got " <> show other)
 
-  -- ── POST /api/machines ───────────────────────────────────────────────
   describe "POST /api/machines (WU-3)" $ do
 
     it "returns 201 with the created machine detail on happy path" $
@@ -280,9 +260,6 @@ specWith sharedStateDir = do
             other -> expectationFailure ("expected port number, got " <> show other)
           other -> expectationFailure ("expected object, got " <> show other)
 
-    -- A remote-only install has no implicit `local` default, so the first
-    -- machine has to become the default. Otherwise every session — new or
-    -- already created with no machine recorded — resolves to NoMachineSelected.
     it "makes the first machine the default in a remote-only install" $
       withSystemTempDirectory "seal-machine-first-default" $ \tmp -> do
         let homeDir = tmp </> "home"
@@ -451,13 +428,8 @@ specWith sharedStateDir = do
               other -> expectationFailure ("expected port, got " <> show other)
           other -> expectationFailure ("expected object, got " <> show other)
 
-  -- ── B15: the machine key field ────────────────────────────────────────
   describe "machine key (B15)" $ do
 
-    -- Generating a key needs somewhere to put its passphrase. With the vault
-    -- closed the ONLY acceptable outcome is a refusal: writing an unencrypted
-    -- private key to disk instead would be the worst available downgrade in a
-    -- security product.
     it "refuses to generate a key when the vault is closed" $
       withMachineEnv Nothing $ \app -> do
         req <- testPost ["api", "machines"] (A.encode (A.object
@@ -491,7 +463,6 @@ specWith sharedStateDir = do
           ]))
         status <- runAppStatus (apiApp deps) req
         status `shouldBe` 400
-        -- Nothing was created under the machine key directory.
         let keyDir = homeDir </> "keys" </> "machines"
         exists <- doesDirectoryExist keyDir
         when exists (listDirectory keyDir >>= (`shouldBe` []))
@@ -510,7 +481,6 @@ specWith sharedStateDir = do
 
     it "refuses a key path whose file is not a key" $
       withMachineEnv Nothing $ \app -> do
-        -- /etc/hosts exists, is readable, and is certainly not a private key.
         req <- testPost ["api", "machines"] (A.encode (A.object
           [ "name" .= ("notakey" :: T.Text)
           , "host" .= ("b.example.com" :: T.Text)
@@ -525,8 +495,6 @@ specWith sharedStateDir = do
 
     it "refuses an encrypted key with no passphrase, using a code the client can act on" $
       withMachineEnv Nothing $ \app -> do
-        -- An encrypted key we can make on the spot, so the test does not depend
-        -- on one being present in the environment.
         keygenExe <- findExecutable "ssh-keygen"
         case keygenExe of
           Nothing -> pendingWith "ssh-keygen not available in this environment"
@@ -543,17 +511,12 @@ specWith sharedStateDir = do
             ]))
           (status, body) <- runAppBody app req
           status `shouldBe` 400
-          -- The code, not the sentence: the client asks for a passphrase on this.
           case A.decode body :: Maybe A.Value of
             Just (A.Object o) -> lookupK "code" o `shouldBe` Just (A.String "key_passphrase_required")
             other -> expectationFailure ("expected object, got " <> show other)
 
     it "a passphrase retry with an unchanged key field actually stores the passphrase" $
       withSystemTempDirectory "seal-machine-pass" $ \tmp -> do
-        -- The loop this guards: the operator answers the passphrase prompt
-        -- without editing the key field, so the patch carries key_passphrase but
-        -- no key. The update path used to short-circuit on the absent key field
-        -- and drop the answer, and the prompt came back forever.
         keygenExe <- findExecutable "ssh-keygen"
         case keygenExe of
           Nothing -> pendingWith "ssh-keygen not available in this environment"
@@ -569,9 +532,6 @@ specWith sharedStateDir = do
         vaultRuntime <- makeFakeVaultRuntime []
         baseDeps <- mkDepsFor paths
         let deps = baseDeps { adVault = vaultRuntime }
-        -- Store the machine with a non-encrypted key first (so the key field is
-        -- not the thing being edited on the retry), then retry with only the
-        -- passphrase for the encrypted path.
         TIO.writeFile (homeDir </> "machines.toml") (T.unlines
           [ "[machines.pass]"
           , "host = \"b.example.com\""
@@ -590,10 +550,6 @@ specWith sharedStateDir = do
             ePass <- vhGet vh "machine-key-passphrase:pass"
             ePass `shouldBe` Right "hunter2"
 
-    -- The bug this guards: Test connection on an encrypted key could never work
-    -- after the machine was saved. Resolution demanded a passphrase be supplied
-    -- again on every call, even though the vault already held one and there was
-    -- no prompt on screen to give it through.
     it "reuses a stored passphrase instead of demanding one again" $
       withSystemTempDirectory "seal-machine-reuse" $ \tmp -> do
         keygenExe <- findExecutable "ssh-keygen"
@@ -608,8 +564,6 @@ specWith sharedStateDir = do
               , spCache = tmp </> "cache", spKeys = homeDir </> "keys" }
         createDirectoryIfMissing True homeDir
         createDirectoryIfMissing True (tmp </> "state" </> "sessions")
-        -- The vault ALREADY has the passphrase, as it does after the machine was
-        -- saved with one.
         vaultRuntime <- makeFakeVaultRuntime
           [("machine-key-passphrase:reuse", "hunter2")]
         baseDeps <- mkDepsFor paths
@@ -658,9 +612,6 @@ specWith sharedStateDir = do
           Just (A.Object o) -> lookupK "code" o `shouldBe` Just (A.String "key_passphrase_required")
           other -> expectationFailure ("expected object, got " <> show other)
 
-    -- The same control the repository form uses: the human picks a secret
-    -- already in the vault by name, and the gateway reads its value. The value
-    -- never crosses the wire; only the name does.
     it "uses the value of a stored secret named as the passphrase" $
       withSystemTempDirectory "seal-machine-secret-pass" $ \tmp -> do
         keygenExe <- findExecutable "ssh-keygen"
@@ -756,11 +707,6 @@ specWith sharedStateDir = do
         TE.decodeUtf8 (BL.toStrict body)
           `shouldSatisfy` T.isInfixOf "not both"
 
-    -- The Add machine form tests the key it is about to add. The test handler
-    -- merged host, user, port and workspace from the request but not `key`, so
-    -- an unsaved machine was reached with ssh's defaults instead: a
-    -- passphrase-protected key on screen was never touched, its passphrase was
-    -- never asked for, and the machine "answered" through the agent.
     it "tests an unsaved machine with the key the form supplied" $
       withSystemTempDirectory "seal-machine-test-key" $ \tmp -> do
         let notAKey = tmp </> "not-a-key"
@@ -779,8 +725,6 @@ specWith sharedStateDir = do
           , "key" .= T.pack notAKey
           ]))
         (status, body) <- runAppBody (apiApp deps) req
-        -- The key is classified before any connection is attempted, so the
-        -- answer is "that file is not a key", not a connectivity result.
         status `shouldBe` 400
         (A.decode body :: Maybe A.Value) `shouldSatisfy` maybe False (\v ->
           "not a usable" `T.isInfixOf` T.pack (show v))
@@ -828,10 +772,6 @@ specWith sharedStateDir = do
           Just (A.Object o) -> lookupK "key" o `shouldBe` Just A.Null
           other -> expectationFailure ("expected object, got " <> show other)
 
-    -- The positive path, end to end: a real ssh-keygen run, the passphrase
-    -- landing in the vault, ciphertext on disk, and the PUBLIC half returned
-    -- for display. This is the test that proves the port of generateDeployKey
-    -- actually works rather than merely compiling.
     it "generates an encrypted keypair when the vault is open" $
       withSystemTempDirectory "seal-machine-generate" $ \tmp -> do
         keygenExe <- findExecutable "ssh-keygen"
@@ -856,7 +796,6 @@ specWith sharedStateDir = do
           ]))
         (status, body) <- runAppBody (apiApp deps) req
         status `shouldBe` 201
-        -- The public half is returned so the operator can paste it.
         case A.decode body :: Maybe A.Value of
           Just (A.Object o) -> case lookupK "key_public" o of
             Just (A.String pub) -> T.take 19 pub `shouldBe` "ecdsa-sha2-nistp384"
@@ -868,19 +807,13 @@ specWith sharedStateDir = do
             lookupK "auth" o `shouldBe` Just A.Null
             lookupK "password_set" o `shouldBe` Just (A.Bool False)
           other -> expectationFailure ("expected object, got " <> show other)
-        -- A ciphertext keyfile exists, at Seal's own path for the machine.
         let keyfile = homeDir </> "keys" </> "machines" </> "genkey"
             pubfile = keyfile <> ".pub"
         doesFileExist keyfile `shouldReturn` True
-        -- `ssh-keygen -l` on the .pub must report nistp384, not nistp256. This
-        -- is the assertion that fails on a `-t ecdsa` without `-b 384` key.
         (lEc, lOut, _) <- readProcessWithExitCode "ssh-keygen" ["-l", "-f", pubfile] ""
         lEc `shouldBe` ExitSuccess
         T.pack lOut `shouldSatisfy` T.isInfixOf "384"
         T.pack lOut `shouldSatisfy` T.isInfixOf "ECDSA"
-        -- The passphrase went into the vault under the machine's key; decrypting
-        -- the private half with it yields the same ecdsa-sha2-nistp384 blob.
-        -- (Never `-y -P ''`: the key is encrypted, and that would just fail.)
         mh <- readIORef (vrHandleRef vaultRuntime)
         case mh of
           Nothing -> expectationFailure "vault runtime unexpectedly empty"
@@ -911,7 +844,6 @@ specWith sharedStateDir = do
         status `shouldSatisfy` (>= 400)
         T.pack (show body) `shouldSatisfy` (not . T.isInfixOf "hunter2")
 
-  -- ── Pending keys (WU-3) ──────────────────────────────────────────────
   describe "pending machine keys (WU-3)" $ do
 
     it "mints a pending key with an open vault and returns its public half" $
@@ -923,7 +855,6 @@ specWith sharedStateDir = do
         T.length token `shouldBe` 32
         doesFileExist (pendingMachineKeyPath paths token) `shouldReturn` True
         doesFileExist (pendingMachineKeyPath paths token <> ".pub") `shouldReturn` True
-        -- The machine's own key was not created.
         let machineKey = generatedKeyPath paths (rightMachine "fresh")
         doesFileExist machineKey `shouldReturn` False
         mh <- readIORef (vrHandleRef vault)
@@ -1192,7 +1123,6 @@ specWith sharedStateDir = do
         (status, _) <- runAppBody app req
         status `shouldBe` 200
 
-  -- ── PUT /api/machines/:name ──────────────────────────────────────────
   describe "PUT /api/machines/:name (WU-3)" $ do
 
     it "returns 200 with updated detail on happy path" $
@@ -1239,10 +1169,6 @@ specWith sharedStateDir = do
           ]))
         (status, _body) <- runAppBody app req
         status `shouldBe` 200
-        -- The response never exposes identity (it's a secret). We verify
-        -- by checking the list endpoint still shows builder as selectable,
-        -- which requires a valid resolved target. The key safety property
-        -- is that the PUT succeeded and the machine remains usable.
         (_, listBody) <- runAppBody app
           (testRequest methodGet ["api", "machines"])
         case A.decode listBody :: Maybe A.Value of
@@ -1282,7 +1208,6 @@ specWith sharedStateDir = do
         status <- runAppStatus app req
         status `shouldBe` 400
 
-  -- ── DELETE /api/machines/:name ───────────────────────────────────────
   describe "DELETE /api/machines/:name (WU-3)" $ do
 
     it "returns 204 on happy path and removes the machine" $
@@ -1323,7 +1248,6 @@ specWith sharedStateDir = do
         status <- runAppStatus app req
         status `shouldBe` 400
 
-  -- ── PUT /api/machines/default ────────────────────────────────────────
   describe "PUT /api/machines/default (WU-3)" $ do
 
     it "sets the default machine (200)" $

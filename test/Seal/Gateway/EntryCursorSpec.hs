@@ -1,24 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE PatternSynonyms #-}
--- | Regression tests for the incremental entry broadcast (issue #198).
---
--- 'Seal.Core.TurnEngine.broadcastNewEntries' historically re-read the
--- ENTIRE transcript from disk on every recorded entry and fanned out every
--- entry as 'BeEntryRecorded'. Within a turn that hook fires once per
--- entry (user message, each response, each tool-result continuation), so
--- a turn with N entries broadcasts O(N²) entry events — the Telegram chat
--- channel saw the full transcript re-arrive after every tool call,
--- re-editing its streaming bubble with stale text (the "infinite loop"
--- churn in output.log). The web frontend dedupes by id so it hid the
--- redundancy; bandwidth + non-deduping subscribers paid for it.
---
--- The fix: a per-session broadcast cursor in the broker.
--- 'takeNewEntries' drops the already-broadcast prefix and advances the
--- cursor so each call fans out only the new tail. A cursor ahead of the
--- transcript length (e.g. after a session rebuild) clamps to zero and
--- resends everything — subscribers see an idempotent replay rather than
--- silently missing entries.
 module Seal.Gateway.EntryCursorSpec (spec) where
 
 import Control.Concurrent.STM (readTVarIO)
@@ -47,24 +29,18 @@ import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 mkSid :: T.Text -> SessionId
 mkSid t = case mkSessionId t of Right s -> s; Left _ -> error "bad sid"
 
--- | A transcript-shaped list for the cursor: positional index + the
--- frontend entry JSON. Only the id matters to the assertions; the cursor
--- itself is positional.
 entries :: Int -> [(Int, Value)]
 entries n = [(i, object ["id" .= T.pack (show i)]) | i <- [0 .. n - 1]]
 
--- | Extract the @id@ string from a frontend entry JSON (for assertions).
 entryId :: Value -> Maybe T.Text
 entryId (A.Object o) = case KM.lookup (Key.fromText "id") o of
   Just (A.String t) -> Just t
   _                 -> Nothing
 entryId _ = Nothing
 
--- | The fixed epoch used by the on-disk fixtures below.
 epoch :: UTCTime
 epoch = UTCTime (fromGregorian 2026 7 1) (secondsToDiffTime 0)
 
--- | A indexed-transcript 'EntryRecord' (the shape the agent loop writes).
 mkEntry :: EntryKind -> Int -> EntryRecord
 mkEntry kind len = EntryRecord
   { erId = ""
@@ -115,8 +91,6 @@ spec = do
     it "cursor ahead of the transcript clamps to zero and resends everything" $ do
       broker <- newStreamBroker 10
       _ <- takeNewEntries broker (mkSid "a") (entries 6)
-      -- The transcript "shrank" (rebuilt session): everything must resend
-      -- rather than silently skipping entries the broker thinks were sent.
       new <- takeNewEntries broker (mkSid "a") (entries 2)
       map fst new `shouldBe` [0, 1]
       cursor <- readEntryCursor broker (mkSid "a")
@@ -135,11 +109,6 @@ spec = do
       Map.lookup (mkSid "a") m `shouldBe` Just 2
 
     it "end-to-end shape: per-entry broadcasts within one turn never repeat an entry" $ do
-      -- The regression shape from output.log: within one turn, aeOnEntry
-      -- fires after every recorded entry (user msg, response, tool result,
-      -- next response, ...). Successive takeNewEntries + broadcast calls
-      -- with a growing transcript must deliver each entry exactly once —
-      -- linear volume, ascending order, no duplicates.
       broker <- newStreamBroker 10
       seen <- newIORef ([] :: [T.Text])
       _ <- subscribe broker (mkSid "a")
@@ -164,8 +133,6 @@ spec = do
             sid = mkSid "20260701-120000-042"
             sdir = sessionDir paths sid
         createDirectoryIfMissing True sdir
-        -- conversation.jsonl: 4 messages (user, assistant, tool-result,
-        -- assistant) — the tool-call turn shape from output.log.
         let convLine :: Message -> BL.ByteString
             convLine m = A.encode m <> "\n"
         BC.writeFile (sdir </> "conversation.jsonl")
@@ -175,8 +142,6 @@ spec = do
             , Message User [CbText "tool result"]
             , Message Assistant [CbText "reply 2"]
             ])))
-        -- entries.jsonl: the exact issue-198 sequence (request, response,
-        -- request, response — each convLen marking the cumulative end).
         let entryLine :: EntryRecord -> BL.ByteString
             entryLine e = A.encode e <> "\n"
         BC.writeFile (sdir </> "entries.jsonl")
@@ -195,14 +160,9 @@ spec = do
                      Nothing -> pure ()
                    _ -> pure ())
                (pure ())
-        -- Fire the hook the way the agent loop does: after EVERY recorded
-        -- entry. Each firing reads the (unchanged) transcript from disk —
-        -- the pre-fix code re-broadcast all 4 entries on every firing.
         mapM_ (\_ -> broadcastNewEntries (Just broker) paths sid "" epoch)
               [1 .. 4 :: Int]
         got <- reverse <$> readIORef seen
-        -- Each entry broadcast exactly once: linear, no repeats. The
-        -- pre-fix behavior delivered [0,1,0,1,2,0,1,2,3,0,1,2,3] (14 events).
         got `shouldBe` [0, 1, 2, 3]
         cursor <- readEntryCursor broker sid
         cursor `shouldBe` 4

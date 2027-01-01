@@ -1,11 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TypeApplications #-}
--- | Tests for the @seal serve@ interrupt/shutdown logging: when the operator
--- kills the server with Ctrl-C (SIGINT), the log must carry a marker line plus
--- an inventory of the live sub-agents whose forked threads die with the
--- process. These tests drive the handler directly (no real signal): GHC's RTS
--- delivers SIGINT to the main thread as 'UserInterrupt', so raising that
--- exception is exactly what Ctrl-C does.
 module Seal.Command.ShutdownSpec (spec) where
 
 import Control.Concurrent (myThreadId)
@@ -30,7 +24,6 @@ import Seal.Command.Shutdown
 import Seal.Core.Types (SessionId, mkSystemSessionId)
 import Seal.Logging.Logger (SealLogger, closeSealLogger, newSealLoggerWithScribe)
 
--- Fixed ids — they only need to be distinguishable in the rendered inventory.
 sampleDefId :: AgentDefId
 sampleDefId = case mkAgentDefId "reviewer" of
   Right aid -> aid
@@ -42,7 +35,6 @@ parentSession = mkSystemSessionId "20260101-000000-001"
 childSession :: SessionId
 childSession = mkSystemSessionId "20260101-000100-002"
 
--- | A capture scribe: collects every rendered log item into an 'IORef'.
 mkCaptureScribe :: IO (Scribe, IORef [Text])
 mkCaptureScribe = do
   ref <- newIORef []
@@ -55,9 +47,6 @@ mkCaptureScribe = do
         }
   pure (scribe, ref)
 
--- | Run an action with a logger whose output is captured. The logger is
--- closed (flushing katip's scribe queue) before the captured lines are
--- returned, so assertions never race the queue.
 withCaptureLogger :: (SealLogger -> IO a) -> IO (a, [Text])
 withCaptureLogger action = do
   (scribe, ref) <- mkCaptureScribe
@@ -67,8 +56,6 @@ withCaptureLogger action = do
   lines_ <- readIORef ref
   pure (result, lines_)
 
--- | A runtime holding one Running child: 'registerRunningAgent' only stores
--- the thread id, so recording the test's own thread forks nothing.
 registerSampleChild :: AgentRuntime -> IO ()
 registerSampleChild rt = do
   tid <- myThreadId

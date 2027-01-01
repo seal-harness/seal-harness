@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the DER @Ecdsa-Sig-Value@ decoder. The success case uses the
--- committed fixture signature produced by Node's OpenSSL-backed signer, and
--- the property re-encodes the decoded pair to prove the parse is exact.
 module Seal.Security.WebAuthn.DerSpec (spec) where
 
 import Data.ByteString (ByteString)
@@ -24,8 +21,6 @@ spec = describe "Seal.Security.WebAuthn.Der" $ do
         Right (r, s) -> do
           r `shouldSatisfy` (> 0)
           s `shouldSatisfy` (> 0)
-          -- Re-encoding reproduces the input byte for byte, so the decoder
-          -- cannot have skipped, reordered or reinterpreted anything.
           encodeDer r s `shouldBe` fixtureSignature
 
     it "parses a small hand-built signature" $
@@ -66,8 +61,6 @@ spec = describe "Seal.Security.WebAuthn.Der" $ do
         counterexample (show (r, s)) $
           decodeEcdsaSignature (encodeDer r s) == Right (r, s)
 
--- Helpers ------------------------------------------------------------------
-
 rejects :: [Word8] -> Expectation
 rejects bytes = decodeEcdsaSignature (BS.pack bytes) `shouldSatisfy` isLeft
 
@@ -77,7 +70,6 @@ genBytes = BS.pack . map fromIntegral <$> vectorOf 64 (chooseInt (0, 255))
 bytesToInteger :: ByteString -> Integer
 bytesToInteger = BS.foldl' (\acc w -> acc * 256 + fromIntegral w) 0
 
--- | A minimal DER encoder, used only to check the decoder round-trips.
 encodeDer :: Integer -> Integer -> ByteString
 encodeDer r s =
   let body = encodeInteger r <> encodeInteger s

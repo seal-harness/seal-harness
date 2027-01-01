@@ -23,7 +23,6 @@ sampleTime = UTCTime (fromGregorian 2026 7 5) (secondsToDiffTime 0)
 baseEnv :: Envelope
 baseEnv = Envelope (ModelId "m1") Nothing [] ToolAuto 1024
 
--- A request entry with a delta that changes the model.
 reqEntry :: EnvelopeDelta -> EntryRecord
 reqEntry d = EntryRecord
   { erId = "r1"
@@ -74,11 +73,6 @@ spec = describe "Seal.Transcript.Entries" $ do
     it "emptyEnvelopeDelta round-trips as an empty object" $
       decode (encode emptyEnvelopeDelta) `shouldBe` Just emptyEnvelopeDelta
 
-    -- Regression: a ToolDefinition whose schema is the on-demand stub is
-    -- encoded WITHOUT input_schema. A required-field reader would reject
-    -- that row and take down the whole EnvelopeDelta parse, losing the
-    -- system prompt from the reconstructed envelope. The custom FromJSON
-    -- must default the absent field back to stubSchema.
     it "round-trips a stub-schema ToolDefinition (input_schema omitted on encode, restored on decode)" $ do
       let stubTd = ToolDefinition (OpName "FILE_READ") "read a file" stubSchema
           delta  = emptyEnvelopeDelta { edTools = Just [stubTd] }
@@ -113,9 +107,7 @@ spec = describe "Seal.Transcript.Entries" $ do
 
     it "distinguishes inherit-system from clear-system" $ do
       let envWithSystem = baseEnv { envSystem = Just "you are helpful" }
-      -- Nothing inherits
       applyDelta envWithSystem emptyEnvelopeDelta `shouldBe` envWithSystem
-      -- Just Nothing clears
       applyDelta envWithSystem emptyEnvelopeDelta { edSystem = Just Nothing }
         `shouldBe` envWithSystem { envSystem = Nothing }
 

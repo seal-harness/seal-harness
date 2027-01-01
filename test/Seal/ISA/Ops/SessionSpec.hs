@@ -2,7 +2,6 @@
 {-# LANGUAGE PatternSynonyms #-}
 module Seal.ISA.Ops.SessionSpec
   ( spec
-    -- * Fixtures shared with the WU-5 rendering spec
   , callerSessionId, fixedSessionId, localBackend, mkPaths, orIsError
   , orParts, orRecorded, runTestApp, seedConversation, seedMeta, toolResultMsg
   , userMsg
@@ -55,7 +54,6 @@ runTestApp act = do
   env <- mkEnv logger defaultConfig
   runApp env act
 
--- | Build a SealPaths rooted at the given temp directory.
 mkPaths :: FilePath -> SealPaths
 mkPaths root = SealPaths
   { spHome = root, spConfig = root </> "config"
@@ -63,8 +61,6 @@ mkPaths root = SealPaths
   , spCache = root </> "cache"
   }
 
--- | The session id an op's recorded metadata reports, for a test that then
--- reads the session back off disk.
 sessionIdFromResult :: OpResult -> SessionId
 sessionIdFromResult r =
   case orRecorded r of
@@ -73,8 +69,6 @@ sessionIdFromResult r =
       _                 -> error "sessionIdFromResult: no session_id recorded"
     _ -> error "sessionIdFromResult: recorded metadata is not an object"
 
--- | Write a conversation.jsonl with the given lines (each line is a raw JSON
--- message string).
 seedConversation :: SealPaths -> SessionId -> [Text] -> IO ()
 seedConversation paths sid msgLines = do
   let dir = sessionDir paths sid
@@ -82,62 +76,43 @@ seedConversation paths sid msgLines = do
   writeFile (sessionConversationPath paths sid) $
     T.unpack (T.intercalate "\n" msgLines <> "\n")
 
--- | A user message JSON line (proper encoding via encodeConvLine).
 userMsg :: Text -> Text
 userMsg t = TE.decodeUtf8 (encodeConvLine (ConvLine (Message User [CbText t])))
 
--- | An assistant message JSON line (proper encoding via encodeConvLine).
 assistantMsg :: Text -> Text
 assistantMsg t = TE.decodeUtf8 (encodeConvLine (ConvLine (Message Assistant [CbText t])))
 
--- | A tool-result message JSON line (proper encoding via encodeConvLine).
 toolResultMsg :: Text -> Text
 toolResultMsg = toolResultMsgFor (ToolCallId "call-1")
 
--- | A tool-result message JSON line for a specific tool-call id.
 toolResultMsgFor :: ToolCallId -> Text -> Text
 toolResultMsgFor tcid t = TE.decodeUtf8
   (encodeConvLine (ConvLine (Message User [CbToolResult tcid [TrpText t] False])))
 
--- | An assistant tool-use message JSON line for the given tool-call id and
--- opcode name (empty input object).
 toolUseMsg :: ToolCallId -> Text -> Text
 toolUseMsg tcid name = TE.decodeUtf8
   (encodeConvLine
     (ConvLine (Message Assistant [CbToolUse tcid (OpName name) (object [])])))
 
--- | @n@ conversation lines named msg0..msg(N-1), alternating user and
--- assistant roles (even indices are user messages, matching the msg0
--- convention of the existing pagination fixtures).
 numberedMsgs :: Int -> [Text]
 numberedMsgs n =
   [ (if even i then userMsg else assistantMsg) ("msg" <> T.pack (show i))
   | i <- [0 .. n - 1] ]
 
--- | Mint a fixed, valid SessionId from a literal text (for tests that need
--- deterministic child ids without going through 'newSession').
 fixedSessionId :: Text -> SessionId
 fixedSessionId t = fromRight (error "invalid fixed session id") (mkSessionId t)
 
--- | The id of the session "making the call" in tests where the current
--- session differs from the session being read.
 callerSessionId :: SessionId
 callerSessionId = fixedSessionId "20260101-120000-900"
 
--- | Fixed lineage ids for the ancestor-guard tests: a child, its parent,
--- and the session root. The lineage is ordered self (child) first.
 lineageChildSid, lineageParentSid, lineageRootSid :: SessionId
 lineageChildSid = fixedSessionId "20260101-130000-101"
 lineageParentSid = fixedSessionId "20260101-130000-102"
 lineageRootSid = fixedSessionId "20260101-130000-103"
 
--- | The baked lineage a child session's ops would carry: [child, parent,
--- root], self first.
 testLineage :: [SessionId]
 testLineage = [lineageChildSid, lineageParentSid, lineageRootSid]
 
--- | A minimal 'SessionMeta' for seeding search fixtures without minting
--- (deterministic ids, no millisecond-collision risk).
 seedMeta :: SessionId -> UTCTime -> Maybe Text -> SessionMeta
 seedMeta sid t mDesc = SessionMeta
   { smId = sid, smProvider = "anthropic", smModel = "claude-opus-4"
@@ -151,10 +126,6 @@ seedMeta sid t mDesc = SessionMeta
   , smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
   , smCreatedAt = t, smLastActive = t }
 
--- | The snippet content of every rendered @  #N [tag] <snippet>@ line.
---
--- The old renderer emitted `  snippet: <text>`; §6.3 emits a locatable
--- `#N` line instead, because a row without an index is not actionable.
 hitSnippetContents :: Text -> [Text]
 hitSnippetContents t =
   [ T.drop (3 + T.length (T.takeWhile (/= ']') tagPart) + 1) rest
@@ -164,8 +135,6 @@ hitSnippetContents t =
         (tagPart, _) = T.breakOn "] " rest
   ]
 
--- | Write a conversation.jsonl into a child (sub-agent) transcript dir
--- nested under a parent session: @sessions\/\<parent\>\/agents\/\<child\>@.
 seedChildConversation :: SealPaths -> SessionId -> SessionId -> [Text] -> IO ()
 seedChildConversation paths parentSid childSid msgLines = do
   let dir = agentSessionDir paths parentSid childSid
@@ -184,7 +153,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] ->
-            -- The text should be non-empty (contains session id)
             T.null t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
 
@@ -203,9 +171,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
           [TrpText t] -> T.isInfixOf "ollama" t `shouldBe` True
           _ -> expectationFailure "expected a single text part"
 
-    -- A session created without a provider or model must start on the
-    -- operator's configured defaults, not a hardcoded pair: the config is the
-    -- system default, and a caller that names neither is asking for it.
     describe "provider and model default to the system default" $ do
       let writeConfig :: FilePath -> Text -> IO ()
           writeConfig root body = do
@@ -244,8 +209,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
               T.isInfixOf "llama3" t `shouldBe` True
             _ -> expectationFailure "expected a single text part"
 
-      -- A named provider wins over the default, but its model still resolves
-      -- from that provider's own default rather than the other one's.
       it "keeps a provider the caller names, and its model falls back to that provider" $
         withSystemTempDirectory "seal-session-spec" $ \tmp -> do
           writeConfig tmp "default_provider = \"anthropic\""
@@ -257,7 +220,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
           case orParts r of
             [TrpText t] -> do
               T.isInfixOf "ollama" t `shouldBe` True
-              -- ollama's own default model, not anthropic's.
               T.isInfixOf "llama3.2" t `shouldBe` True
             _ -> expectationFailure "expected a single text part"
 
@@ -321,9 +283,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         r <- runTestApp (opRun op localBackend (object ["query" .= ("anything" :: Text)]))
         orIsError r `shouldBe` False
         case orParts r of
-          -- §6.3: the miss names the query, and the filter echo is omitted
-          -- entirely when nothing narrowed (an empty echo would render a
-          -- dangling " — )").
           [TrpText t] -> t `shouldBe` "(no sessions found for \"anything\")"
           _ -> expectationFailure "expected a single text part"
 
@@ -411,7 +370,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
           [TrpText t] -> do
             T.isInfixOf "Hello world" t `shouldBe` True
             T.isInfixOf "Hi there" t `shouldBe` True
-            -- Should have a pagination footer
             T.isInfixOf "messages" t `shouldBe` True
           _ -> expectationFailure "expected a single text part"
 
@@ -464,7 +422,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- Default order is back-to-front, so we get the last 2 messages.
             T.isInfixOf "msg4" t `shouldBe` True
             T.isInfixOf "msg5" t `shouldBe` True
             T.isInfixOf "msg0" t `shouldBe` False
@@ -494,7 +451,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- offset=2 from end skips msg4/msg5, returns msg2/msg3.
             T.isInfixOf "msg2" t `shouldBe` True
             T.isInfixOf "msg3" t `shouldBe` True
             T.isInfixOf "msg4" t `shouldBe` False
@@ -521,10 +477,8 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- Window is messages 2-3 (beta, gamma), in that order.
             let betaPos = T.length (fst (T.breakOn "beta" t))
                 gammaPos = T.length (fst (T.breakOn "gamma" t))
-            -- beta should appear before gamma in the rendered text.
             betaPos `shouldSatisfy` (< gammaPos)
           _ -> expectationFailure "expected a single text part"
 
@@ -556,9 +510,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
         T.isInfixOf "secret-value-123" recorded `shouldBe` False
 
-  -- -----------------------------------------------------------------------
-  -- SESSION_MANAGE (consolidated opcode)
-  -- -----------------------------------------------------------------------
   describe "SESSION_MANAGE" $ do
     describe "action = new" $ do
       it "creates a new session and returns its id + metadata" $ do
@@ -715,9 +666,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
           (object ["action" .= ("frobnicate" :: Text)])
           `shouldBe` Left "unknown session action: frobnicate"
 
-  -- -----------------------------------------------------------------------
-  -- Self-read guard (a session cannot read its own transcript)
-  -- -----------------------------------------------------------------------
   describe "output log actions" $ do
     it "read_output pages a log file from the current session's tool-output" $
       withSystemTempDirectory "seal-session-log-read" $ \tmp -> do
@@ -837,7 +785,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
           [ userMsg "child hello world"
           , assistantMsg "child response"
           ]
-        -- The child's own registry is built with the child's session id.
         let op = sessionGetOp paths [childSid]
         r <- runTestApp (opRun op localBackend
           (object ["session_id" .= sessionIdText childSid]))
@@ -883,16 +830,11 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         T.isInfixOf "\"self_read\":true" recorded `shouldBe` True
         T.isInfixOf "secret-value-123" recorded `shouldBe` False
 
-  -- -----------------------------------------------------------------------
-  -- Lineage guard (a session cannot read its ancestors' transcripts)
-  -- -----------------------------------------------------------------------
   describe "lineage guard" $ do
     it "SESSION_MANAGE get on an ancestor (parent) is refused" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
         meta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
-        -- Re-save the parent meta under the fixed parent sid so the
-        -- guard target has a readable session.
         saveSessionMeta paths (meta { smId = lineageParentSid })
         seedConversation paths lineageParentSid
           [ userMsg "parent secret work"
@@ -966,8 +908,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
     it "search excludes every lineage session while finding unrelated sessions" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
-        -- The parent and the root as top-level sessions matching the
-        -- query by description.
         parentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths
           (parentMeta { smId = lineageParentSid
@@ -981,8 +921,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         unrelatedMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         saveSessionMeta paths
           (unrelatedMeta { smDescription = Just "needle unrelated session" })
-        -- A child transcript nested under the parent, matching the query
-        -- by its first user message (the childMatched path).
         seedChildConversation paths lineageParentSid lineageChildSid
           [ userMsg "needle child work" ]
         let op = sessionSearchOp paths inMemorySessionSearchBackend testLineage
@@ -991,26 +929,16 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- The unrelated session's match is only in its DESCRIPTION, so
-            -- under from:any it appears as a description row (DoD 9).
             T.isInfixOf (sessionIdText (smId unrelatedMeta)) t `shouldBe` True
             T.isInfixOf "description matched" t `shouldBe` True
-            -- Every lineage session is absent, and the child is absent
-            -- because include_children defaults false.
             T.isInfixOf (sessionIdText lineageParentSid) t `shouldBe` False
             T.isInfixOf (sessionIdText lineageRootSid) t `shouldBe` False
             T.isInfixOf (sessionIdText lineageChildSid) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
         T.isInfixOf (sessionIdText lineageParentSid) recorded `shouldBe` False
-        -- §6.4: session_ids lists MESSAGE-hit rows. The unrelated session
-        -- matched only by description, so it is proved by the rendered row
-        -- above rather than by the recorded id list.
         T.isInfixOf "\"match_count\"" recorded `shouldBe` True
 
-  -- -----------------------------------------------------------------------
-  -- Search result cap + snippet clamp
-  -- -----------------------------------------------------------------------
   describe "search result cap" $ do
     it "renders at most 20 rows with a footer when matches exceed the cap" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
@@ -1025,24 +953,12 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- The default limit is 20 SESSIONS. Each row is a header plus a
-            -- hits: line (and up to three #N snippets; these fixtures match
-            -- only in their descriptions, so they are description rows).
             (length [ () | l <- T.lines t, " | anthropic/" `T.isInfixOf` l ])
               `shouldBe` 20
-            -- The row cap and the reply byte budget are INDEPENDENT limits
-            -- and both are enforced. Twenty description rows exceed 12 KiB,
-            -- so the row cap stops adding rows at 20 and the budget notice
-            -- closes the reply.
-            -- The cap holds at 20 even though 30 matched, and the reply is
-            -- also bounded by the byte budget.
             (length [ () | l <- T.lines t, " | anthropic/" `T.isInfixOf` l ])
               `shouldBe` 20
           _ -> expectationFailure "expected a single text part"
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
-        -- These fixtures match only by DESCRIPTION, so they are description
-        -- rows: match_count counts MESSAGE-hit rows and is therefore 0,
-        -- while match_total counts every rendered row.
         T.isInfixOf "\"match_count\":0" recorded `shouldBe` True
         T.isInfixOf "\"match_total\":30" recorded `shouldBe` True
 
@@ -1070,16 +986,11 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         let paths = mkPaths tmp
         now <- getCurrentTime
         let longText = "longneedle start " <> T.replicate 40 "0123456789"
-        -- A backend-matched top-level session: the in-memory backend's
-        -- snippet for this would be ~200 chars before the render clamp.
         let longConvSid = fixedSessionId "20260303-140000-300"
         saveSessionMeta paths (seedMeta longConvSid now Nothing)
         seedConversation paths longConvSid [ userMsg longText ]
-        -- A description-matched session: the description is the snippet
-        -- fallback, unbounded before the render clamp.
         let longDescSid = fixedSessionId "20260303-140000-301"
         saveSessionMeta paths (seedMeta longDescSid now (Just longText))
-        -- A child-matched session: the first user message is the snippet.
         let parentSid = fixedSessionId "20260303-140000-302"
             childSid = fixedSessionId "20260303-140000-303"
         seedChildConversation paths parentSid childSid [ userMsg longText ]
@@ -1089,21 +1000,11 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         case orParts r of
           [TrpText t] -> do
             T.length longText `shouldSatisfy` (> 200)
-            -- Rows are now `#N [tag] <snippet>`; the child session is
-            -- excluded by default, so only the conversation match and the
-            -- description match render.
             let snips = hitSnippetContents t
             length snips `shouldBe` 1
             forM_ snips $ \sn ->
-              -- At most sqSnippetWidth (120) chars of content; the ellipsis
-              -- marker may push the rendered length to 121.
               (T.length sn <= 120 || (T.length sn == 121 && "…" `T.isSuffixOf` sn))
                 `shouldBe` True
-            -- The description-only row is clamped into the HEADER, so it
-            -- cannot blow the reply either.
-            -- searchHeaderBytes bounds the DESCRIPTION, not the whole line:
-            -- id, provider/model and timestamps are bounded by their own
-            -- types. Assert the description portion is clamped.
             let headers = [ l | l <- T.lines t, " | anthropic/" `T.isInfixOf` l ]
                 descOf l = case T.splitOn " | " l of
                   (_ : _ : d : _) -> d
@@ -1111,9 +1012,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
             forM_ headers $ \h -> (T.length (descOf h) <= 240) `shouldBe` True
           _ -> expectationFailure "expected a single text part"
 
-  -- -----------------------------------------------------------------------
-  -- Search self-exclusion (a session never sees itself in search results)
-  -- -----------------------------------------------------------------------
   describe "search self-exclusion" $ do
     it "SESSION_MANAGE search does not include the current session in results" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
@@ -1132,10 +1030,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- §6.3: a query whose only match is the caller's own session
-            -- must SAY the lineage was excluded. "no sessions found" would
-            -- be a falsehood the agent then repeats, and DoD 7's example
-            -- would be unreachable.
             T.isInfixOf "a matching session was not searched" t `shouldBe` True
             T.isInfixOf (sessionIdText (smId meta)) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
@@ -1156,10 +1050,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- §6.3: a query whose only match is the caller's own session
-            -- must SAY the lineage was excluded. "no sessions found" would
-            -- be a falsehood the agent then repeats, and DoD 7's example
-            -- would be unreachable.
             T.isInfixOf "a matching session was not searched" t `shouldBe` True
             T.isInfixOf (sessionIdText (smId meta)) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
@@ -1168,10 +1058,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
         let paths = mkPaths tmp
         currentMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
-        -- Session ids are millisecond-resolution timestamps; two
-        -- back-to-back newSession calls can mint the same id (a
-        -- pre-existing flake). Sleep past the boundary so the ids
-        -- are guaranteed distinct.
         threadDelay 2000
         otherMeta <- newSession paths "anthropic" "claude-opus-4" "cli" Nothing Nothing
         seedConversation paths (smId currentMeta)
@@ -1202,9 +1088,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         seedChildConversation paths (smId parentMeta) childSid
           [ userMsg "debug the subagent database pool"
           ]
-        -- This test isolates the LINEAGE rule, so children are enumerated
-        -- explicitly: with the default (include_children=false) the child is
-        -- not a candidate at all, and the lineage rule could not fire.
         let op = sessionSearchOp paths inMemorySessionSearchBackend [childSid]
         r <- runTestApp (opRun op localBackend
           (object [ "query" .= ("database" :: Text)
@@ -1216,9 +1099,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
             T.isInfixOf (sessionIdText childSid) t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
 
-  -- -----------------------------------------------------------------------
-  -- Child (sub-agent) session visibility
-  -- -----------------------------------------------------------------------
   describe "child session visibility" $ do
     it "SESSION_GET returns the child's messages for a child session id" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
@@ -1250,8 +1130,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
           [ userMsg "debug the subagent grpc pool"
           ]
         let op = sessionSearchOp paths inMemorySessionSearchBackend [callerSessionId]
-        -- Child transcripts are excluded by default (DoD 10), so the caller
-        -- must ask for them.
         r <- runTestApp (opRun op localBackend
           (object [ "query" .= ("grpc" :: Text)
                   , "include_children" .= True ]))
@@ -1300,9 +1178,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
             T.isInfixOf (sessionIdText (smId parentMeta)) t `shouldBe` True
           _ -> expectationFailure "expected a single text part"
 
-  -- -----------------------------------------------------------------------
-  -- Byte budget + conversation.idx windowed reads
-  -- -----------------------------------------------------------------------
   describe "byte budget and conversation.idx reads" $ do
     it "reads the same window via conversation.idx as via the whole-file path" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
@@ -1340,7 +1215,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
             T.isInfixOf "msg4" t `shouldBe` True
             T.isInfixOf "msg5" t `shouldBe` True
             T.isInfixOf "msg0" t `shouldBe` False
-            -- Small transcripts are never cut: no markers, no notice.
             T.isInfixOf "[content truncated]" t `shouldBe` False
             T.isInfixOf "output truncated at" t `shouldBe` False
           _ -> expectationFailure "expected a single text part"
@@ -1398,7 +1272,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- getRenderBudgetBytes is 98304: the whole rendered page fits.
             BS.length (TE.encodeUtf8 t) `shouldSatisfy` (<= 98304)
             T.isInfixOf "output truncated at" t `shouldBe` True
             T.isInfixOf "narrow the window (limit / offset / around_index)" t `shouldBe` True
@@ -1503,18 +1376,12 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- getRenderHeaderBytes is 2048: the header line (which embeds
-            -- the session description verbatim) is cut at the cap even
-            -- though the description alone is 64 KiB.
             let headerLine = T.takeWhile (/= '\n') t
             BS.length (TE.encodeUtf8 headerLine) `shouldSatisfy` (<= 2048)
             T.isInfixOf "[content truncated]" t `shouldBe` True
-            -- The transcript itself is tiny: the body survives whole and
-            -- the page budget (not the header cap) did no further cutting.
             T.isInfixOf "tiny body alpha" t `shouldBe` True
             T.isInfixOf "tiny body beta" t `shouldBe` True
             T.isInfixOf "output truncated at" t `shouldBe` False
-            -- getRenderBudgetBytes is 98304: the whole rendered page fits.
             BS.length (TE.encodeUtf8 t) `shouldSatisfy` (<= 98304)
           _ -> expectationFailure "expected a single text part"
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
@@ -1542,9 +1409,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
         T.isInfixOf "\"truncated\":false" recorded `shouldBe` True
 
-  -- -----------------------------------------------------------------------
-  -- Read-path secret redaction (foreign-session get)
-  -- -----------------------------------------------------------------------
   describe "read-path secret redaction" $ do
     it "redacts SECRET_MANAGE tool results in a foreign session (SESSION_MANAGE get)" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
@@ -1611,11 +1475,8 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- The window is [tool result, window-end]; the tool-use
-            -- message at index 1 is only in the scan margin.
             T.isInfixOf "<redacted:secret>" t `shouldBe` True
             T.isInfixOf "super-secret-value" t `shouldBe` False
-            -- The margin supplies the scan only; it is not rendered.
             T.isInfixOf "margin0" t `shouldBe` False
             T.isInfixOf "window-end" t `shouldBe` True
           _ -> expectationFailure "expected a single text part"
@@ -1672,9 +1533,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         let recorded = TE.decodeUtf8 (BL.toStrict (encode (orRecorded r)))
         T.isInfixOf "super-secret-value" recorded `shouldBe` False
 
-  -- -----------------------------------------------------------------------
-  -- Anchor-based windowing (around_index)
-  -- -----------------------------------------------------------------------
   describe "around_index windowing" $ do
     it "centers the window on around_index with true global #N indices (idx path)" $ do
       withSystemTempDirectory "seal-session-spec" $ \tmp -> do
@@ -1693,23 +1551,18 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- limit=4 around 5: the window starts at 5 - 4 div 2 = 3.
             forM_ ["msg3", "msg4", "msg5", "msg6"] $ \m ->
               T.isInfixOf m t `shouldBe` True
             forM_ ["msg2", "msg7"] $ \m ->
               T.isInfixOf m t `shouldBe` False
-            -- Global indices: the window starts at transcript index 3.
             forM_ ["(#3)", "(#4)", "(#5)", "(#6)"] $ \m ->
               T.isInfixOf m t `shouldBe` True
             forM_ ["(#2)", "(#7)"] $ \m ->
               T.isInfixOf m t `shouldBe` False
-            -- The window renders chronologically (front-to-back).
             let posOf m = T.length (fst (T.breakOn m t))
             posOf "msg3" `shouldSatisfy` (< posOf "msg4")
             posOf "msg4" `shouldSatisfy` (< posOf "msg5")
             posOf "msg5" `shouldSatisfy` (< posOf "msg6")
-            -- Footer: global range plus around_index anchors for the
-            -- adjacent windows.
             T.isInfixOf "messages 4-7 of 12" t `shouldBe` True
             T.isInfixOf "3 before, 5 after" t `shouldBe` True
             T.isInfixOf "around_index=2 for an earlier window" t `shouldBe` True
@@ -1737,8 +1590,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- offset=99 is ignored: the window is the same centered
-            -- [3, 7) window as around_index alone.
             forM_ ["msg3", "msg4", "msg5", "msg6"] $ \m ->
               T.isInfixOf m t `shouldBe` True
             forM_ ["msg2", "msg7"] $ \m ->
@@ -1761,7 +1612,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- Default limit 20 around 15: window [5, 25).
             forM_ ["msg5", "msg24"] $ \m ->
               T.isInfixOf m t `shouldBe` True
             forM_ ["msg4", "msg25"] $ \m ->
@@ -1789,7 +1639,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- Start clamps to 0: messages 0-3 render.
             forM_ ["msg0", "msg1", "msg2", "msg3"] $ \m ->
               T.isInfixOf m t `shouldBe` True
             forM_ ["msg4", "msg8"] $ \m ->
@@ -1817,7 +1666,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- Start clamps to 12 - 4 = 8: the window ends at the tail.
             forM_ ["msg8", "msg9", "msg10", "msg11"] $ \m ->
               T.isInfixOf m t `shouldBe` True
             forM_ ["msg6", "msg7"] $ \m ->
@@ -1845,7 +1693,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- Raw start 11 - 2 = 9 clamps to 12 - 4 = 8: window [8, 12).
             forM_ ["msg8", "msg11"] $ \m ->
               T.isInfixOf m t `shouldBe` True
             T.isInfixOf "msg7" t `shouldBe` False
@@ -1867,8 +1714,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- Default limit 20 exceeds the transcript: start clamps to 0
-            -- and the window is the whole transcript.
             forM_ ["msg0", "msg11", "(#0)", "(#11)"] $ \m ->
               T.isInfixOf m t `shouldBe` True
             T.isInfixOf "messages 1-12 of 12 (whole transcript)]" t `shouldBe` True
@@ -1910,8 +1755,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- Default limit 20 around 30: window [20, 40), and the
-            -- ~5.9KB messages blow the page budget mid-window.
             BS.length (TE.encodeUtf8 t) `shouldSatisfy` (<= 98304)
             T.isInfixOf "output truncated at" t `shouldBe` True
             T.isInfixOf "narrow the window (limit / offset / around_index)" t
@@ -1944,8 +1787,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- Window [2, 4): the tool result and window-end. The
-            -- tool-use at index 1 is only in the pre-window margin.
             T.isInfixOf "<redacted:secret>" t `shouldBe` True
             T.isInfixOf "super-secret-value" t `shouldBe` False
             T.isInfixOf "window-end" t `shouldBe` True
@@ -1998,7 +1839,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         orIsError r `shouldBe` False
         case orParts r of
           [TrpText t] -> do
-            -- limit=2 around 4: window [3, 5), chronological.
             forM_ ["msg3", "msg4", "(#3)", "(#4)"] $ \m ->
               T.isInfixOf m t `shouldBe` True
             forM_ ["msg2", "msg5"] $ \m ->
@@ -2010,14 +1850,8 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         T.isInfixOf "\"offset\":3" recorded `shouldBe` True
         T.isInfixOf "\"around_index\":4" recorded `shouldBe` True
 
-  -- ---------------------------------------------------------------------------
-  -- SESSION_SEND
-  -- ---------------------------------------------------------------------------
-
   describe "SESSION_SEND" $ do
-    -- Test infrastructure: a fake SessionSendDeps that records the call
-    -- and returns a configurable outcome.
-    let testTarget = fixedSessionId "20260101-130000-abc"  -- distinct from callerSessionId
+    let testTarget = fixedSessionId "20260101-130000-abc"
         testAncestor = fixedSessionId "20260101-110000-800"
 
     it "returns 'Turn started' when the session is idle" $ do
@@ -2152,9 +1986,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         _ -> expectationFailure "expected one text part"
       readIORef callRef `shouldReturn` Just (testTarget, "hello", SendAnswersQuestion)
 
-    -- Provenance: the receiving turn records who wrote the message, so the
-    -- callback has to be told. The sender is the lineage head — the session
-    -- the opcode runs in — never the target.
     it "tells the callback which session is sending" $ do
       reqRef <- newIORef (Nothing :: Maybe PlainSendRequest)
       let deps = SessionSendDeps
@@ -2193,9 +2024,6 @@ spec = describe "Seal.ISA.Ops.Session" $ do
         [TrpText t] -> "not available" `T.isInfixOf` t `shouldBe` True
         _ -> expectationFailure "expected one text part"
 
-    -- Without a lineage the opcode knows of no sending session, and a
-    -- message it cannot attribute would reach the receiver looking like the
-    -- operator's own. Refuse rather than misattribute.
     it "refuses when the wiring supplies no lineage, and sends nothing" $ do
       callRef <- newIORef False
       let deps = SessionSendDeps

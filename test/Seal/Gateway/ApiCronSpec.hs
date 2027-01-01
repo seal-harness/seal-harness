@@ -19,9 +19,6 @@ spec :: Spec
 spec = do
 
   describe "/api/cron provider + model" $ do
-    -- Each test gets its own in-memory cron store bound into ApiDeps, so the
-    -- CRUD assertions are isolated from every other test's jobs. The store is
-    -- a plain record field on ApiDeps, so a record update is enough.
     let withCronStore body = withSystemTempDirectory "seal-cron-provider" $ \tmp -> do
           let paths = fakePaths { spState = tmp </> "state", spConfig = tmp </> "config" }
           createDirectoryIfMissing True (spState paths </> "sessions")
@@ -105,9 +102,7 @@ spec = do
         status `shouldBe` 200
         case A.decode body :: Maybe A.Value of
           Just (A.Object o) -> do
-            -- "" clears the provider...
             lookupK "provider" o `shouldBe` Just A.Null
-            -- ...and the model, never supplied, survives untouched.
             lookupK "model" o `shouldBe` Just (A.String "claude-opus-4-8")
           _ -> expectationFailure "expected a cron job object"
 

@@ -1,24 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Recording a turn that Seal itself stopped in the middle of.
---
--- When the gateway is killed during a turn, nothing in the turn runs to
--- write its outcome: the transcript holds the person's message and nothing
--- after it. So a turn marks itself in flight with a small file in its
--- session directory ('withTurnInFlight'), written before the turn's first
--- entry and removed when the turn ends any way it can end inside the process
--- (completed, failed, stopped, killed thread). Only a process that died
--- leaves the file behind.
---
--- On start-up, before anything else writes to a session, the gateway calls
--- 'repairInterruptedTurns': each session still marked gets one
--- @turn-failure@ entry with cause 'CauseInterrupted', written through the
--- session's transcript writer like any other failure, so every view shows
--- it. Text the model streamed but the turn never stored is gone; the entry
--- says only that the turn was cut off.
---
--- The file holds the id the entry will get. A start that dies after writing
--- the entry but before removing the file is repaired by the next start
--- without a second entry: it finds that id already recorded.
 module Seal.Transcript.InFlight
   ( turnInFlightPath
   , withTurnInFlight
@@ -48,13 +28,9 @@ import Seal.Transcript.Entries (EntryKind (..), EntryRecord (..))
 import Seal.Transcript.OpenQuestion (waitsForAnswer)
 import Seal.Transcript.TurnFailure
 
--- | The in-flight mark of the session whose directory is given.
 turnInFlightPath :: FilePath -> FilePath
 turnInFlightPath dir = dir </> "turn-in-flight"
 
--- | Run a turn with the session marked in flight. The mark is removed however
--- the action ends inside this process. A mark that cannot be written does not
--- stop the turn: it only loses the report should the process die.
 withTurnInFlight :: FilePath -> IO a -> IO a
 withTurnInFlight dir action = do
   entryId <- harnessIdToText <$> newHarnessId
@@ -65,24 +41,12 @@ withTurnInFlight dir action = do
 clearMark :: FilePath -> IO ()
 clearMark dir = removeFile (turnInFlightPath dir) `catch` \(_ :: IOException) -> pure ()
 
--- | The failure recorded for a turn cut off when Seal stopped. Its reference
--- is the first eight characters of the entry id, which the start-up log line
--- names too.
 interruptedFailure :: Text -> TurnFailure
 interruptedFailure entryId =
   TurnFailure (headlineFor CauseInterrupted) CauseInterrupted (T.take 8 entryId)
 
--- | Write a durable @turn-failure@ entry with the model-visible line
--- 'renderForModel', and wait until it is on disk.
---
--- @erConvLen = 1@ is load-bearing: a harness entry's @erConvLen@ advances the
--- replay cursor ('Seal.Transcript.Reconstruct') and must equal the number of
--- conversation messages this write adds -- exactly one.
 recordTurnFailureEntry :: IndexedTranscriptHandle -> Text -> UTCTime -> TurnFailure -> IO ()
 recordTurnFailureEntry tHandle entryId now failure = do
-  -- The FULL conversation plus the new line: the writer slices positionally
-  -- (@take erConvLen (drop writtenLen msgs)@), so the new line alone would
-  -- append nothing.
   prior <- itwReadConversation tHandle
   let entry = EntryRecord
         { erId = entryId
@@ -102,10 +66,6 @@ recordTurnFailureEntry tHandle entryId now failure = do
         }
   itwRecordAndAck tHandle (IndexedTranscriptWrite (prior <> [renderForModel failure]) entry)
 
--- | For each session under @root@ still marked in flight, record that its
--- turn was cut off and remove the mark. A turn cut off while it waited for
--- the person's answer only loses its mark. Returns the sessions repaired, each
--- with the failure's reference. Run once at start-up, before any turn.
 repairInterruptedTurns :: FilePath -> IO [(Text, Text)]
 repairInterruptedTurns root = do
   rootExists <- doesDirectoryExist root
@@ -122,8 +82,6 @@ repairInterruptedTurns root = do
         let failure = interruptedFailure entryId
         cutOffWaiting <- withIndexedTranscript dir $ \tHandle -> do
           entries <- itwReadEntries tHandle
-          -- A turn that only waited for the person has not failed: its
-          -- question is still there to answer.
           waiting <- waitsForAnswer <$> itwReadConversation tHandle
           unless (waiting || any ((== entryId) . erId) entries) $ do
             now <- getCurrentTime

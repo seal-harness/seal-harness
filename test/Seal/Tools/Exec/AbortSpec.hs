@@ -52,12 +52,7 @@ spec = describe "Seal.Tools.Exec.Abort" $ do
 
     it "waitForAbort polls and detects a delayed setAbort" $ do
       flag <- newAbortFlag
-      -- Simulate a delayed abort: set the flag after 50ms.
       forkSetAbort flag 50_000
-      -- waitForAbort polls every 10ms; should detect within ~60ms. The second
-      -- argument is the POLL INTERVAL in microseconds, not a deadline — it was
-      -- 10_000_000 (10 s), which contradicted this comment and made this the
-      -- single slowest example in the suite at 10.0 s.
       r <- waitForAbort flag 10_000
       r `shouldBe` True
 
@@ -115,15 +110,12 @@ spec = describe "Seal.Tools.Exec.Abort" $ do
       reg <- newSessionAbortRegistry
       let sid = mkSystemSessionId "sess-concurrent"
       flags <- replicateM 5 (lookupOrCreateAbortFlag reg sid)
-      -- (We can't compare IORef identity easily, but we can verify behavior:
-      -- setting one affects all.)
       case flags of
         f : _ -> do
           setAbort f
           mapM isAborted flags `shouldReturn` [True, True, True, True, True]
         [] -> expectationFailure "replicateM 5 should never return []"
 
--- | Fork a thread that sets the abort flag after the given delay (microseconds).
 forkSetAbort :: AbortFlag -> Int -> IO ()
 forkSetAbort flag delayUs = do
   _ <- forkIO $ do

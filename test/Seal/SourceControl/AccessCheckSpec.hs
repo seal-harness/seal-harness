@@ -1,7 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The repository access check: the pure classifier, the probe target, the
--- request it sends, and how every answer and failure becomes a fixed cause.
--- No test reaches the network: the send function is a fake.
 module Seal.SourceControl.AccessCheckSpec (spec) where
 
 import Control.Concurrent (forkIO, myThreadId, threadDelay, yield)
@@ -41,10 +38,6 @@ import Seal.SourceControl.Repo (RepoCredential (..), SourceRepo (..), VcsKind (.
 import Seal.TestHelpers.FakeVault (makeFakeVault, makeLockedVault)
 import Seal.Tools.Args (branchNameText)
 
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
-
 repoWith :: Text -> RepoCredential -> SourceRepo
 repoWith url cred = SourceRepo
   { srId = either (error . T.unpack) id (mkRepoId "demo")
@@ -70,7 +63,6 @@ sentinel = "SENTINEL-ghp-0123456789abcdef"
 advertisement :: ByteString
 advertisement = "001e# service=git-upload-pack\n0000"
 
--- | One pkt-line: its length in four hex digits, then the line.
 pkt :: ByteString -> ByteString
 pkt b = BC.pack (printf "%04x" (BS.length b + 4)) <> b
 
@@ -80,8 +72,6 @@ reply s hs b = ProbeReply { _probeReply_status = s, _probeReply_headers = hs, _p
 gitHeaders :: ResponseHeaders
 gitHeaders = [("Content-Type", "application/x-git-upload-pack-advertisement")]
 
--- | Deps whose vault holds the sentinel token and whose send answers with
--- the given function. The clock counts 7 ms per read.
 depsWith :: VaultHandle -> (Request -> IO (Either HttpException ProbeReply)) -> IO AccessCheckDeps
 depsWith vh send = do
   tick <- newIORef (0 :: Integer)
@@ -102,8 +92,6 @@ answering r _ = pure (Right r)
 failing :: HttpExceptionContent -> Request -> IO (Either HttpException ProbeReply)
 failing c req = pure (Left (HttpExceptionRequest req c))
 
--- | Everything a check result can show: the JSON the browser gets and the
--- log line the gateway writes.
 outputs :: SourceRepo -> AccessResult -> [BL.ByteString]
 outputs r a = [encode (accessResultJson a), BL.fromStrict (TE.encodeUtf8 (accessLogLine r a))]
 
@@ -112,10 +100,6 @@ containsBytes needle hay = not (BS.null needle) && needle `BS.isInfixOf` BL.toSt
 
 allCauses :: [AccessCause]
 allCauses = [minBound .. maxBound]
-
--- ---------------------------------------------------------------------------
--- Generators (bounded)
--- ---------------------------------------------------------------------------
 
 genHeaderValue :: Gen ByteString
 genHeaderValue = BC.pack <$> resize 40 (listOf (elements (['a' .. 'z'] <> ['0' .. '9'] <> "-/;= ")))
@@ -134,10 +118,6 @@ genBody = oneof
   , BS.pack <$> resize 200 (listOf arbitrary)
   , pure "<html>sign in</html>"
   ]
-
--- ---------------------------------------------------------------------------
--- Spec
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = describe "Seal.SourceControl.AccessCheck" $ do
@@ -448,7 +428,6 @@ spec = describe "Seal.SourceControl.AccessCheck" $ do
       first <- newEmptyMVar
       _ <- forkIO (singleFlight gate ("demo" :: Text) act >>= putMVar first)
       takeMVar started
-      -- Release the first call only once this thread waits on it.
       me <- myThreadId
       let releaseWhenWaiting = threadStatus me >>= \case
             ThreadBlocked _ -> putMVar release ()

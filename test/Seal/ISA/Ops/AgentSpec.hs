@@ -56,9 +56,6 @@ sampleDefId = case mkAgentDefId "a1" of
   Right aid -> aid
   Left _    -> AgentDefId "fallback"
 
--- | A minimal SealPaths fixture for tests that need it (the async
--- completion callback uses it for appendConversationMessage — IO errors
--- are swallowed so the paths don't need to point to real directories).
 samplePaths :: SealPaths
 samplePaths = SealPaths
   { spHome = "/tmp/seal-test"
@@ -68,28 +65,19 @@ samplePaths = SealPaths
   , spCache = "/tmp/seal-test/cache"
   }
 
--- | A worker that records it ran, returns a fixed summary, and completes
--- (synchronous semantics). The new AGENT_START blocks until the worker
--- returns, so this is the test analog of a child that runs to completion.
 recordingWorker :: IORef Int -> Del.AgentWorkerBuilder
 recordingWorker ref _ _ _ _ = do
   modifyIORef' ref (+1)
   pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "child")))
 
--- | A worker that returns a fixed summary string and completes. Used by
--- foreground mode tests where we want a specific summary text.
 recordingWorker' :: Text -> Del.AgentWorkerBuilder
 recordingWorker' summary _ _ _ _ =
   pure (ChildWorkerOutcome (Just summary) CerCompleted 0 0 (Just (mkSystemSessionId "child")))
 
--- | A worker that tracks the maximum number of concurrent executions.
--- Each child increments a counter on entry, sleeps briefly so overlaps are
--- observable, then decrements on exit. The max-concurrent value is tracked
--- in the MVar alongside the current count.
 concurrencyTrackingWorker :: MVar (Int, Int) -> Del.AgentWorkerBuilder
 concurrencyTrackingWorker state _ _ _ _ =
   bracket enter exit (\_ -> do
-    threadDelay 50000  -- 50ms so concurrent workers overlap
+    threadDelay 50000
     pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "child"))))
   where
     enter = modifyMVar state $ \(current, maxSeen) -> do
@@ -99,17 +87,12 @@ concurrencyTrackingWorker state _ _ _ _ =
     exit _ = modifyMVar state $ \(current, maxSeen) ->
       pure ((current - 1, maxSeen), ())
 
--- | Read the max-concurrent value from the tracking state.
 maxConcurrent :: MVar (Int, Int) -> IO Int
 maxConcurrent state = withMVar state (\(_, m) -> pure m)
 
--- | A worker that simulates a def-not-found resolution error (returns an
--- error outcome).
 errorWorker :: Del.AgentWorkerBuilder
 errorWorker _ _ _ _ = pure (ChildWorkerOutcome (Just "fail") CerError 0 0 Nothing)
 
--- | A worker that captures the 'ChildTask' it received (so tests can assert
--- on parsed fields like 'ctIsolateWorkdir'). Returns a completed outcome.
 taskCapturingWorker :: IORef (Maybe Del.ChildTask) -> Del.AgentWorkerBuilder
 taskCapturingWorker ref _ _ task _ = do
   writeIORef ref (Just task)
@@ -199,9 +182,6 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       orIsError r `shouldBe` True
       adbRead backend sampleDefId `shouldReturn` Nothing
 
-  -- Issue #372: the array form of `tools` must honour the schema's promise
-  -- that "all" means every opcode. Before this, ["all"] became the allow-list
-  -- {"all"}, which matches no opcode — every child call was OpNotFound.
   describe "AGENT_DEF_WRITE tools shapes (#372)" $ do
     let writeTools backend ts =
           runTestApp (opRun (agentDefWriteOp backend sampleSession) localBackend
@@ -244,9 +224,6 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       orIsError r `shouldBe` False
       storedTools backend `shouldReturn` AllowAll
 
-    -- The acceptance criterion is "no input shape can silently produce a
-    -- zero-tool def". An empty array (or one with no string elements) yields
-    -- AllowOnly {} — the same unusable allow-list as the #372 array bug.
     it "rejects tools: [] instead of storing an empty allow-list" $ do
       backend <- noneBackend
       r <- writeTools backend ([] :: [Text])
@@ -262,7 +239,6 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       orIsError r `shouldBe` True
       adbRead backend sampleDefId `shouldReturn` Nothing
 
-  -- W1 (issue #154): role + description fields
   describe "AGENT_DEF_WRITE role/description" $ do
     it "accepts role=orchestrator and role=leaf, storing each" $ do
       backend <- noneBackend
@@ -292,7 +268,6 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           T.isInfixOf "role must be \"orchestrator\" or \"leaf\"" why `shouldBe` True
           T.isInfixOf "admin" why `shouldBe` True
         Right () -> expectationFailure "expected the authorize gate to reject role=admin"
-      -- Valid roles pass.
       opAuthorize op (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("m" :: Text), "role" .= ("orchestrator" :: Text)]) `shouldBe` Right ()
       opAuthorize op (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("m" :: Text), "role" .= ("leaf" :: Text)]) `shouldBe` Right ()
       opAuthorize op (object ["id" .= ("a1" :: Text), "name" .= ("g" :: Text), "provider" .= ("ollama" :: Text), "model" .= ("m" :: Text)]) `shouldBe` Right ()
@@ -307,9 +282,6 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
         Just d -> adDescription d `shouldBe` Just "spawns sub_-agents"
         Nothing -> expectationFailure "def not stored"
 
-    -- Issue #372: an unknown tool name now FAILS the write instead of being
-    -- warn-and-saved (a def carrying a name nothing answers is a zero-tool
-    -- agent, discovered only inside the child's wasted session).
     it "rejects unknown tool names instead of warn-and-saving them" $ do
       backend <- noneBackend
       let op = agentDefWriteOp backend sampleSession
@@ -318,7 +290,6 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       case orParts r of
         [TrpText msg] -> T.isInfixOf "TOTALLY_NOT_AN_OP" msg `shouldBe` True
         other -> expectationFailure ("expected one text part, got: " <> show other)
-      -- The broken def was not stored.
       adbRead backend sampleDefId `shouldReturn` Nothing
 
     it "rejects unknown tool names at the authorize gate (before any IO)" $ do
@@ -342,7 +313,6 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       case m of
         Just d  -> do
           adName d `shouldBe` "new"
-          -- provenance (original session) is preserved on update
           adSession d `shouldBe` sampleSession
         Nothing -> expectationFailure "def not found after update"
 
@@ -468,18 +438,13 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
       orIsError r `shouldBe` False
-      -- The result text contains "running" (async return — not the summary).
       case orParts r of
         [TrpText t] -> T.isInfixOf "running" t `shouldBe` True
         _           -> expectationFailure "expected a single text part"
-      -- Wait for the async worker to finish.
-      threadDelay 100000  -- 100ms
+      threadDelay 100000
       readIORef ran `shouldReturn` 1
 
     it "calls the spawn and settle callbacks with the CHILD's session id" $ do
-      -- The panel's live frames come from these two callbacks. If the opcode
-      -- never fires them, the panel only updates on a refetch, which the
-      -- requirements forbid (no polling).
       backend <- noneBackend
       rt <- newAgentRuntime
       pauseFlag <- newSpawnPauseFlag
@@ -511,14 +476,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
                             (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
       orIsError r `shouldBe` False
       threadDelay 200000
-      -- The SPAWN callback gets the id the registry just registered, which is
-      -- the minted child session.
       readIORef spawned `shouldReturn` [childSid]
-      -- The SETTLE callback gets the child session named by the finished
-      -- 'ChildResult' — the authoritative one, since a worker may report a
-      -- different session than the one minted for it. (This stub worker
-      -- reports a fixed "child".) That is the id the panel re-reads, so it
-      -- must be the result's, not a guess.
       readIORef settled `shouldReturn` [mkSystemSessionId "child"]
       readIORef ran `shouldReturn` 1
 
@@ -555,11 +513,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("do the thing" :: Text)]))
       orIsError r `shouldBe` False
-      -- Wait for the async worker to finish.
-      threadDelay 100000  -- 100ms
+      threadDelay 100000
       readIORef ran `shouldReturn` 1
-      -- The full 500-char summary is stored in the registry via
-      -- registerCompletedAgentResult; AGENT_STATUS returns it.
       insts <- listAgents rt
       case insts of
         (inst : _) -> case aiResult inst of
@@ -591,13 +546,8 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             }
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("nope" :: Text), "goal" .= ("x" :: Text)]))
-      -- The opcode returns SpawnInfo (not an error — the resolve error
-      -- is async, delivered via the callback).
       orIsError r `shouldBe` False
-      -- Wait for the async resolve error to propagate.
-      threadDelay 100000  -- 100ms
-      -- The error child won't be in the registry (resolve errors don't
-      -- register). But the SpawnInfo was returned.
+      threadDelay 100000
       case orParts r of
         [TrpText t] -> T.isInfixOf "running" t `shouldBe` True
         _           -> expectationFailure "expected a single text part"
@@ -658,8 +608,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
                             (object ["tasks" .= [ object ["id" .= ("a1" :: Text), "goal" .= ("task one" :: Text)]
                                                 , object ["id" .= ("a1" :: Text), "goal" .= ("task two" :: Text)] ]]))
       orIsError r `shouldBe` False
-      -- Both tasks spawned (batch mode fans out — 2 SpawnInfo returned).
-      threadDelay 100000  -- 100ms for async workers
+      threadDelay 100000
       readIORef ran `shouldReturn` 2
 
     it "AGENT_START batch mode runs children concurrently (not serialized)" $ do
@@ -694,12 +643,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
                                                 , object ["id" .= ("a1" :: Text), "goal" .= ("t4" :: Text)]
                                                 , object ["id" .= ("a1" :: Text), "goal" .= ("t5" :: Text)] ]]))
       orIsError r `shouldBe` False
-      -- Wait for the async workers to finish (each sleeps 50ms, 5 tasks
-      -- with max_concurrent=3 → ~100ms total).
-      threadDelay 300000  -- 300ms
-      -- With default max_concurrent_children=3, at least 2 children should
-      -- overlap (the old broken semaphore serialized everything to 1 at a
-      -- time, so maxConcurrent would be 1).
+      threadDelay 300000
       mc <- maxConcurrent concurrencyState
       mc `shouldSatisfy` (>= 2)
 
@@ -764,7 +708,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text), "isolate_workdir" .= True]))
       orIsError r `shouldBe` False
-      threadDelay 100000  -- 100ms for the async worker
+      threadDelay 100000
       mt <- readIORef taskRef
       case mt of
         Just t  -> Del.ctIsolateWorkdir t `shouldBe` True
@@ -798,7 +742,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text)]))
       orIsError r `shouldBe` False
-      threadDelay 100000  -- 100ms for the async worker
+      threadDelay 100000
       mt <- readIORef taskRef
       case mt of
         Just t  -> Del.ctIsolateWorkdir t `shouldBe` False
@@ -832,7 +776,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       r <- runTestApp (opRun (agentStartOp wiring) localBackend
                             (object ["tasks" .= [ object ["id" .= ("a1" :: Text), "goal" .= ("x" :: Text), "isolate_workdir" .= True] ]]))
       orIsError r `shouldBe` False
-      threadDelay 100000  -- 100ms for the async worker
+      threadDelay 100000
       mt <- readIORef taskRef
       case mt of
         Just t  -> Del.ctIsolateWorkdir t `shouldBe` True
@@ -863,9 +807,6 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       r <- runTestApp (opRun (agentInstancesOp rt) localBackend (object []))
       orIsError r `shouldBe` False
       case orParts r of
-        -- The truthful line: the registry maps CsTimeout to Interrupted
-        -- (not Stopped — that was the defect), and the reason suffix
-        -- names the timeout.
         [TrpText t] -> do
           "interrupted" `T.isInfixOf` t `shouldBe` True
           "(timeout)" `T.isInfixOf` t `shouldBe` True
@@ -896,8 +837,6 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
       orIsError r `shouldBe` False
       case orParts r of
         [TrpText t] -> do
-          -- The completed child shows a plain "stopped" line with NO
-          -- non-completion reason suffix (timeout/error/etc.).
           "stopped" `T.isInfixOf` t `shouldBe` True
           "timeout" `T.isInfixOf` t `shouldBe` False
           "error" `T.isInfixOf` t `shouldBe` False
@@ -952,9 +891,6 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           siTaskIndex info `shouldBe` 0
           siChildSession info `shouldBe` mkSystemSessionId "child"
         Right _ -> expectationFailure "expected exactly one SpawnInfo"
-      -- The worker hasn't necessarily run yet — we just verify we got
-      -- SpawnInfo back without blocking. Wait for the callback to verify
-      -- the worker did eventually run.
       _result <- takeMVar resultMVar
       readIORef ran `shouldReturn` 1
 
@@ -1008,7 +944,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           callback = putMVar resultMVar
           slowWorker :: Del.AgentWorkerBuilder
           slowWorker _ _ _ _ = do
-            threadDelay 31000000  -- 31s, just over the 30s timeout
+            threadDelay 31000000
             pure (ChildWorkerOutcome (Just "done") CerCompleted 0 0 (Just (mkSystemSessionId "child")))
           resolver _task = pure (Right (undefined, slowWorker))
           input = DiSingle (Del.ChildTask "a1" "do the thing" Nothing Nothing False Nothing Nothing True)
@@ -1043,10 +979,9 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
           input = DiBatch tasks
           resolver _task = pure (Right (undefined, concurrencyTrackingWorker concurrencyState))
       _ <- runDelegateAsync cfg pauseFlag Nothing 0 input resolver callback (\_ _ _ _ -> pure ()) (pure (mkSystemSessionId "child")) (const (pure ()))
-      -- Wait a bit for all workers to finish
-      threadDelay 500000  -- 500ms
+      threadDelay 500000
       mc <- maxConcurrent concurrencyState
-      mc `shouldSatisfy` (<= 3)  -- max_concurrent_children=3
+      mc `shouldSatisfy` (<= 3)
 
     it "registerCompletedAgentResult stores the ChildResult in the registry" $ do
       rt <- newAgentRuntime
@@ -1068,9 +1003,7 @@ spec = describe "Seal.ISA.Ops.Agent" $ do
             , crChildSession = Just childSid
             , crProvider = Nothing
             }
-      -- First register a running instance (simulates startAgent)
       _ <- startAgent rt sampleDefId sid (mkSystemSessionId "parent") childSid 0 (pure ())
-      -- Then register the completed result
       registerCompletedAgentResult rt sid result
       mInst <- agentInstanceBySubagentId rt sid
       case mInst of

@@ -20,7 +20,6 @@ import Seal.Transcript.TurnFailure (FailureCause (..))
 t0 :: UTCTime
 t0 = UTCTime (fromGregorian 2026 11 1) 0
 
--- | A vault handle that fails the test if anything calls it.
 untouchable :: VaultHandle
 untouchable = VaultHandle
   { vhInit = boom, vhUnlock = boom, vhLock = boom, vhGet = const boom

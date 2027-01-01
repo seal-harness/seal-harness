@@ -1,19 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | WU-A: Debug-log redaction spec (addresses review blocker B1).
---
--- Asserts that 'logExecDebug' redacts the values of secret-bearing env
--- keys ('GH_TOKEN', 'GITHUB_TOKEN', 'http.extraHeader') before rendering
--- the log message, so the raw secret never reaches the debug log (and
--- thus never lands on disk if stderr is redirected). The redaction is a
--- defense-in-depth seam on 'logExecDebug' itself, not caller discipline.
---
--- Strategy: install a capture scribe as the process-global logger via
--- 'setGlobalLogger' (the same seam 'logExecDebug' uses via 'globalLogIO'),
--- call 'logExecDebug' (directly, and via the remote-arm 'uioBinExecEnv'
--- which routes through 'runRemoteShellTextEnv'), assert the captured
--- log lines contain @KEY=<redacted>@ and NOT the raw secret. The global
--- logger is restored to the no-op default via 'unsetGlobalLogger' after
--- each test so subsequent tests are unaffected.
 module Seal.Tools.Exec.LogRedactionSpec (spec) where
 
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
@@ -33,8 +18,6 @@ import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), logExecDebug, mkRemoteUntr
 
 import Katip (Severity (..), Scribe (..), permitItem, jsonFormat, Verbosity (V2))
 
--- | A test scribe that captures log items into an IORef for assertions.
--- Mirrors 'Seal.Logging.LoggerSpec.mkCaptureScribe'.
 mkCaptureScribe :: IO (Scribe, IORef [Text])
 mkCaptureScribe = do
   ref <- newIORef []
@@ -47,10 +30,6 @@ mkCaptureScribe = do
         }
   pure (scribe, ref)
 
--- | Install a capture scribe as the global logger, run an action, then
--- close the logger and return the captured lines. The global logger ref
--- is always restored to the no-op default (Nothing) after, via
--- 'unsetGlobalLogger', so subsequent tests are unaffected.
 withCaptureGlobalLogger :: IO a -> IO (a, [Text])
 withCaptureGlobalLogger action = do
   (scribe, ref) <- mkCaptureScribe
@@ -117,9 +96,6 @@ spec = describe "Seal.Tools.Exec.UntrustedIO logExecDebug (redacts secret env va
 
   machineKeyShowSpec
 
--- | A placeholder SSH config for the remote-arm test (the fake runner
--- ignores the connection details; only the workspace root matters for
--- SafePath confinement).
 machineKeyShowSpec :: Spec
 machineKeyShowSpec = describe "MachineKey Show (never a secret)" $ do
   it "renders only the vault key name for MkPassword" $

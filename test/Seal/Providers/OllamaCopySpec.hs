@@ -1,14 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Endpoint-aware copy for the Ollama provider's error messages (issue #370).
---
--- The module already distinguishes an Ollama Cloud endpoint from a local
--- daemon ('ollamaNeedsKey'), and the readiness probe deliberately never probes
--- @ollama.com@. The error copy used to be the one place that did not branch:
--- a cloud endpoint got @(try: ollama serve)@ and "switching to a faster/local
--- model" — advice that is not merely unhelpful but actively harmful in a cloud
--- deployment (an autonomous agent followed it and started a local daemon).
---
--- These are pure-message tests over generated base URLs.
 module Seal.Providers.OllamaCopySpec (spec) where
 
 import Data.Text (Text)
@@ -19,8 +9,6 @@ import Test.QuickCheck
 
 import Seal.Providers.Ollama
 
--- | Base URLs that address Ollama Cloud (contain @ollama.com@, case-sensitively
--- matching 'ollamaNeedsKey').
 cloudBases :: Gen Text
 cloudBases = do
   scheme <- elements ["https://", "http://", ""]
@@ -33,8 +21,6 @@ cloudBases = do
                    ]
   pure (scheme <> host)
 
--- | Base URLs that address a local daemon or a custom host. None of these
--- contain the substring @ollama.com@.
 localBases :: Gen Text
 localBases = do
   scheme <- elements ["http://", ""]
@@ -56,12 +42,9 @@ localBase = localBases `suchThat` (not . ollamaNeedsKey)
 responseTimeout :: HttpException
 responseTimeout = HttpExceptionRequest defaultRequest ResponseTimeout
 
--- | @needle `infixOf` haystack@ — explicit argument order so call sites read
--- the same way whether used as a predicate or as a property body.
 infixOf :: Text -> Text -> Bool
 infixOf = T.isInfixOf
 
--- | Advice that is only correct for a locally-running daemon.
 daemonAdvice :: [Text]
 daemonAdvice = ["ollama serve", "faster/local model", "local model"]
 

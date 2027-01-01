@@ -16,7 +16,6 @@ spec :: Spec
 spec = describe "Seal.Providers.Anthropic.OAuth" $ do
 
   describe "codeChallenge" $
-    -- RFC 7636 Appendix B known-answer vector.
     it "matches the RFC 7636 S256 vector" $
       codeChallenge "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
         `shouldBe` "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"

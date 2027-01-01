@@ -39,19 +39,11 @@ spec = describe "Seal.Skills.Builtins" $ do
       mapM_ (\s -> skillIdText (skId s) `shouldSatisfy` (not . T.null)) builtinSkills
 
   describe "the embedded copy is the file in the tree" $ do
-    -- file-embed bakes the bytes in at compile time. The skill sources are
-    -- listed in extra-source-files, which is what lets an edit reach the
-    -- binary: without it cabal answers "Up to date", never runs the compiler,
-    -- and qAddDependentFile (which the splices do call) never gets a chance.
-    -- Comparing against the file on disk turns a stale embed into a red test
-    -- instead of an old skill quietly shipped to every session.
     forM_ [("seal-usage", "config/skills/core/seal-usage.md"),
            ("codegraph", "config/skills/core/codegraph.md")] $ \(sid, path) ->
       it ("matches " <> path) $ withSystemTempDirectory "seal-skills" $ \_ -> do
         root <- SourceTree.sourceRootFor "Seal.Skills.Builtins"
         raw <- TIO.readFile (root </> path)
-        -- skBody is the body with the front matter stripped, so decode the
-        -- file the same way before comparing.
         let onDisk = fmap skBody (decodeSkill raw)
             embedded = [Just (skBody s) | s <- builtinSkills, bareSkillIdText (skId s) == sid]
         case (onDisk, embedded) of
@@ -121,8 +113,6 @@ spec = describe "Seal.Skills.Builtins" $ do
             Nothing -> expectationFailure "no seal-usage built-in template"
         Left _ -> expectationFailure "seal-usage is a valid skill id"
 
--- | A built-in by its bare id. The map is keyed by the group-qualified id
--- (@user/core/seal-usage@), which is what SKILL_LOAD and AGENT_START take.
 builtinByBareId :: T.Text -> Maybe Skill
 builtinByBareId bare =
   case [s | s <- builtinSkills, bareSkillIdText (skId s) == bare] of

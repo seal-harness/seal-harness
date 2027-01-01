@@ -44,16 +44,9 @@ import System.IO (withFile, IOMode (AppendMode), hPutStr)
 import Seal.Providers.Class (StopReason (..), ContentBlock (..))
 import Seal.Core.Types (OpName (..))
 
--- | Maximum number of auto-continuation retries when the provider returns
--- 'StopMaxTokens' with no tool calls (text was truncated mid-generation).
--- After this many retries the loop surfaces a user-visible truncation
--- notice and stops. Mirrors Hermes' @length_continue_retries < 3@ cap.
 maxLengthContinueRetries :: Int
 maxLengthContinueRetries = 3
 
--- | Append a single line to the session log. Best-effort: any IO error is
--- swallowed. The line is prefixed with an ISO-8601 timestamp and the given
--- level tag. A 'Nothing' path is a no-op (logging disabled).
 appendSessionLog :: Maybe FilePath -> Text -> Text -> IO ()
 appendSessionLog Nothing       _     _ = pure ()
 appendSessionLog (Just path) level msg = do
@@ -62,51 +55,38 @@ appendSessionLog (Just path) level msg = do
   withFile path AppendMode (`hPutStr` (line <> "\n"))
     `catch` \(_ :: SomeException) -> pure ()
 
--- | Format a log line: @\<ISO-8601 ts\> [LEVEL] message@
 formatLogLine :: UTCTime -> Text -> Text -> Text
 formatLogLine ts level msg =
   T.pack (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%S%3QZ" ts)
   <> " [" <> level <> "] " <> msg
 
--- | Log a turn start. @turnN@ is the 0-based remaining-turns counter from
--- 'runTurn' (the first turn is @aeMaxTurns@).
 logTurnStart :: Maybe FilePath -> Int -> IO ()
 logTurnStart mPath turnN =
   appendSessionLog mPath "TURN" ("start (turns remaining: " <> T.pack (show turnN) <> ")")
 
--- | Log a turn end with a duration in milliseconds.
 logTurnEnd :: Maybe FilePath -> Int -> Integer -> IO ()
 logTurnEnd mPath turnN ms =
   appendSessionLog mPath "TURN" ("end (turns remaining: " <> T.pack (show turnN)
     <> ", " <> T.pack (show ms) <> "ms)")
 
--- | Log a turn failure (caught exception). The message is the exception text.
 logTurnError :: Maybe FilePath -> Text -> IO ()
 logTurnError mPath err =
   appendSessionLog mPath "ERROR" ("turn failed: " <> err)
 
--- | Log a provider error (the 'Left' branch of 'providerComplete').
 logProviderError :: Maybe FilePath -> Text -> IO ()
 logProviderError mPath err =
   appendSessionLog mPath "ERROR" ("provider error: " <> err)
 
--- | Log the max-turns stop (the loop hit @aeMaxTurns@ without a final text
--- response).
 logMaxTurns :: Maybe FilePath -> IO ()
 logMaxTurns mPath =
   appendSessionLog mPath "WARN" "stopped: too many tool turns (hit aeMaxTurns)"
 
--- | Log a @StopMaxTokens@ truncation that triggered an auto-continuation
--- retry. @attempt@ is 1-based (1 = first retry requested). Mirrors Hermes'
--- @↻ Requesting continuation (N/3)@ log line.
 logTruncation :: Maybe FilePath -> Int -> IO ()
 logTruncation mPath attempt =
   appendSessionLog mPath "WARN"
     ("response truncated (StopMaxTokens) - requesting continuation ("
       <> T.pack (show attempt) <> "/" <> T.pack (show maxLengthContinueRetries) <> ")")
 
--- | Log a @StopMaxTokens@ truncation after all continuation retries are
--- exhausted. The loop surfaces a user-visible truncation notice and stops.
 logTruncationGiveUp :: Maybe FilePath -> IO ()
 logTruncationGiveUp mPath =
   appendSessionLog mPath "WARN"
@@ -114,11 +94,6 @@ logTruncationGiveUp mPath =
       <> T.pack (show maxLengthContinueRetries)
       <> " continuation attempts")
 
--- ── New logging for session-loop diagnostics ────────────────────────────
-
--- | Log a summary of the model response after aggregation. Records metadata
--- (stop reason, content block count, tool call count, text length) — NOT the
--- actual text content (which is in conversation.jsonl).
 logModelResponse :: Maybe FilePath -> StopReason -> [ContentBlock] -> IO ()
 logModelResponse mPath stopReason blocks =
   appendSessionLog mPath "DEBUG"
@@ -128,7 +103,6 @@ logModelResponse mPath stopReason blocks =
       <> " textLen=" <> T.pack (show (sum [ T.length t | CbText t <- blocks ]))
       <> " thinkingLen=" <> T.pack (show (sum [ T.length t | CbThinking t <- blocks ])))
 
--- | Log the result of the stream race (success, timeout, abort, or error).
 logStreamResult :: Maybe FilePath -> Either Text a -> IO ()
 logStreamResult mPath result =
   appendSessionLog mPath "DEBUG" $
@@ -139,8 +113,6 @@ logStreamResult mPath result =
         | "stream timed out" `T.isInfixOf` err -> "stream result: timeout"
         | otherwise -> "stream result: error (" <> err <> ")"
 
--- | Log a tool dispatch outcome. Records tool name, success/error, and
--- result size — NOT the actual result content.
 logToolDispatch :: Maybe FilePath -> OpName -> Bool -> Int -> IO ()
 logToolDispatch mPath (OpName name) isError resultSize =
   appendSessionLog mPath "DEBUG"
@@ -148,7 +120,6 @@ logToolDispatch mPath (OpName name) isError resultSize =
       <> " result=" <> (if isError then "error" else "ok")
       <> " parts=" <> T.pack (show resultSize))
 
--- | Log a degenerate response warning (no tool calls, no text, stop ≠ MaxTokens).
 logDegenerateResponse :: Maybe FilePath -> StopReason -> [ContentBlock] -> IO ()
 logDegenerateResponse mPath stopReason blocks =
   appendSessionLog mPath "WARN"
@@ -156,8 +127,6 @@ logDegenerateResponse mPath stopReason blocks =
       <> " blocks=" <> T.pack (show (length blocks))
       <> " — model returned no usable content (no tool calls, no text)")
 
--- | Log a retry attempt before it fires. Records attempt number, max,
--- reason, and backoff delay.
 logRetryAttempt :: Maybe FilePath -> Int -> Int -> Text -> Int -> IO ()
 logRetryAttempt mPath attempt maxRetries reason delayMs =
   appendSessionLog mPath "INFO"
@@ -165,7 +134,6 @@ logRetryAttempt mPath attempt maxRetries reason delayMs =
       <> ": reason=" <> reason
       <> " backoff=" <> T.pack (show delayMs) <> "ms")
 
--- | Log retry exhaustion after all attempts fail.
 logRetryExhausted :: Maybe FilePath -> Int -> Text -> IO ()
 logRetryExhausted mPath maxRetries reason =
   appendSessionLog mPath "ERROR"
@@ -173,7 +141,6 @@ logRetryExhausted mPath maxRetries reason =
       <> " attempts: " <> reason
       <> " — see seal.log for full diagnostic details")
 
--- | Render a 'StopReason' as short text for log lines.
 stopReasonText :: StopReason -> Text
 stopReasonText StopEnd        = "StopEnd"
 stopReasonText StopToolUse    = "StopToolUse"

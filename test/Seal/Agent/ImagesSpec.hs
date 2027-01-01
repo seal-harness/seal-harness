@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Loading attached images into a provider request ('Seal.Agent.Images').
 module Seal.Agent.ImagesSpec (spec) where
 
 import Data.ByteString (ByteString)
@@ -27,7 +26,6 @@ request :: AttachmentRef -> CompletionRequest
 request r = CompletionRequest (ModelId "m") Nothing
   [Message User [CbAttachment r noImageData, CbText "look"]] [] ToolAuto 16
 
--- | A loader that counts reads and serves 'imageBytes'.
 loader :: Bool -> IORef Int -> ImageLoader
 loader supported readCount = ImageLoader
   { _imageLoader_supported = pure supported

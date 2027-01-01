@@ -1,8 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | The @/provider@ command group: configure, list, test, and remove model
--- providers. Credentials live in the vault; this module never holds key bytes
--- beyond handing them to the vault or to 'mkApiKey'.
 module Seal.Command.Provider
   ( pingRequest
   , formatTestResult
@@ -48,13 +45,9 @@ import Seal.Security.Vault.Age (VaultError (..))
 import Seal.Session.Meta (SessionMeta (..))
 import Seal.Vault.Commands (VaultRuntime (..))
 
--- | The vault key under which Anthropic OAuth tokens are stored.
--- Kept local so this module needs no registry dep beyond the label vocabulary
--- it already imports.
 anthropicOAuthKey :: Text
 anthropicOAuthKey = "ANTHROPIC_OAUTH_TOKENS"
 
--- | A minimal completion used to prove a provider responds.
 pingRequest :: ModelId -> CompletionRequest
 pingRequest m = CompletionRequest
   { crModel      = m
@@ -65,7 +58,6 @@ pingRequest m = CompletionRequest
   , crMaxTokens  = 16
   }
 
--- | Render the outcome of @/provider test@ for a provider labelled @label@.
 formatTestResult :: Text -> Either Text CompletionResponse -> Text
 formatTestResult label = \case
   Left e  -> label <> " test FAILED: " <> e
@@ -74,23 +66,12 @@ formatTestResult label = \case
       <> T.pack (show (uOutput (rsUsage r))) <> " output tokens, stop="
       <> T.pack (show (rsStop r)) <> ")"
 
--- | Everything the @/provider@ handlers need: where config lives, the vault
--- (for credentials), and an HTTP manager (for the live @test@ round-trip).
--- The @prCallCounter@ is a process-lifetime monotonic counter shared across
--- every Ollama provider instance built by 'Seal.Providers.Registry.resolveProvider'.
--- Ollama tool-call responses carry no id, so Seal synthesizes @call_<i>@;
--- the counter must outlive any single 'Ollama' value (which is rebuilt each
--- turn) so ids stay unique across a whole session.
 data ProviderRuntime = ProviderRuntime
   { prConfigPath  :: FilePath
   , prVault       :: VaultRuntime
   , prManager     :: Manager
   , prCallCounter :: IORef Int
   , prOllamaReadiness :: Text -> IO OllamaReadiness
-    -- ^ The observed Ollama readiness for @\/provider list@, BY NAME. The TUI
-    -- runs in a separate process and cannot share the gateway's cache, so the
-    -- TUI builds its own inline probes here (design D6.3); tests substitute
-    -- @\_ -> pure RdPending@ so no spec touches the network or the real PATH.
   }
 
 providerCommandSpec :: ProviderRuntime -> CommandSpec
@@ -139,8 +120,6 @@ provArg = T.pack <$> strArgument
   <> help ("Provider id (one of: " <> T.unpack (T.intercalate ", " (map providerLabel knownProviders)) <> ")")
   )
 
--- Shared guards -------------------------------------------------------------
-
 withVaultHandle :: ProviderRuntime -> ChannelCaps -> (VaultHandle -> IO ()) -> IO ()
 withVaultHandle pr caps k = do
   mh <- readIORef (vrHandleRef (prVault pr))
@@ -155,12 +134,6 @@ unknownProviderMsg lbl =
   "unknown provider: " <> lbl <> " (known: "
     <> T.intercalate ", " (map providerLabel knownProviders) <> ")"
 
--- Subcommand handlers -------------------------------------------------------
-
--- | Seed the default provider (if unset) and, only if that provider's
--- section has no default model yet, seed its @[providers.<label>]@
--- @default_model@. Never touches the global @default_model@ key, so a
--- later @/model default@ isn't shadowed by a stale global value.
 seedProviderDefaults :: KnownProvider -> RuntimeConfig -> RuntimeConfig
 seedProviderDefaults kp fc0 =
   let fc1 = fc0 { rcDefaultProvider = rcDefaultProvider fc0 <|> Just (providerLabel kp) }
@@ -186,9 +159,6 @@ addCmd pr lbl = commandAction $ \caps ->
                 Left e   -> ccSend caps ("Stored the API key, but could not update config.toml: " <> e)
                 Right () -> ccSend caps ("Stored API key for " <> providerLabel kp <> ".")
 
--- | Ollama onboarding: prompt for the base URL (blank keeps the default),
--- persist it to config, then prompt for an optional API key (blank => local,
--- nothing stored). Seeds provider/model defaults like the generic path.
 addOllama :: ProviderRuntime -> ChannelCaps -> VaultHandle -> KnownProvider -> IO ()
 addOllama pr caps vh kp = do
   urlIn <- ccPrompt caps
@@ -213,12 +183,6 @@ addOllama pr caps vh kp = do
            Nothing -> fc'
            Just u  -> upsertProvider (providerLabel kp) (\p -> p { pcBaseUrl = Just u }) fc'
 
--- | Set the default provider for new sessions (writes @default_provider@).
--- Only a valid provider label is accepted; no credential or vault is required,
--- so a keyless local provider can be made the default before any key exists.
--- Unlike the @<|>@ seeding on @/provider add@, this reassigns an existing
--- default. The confirmation echoes the provider's resolved default model so it
--- is clear what new sessions will start with.
 defaultCmd :: ProviderRuntime -> Text -> CommandAction
 defaultCmd pr lbl = commandAction $ \caps ->
   withProvider caps lbl $ \kp -> do
@@ -267,14 +231,6 @@ listCmd pr = commandAction $ \caps ->
             (Left VaultLocked, _) -> "auth: (vault locked)"
             _                     -> "auth: none"
 
--- | The readiness segment for @\/provider list@: nothing for a non-Ollama
--- provider, and nothing when the text is empty (design D4: the segment is
--- omitted rather than printed as a stray separator).
---
--- The TUI runs in a /separate process/ and cannot share the gateway's cache, so
--- this reads the inline probe the TUI built for itself (design D6.3). That is
--- why the seam is a value on 'ProviderRuntime' rather than a gateway lookup —
--- and why the tests substitute 'RdPending' there, keeping the suite offline.
 providerReadinessSegment :: ProviderRuntime -> KnownProvider -> IO Text
 providerReadinessSegment pr kp
   | providerLabel kp /= "ollama" = pure ""
@@ -283,9 +239,6 @@ providerReadinessSegment pr kp
       let txt = readinessText st
       pure (if T.null txt then "" else " — " <> txt)
 
--- | OAuth login flow. Anthropic-only for this milestone. Prints the authorize
--- URL, best-effort opens the browser, reads the pasted CODE#STATE, exchanges
--- it for tokens, and stores them in the vault. Tokens are never echoed.
 loginCmd :: ProviderRuntime -> Text -> CommandAction
 loginCmd pr lbl = commandAction $ \caps ->
   withProvider caps lbl $ \kp ->
@@ -313,7 +266,6 @@ loginCmd pr lbl = commandAction $ \caps ->
                   Left e   -> ccSend caps ("Logged in, but could not update config.toml: " <> e)
                   Right () -> ccSend caps ("Logged in to " <> providerLabel kp <> " via OAuth.")
 
--- | Best-effort browser open; failure is silently ignored (headless-friendly).
 openBrowser :: Text -> IO ()
 openBrowser url = do
   let opener = if os == "darwin" then "open" else "xdg-open"
@@ -352,7 +304,6 @@ removeCmd pr lbl = commandAction $ \caps ->
             Left e   -> ccSend caps ("Removed the credentials, but could not update config.toml: " <> e)
             Right () -> ccSend caps ("Removed credentials for " <> providerLabel kp <> ".")
   where
-    -- | Delete a key; a missing key is not an error.
     deleteIfPresent vh k = do
       res <- vhDelete vh k
       pure $ case res of
@@ -366,11 +317,6 @@ removeCmd pr lbl = commandAction $ \caps ->
 modelText :: ModelId -> Text
 modelText (ModelId t) = t
 
--- | Resolve the active session's provider from the vault, or explain why
--- not. Key bytes never surface: 'resolveProvider' returns an opaque
--- 'SomeProvider'. Reads the session's 'smProvider'/'smModel'; the base URL is
--- resolved per-provider inside 'resolveProvider' from the runtime config (each
--- provider reads its OWN @[providers.&lt;label&gt;]@ section).
 resolveSessionProvider
   :: ProviderRuntime -> SessionMeta -> IO (Either Text (SomeProvider, ModelId))
 resolveSessionProvider pr meta = do
@@ -384,8 +330,6 @@ resolveSessionProvider pr meta = do
       mh <- readIORef (vrHandleRef (prVault pr))
       fmap (fmap (, model)) (resolveProviderByName mh (prManager pr) cfg name model (prCallCounter pr))
 
--- | Resolve a provider+model from explicit labels (for AGENT_START, which
--- builds a fresh AgentEnv from a def rather than the active session).
 resolveDefProvider
   :: ProviderRuntime -> Text -> ModelId -> IO (Either Text (SomeProvider, ModelId))
 resolveDefProvider pr name model = do

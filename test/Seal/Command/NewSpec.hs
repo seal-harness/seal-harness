@@ -37,7 +37,6 @@ mkSid t = case mkSessionId t of
   Right s -> s
   Left _  -> error ("invalid session id: " <> show t)
 
--- | A stub repo for testing.
 mkTestRepo :: Text -> Text -> SourceRepo
 mkTestRepo rid url = SourceRepo
   { srId = case mkRepoId rid of Right r -> r; Left e -> error (T.unpack e)
@@ -48,16 +47,12 @@ mkTestRepo rid url = SourceRepo
   , srKeyfilePath = Nothing
   }
 
--- | A stub RepoRegistryHandle that returns a fixed list of repos.
 stubRepoReg :: [SourceRepo] -> RepoRegistryHandle
 stubRepoReg repos = RepoRegistryHandle
   { rrhList = pure (Right repos)
   , rrhMutate = \_ -> pure (Right ())
   }
 
--- | A stub NewDeps. ndInsertTab returns a canned old sid; the disk-touching
--- mint + the actual tab insert are exercised at the CLI/integration level,
--- not here.
 stubDeps :: NewDeps
 stubDeps =
   NewDeps
@@ -72,18 +67,6 @@ stubDeps =
     , ndMachines = error "ndMachines: unused by parse/render tests"
     }
 
--- | A throwaway 'SealPaths' under the system temp dir. The @\/new@ happy path
--- persists the freshly-minted session's @session.json@ (via 'newSession'), so
--- the end-to-end tests need a real, writable state tree.
---
--- The directory must be unique *per call across processes*, not merely per
--- call within one process. A process-local counter (which this used to be)
--- restarts at zero in every run, so a second run in the same @TMPDIR@ reused
--- the previous run's directory — and because nothing deleted it, the leftover
--- @state/sessions@ entries made 'listSessions' report another run's sessions.
--- 'withSystemTempDirectory' picks a fresh random name itself and removes the
--- tree afterwards, so neither a stale run nor a concurrent suite process can
--- be seen by these assertions.
 withTempSealPaths :: (SealPaths -> IO a) -> IO a
 withTempSealPaths body = withSystemTempDirectory "seal-new-spec" $ \root ->
   body SealPaths
@@ -94,12 +77,9 @@ withTempSealPaths body = withSystemTempDirectory "seal-new-spec" $ \root ->
     , spCache  = root </> "cache"
     }
 
--- | A 'ChannelCaps' fixture that records every 'ccSend' line.
 recordingCaps :: IORef [Text] -> ChannelCaps
 recordingCaps ref = def { ccSend = \t -> modifyIORef' ref (t :) }
 
--- | 'stubDeps' wired for a real run: a temp state dir, a canned pre-swap
--- session, and an optional recording repo-setup seam.
 seamDeps
   :: SealPaths
   -> SessionMeta
@@ -111,7 +91,6 @@ seamDeps paths oldMeta mSeam = stubDeps
   , ndSetupRepo = mSeam
   }
 
--- | Parse argv against the @\/new@ spec and run the resulting action.
 runNewAction :: NewDeps -> ChannelCaps -> [String] -> IO ()
 runNewAction deps caps argv =
   case execParserPure defaultPrefs (csParserInfo (newCommandSpec deps)) argv of
@@ -149,8 +128,6 @@ spec = describe "Seal.Command.New" $ do
       T.unpack line `shouldContain` "prior session 20260701-000000-000"
       T.unpack line `shouldContain` "/session list"
 
-  -- The shared renderer lives in 'seal-gateway-types' so the gateway-API chat
-  -- channels (which cannot import this module) emit byte-identical text.
   describe "Seal.Gateway.Types.NewArgs.renderNewSessionConfirmation" $ do
     let golden =
           "new session 20260719-120000-001 (anthropic/claude-sonnet-4-20250514) — prior session 20260701-000000-000 kept in /session list"
@@ -226,13 +203,6 @@ spec = describe "Seal.Command.New" $ do
     it "parses --machine machine" $
       parseNewArgs "--machine builder" `shouldBe` emptyNewArgs { naMachine = Just "builder" }
 
-  -- ── WU-10: /new -x — the machine override.
-  --
-  -- Two failure modes matter and neither is a crash: an unknown name must fail
-  -- AT /new TIME with the valid choices (not mint a session that cannot run
-  -- anything), and a session started without -x must record NOTHING so the
-  -- configured default keeps deciding — which is what makes an operator's later
-  -- change of `default` move sessions that never pinned one.
   describe "WU-10 /new -x machine override" $ do
 
     it "-x <selectable> persists that machine into session.json" $
@@ -241,9 +211,6 @@ spec = describe "Seal.Command.New" $ do
         let deps = (seamDeps paths newMeta Nothing)
               { ndMachines = pure (Right twoMachineRegistry) }
         runNewAction deps (recordingCaps sentRef) ["-x", "alpha"]
-        -- The id is minted from the clock, so read whatever landed rather
-        -- than guessing: the assertion is about the RECORDED machine, not
-        -- the id.
         metas <- listSessions paths
         map smMachine metas `shouldBe` [Just (machineName "alpha")]
 
@@ -257,14 +224,9 @@ spec = describe "Seal.Command.New" $ do
         sent `shouldSatisfy` any (\t ->
           "unknown execution machine \"nope\"" `T.isInfixOf` t
             && "alpha" `T.isInfixOf` t)
-        -- Nothing minted: no confirmation line, and no session.json.
         sent `shouldNotSatisfy` any (T.isPrefixOf "new session ")
 
     it "-x local fails when allow_localhost is false" $
-      -- `local` is absent from regMachines in that state, so the same check
-      -- refuses it. Asserted separately because `local` is not constructible
-      -- via mkMachineName — it needs its own branch in the resolver, and
-      -- that branch is easy to get wrong.
       withTempSealPaths $ \paths -> do
         sentRef <- newIORef ([] :: [Text])
         let deps = (seamDeps paths newMeta Nothing)
@@ -372,9 +334,6 @@ spec = describe "Seal.Command.New" $ do
           help = renderHelpIndex reg
       T.unpack help `shouldContain` "/new"
 
-  -- WU-4: @-b\/--branch@ must reach the repo-setup seam (@ndSetupRepo@), and
-  -- @-b@ without @-r@ must perform no repo setup at all — the parsed flag
-  -- alone never triggers a clone.
   describe "/new -b reaches the repo-setup seam" $ do
     let recordingSeam ref _sid url mBranch = do
           modifyIORef' ref ((url, mBranch) :)
@@ -418,8 +377,6 @@ showPO (ParseHelp Nothing) = "ParseHelp nothing"
 showPO (ParseHelp (Just _)) = "ParseHelp just"
 showPO (ParseFailure _)   = "ParseFailure"
 
--- | Two selectable machines plus the implicit `local` — the shape an install
--- with @allow_localhost = true@ resolves to.
 twoMachineRegistry :: MachineRegistry
 twoMachineRegistry = MachineRegistry
   { regMachines = Map.fromList
@@ -429,7 +386,6 @@ twoMachineRegistry = MachineRegistry
   , regWarnings = []
   }
 
--- | The same machines with @allow_localhost = false@: no `local` entry.
 noLocalRegistry :: MachineRegistry
 noLocalRegistry = twoMachineRegistry
   { regMachines = Map.fromList [ (machineName "alpha", MtLocal) ] }

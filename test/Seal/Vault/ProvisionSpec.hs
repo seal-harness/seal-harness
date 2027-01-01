@@ -1,12 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | WU1 RED tests (plan rev 3, tests 1–22): the provisioning core.
---
--- Tests 1–6 pin 'mkVaultIdentityPath' (the module lives in
--- "Seal.Vault.IdentityPath" so the graph stays acyclic), test 7 pins
--- 'mkAgeRecipient', tests 8–9 pin the JSON 'VaultSpec' parser, and 10–22 pin
--- 'provisionVault' — in particular its ORDER (nothing is written before the
--- round-trip passes, the vault file is never created when the config write
--- fails) and its no-leak renderer.
 module Seal.Vault.ProvisionSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -49,12 +41,6 @@ import Seal.Vault.Provision
   , parseVaultSpec, provisionExistingKey, provisionVault, renderProvisionError
   , startOverVault )
 
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
-
--- A well-formed x25519-shaped recipient. It has no valid bech32 checksum, but
--- 'mkAgeRecipient' only checks shape; the round-trip is what checks the rest.
 testRecipient :: Text
 testRecipient = "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqysq0"
 
@@ -65,7 +51,6 @@ testKey = ResolvedKey
   , rkKeyType   = "x25519"
   }
 
--- | Build an isolated seal home under a temp directory.
 withInstall :: (SealPaths -> FilePath -> IO a) -> IO a
 withInstall k = withSystemTempDirectory "seal-provision" $ \dir -> do
   let paths = SealPaths
@@ -80,7 +65,6 @@ withInstall k = withSystemTempDirectory "seal-provision" $ \dir -> do
   createDirectoryIfMissing True (dir </> "config" </> "vault")
   k paths (securityFilePath paths)
 
--- | A keygen that fails the test if it is ever invoked.
 forbiddenKeygen :: SetupKeygen
 forbiddenKeygen = SetupKeygen
   { skLocal = error "skLocal must not be called"
@@ -95,15 +79,12 @@ fixedKeygen rk = SetupKeygen
   , skUser  = \_ _ -> Right rk
   }
 
--- | The mock encryptor as the setup seam: always builds, always round-trips.
 mockEncryptorDeps :: SetupEncryptor
 mockEncryptorDeps = SetupEncryptor
   { seMk     = \_ _ -> pure (Right mkMockEncryptor)
   , seVerify = \_ -> pure (Right ())
   }
 
--- | A config writer that fails the test if it is ever invoked (the resume
--- carve-out must skip the CAS write entirely).
 forbiddenWriter
   :: (SecurityConfig -> Either ProvisionError a)
   -> IO (Either Text (Either ProvisionError a))
@@ -120,15 +101,9 @@ depsFor keygen encryptor lockPath = ProvisionDeps
   , pdMoveAside = \_ -> pure (Left "pdMoveAside must not be called")
   }
 
--- | The deps the happy path uses, with the config write pointed at the real
--- narrow writer (so test 10 can assert what actually lands on disk).
 happyDeps :: FilePath -> FilePath -> ProvisionDeps
 happyDeps secPath lockPath = (depsFor (fixedKeygen testKey) mockEncryptorDeps lockPath)
   { pdWriteConfig = updateVaultKeySection secPath }
-
--- ---------------------------------------------------------------------------
--- Spec
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = describe "Seal.Vault.Provision" $ do
@@ -149,7 +124,6 @@ spec = describe "Seal.Vault.Provision" $ do
         result `shouldSatisfy` isLeft
 
     it "mkVaultIdentityPath rejects a leading-dash path" $ do
-      -- Option injection: age would read this as a flag.
       result <- mkVaultIdentityPath "-/tmp/identity.txt"
       result `shouldSatisfy` isLeft
 
@@ -163,8 +137,6 @@ spec = describe "Seal.Vault.Provision" $ do
 
     prop "mkVaultIdentityPath is total" $
       \(s :: String) -> ioProperty $ do
-        -- Never throws, whatever the string; and a Right is always a path to
-        -- an existing file.
         result <- mkVaultIdentityPath s
         case result of
           Left _   -> pure True
@@ -173,7 +145,6 @@ spec = describe "Seal.Vault.Provision" $ do
   describe "mkAgeRecipient" $ do
 
     it "mkAgeRecipient rejects malformed recipients" $ do
-      -- empty, uppercase, bad charset, leading '-', whitespace, over-length
       mkAgeRecipient "" `shouldSatisfy` isLeft
       mkAgeRecipient "AGE1QQQQ" `shouldSatisfy` isLeft
       mkAgeRecipient "age1UPPER" `shouldSatisfy` isLeft
@@ -231,7 +202,6 @@ spec = describe "Seal.Vault.Provision" $ do
 
     it "provisionVault writes exactly the three vault fields, the vault file, and the handle" $
       withInstall $ \paths secPath -> do
-        -- Seed unrelated fields so the "only the three" claim has teeth.
         saveSecurityConfig secPath
           (defaultSecurityConfig { scVaultUnlock = Just "startup" })
           PreserveCredentials `shouldReturn` Right ()
@@ -245,7 +215,6 @@ spec = describe "Seal.Vault.Provision" $ do
             scVaultRecipient sc `shouldBe` Just testRecipient
             scVaultIdentity  sc `shouldBe` Just (rkIdentity testKey)
             scVaultKeyType   sc `shouldBe` Just "x25519"
-            -- Exactly the vault-key triple: nothing else moved.
             scVaultPath     sc `shouldBe` Nothing
             scVaultUnlock   sc `shouldBe` Just "startup"
             scAccessControl sc `shouldBe` Nothing
@@ -263,7 +232,6 @@ spec = describe "Seal.Vault.Provision" $ do
         let deps = depsFor forbiddenKeygen mockEncryptorDeps (secPath <> ".lock")
         outcome <- provisionVault paths ref deps VaultSpecLocal
         outcome `shouldBe` Left ProvisionAlreadyExists
-        -- ...and it left the recorded key alone.
         fmap scVaultRecipient <$> loadSecurityConfig secPath
           `shouldReturn` Right (Just testRecipient)
 
@@ -355,8 +323,6 @@ spec = describe "Seal.Vault.Provision" $ do
     it "provisionVault keeps an old lock whose holder is still running" $
       withInstall $ \paths secPath -> do
         let lockPath = secPath <> ".lock"
-        -- A setup in this process holds the lock and has waited past the
-        -- stale window (a key touch can take a minute).
         pid <- getProcessID
         writeFile lockPath (show pid)
         setFileMode lockPath 0o600
@@ -375,21 +341,17 @@ spec = describe "Seal.Vault.Provision" $ do
         BS.writeFile lockPath ""
         setFileMode lockPath 0o600
         now <- getPOSIXTime
-        -- 60 s in the past: past the 30 s stale window.
         let stale = fromIntegral (round (now - 60) :: Integer) :: EpochTime
         setFileTimes lockPath stale stale
         ref <- newIORef Nothing
         outcome <- provisionVault paths ref (happyDeps secPath lockPath) VaultSpecLocal
         outcome `shouldSatisfy` either (const False) (const True)
-        -- The lock is released on the way out.
         lockExists <- doesFileExist lockPath
         lockExists `shouldBe` False
 
     it "provisionVault refuses to report success when the vault is unreadable" $
       withInstall $ \paths secPath -> do
         ref <- newIORef Nothing
-        -- Encrypt succeeds (so vhInit writes a file) but decrypt always fails,
-        -- while the round-trip seam is stubbed out: only step 7 can catch it.
         let badEncryptor = VaultEncryptor
               { veEncrypt = \_ -> pure (Right "ciphertext")
               , veDecrypt = \_ -> pure (Left (VaultBackendError "cannot decrypt"))
@@ -416,7 +378,6 @@ spec = describe "Seal.Vault.Provision" $ do
           (provisionVault paths ref deps VaultSpecLocal)
         let successes = length (filter (either (const False) (const True)) [a, b])
         successes `shouldBe` 1
-        -- One key, one vault: the config records a single recipient.
         fmap scVaultRecipient <$> loadSecurityConfig secPath
           `shouldReturn` Right (Just testRecipient)
 
@@ -452,8 +413,6 @@ spec = describe "Seal.Vault.Provision" $ do
           t `shouldNotSatisfy` T.isInfixOf (T.pack vaultPath)
           t `shouldNotSatisfy` T.isInfixOf "age1"
           t `shouldSatisfy` (not . T.null)) allText
-      -- The one permitted exception: the NeedsTTY hint is a runnable command
-      -- with a TILDE path and the chosen policies, and nothing else.
       let (reason, mHint) = renderProvisionError
             (ProvisionNeedsTty "age-plugin-yubikey --generate --touch-policy always --pin-policy once > ~/.seal/keys/default.yubikey.txt")
       reason `shouldSatisfy` (not . T.null)
@@ -461,10 +420,6 @@ spec = describe "Seal.Vault.Provision" $ do
       mHint `shouldSatisfy` maybe False (T.isInfixOf "--touch-policy always")
       mHint `shouldSatisfy` maybe False (T.isInfixOf "--pin-policy once")
 
-    -- Recovery from a vault Seal cannot open (issue #431 and the reported
-    -- dead end). The mock encryptor is stateless, so a "wrong key" is modelled
-    -- by an encryptor that refuses to decrypt; the call counter separates the
-    -- probe of the recorded key from the supplied one.
     it "recovery: a supplied key that opens the vault replaces an unusable recorded key" $
       withInstall $ \paths secPath -> do
         let vaultPath = vaultFilePath paths

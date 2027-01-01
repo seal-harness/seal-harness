@@ -1,8 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
--- | Rendering per-message origin into the text the model reads. The stored
--- transcript keeps the clean text plus the structured origin; only the
--- provider request carries the rendered tag.
 module Seal.Transcript.OriginSpec (spec) where
 
 import Data.Text (Text)
@@ -20,8 +17,6 @@ import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), mkUploadName)
 import Seal.TestHelpers.Arbitrary ()
 import Seal.Transcript.Origin
 
--- | A Telegram 'MessageSource', as the gateway mints one from transport
--- metadata (server-derived conversation id + optional authenticated sender).
 telegramSource :: Maybe Text -> MessageSource
 telegramSource mUid =
   case mkConversationId "tg:12345" of
@@ -32,12 +27,9 @@ telegramSource mUid =
         Left e   -> error ("test: bad message source: " <> show e)
         Right ms -> ms
 
--- | The text blocks of a message, in order.
 texts :: Message -> [Text]
 texts m = [t | CbText t <- msgContent m]
 
--- | Drop every origin, for the "unchanged when there is nothing to render"
--- property.
 stripOrigins :: [Message] -> [Message]
 stripOrigins = map (\m -> m { msgOrigin = Nothing })
 

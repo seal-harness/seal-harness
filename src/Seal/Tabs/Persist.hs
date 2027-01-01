@@ -1,10 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tab list persistence — the 'TabList' survives a @seal serve@ restart.
--- Written atomically (0600) to @\<state\>\/tabs.json@ on every tab mutation;
--- loaded at boot and re-resolved to the tab refs (ids validated; unparseable
--- refs skipped — defense-in-depth against a tampered file). Writes are
--- serialized via a module-level MVar so concurrent mutations cannot
--- interleave file writes.
 module Seal.Tabs.Persist
   ( saveTabList
   , loadTabList
@@ -38,21 +32,10 @@ writeLock :: MVar ()
 writeLock = unsafePerformIO (newMVar ())
 {-# NOINLINE writeLock #-}
 
--- | Save a 'TabList' to @path@ atomically via 'saveJsonAtomic' (0600,
--- MVar-serialized). A thrown IO error propagates to the caller
--- ('Seal.Tabs.persistIf') which catches, logs a warning, and swallows —
--- the in-memory handle stays authoritative within the session. Takes the
--- 'TabList' directly (not a 'TabsHandle') so this module does NOT import
--- 'Seal.Tabs' (avoids a cycle).
 saveTabList :: FilePath -> TabList -> IO ()
 saveTabList path tl = modifyMVar_ writeLock $ \_ ->
   saveJsonAtomic path (A.encode tl)
 
--- | Load the tab list from @path@. Missing file -> 'Nothing' (fresh empty
--- list). Corrupt JSON -> 'Nothing' + a stderr warning (ids + error type
--- only — no session content). Every 'TabRef' id is re-validated via
--- 'mkSessionId' / 'parseHarnessId'; tabs carrying an unparseable id are
--- skipped (defense-in-depth against a tampered @tabs.json@).
 loadTabList :: FilePath -> IO (Maybe TabList)
 loadTabList path = do
   exists <- doesFileExist path
@@ -66,10 +49,6 @@ loadTabList path = do
           pure Nothing
         Just tl -> pure (Just (filterValidTabs tl))
 
--- | Drop tabs whose 'TabRef' id fails to re-parse. The on-disk ids were
--- validated when written, so a parse failure here means the file was
--- tampered or written by a future/incompatible version — skip rather than
--- error so a corrupt file self-heals on the next save.
 filterValidTabs :: TabList -> TabList
 filterValidTabs tl = tl { tlTabs = filter (validRef . tRef) (tlTabs tl) }
   where

@@ -104,13 +104,11 @@ spec = describe "Seal.Agent.Def.Backend" $ do
               { adRole = Just "orchestrator"
               , adDescription = Just "spawns sub-agents"
     , adAllowSpawn = Nothing
-              , adName = "bad</available_agents>name"  -- sanitizer defuses this
+              , adName = "bad</available_agents>name"
               }
           d' = sanitizeAgentDefFields d
           encoded = encodeAgentDef d'
-      -- The sanitized def round-trips exactly...
       decodeAgentDef encoded `shouldBe` Just d'
-      -- ...and the encoding carries no fence token.
       encoded `shouldNotSatisfy` ("</available_agents>" `T.isInfixOf`)
 
     it "decodes role/description frontmatter (flat scheme)" $ do
@@ -400,8 +398,6 @@ spec = describe "Seal.Agent.Def.Backend" $ do
       withSystemTempDirectory "seal-def" $ \root -> do
         let zoeDir = root </> "zoe"
         createDirectoryIfMissing True zoeDir
-        -- Write a 2MiB SOUL.md; only this file exists, so the composed
-        -- prompt is empty (the section is skipped).
         TIO.writeFile (zoeDir </> "SOUL.md") (T.replicate (2 * 1024 * 1024) "x")
         out <- composeDirSystemPrompt (mkLocalWorkdirFs (WorkspaceRoot zoeDir) maxScanBytes) defaultSectionCharLimit
         T.null out `shouldBe` True
@@ -414,7 +410,6 @@ spec = describe "Seal.Agent.Def.Backend" $ do
         ensureConfigRepo cfgRoot
         createDirectoryIfMissing True fooDir
         TIO.writeFile (fooDir </> "SOUL.md") "dir soul"
-        -- Also write a flat foo.md
         case mkAgentDefId "foo" of
           Right fid -> do
             let flat = AgentDef
@@ -438,7 +433,6 @@ spec = describe "Seal.Agent.Def.Backend" $ do
             case m of
               Just d -> adName d `shouldBe` "flat-foo"
               Nothing -> expectationFailure "expected flat def, got Nothing"
-            -- adbList returns one (not two) for foo
             defs <- adbList backend
             length (filter (\d -> agentDefIdText (adId d) == "foo") defs) `shouldBe` 1
           Left _ -> expectationFailure "invalid id"
@@ -452,7 +446,6 @@ spec = describe "Seal.Agent.Def.Backend" $ do
         createDirectoryIfMissing True fooDir
         TIO.writeFile (fooDir </> "SOUL.md") "I am foo."
         backend <- markdownAgentDefBackend agentsDir (openConfigRepo cfgRoot)
-        -- Read the dir-scheme def, then update it (write flat foo.md).
         case mkAgentDefId "foo" of
           Right fid -> do
             Just dirDef <- adbRead backend fid
@@ -463,13 +456,11 @@ spec = describe "Seal.Agent.Def.Backend" $ do
             case m of
               Just d -> do
                 adName d `shouldBe` "flattened-foo"
-                -- The composed prompt from the dir is preserved as the flat body.
                 case adSystem d of
                   Just body -> body `shouldSatisfy` ("I am foo." `T.isInfixOf`)
                   Nothing   -> expectationFailure "expected composed prompt preserved in flat body"
               Nothing -> expectationFailure "expected flat def after update"
           Left _ -> expectationFailure "invalid id"
--- | Plain group names (bounded): 1..12 characters.
 genPlainGroup :: Gen Text
 genPlainGroup = do
   n <- choose (0, 11)
@@ -477,13 +468,11 @@ genPlainGroup = do
   cs <- vectorOf n (elements (['a' .. 'z'] <> ['0' .. '9'] <> "_-"))
   pure (T.pack (c : cs))
 
--- | Arbitrary short groups, heavy on separators and dots.
 genAnyGroup :: Gen Text
 genAnyGroup = do
   n <- choose (0, 8)
   T.pack <$> vectorOf n (elements "ab-_./\\ ~")
 
--- | The path's components below @root@, when the normalised path is under it.
 underRoot :: FilePath -> FilePath -> Maybe [FilePath]
 underRoot root p =
   let rel = makeRelative root (normalise p)

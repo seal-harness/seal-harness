@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Rendering: profile rows in, the text report or the CSV out. Pure — the
--- same rows always render to the same bytes (design §7).
---
--- The two output shapes live in one module because they must agree on three
--- things: the category literals, the blank-vs-unknown convention, and the
--- reported-span denominator. Keeping them together makes divergence a
--- compile-time concern rather than a testing-time one.
 module Seal.Analyze.Render
   ( ReportInput (..)
   , SourceSummary (..)
@@ -38,7 +31,6 @@ import Seal.Analyze.Types
   ( Category (..), ProfileRow (..), blockTagText, categoryText
   , csvNeutralise, messageRoleText, renderDuration )
 
--- | Per-source figures for the header.
 data SourceSummary = SourceSummary
   { ssPath       :: !Text
   , ssSessionId  :: !(Maybe Text)
@@ -55,8 +47,6 @@ data SourceSummary = SourceSummary
   , ssSubAgents  :: !Int
   } deriving stock (Eq, Show)
 
--- | The data-quality counters (design §5.1 §8). Two are flags rather than
--- counts, and either keeps the block from collapsing.
 data Quality = Quality
   { qUnattributed     :: !Int
   , qBadLines         :: !Int
@@ -66,8 +56,8 @@ data Quality = Quality
   , qHadSession       :: !Bool
   , qProgramParseFail :: !Int
   , qMachineRejected  :: !Int
-  , qConvAbsent       :: !Int   -- ^ session directories with no conversation.jsonl
-  , qNoReplay         :: !Int   -- ^ requests that could not be replayed (absent/unknown envelope)
+  , qConvAbsent       :: !Int
+  , qNoReplay         :: !Int
   } deriving stock (Eq, Show)
 
 emptyQuality :: Quality
@@ -84,27 +74,17 @@ emptyQuality = Quality
   , qNoReplay = 0
   }
 
--- | Everything the report needs.
 data ReportInput = ReportInput
   { riSources :: ![SourceSummary]
   , riRows    :: ![ProfileRow]
   , riQuality :: !Quality
   , riTop     :: !Int
-  -- | The per-source context results (design §5.1): the three new sections
-  -- render from these. Empty when no conversation.jsonl was available.
   , riContexts :: ![(Text, ContextResult)]
   } deriving stock (Eq, Show)
 
--- | The denominator: the sum, over **non-sub-agent** sources, of each source's
--- span. This is exactly what the CSV's @duration_ms@ column totals after
--- filtering @parent_session_id = ""@, which is what makes constraint 5 and
--- Done-when 2 mechanically checkable.
 reportedSpanMs :: ReportInput -> Int
 reportedSpanMs ri = sum [ ssSpanMs s | s <- riSources ri, isNothing (ssParent s) ]
 
--- | Wall clock covered: @max end - min start@ across **all** sources, children
--- included. Answers "how long was this sitting on my machine", which is a
--- different question from the reported span, and it is never a denominator.
 wallCoveredMs :: ReportInput -> Int
 wallCoveredMs ri = case riRows ri of
   [] -> 0
@@ -114,16 +94,12 @@ wallCoveredMs ri = case riRows ri of
             hi     = maximum ends
         in max 0 (round (realToFrac (diffUTCTime hi lo) * 1000 :: Double))
 
--- | Rows from non-sub-agent sources: what the totals and the §2–§6 tables
--- cover. A child's rows are in the CSV (marked) but never in these totals,
--- which is operator decision 2.
 parentRows :: ReportInput -> [ProfileRow]
 parentRows ri = [ r | r <- riRows ri, isNothing (prParent r) ]
 
 subAgentRows :: ReportInput -> [ProfileRow]
 subAgentRows ri = [ r | r <- riRows ri, isJust (prParent r) ]
 
--- | A percentage of the reported span, or an em dash when it is zero.
 pctText :: Int -> Int -> Text
 pctText total denominator
   | denominator <= 0 = "\8212"
@@ -132,11 +108,6 @@ pctText total denominator
                 (100 * fromIntegral total / fromIntegral denominator :: Double) "")
         <> "%"
 
--- | Nearest-rank percentile: the @k@th percentile is the value at rank
--- @ceil(k/100 * n)@ in the sorted list. Nearest-rank is chosen deliberately —
--- the result is always a duration that actually occurred, which is what an
--- operator comparing against a build log wants. Interpolation would invent a
--- number nothing ever took.
 percentile :: Int -> [Int] -> Int
 percentile _ [] = 0
 percentile k xs =
@@ -146,7 +117,6 @@ percentile k xs =
       idx  = min (n - 1) (rank - 1)
   in s !! idx
 
--- | Render the whole text report.
 renderReport :: ReportInput -> Text
 renderReport ri = T.unlines $
      concat [ headerSection ri
@@ -158,8 +128,6 @@ renderReport ri = T.unlines $
             , subAgentSection ri ]
   <> concatMap (contextSections ri) (riContexts ri)
   <> qualitySection ri
-
--- ── §1 header ───────────────────────────────────────────────────────────
 
 headerSection :: ReportInput -> [Text]
 headerSection ri =
@@ -190,11 +158,6 @@ headerSection ri =
       , "span=" <> renderDuration (ssSpanMs s)
       ]
 
--- ── §2 where the time went ──────────────────────────────────────────────
-
--- | §2 overrides the "omit an empty section" rule: five lines always print.
--- "Where the time went" is the question the report exists to answer, and
--- silently omitting it would read as a bug.
 categorySection :: ReportInput -> [Text]
 categorySection ri =
   [ "where the time went"
@@ -211,8 +174,6 @@ categorySection ri =
       in pad 14 (categoryText c) <> pad 12 (renderDuration t)
            <> pctText t denominator
 
--- ── §3 by opcode ────────────────────────────────────────────────────────
-
 opcodeSection :: ReportInput -> [Text]
 opcodeSection ri =
   if null groups then [] else
@@ -222,8 +183,6 @@ opcodeSection ri =
     <> map statLine groups <> [ "" ]
   where
     groups = groupDurations prOpcode [ r | r <- parentRows ri, prCategory r == CatTool ]
-
--- ── §4 by program ───────────────────────────────────────────────────────
 
 programSection :: ReportInput -> [Text]
 programSection ri =
@@ -235,11 +194,8 @@ programSection ri =
   where
     execRows = [ r | r <- parentRows ri, prCategory r == CatTool ]
     groups = groupDurations (Just . fromMaybe "(not exec)" . prProgram) execRows
-    -- `(not exec)` last regardless of size, so it never buries a real program.
     ordered = sortOn (\(k, _) -> (k == "(not exec)", negate (totalOf k))) groups
     totalOf k = maybe 0 sum (lookup k groups)
-
--- ── §5 slowest events ───────────────────────────────────────────────────
 
 slowestSection :: ReportInput -> [Text]
 slowestSection ri
@@ -260,8 +216,6 @@ slowestSection ri
           <> pad 12 (renderDuration (prDurationMs r))
           <> "\8594 " <> isoTime (prStart r)
 
--- ── §6 by repo ──────────────────────────────────────────────────────────
-
 repoSection :: ReportInput -> [Text]
 repoSection ri
   | length distinct <= 1 = []
@@ -274,8 +228,6 @@ repoSection ri
     rows = parentRows ri
     distinct = distinctOfSorted [ fromMaybe "" (prRepo r) | r <- rows, isJust (prRepo r) ]
     totalFor rp = sum [ prDurationMs r | r <- rows, prRepo r == Just rp ]
-
--- ── §7 by sub-agent ─────────────────────────────────────────────────────
 
 subAgentSection :: ReportInput -> [Text]
 subAgentSection ri
@@ -291,18 +243,12 @@ subAgentSection ri
     distinct = distinctOfSorted [ fromMaybe "" (prParent r) | r <- subs ]
     totalFor sid = sum [ prDurationMs r | r <- subs, prParent r == Just sid ]
 
--- ── §9 Context ──────────────────────────────────────────────────────────
-
--- | The three new sections for one source (design §5.1 §9-§11): context,
--- truncation, loop health. Each heading repeats the source id.
 contextSections :: ReportInput -> (Text, ContextResult) -> [Text]
 contextSections ri (sourceId, ctx) =
      contextSection ri sourceId ctx
   <> truncationSection ri sourceId ctx
   <> loopHealthSection ri sourceId (ctxLoopHealth ctx)
 
--- | §9 Context — the block-kind table, the growth curve, the largest
--- messages, and the calibration.
 contextSection :: ReportInput -> Text -> ContextResult -> [Text]
 contextSection ri sourceId ctx =
   kindLines
@@ -328,9 +274,6 @@ contextSection ri sourceId ctx =
          , "  share = est tokens \247 total;  \8212 = no byte span (system, tool definitions)"
          ]
 
-    -- The root-cause line: the kind the estimate counts (finding 37, 78).
-    -- The "may drop" clause only applies when the provider path drops
-    -- thinking; when it sends thinking, the share is just a share.
     shareLine =
       case [ kr | kr <- kinds, krName kr == "thinking", krEstTokens kr > 0 ] of
         (kr : _) | totalEst > 0 ->
@@ -341,8 +284,6 @@ contextSection ri sourceId ctx =
                       <> " provider path may drop") ]
         _ -> []
 
-    -- The growth curve: message index, estimate, first-truncation marker.
-    -- Bounded by --top with "... N more in the CSV" (finding 35, 40).
     firstTruncMsg = case [ trConvLen t | t <- ctxTruncations ctx, trTruncated t ] of
       (n : _) -> Just n
       []      -> Nothing
@@ -350,8 +291,6 @@ contextSection ri sourceId ctx =
       [ (mrIndex m, cumEst (mrIndex m), Just (mrIndex m) == firstTruncMsg)
       | m <- messages ]
     topN = riTop ri
-    -- Always keep the first row, the last row and the first-truncation row;
-    -- stride-sample the rest to at most --top (findings 35, 40, 97).
     shownCurve = if topN <= 0 then [] else anchoredSample topN curveRows
     remainingCurve = length curveRows - length shownCurve
     growthLines
@@ -366,10 +305,8 @@ contextSection ri sourceId ctx =
           <> [ "  \8230 " <> grouped (show remainingCurve) <> " more in the CSV"
              | remainingCurve > 0 ]
 
-    -- cumulative estimate at a message index (a scan, not recomputation)
     cumEst k = sum [ mrEstTokens m | m <- messages, mrIndex m <= k ]
 
-    -- largest messages by estimate, bounded by --top (finding 47)
     largestShown = if topN <= 0 then [] else take topN (sortOn (Down . mrEstTokens) messages)
     largestLines
       | null messages = []
@@ -388,7 +325,6 @@ contextSection ri sourceId ctx =
                  <> " more in the CSV"
              | length messages > length largestShown ]
 
-    -- the calibration table: first + last + first-truncation + sampled starts
     calib = ctxCalibration ctx
     calibrationLines
       | null calib = []
@@ -418,8 +354,6 @@ contextSection ri sourceId ctx =
       if topN <= 0 then []
       else firstLastPlusSampled topN calib
 
--- | Keep the first and last rows, plus the row where the flag is true, plus
--- at most @n@ stride-sampled others. Order preserved.
 anchoredSample :: Int -> [(Int, Int, Bool)] -> [(Int, Int, Bool)]
 anchoredSample n rows
   | n <= 0 = []
@@ -437,12 +371,8 @@ anchoredSample n rows
     third (_, _, f) = f
     every _ [] = []
     every st (x : xs) = x : every st (drop st xs)
-    -- keep input order
     pick allRows keep = [ r | r <- allRows, r `elem` keep ]
 
--- | The §9 calibration summary (design §5.1 §9, finding 134): every number
--- computed from the @CalibRow@ list (the same rows the calibration table is
--- drawn from, before its --top sampling).
 calibrationSummary :: [CalibRow] -> Text
 calibrationSummary calib =
   let recorded = [ c | c <- calib, crRecorded c > 0 ]
@@ -454,8 +384,6 @@ calibrationSummary calib =
       trunc = [ ratio c | c <- recorded, crTruncated c ]
       overCount = length [ () | c <- recorded, ratio c > 1.25 ]
       fmt r = T.pack (showFFloat (Just 2) r "") <> "x"
-      -- the highest-ratio row among the truncated ones (a real maximum, not
-      -- the first truncated row)
       highestTrunc = case [ c | c <- recorded, crTruncated c ] of
         [] -> Nothing
         cs -> Just (foldr1 (\a b -> if crRatio a >= crRatio b then a else b) cs)
@@ -477,7 +405,6 @@ calibrationSummary calib =
     minimum' xs = foldr min (case xs of (x : _) -> x; [] -> 0) xs
     maximum' xs = foldr max (case xs of (x : _) -> x; [] -> 0) xs
 
--- | The first and last rows, plus at most @n@ stride-sampled others.
 firstLastPlusSampled :: Int -> [a] -> [a]
 firstLastPlusSampled n xs
   | n <= 0 = []
@@ -489,11 +416,8 @@ firstLastPlusSampled n xs
                                     , i /= 0, i /= k - 1 ]
       in take 1 xs <> picked <> [last xs]
 
--- | §10 Truncation — count/%, the first occurrence's figures, the bounded
--- occurrence list, and the four nil states (design §5.1 §10).
 truncationSection :: ReportInput -> Text -> ContextResult -> [Text]
 truncationSection ri sourceId ctx
-  -- precedence: "no request could be replayed" wins over "window not recorded"
   | ctxAbsentConv ctx = heading <> [ "  unknown — no conversation.jsonl (context sections omitted)" ]
   | null ts = heading <> [ "  unknown — no request could be replayed" ]
   | unknownWindow = heading <> [ "  unknown — model window not recorded      (window \8212)" ]
@@ -541,8 +465,6 @@ truncationSection ri sourceId ctx
                     <> " more in the CSV"
                 | length truncs > length shown ]
 
--- | §11 Loop health (design §5.1 §11): the derived cap value, the capped-turn
--- index list bounded by @--top@, the per-opcode repeat table, failed calls.
 loopHealthSection :: ReportInput -> Text -> LoopHealth -> [Text]
 loopHealthSection ri sourceId lh
   | null (lhMaxTurns lh) && null (lhRepeats lh) && null (lhFailedByOp lh) =
@@ -592,22 +514,17 @@ pct1 part whole =
   T.pack (showFFloat (Just 1) (100 * fromIntegral part / fromIntegral whole :: Double) "")
     <> "%"
 
--- | Thousands separators: @1234567@ → @1,234,567@. A non-digit string is
--- returned as-is.
 grouped :: String -> Text
 grouped s = case s of
   ('-' : rest) | not (null rest), all isDigit rest -> "-" <> commas rest
   _ | not (null s), all isDigit s -> commas s
   _ -> T.pack s
   where
-    -- 1234567 → 1,234,567: reverse, group by 3, reverse, join.
     commas d =
       let chunks = chunksOf3 (reverse d)
       in T.intercalate "," (map (T.pack . reverse) (reverse chunks))
     chunksOf3 [] = []
     chunksOf3 xs = let (h, t) = splitAt 3 xs in h : chunksOf3 t
-
--- ── §8 data quality ─────────────────────────────────────────────────────
 
 qualitySection :: ReportInput -> [Text]
 qualitySection ri =
@@ -644,16 +561,12 @@ qualitySection ri =
           <> tshow (qNoReplay q) | qNoReplay q /= 0 ]
       ]
 
--- ── CSV ─────────────────────────────────────────────────────────────────
-
--- | The CSV as text, for tests and small inputs.
 renderCsvText :: ReportInput -> Text
 renderCsvText = TE.decodeUtf8 . builderToBytes . renderCsvBuilder
 
 builderToBytes :: Builder -> ByteString
 builderToBytes = BL.toStrict . toLazyByteString
 
--- | The CSV as a streaming builder, one row per timed event.
 renderCsvBuilder :: ReportInput -> Builder
 renderCsvBuilder ri = headerRow <> foldMap rowBuilder (riRows ri)
   where
@@ -697,8 +610,6 @@ renderCsvBuilder ri = headerRow <> foldMap rowBuilder (riRows ri)
       , maybe "" tshow (prCtxKept r)
       ]
 
--- | One CSV row: neutralise each cell, quote per RFC 4180, terminate with a
--- bare LF (deliberate: every reader accepts it and diffs stay clean).
 csvRow :: [Text] -> Builder
 csvRow cells = foldMap cell (zip [0 :: Int ..] cells) <> charUtf8 '\n'
   where
@@ -711,12 +622,8 @@ csvRow cells = foldMap cell (zip [0 :: Int ..] cells) <> charUtf8 '\n'
       | T.any (`elem` (",\"\r\n" :: String)) c = "\"" <> T.replace "\"" "\"\"" c <> "\""
       | otherwise = c
 
--- | ISO-8601 UTC with milliseconds, which is what @duckdb@ casts straight to
--- @TIMESTAMPTZ@.
 isoTime :: UTCTime -> Text
 isoTime = T.pack . formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%S%3QZ"
-
--- ── helpers ─────────────────────────────────────────────────────────────
 
 tshow :: Show a => a -> Text
 tshow = T.pack . show
@@ -724,14 +631,11 @@ tshow = T.pack . show
 pad :: Int -> Text -> Text
 pad n t = t <> T.replicate (max 1 (n - T.length t)) " "
 
--- | Render a group key without @show@'s quotes. Opcode and program names are
--- 'Text', so they print bare; anything else falls back to @show@.
 plain :: Show a => a -> Text
 plain v = case show v of
   ('"' : rest) | not (null rest), last rest == '"' -> T.pack (init rest)
   s -> T.pack s
 
--- | Group durations by a key, longest total first.
 groupDurations :: Show k
                => (ProfileRow -> Maybe k) -> [ProfileRow] -> [(Text, [Int])]
 groupDurations key rows =

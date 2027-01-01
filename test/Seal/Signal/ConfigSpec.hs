@@ -44,8 +44,6 @@ spec = do
       scAllowFrom defaultSignalConfig `shouldBe` AllowAll
 
     it "uses a 4000-byte chunk budget" $ do
-      -- Pinned so a future edit cannot quietly shrink it back: this budget is
-      -- what keeps a single edited progress bubble from being split mid-turn.
       defaultSignalChunkLimit `shouldBe` 4000
 
   describe "Seal.Signal.Config.resolveSignalConfig" $ do
@@ -102,10 +100,6 @@ spec = do
         case result of
           Right loaded -> rcSignal loaded `shouldBe` Nothing
           Left err -> expectationFailure ("load failed: " <> T.unpack err)
-
--- ---------------------------------------------------------------------------
--- Helpers / generators
--- ---------------------------------------------------------------------------
 
 isLeft :: Either a b -> Bool
 isLeft (Left _)  = True

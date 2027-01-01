@@ -13,17 +13,13 @@ import Seal.Providers.Class
 import Seal.TestHelpers.Arbitrary ()
 import Seal.Transcript.Conv
 
--- | Encode one message as a conversation line (no trailing newline).
 encodeMsg :: Message -> ByteString
 encodeMsg m = encodeConvLine (ConvLine m)
 
--- | Write a list of messages as a conversation file body: one JSON line per
--- message, newline-terminated.
 roundTripBody :: [Message] -> ByteString
 roundTripBody msgs =
   BS8.intercalate "\n" (map ((<> "\n") . encodeMsg) msgs)
 
--- | Append @new@ to @written@, encode the full conversation, then read it back.
 appendAndRead :: [Message] -> [Message] -> [Message]
 appendAndRead written new =
   readConversation (roundTripBody (appendMessages written new))
@@ -31,8 +27,6 @@ appendAndRead written new =
 textMsgSimple :: Text -> Message
 textMsgSimple t = Message User [CbText t]
 
--- | Drop every origin, so a property can state "nothing to render, nothing
--- changes" over arbitrary messages.
 stripOrigins :: [Message] -> [Message]
 stripOrigins = map (\m -> m { msgOrigin = Nothing })
 
@@ -72,9 +66,6 @@ spec = describe "Seal.Transcript.Conv" $ do
 
   describe "message origin" $ do
     it "survives the round-trip through a conversation line" $ do
-      -- The origin travels with the message: the writer encodes whatever
-      -- 'Message' it is handed, so per-message provenance needs no extra
-      -- column in entries.jsonl.
       let m = (textMsgSimple "hi")
                 { msgOrigin = Just (MessageOrigin "signal" (Just "+15551234567")
                                      (Just "sig:+15551234567:abc") Nothing Nothing) }

@@ -1,16 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The context analysis (design §3): the conversation ledger, the block-kind
--- table, the calibration of the loop's estimate against the provider's
--- recorded usage, the truncation replay, and the loop-health counters.
---
--- Pure: no IO in any signature, and the module imports no IO module (the
--- guard asserts it). The conversation reader lives in the IO layer
--- ('Seal.Command.Analyze').
---
--- The truncation replay **calls the agent loop's own decision function**
--- ('Seal.Agent.ContextCompaction.planRequest') — it does not re-implement the
--- estimate or the compaction decision, so the numbers cannot drift as the
--- loop's arithmetic changes (requirements decision 3).
 module Seal.Analyze.Context
   ( ContextResult (..)
   , emptyContextResult
@@ -51,9 +39,6 @@ import Seal.Providers.Class
 import Seal.Transcript.Entries
   ( Envelope (..), EntryKind (..), EntryRecord (..), effectiveEnvelope )
 
--- | One message of the conversation, as the ledger sees it: its index, its
--- role, its block kinds (a closed ADT — never a block's text), its byte size
--- and the loop's own token estimate for it alone.
 data MsgRow = MsgRow
   { mrIndex     :: !Int
   , mrRole      :: !MessageRole
@@ -62,27 +47,22 @@ data MsgRow = MsgRow
   , mrEstTokens :: !Int
   } deriving stock (Eq, Show)
 
--- | One row of the block-kind table (design §3.4).
 data KindRow = KindRow
   { krName      :: !Text
-  , krBytes     :: !(Maybe Int)  -- ^ 'Nothing' when there is no byte span (@system@, @tool-definitions@)
+  , krBytes     :: !(Maybe Int)
   , krEstTokens :: !Int
   } deriving stock (Eq, Show)
 
--- | One calibration row: the estimate of what was SENT against the provider's
--- recorded input (design §3.5).
 data CalibRow = CalibRow
   { crRequest   :: !Int
-  , crEstimate  :: !Int          -- ^ the estimate of what was sent (rpSend + system + tools)
-  , crFull      :: !Int          -- ^ the full-conversation estimate (rpEstimate)
-  , crRecorded  :: !Int          -- ^ the provider's usage.input for this request
+  , crEstimate  :: !Int
+  , crFull      :: !Int
+  , crRecorded  :: !Int
   , crTruncated :: !Bool
-  , crRatio     :: !Double       -- ^ crEstimate / crRecorded
-  , crAnchored  :: !Bool         -- ^ the decision used a provider-reported anchor
+  , crRatio     :: !Double
+  , crAnchored  :: !Bool
   } deriving stock (Eq, Show)
 
--- | One truncation-replay row: what 'planRequest' decided for a real request
--- (design §3.6).
 data TruncRow = TruncRow
   { trRequest   :: !Int
   , trConvLen   :: !Int
@@ -94,13 +74,12 @@ data TruncRow = TruncRow
   , trTruncated :: !Bool
   } deriving stock (Eq, Show)
 
--- | §11 loop health (design §3.7): capped turns, repeated calls, failed calls.
 data LoopHealth = LoopHealth
-  { lhMaxTurns    :: ![Int]              -- ^ message index at each max_turns response
-  , lhRepeats     :: ![(Text, Int, Int)] -- ^ (opcode, invocations, redundant)
-  , lhRepeatExtra :: !Int                -- ^ invocations beyond the first, all opcodes
-  , lhFailedByOp  :: ![(Text, Int)]      -- ^ (opcode, count)
-  , lhCapValue    :: !(Maybe Int)        -- ^ the derived turn cap (requests in a capped turn)
+  { lhMaxTurns    :: ![Int]
+  , lhRepeats     :: ![(Text, Int, Int)]
+  , lhRepeatExtra :: !Int
+  , lhFailedByOp  :: ![(Text, Int)]
+  , lhCapValue    :: !(Maybe Int)
   } deriving stock (Eq, Show)
 
 emptyLoopHealth :: LoopHealth
@@ -112,18 +91,17 @@ emptyLoopHealth = LoopHealth
   , lhCapValue = Nothing
   }
 
--- | Everything the context analysis computes for one source.
 data ContextResult = ContextResult
   { ctxMessages        :: ![MsgRow]
   , ctxKinds           :: ![KindRow]
   , ctxCalibration     :: ![CalibRow]
   , ctxTruncations     :: ![TruncRow]
   , ctxLoopHealth      :: !LoopHealth
-  , ctxAbsentConv      :: !Bool          -- ^ this source has no conversation.jsonl
-  , ctxPreambleCount   :: !Int           -- ^ requests with no usable message prefix
-  , ctxUnknownModels   :: !Int           -- ^ requests with no effective model
-  , ctxAttributionNote :: !(Maybe Int)   -- ^ lines the writer left unattributed
-  , ctxThinkingSent    :: !Bool          -- ^ the provider's encoder sends CbThinking
+  , ctxAbsentConv      :: !Bool
+  , ctxPreambleCount   :: !Int
+  , ctxUnknownModels   :: !Int
+  , ctxAttributionNote :: !(Maybe Int)
+  , ctxThinkingSent    :: !Bool
   } deriving stock (Eq, Show)
 
 emptyContextResult :: ContextResult
@@ -140,12 +118,10 @@ emptyContextResult = ContextResult
   , ctxThinkingSent = True
   }
 
--- | The role of a message, as the closed ADT.
 messageRoleOf :: Message -> MessageRole
 messageRoleOf (Message User _)      = RoleUser
 messageRoleOf (Message Assistant _) = RoleAssistant
 
--- | The block kinds of a message, in order (never its text).
 messageTags :: Message -> [BlockTag]
 messageTags (Message _ blocks) = map tagOf blocks
   where
@@ -155,9 +131,6 @@ messageTags (Message _ blocks) = map tagOf blocks
     tagOf CbToolResult{} = TagToolResult
     tagOf CbAttachment{} = TagAttachment
 
--- | The byte size of a message's content: text and thinking length, a tool
--- result's parts — **counted, never emitted**. (A tool use's input and an
--- attachment's reference carry no text length this module reads.)
 messageBytes :: Message -> Int
 messageBytes (Message _ blocks) = sum (map blockBytes blocks)
   where
@@ -167,14 +140,9 @@ messageBytes (Message _ blocks) = sum (map blockBytes blocks)
     blockBytes _ = 0
     partBytes (TrpText t) = T.length t
 
--- | The kind-table name of a block tag.
 kindRowName :: BlockTag -> Text
 kindRowName = blockTagText
 
--- | Which conversation.jsonl lines each entry created, by the writer's own
--- rule (design §3.2): a harness entry's @erConvLen@ is a delta, every other
--- kind's is a cursor that never rewinds. Returns @(message index, creator)@
--- pairs in order.
 attributeMessages :: [EntryRecord] -> [(Int, EntryRecord)]
 attributeMessages = go 0
   where
@@ -188,11 +156,10 @@ attributeMessages = go 0
       | erKind e == EKHarness = max 0 (erConvLen e)
       | otherwise = max 0 (erConvLen e - written)
 
--- | One source's full context analysis.
 analyseContext
-  :: Text               -- ^ the provider label (for 'imageCostModelFor')
-  -> [EntryRecord]      -- ^ the entries
-  -> [Message]          -- ^ the decoded conversation
+  :: Text
+  -> [EntryRecord]
+  -> [Message]
   -> ContextResult
 analyseContext providerLabel entries msgs =
   ContextResult
@@ -239,8 +206,6 @@ mkMsgRow cost i m = MsgRow
   , mrEstTokens = estimateTokenCount cost Nothing [m] []
   }
 
--- | The block-kind table: one row per tag in the conversation (largest
--- first), plus @system@ and @tool-definitions@ from the first envelope.
 kindRows :: [(EntryRecord, Envelope)] -> [MsgRow] -> [KindRow]
 kindRows envs ledger =
   sortOn (negate . krEstTokens) convRows <> synthetic
@@ -261,9 +226,6 @@ kindRows envs ledger =
     textTokens t = if T.null t then 0 else max 1 (T.length t `div` 4)
     toolTokens = length
 
--- | The provider-reported anchor in effect at each entry, derived the same
--- way as the loop's seed: the newest response with a positive input count,
--- reset when a compaction folds the history.
 anchorTriples
   :: Text
   -> [(EntryRecord, Envelope)]
@@ -298,10 +260,6 @@ data ReplayAnchor = ReplayAnchor
   , _replayAnchor_keptFrom :: !(Maybe Int)
   }
 
--- | The truncation replay: 'planRequest' per real request (convLen > 0), in
--- request order (design §3.6). The preamble (@convLen = 0@) is excluded, and
--- the plan is computed over the @convLen@ prefix of the conversation — the
--- messages that were actually in context at that request.
 truncReplay :: TokenCost -> Text -> [(EntryRecord, Envelope)] -> [Message] -> [TruncRow]
 truncReplay cost providerLabel envs msgs =
   go 1 (anchorTriples providerLabel envs)
@@ -329,9 +287,6 @@ truncReplay cost providerLabel envs msgs =
 modelText :: Envelope -> Text
 modelText env = let ModelId m = envModel env in m
 
--- | The calibration: the estimate of what was sent against the recorded
--- usage.input (design §3.5). A response is paired with the nearest
--- preceding request only if no other response intervened.
 calibration :: TokenCost -> Text -> [(EntryRecord, Envelope)] -> [Message] -> [CalibRow]
 calibration cost providerLabel envs msgs =
   map mkRow (pairResponses (anchorTriples providerLabel envs))
@@ -356,8 +311,6 @@ calibration cost providerLabel envs msgs =
            , crAnchored = rpAnchored plan
            }
 
--- | Pair each response with the nearest preceding request, only if no other
--- response intervened (design §3.5).
 pairResponses
   :: [(EntryRecord, Envelope, Maybe ContextAnchor)]
   -> [(Int, (EntryRecord, Envelope), Maybe ContextAnchor, (EntryRecord, Envelope))]
@@ -377,7 +330,6 @@ pairResponses = go 1 Nothing []
             Nothing -> go n Nothing acc rest
       | otherwise = go n mPending acc rest
 
--- | §11 loop health (design §3.7).
 loopHealthOf :: [EntryRecord] -> LoopHealth
 loopHealthOf entries = LoopHealth
   { lhMaxTurns = maxTurns
@@ -387,8 +339,6 @@ loopHealthOf entries = LoopHealth
   , lhCapValue = capValue
   }
   where
-    -- the turn cap: the number of requests in a capped turn (between its
-    -- turn-start and the max_turns response). Nothing when no turn capped.
     capValue = case [ requestsInCappedTurn i | (i, e) <- zip [0 ..] entries
                                             , erKind e == EKResponse
                                             , outcomeIs e == Just "max_turns" ] of
@@ -431,8 +381,6 @@ opNameOf e = case Map.lookup "op" (erMeta e) of
     _                -> Nothing
   _ -> Nothing
 
--- | The input of an *invocation* entry: those carrying an @input@ and no
--- @result@ (a result entry is the secondary half and adds nothing).
 inputOf :: EntryRecord -> Maybe Value
 inputOf e = case Map.lookup "input" (erMeta e) of
   Just v | not (isResultEntry e) -> Just v

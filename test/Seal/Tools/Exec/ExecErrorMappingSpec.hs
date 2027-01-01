@@ -1,18 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | WU-15 — `execErrorToMachineError` closes a host/path leak to the model.
---
--- The leak: on the remote arm, a failed workdir bootstrap produces a
--- `failClosedSessionExecWithReason` string that renders the machine's **host**
--- and the local known-hosts **path** (`Workdir.hs`). That string reaches the
--- model as the tool error, so a model that gets a remote bootstrapping wrong is
--- told the SSH coordinates — which the frozen requirements forbid in as many
--- words: "The model can never name a host, address, key, or path."
---
--- The fix is a typed projection, not a reworded string: `ExecError` becomes a
--- `MachineError`, and `MachineError` structurally cannot carry a host. The
--- assertions below are therefore NEGATIVE — the point is what the rendered text
--- does not contain.
 module Seal.Tools.Exec.ExecErrorMappingSpec (spec) where
 
 import Data.Text (Text)
@@ -43,16 +30,11 @@ spec = describe "WU-15 execErrorToMachineError" $ do
 
   describe "an ExecNotImplementedReason arm exists" $ do
     it "maps to a typed reason, NOT a MachineError carrying the text" $ do
-      -- The arm the plan calls out: without it, `ExecNotImplementedReason`'s
-      -- free Text falls through to a catch-all and the reason (which may name
-      -- a path) rides into the model's view.
       let merr = execErrorToMachineError alpha (ExecNotImplementedReason "why")
       merr `shouldSatisfy` isTyped
 
   describe "NO mapping leaks a host, user, path or key" $ do
     it "every ExecError renders without coordinates" $ do
-      -- The whole point. Rendered through the model-facing renderer, which is
-      -- what a tool error actually says.
       let reasons =
             [ ExecNotAllowed, ExecLocalNotPermittedForUntrusted, ExecRemoteRequired
             , ExecRemoteUnreachable, ExecHostKeyMismatch, ExecHostKeyUnknown
@@ -65,12 +47,6 @@ spec = describe "WU-15 execErrorToMachineError" $ do
             (execErrorToMachineError alpha e)
         | e <- reasons ]
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
--- | A `MachineError` is "typed" when it carries only nullary reasons and the
--- machine name — no free text beyond `MachineUnknown`'s echoed model input.
 isTyped :: MachineError -> Bool
 isTyped = \case
   MachineUnknown _ _                  -> True

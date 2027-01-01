@@ -46,15 +46,10 @@ import Seal.Types.Config
 import Seal.Types.Env
 import Seal.Logging.Logger (testSealLogger)
 
--- | A shared test abort flag (top-level, created once via unsafePerformIO).
 testAbortFlag :: AbortFlag
 testAbortFlag = unsafePerformIO newAbortFlag
 {-# NOINLINE testAbortFlag #-}
 
--- | A indexed transcript handle that records @"ack"@ for a 'itwRecordAndAck'
--- call and @"async"@ for a 'itwRecordAsync' call, so the test asserts the
--- ACK-before-execute ordering for Untrusted opcodes. Returns a probe
--- opcode of the requested trust level (Trusted or Untrusted).
 probe :: IORef [String] -> TrustLevel -> (IndexedTranscriptHandle, Opcode)
 probe ref tl =
   ( IndexedTranscriptHandle
@@ -72,8 +67,6 @@ probe ref tl =
   , mkProbeOpcode ref tl
   )
 
--- | A variant of 'probe' that returns just the transcript handle (for when
--- the test supplies its own opcode, e.g. ASK_HUMAN).
 probeHandle :: IORef [String] -> IndexedTranscriptHandle
 probeHandle ref =
   IndexedTranscriptHandle
@@ -101,19 +94,14 @@ mkProbeOpcode ref = \case
     recordRunTrusted = liftIO (modifyIORef' ref (++ ["run"])) $> OpResult [] False Null
     recordRunUntrusted = UIO.uioLiftIO (modifyIORef' ref (++ ["run"])) $> OpResult [] False Null
 
--- | A blocking Trusted opcode that sleeps for longer than the test timeout.
--- Used to verify that blocking opcodes bypass the timeout/abort/retry race.
 mkBlockingProbeOpcode :: IORef [String] -> Opcode
 mkBlockingProbeOpcode ref =
   TrustedOpcode (OpName "BLOCKING") Trusted "blocking" (object []) (object [])
                 (const (Right ())) True (\_ _ -> do
-    liftIO (threadDelay 500000)  -- 0.5s — longer than the 50ms test timeout
+    liftIO (threadDelay 500000)
     liftIO (modifyIORef' ref (++ ["run"]))
     pure (OpResult [] False Null))
 
--- | The fail-closed 'UntrustedIO' handle the dispatcher threads for
--- Untrusted opcodes in these tests. Every method returns
--- 'UeExec ExecNotImplemented' — the probe opcode's 'uoRun' ignores it.
 testUntrustedIO :: UntrustedIO
 testUntrustedIO = mkRemoteUntrustedIOStub
 
@@ -123,12 +111,9 @@ runTestApp act = do
   env <- mkEnv logger defaultConfig
   runApp env act
 
--- | A 'ToolTimeoutConfig' with a very short timeout (50ms) and no retries,
--- so a blocking opcode that takes longer will fail the test fast if the
--- dispatcher incorrectly applies the timeout.
 shortTimeoutConfig :: ToolTimeoutConfig
 shortTimeoutConfig = defaultToolTimeoutConfig
-  { ttcDefaultSeconds = 0  -- 0 → extractPerCallTimeout returns 0*1M = 0 microseconds
+  { ttcDefaultSeconds = 0
   , ttcRetryMax = 1
   }
 
@@ -151,9 +136,6 @@ spec = describe "Seal.ISA.Dispatch" $ do
         Right _ -> readIORef ref `shouldReturn` ["async", "run"]
 
     it "ASK_HUMAN blocks past the timeout and returns the human's answer" $ do
-      -- End-to-end: build an ASK_HUMAN opcode with a real AskReplyStore,
-      -- dispatch it with a short timeout, deliver the answer after a delay,
-      -- and verify the answer reaches the opcode (not a timeout error).
       store <- newAskReplyStore 0
       sid <- case mkSessionId "test-blocking" of
         Right s -> pure s
@@ -169,7 +151,7 @@ spec = describe "Seal.ISA.Dispatch" $ do
       _ <- forkIO $ do
         r <- runTestApp (dispatch reg h localBackend (mkTestUIOEnv testUntrustedIO stubCloneDeps) shortTimeoutConfig testAbortFlag Nothing (OpName "ASK_HUMAN") (object ["question" .= ("what?" :: Text)]))
         putMVar resultVar r
-      threadDelay 100000  -- 100ms — let the dispatch register the ask
+      threadDelay 100000
       ps <- pendingForSession store sid
       length ps `shouldBe` 1
       case ps of
@@ -236,9 +218,6 @@ spec = describe "Seal.ISA.Dispatch" $ do
         _ -> expectationFailure "expected properties object"
 
     it "BIN_EXEC schema declares capture_output (with its enum) and stdin_file" $ do
-      -- Requirement 1: the schema offered to the model must declare both
-      -- arguments and enumerate the five capture values, or the feature is
-      -- invisible to its only user.
       let schema = binExecSchema []
           props = case schema of
             A.Object o -> KeyMap.lookup (Key.fromText "properties") o
@@ -254,15 +233,6 @@ spec = describe "Seal.ISA.Dispatch" $ do
         _ -> expectationFailure "expected properties object"
 
   describe "recordSkillLoadResult" $ do
-    -- | Regression: /skill load displays the "Command output" box but the
-    -- skill body never reaches the model's context. The agent loop builds
-    -- its next-turn context from @conversation.jsonl@ (Loop.hs:61 reads
-    -- @itwReadConversation@), but @recordSkillLoadResult@ wrote only an
-    -- @EKHarness@ entry to @entries.jsonl@ with an EMPTY message list —
-    -- so the skill body was invisible to the next turn. The fix: the
-    -- skill body must be appended to @conversation.jsonl@ as a User
-    -- message carrying the rendered body, so @runTurn@'s @prior@ read
-    -- picks it up.
     it "writes the skill body to conversation.jsonl so the next turn sees it" $ do
       (h, readState) <- fakeIndexedTranscript
       let bodyText :: Text
@@ -274,8 +244,6 @@ spec = describe "Seal.ISA.Dispatch" $ do
                 ]) ""
       recordSkillLoadResult h (OpName "SKILL_LOAD") (object ["id" .= ("greet" :: Text)]) result Nothing
       (conv, _entries) <- readState
-      -- The skill body must land in the conversation (the model's context
-      -- source), not just the entries sidecar.
       let bodies = [ t | Message _ bs <- conv, CbText t <- bs ]
       T.unlines bodies `shouldSatisfy` ("say hi" `T.isInfixOf`)
 
@@ -314,10 +282,6 @@ spec = describe "Seal.ISA.Dispatch" $ do
         _ -> expectationFailure ("expected exactly one entry, got " <> show (length entries))
 
     it "writes only the skill body (the trailing message is NOT written — the follow-up turn handles it)" $ do
-      -- /skill load start #123 → the skill body lands in conversation.jsonl
-      -- as an Assistant message. The trailing message "#123" is NOT written
-      -- here — the command's follow-up turn writes it as a User message via
-      -- runTurn, so the model sees the skill followed by the user's request.
       (h, readState) <- fakeIndexedTranscript
       let bodyText :: Text
           bodyText = "# start\n\nstart skill\n\n---\n\nbody"
@@ -328,7 +292,6 @@ spec = describe "Seal.ISA.Dispatch" $ do
             ]
       recordSkillLoadResult h (OpName "SKILL_LOAD") input result Nothing
       (conv, _entries) <- readState
-      -- Only the skill body is written (the trailing message is NOT).
       let texts = [ t | Message _ bs <- conv, CbText t <- bs ]
       texts `shouldBe` [bodyText]
 
@@ -379,9 +342,6 @@ spec = describe "Seal.ISA.Dispatch" $ do
             ]
       recordSkillLoadResult h (OpName "SKILL_LOAD") input result Nothing
       (conv, _entries) <- readState
-      -- Only the skill body (Assistant) is written. The trailing message
-      -- is NOT written by recordSkillLoadResult — the follow-up turn
-      -- triggered by loadCmd writes it as a User message via runTurn.
       case conv of
         [skillMsg] -> msgRole skillMsg `shouldBe` Assistant
         _ -> expectationFailure ("expected exactly one message, got " <> show (length conv))

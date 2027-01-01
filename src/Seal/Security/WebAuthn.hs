@@ -1,23 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | WebAuthn (passkey) ceremony verification — the security core of the
--- gateway's access control. Pure: every function here takes bytes and returns
--- 'Either', so the whole surface is testable without a browser, a socket or a
--- clock.
---
--- Scope (design §9):
---
--- * registration accepts @fmt = \"none\"@ only and checks the client data,
---   the rpId hash, the presence and user-verification flags, and the attested
---   credential data (id length, @rawId@ agreement, COSE key shape);
--- * assertion checks the same client-data / rpId / flag invariants and
---   verifies the ECDSA P-256 signature over
---   @authData || SHA-256(clientDataJSON)@;
--- * the sign-counter rule lives in 'checkSignCount' so the caller can run it
---   under the same lock that persists the new value.
---
--- Attestation statements are deliberately not verified: we request
--- @attestation: \"none\"@, and the WebAuthn spec does not require an RP to
--- validate an attestation it did not ask for.
 module Seal.Security.WebAuthn
   ( WebAuthnError (..)
   , webAuthnErrorText
@@ -66,9 +47,6 @@ import Seal.Security.WebAuthn.Cbor
 import Seal.Security.WebAuthn.Der (decodeEcdsaSignature)
 import Seal.Security.WebAuthn.Types (CosePublicKey (..))
 
--- | Everything that can make a ceremony fail. Callers map these to HTTP error
--- codes via 'webAuthnErrorCode'; the constructors exist so the program can
--- pattern-match on the failure class rather than parse a string.
 data WebAuthnError
   = WnMalformedClientData Text
   | WnWrongCeremony Text
@@ -88,7 +66,6 @@ data WebAuthnError
   | WnSignCountRegression Int Int
   deriving stock (Eq, Show)
 
--- | A human-readable sentence (goes in the API's @error@ field).
 webAuthnErrorText :: WebAuthnError -> Text
 webAuthnErrorText err = case err of
   WnMalformedClientData d        -> "malformed clientDataJSON: " <> d
@@ -110,8 +87,6 @@ webAuthnErrorText err = case err of
     "the signature counter went backwards (" <> tshow new <> " after "
       <> tshow old <> "), which indicates a replayed assertion"
 
--- | A stable machine token for the API's @code@ field (design §8). The UI
--- switches on this, never on the sentence.
 webAuthnErrorCode :: WebAuthnError -> Text
 webAuthnErrorCode err = case err of
   WnMalformedClientData _        -> "malformed_client_data"
@@ -131,8 +106,6 @@ webAuthnErrorCode err = case err of
   WnSignatureInvalid             -> "signature_invalid"
   WnSignCountRegression _ _      -> "sign_count_regression"
 
--- | Which ceremony a challenge was issued for. A challenge is bound to its
--- ceremony so a @create@ challenge cannot be redeemed at the @get@ endpoint.
 data Ceremony = CerCreate | CerGet | CerAdd
   deriving stock (Eq, Show)
 
@@ -142,11 +115,6 @@ ceremonyText c = case c of
   CerGet    -> "webauthn.get"
   CerAdd    -> "webauthn.create"
 
--- ---------------------------------------------------------------------------
--- clientDataJSON
--- ---------------------------------------------------------------------------
-
--- | The fields of @clientDataJSON@ we act on.
 data ClientData = ClientData
   { cdType        :: Text
   , cdChallenge   :: Text
@@ -154,7 +122,6 @@ data ClientData = ClientData
   , cdCrossOrigin :: Bool
   } deriving stock (Eq, Show)
 
--- | Parse @clientDataJSON@ with aeson (never by string matching).
 parseClientData :: ByteString -> Either WebAuthnError ClientData
 parseClientData raw =
   case A.eitherDecodeStrict' raw :: Either String Value of
@@ -173,12 +140,6 @@ parseClientData raw =
       Just _          -> Left (WnMalformedClientData ("field \"" <> k <> "\" is not a string"))
       Nothing         -> Left (WnMalformedClientData ("missing field \"" <> k <> "\""))
 
--- | Check the ceremony type, the challenge and the origin.
---
--- Both sides of the challenge comparison are base64url-decoded, so a
--- re-encoded (but equivalent) challenge cannot be used to smuggle a mismatch
--- past an exact text comparison — and a different challenge never compares
--- equal by accident.
 checkClientData :: Ceremony -> Text -> Text -> ClientData -> Either WebAuthnError ()
 checkClientData ceremony expectedChallenge expectedOrigin cd = do
   if cdType cd /= ceremonyText ceremony
@@ -190,8 +151,6 @@ checkClientData ceremony expectedChallenge expectedOrigin cd = do
   case (decodeB64Url (cdChallenge cd), decodeB64Url expectedChallenge) of
     (Right a, Right b) | a == b -> Right ()
     (Right _, Right _)          -> Left WnChallengeMismatch
-    -- One side is not valid base64url: fall back to a padding-insensitive
-    -- text comparison so a browser that only re-pads still verifies.
     _ | stripPadding (cdChallenge cd) == stripPadding expectedChallenge -> Right ()
       | otherwise -> Left WnChallengeMismatch
   case normalizeOrigin (cdOrigin cd) of
@@ -200,10 +159,6 @@ checkClientData ceremony expectedChallenge expectedOrigin cd = do
   where
     normalizeOrigin' = fromMaybe expectedOrigin . normalizeOrigin
 
--- | Normalise an origin to @scheme://host[:port]@ with scheme and host
--- lower-cased, a trailing slash removed, and the scheme's default port
--- elided. Returns 'Nothing' for anything that is not an absolute
--- @scheme://host@ URL.
 normalizeOrigin :: Text -> Maybe Text
 normalizeOrigin t0 =
   case T.breakOn "://" (T.dropWhileEnd (== '/') (T.strip t0)) of
@@ -231,9 +186,6 @@ normalizeOrigin t0 =
     validSchemeChar c =
       isAsciiLower c || isAsciiUpper c || isDigit c || c == '+' || c == '-' || c == '.'
 
--- | Split @host[:port]@. A bare IPv6 literal is returned unchanged with no
--- port (the gateway never derives an IPv6 origin; a wildcard bind has no
--- derivable origin at all).
 splitHostPort :: Text -> (Text, Maybe Text)
 splitHostPort authority =
   case T.breakOnEnd ":" authority of
@@ -244,19 +196,12 @@ splitHostPort authority =
       | T.all isDigit port -> (T.dropEnd 1 withColon, Just port)
       | otherwise -> (authority, Nothing)
 
--- ---------------------------------------------------------------------------
--- authenticatorData
--- ---------------------------------------------------------------------------
-
--- | The parsed fixed header of @authenticatorData@ plus the attested
--- credential data when the @AT@ flag is set.
 data AuthenticatorData = AuthenticatorData
   { adRpIdHash   :: ByteString
   , adFlags      :: Word8
   , adSignCount  :: Int
   , adCredential :: Maybe (ByteString, CosePublicKey)
   , adRaw        :: ByteString
-    -- ^ The exact bytes, needed verbatim for signature verification.
   } deriving stock (Eq, Show)
 
 flagUserPresent, flagUserVerified, flagAttested :: Word8
@@ -270,8 +215,6 @@ adUserPresent ad = adFlags ad .&. flagUserPresent /= 0
 adUserVerified :: AuthenticatorData -> Bool
 adUserVerified ad = adFlags ad .&. flagUserVerified /= 0
 
--- | Parse @authenticatorData@. Requires at least the 37-byte fixed header;
--- when @AT@ is set, parses @aaguid(16) || credIdLen(2) || credId || COSE key@.
 parseAuthenticatorData :: ByteString -> Either WebAuthnError AuthenticatorData
 parseAuthenticatorData raw
   | BS.length raw < 37 =
@@ -298,9 +241,6 @@ parseAuthenticatorData raw
     signCount = be32 (BS.take 4 (BS.drop 33 raw))
     rest      = BS.drop 37 raw
 
--- | Split @aaguid(16) || credIdLen(2) || credId@ off the front, returning the
--- id, its declared length and the remaining (COSE key + optional extensions)
--- bytes.
 parseAttested :: ByteString -> Either WebAuthnError (ByteString, Int, ByteString)
 parseAttested r
   | BS.length r < 18 =
@@ -313,7 +253,6 @@ parseAttested r
            then Left (WnMalformedAuthenticatorData "truncated credential id")
            else Right (credId, len, BS.drop (2 + len) afterAaguid)
 
--- | Parse a COSE @EC2@ public key: @{1: 2, 3: -7, -1: 1, -2: x, -3: y}@.
 parseCoseKey :: Cbor -> Either WebAuthnError CosePublicKey
 parseCoseKey cose = do
   kty <- intField 1
@@ -343,8 +282,6 @@ parseCoseKey cose = do
       Just _             -> Left (WnMalformedCoseKey ("field " <> tshow k <> " is not a byte string"))
       Nothing            -> Left (WnMalformedCoseKey ("missing field " <> tshow k))
 
--- | Convert a 64-byte @x || y@ key into a crypton 'PublicKey', rejecting a
--- point that is not on the curve.
 cosePublicKeyToPoint :: CosePublicKey -> Either WebAuthnError PublicKey
 cosePublicKeyToPoint (CosePublicKey bytes)
   | BS.length bytes /= 64 = Left (WnMalformedCoseKey "key is not 64 bytes")
@@ -354,10 +291,6 @@ cosePublicKeyToPoint (CosePublicKey bytes)
     (xb, yb) = BS.splitAt 32 bytes
     point = Point (beInteger xb) (beInteger yb)
     curve = getCurveByName SEC_p256r1
-
--- ---------------------------------------------------------------------------
--- Registration
--- ---------------------------------------------------------------------------
 
 data RegistrationInput = RegistrationInput
   { riClientDataJSON    :: ByteString
@@ -374,7 +307,6 @@ data RegistrationResult = RegistrationResult
   , rrSignCount    :: Int
   } deriving stock (Eq, Show)
 
--- | Verify a @navigator.credentials.create()@ response.
 verifyRegistration :: RegistrationInput -> Either WebAuthnError RegistrationResult
 verifyRegistration ri = do
   cd <- parseClientData (riClientDataJSON ri)
@@ -395,8 +327,6 @@ verifyRegistration ri = do
              , rrSignCount = adSignCount ad
              }
 
--- | Pull @authData@ out of the attestation object, requiring
--- @fmt = \"none\"@.
 attestationAuthData :: ByteString -> Either WebAuthnError ByteString
 attestationAuthData raw = do
   cose <- either (Left . WnUnsupportedAttestation) Right (decodeCbor raw)
@@ -412,7 +342,6 @@ attestationAuthData raw = do
       Just (CborBytes b) -> Right b
       _                  -> Left (WnUnsupportedAttestation "missing authData")
 
--- | The invariants shared by both ceremonies.
 checkHeader :: Text -> AuthenticatorData -> Either WebAuthnError ()
 checkHeader expectedRpId ad = do
   if adRpIdHash ad /= sha256 (TE.encodeUtf8 expectedRpId)
@@ -425,10 +354,6 @@ checkHeader expectedRpId ad = do
     then Left WnUserVerificationMissing
     else Right ()
 
--- ---------------------------------------------------------------------------
--- Assertion
--- ---------------------------------------------------------------------------
-
 data AssertionInput = AssertionInput
   { aiClientDataJSON    :: ByteString
   , aiAuthenticatorData :: ByteString
@@ -439,9 +364,6 @@ data AssertionInput = AssertionInput
   , aiStoredSignCount   :: Int
   } deriving stock (Eq, Show)
 
--- | Verify a @navigator.credentials.get()@ response. Returns the new sign
--- counter; the caller persists it under the same lock, so the
--- read-check-write cannot interleave with a replayed assertion.
 verifyAssertion :: CosePublicKey -> AssertionInput -> Either WebAuthnError Int
 verifyAssertion key ai = do
   cd <- parseClientData (aiClientDataJSON ai)
@@ -459,22 +381,11 @@ verifyAssertion key ai = do
     then Right newCount
     else Left WnSignatureInvalid
 
--- | The WebAuthn sign-counter rule, stated exactly:
---
--- * a stored counter of 0 and a reported counter of 0 means the authenticator
---   does not implement one — accept (the spec allows this for platform
---   authenticators);
--- * a reported counter of 0 when we stored a non-zero one is a regression;
--- * otherwise the reported counter must be strictly greater.
 checkSignCount :: Int -> Int -> Either WebAuthnError Int
 checkSignCount stored new
   | stored == 0 && new == 0 = Right 0
   | new <= stored           = Left (WnSignCountRegression stored new)
   | otherwise               = Right new
-
--- ---------------------------------------------------------------------------
--- Byte helpers
--- ---------------------------------------------------------------------------
 
 sha256 :: ByteString -> ByteString
 sha256 bs = convert (hash bs :: Digest SHA256)

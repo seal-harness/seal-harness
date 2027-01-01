@@ -2,15 +2,6 @@
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | The declarative route spec for the Seal Harness REST API (design §4.2).
---
--- One 'SealRoute' constructor per route. The 'routeMeta' table maps each
--- constructor to its path shape + HTTP method + capture/body codecs.
---
--- This module is pure: no 'IO', no 'ApiDeps'. The handler functions live in
--- 'Seal.Gateway.API' and are dispatched by the wrapper there.
---
--- Canonical home; 'Seal.Gateway.Route' in the server re-exports from here.
 module Seal.Gateway.Types.Route
   ( SealRoute (..)
   , routeMeta
@@ -56,33 +47,14 @@ import Trasa.Core
   , Constructed (..) )
 import qualified Trasa.Method as M
 
--- | The response type for all JSON routes. The handler builds the full
--- 'Response' itself (the wrapper passes it verbatim); this type is just the
--- route's response type index. It carries no data — the actual JSON is
--- produced by the handler.
 data Resp
 
--- | The request-body type for JSON-body routes. The wrapper parses the body
--- bytes itself (ignoring Content-Type) and hands them to the handler; this
--- type is just the route's request-body type index.
 data Req
 
--- | The Seal Harness route GADT. One constructor per REST route. The type
--- parameters are: @caps@ (path captures), @qrys@ (query params, always @'[]@
--- here — all routes are queryless), @req@ (request body bodiedness), @resp@
--- (response type).
---
--- Captures use 'Text' for unvalidated captures and the validated capture
--- newtypes ('SessionIdOrErr', etc.) for validated ones. The handler
--- pattern-matches via the 'withSessionId' / 'withAgentDefId' / etc. helpers
--- (in 'Seal.Gateway.Route.Codec') to emit the exact legacy error messages.
 data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
-  -- Health
   RouteHealth        :: SealRoute '[] '[] Bodyless Text
-  -- Commands
   RouteCommands      :: SealRoute '[] '[] Bodyless Resp
   RouteMachines      :: SealRoute '[] '[] Bodyless Resp
-  -- Tabs
   RouteTabsList       :: SealRoute '[] '[] Bodyless Resp
   RouteTabsNew       :: SealRoute '[] '[] (Body Req) Resp
   RouteTabsClose     :: SealRoute '[TabIndexOrErr] '[] Bodyless Resp
@@ -91,9 +63,7 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteTabsRelease   :: SealRoute '[TabIndexOrErr] '[] Bodyless Resp
   RouteTabsDestroy   :: SealRoute '[TabIndexOrErr] '[] Bodyless Resp
   RouteTabsRename    :: SealRoute '[TabIndexOrErr] '[] (Body Req) Resp
-  -- Lists
   RouteLists         :: SealRoute '[] '[] Bodyless Resp
-  -- Sessions
   RouteSessionsList  :: SealRoute '[] '[] Bodyless Resp
   RouteSessionTranscript :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
   RouteSessionToolResult :: SealRoute '[SessionIdOrErr] '[] Bodyless Resp
@@ -110,10 +80,8 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteSessionAskCancel :: SealRoute '[SessionIdOrErr, AskIdOrErr] '[] Bodyless Resp
   RouteSessionNew    :: SealRoute '[] '[] (Body Req) Resp
   RouteSessionNewFrom :: SealRoute '[SessionIdOrErr] '[] (Body Req) Resp
-  -- Harnesses
   RouteHarnesses      :: SealRoute '[] '[] Bodyless Resp
   RouteHarnessDiscover :: SealRoute '[] '[] Bodyless Resp
-  -- Agents
   RouteAgentsList    :: SealRoute '[] '[] Bodyless Resp
   RouteAgentDefaultGet :: SealRoute '[] '[] Bodyless Resp
   RouteAgentDefaultPut :: SealRoute '[] '[] (Body Req) Resp
@@ -121,13 +89,11 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteAgentCreate   :: SealRoute '[] '[] (Body Req) Resp
   RouteAgentUpdate   :: SealRoute '[AgentDefIdOrErr] '[] (Body Req) Resp
   RouteAgentDelete   :: SealRoute '[AgentDefIdOrErr] '[] Bodyless Resp
-  -- Skills
   RouteSkillsList    :: SealRoute '[] '[] Bodyless Resp
   RouteSkillGet      :: SealRoute '[SkillIdOrErr] '[] Bodyless Resp
   RouteSkillCreate   :: SealRoute '[] '[] (Body Req) Resp
   RouteSkillUpdate   :: SealRoute '[SkillIdOrErr] '[] (Body Req) Resp
   RouteSkillDelete   :: SealRoute '[SkillIdOrErr] '[] Bodyless Resp
-  -- Repos
   RouteReposList     :: SealRoute '[] '[] Bodyless Resp
   RouteRepoCreate    :: SealRoute '[] '[] (Body Req) Resp
   RouteRepoGet       :: SealRoute '[RepoIdOrErr] '[] Bodyless Resp
@@ -137,7 +103,6 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteRepoDeployKeyGenerate :: SealRoute '[RepoIdOrErr] '[] (Body Req) Resp
   RouteRepoCheck :: SealRoute '[RepoIdOrErr] '[] (Body Req) Resp
   RouteRepoBranches :: SealRoute '[RepoIdOrErr] '[] Bodyless Resp
-  -- Providers
   RouteProvidersList :: SealRoute '[] '[] Bodyless Resp
   RouteProviderModels :: SealRoute '[Text] '[] Bodyless Resp
   RouteProviderModelContext :: SealRoute '[Text, Text] '[] Bodyless Resp
@@ -147,33 +112,26 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteProviderDelete :: SealRoute '[Text] '[] Bodyless Resp
   RouteProviderDefaultGet :: SealRoute '[] '[] Bodyless Resp
   RouteProviderDefaultPut :: SealRoute '[] '[] (Body Req) Resp
-  -- Channels
   RouteChannelsList   :: SealRoute '[] '[] Bodyless Resp
   RouteChannelCreate  :: SealRoute '[] '[] (Body Req) Resp
   RouteChannelUpdate  :: SealRoute '[Text] '[] (Body Req) Resp
   RouteChannelDelete  :: SealRoute '[Text] '[] Bodyless Resp
-  -- UI
   RouteUiStateGet    :: SealRoute '[] '[] Bodyless Resp
   RouteUiStatePut    :: SealRoute '[] '[] (Body Req) Resp
   RouteUiCustomModels :: SealRoute '[] '[] (Body Req) Resp
   RouteUiRepos       :: SealRoute '[] '[] (Body Req) Resp
-  -- Adopt
   RouteAdopt         :: SealRoute '[] '[] (Body Req) Resp
-  -- Files (machine-level file explorer)
   RouteFilesList     :: SealRoute '[] '[] Bodyless Resp
   RouteFilesContent  :: SealRoute '[] '[] Bodyless Resp
   RouteFilesDownload :: SealRoute '[] '[] Bodyless Resp
   RouteFilesStat     :: SealRoute '[] '[] Bodyless Resp
   RouteFilesManifest :: SealRoute '[] '[] Bodyless Resp
   RouteFilesChunk    :: SealRoute '[] '[] Bodyless Resp
-  -- Setup (first-run wizard). The gate is blocking: these four are the only
-  -- routes the SPA may call before it hands control back to <App/>.
   RouteSetupState    :: SealRoute '[] '[] Bodyless Resp
   RouteSetupVault    :: SealRoute '[] '[] (Body Req) Resp
   RouteSetupVaultReopen :: SealRoute '[] '[] (Body Req) Resp
   RouteSetupLocalExecution :: SealRoute '[] '[] (Body Req) Resp
   RouteProviderTest  :: SealRoute '[Text] '[] (Body Req) Resp
-  -- Cron
   RouteCronList      :: SealRoute '[] '[] Bodyless Resp
   RouteCronCreate    :: SealRoute '[] '[] (Body Req) Resp
   RouteCronGet       :: SealRoute '[CronJobIdOrErr] '[] Bodyless Resp
@@ -181,7 +139,6 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteCronDelete    :: SealRoute '[CronJobIdOrErr] '[] Bodyless Resp
   RouteVersion       :: SealRoute '[] '[] Bodyless Resp
   RouteHealthChecks  :: SealRoute '[] '[] Bodyless Resp
-  -- Machine CRUD (web UI only — no opcode)
   RouteMachineGet     :: SealRoute '[Text] '[] Bodyless Resp
   RouteMachineCreate  :: SealRoute '[] '[] (Body Req) Resp
   RouteMachineDefault :: SealRoute '[] '[] (Body Req) Resp
@@ -191,15 +148,6 @@ data SealRoute :: [Type] -> [Param] -> Bodiedness -> Type -> Type where
   RouteMachineKeyDiscard :: SealRoute '[Text, Text] '[] Bodyless Resp
   RouteMachineKeyClassify :: SealRoute '[] '[] (Body Req) Resp
 
--- | The 'Meta' table — one arm per 'SealRoute' constructor. Uses @./@ for
--- path building, @end@ for path termination, @capture@ for path captures.
--- All routes are queryless (@qend@). Body-bearing routes use
--- @body (one reqCodec)@ (a dummy 'BodyCodec' — the handler builds the
--- 'Response' directly; trasa's response encoding is never invoked);
--- bodyless routes use @bodyless@. Response codecs are @resp (one respCodec)@
--- (also a dummy — see 'freeFormBodyCodec'). 'RouteHealth' uses
--- 'jsonBodyCodec' since its response type is 'Text' (which has real
--- 'ToJSON'/'FromJSON' instances).
 routeMeta :: SealRoute caps qrys req resp -> MetaCodec caps qrys req resp
 routeMeta = \case
   RouteHealth -> Meta (match "health" ./ end) qend bodyless (resp (one jsonBodyCodec)) M.get
@@ -298,9 +246,6 @@ routeMeta = \case
   RouteMachineKeyDiscard -> Meta (match "machines" ./ capture textCapture ./ match "key" ./ capture textCapture ./ end) qend bodyless (resp (one respCodec)) M.delete
   RouteMachineKeyClassify -> Meta (match "machines" ./ match "key" ./ match "classify" ./ end) qend (body (one reqCodec)) (resp (one respCodec)) M.post
 
--- | All routes, listed as 'Constructed' values (existential 'SealRoute').
--- The order controls literal-vs-capture matching at the FIRST segment only
--- (trasa tries literal matches before captures at each segment).
 allRoutes :: [Constructed SealRoute]
 allRoutes =
   [ Constructed RouteHealth
@@ -400,13 +345,6 @@ allRoutes =
   , Constructed RouteMachineKeyDiscard
   ]
 
--- ---------------------------------------------------------------------------
--- Capture codecs (design §4.3 — the always-succeed pattern)
--- ---------------------------------------------------------------------------
-
--- | A validated 'SessionId' capture (or the parse error). The codec never
--- returns 'Nothing', so trasa's path-not-found interception is never
--- triggered by a capture decode failure.
 newtype SessionIdOrErr = SessionIdOrErr (Either Text Text)
 
 sessionIdCapture :: CaptureCodec SessionIdOrErr
@@ -415,7 +353,6 @@ sessionIdCapture = CaptureCodec
   , captureCodecDecode = Just . SessionIdOrErr . Right
   }
 
--- | A validated 'AgentDefId' capture (or the parse error).
 newtype AgentDefIdOrErr = AgentDefIdOrErr (Either Text Text)
 
 agentDefIdCapture :: CaptureCodec AgentDefIdOrErr
@@ -424,7 +361,6 @@ agentDefIdCapture = CaptureCodec
   , captureCodecDecode = Just . AgentDefIdOrErr . Right
   }
 
--- | A validated 'SkillId' capture (or the parse error).
 newtype SkillIdOrErr = SkillIdOrErr (Either Text Text)
 
 skillIdCapture :: CaptureCodec SkillIdOrErr
@@ -433,7 +369,6 @@ skillIdCapture = CaptureCodec
   , captureCodecDecode = Just . SkillIdOrErr . Right
   }
 
--- | A validated 'RepoId' capture (or the parse error).
 newtype RepoIdOrErr = RepoIdOrErr (Either Text Text)
 
 repoIdCapture :: CaptureCodec RepoIdOrErr
@@ -442,7 +377,6 @@ repoIdCapture = CaptureCodec
   , captureCodecDecode = Just . RepoIdOrErr . Right
   }
 
--- | A tab index capture (or the parse error).
 newtype TabIndexOrErr = TabIndexOrErr (Either Text Text)
 
 tabIndexCapture :: CaptureCodec TabIndexOrErr
@@ -451,7 +385,6 @@ tabIndexCapture = CaptureCodec
   , captureCodecDecode = Just . TabIndexOrErr . Right
   }
 
--- | An 'AskId' capture (or the parse error).
 newtype AskIdOrErr = AskIdOrErr (Either Text Text)
 
 askIdCapture :: CaptureCodec AskIdOrErr
@@ -460,7 +393,6 @@ askIdCapture = CaptureCodec
   , captureCodecDecode = Just . AskIdOrErr . Right
   }
 
--- | A validated 'CronJobId' capture (or the parse error).
 newtype CronJobIdOrErr = CronJobIdOrErr (Either Text Text)
 
 cronJobIdCapture :: CaptureCodec CronJobIdOrErr
@@ -469,23 +401,12 @@ cronJobIdCapture = CaptureCodec
   , captureCodecDecode = Just . CronJobIdOrErr . Right
   }
 
--- | A plain 'Text' capture (unvalidated — used for provider labels + model
--- names where the legacy router did no validation).
 textCapture :: CaptureCodec Text
 textCapture = CaptureCodec
   { captureCodecEncode = id
   , captureCodecDecode = Just
   }
 
--- ---------------------------------------------------------------------------
--- ToParamSchema instances for the capture newtypes (OpenAPI generation)
--- ---------------------------------------------------------------------------
-
--- | All the validated-capture newtypes ('SessionIdOrErr', 'AgentDefIdOrErr',
--- etc.) represent path segments serialized as strings. The 'ToParamSchema'
--- instance renders a plain string schema so @trasa-openapi-hs@ can emit a
--- 'OpenApiSchema' for each path parameter without needing the underlying
--- validated type.
 instance ToParamSchema SessionIdOrErr where
   toParamSchema _ = mempty & type_ ?~ OpenApiTypeSingle OpenApiString
 instance ToParamSchema AgentDefIdOrErr where
@@ -501,26 +422,10 @@ instance ToParamSchema AskIdOrErr where
 instance ToParamSchema CronJobIdOrErr where
   toParamSchema _ = mempty & type_ ?~ OpenApiTypeSingle OpenApiString
 
--- ---------------------------------------------------------------------------
--- Body + response codecs (TODO W6b — implement in Seal.Gateway.Route.Codec)
--- ---------------------------------------------------------------------------
-
--- | The 'AnswerReq' sum body type.
 data AnswerReq = AnswerReq
   { arAnswer :: !Text
   , arScope :: !Text
   } deriving stock (Eq, Show)
-
--- ---------------------------------------------------------------------------
--- Free-form JSON schema + dummy JSON instances for the opaque body/response
--- marker types (OpenAPI generation). The handlers build 'Value's directly, so
--- these instances exist solely so 'Trasa.OpenApi.Codec.openApiJsonBody' can
--- produce an 'OpenApiBodyCodec' for each route. The 'ToJSON'/'FromJSON'
--- instances are never called by the OpenAPI generator (it only reads the
--- schema + media types); they're total dummies that satisfy the class
--- constraints. The 'ToSchema' instances render a free-form object schema
--- (@{"type":"object","additionalProperties":true}@).
--- ---------------------------------------------------------------------------
 
 freeFormObjectSchema :: Schema
 freeFormObjectSchema = mempty
@@ -534,12 +439,6 @@ instance ToSchema Req where
 instance ToSchema AnswerReq where
   declareNamedSchema _ = pure (NamedSchema Nothing freeFormObjectSchema)
 
--- | A dummy 'BodyCodec' for the opaque marker types ('Resp', 'Req',
--- 'AnswerReq'). The OpenAPI generator only reads the media types from
--- 'bodyCodecNames' (the encode/decode functions are never called — the
--- generator builds a schema document, not a server). The functions are total
--- bottoms ('Left "unused") so they can't accidentally produce a value of the
--- uninhabited 'Resp'/'Req' types.
 freeFormBodyCodec :: BodyCodec a
 freeFormBodyCodec = BodyCodec
   { bodyCodecNames = "application/json" :| []
@@ -547,16 +446,11 @@ freeFormBodyCodec = BodyCodec
   , bodyCodecDecode = \_ -> Left "freeFormBodyCodec: unused (OpenAPI generation only)"
   }
 
--- | The response codec for 'Resp' routes (dummy — the handler builds the
--- 'Response' directly; trasa's response encoding is never invoked).
 respCodec :: BodyCodec Resp
 respCodec = freeFormBodyCodec
 
--- | The request codec for 'Req'-body routes (dummy — the wrapper parses the
--- body bytes itself and hands them to the handler).
 reqCodec :: BodyCodec Req
 reqCodec = freeFormBodyCodec
 
--- | The request codec for 'AnswerReq'-body routes (dummy).
 answerReqCodec :: BodyCodec AnswerReq
 answerReqCodec = freeFormBodyCodec

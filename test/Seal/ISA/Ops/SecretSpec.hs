@@ -30,8 +30,6 @@ import Seal.Vault.Commands
 runTestApp :: App a -> IO a
 runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig; runApp env act
 
--- | Set up a vault with an optional initial secret, returning the
--- 'VaultRuntime' and the 'VaultHandle'.
 withVaultRuntime
   :: FilePath
   -> Maybe (Text, ByteString)
@@ -69,10 +67,6 @@ withVaultRuntime tmpDir initialSecret = do
 spec :: Spec
 spec = describe "Seal.ISA.Ops.Secret" $ do
 
-  -- -----------------------------------------------------------------------
-  -- GET
-  -- -----------------------------------------------------------------------
-
   describe "SECRET_MANAGE action=get" $ do
 
     it "returns the secret value to the model but never serialises it into orRecorded" $
@@ -100,10 +94,6 @@ spec = describe "Seal.ISA.Ops.Secret" $ do
           ]))
         orIsError r `shouldBe` True
         orRecorded r `shouldBe` object ["name" .= ("NOPE" :: String)]
-
-  -- -----------------------------------------------------------------------
-  -- PUT
-  -- -----------------------------------------------------------------------
 
   describe "SECRET_MANAGE action=put" $ do
 
@@ -148,10 +138,6 @@ spec = describe "Seal.ISA.Ops.Secret" $ do
           ]) of
           Left _  -> pure ()
           Right _ -> expectationFailure "expected authorize to reject empty value"
-
-  -- -----------------------------------------------------------------------
-  -- DELETE
-  -- -----------------------------------------------------------------------
 
   describe "SECRET_MANAGE action=delete" $ do
 
@@ -201,10 +187,6 @@ spec = describe "Seal.ISA.Ops.Secret" $ do
         result <- vhGet h "TOKEN"
         result `shouldBe` Right "s3cr3t"
 
-  -- -----------------------------------------------------------------------
-  -- LIST
-  -- -----------------------------------------------------------------------
-
   describe "SECRET_MANAGE action=list" $ do
 
     it "lists all secret names without revealing values" $
@@ -222,10 +204,6 @@ spec = describe "Seal.ISA.Ops.Secret" $ do
         T.isInfixOf "API_KEY" text `shouldBe` True
         T.isInfixOf "s3cr3t" text `shouldBe` False
         T.isInfixOf "sk-xyz" text `shouldBe` False
-
-  -- -----------------------------------------------------------------------
-  -- Authorization
-  -- -----------------------------------------------------------------------
 
   describe "SECRET_MANAGE authorize gate" $ do
 

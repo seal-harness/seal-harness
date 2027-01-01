@@ -19,7 +19,6 @@ import Seal.Handles.Transcript (TranscriptError (..))
 
 import Katip (Severity (..), Scribe (..), permitItem, jsonFormat, Verbosity (V2))
 
--- | A capture scribe for asserting log output.
 mkCaptureScribe :: IO (Scribe, IORef [Text])
 mkCaptureScribe = do
   ref <- newIORef []
@@ -30,14 +29,6 @@ mkCaptureScribe = do
         }
   pure (scribe, ref)
 
--- | 'forkIOLogged' exists so a crash in a FORKED thread is not silent. Before
--- it, an exception in any bare @forkIO@ site reached only the RTS default
--- handler (stderr), leaving no session-log or user-visible trace.
---
--- The AsyncException half is the subtle one: this repo uses 'killThread' for
--- ordinary shutdown ('Registry', 'Chat.Telegram', 'Chat.Signal'), so logging
--- an 'AsyncException' would emit a spurious ERROR on every normal teardown.
--- 'withExceptionLogging' rethrows it deliberately, and this must match.
 forkIOLoggedSpec :: Spec
 forkIOLoggedSpec = describe "forkIOLogged" $ do
   it "logs a throwing action instead of letting it reach the RTS handler" $ do
@@ -96,7 +87,6 @@ spec = describe "Seal.Logging.Exceptions" $ do
 
     it "rethrows AsyncException (does not swallow ThreadKilled)" $ do
       logger <- testSealLogger
-      -- This should rethrow ThreadKilled, not return Left
       withExceptionLogging logger Nothing "test" (throwIO ThreadKilled)
         `shouldThrow` (== ThreadKilled)
       closeSealLogger logger

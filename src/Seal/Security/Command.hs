@@ -13,10 +13,6 @@ import System.FilePath (takeFileName)
 
 import Seal.Security.Policy
 
--- | Proof that a (program, args) pair passed policy. Constructor unexported:
--- the only way to obtain one is 'authorize' or 'authorizeShell', so an
--- executor that demands an 'AuthorizedCommand' cannot be handed an unchecked
--- command.
 newtype AuthorizedCommand = AuthorizedCommand (FilePath, [Text])
   deriving stock (Eq, Show)
 

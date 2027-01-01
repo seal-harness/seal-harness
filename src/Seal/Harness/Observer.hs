@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The per-flavour harness observer: classify a captured screen + the
--- tmux marker map into a 'Liveness'. Pure (the capture is IO, the
--- classification is pure). Only the Claude Code screen-capture heuristic
--- lands in 6a; a codex/generic observer is a follow-up.
 module Seal.Harness.Observer
   ( observeClaudeCode
   ) where
@@ -14,18 +10,6 @@ import Data.Text qualified as T
 
 import Seal.Harness.Registry (Liveness (..))
 
--- | Classify a captured Claude Code screen + the marker map into a
--- 'Liveness'. Heuristic:
---
--- * 'LvExited' when the @seal_id marker is gone AND the pane is dead
---   (the @pane_dead@ marker is present).
--- * 'LvOrphaned' when the pane exists but the @seal_id marker is gone
---   (someone renamed the window out from under us, or the harness crashed
---   and the pane is in a stale state).
--- * 'LvThinking' when the screen shows a spinner / "Thinking…" / "Working…".
--- * 'LvAwaitingInput' when the screen shows the Claude Code prompt (@> @
---   at the bottom + no spinner) or a yes/no confirmation.
--- * 'LvIdle' otherwise (at the main prompt but not awaiting input).
 observeClaudeCode :: Text -> Map Text Text -> Liveness
 observeClaudeCode screen markers
   | not hasSealId && paneDead        = LvExited
@@ -45,7 +29,6 @@ observeClaudeCode screen markers
          || T.isInfixOf "? Yes/No" s
          || T.isInfixOf "Press Enter" s
 
--- | The last non-empty line of a captured screen.
 lastLine :: Text -> Text
 lastLine s = case filter (not . T.null) (T.lines s) of
   []  -> ""

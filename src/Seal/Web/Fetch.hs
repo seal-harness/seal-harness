@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | WEB_FETCH (Untrusted): fetch a URL via @http-client@, bounded bytes,
--- domain allow list, auth redaction, and SSRF defense (private/internal/
--- metadata IPs blocked before the HTTP call). 'orRecorded' captures the
--- URL + status + byte count (NOT the body — the body may be large; the
--- transcript records metadata only).
 module Seal.Web.Fetch
   ( webFetchOp
   , WebFetchConfig (..)
@@ -29,18 +24,13 @@ import Seal.ISA.Opcode
 import Seal.Providers.Class (ToolResultPart (..))
 import Seal.Web.UrlSafety (isSafeUrl, renderUrlSafetyError)
 
--- | The configuration for WEB_FETCH.
 data WebFetchConfig = WebFetchConfig
-  { wfcManager    :: Maybe Manager  -- ^ HTTP manager (Nothing = fail-closed)
-  , wfcAllowList  :: [Text]         -- ^ allowed domains (empty = all allowed)
-  , wfcMaxBytes   :: Int            -- ^ operator-configured byte ceiling
-  , wfcAuthKey    :: Maybe Text    -- ^ vault key reference (NOT inline auth)
+  { wfcManager    :: Maybe Manager
+  , wfcAllowList  :: [Text]
+  , wfcMaxBytes   :: Int
+  , wfcAuthKey    :: Maybe Text
   }
 
--- | WEB_FETCH opcode. Input: @{ url: Text }@. Fetches the URL via
--- @http-client@, truncates the response body to 'wfcMaxBytes', and enforces
--- the domain allow-list at the gate. 'orRecorded' carries the URL + status +
--- byte count (secret-free metadata; the body is NOT recorded).
 webFetchOp :: WebFetchConfig -> Opcode
 webFetchOp cfg = UntrustedOpcode
   { uoName = OpName "WEB_FETCH"
@@ -64,13 +54,8 @@ webFetchOp cfg = UntrustedOpcode
         Just mgr -> uioLiftIO (doFetch mgr (wfcMaxBytes cfg) u)
   }
 
--- | Perform the HTTP fetch: SSRF check → parse the URL → execute the
--- request → truncate the response body to the byte ceiling → return the
--- decoded body + recorded metadata. Errors (SSRF, transport, non-2xx)
--- surface as structured 'OpResult's with @isError=True@.
 doFetch :: Manager -> Int -> Text -> IO OpResult
 doFetch mgr maxBytes u = do
-  -- SSRF defense: block private/internal/metadata IPs BEFORE the HTTP call.
   eSafe <- isSafeUrl u
   case eSafe of
     Left err -> pure (OpResult
@@ -80,7 +65,6 @@ doFetch mgr maxBytes u = do
   where
     recordedErr = object ["url" .= u, "status" .= (0 :: Int), "bytes" .= (0 :: Int)]
 
--- | The HTTP fetch proper (SSRF check already passed).
 doFetchHttp :: Manager -> Int -> Text -> IO OpResult
 doFetchHttp mgr maxBytes u = do
   eReq <- try (parseRequest (T.unpack u))
@@ -112,14 +96,11 @@ doFetchHttp mgr maxBytes u = do
   where
     recordedErr = object ["url" .= u, "status" .= (0 :: Int), "bytes" .= (0 :: Int)]
 
--- | Truncate a lazy 'ByteString' to at most @n@ bytes.
 truncateBytes :: BL.ByteString -> Int -> BL.ByteString
 truncateBytes bs n
   | n <= 0    = BL.empty
   | otherwise = BL.take (fromIntegral n) bs
 
--- | Check whether the URL's host is in the allow-list. An empty allow-list
--- means all domains are permitted.
 domainAllowed :: Text -> [Text] -> Bool
 domainAllowed _ [] = True
 domainAllowed url allowList =
@@ -127,21 +108,17 @@ domainAllowed url allowList =
     Nothing  -> False
     Just host -> any (`T.isSuffixOf` host) allowList
 
--- | Extract the host from a URL (the authority component). Returns the
--- empty string when the URL has no parseable host.
 hostOf :: Text -> Text
 hostOf url = fromMaybe "" (hostOfMaybe url)
 
--- | Extract the host from a URL, returning 'Nothing' when absent.
--- Handles @scheme://host/path@ and @scheme://host:port/path@.
 hostOfMaybe :: Text -> Maybe Text
 hostOfMaybe url =
   case T.breakOn "://" url of
-    (_, after) | T.null after -> Nothing  -- no scheme separator
+    (_, after) | T.null after -> Nothing
     (_, after) ->
-      let noScheme = T.drop 3 after  -- drop the "://" (3 chars)
+      let noScheme = T.drop 3 after
           authority = T.takeWhile (\c -> c /= '/' && c /= '?' && c /= '#') noScheme
-          host = T.takeWhile (/= ':') authority  -- strip port
+          host = T.takeWhile (/= ':') authority
       in if T.null host then Nothing else Just host
 
 webFetchSchema :: Value

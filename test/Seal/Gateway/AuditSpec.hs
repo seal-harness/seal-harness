@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the access-control audit log (design §15).
 module Seal.Gateway.AuditSpec (spec) where
 
 import Data.Bits ((.&.))
@@ -34,8 +33,6 @@ spec = describe "Seal.Gateway.Audit" $ do
       let hostile = "passkey\n event=credential_added rp_id=evil.example"
           line = auditLine epoch (emptyAuditFields CredentialAdded)
                    { afLabel = Just hostile }
-      -- The newline and the '=' are percent-encoded, so the injected text stays
-      -- inside one field's value instead of becoming its own log record.
       T.count "event=" line `shouldBe` 1
       T.count "\n" line `shouldBe` 0
       T.count "=evil.example" line `shouldBe` 0
@@ -94,23 +91,15 @@ spec = describe "Seal.Gateway.Audit" $ do
     it "emits once per source, then backs off" $ do
       gate <- newAuditGate
       admitRefusal gate epoch "grant_invalid" `shouldReturn` True
-      -- Inside the 1 s backoff for this source: aggregated away.
       admitRefusal gate (addUTCTime 0.5 epoch) "grant_invalid" `shouldReturn` False
-      -- Past the 1 s backoff for the second emission.
       admitRefusal gate (addUTCTime 5 epoch) "grant_invalid" `shouldReturn` True
-      -- A different source has its own slot.
       admitRefusal gate (addUTCTime 5 epoch) "grant_required" `shouldReturn` True
 
     it "does not let an attacker choose the key space" $ do
       gate <- newAuditGate
-      -- 400 distinct sources: the table is capped, so the tail is dropped
-      -- rather than growing without bound on a pre-auth path.
       results <- mapM (admitRefusal gate epoch . T.pack . show) ([1 .. 400] :: [Int])
       length (filter id results) `shouldSatisfy` (<= 256)
 
--- Helpers ------------------------------------------------------------------
-
--- | 2026-01-01T00:00:00Z, a fixed clock so the rendering is assertable.
 epoch :: UTCTime
 epoch = posixSecondsToUTCTime 1767225600
 
@@ -124,7 +113,6 @@ isLeft (Right _) = False
 fileSizeOf :: FilePath -> IO FileOffset
 fileSizeOf path = fileSize <$> getFileStatus path
 
--- | The cap the module rotates at; kept in step with 'auditMaxBytes'.
 auditCap :: FileOffset
 auditCap = 4 * 1024 * 1024
 

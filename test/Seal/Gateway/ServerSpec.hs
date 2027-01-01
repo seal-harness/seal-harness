@@ -52,12 +52,10 @@ import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 import Seal.Web.UiState (newUiStateHandle)
 import Seal.Cron.Store (CronStore (..))
 
--- | A shared test abort registry (top-level, created once via unsafePerformIO).
 testAbortReg :: SessionAbortRegistry
 testAbortReg = unsafePerformIO newSessionAbortRegistry
 {-# NOINLINE testAbortReg #-}
 
--- | A shared test logger (no-op scribe — tests don't assert log output).
 testLogger :: SealLogger
 testLogger = unsafePerformIO testSealLogger
 {-# NOINLINE testLogger #-}
@@ -76,14 +74,12 @@ runAppStatus app req = do
   _rr <- app req (\resp -> putMVar mv (statusCode (responseStatus resp)) >> pure ResponseReceived)
   takeMVar mv
 
--- | Run an app and capture the full Response (for header/body inspection).
 runAppResp :: Application -> Request -> IO Response
 runAppResp app req = do
   mv <- newEmptyMVar
   _rr <- app req (\resp -> putMVar mv resp >> pure ResponseReceived)
   takeMVar mv
 
--- | Check if a response has a specific header value (case-insensitive).
 hasHeader :: Response -> BC.ByteString -> BC.ByteString -> Bool
 hasHeader resp name value =
   any (\(n, v) -> n == mk name && v == value) (responseHeaders resp)
@@ -139,7 +135,6 @@ mkDeps = do
 , adPartCache = Nothing
     })
 
--- | A pure 'CronStore' stub for ApiDeps literals that don't exercise cron.
 stubCronStore :: CronStore
 stubCronStore = CronStore
   { csCreate    = \_ -> error "cron store stub: csCreate"
@@ -178,13 +173,9 @@ spec = describe "Seal.Gateway.Server" $ do
     deps <- mkDeps
     let app = gatewayApp testLogger Nothing deps Nothing
     status <- runAppStatus app (defaultRequest { pathInfo = ["foo", "bar"] })
-    -- When assets are embedded: SPA fallback → 200.
-    -- When no assets (fresh checkout): emptyEmbedResponse → 404.
     if embeddedAssetCount > 0
       then status `shouldBe` 200
       else status `shouldBe` 404
-
-  -- ── Embedded serving tests (only when assets are embedded) ─────────
 
   it "serveEmbedded: GET / returns 200 (index.html) when assets embedded" $
     when (embeddedAssetCount > 0) $ do
@@ -230,8 +221,6 @@ spec = describe "Seal.Gateway.Server" $ do
       status <- runAppStatus app (defaultRequest { pathInfo = [] })
       status `shouldBe` 200
 
-  -- ── Disk-path traversal tests ──────────────────────────────────────
-
   it "serveStatic: GET /../ does not return 200" $
     withSystemTempDirectory "seal-static-test" $ \dir -> do
       BC.writeFile (dir </> "index.html") "<html>ok</html>"
@@ -269,8 +258,6 @@ spec = describe "Seal.Gateway.Server" $ do
     let app = gatewayApp testLogger Nothing deps Nothing
     status <- runAppStatus app (defaultRequest { pathInfo = ["api", "openapi"], requestMethod = methodGet })
     status `shouldBe` 200
-
-  -- ── requestTimingMiddleware ─────────────────────────────────────────
 
   describe "announceAccessChanges" $ do
     let capture = do
@@ -339,14 +326,6 @@ spec = describe "Seal.Gateway.Server" $ do
         (entry : _) -> entry `shouldSatisfy` ("POST" `isInfixOf`)
         [] -> expectationFailure "expected at least one log entry"
 
-  -- The gateway used to REFUSE to bind a non-loopback address when
-  -- `untrusted_execution.mode = "remote"`. That was a compensating control for
-  -- an unauthenticated config write that could flip `remote` to `local`; the
-  -- type split removed the write, and the refusal then only pushed operators
-  -- toward `mode = "local"` — the weaker configuration, because in remote mode
-  -- the agent cannot reach the harness binary or its environment. What is left
-  -- is a warning, so the only observable decision here is whether one is
-  -- logged. A non-loopback bind is never refused.
   describe "isExposedBind" $ do
     it "warns for every address a remote client can reach" $
       map isExposedBind ["0.0.0.0", "::", "192.168.0.107", "seal.example.com"]
@@ -356,12 +335,6 @@ spec = describe "Seal.Gateway.Server" $ do
       map isExposedBind ["127.0.0.1", "::1", "localhost"]
         `shouldBe` [False, False, False]
 
-  -- ── warpSettingsFor ─────────────────────────────────────────────────
-  -- Warp's default host preference is the IPv4 wildcard, so before
-  -- 'warpSettingsFor' the configured host never reached the listener and
-  -- `seal serve` bound every interface. These assertions are the only thing
-  -- that distinguishes the two behaviours: connecting to localhost succeeds
-  -- under a wildcard bind too.
   describe "warpSettingsFor" $ do
     it "binds the configured host" $ do
       getHost (warpSettingsFor defaultGatewayConfig)

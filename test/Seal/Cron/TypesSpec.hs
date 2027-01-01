@@ -12,7 +12,6 @@ import Test.QuickCheck
 import Seal.Cron.Types
 import Seal.TestHelpers.Arbitrary ()
 
--- | QuickCheck generator for valid CronJobId characters.
 newtype ValidJobIdText = ValidJobIdText Text
   deriving stock (Eq, Show)
 
@@ -160,7 +159,7 @@ spec = do
       property $ \(ValidJobIdText t) ->
         case mkCronJobId t of
           Right cid -> mkCronJobId (cronJobIdText cid) == Right cid
-          Left _ -> True  -- generated text might not be valid; skip
+          Left _ -> True
 
     it "CronJobId is path-safe (no slashes, dots, or ..)" $
       property $ \(ValidJobIdText t) ->
@@ -198,10 +197,6 @@ spec = do
           cjProvider back `shouldBe` Nothing
           cjModel back `shouldBe` Nothing
 
-    -- Backward compatibility: a job file written by the previous build has
-    -- none of the new keys. `.:?` must make it decode with both fields unset
-    -- rather than failing the whole job (which would silently drop it from
-    -- the schedule).
     it "decodes a job written before the fields existed" $ do
       let legacy = object
             [ "id" .= ("legacy-job" :: Text)
@@ -220,10 +215,6 @@ spec = do
           cjProvider back `shouldBe` Nothing
           cjModel back `shouldBe` Nothing
           cjAgentDefId back `shouldBe` Nothing
-
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
 
 sampleJob :: CronJob
 sampleJob = CronJob
@@ -248,7 +239,6 @@ sampleJob = CronJob
   , cjConsecutiveFailures = 0
   }
 
--- | A fixed reference time for the round-trip fixtures.
 sampleTime :: UTCTime
 sampleTime = UTCTime (fromGregorian 2026 10 14) (secondsToDiffTime 0)
 

@@ -1,16 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE PatternSynonyms #-}
--- | Load and save @config\/config.toml@ — the agent/operator-tunable runtime
--- configuration ('RuntimeConfig'). Absent file decodes as
--- 'defaultRuntimeConfig'. Writes are atomic (write @.tmp@, rename).
---
--- The security-critical, boot-only fields (vault settings + @untrusted_execution@)
--- have moved to 'Seal.Config.Security.SecurityConfig' (loaded from
--- @~\/.seal\/security.toml@). This split means a future @CONFIG_UPDATE@ opcode
--- (which operates on 'RuntimeConfig') and the HTTP Gateway's
--- @updateRuntimeConfig@ caller physically cannot express a change to the
--- security-critical fields — it is a compile error (design §4 Approach E).
 module Seal.Config.File
   ( RuntimeConfig (..)
   , ProviderConfig (..)
@@ -105,121 +95,35 @@ import Seal.Agent.StreamTimeout
   ( StreamTimeoutConfig (..), defaultStreamTimeoutConfig )
 import Seal.Agent.VccCompaction (VccConfig (..), defaultVccConfig)
 
--- | The agent/operator-tunable runtime configuration persisted in
--- @config\/config.toml@. Every field is optional; a missing key decodes as
--- 'Nothing'. Security-critical boot-only fields (vault, untrusted_execution)
--- live in 'Seal.Config.Security.SecurityConfig' (loaded from
--- @security.toml@) and are NOT present here.
 data RuntimeConfig = RuntimeConfig
   { rcDefaultProvider :: Maybe Text
-    -- ^ Provider id used for new sessions (e.g. @\"anthropic\"@).
   , rcDefaultModel :: Maybe Text
-    -- ^ Model id used for new sessions (e.g. @\"claude-opus-4-8\"@).
   , rcDefaultAgent :: Maybe Text
-    -- ^ Agent def id used by default for agent-driven flows (set via
-    -- @\/agent default@). 'Nothing' means no default agent is selected.
   , rcProviders :: Map Text ProviderConfig
-    -- ^ Per-provider config sections (@[providers.<label>]@).
   , rcRetrieval :: Maybe RetrievalConfig
-    -- ^ Optional @[retrieval]@ section (Dynamic Retrieval tuning). Absent
-    -- means 'defaultRetrievalConfig' applies at resolution time.
   , rcSignal :: Maybe SignalConfig
-    -- ^ Optional @[signal]@ section (Signal channel config). Absent means
-    -- the Signal channel is not configured.
   , rcTelegram :: Maybe TelegramConfig
-    -- ^ Optional @[telegram]@ section (Telegram channel config). Absent
-    -- means the Telegram channel is not configured.
   , rcDebugSessionTranscript :: Maybe Bool
-    -- ^ Optional @debug_session_transcript@ flag. When @true@, every
-    -- 'CompletionRequest' sent to the LLM is also appended (redundantly,
-    -- in full) to a @requests.jsonl@ file alongside the session's
-    -- @conversation.jsonl@ / @entries.jsonl@. The contract: each line is
-    -- the complete JSON-encoded 'CompletionRequest' exactly as passed to
-    -- the provider, including the full @crMessages@ history. Used to
-    -- debug whether the indexed transcript storage format is correctly feeding the
-    -- session history to the LLM. Absent (the default) means the file is
-    -- not written.
   , rcDebugModelResponses :: Maybe Bool
   , rcMaxModelRetries :: Maybe Int
   , rcRetryBaseDelayMs :: Maybe Int
-    -- ^ Optional @debug_model_responses@ flag. When @true@, the exact
-    -- raw 'StreamEvent' values received from the model at every turn
-    -- are written to a @responses.jsonl@ file alongside the session's
-    -- other debug files. Independent from @debug_session_transcript@
-    -- (which controls @requests.jsonl@). Absent (the default) means
-    -- the file is not written.
   , rcOnDemandSchemas :: Maybe Bool
-    -- ^ Optional @on_demand_schemas@ flag. When @true@, the full
-    -- @input_schema@ JSON for every opcode is replaced with a minimal
-    -- stub (@{\"type\":\"object\"}@) in the @tools@ field of each
-    -- 'CompletionRequest' (saving tokens on every turn), and a
-    -- read-only @OPCODE_DESCRIBE@ / @OPCODE_LIST@ pair is registered so
-    -- the model can retrieve an opcode's full input/output schema
-    -- on-demand before calling it. Absent (the default) preserves the
-    -- existing behavior: full schemas are sent inline and the describe
-    -- opcodes are not registered.
   , rcDelegation :: Maybe DelegationFileConfig
-    -- ^ Optional @[delegation]@ section (subagent spawning tunables).
-    -- Absent means 'defaultDelegationConfig' applies at resolution time.
   , rcWeb :: Maybe WebConfig
-    -- ^ Optional @[web]@ section (web tool config: search endpoint +
-    -- fetch/search allow-lists + max fetch bytes). Absent means the web
-    -- tools are fail-closed (no endpoint configured).
   , rcWorkdir :: Maybe WorkdirConfig
-    -- ^ Optional @[workdir]@ section (per-session workdir lifecycle).
-    -- Absent means defaults apply (persist, no chroot — chroot is
-    -- deferred). Per-session workdirs are always on regardless of this
-    -- section; this config only controls cleanup-on-exit.
   , rcSkills :: Maybe SkillsConfig
-    -- ^ Optional @[skills]@ section (skill auto-injection at session
-    -- start). Absent means the built-in default applies: the
-    -- @seal-usage@ skill is auto-injected into the system prompt. Set
-    -- @[skills] autoload = ""@ to disable auto-injection explicitly.
   , rcAgent :: Maybe AgentConfig
-    -- ^ Optional @[agent]@ section (static behavioral guidance blocks
-    -- injected into the system prompt). Absent means all three blocks
-    -- are injected (the defaults); individual flags disable each block.
   , rcMaxTurns :: Maybe Int
-    -- ^ Optional top-level @max_turns@ key: the maximum number of
-    -- tool-use iterations per turn before the loop stops. Absent →
-    -- 'defaultMaxTurns' (200). Values < 1 are clamped to 1 at resolution
-    -- time. Mirrors Hermes' default.
   , rcToolOutput :: Maybe TransformConfig
   , rcToolTimeout :: Maybe ToolTimeoutFileConfig
-    -- ^ Optional @[tool_timeout]@ section (per-call timeout/abort/retry
-    -- behavior for opcode dispatch). Absent means
-    -- 'Seal.Tools.Timeout.defaultToolTimeoutConfig' applies at resolution
-    -- time. Each field inside is optional too; the resolver fills defaults.
   , rcStreamTimeout :: Maybe StreamTimeoutFileConfig
-    -- ^ Optional @[stream_timeout]@ section (the agent loop's
-    -- provider-stream watchdog: idle stall detection + total-cap
-    -- backstop). Absent means 'defaultStreamTimeoutConfig' applies at
-    -- resolution time ('streamTimeoutConfig'). Each field inside is
-    -- optional too; the resolver fills defaults.
   , rcEmbedding :: Maybe EmbeddingConfig
-    -- ^ Optional @[embedding]@ section (semantic search backend for
-    -- memory). Absent means the null backend is used (substring search
-    -- only). Set @backend = "engram"@ to enable engram subprocess search.
   , rcChannels :: Map ChannelId ChannelConfig
-    -- ^ Per-channel config sections (@[channels.\<id\>]@). Multi-instance
-    -- chat channel management (design §3.1). Legacy @[signal]@\/@[telegram]@
-    -- sections are migrated into this map at load time ('migrateLegacyChannels').
   , rcAttachments :: Maybe AttachmentsFileConfig
-    -- ^ Optional @[attachments]@ section: limits on files people attach
-    -- to messages. Absent means the built-in limits apply. Changed only by
-    -- a person (the settings route or the file), never by an opcode.
   , rcContext :: Maybe ContextFileConfig
-    -- ^ Optional @[context]@ section: when to warn that a session's context
-    -- is nearly full. Absent means the built-in threshold applies. Changed
-    -- only by a person (the settings route or the file), never by an opcode.
   , rcCompaction :: Maybe CompactionFileConfig
-    -- ^ Optional @[compaction]@ section: when @vcc = true@, compaction uses
-    -- the deterministic VCC summary instead of an LLM checkpoint. Absent
-    -- means the existing LLM checkpoint path (VCC off).
   } deriving stock (Eq, Show)
 
--- | The @[compaction]@ section. Every key is optional; the defaults leave
--- VCC compaction off and match pi-vcc's own keep-tail defaults.
 data CompactionFileConfig = CompactionFileConfig
   { cpfVcc :: Maybe Bool
   , cpfKeepUserTurns :: Maybe Int
@@ -227,15 +131,10 @@ data CompactionFileConfig = CompactionFileConfig
   , cpfTrackCommands :: Maybe [Text]
   } deriving stock (Eq, Show)
 
--- | The @[attachments]@ section. Every key is optional; an absent or
--- out-of-range value means the built-in default ('resolveAttachmentLimits').
 data AttachmentsFileConfig = AttachmentsFileConfig
   { afcMaxUnsentMbPerSession :: Maybe Int
-    -- ^ The most MB of uploaded-but-unsent files one session may hold.
   , afcMaxFileMb :: Maybe Int
-    -- ^ The largest file, in MB.
   , afcMaxFilesPerMessage :: Maybe Int
-    -- ^ The most files one message may carry.
   } deriving stock (Eq, Show)
 
 emptyAttachmentsFileConfig :: AttachmentsFileConfig
@@ -245,49 +144,31 @@ emptyAttachmentsFileConfig = AttachmentsFileConfig
   , afcMaxFilesPerMessage = Nothing
   }
 
--- | The @[context]@ section: when to warn that a session's context is nearly
--- full. Every key is optional; an absent or out-of-range value means the
--- built-in default ('resolveContextThreshold'). Changed only by a person (the
--- settings route or the file), never by an opcode.
 data ContextFileConfig = ContextFileConfig
   { cfcWarnAtPercent :: Maybe Int
-    -- ^ The percentage of the model's context window at or above which the
-    -- person is warned, once per session.
   , cfcMalformed :: Bool
-    -- ^ The file held a @warn_at_percent@ that is not a whole number.
-    -- 'Toml.dioptional' demotes such a value to \"absent\", so
-    -- 'contextSectionMalformed' detects it and this records it, letting the
-    -- resolver warn without refusing the whole file.
   } deriving stock (Eq, Show)
 
--- | The built-in threshold: 80 percent of the context window.
 defaultWarnAtPercent :: Int
 defaultWarnAtPercent = 80
 
--- | @warn_at_percent@: 1 to 100 percent.
 warnAtPercentBounds :: LimitBounds
 warnAtPercentBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 100 }
 
--- | The allowed range of one setting, both ends included.
 data LimitBounds = LimitBounds
   { _limitBounds_min :: !Int
   , _limitBounds_max :: !Int
   } deriving stock (Eq, Show)
 
--- | @max_unsent_mb_per_session@: 1 to 2048 MB.
 unsentMbBounds :: LimitBounds
 unsentMbBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 2048 }
 
--- | @max_file_mb@: 1 to 200 MB (the storage ceiling).
 fileMbBounds :: LimitBounds
 fileMbBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 200 }
 
--- | @max_files_per_message@: 1 to 50.
 filesPerMessageBounds :: LimitBounds
 filesPerMessageBounds = LimitBounds { _limitBounds_min = 1, _limitBounds_max = 50 }
 
--- | The attachment limits in effect, and a warning for each configured
--- value that is out of range (that value falls back to its default).
 resolveAttachmentLimits :: RuntimeConfig -> (AttachmentLimits, [Text])
 resolveAttachmentLimits cfg =
   ( AttachmentLimits
@@ -312,9 +193,6 @@ resolveAttachmentLimits cfg =
     (files, filesWarn) = pick "max_files_per_message" filesPerMessageBounds maxAttachmentsPerMessage (afcMaxFilesPerMessage sec)
     (unsentMb, unsentWarn) = pick "max_unsent_mb_per_session" unsentMbBounds (maxUnsentBytesPerSession `div` (1024 * 1024)) (afcMaxUnsentMbPerSession sec)
 
--- | The context-window warning threshold in effect, and a warning for a
--- configured value that is out of range (that value falls back to the
--- default). The same contract as 'resolveAttachmentLimits'.
 resolveContextThreshold :: RuntimeConfig -> (Int, [Text])
 resolveContextThreshold cfg =
   case cfcWarnAtPercent sec of
@@ -335,30 +213,14 @@ resolveContextThreshold cfg =
   where
     sec = fromMaybe (ContextFileConfig Nothing False) (rcContext cfg)
 
--- | 'True' when @[context]@ is present in the document but does not decode —
--- a @warn_at_percent@ that is not a whole number.
---
--- 'Toml.dioptional' demotes exactly this case to \"absent\" (see
--- 'Seal.Config.Migrate'), so presence has to be asked at the AST level, the
--- same way that module does. An absent table, or one without the key, is NOT
--- malformed: both are legitimate ways to say \"use the default\".
 contextSectionMalformed :: Toml.TOML -> Bool
 contextSectionMalformed toml
-  | not present = False   -- absent, or no warn_at_percent: use the default
+  | not present = False
   | otherwise   = not (all isWhole values) || subTable
   where
     isWhole (Toml.AnyValue v) = case v of
       Toml.Integer _ -> True
       _              -> False
-    -- Every spelling tomland accepts for this key must be a whole number:
-    --
-    --   [context] warn_at_percent = 60   -> a pair inside the "context" table
-    --   context.warn_at_percent = 60     -> a two-piece key in 'tomlPairs'
-    --   [context.warn_at_percent] ...    -> the key became a sub-table
-    --
-    -- 'Seal.Config.Security' has the same multi-spelling problem for its own
-    -- sections, and asks it at the AST level for the same reason:
-    -- 'Toml.dioptional' would demote all of these to "absent".
     pieces key = map Toml.unPiece (NonEmpty.toList (Toml.unKey key))
     dotted   = [ pv | (key, pv) <- HashMap.toList (Toml.tomlPairs toml)
                     , pieces key == ["context", "warn_at_percent"] ]
@@ -367,156 +229,72 @@ contextSectionMalformed toml
                     , Toml.Leaf _ value <- [node]
                     , (key, pv) <- HashMap.toList (Toml.tomlPairs value)
                     , pieces key == ["warn_at_percent"] ]
-    -- @[context.warn_at_percent]@ makes the key a table where a number belongs.
-    -- In 'tomlTables' the map key is a 'Toml.Piece' and the node carries the
-    -- whole 'Toml.Key' as its prefix.
     subTable = not (null [ () | (piece, Toml.Leaf prefix _) <- HashMap.toList (Toml.tomlTables toml)
                               , Toml.unPiece piece == "context"
                               , pieces prefix == ["context", "warn_at_percent"] ])
     values  = dotted <> inTable
     present = not (null values) || subTable
 
--- | One @[providers.<label>]@ section: per-provider overrides.
 data ProviderConfig = ProviderConfig
   { pcDefaultModel :: Maybe Text
   , pcBaseUrl      :: Maybe Text
   , pcModels       :: Maybe [Text]
-    -- ^ Models the operator frequently uses with this provider. Surfaced as
-    -- suggestions in the "new tab" model combobox; a free-form model id is
-    -- still accepted. Absent means no suggestions.
   , pcProviderType :: Maybe Text
-    -- ^ The implementation a named instance runs: @"ollama"@ or
-    -- @"openai-compatible"@. Absent means @"openai-compatible"@ — the
-    -- pre-existing meaning of a custom name. Ignored for a built-in name,
-    -- whose kind its name already fixes.
   } deriving stock (Eq, Show)
 
--- | The @[retrieval]@ section: Dynamic Retrieval tuning. Every field is
--- optional; a missing key decodes as 'Nothing' and the resolved default
--- applies at the call site.
 newtype RetrievalConfig = RetrievalConfig
   { rcMaxScanBytes :: Maybe Int
-    -- ^ Operator-configured upper bound on bytes scanned per 'FILE_READ'
-    -- (and future retrieval opcodes). Absent → 'defaultRetrievalMaxScanBytes'.
   } deriving stock (Eq, Show)
 
--- | The @[delegation]@ section (subagent spawning tunables). Every field is
--- optional; a missing key decodes as 'Nothing' and the resolver falls back to
--- the compiled-in default. Mirrors Hermes' @delegation.*@ config knobs.
 data DelegationFileConfig = DelegationFileConfig
   { dfcMaxConcurrentChildren :: Maybe Int
-    -- ^ Cap on parallel children per AGENT_START batch. Default 3, floor 1.
   , dfcChildTimeoutSeconds  :: Maybe Double
-    -- ^ Hard per-child timeout in seconds. Default 600, floor 30.
   , dfcMaxSpawnDepth         :: Maybe Int
-    -- ^ Max delegation tree depth. Default 3, clamped to [1,3].
   , dfcOrchestratorEnabled   :: Maybe Bool
-    -- ^ Kill switch for the orchestrator role. Default True.
   , dfcProvider              :: Maybe Text
-    -- ^ Per-child provider override (route subagents to a different provider).
   , dfcModel                 :: Maybe Text
-    -- ^ Per-child model override.
   , dfcBaseUrl               :: Maybe Text
-    -- ^ Per-child base URL override (OpenAI-compatible direct endpoint).
   , dfcApiKey                :: Maybe Text
-    -- ^ Per-child API key override (used when @dfcBaseUrl@ is set).
   , dfcApiMode               :: Maybe Text
-    -- ^ Per-child API mode override (@chat_completions@ /
-    -- @anthropic_messages@).
   , dfcSubagentAutoApprove   :: Maybe Bool
-    -- ^ Whether subagent dangerous-command approvals auto-approve. Default
-    -- False (auto-deny). Not yet wired; reserved for future use.
   } deriving stock (Eq, Show)
 
--- | The @[tool_timeout]@ section: per-call timeout/abort/retry behavior for
--- opcode dispatch. Every field is optional at the TOML layer; a missing key
--- decodes as 'Nothing' and the resolver ('toolTimeoutConfig') fills the
--- compiled-in default at resolution time. Mirrors the @delegation.*@ pattern
--- ('DelegationFileConfig').
 data ToolTimeoutFileConfig = ToolTimeoutFileConfig
   { ttfcDefaultSeconds  :: Maybe Int
-    -- ^ Default per-call timeout in seconds (default 120).
   , ttfcMaxSeconds      :: Maybe Int
-    -- ^ Hard cap in seconds (default 600).
   , ttfcRetryMax        :: Maybe Int
-    -- ^ Max retry attempts (default 3).
   , ttfcRetryBaseMicros :: Maybe Int
-    -- ^ Base delay between retries in microseconds (default 2_000_000).
   , ttfcRetryFactor     :: Maybe Double
-    -- ^ Backoff multiplier (default 2.0).
   , ttfcKillGraceMicros :: Maybe Int
-    -- ^ SIGTERM→SIGKILL grace period in microseconds (default 5_000_000).
   , ttfcMaxOutputBytes  :: Maybe Int
-    -- ^ Bounded output cap in bytes (default 50_000).
   , ttfcAbortPollMicros :: Maybe Int
-    -- ^ Abort-poll interval in microseconds (default 100_000).
   } deriving stock (Eq, Show)
 
--- | The @[stream_timeout]@ section: the agent loop's provider-stream
--- watchdog windows. Every field is optional at the TOML layer; a missing
--- key decodes as 'Nothing' and the resolver ('streamTimeoutConfig') fills
--- the compiled-in default at resolution time. Mirrors the @[tool_timeout]@
--- pattern. Seconds are plain integers here (the way an operator writes
--- them); the resolver converts to the runtime 'Double' form.
 data StreamTimeoutFileConfig = StreamTimeoutFileConfig
   { stfcIdleSeconds  :: Maybe Int
-    -- ^ Kill a stream that has received no chunk for this long
-    -- (default 300 — unchanged stall detection).
   , stfcTotalSeconds :: Maybe Int
-    -- ^ Backstop: kill a stream that has run this long, however actively
-    -- it is receiving. Default 1800 — raised from the old flat 5-minute
-    -- total cap, which killed every legitimately-long generation
-    -- (#369).
   } deriving stock (Eq, Show)
 
--- | The @[embedding]@ section: semantic search backend for the memory
--- system. Every field is optional; a missing key decodes as 'Nothing' and
--- the null backend is used (substring search only). Set @backend = "engram"@
--- to enable engram subprocess search; @binary_path@ defaults to
--- @~\/.local\/bin\/engram@ and @index_path@ defaults to
--- @~\/.seal\/memory\/engram.db@.
 data EmbeddingConfig = EmbeddingConfig
   { ecBackend    :: Maybe Text
-    -- ^ Backend name: @engram@ or @null@. Absent → @null@.
   , ecBinaryPath :: Maybe Text
-    -- ^ Absolute path to the engram binary. Absent → @~\/.local\/bin\/engram@.
   , ecIndexPath  :: Maybe Text
-    -- ^ Path to the engram index file. Absent → @~\/.seal\/memory\/engram.db@.
   } deriving stock (Eq, Show)
 
 emptyProviderConfig :: ProviderConfig
 emptyProviderConfig = ProviderConfig Nothing Nothing Nothing Nothing
 
--- | The @[web]@ section: web tool configuration. Every field is optional;
--- a missing key decodes as 'Nothing' and the resolved default applies at
--- the call site.
 data WebConfig = WebConfig
   { wcSearchEndpoint  :: Maybe Text
-    -- ^ The search API endpoint URL (e.g.
-    -- @https://api.tavily.com/search@). Absent → WEB_SEARCH is
-    -- fail-closed (returns \"no search endpoint configured\").
   , wcSearchAllowList :: Maybe [Text]
-    -- ^ Allowed domains for WEB_SEARCH results (empty = all allowed).
-    -- Currently advisory (the search endpoint is operator-trusted); future
-    -- filtering of result URLs would use this.
   , wcFetchAllowList  :: Maybe [Text]
-    -- ^ Allowed domains for WEB_FETCH (empty = all allowed, subject to
-    -- SSRF protection). Absent → all domains allowed.
   , wcMaxFetchBytes   :: Maybe Int
-    -- ^ Operator-configured byte ceiling for WEB_FETCH. Absent →
-    -- 'defaultRetrievalMaxScanBytes' (128 KiB).
   , wcSearchProvider :: Maybe Text
-    -- ^ Which search backend to use: @parallel@ (default), @searxng@,
-    -- @exa@, @firecrawl@, or @custom@. Absent → auto-select ('parallel').
   , wcSearchMaxResults :: Maybe Int
-    -- ^ Max results per search (default: 10).
   , wcSearXngUrl     :: Maybe Text
-    -- ^ SearXNG instance URL (default: @http://localhost:8888@).
   , wcSearchAuthKey  :: Maybe Text
-    -- ^ Vault key name for the search provider's API key.
   } deriving stock (Eq, Show)
 
--- | Starting state: all fields absent, before @\/vault setup@ is run.
 defaultRuntimeConfig :: RuntimeConfig
 defaultRuntimeConfig = RuntimeConfig
   { rcDefaultProvider = Nothing
@@ -547,82 +325,37 @@ defaultRuntimeConfig = RuntimeConfig
   , rcCompaction       = Nothing
   }
 
--- | The @[workdir]@ section: per-session workdir lifecycle. Every field
--- is optional; a missing key decodes as 'Nothing' and the default applies.
 newtype WorkdirConfig = WorkdirConfig
   { wdcCleanupOnExit :: Maybe Bool
-    -- ^ Remove the workdir when the session ends. Absent = false
-    -- (persist for inspection).
   } deriving stock (Eq, Show)
 
--- | The @[skills]@ section: skill auto-injection + catalog at session start.
--- Every field is optional; a missing key decodes as 'Nothing' and the
--- resolved default applies at the call site.
 data SkillsConfig = SkillsConfig
   { scAutoload :: Maybe Text
-    -- ^ The skill id to auto-inject into the system prompt at session
-    -- start. Absent (the default) means @\"seal-usage\"@ is injected. An
-    -- empty string (@\"\"@) explicitly disables auto-injection. Any other
-    -- value overrides the injected skill id.
   , scAvailableSkills :: Maybe Bool
-    -- ^ Whether to inject the @\<available_skills\>@ catalog (a grouped
-    -- listing of all skill ids + descriptions) into the system prompt so
-    -- the model discovers and uses skills. Absent (the default) means
-    -- @true@ (the catalog is injected when at least one skill exists).
-    -- Set @available_skills = false@ to disable.
   } deriving stock (Eq, Show)
 
--- | The @[agent]@ section. The general working guidance that used to be
--- toggled here now lives in the auto-loaded @seal-usage@ skill (one copy,
--- editable as text), so the section is down to the agent catalog switch.
--- Keys that are no longer read (@parallel_tool_guidance@ and friends)
--- decode harmlessly: the codec ignores them, so an existing @config.toml@
--- still boots.
 newtype AgentConfig = AgentConfig
   { acAvailableAgents :: Maybe Bool
-    -- ^ Whether to inject the @\<available_agents\>@ catalog (a grouped
-    -- listing of all agent-def ids + roles + descriptions) into the
-    -- system prompt so the model discovers and delegates to agents.
-    -- Absent (the default) → @true@. Set @available_agents = false@ to
-    -- disable (issue #154 §3.4).
   } deriving stock (Eq, Show)
 
--- | The compiled-in default for the operator ceiling on bytes scanned per
--- retrieval (≥ the prior 'FILE_READ' 65536 bound). Used when the
--- @[retrieval]@ section is absent or its @max_scan_bytes@ key is missing.
 defaultRetrievalMaxScanBytes :: Int
-defaultRetrievalMaxScanBytes = 131072   -- 128 KiB
+defaultRetrievalMaxScanBytes = 131072
 
--- | The compiled-in default for @max_model_retries@: how many times a failed
--- model call is retried before the turn gives up. Used by
--- 'Seal.Core.TurnEngine.modelRetriesFromConfig' and written out by the
--- first-run @config.toml@ template, so a change lands in both.
 defaultMaxModelRetries :: Int
 defaultMaxModelRetries = 3
 
--- | The compiled-in default for @model_retry_base_delay_ms@: the delay before
--- the first retry. Same two consumers as 'defaultMaxModelRetries'.
 defaultModelRetryBaseDelayMs :: Int
 defaultModelRetryBaseDelayMs = 1000
 
--- | The compiled-in default for the maximum tool-use iterations per turn.
--- Used when the @max_turns@ key is absent (or the whole config is absent).
--- Raised from 90: long tool-driven tasks routinely hit the old ceiling.
 defaultMaxTurns :: Int
 defaultMaxTurns = 200
 
--- | Resolve the per-turn max-iterations bound from the loaded config. Absent
--- or non-positive values fall back to 'defaultMaxTurns'; values below 1 are
--- clamped to 1 (one tool call before the stop).
 maxTurnsConfig :: RuntimeConfig -> Int
 maxTurnsConfig cfg = case rcMaxTurns cfg of
   Nothing      -> defaultMaxTurns
   Just n | n < 1 -> 1
   Just n       -> n
 
--- | Resolve the effective 'ToolTimeoutConfig': the config-file section if
--- present (with defaults filling absent fields), else
--- 'defaultToolTimeoutConfig'.
 toolTimeoutConfig :: RuntimeConfig -> ToolTimeoutConfig
 toolTimeoutConfig cfg = case rcToolTimeout cfg of
   Nothing    -> defaultToolTimeoutConfig
@@ -637,15 +370,9 @@ toolTimeoutConfig cfg = case rcToolTimeout cfg of
     , ttcAbortPollMicros = fromMaybe (ttcAbortPollMicros defaultToolTimeoutConfig) (ttfcAbortPollMicros ttfc)
     }
 
--- | Resolve the effective output transform chain.
 outputTransform :: RuntimeConfig -> TransformConfig
 outputTransform cfg = fromMaybe defaultTransform (rcToolOutput cfg)
 
--- | Resolve the effective 'StreamTimeoutConfig': the config-file section
--- if present (with defaults filling absent fields), else
--- 'defaultStreamTimeoutConfig'. Values below 1 clamp to 1 — a
--- non-positive window would kill every stream instantly, which is never
--- what an operator meant to configure.
 streamTimeoutConfig :: RuntimeConfig -> StreamTimeoutConfig
 streamTimeoutConfig cfg = case rcStreamTimeout cfg of
   Nothing   -> defaultStreamTimeoutConfig
@@ -658,13 +385,6 @@ streamTimeoutConfig cfg = case rcStreamTimeout cfg of
     totalDefault = truncate (stcTotalSeconds defaultStreamTimeoutConfig) :: Int
     clampMin n = max n 1
 
--- ---------------------------------------------------------------------------
--- Codec
--- ---------------------------------------------------------------------------
-
--- | Bidirectional tomland codec for 'RuntimeConfig'.
--- 'Toml.dioptional' wraps each key: absent → 'Nothing' on decode,
--- 'Nothing' → key omitted on encode.
 runtimeConfigCodec :: Toml.TomlCodec RuntimeConfig
 runtimeConfigCodec = RuntimeConfig
   <$> Toml.dioptional (Toml.text "default_provider") .= rcDefaultProvider
@@ -694,17 +414,11 @@ runtimeConfigCodec = RuntimeConfig
   <*> Toml.dioptional (Toml.table contextConfigCodec "context") .= rcContext
   <*> Toml.dioptional (Toml.table compactionConfigCodec "compaction") .= rcCompaction
 
--- | Bidirectional tomland codec for the @[context]@ section.
 contextConfigCodec :: Toml.TomlCodec ContextFileConfig
 contextConfigCodec = ContextFileConfig
   <$> Toml.dioptional (Toml.int "warn_at_percent") .= cfcWarnAtPercent
-  -- Not a key in the file: it records a value the codec could not read, and
-  -- 'noteMalformedContext' sets it. Always False from the file itself.
   <*> pure False
 
--- | Resolve the VCC compaction settings from the runtime config. Absent
--- values fall back to pi-vcc's defaults, except @vcc@ itself, which is off:
--- the LLM checkpoint path stays the default.
 vccCompactionEnabled :: RuntimeConfig -> Bool
 vccCompactionEnabled cfg = fromMaybe False (rcCompaction cfg >>= cpfVcc)
 
@@ -720,7 +434,6 @@ vccCompactionConfig cfg =
   where
     dedupText = foldl' (\acc t -> if t `elem` acc then acc else acc <> [t]) []
 
--- | Bidirectional tomland codec for the @[compaction]@ section.
 compactionConfigCodec :: Toml.TomlCodec CompactionFileConfig
 compactionConfigCodec = CompactionFileConfig
   <$> Toml.dioptional (Toml.bool "vcc") .= cpfVcc
@@ -728,14 +441,12 @@ compactionConfigCodec = CompactionFileConfig
   <*> Toml.dioptional (Toml.bool "smart_keep_tail") .= cpfSmartKeepTail
   <*> Toml.dioptional (arrayOfText "track_commands") .= cpfTrackCommands
 
--- | Bidirectional tomland codec for the @[attachments]@ section.
 attachmentsConfigCodec :: Toml.TomlCodec AttachmentsFileConfig
 attachmentsConfigCodec = AttachmentsFileConfig
   <$> Toml.dioptional (Toml.int "max_unsent_mb_per_session") .= afcMaxUnsentMbPerSession
   <*> Toml.dioptional (Toml.int "max_file_mb") .= afcMaxFileMb
   <*> Toml.dioptional (Toml.int "max_files_per_message") .= afcMaxFilesPerMessage
 
--- | Bidirectional tomland codec for one @[providers.<label>]@ section.
 providerConfigCodec :: Toml.TomlCodec ProviderConfig
 providerConfigCodec = ProviderConfig
   <$> Toml.dioptional (Toml.text "default_model") .= pcDefaultModel
@@ -743,11 +454,6 @@ providerConfigCodec = ProviderConfig
   <*> Toml.dioptional (arrayOfText "models")      .= pcModels
   <*> Toml.dioptional (Toml.text "provider_type") .= pcProviderType
 
--- | Bidirectional tomland codec for the @[tool_timeout]@ section. Every
--- field is optional at the TOML layer; a missing key decodes as 'Nothing'
--- and the resolver ('toolTimeoutConfig') fills the default at resolution
--- time. This means an operator can set only the knobs they care about
--- (e.g. @[tool_timeout] default_seconds = 300@) and inherit the rest.
 toolTimeoutConfigCodec :: Toml.TomlCodec ToolTimeoutFileConfig
 toolTimeoutConfigCodec = ToolTimeoutFileConfig
   <$> Toml.dioptional (Toml.int    "default_seconds")   .= ttfcDefaultSeconds
@@ -759,31 +465,21 @@ toolTimeoutConfigCodec = ToolTimeoutFileConfig
   <*> Toml.dioptional (Toml.int    "max_output_bytes")  .= ttfcMaxOutputBytes
   <*> Toml.dioptional (Toml.int    "abort_poll_micros") .= ttfcAbortPollMicros
 
--- | Bidirectional tomland codec for the @[stream_timeout]@ section. Every
--- field is optional at the TOML layer; a missing key decodes as 'Nothing'
--- and the resolver ('streamTimeoutConfig') fills the default at
--- resolution time. This means an operator can set only the knob they care
--- about (e.g. @[stream_timeout] total_seconds = 3600@) and inherit the rest.
 streamTimeoutConfigCodec :: Toml.TomlCodec StreamTimeoutFileConfig
 streamTimeoutConfigCodec = StreamTimeoutFileConfig
   <$> Toml.dioptional (Toml.int "idle_seconds")  .= stfcIdleSeconds
   <*> Toml.dioptional (Toml.int "total_seconds") .= stfcTotalSeconds
 
--- | Bidirectional tomland codec for the @[retrieval]@ section.
 retrievalConfigCodec :: Toml.TomlCodec RetrievalConfig
 retrievalConfigCodec = RetrievalConfig
   <$> Toml.dioptional (Toml.int "max_scan_bytes") .= rcMaxScanBytes
 
--- | Bidirectional tomland codec for the @[embedding]@ section.
 embeddingConfigCodec :: Toml.TomlCodec EmbeddingConfig
 embeddingConfigCodec = EmbeddingConfig
   <$> Toml.dioptional (Toml.text "backend")     .= ecBackend
   <*> Toml.dioptional (Toml.text "binary_path") .= ecBinaryPath
   <*> Toml.dioptional (Toml.text "index_path")  .= ecIndexPath
 
--- | Bidirectional tomland codec for the @[delegation]@ section. Every field
--- is optional at the TOML layer. 'dfcChildTimeoutSeconds' uses 'Toml.double'
--- so fractional seconds (e.g. @30.5@) round-trip cleanly.
 delegationConfigCodec :: Toml.TomlCodec DelegationFileConfig
 delegationConfigCodec = DelegationFileConfig
   <$> Toml.dioptional (Toml.int    "max_concurrent_children") .= dfcMaxConcurrentChildren
@@ -797,8 +493,6 @@ delegationConfigCodec = DelegationFileConfig
   <*> Toml.dioptional (Toml.text   "api_mode")                 .= dfcApiMode
   <*> Toml.dioptional (Toml.bool   "subagent_auto_approve")    .= dfcSubagentAutoApprove
 
--- | Bidirectional tomland codec for the @[web]@ section. Every field is
--- optional. The allow-lists use an array-of-strings TOML key.
 webConfigCodec :: Toml.TomlCodec WebConfig
 webConfigCodec = WebConfig
   <$> Toml.dioptional (Toml.text  "search_endpoint")   .= wcSearchEndpoint
@@ -810,52 +504,26 @@ webConfigCodec = WebConfig
   <*> Toml.dioptional (Toml.text "searxng_url") .= wcSearXngUrl
   <*> Toml.dioptional (Toml.text "search_auth_key") .= wcSearchAuthKey
 
--- | TOML codec for an array-of-text. tomland doesn't export a direct
--- @[_Text]@ codec, so we use 'Toml.arrayOf' with 'Toml._Text'.
 arrayOfText :: Toml.Key -> Toml.TomlCodec [Text]
 arrayOfText = Toml.arrayOf Toml._Text
 
--- | Bidirectional tomland codec for the @[workdir]@ section.
 workdirConfigCodec :: Toml.TomlCodec WorkdirConfig
 workdirConfigCodec = WorkdirConfig
   <$> Toml.dioptional (Toml.bool "cleanup_on_exit") .= wdcCleanupOnExit
 
--- | Bidirectional tomland codec for the @[skills]@ section.
 skillsConfigCodec :: Toml.TomlCodec SkillsConfig
 skillsConfigCodec = SkillsConfig
   <$> Toml.dioptional (Toml.text "autoload") .= scAutoload
   <*> Toml.dioptional (Toml.bool "available_skills") .= scAvailableSkills
 
--- | Bidirectional tomland codec for the @[agent]@ section.
 agentConfigCodec :: Toml.TomlCodec AgentConfig
 agentConfigCodec = AgentConfig
   <$> Toml.dioptional (Toml.bool "available_agents") .= acAvailableAgents
 
--- ---------------------------------------------------------------------------
--- @providers@ table normalization
--- ---------------------------------------------------------------------------
-
--- | tomland's 'Toml.tableMap' \/ 'Toml.table' combinators look up the
--- @providers@ node by requiring it to carry an explicit value in the parsed
--- AST. A TOML file that declares only @[providers.\<label\>]@ sub-tables
--- (the idiomatic style, and the one every hand-written config uses) never
--- writes a bare @[providers]@ header, so that node is /implicit/ in
--- tomland's prefix tree and the lookup silently returns an empty map
--- instead of the sub-tables' contents.
---
--- This walks the parsed AST once before decoding and makes that node
--- explicit — without disturbing anything else — so both styles decode
--- correctly. Round-tripped files (written by 'saveRuntimeConfig') already have
--- an explicit node and pass through unchanged.
 normalizeProvidersTable :: Toml.TOML -> Toml.TOML
 normalizeProvidersTable t =
   t { Toml.tomlTables = HashMap.adjust explicitNode "providers" (Toml.tomlTables t) }
   where
-    -- 'Toml.tableMap' only ever looks at the 'Just' value of a matching
-    -- node, never its 'Toml.Branch' children — so an implicit @providers@
-    -- 'Toml.Branch' must be collapsed into a single 'Toml.Leaf' whose value
-    -- embeds those children as its own 'Toml.tomlTables', mirroring exactly
-    -- what a bare @[providers]@ header would have produced.
     explicitNode :: Toml.PrefixTree Toml.TOML -> Toml.PrefixTree Toml.TOML
     explicitNode tree = case tree of
       Toml.Branch pref Nothing children ->
@@ -865,18 +533,6 @@ normalizeProvidersTable t =
       Toml.Leaf (_ :|| (p : ps)) v ->
         Toml.Leaf ("providers" :|| []) (mempty { Toml.tomlTables = Toml.single (p :|| ps) v })
 
--- ---------------------------------------------------------------------------
--- @channels@ table normalization
--- ---------------------------------------------------------------------------
-
--- | Parallel to 'normalizeProvidersTable' for the @[channels.\<id\>]@
--- table. tomland's 'Toml.tableMap' silently returns an empty map when a
--- config declares only @[channels.\<id\>]@ sub-tables and no bare
--- @[channels]@ header (the idiomatic hand-written style). This walks the
--- parsed AST once before decoding and makes that node explicit so both
--- styles decode correctly. Round-tripped files (written by
--- 'saveRuntimeConfig') already have an explicit node and pass through
--- unchanged.
 normalizeChannelsTable :: Toml.TOML -> Toml.TOML
 normalizeChannelsTable t =
   t { Toml.tomlTables = HashMap.adjust explicitNode "channels" (Toml.tomlTables t) }
@@ -890,19 +546,6 @@ normalizeChannelsTable t =
       Toml.Leaf (_ :|| (p : ps)) v ->
         Toml.Leaf ("channels" :|| []) (mempty { Toml.tomlTables = Toml.single (p :|| ps) v })
 
--- ---------------------------------------------------------------------------
--- Legacy channel migration (design §3.3)
--- ---------------------------------------------------------------------------
-
--- | Migrate legacy @[signal]@\/@[telegram]@ sections into 'rcChannels' on
--- load. Per-id synthesis (not whole-map-empty): a legacy section is
--- synthesized only when its default id (@\"signal\"@\/@\"telegram\"@) is
--- /not/ already present in 'rcChannels', so an explicit
--- @[channels.signal]@ wins over a legacy @[signal]@. A legacy section is
--- migrated even when 'rcChannels' is non-empty (coexistence during the
--- upgrade transition). 'fromTelegramConfig' preserves 'tcToken' in
--- 'ccToken' so token-in-config setups survive migration. This is read-only
--- migration — the legacy sections are NOT removed from the file.
 migrateLegacyChannels :: RuntimeConfig -> RuntimeConfig
 migrateLegacyChannels cfg =
   let chans0 = rcChannels cfg
@@ -914,14 +557,6 @@ migrateLegacyChannels cfg =
         _               -> chans1
   in cfg { rcChannels = chans2 }
 
--- ---------------------------------------------------------------------------
--- Public API
--- ---------------------------------------------------------------------------
-
--- | Load the config file at @path@.
---
--- * File absent  → @Right 'defaultRuntimeConfig'@
--- * Parse error  → @Left@ with the rendered tomland diagnostics
 loadRuntimeConfig :: FilePath -> IO (Either Text RuntimeConfig)
 loadRuntimeConfig path = do
   exists <- doesFileExist path
@@ -937,21 +572,11 @@ loadRuntimeConfig path = do
                 Success cfg  -> Right (migrateLegacyChannels (noteMalformedContext toml cfg))
                 Failure errs -> Left (Toml.prettyTomlDecodeErrors errs)
 
--- | Record in the resolved config that @[context]@ held a value that is not a
--- whole number, so the resolver can warn about it.
---
--- Deliberately NOT a refusal: 'Toml.dioptional' demotes a mistyped value to
--- \"absent\", which would make it look like no threshold was set at all — but
--- rejecting the file would discard every other setting too. The
--- @[attachments]@ precedent is to keep loading and warn, and this matches it.
 noteMalformedContext :: Toml.TOML -> RuntimeConfig -> RuntimeConfig
 noteMalformedContext toml cfg
   | contextSectionMalformed toml = cfg { rcContext = Just (ContextFileConfig Nothing True) }
   | otherwise = cfg
 
--- | Save @cfg@ to @path@ atomically: write @path.tmp@, rename over @path@.
--- The file is not chmod-restricted (config.toml is not secret material;
--- unlike vault.age / security.toml which are handled with 0600).
 saveRuntimeConfig :: FilePath -> RuntimeConfig -> IO ()
 saveRuntimeConfig path cfg = do
   let encoded = restoreToolOutputToml (Toml.encode runtimeConfigCodec cfg)
@@ -959,23 +584,10 @@ saveRuntimeConfig path cfg = do
   TIO.writeFile tmp encoded
   renameFile tmp path
 
--- | Process-wide lock serializing config writes to prevent lost-update
--- races (design V7). Multiple concurrent 'updateRuntimeConfig' callers
--- (e.g. Gateway PUT + a future CONFIG_UPDATE, or two sessions) can silently
--- clobber each other without this lock. The MVar is initialized once via
--- 'unsafePerformIO' — idiomatic for a process-wide lock (mirrors
--- 'Seal.Security.Vault.stWriteLock').
 {-# NOINLINE configWriteLock #-}
 configWriteLock :: MVar ()
 configWriteLock = unsafePerformIO (newMVar ())
 
--- | Load the config at @path@, apply @f@, save. Propagates any load
--- error as @Left Text@ without writing. The update function operates on
--- 'RuntimeConfig' only — it physically cannot touch security-critical
--- fields (vault, untrusted_execution) because they live in
--- 'Seal.Config.Security.SecurityConfig', a different type (design §4 E).
--- The load-modify-save is serialized behind 'configWriteLock' to prevent
--- lost-update races (design V7).
 updateRuntimeConfig :: FilePath -> (RuntimeConfig -> RuntimeConfig) -> IO (Either Text ())
 updateRuntimeConfig path f = withMVar configWriteLock $ \_ -> do
   stillLegacy <- loadLegacyGatewayTable path
@@ -987,96 +599,54 @@ updateRuntimeConfig path f = withMVar configWriteLock $ \_ -> do
         Left err  -> pure (Left err)
         Right cfg -> saveRuntimeConfig path (f cfg) >> pure (Right ())
 
--- | Why a @config.toml@ write stops while the file still carries @[gateway]@.
---
--- The gateway table lives in @security.toml@. A re-encode through
--- 'runtimeConfigCodec' cannot carry a section the codec no longer knows, so
--- writing here would delete the operator's bind address, and the migration
--- could never recover it. Refusing is the only outcome that cannot lose the
--- setting: the next @seal serve@ or @seal tui@ boot moves the table into
--- @security.toml@ and the refusal clears.
 gatewayTableRefusal :: Text
 gatewayTableRefusal =
   "config.toml still carries a [gateway] table, which this build cannot write "
     <> "back. Start `seal serve` or `seal tui` once to move it into "
     <> "~/.seal/security.toml, then retry."
 
--- | The configured default model for provider @lbl@, if any.
 providerDefaultModel :: RuntimeConfig -> Text -> Maybe Text
 providerDefaultModel cfg lbl = pcDefaultModel =<< Map.lookup lbl (rcProviders cfg)
 
--- | The configured base URL for provider @lbl@, if any.
 providerBaseUrl :: RuntimeConfig -> Text -> Maybe Text
 providerBaseUrl cfg lbl = pcBaseUrl =<< Map.lookup lbl (rcProviders cfg)
 
--- | The operator's frequently-used models for provider @lbl@. Absent means
--- no suggestions (an empty list).
 providerModels :: RuntimeConfig -> Text -> [Text]
 providerModels cfg lbl =
   fromMaybe [] (pcModels =<< Map.lookup lbl (rcProviders cfg))
 
--- | The resolved operator ceiling on bytes scanned per retrieval. Falls back
--- to 'defaultRetrievalMaxScanBytes' (128 KiB) when the @[retrieval]@ section
--- or its @max_scan_bytes@ key is absent. This is the hard upper bound the
--- model's per-call @max_scan_bytes@ request is clamped down to.
 retrievalMaxScanBytes :: RuntimeConfig -> Int
 retrievalMaxScanBytes cfg =
   fromMaybe defaultRetrievalMaxScanBytes (rcRetrieval cfg >>= rcMaxScanBytes)
 
--- | The resolved on-demand-schemas flag. 'True' means the registry should
--- emit stub @input_schema@s and register the @OPCODE_DESCRIBE@ /
--- @OPCODE_LIST@ opcodes so the model can fetch full schemas on demand.
--- Absent (the default) is 'False' — full schemas are sent inline, matching
--- the pre-flag behavior.
 onDemandSchemas :: RuntimeConfig -> Bool
 onDemandSchemas cfg = fromMaybe False (rcOnDemandSchemas cfg)
 
--- | The compiled-in default skill id auto-injected at session start when
--- neither the @[skills]@ section nor its @autoload@ key is present. An
--- operator sets @[skills] autoload = ""@ to explicitly disable
--- auto-injection.
 defaultAutoloadSkill :: Text
 defaultAutoloadSkill = "seal-usage"
 
--- | Resolve the skill id to auto-inject at session start. Returns 'Nothing'
--- to disable auto-injection. Absent @[skills]@ section or @autoload@ key
--- resolves to the built-in default (@"seal-usage"@); an explicit empty
--- string disables.
 resolvedAutoloadSkill :: RuntimeConfig -> Maybe Text
 resolvedAutoloadSkill cfg =
   case rcSkills cfg >>= scAutoload of
     Nothing -> Just defaultAutoloadSkill
     Just t  -> if T.null t then Nothing else Just t
 
--- | Resolve whether the @\<available_skills\>@ catalog is injected into
--- the system prompt. Absent @[skills]@ section or @available_skills@ key
--- resolves to @True@ (the catalog is injected when at least one skill
--- exists); an explicit @false@ disables.
 resolvedAvailableSkills :: RuntimeConfig -> Bool
 resolvedAvailableSkills cfg =
   fromMaybe True (rcSkills cfg >>= scAvailableSkills)
 
--- | Resolve whether the @\<available_agents\>@ catalog is injected (issue
--- #154 §3.4). Absent @[agent]@ section or @available_agents@ key →
--- @True@ (injected); an explicit @false@ disables.
 resolvedAvailableAgents :: RuntimeConfig -> Bool
 resolvedAvailableAgents cfg =
   fromMaybe True (rcAgent cfg >>= acAvailableAgents)
 
--- | Insert or update one provider section by applying @f@ to its current
--- config (or to an empty one if absent).
 upsertProvider :: Text -> (ProviderConfig -> ProviderConfig) -> RuntimeConfig -> RuntimeConfig
 upsertProvider lbl f cfg =
   cfg { rcProviders = Map.insertWith (\_ old -> f old) lbl (f emptyProviderConfig) (rcProviders cfg) }
 
--- | Remove one provider section by name (used when deleting a custom
--- OpenAI-compatible instance; built-ins keep their section).
 deleteProvider :: Text -> RuntimeConfig -> RuntimeConfig
 deleteProvider lbl cfg =
   cfg { rcProviders = Map.delete lbl (rcProviders cfg) }
 
--- | A 'ChannelConfig' with all optional fields absent and 'ccKind' defaulting
--- to 'Signal'. Used by 'upsertChannel' as the seed when the id is absent.
 emptyChannelConfig :: ChannelConfig
 emptyChannelConfig = ChannelConfig
   { ccKind           = Signal
@@ -1087,16 +657,10 @@ emptyChannelConfig = ChannelConfig
   , ccAllowFrom      = AllowAll
   }
 
--- | Insert or update one channel by applying @f@ to its current config (or
--- to 'emptyChannelConfig' if absent). Mirrors 'upsertProvider'.
 upsertChannel :: ChannelId -> (ChannelConfig -> ChannelConfig) -> RuntimeConfig -> RuntimeConfig
 upsertChannel cid f cfg =
   cfg { rcChannels = Map.insertWith (\_ old -> f old) cid (f emptyChannelConfig) (rcChannels cfg) }
 
--- | Remove a channel from 'rcChannels'. Idempotent — a no-op when the id is
--- absent. (Nullifying the corresponding legacy @[signal]@\/@[telegram]@
--- field to prevent re-synthesis on the next load is the caller's
--- responsibility — see design §3.3 deletion-respawn prevention.)
 deleteChannel :: ChannelId -> RuntimeConfig -> RuntimeConfig
 deleteChannel cid cfg =
   cfg { rcChannels = Map.delete cid (rcChannels cfg) }

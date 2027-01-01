@@ -62,12 +62,6 @@ import Seal.Gateway.PreviewToken
 import Seal.Gateway.SitePreview
   ( sitePreviewOriginCsp, sitePreviewOriginMediaTypeFor )
 
--- | The preview origin's whole application: the site route, and nothing
--- else.
---
--- There is no API here, no WebSocket, no static bundle, no health endpoint:
--- a document running script on this origin can reach nothing but the folder
--- its token pins. Every other path, and every non-GET, answers 404.
 previewOriginApp :: ApiDeps -> PreviewOriginHandle -> Application
 previewOriginApp deps h req respond =
   case (requestMethod req, pathInfo req) of
@@ -84,37 +78,16 @@ previewOriginApp deps h req respond =
             else serveSiteTree deps (SiteServing
               { srvRoot    = root
               , srvRootSeg = T.pack root
-              -- a relative path resolves inside THIS token's site
               , srvUrl     = previewOriginBase tok
               , srvCsp     = sitePreviewOriginCsp
               , srvMediaType = sitePreviewOriginMediaTypeFor
               }) rest
 
--- | The origin a preview listener on @host@ and @port@ serves at.
---
--- The scheme follows the gateway's: an @https@ gateway serves its preview
--- over @https@ too, because an @http@ frame under an @https@ page is mixed
--- content and the browser refuses it. The same certificate covers it — the
--- generated cert's SANs name the host, and ports are not in a certificate.
 previewOriginAt :: GatewayConfig -> Text -> Int -> Text
 previewOriginAt cfg host port =
   (if tlsEnabled cfg then "https://" else "http://")
     <> host <> ":" <> T.pack (show port)
 
--- | Bind the preview origin's listener and serve it.
---
--- The port is EPHEMERAL (port 0, the OS picks): a fixed port would collide
--- with whatever else is on the machine, and the frontend asks the gateway
--- for the origin instead of being configured with it. The origin actually
--- bound is recorded on the handle before the first request can arrive, so
--- a mint is never answered with a URL that does not answer.
---
--- Binds @host@ — the same host the gateway binds. On a loopback host that
--- is loopback only; a bind on a wildcard is the operator's own choice, as
--- it is for the gateway.
---
--- Under TLS the listener serves HTTPS with the gateway's own certificate:
--- an @http@ preview under an @https@ gateway is mixed content.
 runPreviewOrigin :: GatewayConfig -> ApiDeps -> PreviewOriginHandle -> IO ()
 runPreviewOrigin cfg deps h = do
   let host = gcHost cfg
@@ -128,7 +101,6 @@ runPreviewOrigin cfg deps h = do
       runTLSSocket (tlsSettings (T.unpack cert) (T.unpack key)) settings sock app
     _ -> runSettingsSocket settings sock app
 
--- | A listening socket on @host@, port 0 (the OS picks a free port).
 bindPreviewSocket :: String -> IO Socket
 bindPreviewSocket host = do
   addr : _ <- getAddrInfo (Just defaultHints { addrSocketType = Stream })
@@ -139,7 +111,6 @@ bindPreviewSocket host = do
   listen sock 8
   pure sock
 
--- | The port a listening socket actually bound.
 socketPort :: Socket -> IO Int
 socketPort sock = do
   SockAddrInet p _ <- getSocketName sock

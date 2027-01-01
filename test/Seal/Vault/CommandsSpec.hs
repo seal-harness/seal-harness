@@ -26,12 +26,6 @@ import Seal.TestHelpers.FakeCaps (FakeCaps, makeFakeCaps, getSent)
 import Seal.Vault.Backend (detectAgePlugins, readProcessNoInput)
 import Seal.Vault.Commands (VaultRuntime (..), vaultCommandSpec)
 
--- ---------------------------------------------------------------------------
--- Test helpers
--- ---------------------------------------------------------------------------
-
--- | Set up a fresh mock vault + runtime in a temp dir.
--- The VaultHandle is pre-populated (init + unlock) with mkMockEncryptor.
 withTestEnv
   :: [Text]
   -> (FakeCaps -> ChannelCaps -> VaultRuntime -> VaultHandle -> IO ())
@@ -66,8 +60,6 @@ withTestEnv inputs k =
     (fc, caps) <- makeFakeCaps inputs
     k fc caps rt h
 
--- | Parse and run a vault subcommand through the real optparse parser.
--- Returns Left with the optparse error text on parse failure.
 runVaultCmd :: VaultRuntime -> ChannelCaps -> [String] -> IO (Either String ())
 runVaultCmd rt caps args =
   let cmdSpec = vaultCommandSpec rt
@@ -81,7 +73,6 @@ runVaultCmd rt caps args =
     CompletionInvoked _ ->
       pure (Left "completion not supported in tests")
 
--- | Run a vault command and assert it succeeds (parse + IO).
 runVaultCmd_ :: VaultRuntime -> ChannelCaps -> [String] -> IO ()
 runVaultCmd_ rt caps args = do
   result <- runVaultCmd rt caps args
@@ -89,17 +80,12 @@ runVaultCmd_ rt caps args = do
     Right () -> pure ()
     Left msg -> expectationFailure $ "vault command parse failed: " ++ msg
 
--- | The vault identity path currently recorded in security config (empty if absent).
 identityFromConfig :: SealPaths -> IO FilePath
 identityFromConfig paths = do
   c <- loadSecurityConfig (securityFilePath paths)
   pure $ case c of
     Right sc -> maybe "" T.unpack (scVaultIdentity sc)
     Left _   -> ""
-
--- ---------------------------------------------------------------------------
--- Spec
--- ---------------------------------------------------------------------------
 
 spec :: Spec
 spec = describe "Seal.Vault.Commands" $ do
@@ -229,7 +215,6 @@ spec = describe "Seal.Vault.Commands" $ do
         runVaultCmd_ rt caps ["unlock"]
         st2 <- vhStatus h
         vsLocked st2 `shouldBe` False
-        -- suppress unused fc warning
         _ <- getSent fc
         pure ()
 
@@ -303,19 +288,16 @@ spec = describe "Seal.Vault.Commands" $ do
             createDirectoryIfMissing True vaultDir
             createDirectoryIfMissing True (tmpDir </> "config")
             createDirectoryIfMissing True keysDir
-            -- Step 1: first setup with LocalAgeKey backend.
             ref <- newIORef Nothing
             let rt = VaultRuntime paths cfgPath ref
             (fc1, caps1) <- makeFakeCaps ["1"]
             runVaultCmd_ rt caps1 ["setup"]
             _ <- getSent fc1
-            -- Step 2: store a secret before the rekey so we can verify survival.
             mh1 <- readIORef ref
             case mh1 of
               Nothing -> expectationFailure "first setup did not populate vrHandleRef"
               Just h1 -> do
                 _ <- vhPut h1 "pre-rekey" (TE.encodeUtf8 "value-before-rekey")
-                -- Step 3: generate a second age identity for the rekey.
                 let ident2Path = tmpDir </> "second.identity"
                 (ec2, _out2, stderr2) <-
                   readProcessNoInput "age-keygen" ["-o", ident2Path]
@@ -327,19 +309,13 @@ spec = describe "Seal.Vault.Commands" $ do
                         recipient2 = case filter (T.isPrefixOf "Public key: ") (T.lines stderrText) of
                           (l:_) -> T.strip (T.drop (T.length "Public key: ") l)
                           []    -> ""
-                    -- Detect yubikey plugin so we pick the right backend number
-                    -- for UserSupplied (shifts from "2" to "3" when yubikey is present).
                     hasYubi <- elem "yubikey" <$> detectAgePlugins
                     let userBackend = if hasYubi then "3" else "2"
-                    -- Step 4: second setup with UserSupplied → hits rekeyExisting.
-                    -- "y" confirms the up-front rotation prompt; the inner rekey
-                    -- confirmation is now implicit, so no trailing "y".
                     (fc2, caps2) <- makeFakeCaps
                       ["y", userBackend, recipient2, T.pack ident2Path]
                     runVaultCmd_ rt caps2 ["setup"]
                     sent2 <- getSent fc2
                     sent2 `shouldSatisfy` any (T.isInfixOf "rekey")
-                    -- Step 5: verify the pre-rekey secret survives the rekey.
                     mh2 <- readIORef ref
                     case mh2 of
                       Nothing -> expectationFailure "rekey did not update vrHandleRef"
@@ -363,12 +339,9 @@ spec = describe "Seal.Vault.Commands" $ do
             createDirectoryIfMissing True vaultDir
             createDirectoryIfMissing True (tmpDir </> "config")
             createDirectoryIfMissing True keysDir
-            -- Create an orphaned vault file: vault exists, but no config written.
             let vaultPath = vaultDir </> "vault.age"
             h <- openVault (VaultConfig vaultPath "mock" UnlockOnDemand) mkMockEncryptor
             _ <- vhInit h
-            -- Run setup; rekeyExisting should detect the empty config and emit
-            -- the "delete that file" recovery message rather than a confusing error.
             ref <- newIORef Nothing
             let rt = VaultRuntime paths cfgPath ref
             (fc, caps) <- makeFakeCaps ["1"]
@@ -392,7 +365,6 @@ spec = describe "Seal.Vault.Commands" $ do
             createDirectoryIfMissing True (tmpDir </> "config")
             createDirectoryIfMissing True (tmpDir </> "keys")
             createDirectoryIfMissing True customVaultDir
-            -- Pre-populate security.toml with a custom vault_path.
             saveSecurityConfig (securityFilePath paths)
               (defaultSecurityConfig { scVaultPath = Just (T.pack customVaultPath) })
               PreserveCredentials `shouldReturn` Right ()
@@ -400,7 +372,6 @@ spec = describe "Seal.Vault.Commands" $ do
             let rt = VaultRuntime paths cfgPath ref
             (fc, caps) <- makeFakeCaps ["1"]
             runVaultCmd_ rt caps ["setup"]
-            -- Vault must be at the custom path, not the default path.
             doesFileExist customVaultPath `shouldReturn` True
             doesFileExist (vaultFilePath paths) `shouldReturn` False
             sent <- getSent fc
@@ -428,7 +399,6 @@ spec = describe "Seal.Vault.Commands" $ do
             createDirectoryIfMissing True keysDir
             ref <- newIORef Nothing
             let rt = VaultRuntime paths cfgPath ref
-            -- First setup (local age) and store a secret.
             (_, caps1) <- makeFakeCaps ["1"]
             runVaultCmd_ rt caps1 ["setup"]
             mh1 <- readIORef ref
@@ -438,16 +408,12 @@ spec = describe "Seal.Vault.Commands" $ do
                 _ <- vhPut h1 "k" (TE.encodeUtf8 "v")
                 ident1 <- identityFromConfig (vrPaths rt)
                 ident1 `shouldSatisfy` (not . null)
-                -- Second setup (local age) → rotation: "y" up front, backend "1".
                 (_, caps2) <- makeFakeCaps ["y", "1"]
                 runVaultCmd_ rt caps2 ["setup"]
-                -- The OLD identity file is never overwritten.
                 doesFileExist ident1 `shouldReturn` True
-                -- Config now points at a fresh, different identity file.
                 ident2 <- identityFromConfig (vrPaths rt)
                 ident2 `shouldNotBe` ident1
                 doesFileExist ident2 `shouldReturn` True
-                -- The pre-rotation secret survives the rotation.
                 mh2 <- readIORef ref
                 case mh2 of
                   Nothing -> expectationFailure "rotation did not update vrHandleRef"
@@ -479,12 +445,10 @@ spec = describe "Seal.Vault.Commands" $ do
               Nothing -> expectationFailure "first setup did not populate vrHandleRef"
               Just h1 -> do
                 _ <- vhPut h1 "k" (TE.encodeUtf8 "v")
-                -- Second setup, decline the rotation prompt with "n".
                 (fc2, caps2) <- makeFakeCaps ["n"]
                 runVaultCmd_ rt caps2 ["setup"]
                 sent2 <- getSent fc2
                 sent2 `shouldSatisfy` any (T.isInfixOf "cancelled")
-                -- Config key unchanged; the secret is still readable.
                 ident2 <- identityFromConfig (vrPaths rt)
                 ident2 `shouldBe` ident1
                 vhGet h1 "k" `shouldReturn` Right (TE.encodeUtf8 "v")
@@ -512,7 +476,6 @@ spec = describe "Seal.Vault.Commands" $ do
         runVaultCmd_ rt caps5 ["status"]
         sent5 <- getSent fc5
         T.unlines sent5 `shouldSatisfy` T.isInfixOf "0"
-        -- suppress unused warning for fc4 (delete confirmation not asserted here)
         _ <- getSent fc4
         pure ()
 

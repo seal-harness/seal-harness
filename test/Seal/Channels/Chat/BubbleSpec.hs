@@ -1,14 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.Bubble' — the pure rendering core for the
--- single-edited-bubble progress style, plus the ask renderer and the
--- word-aware message chunker.
---
--- The offset-splice scheme: the WS @entry-update@ frame carries the WHOLE
--- turn's text so far (the gateway's accumulator is turn-scoped), so the frame
--- text is the sole body. Each tool line is remembered with the absolute text
--- offset at which it fired, and rendering splices it in there. That keeps one
--- monotone body (no duplicated text) while preserving the order in which
--- tools actually ran.
 module Seal.Channels.Chat.BubbleSpec (spec) where
 
 import Data.ByteString qualified as BS
@@ -29,27 +19,20 @@ import Seal.Channels.Chat.Bubble
   )
 import Seal.Channels.Chat.Class (ChunkUnit (..), QuestionOption (..))
 
--- | UTF-8 encoded length, the unit Signal's limit is actually expressed in.
 utf8Len :: Text -> Int
 utf8Len = BS.length . TE.encodeUtf8
 
--- | Arbitrary text with no newlines, so splice offsets stay meaningful.
 genLine :: Gen Text
 genLine = T.pack <$> listOf1 (elements (['a' .. 'z'] <> ['A' .. 'Z'] <> " "))
 
--- | Text mixing ASCII, multi-byte BMP characters, astral (emoji) characters
--- and the separators the chunker keys on. The mixing is what exercises the
--- unit arithmetic: a code-point count agrees with neither a byte budget nor a
--- UTF-16 one.
 genMixed :: Gen Text
 genMixed = T.pack <$> listOf1 (elements pieces)
   where
     pieces = ['a' .. 'z']
           <> ['A' .. 'Z']
           <> "    \n\n.;:,.?!"
-          <> ['\x4E16', '\x1F600', '\x00E9']   -- CJK, emoji, e-acute
+          <> ['\x4E16', '\x1F600', '\x00E9']
 
--- | Local whitespace predicate, matching the chunker's own.
 isSpaceChar :: Char -> Bool
 isSpaceChar c = c == ' ' || c == '\n' || c == '\t' || c == '\r'
 
@@ -80,8 +63,6 @@ spec = do
       bubbleText [(2, "X")] "ab" "" `shouldBe` "ab\n\nX"
 
     it "clamps an offset past the text length to the end" $
-      -- The cursor marks in-progress text and always trails the whole body,
-      -- so it sits immediately after the last block.
       bubbleText [(99, "X")] "ab" "\x2589" `shouldBe` "ab\n\nX\x2589"
 
     it "keeps the turn text from being emitted twice (turn-cumulative frames)" $
@@ -159,20 +140,12 @@ spec = do
     it "hard-splits a token longer than the limit" $
       chunkMessage ChunkUtf8Bytes 5 "abcdefghij" `shouldBe` ["abcde", "fghij"]
 
-    -- Signal's limit is BYTES, not characters: text over ~2048 bytes is moved
-    -- to an attachment and only the first part is inlined. Splitting on
-    -- character count therefore overruns the real limit for any non-ASCII
-    -- text (an emoji is 4 UTF-8 bytes), causing silent truncation on the
-    -- recipient's device.
     it "measures the limit in UTF-8 bytes, not characters" $ do
-      -- 4 ASCII chars = 4 bytes, so three fit in 12.
       chunkMessage ChunkUtf8Bytes 12 "abcdefghijkl" `shouldBe` ["abcdefghijkl"]
-      -- 3 emoji = 12 bytes; a 12-byte budget allows all three in one chunk.
       let three = T.replicate 3 "\x1F600"
       T.concat (chunkMessage ChunkUtf8Bytes 12 three) `shouldBe` three
 
     it "splits multi-byte text by byte size even when the char count fits" $ do
-      -- 4 emoji are only 4 codepoints but 16 UTF-8 bytes.
       let four = T.replicate 4 "\x1F600"
           chunks = chunkMessage ChunkUtf8Bytes 8 four
       chunks `shouldSatisfy` ((> 1) . length)
@@ -186,8 +159,6 @@ spec = do
       chunkMessage ChunkUtf8Bytes 12 "aaa\nbbb\nccc" `shouldBe` ["aaa\nbbb\nccc"]
 
     it "prefers a newline boundary over a hard split" $
-      -- A hard split at 10 would cut through "ccc"; breaking after the last
-      -- newline keeps every line whole.
       chunkMessage ChunkUtf8Bytes 10 "aaa\nbbb\nccc" `shouldBe` ["aaa\nbbb\n", "ccc"]
 
     it "prefers a space boundary over a hard split" $
@@ -207,9 +178,6 @@ spec = do
         not (any T.null (chunkMessage ChunkUtf8Bytes 20 t))
 
   describe "chunkMessage boundary awareness" $ do
-    -- Where a split falls is user-visible: the platform inlines the first
-    -- message and demotes the rest to an attachment, so breaking mid-sentence
-    -- reads as a glitch. These pin the preference order.
 
     it "breaks at a paragraph boundary rather than mid-sentence" $
       let doc = "First para.\n\nSecond para is longer than the budget here."
@@ -227,8 +195,6 @@ spec = do
            `shouldBe` ["The first sentence is short.", " The second one is longer than ", "the limit."]
 
     it "does not break after an abbreviation" $
-      -- The period in "Dr." is followed by a space, but splitting there is
-      -- visibly wrong, so the abbreviation must fall through to a word break.
       chunkMessage ChunkUtf8Bytes 20 "Dr. Smith went to Washington today."
         `shouldBe` ["Dr. Smith went to ", "Washington today."]
 
@@ -254,8 +220,6 @@ spec = do
       in T.concat (chunkMessage ChunkUtf8Bytes 4 doc) `shouldBe` doc
 
   describe "chunkMessage units" $ do
-    -- Signal's budget is UTF-8 bytes; Telegram's is UTF-16 code units.
-    -- Counting code points is correct for neither, and overruns both.
 
     it "measures UTF-8 bytes so an emoji costs four" $
       chunkMessage ChunkUtf8Bytes 8 (T.replicate 3 "\x1F600")
@@ -305,18 +269,12 @@ spec = do
                                   (chunkMessage ChunkUtf8Bytes 24 t)
 
     it "does not send a trailing space as its own message" $ do
-      -- Regression: a reply ending in whitespace produced a final message
-      -- containing just that whitespace. A chunk holding only separators is
-      -- dropped, since it carries no content.
       let t = "DBLuX:GExbW\19990l!lUN\x1F600y "
       chunkMessage ChunkUtf8Bytes 24 t
         `shouldBe` ["DBLuX:GExbW\19990l!lUN\x1F600y"]
-      -- Every non-space character survives.
       T.stripEnd (T.concat (chunkMessage ChunkUtf8Bytes 24 t)) `shouldBe` T.stripEnd t
 
     it "keeps a trailing newline with the content it follows" $
-      -- The newline belongs to the "cc\n" chunk rather than becoming a
-      -- message of its own.
       chunkMessage ChunkUtf8Bytes 10 "aaa bbb cc\n"
         `shouldBe` ["aaa bbb ", "cc\n"]
 

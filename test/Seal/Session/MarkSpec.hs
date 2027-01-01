@@ -91,10 +91,6 @@ spec = describe "Seal.Session.Mark" $ do
         BS.writeFile (sessionMarkPath paths sid) (BS.pack [0x64, 0x6f, 0x6e, 0x65, 0xff, 0xfe, 0x80])
         readSessionMark paths sid `shouldReturn` MarkActive
 
-    -- The reader trims, so a file written by hand with a trailing newline
-    -- still reads as the word it holds. (The route's parseMark is strict
-    -- and rejects "done\t" — the two are deliberately different; see the
-    -- parser test above.)
     it "reads a mark file with a trailing newline as the word it holds" $
       withSession $ \paths sid -> do
         writeFile (sessionMarkPath paths sid) "done\n"
@@ -163,8 +159,6 @@ spec = describe "Seal.Session.Mark" $ do
         names <- listDirectory (sessionDir paths sid)
         sort names `shouldBe` ["session.json"]
 
-    -- Two clears racing would otherwise make the second removeFile throw
-    -- ENOENT out of an operation whose whole meaning is "be unmarked".
     it "is a no-op success when two clears race" $
       withSession $ \paths sid -> do
         writeSessionMark paths sid MarkDone
@@ -172,10 +166,6 @@ spec = describe "Seal.Session.Mark" $ do
           (writeSessionMark paths sid MarkActive)
           (writeSessionMark paths sid MarkActive)
         doesFileExist (sessionMarkPath paths sid) `shouldReturn` False
-
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
 
 allMarks :: [SessionMark]
 allMarks = [MarkActive, MarkOnHold, MarkDone, MarkAbandoned]
@@ -185,9 +175,6 @@ fixturePaths root = SealPaths
   { spHome = root, spConfig = root </> "config", spState = root </> "state"
   , spKeys = root </> "keys", spCache = root </> "cache" }
 
--- | A temp root with one session directory (holding a @session.json@ so it
--- looks like a real session). The mark functions take a 'SealPaths' and a
--- 'SessionId' and touch nothing else.
 withSession :: (SealPaths -> SessionId -> IO a) -> IO a
 withSession act = withSystemTempDirectory "seal-mark" $ \root -> do
   let paths = fixturePaths root

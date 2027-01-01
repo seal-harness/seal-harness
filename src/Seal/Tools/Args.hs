@@ -35,8 +35,6 @@ import Data.Char (isControl)
 import Data.Text (Text)
 import Data.Text qualified as T
 
--- | A single argv token (a program argument). Rejects leading-dash (option
--- injection), NUL, newlines, and control chars.
 newtype ShellArg = ShellArg Text
   deriving stock (Eq, Show)
 
@@ -52,11 +50,6 @@ mkShellArg t
 textShellArg :: ShellArg -> Text
 textShellArg (ShellArg t) = t
 
--- | A shell command string — the single argument passed to @\/bin\/sh -c@.
--- Rejects NUL (which would terminate the C-string early). Does NOT reject
--- leading dash (a command may begin with @-@; the executor passes it as a
--- single arg to @-c@, not as a flag). Does NOT reject newlines (a shell
--- command legitimately spans lines).
 newtype ShellCommand = ShellCommand Text
   deriving stock (Eq, Show)
 
@@ -69,15 +62,6 @@ mkShellCommand t
 textShellCommand :: ShellCommand -> Text
 textShellCommand (ShellCommand t) = t
 
--- | A binary name (e.g. @python3@, @node@, @ls@). The executor resolves
--- it on PATH via 'System.Process.proc' (RawCommand — no shell), so the
--- value never passes through a shell. Minimal validation: reject empty
--- and NUL (which would truncate the C-string). Leading dashes are
--- permitted (a binary *may* legitimately begin with @-@), and the
--- argv-passing model means leading-dash args are passed as argv tokens,
--- not flags to a shell. Path separators are permitted (the binary may be
--- an absolute or relative path). Control chars other than NUL are
--- permitted (the executor passes them verbatim through argv).
 newtype BinName = BinName Text
   deriving stock (Eq, Show)
 
@@ -90,12 +74,6 @@ mkBinName t
 textBinName :: BinName -> Text
 textBinName (BinName t) = t
 
--- | A single argv token passed to a binary. The executor uses
--- 'System.Process.proc' (RawCommand), so the value is never interpreted
--- by a shell — it is passed verbatim as one argv entry. Minimal
--- validation: reject empty and NUL. Leading dashes are permitted (a
--- leading-dash arg is a flag for the binary, not option injection — the
--- caller explicitly chose to pass it).
 newtype BinArg = BinArg Text
   deriving stock (Eq, Show)
 
@@ -108,11 +86,6 @@ mkBinArg t
 textBinArg :: BinArg -> Text
 textBinArg (BinArg t) = t
 
--- | A search pattern passed to a search tool (e.g. @rg@). Smart-constructed:
--- rejects empty and leading-dash (option-injection defense at the search
--- tool's argv boundary). NUL/newlines rejected so the pattern cannot break
--- out of its single argv token. The validated newtype is what the
--- 'UntrustedIO' search methods accept; the caller never passes raw 'Text'.
 newtype SearchPattern = SearchPattern Text
   deriving stock (Eq, Show)
 
@@ -128,26 +101,6 @@ mkSearchPattern t
 textSearchPattern :: SearchPattern -> Text
 textSearchPattern (SearchPattern t) = t
 
--- | A git branch name destined for a subprocess argv — typically
--- @git clone --branch=<b>@ or @git fetch origin <b>:refs\/heads\/<b>@.
---
--- The constructor is deliberately NOT exported (the same shape as
--- 'Seal.Core.Types.SessionId'): a 'BranchName' can only be produced by
--- 'mkBranchName', so unvalidated 'Text' cannot reach the exec wrappers.
---
--- Validation runs on the input with surrounding whitespace stripped (so
--- @\"  dev  \"@ becomes @\"dev\"@) and rejects:
---
---   * the empty name;
---   * @HEAD@, which names a commit rather than a branch;
---   * a leading @-@ (option injection, as in 'mkShellArg');
---   * characters git forbids in a refname (space, @~@, @^@, @:@, @?@, @*@,
---     @[@, backslash) and any control character or NUL;
---   * @..@ and @{@-sequences, a leading or trailing @\/@, @\/\/@, a trailing
---     @.@, and a @.lock@ suffix.
---
--- Error messages are distinct per rule; callers prefix them with
--- @\"invalid branch: \"@.
 newtype BranchName = BranchName Text
   deriving stock (Eq, Show)
 

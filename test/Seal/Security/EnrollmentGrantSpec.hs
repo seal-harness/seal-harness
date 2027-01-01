@@ -50,8 +50,6 @@ spec = describe "Seal.Security.EnrollmentGrant" $ do
         [CliToken, CliWindow, Assertion, UiToken]
         `shouldBe` map Just [CliToken, CliWindow, Assertion, UiToken]
 
-    -- A ui_token grant lives in a browser (DOM, clipboard sync, screen share)
-    -- in a way a printed token does not, so it gets the shorter window.
     it "gives a browser-minted grant a tighter default lifetime than a CLI one" $
       (defaultTtlFor UiToken, defaultTtlFor CliToken, defaultTtlFor CliWindow)
         `shouldBe` (5 * 60, 10 * 60, 5 * 60)
@@ -79,8 +77,6 @@ spec = describe "Seal.Security.EnrollmentGrant" $ do
       grantFromJson (dropField "expires_at" (grantToJson tokenGrant))
         `shouldBe` Nothing
 
-    -- The grant id names the claim file, so a separator in it would move the
-    -- file. Only reachable from a hand-edited or corrupted document.
     it "refuses a grant id containing a path separator" $
       grantFromJson (withField "grant_id" "../../passwd" (grantToJson tokenGrant))
         `shouldBe` Nothing
@@ -106,9 +102,6 @@ spec = describe "Seal.Security.EnrollmentGrant" $ do
       findAuthority (Just rawToken) Nothing (Just tokenGrant) False
         `shouldBe` Left GrantInvalid
 
-    -- Gate round 4, B-1. The exact scenario: an attacker holds the victim's
-    -- session cookie (so the session grant is theirs to reach) but does not
-    -- have the token, and simply omits the header.
     it "a cookie-only client with no header cannot redeem a live assertion grant" $ do
       let assertionGrant = tokenGrant { grSource = Assertion }
       findAuthority Nothing Nothing (Just assertionGrant) True
@@ -130,15 +123,11 @@ spec = describe "Seal.Security.EnrollmentGrant" $ do
         `shouldBe` Right tokenGrant
 
     it "does not consume, rebind or extend anything on a mismatch" $ do
-      -- A pure read: the mismatched call returns the same answers next time.
       let first = findAuthority (Just "wrong") (Just tokenGrant) Nothing False
       let second = findAuthority (Just "wrong") (Just tokenGrant) Nothing False
       first `shouldBe` second
       first `shouldBe` Left GrantInvalid
 
-  -- Design §7.2. Totality is the point: every one of the 45 combinations must
-  -- land on exactly one row, so there is no "fall through to something
-  -- reasonable" arm to drift.
   describe "enrollmentAuthority" $ do
     it "matches the matrix over all 45 combinations (session present)" $
       [ (mode, availability, authority, enrollmentAuthority (mkContext mode availability authority True))
@@ -204,8 +193,6 @@ spec = describe "Seal.Security.EnrollmentGrant" $ do
         loadGrantFile path `shouldReturn` Nothing
         doesFileExist path `shouldReturn` False
 
-    -- Expired is absent to every reader, but the file stays: reaping a polled
-    -- read would make GET /status a writer.
     it "treats an expired grant as absent but leaves it for the reaper" $
       withSystemTempDirectory "seal-grant" $ \dir -> do
         let path = dir </> "enrollment-grant.json"
@@ -223,8 +210,6 @@ spec = describe "Seal.Security.EnrollmentGrant" $ do
         deleteGrantFile path
 
 
-  -- Design §7.3, step 3.4. The claim is what makes a grant one-shot: the O_EXCL
-  -- create result decides the winner, never a prior read.
   describe "claim exclusivity" $ do
     it "lets exactly one of two claimants win" $
       withSystemTempDirectory "seal-grant" $ \dir -> do
@@ -259,7 +244,6 @@ spec = describe "Seal.Security.EnrollmentGrant" $ do
         loadClaimFile path `shouldReturn` Just claim
         releaseClaim path (ChallengeId "challenge-A")
         loadClaimFile path `shouldReturn` Nothing
-        -- …and the grant can be rebound afterwards.
         claimExclusively path (mkClaim "challenge-C") `shouldReturn` True
 
     it "treats an unreadable claim as no claim at all" $
@@ -302,10 +286,6 @@ spec = describe "Seal.Security.EnrollmentGrant" $ do
       grantRedeems (ChallengeId "challenge-A") tokenGrant `shouldBe` False
 
 
---------------------------------------------------------------------------------
--- Matrix
---------------------------------------------------------------------------------
-
 modes :: [AccessMode]
 modes = [AccessUnconfigured, AccessOpen, AccessPasskey]
 
@@ -325,8 +305,6 @@ mkContext mode availability authority hasSession = GrantContext
   , gcHasSession = hasSession
   }
 
--- | The design §7.2 table, expanded. Written out rather than computed so a
--- change to the implementation has to disagree with a human-readable row.
 matrixWithSession
   :: [ (AccessMode, CredentialAvailability, Maybe GrantSource
         , Either GrantDenied GrantSource) ]
@@ -338,9 +316,6 @@ matrixWithSession = concat
       , row (Just Assertion)     (Left GrantRequired)
       , row (Just UiToken)       (Left GrantRequired)
       ]
-      -- Unconfigured with credentials is not a state boot produces; answering
-      -- it keeps the function total without granting anything, so a
-      -- browser-minted token is refused here too.
       [ tokenOnlyWithUiRevoked, tokenOnlyWithUiRevoked ]
   , block AccessOpen
       [ row Nothing              (Left GrantRequired)
@@ -349,8 +324,6 @@ matrixWithSession = concat
       , row (Just Assertion)     (Left GrantRequired)
       , row (Just UiToken)       (Left GrantRequired)
       ]
-      -- Open mode accepts a browser-minted token exactly as it accepts a
-      -- terminal-minted one: "fully open to *use*, not to enroll".
       [ openToken, openToken ]
   , block AccessPasskey
       [ row Nothing              (Left GrantRequired)
@@ -370,9 +343,6 @@ matrixWithSession = concat
   ]
   where
     row authority verdict = (authority, verdict)
-    -- passkey + UnusableOnly: a token of either provenance still works; the
-    -- loopback window does not. @NoCredentials@ stays reserved for authority
-    -- minted with local access, which is why the block above refuses UiToken.
     tokenOnlyWithUi =
       [ row Nothing          (Left GrantRequired)
       , row (Just CliToken)  (Right CliToken)
@@ -395,18 +365,12 @@ matrixWithSession = concat
            , (authority, verdict) <- rows
            ]
 
---------------------------------------------------------------------------------
--- Fixtures
---------------------------------------------------------------------------------
-
 rawToken :: Text
 rawToken = "0123456789abcdef0123456789abcdef"
 
--- | The digest of 'rawToken', as the store holds it.
 rawDigest :: ByteString
 rawDigest = tokenDigest rawToken
 
--- | Encode the token so 'BS.isInfixOf' can look for it in a serialised grant.
 encodeToken :: Text -> ByteString
 encodeToken = BS.pack . map (fromIntegral . fromEnum) . show
 
@@ -448,7 +412,6 @@ windowGrant = Grant
   , grTokenSha  = Nothing
   }
 
--- | Rewrite one field of an encoded grant, to build the malformed cases.
 withField :: Text -> Text -> Value -> Value
 withField key value = rewrite (KeyMap.insert (Key.fromText key) (String value))
 

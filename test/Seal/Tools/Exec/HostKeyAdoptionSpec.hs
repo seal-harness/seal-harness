@@ -118,7 +118,6 @@ spec = describe "Seal.Tools.Exec.HostKeyAdoption" $ do
 
     it "returns AppendFailed when the pin write throws" $
       withSystemTempDirectory "seal-known-hosts" $ \tmp -> do
-        -- The temp directory itself is a directory, so readFile/appendFile throw.
         result <- runAdopt tmp baseCfg { hkcConfirm = \_ _ -> pure Confirmed }
         result `shouldBe` AppendFailed
 
@@ -332,10 +331,6 @@ spec = describe "Seal.Tools.Exec.HostKeyAdoption" $ do
         , "  key:  ssh-ed25519 SHA256:9xQ7fA"
         , "Trust this key? [y/N]"
         ]
-
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
 
 sampleInfo :: HostKeyInfo
 sampleInfo = HostKeyInfo

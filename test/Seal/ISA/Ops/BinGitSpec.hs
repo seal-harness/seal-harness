@@ -40,13 +40,10 @@ import Seal.Tools.Exec.UntrustedIO (UntrustedIO (..), mkRemoteUntrustedIOStub)
 import Seal.Tools.Ssh.Agent
   ( SshAgentEnv (..), mkFakeSshAgentHandle )
 
--- | Run the BIN_EXEC opcode's uoRun with the given UntrustedIO + CloneDeps.
 runOp :: UntrustedIO -> CloneDeps -> Opcode -> Value -> IO OpResult
 runOp uio deps op input =
   runUIOWithEnv (mkTestUIOEnv uio deps) (uoRun op input)
 
--- | A recorded exec call — captures which UntrustedIO method was used and
--- the env extras passed.
 data RecordedExec = RecordedExec
   { reBinary     :: Text
   , reArgs       :: [Text]
@@ -57,13 +54,6 @@ data RecordedExec = RecordedExec
   , reUsedPlain  :: Bool
   } deriving stock (Eq, Show)
 
--- | Build a fake 'UntrustedIO' that records exec calls. Works for both
--- local and remote modes (the recording logic is identical — the opcode
--- only sees the 'UntrustedIO' interface).
---
--- The @remoteUrl@ is the canned output for the pre-flight @git config
--- --get remote.origin.url@. The @finalOutput@ is the canned output for
--- the actual git command.
 fakeUio :: IORef [RecordedExec] -> Text -> Text -> UntrustedIO
 fakeUio seen remoteUrl finalOutput =
   mkRemoteUntrustedIOStub
@@ -87,14 +77,12 @@ fakeUio seen remoteUrl finalOutput =
         pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
     }
 
--- | Build a fake 'RepoRegistryHandle' that returns the given repos.
 fakeRepoReg :: [SourceRepo] -> RepoRegistryHandle
 fakeRepoReg repos = RepoRegistryHandle
   { rrhList   = pure (Right repos)
   , rrhMutate = \_ -> pure (Right ())
   }
 
--- | Build 'CloneDeps' for a deploy-key repo test (local or remote).
 mkDeployKeyDeps :: [SourceRepo] -> Bool -> FilePath -> IO CloneDeps
 mkDeployKeyDeps repos isRemote keyfilesDir = do
   let encryptedKeyfile = "-----BEGIN OPENSSH PRIVATE KEY-----\nfake-ciphertext\n-----END OPENSSH PRIVATE KEY-----"
@@ -116,7 +104,6 @@ mkDeployKeyDeps repos isRemote keyfilesDir = do
     , cdIsRemote = isRemote
     }
 
--- | Build 'CloneDeps' for a PAT repo test (local or remote).
 mkPatDeps :: [SourceRepo] -> Bool -> IO CloneDeps
 mkPatDeps repos isRemote = do
   vault <- makeFakeVaultRuntime [("K_PAT", "ghp_FAKE_TOKEN_12345")]
@@ -132,7 +119,6 @@ mkPatDeps repos isRemote = do
     , cdIsRemote = isRemote
     }
 
--- | A test repo with a deploy key credential.
 deployKeyRepo :: SourceRepo
 deployKeyRepo =
   let rid = case mkRepoId "test-repo" of Right i -> i; Left e -> error (show e)
@@ -145,7 +131,6 @@ deployKeyRepo =
     , srKeyfilePath = Nothing
     }
 
--- | A test repo with a PAT credential.
 patRepo :: SourceRepo
 patRepo =
   let rid = case mkRepoId "test-repo" of Right i -> i; Left e -> error (show e)
@@ -158,19 +143,15 @@ patRepo =
     , srKeyfilePath = Nothing
     }
 
--- | The standard op used in all tests.
 testOp :: Opcode
 testOp = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
 
--- | The standard git fetch input.
 gitFetchInput :: Value
 gitFetchInput = object
   [ "binary" .= ("git" :: Text)
   , "args" .= (["fetch"] :: [Text])
   ]
 
--- | Assert the recorded list has exactly @n@ entries, then extract the
--- first and second via pattern matching (no partial functions).
 getTwoExecs :: IORef [RecordedExec] -> Int -> IO (RecordedExec, RecordedExec)
 getTwoExecs ref expectedLen = do
   recorded <- readIORef ref
@@ -179,7 +160,6 @@ getTwoExecs ref expectedLen = do
     [e1, e2] -> pure (e1, e2)
     _        -> error "getTwoExecs: expected exactly 2 entries (test invariant violation)"
 
--- | Assert the recorded list has exactly 1 entry, then extract it.
 getOneExec :: IORef [RecordedExec] -> IO RecordedExec
 getOneExec ref = do
   recorded <- readIORef ref
@@ -190,10 +170,6 @@ getOneExec ref = do
 
 spec :: Spec
 spec = describe "Seal.ISA.Ops.Bin (git credential injection)" $ do
-
-  --------------------------------------------------------------------
-  -- Deploy-key repo
-  --------------------------------------------------------------------
 
   describe "deploy-key repo — local mode" $ do
     it "injects SSH_AUTH_SOCK via uioBinExecGitEnv" $
@@ -231,10 +207,6 @@ spec = describe "Seal.ISA.Ops.Bin (git credential injection)" $ do
         reUsedGitEnv second `shouldBe` True
         reEnvExtras second `shouldSatisfy` any (\(k, _) -> k == "SSH_AUTH_SOCK")
 
-  --------------------------------------------------------------------
-  -- PAT repo
-  --------------------------------------------------------------------
-
   describe "PAT repo — local mode" $ do
     it "injects GIT_TERMINAL_PROMPT + GIT_CONFIG_PARAMETERS via uioBinExecEnv" $ do
       deps <- mkPatDeps [patRepo] False
@@ -245,9 +217,6 @@ spec = describe "Seal.ISA.Ops.Bin (git credential injection)" $ do
       orParts result `shouldBe` [TrpText "done\n"]
       (_, second) <- getTwoExecs seen 2
       reBinary second `shouldBe` "git"
-      -- PAT auth is via GIT_CONFIG_PARAMETERS in env (NOT argv — avoids
-      -- token exposure in /proc/<pid>/cmdline). The git argv is just
-      -- the user's args, no -c http.extraHeader prepended.
       reArgs second `shouldBe` ["fetch"]
       reUsedEnv second `shouldBe` True
       reUsedGitEnv second `shouldBe` False
@@ -269,10 +238,6 @@ spec = describe "Seal.ISA.Ops.Bin (git credential injection)" $ do
       reUsedGitEnv second `shouldBe` False
       reEnvExtras second `shouldSatisfy` any (\(k, _) -> k == "GIT_TERMINAL_PROMPT")
       reEnvExtras second `shouldSatisfy` any (\(k, _) -> k == "GIT_CONFIG_PARAMETERS")
-
-  --------------------------------------------------------------------
-  -- Unregistered repo (fall-through)
-  --------------------------------------------------------------------
 
   describe "unregistered repo — local mode" $ do
     it "falls through to plain uioBinExec (no credential)" $ do
@@ -297,10 +262,6 @@ spec = describe "Seal.ISA.Ops.Bin (git credential injection)" $ do
       (_, second) <- getTwoExecs seen 2
       reUsedPlain second `shouldBe` True
       reEnvExtras second `shouldBe` []
-
-  --------------------------------------------------------------------
-  -- Non-git binary (no credential injection)
-  --------------------------------------------------------------------
 
   describe "non-git binary — local mode" $ do
     it "does not inject credentials (plain uioBinExec)" $ do
@@ -334,10 +295,6 @@ spec = describe "Seal.ISA.Ops.Bin (git credential injection)" $ do
       reBinary only `shouldBe` "python3"
       reUsedPlain only `shouldBe` True
 
-  --------------------------------------------------------------------
-  -- Not a git repo (no remote.origin.url)
-  --------------------------------------------------------------------
-
   describe "no remote.origin.url — local mode" $ do
     it "falls through to plain uioBinExec" $ do
       deps <- mkPatDeps [patRepo] False
@@ -370,24 +327,17 @@ spec = describe "Seal.ISA.Ops.Bin (git credential injection)" $ do
       reUsedPlain second `shouldBe` True
       reEnvExtras second `shouldBe` []
 
-  --------------------------------------------------------------------
-  -- Local/remote parity
-  --------------------------------------------------------------------
-
   describe "local/remote parity" $ do
     it "deploy-key: both modes inject SSH_AUTH_SOCK via uioBinExecGitEnv" $
       withSystemTempDirectory "seal-keyfiles-parity" $ \keyfilesDir -> do
-        -- Local
         depsL <- mkDeployKeyDeps [deployKeyRepo] False keyfilesDir
         seenL <- newIORef []
         let uioL = fakeUio seenL "git@github.com:owner/test-repo.git\n" "done\n"
         resultL <- runOp uioL depsL testOp gitFetchInput
-        -- Remote
         depsR <- mkDeployKeyDeps [deployKeyRepo] True keyfilesDir
         seenR <- newIORef []
         let uioR = fakeUio seenR "git@github.com:owner/test-repo.git\n" "done\n"
         resultR <- runOp uioR depsR testOp gitFetchInput
-        -- Assert identical behavior.
         orIsError resultL `shouldBe` orIsError resultR
         orParts resultL `shouldBe` orParts resultR
         (_, secondL) <- getTwoExecs seenL 2

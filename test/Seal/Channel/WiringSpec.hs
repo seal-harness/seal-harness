@@ -27,20 +27,14 @@ import Seal.Logging.Logger (testSealLogger)
 import Seal.Types.Config
 import Seal.Types.Env
 
--- | A shared test abort flag (top-level, created once via unsafePerformIO).
 testAbortFlag :: AbortFlag
 testAbortFlag = unsafePerformIO newAbortFlag
 {-# NOINLINE testAbortFlag #-}
 
--- | A shared test repeat track (session-read hardening WU4). No
--- repeat-scope opcode is dispatched in this spec, so a shared track is
--- behaviorally inert.
 testRepeatTrack :: RepeatTrack
 testRepeatTrack = unsafePerformIO newRepeatTrack
 {-# NOINLINE testRepeatTrack #-}
 
--- | A scripted provider: pops responses from the list in order;
--- returns a "done" sentinel when exhausted.
 newtype ScriptProvider = ScriptProvider (IORef [CompletionResponse])
 
 instance Provider ScriptProvider where

@@ -1,24 +1,6 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | The authenticated-transport-derived identity of an inbound message.
---
--- The critical security property: the 'ConversationId' is **server-derived
--- from transport metadata, never read from a message body**, so a sender
--- cannot forge it to hijack another conversation's tab cursor. This is
--- enforced structurally — 'mkMessageSource' takes a 'ConversationId' (which
--- itself is smart-constructed) and never reads a conversation id from the
--- open field map. The open map is also forbidden from carrying a
--- @conversationId@ key, so a future caller cannot smuggle a second id in.
---
--- The chat-channel client forwards its transport-derived 'ConversationId' to
--- the gateway over loopback HTTP (POST /send); the gateway re-validates it
--- with 'mkConversationId' and uses it only for transcript attribution, never
--- for routing, authorization, or tab cursors, so a forged or stale value
--- cannot hijack anything.
---
--- Canonical home; 'Seal.Core.MessageSource' in the server re-exports from
--- here.
 module Seal.Gateway.Types.MessageSource
   ( ConversationId (..)
   , mkConversationId
@@ -46,30 +28,17 @@ import GHC.Generics (Generic)
 
 import Seal.Gateway.Types.ChannelKind (ChannelKind)
 
--- ---------------------------------------------------------------------------
--- Bounds (exported for tests + callers that need to pre-validate)
--- ---------------------------------------------------------------------------
-
--- | Maximum length of a 'ConversationId' or 'UserId' (in characters).
 maxConversationIdLen :: Int
 maxConversationIdLen = 256
 
 maxUserIdLen :: Int
 maxUserIdLen = 256
 
--- | Maximum number of entries in the open metadata map. Bounds the
--- attacker-controlled metadata size so a malicious sender cannot bloat the
--- transcript or exhaust a cursor map.
 maxOpenEntries :: Int
 maxOpenEntries = 32
 
--- | Maximum length of any single open-map key or value (in characters).
 maxOpenFieldLen :: Int
 maxOpenFieldLen = 256
-
--- ---------------------------------------------------------------------------
--- ConversationId
--- ---------------------------------------------------------------------------
 
 -- | A server-derived, transport-scoped conversation key. NEVER read from a
 -- message body — always minted from authenticated transport metadata (e.g.
@@ -80,9 +49,6 @@ newtype ConversationId = ConversationId Text
   deriving stock (Eq, Ord, Show)
   deriving newtype (ToJSON, FromJSON)
 
--- | Charset: @A-Za-z0-9_-:@. Colon is included for composite keys like
--- @phone:uuid@. Leading dot is rejected (path-join defense-in-depth, even
--- though conversation ids are never path-joined today).
 mkConversationId :: Text -> Either Text ConversationId
 mkConversationId t
   | T.null t              = Left "conversation id is empty"
@@ -104,15 +70,6 @@ validConvChar c =
 conversationIdText :: ConversationId -> Text
 conversationIdText (ConversationId t) = t
 
--- ---------------------------------------------------------------------------
--- UserId
--- ---------------------------------------------------------------------------
-
--- | An authenticated user identity on a channel (e.g. a Signal phone number
--- or UUID, a Telegram user id, a web principal). Optional — some channels
--- (Background) have no user. Smart-constructed with the same predicate shape
--- as 'ConversationId', plus @+@ (common in E.164 phone numbers). No
--- leading-dot rule (user ids are transport-minted, never path-joined).
 newtype UserId = UserId Text
   deriving stock (Eq, Ord, Show)
   deriving newtype (ToJSON, FromJSON)
@@ -136,26 +93,14 @@ validUserChar c = c `Set.member` userChars
 userIdText :: UserId -> Text
 userIdText (UserId t) = t
 
--- ---------------------------------------------------------------------------
--- MessageSource
--- ---------------------------------------------------------------------------
-
--- | The authenticated-transport-derived identity of an inbound message.
--- Constructed ONLY via 'mkMessageSource', which strips control characters
--- and bounds the length of every attacker-controlled string leaf.
 data MessageSource = MessageSource
-  { msConversationId :: ConversationId   -- ^ required; server-derived
+  { msConversationId :: ConversationId
   , msChannelKind    :: ChannelKind
-  , msUserId         :: Maybe UserId     -- ^ optional; absent on Background
-  , msOpen           :: Map Text Text    -- ^ bounded, control-char-stripped
+  , msUserId         :: Maybe UserId
+  , msOpen           :: Map Text Text
   } deriving stock (Eq, Show, Generic)
   deriving anyclass (ToJSON, FromJSON)
 
--- | Smart constructor. Strips control characters from every open-map key and
--- value, rejects any key or value over 'maxOpenFieldLen', rejects more than
--- 'maxOpenEntries' entries, and rejects a @conversationId@ key in the open
--- map (it is a structural field, not an open one — preventing a caller from
--- smuggling a second conversation id).
 mkMessageSource
   :: ConversationId
   -> ChannelKind
@@ -182,6 +127,5 @@ mkMessageSource cid kind mUid open0
     anyTooLong m = any (\(k,v) -> T.length k > maxOpenFieldLen || T.length v > maxOpenFieldLen)
                        (Map.toList m)
 
--- | Strip control characters from a Text leaf.
 stripControl :: Text -> Text
 stripControl = T.filter (not . isControl)

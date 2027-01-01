@@ -1,10 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The attachment limits as a settings page sees them: the JSON for
--- @GET \/api\/settings\/attachments@ and the checked change for @PUT@.
---
--- Pure: the route handlers in 'Seal.Gateway.API' read and write the
--- settings file. Only that human-driven route changes these limits; no
--- opcode can.
 module Seal.Gateway.AttachmentSettings
   ( attachmentSettingsJson
   , applyAttachmentSettings
@@ -22,8 +16,6 @@ import Data.Text qualified as T
 import Seal.Attachment (AttachmentLimits (..), defaultAttachmentLimits)
 import Seal.Config.File
 
--- | One setting: its wire key, its bounds, its value in the limits, and how
--- to set it in the file section.
 data Setting = Setting
   { _setting_key :: !Text
   , _setting_bounds :: !LimitBounds
@@ -55,9 +47,6 @@ settings =
   where
     megabytes n = n `div` (1024 * 1024)
 
--- | @{maxUnsentMbPerSession, maxFileMb, maxFilesPerMessage, defaults,
--- bounds}@: the limits in effect (an out-of-range value in the file shows
--- as its default), the built-in defaults, and each setting's @{min, max}@.
 attachmentSettingsJson :: RuntimeConfig -> Value
 attachmentSettingsJson cfg = object $
   [ Key.fromText (_setting_key s) .= _setting_value s limits | s <- settings ]
@@ -72,10 +61,6 @@ attachmentSettingsJson cfg = object $
   where
     limits = fst (resolveAttachmentLimits cfg)
 
--- | Apply a @PUT@ body to the config: an object holding any of the three
--- keys, each a whole number within its bounds, or @null@ to go back to the
--- default. A key left out keeps its value. Any other key, or a value of
--- another kind or out of range, refuses the whole change.
 applyAttachmentSettings :: Value -> RuntimeConfig -> Either Text RuntimeConfig
 applyAttachmentSettings body cfg = case body of
   Object o -> do

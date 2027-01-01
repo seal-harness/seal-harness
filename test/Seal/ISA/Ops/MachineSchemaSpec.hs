@@ -1,16 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | WU-4 — the model must SEE the machine names in its tool catalog.
---
--- 'machinePropertySchema' existed and was unit-tested, but had zero call sites:
--- no opcode advertised a @machine@ property. The consequence is not a crash —
--- 'resolveMachineForCall' accepts a supplied name happily — it is that the model
--- has no way to learn which names are valid except by guessing and reading the
--- error. The requirement is explicit: "The model sees the selectable machine
--- names in its tool catalog and can pick a different machine per call."
---
--- So these tests inspect the SCHEMAS the registry publishes, not the helper in
--- isolation.
 module Seal.ISA.Ops.MachineSchemaSpec (spec) where
 
 import Data.Aeson (Value (..))
@@ -63,10 +52,6 @@ spec = describe "WU-4 machine in the published opcode schemas" $ do
           d `shouldSatisfy` T.isInfixOf "session"
           d `shouldSatisfy` T.isInfixOf "filesystem"
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
 selectableOpNames :: [Text]
 selectableOpNames =
   [ "SHELL_EXEC", "BIN_EXEC", "FILE_READ", "FILE_WRITE"
@@ -77,7 +62,6 @@ advertisesMachine nm = it (T.unpack nm <> " has a `machine` property") $
   machineProperty (inSchema (opFor nm withLocal))
     `shouldSatisfy` (/= Nothing)
 
--- | Build the opcode of the given name for a two-machine selectable set.
 opFor :: Text -> [Selectable] -> Opcode
 opFor nm sel = case nm of
   "SHELL_EXEC"     -> shellExecOp (WorkspaceRoot ".") allowAll sel

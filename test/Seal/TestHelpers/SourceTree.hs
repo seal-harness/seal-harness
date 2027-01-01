@@ -37,31 +37,21 @@ import Language.Haskell.TH (litE, stringL, runIO)
 import System.Directory (doesDirectoryExist, getCurrentDirectory)
 import System.Environment (lookupEnv)
 
--- | The package root as it was when the tests were compiled.
---
--- Baked in via Template Haskell for the reason in the module header: a
--- relative path cannot be trusted in this suite.
 compileTimeRoot :: FilePath
 compileTimeRoot = $((litE . stringL) =<< runIO getCurrentDirectory)
 
--- | The name of the environment variable a runner can use to point the suite
--- at the source tree, for a build layout where 'compileTimeRoot' no longer
--- exists.
 sourceRootVar :: String
 sourceRootVar = "SEAL_TEST_SOURCE_ROOT"
 
--- | How the source tree was (or was not) located.
 data SourceRootStatus
-  = -- | The compile-time path is still on disk. The @cabal test@ case.
+  =
     RootAtCompilePath FilePath
-  | -- | The compile-time path is gone; 'sourceRootVar' named a directory.
+  |
     RootFromEnv FilePath
-  | -- | Neither is usable. A spec should fail and say so, not pass vacuously.
+  |
     RootUnavailable FilePath (Maybe FilePath)
-      -- ^ the dead compile-time path, and the environment value if it was set
   deriving stock (Eq, Show)
 
--- | Resolve the package source tree, or report why it could not be resolved.
 sourceRootStatus :: IO SourceRootStatus
 sourceRootStatus = do
   atCompilePath <- doesDirectoryExist compileTimeRoot
@@ -80,11 +70,6 @@ sourceRootStatus = do
       result <- try @IOException action
       either handler pure result
 
--- | The source root, or @\"\"@ when it cannot be found.
---
--- Empty rather than a thrown exception so a caller that already treats a
--- missing tree as "file absent" keeps its behaviour; use 'sourceRootStatus'
--- when the caller needs to distinguish that from a real absence.
 sourceRoot :: IO FilePath
 sourceRoot = do
   status <- sourceRootStatus
@@ -93,12 +78,6 @@ sourceRoot = do
     RootFromEnv p       -> p
     RootUnavailable _ _ -> ""
 
--- | The source root for a spec that cannot proceed without it.
---
--- Fails the test with a message naming the variable to set rather than
--- returning @\"\"@: a spec that then reads @\"\" </> \"config/templates/x.toml\"@
--- fails with a bare @openFile: does not exist@ that says nothing about the
--- cause, and one that walks the tree passes vacuously.
 sourceRootFor :: String -> IO FilePath
 sourceRootFor who = do
   status <- sourceRootStatus

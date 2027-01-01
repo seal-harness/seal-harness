@@ -20,14 +20,12 @@ import Seal.TestHelpers.SshAgentGuard (isLaunchdAgent)
 spec :: Spec
 spec = describe "Seal.TestHelpers.SshAgentGuard" $
   describe "isLaunchdAgent (command field AFTER pid strip)" $ do
-    -- The exact CI failure shape: /usr/bin/ssh-agent -l → exempt.
     it "exemps /usr/bin/ssh-agent -l (launchd plist argv)" $
       isLaunchdAgent "/usr/bin/ssh-agent -l" `shouldBe` True
 
     it "exemps a bare ssh-agent -l" $
       isLaunchdAgent "ssh-agent -l" `shouldBe` True
 
-    -- Suite-spawned agents must still count as leaks.
     it "counts ssh-agent -s (suite-spawned)" $
       isLaunchdAgent "ssh-agent -s" `shouldBe` False
 

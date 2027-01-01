@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Integration tests for the static-site preview route
--- (@GET /api/files/site/<root>/<rel…>@).
---
--- The route serves a folder as a website from the gateway's origin, so the
--- tests here are as much about the refusals as the serving: every refusal
--- is Seal's own message page (never a raw error body), the confinement is
--- the explorer's, and every response carries the scriptless CSP.
 module Seal.Gateway.ApiFilesSiteSpec (spec) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
@@ -55,9 +48,6 @@ import Seal.Tools.Exec.FileExplorer
   , mkLocalFileExplorer )
 import Seal.TestHelpers.ApiTestHarness (noOllamaReadiness)
 
--- | The served CSP, spelled out here rather than imported: the point of
--- these tests is to pin what the gateway actually sends, so a change to the
--- literal must be seen in this file too.
 previewCsp :: Text
 previewCsp = T.intercalate "; "
   [ "sandbox allow-same-origin"
@@ -68,13 +58,10 @@ previewCsp = T.intercalate "; "
   , "base-uri 'none'"
   ]
 
--- | The message page's CSP.
 messageCsp :: Text
 messageCsp = T.intercalate "; "
   [ "sandbox", "default-src 'none'", "style-src 'unsafe-inline'" ]
 
--- | The URL segments for a site request: the root is ONE percent-encoded
--- segment, exactly as the pane builds it.
 siteSegs :: FilePath -> [Text] -> [Text]
 siteSegs root rel =
   ["api", "files", "site", T.pack root] <> rel
@@ -94,7 +81,6 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         lookup "Referrer-Policy" hdrs `shouldBe` Just "no-referrer"
         lookup "Content-Security-Policy" hdrs `shouldBe` Just (TE.encodeUtf8 previewCsp)
         lookup "Content-Length" hdrs `shouldBe` Just (BC.pack (show (BC.length indexBytes)))
-        -- A page, not a download: no attachment disposition.
         lookup "Content-Disposition" hdrs `shouldBe` Nothing
         body <- responseBodyStrict resp
         body `shouldBe` indexBytes
@@ -131,7 +117,6 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         let hdrs = responseHeaders resp
         lookup "Content-Type" hdrs `shouldBe` Just "application/octet-stream"
         lookup "X-Content-Type-Options" hdrs `shouldBe` Just "nosniff"
-        -- The CSP is on EVERY response this handler serves.
         lookup "Content-Security-Policy" hdrs `shouldBe` Just (TE.encodeUtf8 previewCsp)
 
   describe "the directory rule" $ do
@@ -140,8 +125,6 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         resp <- getSite deps tmp ["about"]
         responseStatus resp `shouldBe` status301
         let loc = maybe "" decodeUtf8 (lookup "Location" (responseHeaders resp))
-        -- the WHOLE Location, not just a suffix: the root is one
-        -- percent-encoded segment and the path follows it
         loc `shouldBe` "/api/files/site/" <> encSegment tmp <> "/about/"
 
     it "the 301 Location for a directory decodes back to the same site path" $
@@ -150,14 +133,12 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         responseStatus resp `shouldBe` status301
         let loc = maybe "" decodeUtf8 (lookup "Location" (responseHeaders resp))
         loc `shouldSatisfy` T.isInfixOf (encSegment tmp)
-        -- decoded, the root segment is the folder itself again
         T.isInfixOf (T.pack tmp) (T.replace "%2F" "/" loc) `shouldBe` True
 
     it "serves about/ as about/index.html" $
       withSite $ \tmp deps -> do
         resp <- getSite deps tmp ["about", ""]
         responseStatus resp `shouldBe` status200
-        -- the body is streamed (responseStream), not a builder
         body <- decodeUtf8 <$> responseBodyStrict resp
         body `shouldSatisfy` T.isInfixOf "About"
 
@@ -166,8 +147,6 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         resp <- getSite deps tmp []
         responseStatus resp `shouldBe` status301
         let loc = maybe "" decodeUtf8 (lookup "Location" (responseHeaders resp))
-        -- the whole URL: the base-URL fix means the root is ONE
-        -- percent-encoded segment and the Location ends with the slash
         loc `shouldBe` "/api/files/site/" <> encSegment tmp <> "/"
 
   describe "refusals are Seal's own message page, never a raw error body" $ do
@@ -198,9 +177,6 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
 
     it "refuses a symlink to a directory with the message page, not a 301" $
       withSite $ \tmp deps -> do
-        -- The confinement check runs BEFORE the directory rule for this
-        -- reason: a link to a folder canonicalises elsewhere, so it is a
-        -- refusal like any other link, not a redirect into itself.
         createDirectoryLink (tmp </> "about") (tmp </> "linkdir")
         resp <- getSite deps tmp ["linkdir"]
         responseStatus resp `shouldBe` status404
@@ -233,12 +209,9 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         resp <- postMint deps (A.object ["root" .= tmp])
         responseStatus resp `shouldBe` status200
         body <- responseBodyText resp
-        -- The URL is the preview origin's, at /s/<token>/index.html …
         body `shouldSatisfy` T.isInfixOf "\"url\":\"http://localhost:18081/s/"
         body `shouldSatisfy` T.isInfixOf "/index.html"
-        -- … and it does NOT carry the folder: the token is the confinement.
         body `shouldSatisfy` (not . T.isInfixOf (T.pack tmp))
-        -- The token it hands back is the one the origin resolves to that folder.
         let tok = fieldOf (fromMaybe (A.Object mempty) (decodeObject body)) "token"
         pinned <- resolvePreviewSite h tok
         pinned `shouldBe` Just tmp
@@ -268,10 +241,8 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         resp <- postMint deps (A.object ["root" .= tmp, "file" .= ("about/index.html" :: Text)])
         responseStatus resp `shouldBe` status200
         body <- responseBodyText resp
-        -- the URL ends at the named page, inside the same minted token
         body `shouldSatisfy` T.isInfixOf "/s/"
         body `shouldSatisfy` T.isInfixOf "/about/index.html"
-        -- still no folder in the URL: the token is the confinement
         body `shouldSatisfy` (not . T.isInfixOf (T.pack tmp))
         let tok = fieldOf (fromMaybe (A.Object mempty) (decodeObject body)) "token"
         pinned <- resolvePreviewSite h tok
@@ -284,7 +255,6 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         resp <- postMint deps (A.object ["root" .= tmp, "file" .= ("../../etc/passwd" :: Text)])
         responseStatus resp `shouldBe` status200
         body <- responseBodyText resp
-        -- siteRelPath refuses ".."; the answer is the site's index.html
         body `shouldSatisfy` T.isInfixOf "/index.html"
         body `shouldSatisfy` (not . T.isInfixOf "passwd")
         body `shouldSatisfy` (not . T.isInfixOf "..")
@@ -333,8 +303,6 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         createDirectoryIfMissing True site
         TIO.writeFile (site </> "index.html") indexHtml
         deps <- mkDeps (mkLocalFileExplorer 131072 131072) True cacheRoot
-        -- A FILE, not the bare root: the bare root is a 301 that reads
-        -- nothing, so it never reaches checkBlockedPath at all.
         resp <- getSite deps site ["index.html"]
         responseStatus resp `shouldBe` status200
         body <- responseBodyStrict resp
@@ -342,10 +310,6 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
 
     it "still refuses a file in a blocked location outside the workdirs cache" $
       withSystemTempDirectory "seal-site-blocked" $ \tmp -> do
-        -- No blocked NAME in the URL (so siteRelPath cannot catch it) —
-        -- the refusal must come from checkBlockedPath on the canonical
-        -- path. The site root itself carries .ssh, so the canonical
-        -- candidate does too, and the path is refused.
         let cacheRoot = tmp </> ".seal" </> "cache"
             site = tmp </> ".ssh" </> "site"
         createDirectoryIfMissing True site
@@ -358,20 +322,12 @@ spec = describe "Seal.Gateway.ApiFilesSiteSpec" $ do
         body <- responseBodyText resp
         body `shouldSatisfy` T.isInfixOf "isn&#39;t part of"
 
--- ---------------------------------------------------------------------------
--- Helpers
--- ---------------------------------------------------------------------------
-
 indexHtml :: Text
 indexHtml = "<!DOCTYPE html><html><head><link rel=stylesheet href=style.css></head><body><h1>My Portfolio</h1></body></html>"
 
--- | The index page as bytes.
 indexBytes :: BC.ByteString
 indexBytes = encodeUtf8 indexHtml
 
--- | The fixtures every site test starts from: a page, a stylesheet, an
--- image, an SVG, an empty file, an unknown type, a subfolder with its own
--- page, and a file OUTSIDE the site that an escaping link aims at.
 withSite :: (FilePath -> ApiDeps -> IO a) -> IO a
 withSite act = withSystemTempDirectory "seal-site" $ \tmp -> do
   let site = tmp </> "www"
@@ -389,8 +345,6 @@ withSite act = withSystemTempDirectory "seal-site" $ \tmp -> do
   deps <- mkDeps (mkLocalFileExplorer 131072 131072) True tmp
   act site deps
 
--- | Build minimal ApiDeps for the site route. Mirrors ApiFilesSpec's own
--- builder (the file explorer routes never read the other fields).
 mkDeps :: FileExplorerHandle -> Bool -> FilePath -> IO ApiDeps
 mkDeps fe enabled cacheRoot = do
   abortReg <- newSessionAbortRegistry
@@ -460,13 +414,9 @@ stubCronStore = CronStore
   , csLock = error "cron store stub: csLock"
   }
 
--- | A folder percent-encoded as ONE segment, the way the pane builds it:
--- every "/" becomes %2F and nothing is split.
 encSegment :: FilePath -> Text
 encSegment = T.replace "/" "%2F" . T.pack
 
--- | The message page's own assertion: 404, escaped copy, escaped under the
--- app tokens, and no bridge.
 assertMessagePage :: IO Response -> FilePath -> Text -> Expectation
 assertMessagePage act root path = do
   resp <- act
@@ -481,21 +431,17 @@ assertMessagePage act root path = do
   body `shouldSatisfy` (not . T.isInfixOf "<script")
   body `shouldSatisfy` (not . T.isInfixOf "<iframe")
 
--- | The JSON object a response body carries, if it is one.
 decodeObject :: Text -> Maybe A.Value
 decodeObject t = A.decode (BL.fromStrict (encodeUtf8 t))
 
--- | One string field of a JSON object.
 fieldOf :: A.Value -> Text -> Text
 fieldOf (A.Object o) k = case KeyMap.lookup (Key.fromText k) o of
   Just (A.String t) -> t
   _ -> ""
 fieldOf _ _ = ""
 
--- | A POST of a JSON body to the site-preview mint route.
 postMint :: ApiDeps -> A.Value -> IO Response
 postMint deps body = do
-  -- One-shot body: the first read returns the bytes, the next signals EOF.
   usedRef <- newIORef False
   let readChunk = do
         already <- readIORef usedRef
@@ -509,13 +455,11 @@ postMint deps body = do
         }
   runAppResp (apiApp deps) req
 
--- | A deps record with the preview origin running, at a fixed origin.
 withPreviewOriginOn :: ApiDeps -> PreviewOriginHandle -> IO ApiDeps
 withPreviewOriginOn deps h = do
   setPreviewOriginBase h "http://localhost:18081"
   pure deps { adPreviewOrigin = Just h }
 
--- | A GET on the site route for @root@ and the given relative segments.
 getSite :: ApiDeps -> FilePath -> [Text] -> IO Response
 getSite deps root rel =
   runAppResp (apiApp deps) (mkGetReq (siteSegs root rel) [])

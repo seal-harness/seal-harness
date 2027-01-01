@@ -43,26 +43,11 @@ import Seal.Tabs (newTabsHandle)
 import Seal.Web.UiState (newUiStateHandle)
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
 
-  -- ── Repo CRUD (W4) ───────────────────────────────────────────────────
-  -- The /api/repos surface: GET (list), POST (idempotent upsert, 201),
-  -- GET/:id, PUT/:id (200, 404 if missing), DELETE/:id (idempotent 204).
-  -- Validation: mkRepoId, urlShapeValid, host allow-list, parseVcsKind,
-  -- parseCredentialKind. A corrupt repos.toml surfaces as 500 (AC5/S2).
-  -- The credential object carries only vault key NAMES (never secret
-  -- bytes) — the no-secret-in-response guard asserts the descriptor never
-  -- leaks a token/value/secret/password field.
   describe "/api/repos" $ do
-    -- Build an ApiDeps whose adRepoRegistry points at a REAL repos.toml
-    -- in a per-test temp dir (so upsert/remove persist across requests
-    -- within the test). The adConfigRepo is a nonexistent path — the
-    -- best-effort gitCommitAll is wrapped in try, so a missing repo is
-    -- harmless.
     let mkRepoApp :: FilePath -> IO ApiDeps
         mkRepoApp tmp = do
           tabsH <- newTabsHandle
@@ -283,7 +268,6 @@ specWith sharedStateDir = do
                 lookupK "username" co `shouldBe` Nothing
               _ -> expectationFailure "expected credential object"
           _ -> expectationFailure "expected JSON object for POST repo"
-        -- GET it back.
         (_, body2) <- runAppBody app (testRequest methodGet ["api", "repos", "myrepo"])
         case A.decode body2 :: Maybe A.Value of
           Just (A.Object o) -> lookupK "id" o `shouldBe` Just (A.String "myrepo")
@@ -313,7 +297,6 @@ specWith sharedStateDir = do
         case A.decode b2 :: Maybe A.Value of
           Just (A.Object o) -> lookupK "url" o `shouldBe` Just (A.String "https://github.com/owner/r1-renamed.git")
           _ -> expectationFailure "expected second POST body"
-        -- GET reflects the updated url.
         (_, b3) <- runAppBody app (testRequest methodGet ["api", "repos", "r1"])
         case A.decode b3 :: Maybe A.Value of
           Just (A.Object o) -> lookupK "url" o `shouldBe` Just (A.String "https://github.com/owner/r1-renamed.git")
@@ -463,12 +446,6 @@ specWith sharedStateDir = do
 
     it "PUT /api/repos/:id preserves deploy_key_public + keyfile_path from the existing entry" $
       withSystemTempDirectory "seal-repos" $ \tmp -> do
-        -- Regression: handleRepoUpdate parsed a fresh SourceRepo from the
-        -- PUT body with srDeployKeyPublic=Nothing, srKeyfilePath=Nothing,
-        -- then upsertRepo replaced the entry — wiping the deploy-key state
-        -- even though the keyfile still existed on disk. The frontend
-        -- triggers this when, after creating a deploy-key repo, the user
-        -- clicks Save in the (now-edit) form.
         keygenExe <- findExecutable "ssh-keygen"
         case keygenExe of
           Nothing -> pendingWith "ssh-keygen not available in this environment"
@@ -522,7 +499,6 @@ specWith sharedStateDir = do
                 }
         deps <- mkDeps
         let app = apiApp deps
-        -- Create a deploy-key repo with generate_key=true.
         createReq <- testPost ["api", "repos"]
           (A.encode (A.object
             [ "id"           .= ("dkr" :: T.Text)
@@ -544,8 +520,6 @@ specWith sharedStateDir = do
         case initialPub of
           Nothing -> expectationFailure "expected deploy_key_public after create"
           Just _  -> pure ()
-        -- PUT a body the way the frontend's edit-mode Save does: NO
-        -- deploy_key_public, NO keyfile_path, NO generate_key.
         putReq <- testPut ["api", "repos", "dkr"]
           (A.encode (A.object
             [ "url"      .= ("git@github.com:owner/dkr.git" :: T.Text)
@@ -557,7 +531,6 @@ specWith sharedStateDir = do
             ]))
         (putSt, putBody) <- runAppBody app putReq
         putSt `shouldBe` 200
-        -- The deploy_key_public + keyfile_path must survive the PUT.
         case A.decode putBody :: Maybe A.Value of
           Just (A.Object o) -> do
             case lookupK "deploy_key_public" o of
@@ -567,7 +540,6 @@ specWith sharedStateDir = do
               Just (A.String _) -> pure ()
               _ -> expectationFailure "keyfile_path was wiped by PUT"
           _ -> expectationFailure "expected JSON object after PUT"
-        -- And the registry (GET) must still carry the fields.
         (_, getBody) <- runAppBody app (testRequest methodGet ["api", "repos", "dkr"])
         case A.decode getBody :: Maybe A.Value of
           Just (A.Object o) -> case lookupK "deploy_key_public" o of
@@ -591,12 +563,10 @@ specWith sharedStateDir = do
         delReq1 <- testDelete ["api", "repos", "delr"]
         st1 <- runAppStatus app delReq1
         st1 `shouldBe` 204
-        -- GET → 404.
         (_, body) <- runAppBody app (testRequest methodGet ["api", "repos", "delr"])
         case A.decode body :: Maybe A.Value of
           Just (A.Object o) -> lookupK "error" o `shouldSatisfy` isJust
           _ -> expectationFailure "expected 404 object after delete"
-        -- Delete again → still 204 (idempotent).
         delReq2 <- testDelete ["api", "repos", "delr"]
         st2 <- runAppStatus app delReq2
         st2 `shouldBe` 204
@@ -623,8 +593,6 @@ specWith sharedStateDir = do
         deps <- mkRepoApp tmp
         let app = apiApp deps
             secretValue = "ghp_SUPERSECRET_never_in_response_12345"
-        -- POST a repo whose vault_key is a known name; the registry never
-        -- stores the secret VALUE, so no response field should match it.
         createReq <- testPost ["api", "repos"]
           (A.encode (A.object
             [ "id"       .= ("sec" :: T.Text)
@@ -641,8 +609,6 @@ specWith sharedStateDir = do
         let bodyText = T.pack (BC.unpack (BL.toStrict body))
         -- The secret value must not appear anywhere in the response.
         secretValue `T.isInfixOf` bodyText `shouldBe` False
-        -- The credential object carries the vault key NAME + username, and
-        -- has NO token/value/secret/password field.
         case A.decode body :: Maybe A.Value of
           Just (A.Object o) -> case lookupK "credential" o of
             Just (A.Object co) -> do
@@ -654,7 +620,6 @@ specWith sharedStateDir = do
               lookupK "password" co `shouldBe` Nothing
             _ -> expectationFailure "expected credential object"
           _ -> expectationFailure "expected JSON object"
-        -- GET the list and the single repo — same guard.
         (_, listBody) <- runAppBody app (testRequest methodGet ["api", "repos"])
         let listText = T.pack (BC.unpack (BL.toStrict listBody))
         secretValue `T.isInfixOf` listText `shouldBe` False
@@ -664,17 +629,10 @@ specWith sharedStateDir = do
 
     it "POST /api/repos with generate_key=true twice (re-register deploy-key repo) overwrites the keyfile without ssh-keygen prompting" $
       withSystemTempDirectory "seal-repos" $ \tmp -> do
-        -- ssh-keygen prompts "Overwrite (y/n)?" interactively when the
-        -- keyfile already exists; the server pipes empty stdin, so ssh-keygen
-        -- exits 1 and the POST returns 500. The handler must remove the
-        -- existing keyfile + .pub before invoking ssh-keygen.
         keygenExe <- findExecutable "ssh-keygen"
         case keygenExe of
           Nothing -> pendingWith "ssh-keygen not available in this environment"
           Just _  -> pure ()
-        -- An UNLOCKED in-memory vault (deploy-key generation writes the
-        -- passphrase via vhPut) + real adPaths pointing at the tmp dir so
-        -- repoKeysDir resolves to a writable location.
         vault <- makeFakeVaultRuntime []
         let paths = fakePaths { spState = tmp }
             mkDeps = do
@@ -735,7 +693,6 @@ specWith sharedStateDir = do
                     , "vault_key" .= ("seal-deploy-key-passphrase:dkr" :: T.Text)
                     ]
                 ]))
-        -- First POST → 201 with a public key.
         req1 <- postRepo
         (st1, body1) <- runAppBody app req1
         st1 `shouldBe` 201
@@ -745,7 +702,6 @@ specWith sharedStateDir = do
               Just (A.String pk) -> T.length pk `shouldSatisfy` (> 0)
               _ -> expectationFailure "expected deploy_key_public string after first POST"
           _ -> expectationFailure "expected JSON object after first POST"
-        -- The encrypted keyfile + .pub must exist on disk.
         let keyfile = tmp </> "repos" </> "keys" </> "dkr"
         doesFileExist keyfile      `shouldReturn` True
         doesFileExist (keyfile <> ".pub") `shouldReturn` True
@@ -762,9 +718,6 @@ specWith sharedStateDir = do
           _ -> expectationFailure "expected JSON object after second POST"
 
     it "GET /api/repos surfaces a corrupt repos.toml as 500 (NOT empty 200)" $ do
-      -- Build an ApiDeps whose adRepoRegistry returns Left on rrhList
-      -- (simulating a corrupt repos.toml). The handler must propagate the
-      -- error as 500, not silently return [].
       tabsH <- newTabsHandle
       reg   <- newHarnessRegistry
       adb   <- noneBackend

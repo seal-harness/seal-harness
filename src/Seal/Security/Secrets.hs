@@ -1,7 +1,3 @@
--- | Opaque secret values. Constructors are intentionally NOT exported, there
--- are no JSON/serialization instances, and 'Show' is redacted. The only way
--- to observe the payload is the CPS accessor, which scopes the secret to a
--- single continuation so it cannot leak into a longer-lived binding.
 module Seal.Security.Secrets
   ( ApiKey, BearerToken, PairingCode, RefreshToken, SecretKey
   , mkApiKey, mkBearerToken, mkPairingCode, mkRefreshToken, mkSecretKey

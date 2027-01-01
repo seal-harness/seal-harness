@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.LastRender' — the pure @\/last@ helpers.
---
--- WU-A covers argument parsing, error text, and help. The render half is
--- added by WU-B.
 module Seal.Channels.Chat.LastRenderSpec (spec) where
 
 import Data.Text qualified as T
@@ -41,7 +37,6 @@ import Seal.Channels.Chat.LastRender
   )
 import Seal.Gateway.Types.Tab (TabIndex, tabIndexFromText)
 
--- | The tab index a single character denotes (test-only; crashes on invalid).
 mkIdx :: Char -> TabIndex
 mkIdx c = either (error . T.unpack) id (tabIndexFromText (T.singleton c))
 
@@ -207,7 +202,6 @@ spec = do
     it "does not carry a tool input anywhere" $ do
       let f = extractEntry (respEntry
             [ blk "tool_use" [("id", "t1"), ("name", "SHELL_EXEC"), ("input", "SENTINEL")] ])
-      -- The sentinel lives in the tool input; it must reach no field at all.
       T.intercalate "|" (lefText f : map tnId (lefTools f))
         `shouldSatisfy` (not . T.isInfixOf "SENTINEL")
 
@@ -354,29 +348,22 @@ spec = do
 -- 'AssistantItem'/'ToolOutcome' deliberately have no 'Show' (the renderer's
 -- content-bearing types must not be printable), so assertions go through these.
 
--- | The tool outcomes in a list of items.
 outcomes :: [AssistantItem] -> [(Maybe T.Text, ToolState)]
 outcomes items = [ (lsaName o, lsaState o) | LriToolOnly o <- items ]
 
--- | The text payloads in a list of items.
 texts :: [AssistantItem] -> [T.Text]
 texts items = [ t | LriText t <- items ]
 
--- Test-only JSON helpers -----------------------------------------------------
-
--- | A content block.
 blk :: T.Text -> [(T.Text, T.Text)] -> A.Value
 blk ty kvs = A.object $
   ("type" .= ty) : [ Key.fromText k .= v | (k, v) <- kvs ]
 
--- | A response-direction transcript entry with the given content blocks.
 respEntry :: [A.Value] -> A.Value
 respEntry blocks = A.object
   [ "direction" .= ("response" :: T.Text)
   , "payload"   .= A.object [ "content" .= blocks ]
   ]
 
--- | A request-direction entry: tool-result blocks live under messages[].content.
 reqEntry :: [A.Value] -> [A.Value] -> A.Value
 reqEntry toolResults _extra = A.object
   [ "direction" .= ("request" :: T.Text)
@@ -387,7 +374,6 @@ reqEntry toolResults _extra = A.object
           ] ] ]
   ]
   where
-    -- 'is_error' arrives as a string from 'blk'; make it a real Bool.
     fixErr (A.Object o) = case KeyMap.lookup (Key.fromText "is_error") o of
       Just (A.String "true")  -> A.Object (KeyMap.insert (Key.fromText "is_error") (A.Bool True) o)
       Just (A.String "false") -> A.Object (KeyMap.insert (Key.fromText "is_error") (A.Bool False) o)
@@ -416,14 +402,11 @@ leakSpec = describe "constraint 2 (nothing the assistant did not author)" $ do
               ]
           ]
         out = renderLast (resolveLast (ResolveInput hd (assistantItems [evil]) False Nothing 1 False))
-    -- A response with text renders the text (not the tool line), so the tool
-    -- name is legitimately absent; what matters is that no sentinel leaks.
     out `shouldSatisfy` T.isInfixOf "ok"
     mapM_ (\s -> out `shouldSatisfy` (not . T.isInfixOf s))
       ["INPUTSENTINEL", "SYSSENTINEL", "RESULTSENTINEL", "THINKSENTINEL"]
 
   it "never renders a tool input on the tool-line path either" $ do
-    -- No text, so the tool line is what renders: the input must still not leak.
     let evil = A.object
           [ "direction" .= ("response" :: T.Text)
           , "payload" .= A.object

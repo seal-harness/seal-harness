@@ -225,10 +225,6 @@ spec = describe "Seal.Config.File" $ do
         result `shouldBe` Right cfg
 
   describe "loopLimits (the one resolution both turn and delegation use, #160)" $ do
-    -- The bug this guards: the top-level turn resolved max_turns /
-    -- max_model_retries / model_retry_base_delay_ms from config.toml, while
-    -- the delegation worker hard-coded 90 / 3 / 1000. One function now feeds
-    -- both, so these assert the resolution those two share.
 
     it "reads all three keys from a real config.toml" $
       withSystemTempDirectory "seal-limits" $ \dir -> do
@@ -250,8 +246,6 @@ spec = describe "Seal.Config.File" $ do
           LoopLimits defaultMaxTurns defaultMaxModelRetries defaultModelRetryBaseDelayMs
 
     it "falls back to the compiled-in defaults when the file does not load" $ do
-      -- A parse error is a Left; the limits must still be usable, exactly as
-      -- the turn engine treats an unreadable config.
       let eCfg = Left ("parse error" :: T.Text)
       loopLimits eCfg `shouldBe`
         LoopLimits defaultMaxTurns defaultMaxModelRetries defaultModelRetryBaseDelayMs
@@ -307,8 +301,6 @@ spec = describe "Seal.Config.File" $ do
           `shouldBe` True
 
     describe "[agent] keys that are no longer read" $ do
-      -- The guidance blocks moved into the seal-usage skill, so these keys
-      -- are inert. A config still carrying them must keep booting.
       it "tolerates parallel_tool_guidance and friends in a saved config" $
         withSystemTempDirectory "seal-config-test" $ \dir -> do
           let path = dir </> "config.toml"
@@ -365,10 +357,6 @@ spec = describe "Seal.Config.File" $ do
           Left _  -> pure ()
           Right _ -> expectationFailure "expected Left for malformed config"
 
-    -- Re-encoding through runtimeConfigCodec cannot carry a section the codec
-    -- no longer knows, so an un-migrated file must be refused, not rewritten:
-    -- the write would delete the operator's gateway bind address and the
-    -- migration could never recover it.
     it "refuses while the file still carries a [gateway] table, and changes nothing" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
         let path = dir </> "config.toml"
@@ -434,8 +422,6 @@ spec = describe "Seal.Config.File" $ do
         Right back <- loadRuntimeConfig path
         rcProviders back `shouldBe` rcProviders cfg
 
-    -- Design test 20 (WU0). A hand-written section names its kind for a named
-    -- instance; the field must survive the round trip.
     it "round-trips provider_type through save/load (design 20)" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
         let path = dir </> "config.toml"
@@ -563,13 +549,9 @@ spec = describe "Seal.Config.File" $ do
     it "does not discard the whole file for a value that is not a whole number" $
       withSystemTempDirectory "seal-config-test" $ \dir -> do
         let path = dir </> "config.toml"
-        -- The rest of the file must survive: refusing the file would take the
-        -- operator's providers and channels with it.
         TIO.writeFile path "[context]\nwarn_at_percent = 60.5\nmax_turns = 7\n"
         Right cfg <- loadRuntimeConfig path
-        -- The mistyped value does NOT silently look like "no threshold set".
         rcContext cfg `shouldSatisfy` maybe False cfcMalformed
-        -- And it is reported, naming the key.
         let (threshold, warns) = resolveContextThreshold cfg
         threshold `shouldBe` defaultWarnAtPercent
         T.concat warns `shouldSatisfy` T.isInfixOf "not a whole number"
@@ -591,8 +573,6 @@ spec = describe "Seal.Config.File" $ do
       withSystemTempDirectory "seal-config-test" $ \dir -> do
         let path = dir </> "config.toml"
         TIO.writeFile path "[attachments]\nmax_file_mb = 1.5\n"
-        -- The pre-existing dioptional hole: still loads, still Right, and the
-        -- bad value is silently dropped (the section decodes as an empty one).
         Right cfg <- loadRuntimeConfig path
         rcAttachments cfg `shouldBe` Just emptyAttachmentsFileConfig
 

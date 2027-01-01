@@ -13,11 +13,9 @@ import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), ImageSize (..),
 import Seal.Core.Types (OpName (..))
 import Seal.Providers.Class
 
--- | Generate a message with a text content block of the given size.
 mkTextMsg :: Role -> Text -> Message
 mkTextMsg role text = Message role [CbText text]
 
--- | Arbitrary non-empty text for QuickCheck.
 newtype NonEmptyText = NonEmptyText Text deriving stock (Eq, Show)
 
 instance Arbitrary NonEmptyText where
@@ -41,11 +39,11 @@ spec = do
         estimateTokenCount unknownCost (Just "") [] [] `shouldSatisfy` (>= 0)
 
       it "estimates tokens for system prompt only (chars/4)" $ do
-        let sys = T.replicate 400 "x"  -- 400 chars → ~100 tokens
+        let sys = T.replicate 400 "x"
         estimateTokenCount unknownCost (Just sys) [] [] `shouldSatisfy` (> 80)
 
       it "estimates tokens for messages" $ do
-        let msgs = [mkTextMsg User (T.replicate 400 "a")]  -- 400 chars → ~100 tokens
+        let msgs = [mkTextMsg User (T.replicate 400 "a")]
         estimateTokenCount unknownCost Nothing msgs [] `shouldSatisfy` (> 80)
 
       it "estimates tokens for tool definitions" $ do

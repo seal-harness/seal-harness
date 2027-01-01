@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The REST API surface the SPA calls: sessions/tabs/agents/providers + send.
--- A manual WAI router (no servant/scotty dep) using @http-types@.
 module Seal.Gateway.API
   ( apiApp
   , ApiDeps (..)
@@ -249,149 +247,67 @@ import Seal.Web.UiState
   , addCustomModel, addRepoHistory, getUiState, setLastOptions )
 import Seal.Util.StrictIO (decodeFileStrict)
 
--- | The dependencies the API needs (injected so the test can supply fakes).
 data ApiDeps = ApiDeps
   { adSessionRuntime  :: SessionRuntime
   , adTabsHandle      :: TabsHandle
-  , adHarnessRegistry :: HarnessRegistry    -- ^ the live harness registry
-  , adAdoptConsent    :: Maybe ConsentChannel  -- ^ 'Just CcWeb' for the web gateway; 'Nothing' headless
-  , adAgentDefs       :: AgentDefBackend      -- ^ for /api/agents (T11) + /api/agents CRUD
-  , adSkills          :: SkillBackend         -- ^ for /api/skills CRUD
-  , adProviders       :: IO [KnownProvider]   -- ^ for /api/providers; an action that yields the *configured* provider subset (T11). The handler emits all 'knownProviders', flagging each as @configured@ by membership here.
+  , adHarnessRegistry :: HarnessRegistry
+  , adAdoptConsent    :: Maybe ConsentChannel
+  , adAgentDefs       :: AgentDefBackend
+  , adSkills          :: SkillBackend
+  , adProviders       :: IO [KnownProvider]
   , adOllamaReadiness :: Text -> IO OllamaReadiness
-    -- ^ Ollama's *observed* readiness — the read side of the probe cache
-    -- ('Seal.Providers.OllamaReadinessProbe.OllamaProbes.oprReadiness').
-    --
-    -- A handler reads the cached value and never probes inline (design D2.4):
-    -- an outbound HTTP round-trip inside a request handler would put a
-    -- 2 s-latency, single-flight-capped probe on the request path and let a
-    -- stalled daemon starve every later request. Refreshes happen out of band
-    -- (the startup warm plus the TTL check inside @oprReadiness@).
-    --
-    -- @pure RdPending@ in tests (see @noOllamaReadiness@ in
-    -- @Seal.TestHelpers.ApiTestHarness@), so no spec touches the network or
-    -- the real PATH.
-  , adUiState         :: UiStateHandle        -- ^ for /api/ui/state + /api/ui/custom-models (persisted UI recall)
-  , adSend            :: Maybe SendDeps       -- ^ the agent-loop plumbing for POST /send; Nothing = stub responses (tests)
-  , adDefaultAgent    :: IO (Maybe Text)        -- ^ re-read @default_agent@ from config.toml on each call (so a PUT /api/agents/default is reflected without a restart)
-  , adBroker          :: Maybe StreamBroker      -- ^ the WS broker for pushing @lists@ frames (W6 broadcast triggers); 'Nothing' in tests without a broker
-  , adTabCloseNotifier :: TabCloseNotifier      -- ^ invoked after a tab is closed via the REST API so attached channels are notified; 'noTabCloseNotifier' in tests
-  , adRepoRegistry     :: RepoRegistryHandle    -- ^ for /api/repos CRUD (W4)
-  , adAgentRegistry    :: AgentRegistryHandle   -- ^ the shared ssh-agent registry (one per process)
-  , adConfigRepo       :: ConfigRepo            -- ^ for the best-effort @gitCommitAll@ audit-commit of repos.toml after a mutation (W4)
-  , adVault            :: VaultRuntime          -- ^ the vault runtime (for deploy-key generation: passphrase put/delete)
-  , adPaths            :: SealPaths             -- ^ the seal paths (for repoKeysDir — the encrypted keyfile location)
+  , adUiState         :: UiStateHandle
+  , adSend            :: Maybe SendDeps
+  , adDefaultAgent    :: IO (Maybe Text)
+  , adBroker          :: Maybe StreamBroker
+  , adTabCloseNotifier :: TabCloseNotifier
+  , adRepoRegistry     :: RepoRegistryHandle
+  , adAgentRegistry    :: AgentRegistryHandle
+  , adConfigRepo       :: ConfigRepo
+  , adVault            :: VaultRuntime
+  , adPaths            :: SealPaths
   , adWsHealth         :: IO StreamHealth
-    -- ^ The CURRENT liveness of the WS stream server, read fresh on every
-    -- @\/api\/health@ call. The health endpoint used to report the
-    -- CONFIGURED @ws_port@ unconditionally, so a server whose WS had
-    -- failed to bind (the port was already taken by another process)
-    -- still advertised the dead port — the web frontend then connected to
-    -- a non-WebSocket port and its transcript froze permanently. The
-    -- status is now the truth: @up@, @down@ or @failed@.
-    -- The port lives in this record too, so @\/api\/health@ reports the
-    -- port the WS server actually attempted to bind — one source of truth
-    -- for both the port and its status, so they can never disagree.
   , adSecurityConfig   :: IO (Either Text SecurityConfig)
-    -- ^ The security config, read on each use. An 'IO' read because the setup
-    -- wizard writes @allow_localhost@ once and the running gateway must see it
-    -- without a restart; an 'IORef' seeded at boot and written only by that one
-    -- route. 'Left' is FAIL-CLOSED: the same answer the boot refusal gives,
-    -- never the permissive default. (For mkSessionExec in handleSessionAgents —
-    -- remote-mode repo-agent discovery.)
   , adMkSessionExec    :: Maybe (SessionId -> IO SessionExec)
-    -- ^ Test injection seam for 'handleSessionAgents': when 'Just', the
-    -- handler calls this instead of the real 'mkSessionExec' (which would
-    -- shell out over SSH). Used by the W6 RED 'ApiSpec' remote-mode test to
-    -- inject a stub-remote 'WorkdirFs' (via 'mkInMemWorkdirFs') seeded with
-    -- a fixture repo's @.agents/agents.md@, so repo-agent discovery is
-    -- exercised without a live SSH connection. 'Nothing' in production
-    -- (the handler builds the real 'SessionExec' via 'mkSessionExec').
   , adCanonicalOrigin  :: Maybe Text
-    -- ^ The origin the boot plan resolved for this gateway
-    -- (@http://localhost:8080@ for a loopback bind), or 'Nothing' when access
-    -- control is off on a wildcard bind and no origin could be resolved. The
-    -- mutation guard compares each mutating request's @Origin@ against it; it is
-    -- the same value WebAuthn verifies @clientDataJSON.origin@ against, so the
-    -- HTTP and WebSocket surfaces share one trust anchor.
   , adSetup            :: SetupDeps
-    -- ^ The setup endpoints' injected seams (vault provisioning + provider
-    -- resolution). Real wiring in 'Seal.Command.Serve'; 'stubSetupDeps' in the
-    -- test literals, which fail closed rather than touching the filesystem.
-  , adAbortReg         :: SessionAbortRegistry  -- ^ per-session abort registry (design Blocker Resolution #2). The @POST /api/sessions/:id/stop@ endpoint calls 'setSessionAbort' on this.
+  , adAbortReg         :: SessionAbortRegistry
   , adCronStore        :: CronStore
-    -- ^ The cron job store (file-based under @config/cron/@). Used by
-    -- the cron REST endpoints to read and manage cron jobs.
-  , adFileExplorer     :: FileExplorerHandle  -- ^ the file explorer capability handle (local or remote)
-  , adFileExplorerEnabled :: Bool  -- ^ 'False' when the operator has disabled it via [gateway] file_explorer_enabled = false. Routes return 403.
+  , adFileExplorer     :: FileExplorerHandle
+  , adFileExplorerEnabled :: Bool
   , adPreviewOrigin :: Maybe PreviewOriginHandle
-    -- ^ The preview origin's token store ("Seal.Gateway.PreviewToken"), when
-    -- the preview listener is running. 'Nothing' in tests and when the
-    -- listener failed to bind: @POST \/api\/files\/site-preview@ then answers
-    -- 503, never a URL that does not answer.
-  , adDownloadPromptBytes :: Int    -- ^ the size threshold (bytes) above which the frontend prompts the user before downloading (default 256 MiB).
-  , adDownloadChunkBytes  :: Int    -- ^ the chunk size for chunked downloads (default 4 MiB). Also the second Int passed to 'mkLocalFileExplorer'/'mkRemoteFileExplorer'.
+  , adDownloadPromptBytes :: Int
+  , adDownloadChunkBytes  :: Int
   , adMediaPreviewBytes   :: Int
-    -- ^ The byte ceiling for an inline image preview (@inline=1@ on
-    -- @\/api\/files\/download@). A file over this size is refused with 413
-    -- rather than truncated, because a truncated image cannot be decoded.
-    -- Bounds both gateway memory and the per-file remote transport.
-    -- Default 32 MiB.
-  , adDownloadAllowBlocked :: Bool  -- ^ when 'True', the chunked download routes skip 'blockedSegment' enforcement (SEC-B3 override; default 'False').
+  , adDownloadAllowBlocked :: Bool
   , adHttpManager :: Maybe Manager
-    -- ^ The shared TLS HTTP manager (for the provider favicon proxy
-    -- endpoint). 'Nothing' in tests; 'Just mgr' in production.
   , adIconCache :: Maybe IconCache
-    -- ^ In-memory cache of resolved favicons. 'Nothing' in tests;
-    -- 'Just cache' in production.
   , adHealth :: Maybe HealthDeps
-    -- ^ The health checks. 'Nothing' in tests that don't use them: their
-    -- route then answers 503.
   , adPartCache :: Maybe PartCache
-    -- ^ The tool-result part last sliced, so a large result loaded in parts
-    -- reads the transcript once. 'Nothing' reads it for every slice.
-    -- 'Nothing' in tests that don't use it: its route then answers 501.
   }
 
--- | The REST API as a WAI Application.
 apiApp :: ApiDeps -> Application
 apiApp deps req respond
-  -- The mutation guard runs before the route table: a cross-origin request that
-  -- would change state is refused here, so no handler (present or future) can
-  -- forget the check.
   | guardApplies req
   , Rejected why <- sameOriginVerdict (adCanonicalOrigin deps) (guardHeadersFrom req) =
       respond (errJson status403 ("cross-origin request rejected: " <> why))
   | otherwise = dispatchApi deps req respond
 
--- | Which requests the mutation guard covers: every method that can change
--- state, plus the setup status probe (whose body describes system state).
--- Reads and @OPTIONS@ preflights are not guarded — the CORS removal is what
--- protects them from a hostile page reading the response.
 guardApplies :: Request -> Bool
 guardApplies req =
   requestMethod req `elem` [methodPost, methodPut, methodDelete]
     || pathInfo req == ["api", "setup"]
 
--- | The security config for a site that needs a VALUE. FAIL-CLOSED: a read
--- that fails yields a config with local execution NOT permitted, so no caller
--- can turn a broken read into permission to run commands on this machine.
 readSecurityConfigOr :: ApiDeps -> IO SecurityConfig
 readSecurityConfigOr deps = fromRight unreadableSecurityConfig <$> adSecurityConfig deps
 
--- | What a failed security.toml read stands for: the operator's defaults, with
--- local execution explicitly refused (the absent section would mean @True@).
 unreadableSecurityConfig :: SecurityConfig
 unreadableSecurityConfig =
   defaultSecurityConfig { scUntrustedExec = Just (UntrustedExecFileConfig False False) }
 
--- | May commands run on this machine? FAIL-CLOSED: a security config that
--- cannot be read answers NO, never the permissive default.
 allowsLocalhost :: ApiDeps -> IO Bool
 allowsLocalhost deps = either (const False) allowLocalhostFromSecurity <$> adSecurityConfig deps
 
--- | The setup handlers' view of the running gateway. 'adPaths' (not
--- 'VaultRuntime.vrPaths', which is a test stub) supplies the real paths.
 setupEnv :: ApiDeps -> SetupEnv
 setupEnv deps = SetupEnv
   { sePaths        = adPaths deps
@@ -404,7 +320,6 @@ setupEnv deps = SetupEnv
   , seRepoRegistry = adRepoRegistry deps
   }
 
--- | The route table.
 dispatchApi :: ApiDeps -> Application
 dispatchApi deps req respond =
   case (requestMethod req, pathInfo req) of
@@ -414,25 +329,13 @@ dispatchApi deps req respond =
         previewOrigin <- maybe (pure Nothing) previewOriginBaseUrl (adPreviewOrigin deps)
         respond (jsonOk (object
           [ "status" .= ("ok" :: Text)
-          -- The port comes from the WS health state, not from the
-          -- configured value: the health state is the authority on what
-          -- the WS server actually did (which port it attempted to bind).
-          -- In production the two agree; deriving it from one source
-          -- keeps @wsPort@ and @wsMessage@ from ever disagreeing.
           , "wsPort" .= shPort wsHealth
           , "wsStatus" .= streamHealthStatus wsHealth
           , "wsMessage" .= streamHealthMessage wsHealth
-          -- The preview origin's origin, or null when its listener is not
-          -- running. Its port is ephemeral, so the frontend learns it here
-          -- rather than from configuration.
           , "previewOrigin" .= previewOrigin
           , "bootId" .= fmap sbBootId (adBroker deps)
           , "features" .= gatewayFeatures
           ]))
-    -- The first-run setup wizard (issue #303). These live ahead of every
-    -- capture arm; the literal "setup" segment cannot be confused with a
-    -- capture, and the passkey middleware has already authorised the request
-    -- (see Seal.Gateway.Setup's module header for the trust boundary).
     (m', ["api", "setup"]) | m' == methodGet ->
       respond =<< handleSetupState (setupEnv deps)
     (m', ["api", "setup", "vault"]) | m' == methodPost -> do
@@ -451,66 +354,36 @@ dispatchApi deps req respond =
       r <- handleVaultStartOver (setupEnv deps) req
       for_ (adHealth deps) _healthDeps_changed
       respond r
-    -- POST /api/setup/local-execution -> record the one-time local-execution
-    -- choice. 409 once recorded; the middleware refuses the service token.
     (m', ["api", "setup", "local-execution"]) | m' == methodPost -> do
       r <- handleSetupLocalExecution (setupEnv deps) req
       broadcastMachinesChanged (adBroker deps)
       respond r
     (m', ["api", "providers", name, "test"]) | m' == methodPost ->
       respond =<< handleProviderTest (setupEnv deps) (providerTested deps) name req
-    -- GET /api/commands -> the slash-command menu as
-    -- [{"name": …, "synopsis": …}], one entry per registered CommandSpec
-    -- (canonical names only — aliases are not advertised). The chat channels
-    -- render this as /help on Signal/Telegram. [] when the send plumbing is
-    -- unwired: the registry lives on SendDeps, so a gateway without it has no
-    -- menu to report.
     (m', ["api", "commands"]) | m' == methodGet ->
       respond =<< handleCommands deps
-    -- GET /api/machines -> the execution machines registry for the web UI.
-    -- Returns the extended { machines: [...], default } shape with per-entry
-    -- config fields (host, user, port, workspace, is_local, selectable,
-    -- reason, summary). Identity (SSH key path) is never exposed.
     (m', ["api", "machines"]) | m' == methodGet ->
       respond =<< handleMachines deps
-    -- POST /api/machines/key/classify -> {key_algorithm} for a typed path.
-    -- Literal "key" precedes the :name capture below.
     (m', ["api", "machines", "key", "classify"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< handleMachineKeyClassify deps body
-    -- POST /api/machines/:name/key -> mint a pending key (201).
     (m', ["api", "machines", name, "key"]) | m' == methodPost ->
       respond =<< handleMachineKeyCreate deps name
-    -- DELETE /api/machines/:name/key/:token -> discard a pending key (204).
     (m', ["api", "machines", name, "key", token]) | m' == methodDelete ->
       respond =<< handleMachineKeyDiscard deps name token
-    -- GET /api/machines/:name -> full config for one machine. 404 for unknown.
     (m', ["api", "machines", name]) | m' == methodGet ->
       respond =<< handleMachineGet deps name
-    -- POST /api/machines -> create a new machine. 201 on success,
-    -- 400 on validation error, 409 on duplicate name.
     (m', ["api", "machines"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< handleMachineCreate deps body
-    -- PUT /api/machines/default -> set/clear default machine.
-    -- Literal "default" must precede :name capture (same as providers/agents).
     (m', ["api", "machines", "default"]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< handleMachineDefault deps body
-    -- PUT /api/machines/:name -> update (partial patch). 404 for unknown,
-    -- 400 for "local".
     (m', ["api", "machines", name]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< handleMachineUpdate deps name body
-    -- DELETE /api/machines/:name -> delete. 204 idempotent. 400 for "local".
     (m', ["api", "machines", name]) | m' == methodDelete ->
       respond =<< handleMachineDelete deps name
-    -- POST /api/machines/:name/test -> reach the machine, learn its OS, and
-    -- (with a passphrase) store the one for a supplied encrypted key. 404 for
-    -- unknown, 400 for "local". Fields for a machine that is not saved yet may
-    -- be supplied in the body, so the Add form tests exactly what it is about
-    -- to create; those overrides include the key, since a test that ignores the
-    -- key on screen is not a test of the connection the operator is setting up.
     (m', ["api", "machines", name, "test"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< handleMachineTest deps name body
@@ -518,32 +391,15 @@ dispatchApi deps req respond =
       tl <- snapshotTabs (adTabsHandle deps)
       let tabsJson = map tabToJson (tlTabs tl)
       respond (jsonLBS status200 (A.encode tabsJson))
-    -- GET /api/lists -> the partitioned snapshot (tabs + recentSessions +
-    -- tabSessions). Mutually exclusive by construction
-    -- via 'partitionSessions'. The bare 'ListsSnapshotWire' (no @type@
-    -- field — the WS @lists@ frame wraps it with @{"type": "lists", ...}@).
-    -- The frontend's primary source (WS) and REST fallback (this endpoint).
-    -- GET /api/version -> this build's version, commit and system, for the
-    -- Copy report. Behind sign-in, unlike /api/health: the exact build is
-    -- not told to whoever can reach the port.
     (m', ["api", "version"]) | m' == methodGet ->
       respond (jsonOk (object
         [ "version" .= sealVersion
         , "commit" .= sealCommit
         , "system" .= sealSystem
         ]))
-    -- GET /api/health/checks -> the system health checks, read from what the
-    -- gateway already knows; nothing is run ('Seal.Gateway.Health').
     (m', ["api", "health", "checks"]) | m' == methodGet -> case adHealth deps of
       Nothing -> respond (errJson status503 "health checks are not available")
       Just hd -> respond . jsonOk . healthJson =<< runHealthChecks (_healthDeps_sources hd)
-    -- POST /api/client-log -> a line from the browser, written to the
-    -- gateway's log with a [web] prefix. Frontend-only failures (the live
-    -- socket reconnecting, a frame that never arrived) otherwise leave no
-    -- trace on the server, which is where the gateway's own diagnostics
-    -- live. The body is tiny and bounded; the route is behind the same
-    -- access control as every other /api route. It carries no secrets: the
-    -- frontend only sends connection lifecycle facts.
     (m', ["api", "client-log"]) | m' == methodPost ->
       respond =<< handleClientLog req
     (m', ["api", "lists"]) | m' == methodGet -> do
@@ -555,31 +411,18 @@ dispatchApi deps req respond =
       failedSids <- maybe (pure Set.empty) failedSessions (adBroker deps)
       snap <- buildListsSnapshot (adTabsHandle deps) (srPaths (adSessionRuntime deps)) thinkingSids workingSids needsYouSids failedSids
       respond (jsonLBS status200 (A.encode snap))
-    -- GET /api/sessions -> all sessions on disk, newest first.
     (m', ["api", "sessions"]) | m' == methodGet -> do
       let paths = srPaths (adSessionRuntime deps)
       metas <- listSessions paths
       machineFallback <- resolveFallbackMachine paths
       infos <- mapM (sessionInfoJsonWithSnippet machineFallback paths) metas
       respond (jsonLBS status200 (A.encode infos))
-    -- T11: GET /api/sessions/:id/transcript -> the parsed @entries.jsonl@
-    -- lines, as a JSON array. Missing file -> @[]@; unparseable lines are
-    -- skipped.
     (m', ["api", "sessions", sid, "transcript"]) | m' == methodGet ->
       respond =<< handleTranscript deps sid req
-    -- GET /api/sessions/:id/transcript/tool-result -> one slice of a tool
-    -- result the transcript route sent shortened.
     (m', ["api", "sessions", sid, "transcript", "tool-result"]) | m' == methodGet ->
       respond =<< handleToolResultSlice deps sid req
-    -- GET /api/sessions/:id/tool-output?file=&offset=&limit= -> one slice of a
-    -- tool-output log file, addressed by its six-digit name.
     (m', ["api", "sessions", sid, "tool-output"]) | m' == methodGet ->
       respond =<< handleToolOutputSlice deps sid req
-    -- POST /api/sessions/:id/send. When the agent-loop plumbing is wired
-    -- ('adSend' = 'Just'), route the message through the real agent loop
-    -- (slash registry vs plain turn) and return the outcome. When 'adSend'
-    -- is 'Nothing' (tests without the full runtime), fall back to the stub
-    -- response so the contract is preserved.
     (m', ["api", "sessions", sid, "send"]) | m' == methodPost -> do
       body <- collectBody req
       case adSend deps of
@@ -607,37 +450,19 @@ dispatchApi deps req respond =
                   outcome <- handleSendTurnWithAttachments sendDeps tid (parseSendMode body) sId mSrc msg attachmentIds
                   let (code, val) = sendOutcomeJsonForTurn tid outcome
                   respond (jsonLBS (statusFromInt code) (A.encode val))
-    -- POST /api/sessions/:id/stop — abort the session's in-flight tool call
-    -- (and any future tool call until the next turn starts). Returns 200
-    -- {aborted: true, pending: bool} where pending=true means no turn was
-    -- in flight (the flag is set but will be cleared at the next runTurn
-    -- entry). The abort flag is looked up from the SessionAbortRegistry
-    -- (design Blocker Resolution #2 — ApiDeps has no AgentEnv at this call
-    -- site). Trust boundary: loopback-only, matching /api/repos.
     (m', ["api", "sessions", sid, "stop"]) | m' == methodPost -> do
        case mkSessionId sid of
          Left e   -> respond (errJson status400 ("invalid session id: " <> e))
          Right sId -> do
            setSessionAbort (adAbortReg deps) sId
            broadcastTurnsStopping (adBroker deps) sId
-           -- Close the session's open questions, so a turn waiting on one
-           -- (possibly on a channel that can't answer) ends too.
            forM_ (adSend deps) $ \sendDeps -> cancelSessionQuestions sendDeps sId
-           -- Cascade cancellation (WU-4): when a session is stopped, cancel
-           -- all pending child runs recursively. The RunRecordRegistry is
-           -- accessed via the wired SendDeps (Nothing in tests without the
-           -- full runtime — no children to cancel in that case).
            now <- getCurrentTime
            forM_ (adSend deps) $ \sendDeps ->
              cancelRunsForParent (bRunRecords (sdBackends sendDeps)) sId now "killed"
-           -- pending: whether a turn is currently in flight. Determined via a
-           -- non-blocking tryReadMVar on the session's lock (from sdLocks if
-           -- adSend is wired; else assume not-in-flight). True = no turn in
-           -- flight (the abort will be a no-op, cleared at next runTurn entry).
            pending <- case adSend deps of
              Just sendDeps -> sessionTurnInFlight (sdLocks sendDeps) sId
              Nothing       -> pure True
-           -- The turn the Stop reached (the session's current one), if any.
            current <- case adBroker deps of
              Just broker -> listToMaybe <$> liveTurns broker sId
              Nothing     -> pure Nothing
@@ -648,15 +473,6 @@ dispatchApi deps req respond =
                  [ "turnId" .= _liveTurn_id t
                  , "state" .= turnPhaseText (_liveTurn_phase t) ]) current
              ]))
-    -- POST /api/sessions/:id/setup-repo — clone a repo into the session's
-    -- workdir before the first turn (the web "set up repo" combo box calls
-    -- this). Body: {"url":"<git url>"} or {"url":"<git url>",
-    -- "branch":"<branch or tag>"} — the branch is optional and lands in
-    -- the SETUP_REPO dispatch payload, so the opcode clones that ref (or
-    -- switches an existing clone to it). Returns 200 {ok:true, message}
-    -- with the opcode's text result, 400 on an invalid url/branch. When
-    -- 'adSend' is Nothing (tests without the full runtime), returns a stub
-    -- 200.
     (m', ["api", "sessions", sid, "setup-repo"]) | m' == methodPost -> do
       body <- collectBody req
       case parseSetupRepoBody body of
@@ -666,82 +482,41 @@ dispatchApi deps req respond =
           Just sendDeps -> case mkSessionId sid of
             Left e -> respond (errJson status400 ("invalid session id: " <> e))
             Right sId -> do
-              -- Broadcast agent-defs-changed after a successful SETUP_REPO so
-              -- the frontend's session-scoped Agent dropdown re-fetches (the
-              -- clone may have introduced repo-local .agents/ defs). The
-              -- existing BeAgentDefsChanged event is reused (§3.6).
               eRes <- handleSetupRepo sendDeps sId url mBranch
               when (isRight eRes) $
                 broadcastAgentDefsChanged (adBroker deps)
               respond (handleSetupRepoResponse eRes)
-    -- GET /api/sessions/:id/agents — the session-scoped agent-defs list
-    -- (workdir ⊕ user, workdir-wins). Returns 200 + AgentInfo[] with
-    -- isDefault per §3.2 (repo agents.md > user default_agent > none);
-    -- 404 for an unknown session (no session.json). The frontend's
-    -- Session setup Agent dropdown populates from this (W3).
     (m', ["api", "sessions", sid, "agents"]) | m' == methodGet -> do
       case mkSessionId sid of
         Left e -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionAgents deps sId
-    -- GET /api/sessions/:id/subagents — the sub-agents this session started,
-    -- as the panel lists them. Read from each child's agent.json, bounded.
     (m', ["api", "sessions", sid, "subagents"]) | m' == methodGet ->
       case mkSessionId sid of
         Left e -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionSubagents deps sId
-    -- POST /api/sessions/:id/subagents/:child/again — start a new run of the
-    -- same agent with the same goal.
     (m', ["api", "sessions", sid, "subagents", child, "again"]) | m' == methodPost ->
       case (mkSessionId sid, mkSessionId child) of
         (Left e, _) -> respond (errJson status400 ("invalid session id: " <> e))
         (_, Left e) -> respond (errJson status400 ("invalid child session id: " <> e))
         (Right sId, Right cId) -> respond =<< handleSubagentAgain deps sId cId
-    -- POST /api/sessions/:id/subagents/:child/stop — stop one sub-agent and
-    -- its descendants, and nothing else.
     (m', ["api", "sessions", sid, "subagents", child, "stop"]) | m' == methodPost ->
       case (mkSessionId sid, mkSessionId child) of
         (Left e, _) -> respond (errJson status400 ("invalid session id: " <> e))
         (_, Left e) -> respond (errJson status400 ("invalid child session id: " <> e))
         (Right sId, Right cId) -> respond =<< handleSubagentStop deps sId cId
-    -- GET /api/sessions/:id/workdir — returns the session's workdir
-    -- absolute path as JSON: {"path": "<path>"}. The path is computed
-    -- from the security config: local mode →
-    -- @<cache>/workdirs/<sid>@; remote mode →
-    -- @<remote-workspace>/workdirs/<sid>@. The frontend uses this for
-    -- the "open session workdir in Files" link in the chat header.
-    -- POST /api/sessions/:id/attachments?name=<file name>&uploadId=<id> —
-    -- store one attached file or image (the raw body) in the session's
-    -- working copy ('Seal.Gateway.Attachments'). A repeated uploadId gets
-    -- the first answer.
     (m', ["api", "sessions", sid, "attachments"]) | m' == methodPost ->
       respond =<< handleAttachmentUpload deps sid req
-    -- GET /api/sessions/:id/attachments/:attachmentId — an attached image
-    -- served inline for preview (allowlisted raster type, nosniff), any
-    -- other attachment (or ?download=1) as a download.
     (m', ["api", "sessions", sid, "attachments", aid]) | m' == methodGet ->
       respond =<< handleAttachmentGet deps sid aid req
     (m', ["api", "sessions", sid, "workdir"]) | m' == methodGet ->
       case mkSessionId sid of
         Left e -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionWorkdir deps sId
-    -- PUT /api/sessions/:id/description — set or clear the user-set
-    -- display title for a session (the chat-header pencil). Body:
-    -- {"description":"<text>"} (empty/missing/whitespace clears it).
-    -- Persists via 'updateSessionDescription' (a field on session.json)
-    -- and triggers a lists broadcast so the sidebar picks up the new
-    -- label without a refresh. Returns 200 {ok:true} on success, 404
-    -- when the session has no session.json on disk, 400 on invalid JSON.
     (m', ["api", "sessions", sid, "description"]) | m' == methodPut -> do
       body <- collectBody req
       case mkSessionId sid of
         Left e  -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionDescription deps sId body
-    -- PUT /api/sessions/:id/mark — set or clear the session's mark. Body:
-    -- {"mark": "on_hold"|"done"|"abandoned"|"active"}. Persists via
-    -- 'updateSessionMark' (a marker file in the session directory). Returns 200
-    -- {ok:true}, 404 when the session has no session.json, 400 for a
-    -- malformed id or a word outside the closed set. The 400 texts are fixed
-    -- and never echo the caller-supplied id.
     (m', ["api", "sessions", sid, "mark"]) | m' == methodPut -> do
       body <- collectBody req
       case mkSessionId sid of
@@ -749,50 +524,21 @@ dispatchApi deps req respond =
         Right sId -> case parseMarkField body of
           Nothing    -> respond (errJson status400 "missing or invalid 'mark' field")
           Just mark  -> respond =<< handleSessionMark deps sId mark
-    -- PUT /api/sessions/:id/prompt — set or clear an ad-hoc system prompt
-    -- override for the session (the Session setup screen's "Use a one-off
-    -- agent file" upload). Body: {"prompt":"<text>"} (empty/missing
-    -- clears). When set, 'plainTurn' uses this verbatim as the system
-    -- prompt instead of the bound agent's 'adSystem'. Returns 200 {ok:true}
-    -- on success, 404 when the session doesn't exist.
     (m', ["api", "sessions", sid, "prompt"]) | m' == methodPut -> do
       body <- collectBody req
       case mkSessionId sid of
         Left e  -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionPrompt deps sId body
-    -- PUT /api/sessions/:id/agent — bind (or clear) the session's agent
-    -- definition. Body: {"agent":"<id>"} (empty/missing clears). Persists
-    -- the updated 'SessionMeta' to disk so subsequent /send turns pick up
-    -- the new system prompt. Returns 200 {ok:true} on success, 404 when
-    -- the session doesn't exist, 400 on an invalid agent id.
     (m', ["api", "sessions", sid, "agent"]) | m' == methodPut -> do
       body <- collectBody req
       case mkSessionId sid of
         Left e  -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionAgent deps sId body
-    -- PUT /api/sessions/:id/seal-front-matter — set whether the harness
-    -- injects its own front matter (the static guidance blocks, the
-    -- auto-loaded seal-usage skill, the codegraph skill, and the
-    -- available-skills / available-agents catalogs) into this session's
-    -- system prompt. Body: {"enabled": true|false}. When false, the
-    -- system prompt is the selected agent's prompt and nothing else.
-    -- Persists to session.json so subsequent /send turns pick it up.
-    -- Returns 200 {ok:true} on success, 404 when the session doesn't
-    -- exist, 400 on an invalid body or a missing/non-boolean 'enabled'.
     (m', ["api", "sessions", sid, "seal-front-matter"]) | m' == methodPut -> do
       body <- collectBody req
       case mkSessionId sid of
         Left e  -> respond (errJson status400 ("invalid session id: " <> e))
         Right sId -> respond =<< handleSessionSealFrontMatter deps sId body
-    -- GET /api/sessions/:id/questions -> the session's pending ASK_HUMAN
-    -- questions (oldest-first). The frontend renders these as dismissible
-    -- prompts; the operator answers via POST .../questions/:qid/answer or
-    -- cancels via POST .../questions/:qid/cancel. Requires 'adSend' (the
-    -- 'AskReplyStore' lives on the 'SendDeps'); returns [] when unwired.
-    -- GET /api/sessions/:id/state -> what the session is doing right now:
-    -- its current turn, the reply being streamed, its open questions, and
-    -- the number of the last stream event this reflects ('seq'). 404 with
-    -- code session_not_found for an unknown session.
     (m', ["api", "sessions", sid, "state"]) | m' == methodGet ->
       case mkSessionId sid of
         Left e -> respond (errJson status400 ("invalid session id: " <> e))
@@ -801,15 +547,6 @@ dispatchApi deps req respond =
       case adSend deps of
         Nothing -> respond (jsonLBS status200 (A.encode ([] :: [Value])))
         Just _sendDeps -> respond =<< handleListQuestions deps sid
-    -- POST /api/sessions/:id/questions/:qid/answer -> deliver the operator's
-    -- approval scope OR a free-text answer to a pending ASK_HUMAN question,
-    -- unblocking the agent-loop thread. Body: {"scope":"once|for_session|
-    -- always|rejected"} (the confirmation gate) OR {"answer":"<text>"} (an
-    -- ASK_HUMAN reply — a chosen option label or a typed "Other"). Both
-    -- fields present → 400 (ambiguous); neither → 400. Returns 200
-    -- {ok:true, accepted:true} when the answer was accepted, or
-    -- {ok:true, accepted:false} when already answered/cancelled/unknown.
-    -- A malformed ask id or body yields 400.
     (m', ["api", "sessions", sid, "questions", qid, "answer"]) | m' == methodPost -> do
       body <- collectBody req
       case adSend deps of
@@ -828,11 +565,6 @@ dispatchApi deps req respond =
               case eRes of
                 Left e     -> respond (errJson status400 e)
                 Right acc -> respond (jsonOk (object ["ok" .= True, "accepted" .= acc]))
-    -- POST /api/sessions/:id/questions/:qid/cancel -> cancel a pending
-    -- ASK_HUMAN question (the operator dismissed it). Returns 200
-    -- {ok:true, cancelled:true} when the question was pending and is now
-    -- cancelled, or 200 {ok:true, cancelled:false} when it was already
-    -- resolved or unknown. A malformed ask id yields 400.
     (m', ["api", "sessions", sid, "questions", qid, "cancel"]) | m' == methodPost ->
       case adSend deps of
         Nothing -> respond (errJson status501 "ask/reply not wired")
@@ -848,127 +580,61 @@ dispatchApi deps req respond =
       respond (jsonLBS status200 (A.encode entries))
     (m', ["api", "harnesses", "discover"]) | m' == methodGet ->
       respond (jsonLBS status200 (A.encode ([] :: [Value])))
-    -- T11: GET /api/agents -> the agent defs. @isDefault@ is a UI
-    -- convenience; it's resolved against 'adDefaultAgent' (the configured
-    -- @default_agent@ id) by name. The full def (provider/model/system/
-    -- tools/timestamps) is returned so the Agents CRUD UI can render + edit
-    -- every field. The @name@ field carries the agent's id (not the
-    -- human-readable display name) so the frontend can echo it back as
-    -- @body.agent@ / PUT /agent and the backend can re-validate it via
-    -- 'mkAgentDefId'. The display name lives in the def's frontmatter.
     (m', ["api", "agents"]) | m' == methodGet -> do
       defs <- adbList (adAgentDefs deps)
       mDef <- adDefaultAgent deps
       respond (jsonLBS status200 (A.encode (map (agentInfoJson mDef) defs)))
-    -- GET /api/agents/default -> the configured default agent id (or null).
-    -- Must precede the /api/agents/:id routes so "default" isn't captured
-    -- as an agent id.
     (m', ["api", "agents", "default"]) | m' == methodGet ->
       respond =<< handleAgentGetDefault deps
-    -- PUT /api/agents/default -> set the default agent. Body:
-    -- {"agent":"<id>"} to set, {"agent":null} (or empty) to clear. Persists
-    -- to config.toml so the change survives restarts. 400 on a malformed
-    -- id; 404 when the named agent doesn't exist.
     (m', ["api", "agents", "default"]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< handleAgentSetDefault deps body
-    -- GET /api/agents/:id -> a single agent def by id. 404 when absent or
-    -- the id fails 'mkAgentDefId'.
     (m', ["api", "agents", aid]) | m' == methodGet ->
       respond =<< handleAgentGet deps aid
-    -- POST /api/agents -> create a new agent def. The id is the caller's
-    -- (must pass 'isValidAgentDefId'); provider/model/system/tools are
-    -- optional. Returns 201 + the created def on success, 400 on a bad id
-    -- or invalid body. If a def with the id already exists, it is REPLACED
-    -- (matching the backend's idempotent 'adbUpdate').
     (m', ["api", "agents"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< handleAgentCreate deps body
-    -- PUT /api/agents/:id -> replace an existing agent def. The body may
-    -- omit the id (it's taken from the path); the path id must pass
-    -- 'isValidAgentDefId'. Returns 200 + the updated def on success, 400 on
-    -- a bad id or invalid body, 404 when no def exists at that id.
     (m', ["api", "agents", aid]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< handleAgentUpdate deps aid body
-    -- DELETE /api/agents/:id -> remove a def. Idempotent (204 whether or
-    -- not the def existed). 400 on a malformed id.
     (m', ["api", "agents", aid]) | m' == methodDelete ->
       respond =<< handleAgentDelete deps aid
-    -- GET /api/tools -> the tools an agent can be given, by name, in the
-    -- order the model is offered them.
     (m', ["api", "tools"]) | m' == methodGet ->
       respond (jsonOk (A.toJSON [ A.object [ "name" .= n ] | OpName n <- sessionToolNames ]))
-    -- GET /api/skills -> all skills, sorted by id.
     (m', ["api", "skills"]) | m' == methodGet -> do
       skills <- sbList (adSkills deps)
       respond (jsonLBS status200 (A.encode (map skillInfoJson skills)))
-    -- GET /api/skills/:id -> a single skill by id. 404 when absent or the id
-    -- fails 'mkSkillId'.
     (m', ["api", "skills", sid]) | m' == methodGet ->
       respond =<< handleSkillGet deps sid
-    -- POST /api/skills -> create a new skill. The id is the caller's; the
-    -- body must include @description@ and @body@. Returns 201 + the created
-    -- skill. Replaces an existing skill with the same id (idempotent
-    -- 'sbCreate').
     (m', ["api", "skills"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< handleSkillCreate deps body
-    -- PUT /api/skills/:id -> replace an existing skill. Body may omit the
-    -- id (taken from the path). Returns 200 + the updated skill, or 404
-    -- when no skill exists at that id.
     (m', ["api", "skills", sid]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< handleSkillUpdate deps sid body
-    -- DELETE /api/skills/:id -> remove a skill. Idempotent (204 whether or
-    -- not the skill existed). 400 on a malformed id.
     (m', ["api", "skills", sid]) | m' == methodDelete ->
       respond =<< handleSkillDelete deps sid
-    -- GET /api/repos -> all repos in the registry. A corrupt repos.toml
-    -- surfaces as 500 (NOT a silent empty list — the AC5/S2 mitigation).
     (m', ["api", "repos"]) | m' == methodGet -> do
       eRepos <- rrhList (adRepoRegistry deps)
       case eRepos of
         Left err -> respond (errJson status500 err)
         Right rs -> respond (jsonLBS status200 (A.encode (map repoInfoJson rs)))
-    -- POST /api/repos -> create/replace a repo (idempotent upsert, 201).
     (m', ["api", "repos"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< handleRepoCreate deps body
-    -- GET /api/repos/:id -> a single repo by id. 404 when absent, 400 on a
-    -- malformed id.
     (m', ["api", "repos", rid]) | m' == methodGet ->
       respond =<< handleRepoGet deps rid
-    -- PUT /api/repos/:id -> replace an existing repo (ids are stable; no
-    -- rename). 200 on success, 404 when the id doesn't already exist, 400
-    -- on a malformed id or invalid body.
     (m', ["api", "repos", rid]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< handleRepoUpdate deps rid body
-    -- DELETE /api/repos/:id -> remove a repo. Idempotent (204 whether or
-    -- not the repo existed). 400 on a malformed id.
     (m', ["api", "repos", rid]) | m' == methodDelete ->
       respond =<< handleRepoDelete deps rid
-    -- GET /api/repos/:id/deploy-key -> the deploy-key public key + setup
-    -- instructions (host-aware). 404 if the repo is absent or not a
-    -- deploy-key repo; 400 on a malformed id.
     (m', ["api", "repos", rid, "deploy-key"]) | m' == methodGet ->
       respond =<< handleRepoDeployKey deps rid
-    -- POST /api/repos/:id/deploy-key/generate -> rotation: generate a new
-    -- keypair (overwrites the encrypted keyfile + passphrase) + returns the
-    -- new public key + instructions. 404/400 as above.
     (m', ["api", "repos", rid, "deploy-key", "generate"]) | m' == methodPost ->
       respond =<< handleRepoDeployKeyGenerate deps rid
-    -- POST /api/repos/:id/check -> can Seal read the repository with its
-    -- saved sign-in? 200 {ok:true, how, latencyMs} or {ok:false, cause,
-    -- error}; 400 bad id, 404 unknown repo, vault not open -> the locked
-    -- vault answer. Nothing is stored.
     (m', ["api", "repos", rid, "check"]) | m' == methodPost ->
       respond =<< handleRepoCheck deps rid
-    -- GET /api/repos/:id/branches -> the repository's branches and its
-    -- default one, read from the same probe as the check. 200 {ok:true,
-    -- branches, default, truncated} or {ok:false, cause, error}; 400 bad
-    -- id, 404 unknown repo, vault not open -> the locked vault answer.
     (m', ["api", "repos", rid, "branches"]) | m' == methodGet ->
       respond =<< handleRepoBranches deps rid
     -- GET /api/secrets -> all vault key names (values are NEVER returned).
@@ -976,30 +642,14 @@ dispatchApi deps req respond =
     -- loopback-only, matching /api/repos.
     (m', ["api", "secrets"]) | m' == methodGet ->
       respond =<< handleSecretList deps
-    -- POST /api/secrets -> store a secret (upsert). Body: {name, value}.
-    -- Returns 201 + {"name": ...} (the value is never echoed). 400 on a
-    -- missing/empty name or value. 500 when the vault is unconfigured/locked.
     (m', ["api", "secrets"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedSecrets =<< handleSecretPut deps body
-    -- PUT /api/secrets/:name -> update a secret (upsert). Body: {value}.
-    -- The name is taken from the path. Returns 200 + {"name": ...}.
-    -- 400 on a missing/empty value. 500 when the vault is
-    -- unconfigured/locked.
     (m', ["api", "secrets", sname]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedSecrets =<< handleSecretUpdate deps sname body
-    -- DELETE /api/secrets/:name -> remove a secret. Idempotent (204
-    -- whether or not the key existed). 500 when the vault is
-    -- unconfigured/locked.
     (m', ["api", "secrets", sname]) | m' == methodDelete ->
       respond =<< announceSaved deps ChangedSecrets =<< handleSecretDelete deps sname
-    -- T11: GET /api/providers -> every provider Seal knows how to build, each
-    -- flagged with whether it is *configured* (has a usable credential or is
-    -- keyless). The frontend renders all supported providers in the "new tab"
-    -- form, marking the unconfigured ones so the user knows which still need
-    -- a key. @isDefault@ / @defaultModel@ are UI conveniences not threaded into
-    -- 'ApiDeps' for T11, so only @name@ + @configured@ are emitted.
     (m', ["api", "providers"]) | m' == methodGet -> do
       configured <- adProviders deps
       let cfgPath = srConfigPath (adSessionRuntime deps)
@@ -1020,95 +670,48 @@ dispatchApi deps req respond =
         pure (jsonLBS status200 (A.encode
           (map (providerInfoJson cfg cfgSet (Just readiness)) knownProviders
             <> customInfos))))
-    -- GET /api/providers/all -> ALL known providers with full status
-    -- details (authStatus, isDefault, defaultModel, baseUrl) for the
-    -- ProvidersView CRUD page. Literal "all" must precede :p/models.
     (m', ["api", "providers", "all"]) | m' == methodGet ->
       respond =<< handleProvidersAll deps
-    -- POST /api/providers -> add/update a provider (store API key in vault,
-    -- seed config defaults). 201 on success, 400 on unknown provider.
     (m', ["api", "providers"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedProviders =<< handleProviderCreate deps body
-    -- GET /api/providers/default -> the configured default provider.
-    -- Literal "default" must precede :name variable routes.
     (m', ["api", "providers", "default"]) | m' == methodGet ->
       respond =<< handleProviderDefaultGet deps
-    -- PUT /api/providers/default -> set or clear the default provider.
-    -- Literal "default" must precede :name variable routes.
     (m', ["api", "providers", "default"]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedProviders =<< handleProviderDefaultPut deps body
-    -- PUT /api/providers/:name -> update a provider's config (rotate key,
-    -- set base_url / default_model). 200 on success, 400 on unknown.
-    -- Literal "default" must precede this (WU-3).
     (m', ["api", "providers", p]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedProviders =<< handleProviderUpdate deps p body
-    -- DELETE /api/providers/:name -> remove vault credentials + clear default.
     (m', ["api", "providers", p]) | m' == methodDelete -> do
      resp <- handleProviderDelete deps p
-     -- A removed provider's remembered model names go with it.
      when (statusIsSuccessful (responseStatus resp)) $
        lmForget (sdListedModels (adSetup deps)) p
      respond =<< announceSaved deps ChangedProviders resp
-    -- GET /api/providers/:name/icon — proxy the provider's favicon.
-    -- Fetches the root page, extracts <link rel="icon">, and returns the
-    -- image bytes with the correct Content-Type. 404 when no icon found.
     (m', ["api", "providers", p, "icon"]) | m' == methodGet ->
       respond =<< handleProviderIcon deps p
-    -- T11: GET /api/providers/:p/models -> a STATIC list of models for the
-    -- provider (the real /v1/models upstream call needs vault credentials +
-    -- a live HTTP request and is out of scope). Context windows come from
-    -- 'Seal.Providers.ContextWindow'.
     (m', ["api", "providers", p, "models"]) | m' == methodGet ->
       respond (jsonLBS status200 (A.encode (providerModelsJson p)))
-    -- T11: GET /api/providers/:p/models/:m/context -> the context-window +
-    -- max-output-tokens for the model (from 'Seal.Providers.ContextWindow').
     (m', ["api", "providers", _p, "models", m, "context"]) | m' == methodGet ->
       respond (jsonOk (object
         [ "contextWindow" .= modelContextWindow m
         , "maxOutputTokens" .= modelMaxOutputTokens m
         ]))
-    -- GET /api/channels -> the configured chat channels (multi-instance
-    -- Signal/Telegram). Returns a JSON array of channel detail objects
-    -- (camelCase: id, kind, label, account, textChunkLimit, allowFrom,
-    -- authStatus). Legacy [signal]/[telegram] sections are migrated into
-    -- the channel map on load (design §3.3).
     (m', ["api", "channels"]) | m' == methodGet ->
       respond =<< handleChannelsList deps
-    -- POST /api/channels -> create a new channel. Body (snake_case):
-    -- {id, kind, label?, account?, token?, text_chunk_limit?, allow_from?}.
-    -- Validates id (mkChannelId), kind (signal/telegram), duplicate (409).
-    -- Telegram tokens stored in vault. Returns 201 + detail.
     (m', ["api", "channels"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedChannels =<< handleChannelCreate deps body
-    -- PUT /api/channels/:id -> update an existing channel's fields. Body
-    -- (snake_case, all optional): {label?, account?, token?, text_chunk_limit?,
-    -- allow_from?}. kind is immutable. 404 for unknown id. Rotates vault
-    -- key if token present (Telegram). Returns 200 + detail.
     (m', ["api", "channels", cid]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedChannels =<< handleChannelUpdate deps cid body
-    -- DELETE /api/channels/:id -> remove a channel. Idempotent (204 for
-    -- missing). Deletes the Telegram vault key. Nullifies the legacy
-    -- [signal]/[telegram] field when the id is a legacy default.
     (m', ["api", "channels", cid]) | m' == methodDelete ->
       respond =<< announceSaved deps ChangedChannels =<< handleChannelDelete deps cid
-    -- GET /api/ui/state -> the persisted last-chosen "new tab" options and
-    -- the custom-model id history. The frontend loads this on mount so the
-    -- form opens with the last-used selection; the custom-model combobox
-    -- is populated from the history list.
-    -- GET /api/settings/attachments -> the attachment limits, their
-    -- defaults and bounds. PUT changes them (checked; written atomically).
     (m', ["api", "settings", "attachments"]) | m' == methodGet ->
       respond =<< handleAttachmentSettingsGet deps
     (m', ["api", "settings", "attachments"]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedAttachments =<< handleAttachmentSettingsPut deps body
-    -- GET /api/settings/context -> the context-warning threshold, its
-    -- default and bounds. PUT changes it (checked; written atomically).
     (m', ["api", "settings", "context"]) | m' == methodGet ->
       respond =<< handleContextSettingsGet deps
     (m', ["api", "settings", "context"]) | m' == methodPut -> do
@@ -1117,24 +720,16 @@ dispatchApi deps req respond =
     (m', ["api", "ui", "state"]) | m' == methodGet -> do
       st <- getUiState (adUiState deps)
       respond (jsonLBS status200 (A.encode (uiStateJson st)))
-    -- PUT /api/ui/state -> replace the last-chosen options. The body is the
-    -- `last_options` object (the frontend's NewTabSpec shape). Custom-model
-    -- history is NOT touched here (it's append-only via /api/ui/custom-models).
     (m', ["api", "ui", "state"]) | m' == methodPut -> do
       body <- collectBody req
       case A.decode body :: Maybe A.Value of
         Just v  -> respond =<< handleUiStatePut deps v
         Nothing -> respond (errJson status400 "invalid JSON body")
-    -- POST /api/ui/custom-models -> add a custom model id to the persisted
-    -- history. Body: { "model": "<id>" }. Idempotent + deduped + capped.
     (m', ["api", "ui", "custom-models"]) | m' == methodPost -> do
       body <- collectBody req
       case A.decode body :: Maybe A.Value of
         Just v  -> respond =<< handleUiCustomModelAdd deps v
         Nothing -> respond (errJson status400 "invalid JSON body")
-    -- POST /api/ui/repos -> add a repo URL to the persisted history. Body:
-    -- { "url": "<url>" }. Idempotent + deduped + capped. The "set up repo"
-    -- combo box records a URL here on submit so the history populates.
     (m', ["api", "ui", "repos"]) | m' == methodPost -> do
       body <- collectBody req
       case A.decode body :: Maybe A.Value of
@@ -1145,21 +740,11 @@ dispatchApi deps req respond =
       case A.decode body :: Maybe A.Value of
         Just v  -> respond =<< handleTabNew deps v
         Nothing -> respond (errJson status400 "invalid JSON body")
-    -- POST /api/sessions/new — create a bare session (no tab attached) and
-    -- focus it. The "Recent Sessions +" button calls this. Body is optional
-    -- (provider/model/agent override config defaults when present, matching
-    -- POST /api/tabs/new's provider branch).
     (m', ["api", "sessions", "new"]) | m' == methodPost -> do
       body <- collectBody req
       case A.decode body :: Maybe A.Value of
         Just v  -> respond =<< handleSessionNew deps v
         Nothing -> respond =<< handleSessionNew deps (A.object [])
-    -- POST /api/sessions/:id/new — rebind the tab (if any) bound to :id to a
-    -- fresh session, and return the new sid + tab_index + rebound flag +
-    -- rebind_error. Body is optional (provider/model/channel overrides). The
-    -- old session is kept on disk. 404 when :id doesn't resolve to an
-    -- on-disk session (matches handleSessionPrompt/handleSessionAgent —
-    -- prevents orphan-session spam).
     (m', ["api", "sessions", sid, "new"]) | m' == methodPost -> do
       body <- collectBody req
       case A.decode body :: Maybe A.Value of
@@ -1182,35 +767,20 @@ dispatchApi deps req respond =
     (m', ["api", "adopt"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< handleAdopt deps body
-    -- GET /api/files — directory listing (file explorer). Non-loopback guard +
-    -- Origin header validation. Path query param defaults to $HOME when absent.
     (m', ["api", "files"]) | m' == methodGet ->
       respond =<< handleFilesList deps req
-    -- GET /api/files/content — file content as JSON (text, paged, binary-aware).
     (m', ["api", "files", "content"]) | m' == methodGet ->
       respond =<< handleFileContent deps req
-    -- GET /api/files/download — raw file download as application/octet-stream.
     (m', ["api", "files", "download"]) | m' == methodGet ->
       respond =<< handleFileDownload deps req
-    -- GET /api/files/stat — file metadata (size + mtime) for chunked downloads.
     (m', ["api", "files", "stat"]) | m' == methodGet ->
       respond =<< handleFileStat deps req
-    -- GET /api/files/download/manifest — O(1) chunk manifest for resumable downloads.
     (m', ["api", "files", "download", "manifest"]) | m' == methodGet ->
       respond =<< handleFileManifest deps req
-    -- GET /api/files/download/chunk — a single byte range of a file.
     (m', ["api", "files", "download", "chunk"]) | m' == methodGet ->
       respond =<< handleFileChunk deps req
-    -- GET /api/files/site/:root/*rest — the static-site preview. A
-    -- variable-length arm (the `Rest` RouteSeg in DispatchRoutes.hs), so it
-    -- is a cons pattern rather than a list: :root is the previewed folder and
-    -- :rest is the path inside it (zero or more segments).
     (m', "api" : "files" : "site" : root : rest) | m' == methodGet ->
       respond =<< handleSiteFile deps root rest
-    -- POST /api/files/site-preview — mint a preview-origin token for a
-    -- folder. The second listener serves the folder at /s/<token>/… on its
-    -- own origin, where script may run; the folder is pinned HERE, so the
-    -- URL carries only the token.
     (m', ["api", "files", "site-preview"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< handleMintSitePreview deps body
@@ -1218,41 +788,28 @@ dispatchApi deps req respond =
       respond (jsonLBS status200 encodeOpenApi)
     (m', ["api", "openapi"]) | m' == methodGet ->
       respond (responseLBS status200 [("Content-Type", "text/html")] swaggerUiHtml)
-    -- GET /api/cron -> list all cron jobs (cheap fields, no next-fire).
     (m', ["api", "cron"]) | m' == methodGet ->
       respond =<< handleCronList deps
-    -- POST /api/cron -> create a new cron job (disabled by default).
     (m', ["api", "cron"]) | m' == methodPost -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedSchedules =<< handleCronCreate deps body
-    -- GET /api/cron/:id -> read a single cron job (full fields + next_fire).
     (m', ["api", "cron", jid]) | m' == methodGet ->
       respond =<< handleCronGet deps jid
-    -- PUT /api/cron/:id -> update a cron job (partial patch).
     (m', ["api", "cron", jid]) | m' == methodPut -> do
       body <- collectBody req
       respond =<< announceSaved deps ChangedSchedules =<< handleCronUpdate deps jid body
-    -- DELETE /api/cron/:id -> delete a cron job (idempotent, 204).
     (m', ["api", "cron", jid]) | m' == methodDelete ->
       respond =<< announceSaved deps ChangedSchedules =<< handleCronDelete deps jid
-    -- A preflight for a mutation no longer gets a CORS grant (see below), so a
-    -- cross-origin ``simple'' request never reaches the handler either.
     (_m', _) | requestMethod req == methodOptions ->
       respond (responseLBS status204 [] "")
     _ -> respond (responseLBS status404 [("Content-Type", "application/json")] "{\"error\":\"not found\"}")
 
--- | Pass a save's response on, first telling every open page that @area@
--- changed when the save succeeded (a 2xx). A refused or failed save
--- announces nothing.
 announceSaved :: ApiDeps -> ChangedArea -> Response -> IO Response
 announceSaved deps area resp = do
   when (statusIsSuccessful (responseStatus resp)) $
     broadcastChanged (adBroker deps) area
   pure resp
 
--- | A static Swagger UI page that fetches @\/api\/openapi.json@ and renders
--- the spec. Served at @GET \/api\/openapi@ (no external dependencies — the
--- Swagger UI dist is loaded from @unpkg.com@).
 swaggerUiHtml :: BL.ByteString
 swaggerUiHtml = BL.fromChunks
   [ "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
@@ -1265,21 +822,11 @@ swaggerUiHtml = BL.fromChunks
   , "</body></html>"
   ]
 
--- ---------------------------------------------------------------------------
--- Cron CRUD handlers
--- ---------------------------------------------------------------------------
-
--- | List all cron jobs as JSON summaries. The summary omits @next_fire@
--- (which requires a timezone load per job) and includes
--- @consecutive_failures@ (the signal that a job is failing).
 handleCronList :: ApiDeps -> IO Response
 handleCronList deps = do
   jobs <- csList (adCronStore deps) False
   pure (jsonLBS status200 (A.encode (map cronJobSummaryJson jobs)))
 
--- | Create a cron job. The body is parsed into a dedicated input record
--- (never into 'CronJob' -- no mass assignment). The job defaults to
--- @enabled = false@ unless the body says otherwise.
 handleCronCreate :: ApiDeps -> BL.ByteString -> IO Response
 handleCronCreate deps body =
   case A.decode body :: Maybe A.Value of
@@ -1305,7 +852,6 @@ handleCronCreate deps body =
             mNextFire <- computeNextFire (cjSchedule job) (cjTimezone job) now
             pure (jsonCreated (cronJobDetailJson job mNextFire))
 
--- | Read a single cron job by id, including @next_fire@.
 handleCronGet :: ApiDeps -> Text -> IO Response
 handleCronGet deps jidText =
   case mkCronJobId jidText of
@@ -1319,7 +865,6 @@ handleCronGet deps jidText =
           mNextFire <- computeNextFire (cjSchedule job) (cjTimezone job) now
           pure (jsonLBS status200 (A.encode (cronJobDetailJson job mNextFire)))
 
--- | Update a cron job (partial patch). Validates exactly as create.
 handleCronUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleCronUpdate deps jidText body =
   case mkCronJobId jidText of
@@ -1329,9 +874,6 @@ handleCronUpdate deps jidText body =
       Just v -> case parseCronUpdateInput v of
         Left e -> pure (errJson status400 e)
         Right upd -> do
-          -- Made on the job as stored now, so a change Seal made since the
-          -- read to an edited part (e.g. switching it off) makes a save
-          -- with that read's version stale; a recorded run doesn't.
           eJob <- CronOps.updateJobWhen (adCronStore deps) jid (not . (`staleFor` v) . cronEditableJson) upd
           now <- getCurrentTime
           case eJob of
@@ -1343,7 +885,6 @@ handleCronUpdate deps jidText body =
               mNextFire <- computeNextFire (cjSchedule job) (cjTimezone job) now
               pure (jsonLBS status200 (A.encode (cronJobDetailJson job mNextFire)))
 
--- | Delete a cron job. Idempotent (204 whether or not it existed).
 handleCronDelete :: ApiDeps -> Text -> IO Response
 handleCronDelete deps jidText =
   case mkCronJobId jidText of
@@ -1352,10 +893,6 @@ handleCronDelete deps jidText =
       _ <- CronOps.deleteJob (adCronStore deps) jid
       pure noContent
 
--- | The parts of a schedule a person edits, plus whether it is on: what its
--- @version@ is computed from. Run bookkeeping (last run, run count,
--- failures in a row, update time) is left out, so a run doesn't make an
--- open edit stale; the scheduler switching it off does.
 cronEditableJson :: CronJob -> A.Value
 cronEditableJson j = A.object
   [ "name" .= cjName j
@@ -1369,8 +906,6 @@ cronEditableJson j = A.object
   , "one_shot" .= cjOneShot j
   ]
 
--- | The list-summary JSON shape: omits @next_fire@, includes
--- @consecutive_failures@.
 cronJobSummaryJson :: CronJob -> A.Value
 cronJobSummaryJson j = A.object
   [ "id" .= cjId j
@@ -1391,7 +926,6 @@ cronJobSummaryJson j = A.object
   , "consecutive_failures" .= cjConsecutiveFailures j
   ]
 
--- | The detail JSON shape: includes @next_fire@.
 cronJobDetailJson :: CronJob -> Maybe UTCTime -> A.Value
 cronJobDetailJson j mNextFire = A.object
   [ "id" .= cjId j
@@ -1413,8 +947,6 @@ cronJobDetailJson j mNextFire = A.object
   , "next_fire" .= mNextFire
   ]
 
--- | The create-input record. Dedicated type so a client cannot set
--- @created_at@, @run_count@, @consecutive_failures@, or @last_fire@.
 data CronCreateInput = CronCreateInput
   { ciName       :: !Text
   , ciSchedule   :: !Text
@@ -1470,14 +1002,9 @@ parseCronUpdateInput v = case parseMaybe parser v of
         , CronOps.cuEnabled = mEnabled, CronOps.cuOneShot = mOneShot }
 
 
--- | The largest client-log body accepted: enough for a line and a few
--- fields, small enough that the sink can never be used to buffer anything.
 maxClientLogBytes :: Int
 maxClientLogBytes = 8192
 
--- | Write one browser log line to the gateway's log. The body is
--- @{"level": "info"|"warn"|"debug", "msg": "..."}@; the message is capped
--- and stripped of line breaks so a client cannot forge extra log lines.
 handleClientLog :: Request -> IO Response
 handleClientLog req = do
   ebody <- collectBodyLimited maxClientLogBytes req
@@ -1498,7 +1025,6 @@ handleClientLog req = do
         pure (responseLBS status204 [] "")
       _ -> pure (errJson status400 "invalid client log")
 
--- | Read the entire request body (collect chunks until empty).
 collectBody :: Request -> IO BL.ByteString
 collectBody req = go []
   where
@@ -1508,15 +1034,10 @@ collectBody req = go []
         then pure (BL.fromChunks (reverse acc))
         else go (chunk : acc)
 
--- | Flatten 'Maybe (Maybe a)' to 'Maybe a'. Used for optional JSON fields
--- parsed with Aeson '.:?' which returns @Maybe (Maybe a)@ — absent is
--- @Nothing@, present is @Just (Maybe a)@.
 flattenMaybe :: Maybe (Maybe a) -> Maybe a
 flattenMaybe Nothing = Nothing
 flattenMaybe (Just x) = x
 
--- | Enrich an inbound 'MessageSource' with the web gateway's
--- passkey / client-ip information without rejecting the source.
 augmentMessageSource :: MessageSource -> Maybe Text -> Maybe Text -> MessageSource
 augmentMessageSource src mPasskey mIp =
   src
@@ -1532,10 +1053,6 @@ augmentMessageSource src mPasskey mIp =
         Just ip -> Map.insert "clientIp" ip (msOpen src)
     }
 
--- | Derive the client IP address for an inbound API request, preferring a
--- (single-valued) @X-Forwarded-For@ or @X-Real-IP@ header (the first
--- comma-separated entry) and falling back to the WAI connection's
--- 'remoteHost'. Returns 'Nothing' when no address can be derived.
 clientIpFromRequest :: Request -> Maybe Text
 clientIpFromRequest req =
   case forwardedFor req of
@@ -1557,23 +1074,12 @@ maybeAlt :: Maybe a -> Maybe a -> Maybe a
 maybeAlt (Just x) _ = Just x
 maybeAlt Nothing  y = y
 
--- | Push a fresh @lists@ snapshot to every WS subscriber. Called after
--- every state change that affects the sidebar partition (W6 broadcast
--- trigger). No-op when 'adBroker' is 'Nothing' (tests without a broker).
--- The WS envelope (@{"type": "lists", ...}@) is added by
--- 'Seal.Gateway.Broadcast.broadcastListsSnapshot'.
 triggerBroadcast :: ApiDeps -> IO ()
 triggerBroadcast deps =
   case adBroker deps of
     Nothing      -> pure ()
     Just broker  -> broadcastListsSnapshot broker (adTabsHandle deps) (srPaths (adSessionRuntime deps))
 
--- | Parse the @url@ (required) and @branch@ (optional) fields from a POST
--- /setup-repo body. 'Nothing' when the body is not a JSON object or @url@
--- is missing, blank, or a non-string. The branch is 'Nothing' when the
--- field is absent, @null@, a non-string, or blank/whitespace — only a
--- non-blank string is a branch. Both values are returned as parsed (the
--- SETUP_REPO input parser in 'Seal.Gateway.Send' trims and validates).
 parseSetupRepoBody :: BL.ByteString -> Maybe (Text, Maybe Text)
 parseSetupRepoBody body =
   case A.decode body :: Maybe A.Value of
@@ -1583,24 +1089,10 @@ parseSetupRepoBody body =
       _ -> Nothing
     _ -> Nothing
   where
-    -- An absent, null, non-string, or blank @branch@ means "the remote's
-    -- default branch"; a non-string is never read as a branch.
     branchOf o = case KeyMap.lookup (Key.fromText "branch") o of
       Just (A.String b) | not (T.null (T.strip b)) -> Just b
       _ -> Nothing
 
--- | Agent-metadata cache env for API-driven scans, or 'Nothing' when there is
--- no remote machine to cache against.
---
--- __IO now, because the coordinates moved.__ Before this feature the single
--- remote came straight out of the already-loaded 'SecurityConfig'. Now every
--- machine lives in @machines.toml@, so answering "what are the session
--- machine's coordinates" means reading that file — and the machine registry is
--- boot-only config, which is why it is re-read here rather than snapshotted on
--- 'ApiDeps' (an operator who adds a machine should not have to restart).
---
--- In local mode the workdir IS local, so the per-file crawl has no SSH round
--- trips to amortize and there is deliberately no cache: 'Nothing'.
 metaCacheEnvForApi :: ApiDeps -> IO (Maybe MetaCacheEnv)
 metaCacheEnvForApi deps = case adSend deps of
   Just sendDeps | sdIsRemote sendDeps -> do
@@ -1621,23 +1113,12 @@ metaCacheEnvForApi deps = case adSend deps of
   where
     paths = adPaths deps
 
--- | Build the @POST /api/sessions/:id/setup-repo@ response from the
--- 'Either' returned by 'Seal.Gateway.Send.handleSetupRepo': 400 carrying
--- the error text (invalid url/branch, unknown session, dispatch failure,
--- clone failure) or 200 @{ok:true, message}@ carrying the opcode's text
--- result. Exported so the mapping is unit-testable.
 handleSetupRepoResponse :: Either Text Text -> Response
 handleSetupRepoResponse eRes =
   case eRes of
     Left err -> errJson status400 err
-    -- The opcode dispatched + recorded into the transcript. Return
-    -- ok:true with the opcode's message text so the frontend can show
-    -- it (and the user sees the result in the chat transcript too).
     Right msg -> jsonOk (object [ "ok" .= True, "message" .= msg ])
 
--- | Map an integer HTTP status code to a 'Status'. The send outcome carries
--- an Int (so 'Seal.Gateway.Send' doesn't depend on @http-types@); this
--- rehydrates it. Unknown codes fall back to 500.
 statusFromInt :: Int -> Status
 statusFromInt 200 = status200
 statusFromInt 400 = status400
@@ -1648,17 +1129,12 @@ statusFromInt 502 = status502
 statusFromInt 500 = status500
 statusFromInt _   = status500
 
--- | Parse the @kind@ field from a JSON body.
 parseKind :: A.Value -> Maybe Text
 parseKind (A.Object o) = case KeyMap.lookup (Key.fromText "kind") o of
   Just (A.String k) -> Just k
   _                 -> Nothing
 parseKind _ = Nothing
 
--- | Parse the @provider@ and @model@ fields from a POST /api/tabs/new body.
--- Defaults to @("ollama", "llama3.2")@ when either is missing — the frontend
--- always sends both (the NewTabComposer preselects them), so the fallback is
--- purely defensive.
 parseProviderModel :: A.Value -> (Text, Text)
 parseProviderModel v = case v of
   A.Object o ->
@@ -1669,8 +1145,6 @@ parseProviderModel v = case v of
        , fromMaybe "llama3.2" (lookupT "model") )
   _ -> ("ollama", "llama3.2")
 
--- | Parse the optional @agent@ field from a POST /api/tabs/new body into an
--- 'AgentDefId'. Returns 'Nothing' when absent/empty/invalid.
 parseAgentField :: A.Value -> Maybe AgentDefId
 parseAgentField (A.Object o) =
   case KeyMap.lookup (Key.fromText "agent") o of
@@ -1680,7 +1154,6 @@ parseAgentField (A.Object o) =
         eitherToMaybe (Left _)   = Nothing
 parseAgentField _ = Nothing
 
--- | Handle POST /api/tabs/new.
 handleTabNew :: ApiDeps -> A.Value -> IO Response
 handleTabNew deps v =
   case parseKind v of
@@ -1689,15 +1162,6 @@ handleTabNew deps v =
     Just "ssh"    -> pure (errJson status501 "shell/ssh tabs require Phase 4 untrusted execution")
     Just "attach" -> pure (errJson status501 "attach flow goes through /api/adopt")
     Just "provider" -> do
-      -- Mint the session id first, then insert the tab, and only persist
-      -- session.json AFTER the tab insert succeeds. If the insert fails
-      -- (full tab list, or a rare I2 collision), no session.json is left
-      -- on disk — otherwise the orphaned session would surface in Recent
-      -- Sessions with no tab to back it. newSessionMeta mints the id
-      -- without touching disk; saveSessionMeta writes the atomically.
-      --
-      -- Branching (see Seal.Session.Branch) rides on THIS arm: three
-      -- cases, distinguished by the two optional branch fields.
       let paths = srPaths (adSessionRuntime deps)
           (provider, model) = parseProviderModel v
           mAgent = parseAgentField v
@@ -1705,10 +1169,6 @@ handleTabNew deps v =
           mBranchLen  = parseBranchConvLen v
           mMachine    = parseMachineField v
       case (mBranchFrom, mBranchLen) of
-        -- A client that sends branch_from IS branching. Silently handing
-        -- it an empty session is the exact bug this feature fixes, so a
-        -- missing anchor is a loud error — reachable from a stale cached
-        -- bundle, since a render index like "12" is a valid SessionId.
         (Just _, Nothing) ->
           pure (errJson status400
                  "branch_from requires branch_conv_len (the conversation \
@@ -1728,7 +1188,6 @@ handleTabNew deps v =
                   res <- insertTabH (adTabsHandle deps) (BoundSession sid) KindProvider Nothing
                   case res of
                     Left e -> do
-                      -- No tab for it: the fork goes, folder and all.
                       void (try @SomeException (removeDirectoryRecursive (sessionDir paths sid)))
                       pure (errJson status400 e)
                     Right _ -> do
@@ -1743,9 +1202,6 @@ handleTabNew deps v =
     Just "resume" -> case parseResumeSessionId v of
       Nothing -> pure (errJson status400 "missing or invalid 'session_id' field")
       Just sid -> do
-        -- Inserting a tab does not validate that the session exists, so a
-        -- well-formed id for a deleted session would create a dead tab.
-        -- Mirror handleSessionRebindNew's existence guard.
         let paths = srPaths (adSessionRuntime deps)
         exists <- doesFileExist (sessionMetaPath paths sid)
         if not exists
@@ -1760,9 +1216,6 @@ handleTabNew deps v =
 
     Just _ -> pure (errJson status400 "unknown 'kind' field")
 
--- | The non-branching provider path, extracted so the branch cases above
--- stay readable. Mints, inserts the tab, then persists — the original
--- ordering, unchanged.
 plainProviderSession
   :: ApiDeps -> SealPaths -> Text -> Text -> Maybe AgentDefId
   -> Maybe MachineName -> IO Response
@@ -1777,7 +1230,6 @@ plainProviderSession deps paths provider model mAgent mMachine = do
       triggerBroadcast deps
       pure (tabInsertResponse res (Just sid) "session:provider")
 
--- | Parse the optional @branch_from@ field (a PARENT SESSION id).
 parseBranchFrom :: A.Value -> Maybe SessionId
 parseBranchFrom v = case v of
   A.Object o -> case KeyMap.lookup (Key.fromText "branch_from") o of
@@ -1785,13 +1237,6 @@ parseBranchFrom v = case v of
     _                 -> Nothing
   _ -> Nothing
 
--- | Read the optional @machine@ field from a new-tab body.
---
--- Parsed as raw text and handed to 'mkMachineName' by the store; a name that
--- does not validate is stored as-is and then rejected by the resolver on the
--- first turn, which is the same treatment an unknown name gets from the model.
--- The picker only ever offers names from @GET \/api\/machines@, so an invalid
--- value here means a hand-written request.
 parseMachineField :: Value -> Maybe MachineName
 parseMachineField v =
   case parseMaybe (withObject "body" (.:? "machine")) v
@@ -1800,24 +1245,11 @@ parseMachineField v =
     _                                           -> Nothing
   where
     toName t
-      -- `local` is reserved: 'mkMachineName' refuses it by design, so it comes
-      -- from the registry's own constant rather than a parse.
       | t == "local" = Just localMachineName
       | otherwise = case mkMachineName t of
           Right nm -> Just nm
           Left _   -> Nothing
 
--- | Validate an optional @machine@ field from a session-creation body against
--- the LIVE machine registry, so the chat-channel @/new@ path fails exactly as
--- the registry @/new@ path does: an unknown or forbidden name is a @400@ here,
--- before any session is minted, rather than a session that resolves to the
--- default machine on its first turn.
---
--- An absent or blank field means the default machine, resolved NOW and
--- recorded (the implicit @local@ included), so the session keeps running where
--- it started when the default changes later. 'Right Nothing' only when there
--- is no default to resolve (unreadable @machines.toml@, or no selectable
--- machine): the session then resolves at call time, as before.
 resolveMachineFromBody :: ApiDeps -> A.Value -> IO (Either Text (Maybe MachineName))
 resolveMachineFromBody deps v = case lookupMachineText v of
   Nothing -> do
@@ -1851,8 +1283,6 @@ resolveMachineFromBody deps v = case lookupMachineText v of
              [ machineNameText nm | nm <- Map.keys (regMachines reg) ]
         <> "."
 
--- | Read the raw optional @machine@ text from a request body. Absent, blank,
--- or non-string yields 'Nothing'.
 lookupMachineText :: A.Value -> Maybe Text
 lookupMachineText v = case v of
   A.Object o -> case KeyMap.lookup (Key.fromText "machine") o of
@@ -1860,8 +1290,6 @@ lookupMachineText v = case v of
     _ -> Nothing
   _ -> Nothing
 
--- | Parse the optional @branch_conv_len@ field: a non-negative
--- conversation length. Absent, non-numeric, or negative ⇒ 'Nothing'.
 parseBranchConvLen :: A.Value -> Maybe Int
 parseBranchConvLen v = case v of
   A.Object o -> case KeyMap.lookup (Key.fromText "branch_conv_len") o of
@@ -1871,7 +1299,6 @@ parseBranchConvLen v = case v of
     _ -> Nothing
   _ -> Nothing
 
--- | Parse the @session_id@ field of a @POST /api/tabs/new {kind:"resume"}@ body.
 parseResumeSessionId :: A.Value -> Maybe SessionId
 parseResumeSessionId v = case v of
   A.Object o -> case KeyMap.lookup (Key.fromText "session_id") o of
@@ -1879,9 +1306,6 @@ parseResumeSessionId v = case v of
     _                 -> Nothing
   _ -> Nothing
 
--- | Handle @POST /api/tabs/:index/rename@. Body: @{"label": "<text>"}@.
--- Replies @200 {ok, tab_index, label}@, @404@ when the index is out of range,
--- @400@ on a missing/blank label.
 handleTabRename :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleTabRename deps idxTxt body =
   case parseIndex idxTxt of
@@ -1900,8 +1324,6 @@ handleTabRename deps idxTxt body =
               , "label" .= lbl
               ]))
 
--- | Parse the @label@ field of a @POST /api/tabs/:index/rename@ body.
--- A missing, blank, or non-string label is rejected.
 parseLabelBody :: BL.ByteString -> Maybe Text
 parseLabelBody body =
   case A.decode body :: Maybe A.Value of
@@ -1910,22 +1332,6 @@ parseLabelBody body =
       _ -> Nothing
     _ -> Nothing
 
--- | Handle POST /api/sessions/new — create a bare session (no tab attached)
--- and return its id. The "Recent Sessions +" button calls this. Body is
--- optional; provider/model/agent override the CONFIG defaults when present
--- — so a user who configured `default_provider = "anthropic"` gets
--- anthropic as the default, not a hardcoded fallback. When the body omits
--- a field, the config default applies; when no default agent is
--- configured, the session starts unbound. Does NOT touch TabsHandle.
---
--- The optional boolean @headless@ field selects the session's channel label:
--- @true@ labels it @"bg"@ (a background session, invisible to Active Tabs
--- because 'Seal.Core.TurnEngine.shouldAutoTab' is @False@ for that label),
--- anything else @"web"@. Everything else — no tab, one broadcast — is
--- identical for both.
---
--- With @branch_from@ (a session id) and @branch_conv_len@ the new session is
--- a fork of that session: see 'handleSessionFork'.
 handleSessionNew :: ApiDeps -> A.Value -> IO Response
 handleSessionNew deps v = case (parseBranchFrom v, parseBranchConvLen v) of
   (Just _, Nothing) ->
@@ -1935,10 +1341,6 @@ handleSessionNew deps v = case (parseBranchFrom v, parseBranchConvLen v) of
   (Just parentSid, Just n) -> handleSessionFork deps parentSid n
   (Nothing, _) -> handleBareSessionNew deps v
 
--- | A fork made without a tab: a new session that starts with the first
--- @n@ conversation lines of @parentSid@, keeps its provider, model and
--- agent, and links back to it. Tabs in use don't matter, and a fork that
--- fails leaves no folder ('forkSession'). 404 when the parent is unknown.
 handleSessionFork :: ApiDeps -> SessionId -> Int -> IO Response
 handleSessionFork deps parentSid n = do
   let paths = srPaths (adSessionRuntime deps)
@@ -1980,9 +1382,6 @@ handleBareSessionNew deps v = do
             Nothing -> mDefAgent
           channel = if lookupBodyBool "headless" then "bg" else fromMaybe "web" (lookupBodyStr "channel")
       fresh <- newSessionMeta paths provider model channel mAgent mMachine
-      -- An agent named in the request is the person's choice: a repository
-      -- cloned into the session later does not replace it. The same holds
-      -- for a provider or model named in the request.
       let meta = fresh
             { smAgentChosen = isJust (lookupBodyStr "agent")
             , smModelChosen = isJust (lookupBodyStr "provider") || isJust (lookupBodyStr "model")
@@ -1996,41 +1395,17 @@ handleBareSessionNew deps v = do
     lookupBodyStr k = case objOf v >>= KeyMap.lookup (Key.fromText k) of
       Just (A.String t) | not (T.null t) -> Just t
       _                                 -> Nothing
-    -- Absent, null, or non-boolean @headless@ means "not headless" (the
-    -- web UI omits the field entirely).
     lookupBodyBool k = case objOf v >>= KeyMap.lookup (Key.fromText k) of
       Just (A.Bool b) -> b
       _               -> False
     eitherToMaybe (Right x) = Just x
     eitherToMaybe (Left _)  = Nothing
 
--- | Handle POST /api/sessions/:id/new — rebind the tab (if any) bound to
--- :id to a fresh session, and return the new sid + tab_index + rebound
--- flag. The old session is kept on disk (still in /session list). 404 when
--- :id doesn't resolve to an on-disk session (prevents orphan-session spam;
--- matches handleSessionPrompt/handleSessionAgent).
---
--- The optional body carries @{provider?, model?, channel?}@:
---
---   * an absent @provider@\/@model@ inherits the old session's value, so a
---     mid-session @\/model use@ survives @\/new@;
---   * an absent @channel@ means @"web"@;
---   * @agent@ is ALWAYS resolved from the config defaults
---     ('resolveDefaultAgent') — the old session's agent is deliberately not
---     inherited (D8, golden parity).
---
--- A failed rebind answers @200@ with @rebound: false@ and the raw
--- @rebind_error@ instead of a @400@: the session is minted before the
--- rebind, so a 4xx would discard the id the caller needs to print both the
--- warning and the confirmation line.
 handleSessionRebindNew :: ApiDeps -> Text -> A.Value -> IO Response
 handleSessionRebindNew deps sidTxt body =
   case mkSessionId sidTxt of
     Left e  -> pure (errJson status400 ("invalid session id: " <> e))
     Right oldSid -> do
-      -- Validate the optional machine BEFORE minting: an unknown or forbidden
-      -- name must fail at /new time with the valid choices, exactly as the
-      -- registry /new path does, rather than mint a session that cannot run.
       eMachine <- resolveMachineFromBody deps body
       case eMachine of
         Left err -> pure (errJson status400 err)
@@ -2068,15 +1443,6 @@ handleSessionRebindNew deps sidTxt body =
                         Left e   -> rebindNewResponse newSidTxt (Just idx) False (Just e) provider model
                         Right () -> rebindNewResponse newSidTxt (Just idx) True Nothing provider model)
 
--- | The response body of @POST \/api\/sessions\/:id\/new@. Pure, so the
--- rebind-failure branch (reachable only via an out-of-range race or a
--- same-millisecond sid collision) is pinned by a unit test rather than an
--- unreliable integration test.
---
--- @tab_index@ is 'Nothing' when no tab was bound to the old session; when a
--- tab was bound it is the index of the tab we attempted to rebind (on
--- failure that tab stays bound to the old session). @rebind_error@ carries
--- the raw 'rebindTabH' error text; a 'Nothing' here serialises to JSON null.
 rebindNewResponse :: Text -> Maybe Int -> Bool -> Maybe Text -> Text -> Text -> A.Value
 rebindNewResponse newSid mTabIndex rebound mRebindError provider model = object
   [ "session_id"   .= newSid
@@ -2087,19 +1453,12 @@ rebindNewResponse newSid mTabIndex rebound mRebindError provider model = object
   , "model"        .= model
   ]
 
--- | Look up a non-empty string field of a JSON body. A missing body, a
--- non-object body, an empty string and a non-string value all read as
--- 'Nothing' (so the caller's default applies).
 bodyStr :: Text -> A.Value -> Maybe Text
 bodyStr k (A.Object o) = case KeyMap.lookup (Key.fromText k) o of
   Just (A.String t) | not (T.null t) -> Just t
   _                                 -> Nothing
 bodyStr _ _ = Nothing
 
--- | Handle @GET \/api\/commands@ — the slash-command menu, one entry per
--- registered 'CommandSpec' in registry order. Canonical names only (aliases
--- are never advertised). Returns @[]@ when the send plumbing is unwired: the
--- registry lives on 'SendDeps', so a gateway without it has no menu.
 handleCommands :: ApiDeps -> IO Response
 handleCommands deps = case adSend deps of
   Nothing -> pure (jsonLBS status200 (A.encode ([] :: [A.Value])))
@@ -2111,24 +1470,10 @@ handleCommands deps = case adSend deps of
         , "synopsis" .= csSynopsis spec
         ]
 
--- | A global write lock serializing all @machines.toml@ mutations. Matches the
--- 'configWriteLock' pattern in "Seal.Config.File" — a top-level
--- @unsafePerformIO (newMVar ())@ with @{-# NOINLINE #-}@. Prevents the
--- lost-update race when two browser tabs mutate @machines.toml@ concurrently.
 {-# NOINLINE machinesWriteLock #-}
 machinesWriteLock :: MVar ()
 machinesWriteLock = unsafePerformIO (newMVar ())
 
--- | Handle @GET \/api\/machines@ — the execution machines registry for the
--- web UI. Returns a rich per-entry shape: each machine has its config fields
--- (host, user, port, workspace), selection status, a reason if unusable, and a
--- display summary. The top-level @default@ field (string or null) is preserved
--- for the new-tab picker's backward compat.
---
--- A malformed @machines.toml@ yields an empty machine list rather than a 500.
--- The picker's job is to show what may be chosen; if nothing can be resolved,
--- showing nothing (and letting the first tool call explain why) is better than
--- a request that fails in a way the UI cannot render.
 handleMachines :: ApiDeps -> IO Response
 handleMachines deps = do
   eReg <- adSecurityConfig deps >>= \case
@@ -2150,7 +1495,6 @@ handleMachines deps = do
         [ "machines" .= entries
         , "default"  .= fmap machineNameText (regDefault reg) ]
 
--- | Build a JSON entry for one selectable machine in the list response.
 machineEntryJson :: MachineRegistry -> (MachineName, MachineTarget) -> Value
 machineEntryJson reg (nm, tgt) =
   case tgt of
@@ -2179,7 +1523,6 @@ machineEntryJson reg (nm, tgt) =
       , "summary" .= (sshHostText sc <> " \183 " <> sshUserText sc)
       ]
 
--- | Build a JSON entry for a rejected machine (configured but unusable).
 machineRejectedEntryJson :: MachineRegistry -> (MachineName, RejectReason) -> Value
 machineRejectedEntryJson reg (nm, reason) =
   object
@@ -2195,8 +1538,6 @@ machineRejectedEntryJson reg (nm, reason) =
     , "summary" .= (Nothing :: Maybe Text)
     ]
 
--- | Strip the "machines.toml: machine \"x\" is unusable: " prefix from
--- 'renderMachineConfigError' so the UI doesn't repeat the name.
 strippedReason :: MachineName -> RejectReason -> Text
 strippedReason nm r =
   let full = renderMachineConfigError nm r
@@ -2205,21 +1546,15 @@ strippedReason nm r =
        (_, rest) | not (T.null rest) -> T.strip (T.drop (T.length marker) rest)
        _                             -> full
 
--- | Extract the host Text from an 'SshConfig'.
 sshHostText :: SshConfig -> Text
 sshHostText sc = getSshHost (scHost sc)
 
--- | Extract the user Text from an 'SshConfig'.
 sshUserText :: SshConfig -> Text
 sshUserText sc = getSshUser (scUser sc)
 
--- | Extract the workspace Text from an 'SshConfig'.
 sshWorkspaceText :: SshConfig -> Text
 sshWorkspaceText sc = getRemotePath (scWorkspace sc)
 
--- | How a machine request wants its authentication settled. WU-3 understands
--- @key@, @none@ and @generate@ (with an optional pending token); @password@ is
--- WU-4's and is not parsed here.
 data MachineAuthIntent
   = AuthAbsent
   | AuthKey
@@ -2246,8 +1581,6 @@ parseMachineAuthIntent v =
       | T.null (T.strip t) = Nothing
       | otherwise          = Just (T.strip t)
 
--- | The persisted method selector for an intent. Anything but password is the
--- historical key mode, which the file spells by omitting @auth@.
 intentAuth :: MachineAuthIntent -> Maybe Text
 intentAuth = \case
   AuthPassword -> Just "password"
@@ -2265,8 +1598,6 @@ vaultHandleUsable vh = do
     Right (Right _) -> True
     _               -> False
 
--- | @POST \/api\/machines\/:name\/key@ — mint a pending keypair without
--- touching the machine's live key. Returns @201 {pending_key, public_key}@.
 handleMachineKeyCreate :: ApiDeps -> Text -> IO Response
 handleMachineKeyCreate deps name =
   case mkMachineName name of
@@ -2295,8 +1626,6 @@ handleMachineKeyCreate deps name =
                   , "public_key" .= T.strip pub
                   ]))
 
--- | @DELETE \/api\/machines\/:name\/key\/:token@ — discard a pending keypair
--- and its pending passphrase. 204 whether or not it still existed.
 handleMachineKeyDiscard :: ApiDeps -> Text -> Text -> IO Response
 handleMachineKeyDiscard deps name token =
   case mkMachineName name of
@@ -2319,10 +1648,6 @@ handleMachineKeyDiscard deps name token =
               _ <- vhDelete vh (pendingPassphraseVaultKey token)
               pure noContent
 
--- | @POST \/api\/machines\/key\/classify@ — report the algorithm of an
--- operator-supplied key file. Canonicalises both the path and the Seal home
--- and refuses a path under it; otherwise reads a bounded regular-file prefix
--- with no subprocess and no vault.
 handleMachineKeyClassify :: ApiDeps -> BL.ByteString -> IO Response
 handleMachineKeyClassify deps body =
   case A.decode body :: Maybe A.Value of
@@ -2350,9 +1675,6 @@ classifyPathAllowed paths path = do
     _                         -> True
 
 
--- | Handle @GET \/api\/machines\/:name@ — full config for one machine.
--- Returns 404 for unknown machines. Special-cases @local@ with a synthetic
--- detail (is_local true, host "this machine", empty user/workspace, port 0).
 handleMachineGet :: ApiDeps -> Text -> IO Response
 handleMachineGet deps name
   | name == "local" = do
@@ -2386,7 +1708,6 @@ handleMachineGet deps name
               let sealOwned = maybe False (isUnder (machineKeysDir paths)) (mfcKey mfc)
               pure (jsonOk (machineDetailJson name mfc isDef False pub alg sealOwned))
 
--- | The synthetic detail for the @local@ machine.
 localDetailJson :: Bool -> Value
 localDetailJson isDef = object
   [ "name" .= ("local" :: Text)
@@ -2402,7 +1723,6 @@ localDetailJson isDef = object
   , "key_seal_owned" .= False
   ]
 
--- | Build a machine detail JSON object (the GET /:name and POST/PUT response).
 machineDetailJson :: Text -> MachineFileConfig -> Bool -> Bool -> Maybe Text -> Maybe Text -> Bool -> Value
 machineDetailJson name mfc isDef isLocal mPub mKeyAlg sealOwned = object
   [ "name" .= name
@@ -2412,73 +1732,44 @@ machineDetailJson name mfc isDef isLocal mPub mKeyAlg sealOwned = object
   , "workspace" .= fromMaybe "" (mfcWorkspace mfc)
   , "is_default" .= isDef
   , "is_local" .= isLocal
-  -- The configured value is echoed back so the editor can show what is set.
-  -- An empty string means "generate"; null means "not set".
   , "key" .= mfcKey mfc
-  -- The PUBLIC key only, and only when Seal can read it without touching the
-  -- private half. Never the passphrase (which lives in the vault) and never
-  -- the private key. Mirrors the @deploy_key_public@ precedent on SourceRepo.
   , "key_public" .= mPub
-  -- The key file's public-key algorithm, parsed with no passphrase and no
-  -- subprocess. Null when there is no key or it cannot be classified.
   , "key_algorithm" .= mKeyAlg
   , "auth" .= mfcAuth mfc
   , "password_set" .= (mfcAuth mfc == Just "password")
   , "key_seal_owned" .= sealOwned
-  -- Recorded by Test connection, never typed by the operator. Advisory.
   , "os" .= mfcOs mfc
   ]
 
--- | Pure validation of machine input fields (the create path). Returns
--- 'Left' with a human-readable error message on validation failure, or
--- 'Right' with a validated 'MachineFileConfig' (identity always 'Nothing' —
--- the CRUD API never sets it).
---
--- Validation rules:
---
---   1. Name via 'mkMachineName' (rejects @"local"@, @"."@, @".."@, leading
---      dash\/dot, invalid chars, too long).
---   2. Additionally reject @"default"@ (route collision with
---      @PUT \/api\/machines\/default@).
---   3. Host required (non-empty), 'isLoopbackHost' rejects loopback.
---   4. User required (non-empty).
---   5. Workspace required (non-empty).
---   6. Port optional, 1-65535, defaults to 22.
 validateMachineInput
-  :: Text          -- ^ name
-  -> Text          -- ^ host
-  -> Text          -- ^ user
-  -> Maybe Int     -- ^ port (optional, defaults to 22)
-  -> Text          -- ^ workspace
-  -> Maybe FilePath -- ^ key (optional: 'Nothing' = unset, 'Just ""' = generate)
+  :: Text
+  -> Text
+  -> Text
+  -> Maybe Int
+  -> Text
+  -> Maybe FilePath
   -> Either Text MachineFileConfig
 validateMachineInput name host user mPort workspace mKey = do
-  -- 1. Name validation via mkMachineName
   _ <- case mkMachineName name of
     Left e -> Left e
     Right mn -> Right mn
-  -- 2. Reject "default" (route collision)
   if name == "default"
     then Left "machine name \"default\" is reserved"
     else do
-      -- 3. Host required + loopback check
       let trimmedHost = T.strip host
       if T.null trimmedHost
         then Left "host is required"
         else if isLoopbackHost trimmedHost
           then Left ("host \"" <> trimmedHost <> "\" is this machine")
           else do
-            -- 4. User required
             let trimmedUser = T.strip user
             if T.null trimmedUser
               then Left "user is required"
               else do
-                -- 5. Workspace required
                 let trimmedWs = T.strip workspace
                 if T.null trimmedWs
                   then Left "workspace is required"
                   else do
-                    -- 6. Port range
                     let port = fromMaybe 22 mPort
                     if port < 1 || port > 65535
                       then Left "port must be between 1 and 65535"
@@ -2493,9 +1784,6 @@ validateMachineInput name host user mPort workspace mKey = do
                         , mfcWorkspace = Just trimmedWs
                         }
 
--- | Wrap 'validateMachineInput' with a 409 collision check against the
--- existing 'MachinesConfig'. Returns 'Either (Status, Text) MachineFileConfig'
--- so the handler can distinguish 400 (validation) from 409 (duplicate).
 validateNewMachine
   :: MachinesConfig
   -> Text
@@ -2513,9 +1801,6 @@ validateNewMachine cfg name host user mPort workspace mKey =
         then Left (status409, "machine already exists: " <> name)
         else Right mfc
 
--- | Handle @POST \/api\/machines@ — create a new machine. Validates via
--- 'validateNewMachine', inserts into @machines.toml@, returns 201 with the
--- machine detail. 400 on validation error, 409 on duplicate name.
 handleMachineCreate :: ApiDeps -> BL.ByteString -> IO Response
 handleMachineCreate deps body =
   case A.decode body :: Maybe A.Value of
@@ -2531,8 +1816,6 @@ handleMachineCreate deps body =
           mKeyPassphraseSecret = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase_secret")) v
           mPassword = flattenMaybe $ parseMaybe (withObject "machine" (.:? "password")) v
           mAuth = parseMachineAuthIntent v
-          -- An auth-bearing request changes what an empty key field means:
-          -- `{auth:'key'}` on Add means "no key", not "generate".
           mKeyForValidation = case mAuth of
             AuthNone        -> Nothing
             AuthGenerate _  -> Nothing
@@ -2594,11 +1877,6 @@ handleMachineCreate deps body =
                         case ePass of
                           Left kr -> keyRefusalResponse kr
                           Right () -> do
-                            -- The first machine in a remote-only install becomes
-                            -- the default. Without this there is no default and
-                            -- no local, so every new session fails with
-                            -- NoMachineSelected. An install where local is
-                            -- allowed keeps its implicit local default.
                             localAllowed <- allowsLocalhost deps
                             let makeFirstDefault =
                                   not localAllowed
@@ -2628,10 +1906,6 @@ handleMachineCreate deps body =
                                 broadcastMachinesChanged (adBroker deps)
                                 pure (jsonCreated (machineDetailJson name mfc isDef False pub alg sealOwned))
 
--- | Handle @PUT \/api\/machines\/:name@ — update an existing machine. Partial
--- patch semantics: absent fields preserve the existing value. @mfcIdentity@ is
--- always preserved from the existing config (never touched by the CRUD API).
--- 404 for unknown machines, 400 for @local@.
 handleMachineUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleMachineUpdate deps name body
   | name == "local" = pure (errJson status400 "the \"local\" machine is implicit and cannot be modified")
@@ -2653,9 +1927,6 @@ handleMachineUpdate deps name body
                         mUser = flattenMaybe $ parseMaybe (withObject "machine" (.:? "user")) v
                         mPort = flattenMaybe $ parseMaybe (withObject "machine" (.:? "port")) v
                         mWorkspace = flattenMaybe $ parseMaybe (withObject "machine" (.:? "workspace")) v
-                        -- @null@ (absent) preserves the stored key; a string
-                        -- replaces it. @"\"\"@ means "generate a new one" only
-                        -- when no auth intent is present.
                         mKey = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key")) v
                         mKeyPassphrase = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase")) v
                         mKeyPassphraseSecret = flattenMaybe $ parseMaybe (withObject "machine" (.:? "key_passphrase_secret")) v
@@ -2680,9 +1951,7 @@ handleMachineUpdate deps name body
                         eKey <- case mAuth of
                           AuthUnknown raw -> pure (Left (KeyRefused
                             ("unknown authentication method: " <> raw)))
-                          -- Clearing is config-first and needs no journal.
                           AuthNone -> pure (Right Nothing)
-                          -- Password auth wins; the key line is left untouched.
                           AuthPassword -> pure (Right (mfcKey existing))
                           AuthGenerate (Just token)
                             | not (isValidPendingToken token) ->
@@ -2691,8 +1960,6 @@ handleMachineUpdate deps name body
                             | otherwise -> pure (Right (Just (generatedKeyPath paths mn)))
                           AuthGenerate Nothing -> pure (Left (KeyRefused
                             "there is no pending key to save; press Create key first"))
-                          -- @{auth:'key'} with no path on an existing machine
-                          -- keeps the stored key; an unrelated edit cannot clear it.
                           AuthKey -> case mKey of
                             Just raw | not (isBlankKey raw) ->
                               resolveMachineKeyOnSave deps paths mn (Just raw) mKeyPassphrase mKeyPassphraseSecret
@@ -2731,12 +1998,7 @@ handleMachineUpdate deps name body
                                 case eRes of
                                   Left e -> pure (errJson status400 e)
                                   Right () -> do
-                                    -- A successful clear is config-first; only
-                                    -- now remove the Seal-owned files and the
-                                    -- machine's secrets.
                                     when (mAuth == AuthNone) (clearMachineSecrets deps paths mn existing)
-                                    -- Switching away from password forgets it;
-                                    -- the save still succeeds.
                                     when (mfcAuth existing == Just "password" && mAuth /= AuthPassword)
                                       (deleteMachinePassword deps mn)
                                     eReg <- adSecurityConfig deps >>= \case
@@ -2751,8 +2013,6 @@ handleMachineUpdate deps name body
                                     broadcastMachinesChanged (adBroker deps)
                                     pure (jsonOk (machineDetailJson name merged isDef False pub alg sealOwned))
 
--- | Save the config, promoting a pending key as part of the same commit. The
--- caller holds both locks.
 commitMachineConfig
   :: ApiDeps -> SealPaths -> MachineName -> Maybe Text -> MachinesConfig
   -> IO (Either Text ())
@@ -2764,7 +2024,6 @@ commitMachineConfig deps paths mn mPendingToken cfg = case mPendingToken of
       Nothing -> pure (Left vaultClosedText)
       Just vh -> commitMachineAuth paths vh mn token cfg
 
--- | Store (or replace) a machine's login password. Never writes plaintext.
 storePassword :: ApiDeps -> MachineName -> Text -> IO (Either KeyRefusal ())
 storePassword deps mn pass = do
   mh <- readIORef (vrHandleRef (adVault deps))
@@ -2784,8 +2043,6 @@ deleteMachinePassword deps mn = do
     _ <- vhDelete vh (machinePasswordVaultKey mn)
     pure ()
 
--- | Best-effort deletion of the secrets a cleared machine owned: only a
--- Seal-owned keyfile (never a user path), the machine passphrase and password.
 clearMachineSecrets :: ApiDeps -> SealPaths -> MachineName -> MachineFileConfig -> IO ()
 clearMachineSecrets deps paths mn existing = do
   case mfcKey existing of
@@ -2799,8 +2056,6 @@ clearMachineSecrets deps paths mn existing = do
     _ <- vhDelete vh (machinePasswordVaultKey mn)
     pure ()
 
--- | Validate the present fields in a partial-patch update. Only non-empty
--- values are checked; a present-but-empty string is a validation error.
 validatePatch :: Maybe Text -> Maybe Text -> Maybe Int -> Maybe Text -> Either Text ()
 validatePatch mHost mUser mPort mWorkspace =
   case mHost of
@@ -2814,9 +2069,6 @@ validatePatch mHost mUser mPort mWorkspace =
           Just p | p < 1 || p > 65535 -> Left "port must be between 1 and 65535"
           _ -> Right ()
 
--- | Handle @DELETE \/api\/machines\/:name@ — delete a machine. 204 idempotent
--- (a missing machine is not an error). Clears @mcDefault@ if the deleted
--- machine was the default. 400 for @local@.
 handleMachineDelete :: ApiDeps -> Text -> IO Response
 handleMachineDelete deps name
   | name == "local" = pure (errJson status400 "the \"local\" machine is implicit and cannot be modified")
@@ -2831,12 +2083,6 @@ handleMachineDelete deps name
                 cfg2 = if mcDefault cfg0 == Just name
                          then cfg1 { mcDefault = Nothing }
                          else cfg1
-            -- Clean up a keyfile Seal generated, and only one Seal generated.
-            -- The test is a prefix check against Seal's own key directory, not
-            -- a judgement about the path: a user-supplied key can never live
-            -- there, so a machine that pointed at someone's ~/.ssh/id_ed25519 is
-            -- guaranteed to leave it alone. There is no case in which reading
-            -- a config field is grounds for deleting a file we did not create.
             case Map.lookup name (mcMachines cfg0) >>= mfcKey of
               Just keyfile
                 | isUnder (machineKeysDir paths) keyfile -> do
@@ -2847,7 +2093,6 @@ handleMachineDelete deps name
             case eRes of
               Left e -> pure (errJson status500 e)
               Right () -> do
-                -- The machine's passphrase is an orphan now; best effort.
                 mh <- readIORef (vrHandleRef (adVault deps))
                 forM_ mh $ \vh -> case mkMachineName name of
                   Left _ -> pure ()
@@ -2858,24 +2103,6 @@ handleMachineDelete deps name
                 broadcastMachinesChanged (adBroker deps)
                 pure noContent
 
--- | Handle @POST \/api\/machines\/:name\/test@ — Test connection.
---
--- Three things happen, in the order a person would do them:
---
---   1. __The key is settled first.__ A machine whose key Seal cannot use cannot
---      be tested, and this is where the operator finds that out — at the field,
---      not mid-session. A supplied encrypted key gets its passphrase stored here
---      (the human typed it into this request), which is the same rule as save
---      time: ask once, while someone is present.
---   2. __The machine is reached__ ('probeMachineConnection'), which reports
---      unreachable versus unpinned-host-key versus command-ran distinctly.
---   3. __The discovered OS is recorded on the machine__, so anything that later
---      wants the platform does not have to ask again.
---
--- Test connection never *silently* trusts a new host key. It reports the
--- unpinned key with its fingerprint; only a request that echoes the same
--- fingerprint pins it, so a button labelled "test" cannot adopt a machine
--- without the human seeing what they are trusting. A changed key is refused.
 handleMachineTest :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleMachineTest deps name body
   | name == "local" =
@@ -2887,19 +2114,10 @@ handleMachineTest deps name body
           let paths = srPaths (adSessionRuntime deps)
               mKeyPass = flattenMaybe (parseMaybe (withObject "test" (.:? "key_passphrase")) v)
               mKeyPassSecret = flattenMaybe (parseMaybe (withObject "test" (.:? "key_passphrase_secret")) v)
-              -- Fields for testing a machine that has not been saved yet (the
-              -- Add machine form). When a field is present it wins over what is
-              -- stored, so the operator tests what they are about to add rather
-              -- than what happens to be on disk.
               mHost = flattenMaybe (parseMaybe (withObject "test" (.:? "host")) v)
               mUser = flattenMaybe (parseMaybe (withObject "test" (.:? "user")) v)
               mPort = flattenMaybe (parseMaybe (withObject "test" (.:? "port")) v)
               mWs   = flattenMaybe (parseMaybe (withObject "test" (.:? "workspace")) v)
-              -- The key is a field the test depends on, so it is merged like the
-              -- rest. Omitting it was why an unsaved machine was tested with
-              -- whatever ssh found by default instead of the key on screen: an
-              -- encrypted key was never exercised, so its passphrase was never
-              -- asked for and the machine "answered" via the agent.
               mKey  = flattenMaybe (parseMaybe (withObject "test" (.:? "key")) v)
               mPassword = flattenMaybe (parseMaybe (withObject "test" (.:? "password")) v)
               mConfirmHostKey = flattenMaybe (parseMaybe (withObject "test" (.:? "confirm_host_key")) v)
@@ -2910,7 +2128,6 @@ handleMachineTest deps name body
             Right cfg -> case mkMachineName name of
               Left why -> pure (errJson status400 why)
               Right mn -> do
-                -- What to test: the unsaved fields when given, else the stored row.
                 let mStored = Map.lookup name (mcMachines cfg)
                 case (mHost, mStored) of
                   (Nothing, Nothing) -> pure (errJson status404 "machine not found")
@@ -2924,8 +2141,6 @@ handleMachineTest deps name body
                                    , mfcAuth = intentAuth mAuth
                                    }
                         unsaved = isNothing mStored
-                        -- The key-based modes keep their existing save-time
-                        -- classification; password and pending were settled above.
                         resolveStored = do
                           eKeyPath <- case mfcKey mfc of
                             Nothing  -> pure (Right Nothing)
@@ -2986,9 +2201,6 @@ handleMachineTest deps name body
                                   Left why -> pure (errJson status400 why)
                                   Right runner -> do
                                     test <- probeMachineConnection runner sshCfg
-                                    -- Only a saved machine can have its OS
-                                    -- recorded; an unsaved one will get it on
-                                    -- the next test after it is added.
                                     unless unsaved (recordDiscoveredOs paths deps name (ctOs test))
                                     pure (jsonOk (object
                                       [ "ok" .= ctOk test
@@ -2996,15 +2208,6 @@ handleMachineTest deps name body
                                       , "error" .= ctFailure test
                                       , "host_key" .= (Nothing :: Maybe Value)
                                       ]))
--- | Whether the host key may be used for this test. An unpinned key is
--- returned to the UI with its fingerprint; confirming the same fingerprint
--- pins it in the harness-owned known-hosts file and lets the test run. A key
--- that changed between the prompt and the confirmation is not pinned.
---
--- @ssh-keyscan@ fetches each requested key type over its own connection and
--- prints them as they answer, so the order of the keys it returns is not
--- stable. Confirm by matching the human's fingerprint against every presented
--- key, not against whichever line happened to arrive first.
 ensureTestHostKey
   :: SshConfig -> Maybe Text -> IO (Either (Maybe HostKeyInfo, Text) ())
 ensureTestHostKey sshCfg mConfirm = do
@@ -3049,7 +2252,6 @@ hostKeyJson info = object
   , "fingerprint" .= hkiFingerprint info
   ]
 
--- | An empty machine row, for testing fields that are not stored yet.
 emptyMachineFile :: MachineFileConfig
 emptyMachineFile = MachineFileConfig
   { mfcHost = Nothing, mfcUser = Nothing, mfcPort = Nothing
@@ -3071,11 +2273,6 @@ recordDiscoveredOs paths deps name mOs = case mOs of
         eRes <- saveMachinesConfig paths cfg'
         when (isRight eRes) (broadcastMachinesChanged (adBroker deps))
 
--- | Build the 'SshConfig' for a stored machine row, for a connection test.
---
--- The same smart constructors and the same known-hosts file as resolution, so a
--- test reaches the machine exactly the way a session would. 'Left' is a
--- configuration problem the operator has to fix, phrased for a human.
 buildTestSshConfig :: SealPaths -> MachineFileConfig -> MachineKey -> Either Text SshConfig
 buildTestSshConfig paths mfc key = do
   host <- maybe (Left "host is not configured") Right (mfcHost mfc)
@@ -3096,10 +2293,6 @@ buildTestSshConfig paths mfc key = do
       , scWorkspace  = wsPath
       }
 
--- | Handle @PUT \/api\/machines\/default@ — set or clear the default machine.
--- Body: @{"name": "linux-builder"}@ or @{"name": null}@. Validates the name
--- against the resolved registry (includes @local@ when @allow_localhost@).
--- 400 for an unknown or unselectable machine.
 handleMachineDefault :: ApiDeps -> BL.ByteString -> IO Response
 handleMachineDefault deps body =
   case A.decode body :: Maybe A.Value of
@@ -3132,12 +2325,6 @@ handleMachineDefault deps body =
                   case eReg of
                     Left e -> pure (errJson status500 e)
                     Right reg -> do
-                      -- Check membership against the resolved registry. The
-                      -- @local@ machine is in @regMachines@ (when
-                      -- @allow_localhost@ is on) but @mkMachineName "local"@
-                      -- returns 'Left' (reserved), so we compare by raw text
-                      -- via 'machineNameText' instead. This lets the operator
-                      -- set @local@ as the default (design §2.8).
                       let isInRegistry = any (\mn -> machineNameText mn == name)
                                       (Map.keys (regMachines reg))
                       if isInRegistry
@@ -3150,32 +2337,16 @@ handleMachineDefault deps body =
                         else pure (errJson status400 ("unknown machine: " <> name))
 
 
--- | Handle PUT /api/sessions/:id/mark. Body: {"mark": <word>}. Persists via
--- 'updateSessionMark' (a marker file in the session directory). Returns 200
--- {ok:true}, 404 when the session has no
--- @session.json@, 400 for an invalid id or a word outside the closed set.
---
--- A non-active mark closes the session's own tab, so the tab slot is freed
--- and attached channels learn the chat address is
--- gone. A running turn is NOT stopped: a mark files a session, it does not
--- end one.
 handleSessionMark :: ApiDeps -> SessionId -> SessionMark -> IO Response
 handleSessionMark deps sid mark = do
   ok <- updateSessionMark (srPaths (adSessionRuntime deps)) sid mark
   if not ok then pure (errJson status404 "session not found") else do
-    -- Only a non-active mark closes the tab. `active` clears the mark and
-    -- deliberately does NOT open one: an idle, tabless session stays in
-    -- Recent. It is not a second way back to Active tabs — a message is
-    -- (design §5.3).
     unless (markAllowsTab mark) $ do
       closed <- closeTabForSession (adTabsHandle deps) sid
       when closed (adTabCloseNotifier deps (BoundSession sid))
     triggerBroadcast deps
     pure (jsonOk (object ["ok" .= True]))
 
--- | Parse the @mark@ field of a PUT /api/sessions/:id/mark body. 'Nothing'
--- for a missing field, a non-string, or a word outside the closed set — the
--- route turns that into a fixed 400.
 parseMarkField :: BL.ByteString -> Maybe SessionMark
 parseMarkField body =
   case A.decode body :: Maybe A.Value of
@@ -3184,12 +2355,6 @@ parseMarkField body =
       _                 -> Nothing
     _ -> Nothing
 
--- | Handle PUT /api/sessions/:id/description. Parses the @description@
--- field from the body (an empty/missing/whitespace value clears it),
--- and persists via 'updateSessionDescription'. Triggers a lists broadcast
--- so the sidebar picks up the new label without a refresh. Returns 200
--- {ok:true} on success, 404 when the session has no @session.json@ on
--- disk, 400 on invalid JSON.
 handleSessionDescription :: ApiDeps -> SessionId -> BL.ByteString -> IO Response
 handleSessionDescription deps sid body =
   case A.decode body :: Maybe A.Value of
@@ -3204,23 +2369,6 @@ handleSessionDescription deps sid body =
       if ok then triggerBroadcast deps >> pure (jsonOk (object ["ok" .= True]))
             else pure (errJson status404 "session not found")
 
--- | Handle GET /api/sessions/:id/agents — the session-scoped agent-defs
--- list (workdir ⊕ user, workdir-wins). Returns 200 + the unioned
--- @AgentInfo[]@ with @isDefault@ per §3.2:
---
---   1. If the user's configured @default_agent@ resolves (id is in the
---      union), that def is @isDefault=true@.
---   2. Else if @agents-md@ (the repo's @.agents\/agents.md@) is in the
---      union, it is @isDefault=true@ (the repo default fallback).
---   3. Else no entry is marked default.
---
--- 404 for an unknown session (no @session.json@). 200 + user-only defs for
--- a known session with an empty/missing workdir (the workdir contributes
--- @[]@). Reuses 'agentInfoJson' for the wire shape so the frontend's
--- | Build 'CloneDeps' from 'ApiDeps' for 'mkSessionExec' in
--- 'handleSessionAgents'. Mirrors 'mkCloneDepsFromSend' but sources from
--- 'ApiDeps' fields. The ssh-agent is real; pinned host keys are
--- compile-time-embedded.
 cloneDepsForApiDeps :: ApiDeps -> IO CloneDeps
 cloneDepsForApiDeps deps = do
   pure CloneDeps
@@ -3233,7 +2381,6 @@ cloneDepsForApiDeps deps = do
     , Clone.cdIsRemote = False
     }
 
--- 'AgentInfo'/'AgentDefInfo' types deserialize unchanged.
 handleSessionAgents :: ApiDeps -> SessionId -> IO Response
 handleSessionAgents deps sid = do
   let paths = srPaths (adSessionRuntime deps)
@@ -3242,13 +2389,6 @@ handleSessionAgents deps sid = do
   if not exists
     then pure (errJson status404 "session not found")
     else do
-      -- Production: build the session exec through the SHARED cache (same
-      -- instance the turn engine uses) so the remote mkdir -p bootstrap and
-      -- the workdir discovery scan each run once per session, not once per
-      -- frontend fetch. The adMkSessionExec seam (tests) bypasses the cache.
-      -- This session's recorded machine, so the exec (and therefore the
-      -- discovery scan) follows the machine the session is on rather than the
-      -- current default.
       mSessionMeta <- readSessionMeta paths sid
       let mMachine = mSessionMeta >>= smMachine
       (exec, mCache) <- case adMkSessionExec deps of
@@ -3270,7 +2410,6 @@ handleSessionAgents deps sid = do
       let wfs = seWorkdirFs exec
       workdirBackend <- case mCache of
         Just cache -> do
-          -- One shared scan; serve the union from a static backend.
           (workdirDefs, _) <-
             cachedWorkdirScan cache sid wfs (seWorkspaceRoot exec) metaEnv
           staticAgentDefBackend workdirDefs
@@ -3278,10 +2417,6 @@ handleSessionAgents deps sid = do
       let unionBackend = unionAgentDefBackend workdirBackend (adAgentDefs deps)
       defs <- adbList unionBackend
       mDefaultId <- adDefaultAgent deps
-      -- Precedence: repo agents.md > user default_agent > none. The repo's
-      -- project-level agents.md is the initial selection when it exists
-      -- (it carries the project's intended persona); the user's configured
-      -- default_agent is the fallback when no repo agents.md is present.
       let mUserDefault = mDefaultId >>= rightToMaybe . mkAgentDefId
           mEffectiveDefault
             | Just agentsMd <- agentsMdInUnion defs = Just agentsMd
@@ -3291,11 +2426,6 @@ handleSessionAgents deps sid = do
   where
     userDefaultResolves ds (Just aid) = any ((== aid) . adId) ds
     userDefaultResolves _ Nothing = False
-    -- The repo default is the prefixed agents-md def (e.g.
-    -- @vtag--agents-md@). The prefix is the repo's top-level dir name, which
-    -- varies per session, so we match by the @"--agents-md"@ suffix rather
-    -- than the bare 'deriveAgentsMdId'. Returns the full prefixed id so the
-    -- @isDefault@ flag is set on the right def.
     agentsMdInUnion ds =
       case [ adId d | d <- ds, "--agents-md" `T.isSuffixOf` agentDefIdText (adId d) ] of
         (aid:_) -> Just aid
@@ -3303,15 +2433,12 @@ handleSessionAgents deps sid = do
     rightToMaybe (Right a) = Just a
     rightToMaybe (Left _) = Nothing
 
--- | The session's execution bundle, through the same shared cache the turn
--- engine uses (the 'adMkSessionExec' seam replaces it in tests).
 sessionExecFor :: ApiDeps -> SendDeps -> SessionId -> IO SessionExec
 sessionExecFor deps sendDeps sid = case adMkSessionExec deps of
   Just mk -> mk sid
   Nothing -> do
     let paths = srPaths (adSessionRuntime deps)
     cloneDeps <- cloneDepsForApiDeps deps
-    -- The session's recorded machine, so files go where its work is.
     mMachine <- (>>= smMachine) <$> readSessionMeta paths sid
     mAdopt <- traverse ($ sid) (sdHostKeyAdoption sendDeps)
     sec <- readSecurityConfigOr deps
@@ -3319,11 +2446,6 @@ sessionExecFor deps sendDeps sid = case adMkSessionExec deps of
       sec sid cloneDeps
       (fromMaybe mkRealRemoteRunner (sdRemoteRunner sendDeps)) mAdopt mMachine
 
--- | Handle POST /api/sessions/:id/attachments. The file name and the
--- client's upload id come in the query string (a header cannot carry every
--- file name), the declared type in @Content-Type@, the bytes as the raw
--- body, read only up to the limit. Same sign-in and cross-site guard as
--- every other mutating route.
 handleAttachmentUpload :: ApiDeps -> Text -> Request -> IO Response
 handleAttachmentUpload deps sidText req = case adSend deps of
   Nothing -> pure (errJson status503 "attachments are not available")
@@ -3354,18 +2476,6 @@ handleAttachmentUpload deps sidText req = case adSend deps of
             Left err -> jsonLBS (attachmentErrorStatus err) (A.encode (attachmentErrorJson err))
             Right ref -> jsonOk (attachmentJson ref)
 
--- | Handle GET /api/sessions/:id/attachments/:attachmentId.
---
--- The attachment is looked up among this session's uploads, then in the
--- session's own transcript (so sent attachments survive a restart). Its
--- bytes are read from the working copy and must still match the recorded
--- hash; a changed or missing file is 410.
---
--- An image is served inline only when the existing preview allowlist
--- ('inlineMediaTypeFor') types its stored name the same as its sniffed
--- media type, and never as SVG: an image attachment is PNG, JPEG, WebP or
--- GIF by its bytes. Everything else is the hardened download
--- (octet-stream, attachment, nosniff).
 handleAttachmentGet :: ApiDeps -> Text -> Text -> Request -> IO Response
 handleAttachmentGet deps sidText aid req = case adSend deps of
   Nothing -> pure (errJson status503 "attachments are not available")
@@ -3396,7 +2506,6 @@ handleAttachmentGet deps sidText aid req = case adSend deps of
       Just (Just v) -> v `elem` ["1", "true", "yes"]
       _ -> False
 
--- | The response for an attachment's bytes (see 'handleAttachmentGet').
 attachmentResponse :: Bool -> AttachmentRef -> BC.ByteString -> Response
 attachmentResponse forceDownload ref bytes =
   case inlineMediaTypeFor (T.unpack stored) of
@@ -3417,13 +2526,10 @@ attachmentResponse forceDownload ref bytes =
            , nosniff
            ] body
   where
-    -- The stored name is letters, digits, '.', '-' and '_' only, so it is
-    -- safe inside the quoted filename.
     stored = uploadNameText (_attachmentRef_file ref)
     nosniff = (mkHN "X-Content-Type-Options", "nosniff")
     body = BL.fromStrict bytes
 
--- | An attachment recorded in a session's conversation, by id.
 findTranscriptAttachment :: FilePath -> Text -> IO (Maybe AttachmentRef)
 findTranscriptAttachment convPath aid = do
   present <- doesFileExist convPath
@@ -3435,13 +2541,6 @@ findTranscriptAttachment convPath aid = do
                    , _attachmentRef_id r == aid ]
     pure (listToMaybe refs)
 
--- | Handle GET /api/sessions/:id/workdir — returns the session's workdir
--- absolute path as JSON: @{"path": "<path>"}@. The path is computed from
--- the security config: local mode → @\<cache\>\/workdirs\/\<sid\>@ (via
--- 'sessionWorkdir'); remote mode →
--- @\<remote-workspace\>\/workdirs\/\<sid\>@ (via
--- 'remoteSessionWorkdirPath'). 404 when the session has no session.json
--- on disk.
 handleSessionWorkdir :: ApiDeps -> SessionId -> IO Response
 handleSessionWorkdir deps sid = do
   let paths = srPaths (adSessionRuntime deps)
@@ -3450,12 +2549,6 @@ handleSessionWorkdir deps sid = do
   if not exists
     then pure (errJson status404 "session not found")
     else do
-      -- The workdir lives on the session's execution machine, and "the
-      -- session's" is its /recorded/ machine ('smMachine') — not the current
-      -- default, which may have moved since. A resumed session therefore reports
-      -- the path where its work actually is. 'machineForSession' is the same
-      -- resolver the turn engine uses, so the two cannot disagree about where a
-      -- session runs.
       mSessionMeta <- readSessionMeta paths sid
       eReg <- adSecurityConfig deps >>= \case
         Left err -> pure (Left err)
@@ -3464,19 +2557,9 @@ handleSessionWorkdir deps sid = do
             (Just meta, Right reg) -> case machineForSession reg meta of
               Right (_, MtSsh sshCfg) -> remoteSessionWorkdirPath sshCfg sid
               _ -> T.pack (sessionWorkdir paths sid)
-            -- An unresolvable machine falls back to the local path shape, so the
-            -- frontend always has something to show. 'handleSessionAgents' is
-            -- where an unusable machine surfaces as an error.
             _ -> T.pack (sessionWorkdir paths sid)
       pure (jsonLBS status200 (A.encode (object ["path" .= wdPath])))
 
--- | Handle PUT /api/sessions/:id/prompt. Parses the @prompt@ field from
--- the body (an empty/missing value clears the override), trims it, and
--- persists via 'updateSessionSystemOverride'. The optional @name@ field
--- is a fallback display label (e.g. the uploaded filename) used when the
--- file content has no TOML frontmatter @id@. Returns 200 {ok:true} on
--- success, 404 when the session has no @session.json@ on disk, 400 on
--- invalid JSON.
 handleSessionPrompt :: ApiDeps -> SessionId -> BL.ByteString -> IO Response
 handleSessionPrompt deps sid body =
   case A.decode body :: Maybe A.Value of
@@ -3500,11 +2583,6 @@ handleSessionPrompt deps sid body =
       pure (if ok then jsonOk (object ["ok" .= True])
                   else errJson status404 "session not found")
 
--- | Handle PUT /api/sessions/:id/agent. Parses the @agent@ field from the
--- body (an empty/missing value clears the binding), validates it as an
--- 'AgentDefId', and persists the change via 'updateSessionAgent'. Returns
--- 200 {ok:true} on success, 404 when the session has no @session.json@ on
--- disk, 400 on an invalid agent id or JSON.
 handleSessionAgent :: ApiDeps -> SessionId -> BL.ByteString -> IO Response
 handleSessionAgent deps sid body =
   case A.decode body :: Maybe A.Value of
@@ -3520,14 +2598,6 @@ handleSessionAgent deps sid body =
                     else errJson status404 "session not found")
       AgentInvalid e -> pure (errJson status400 ("invalid agent id: " <> e))
 
--- | Handle PUT /api/sessions/:id/seal-front-matter. Parses the @enabled@
--- boolean field from the body and persists it via
--- 'updateSessionSealFrontMatter'. When 'True' (the default), the harness
--- injects its front matter into the session's system prompt; when
--- 'False', the system prompt is the selected agent's prompt and nothing
--- else. Returns 200 {ok:true} on success, 404 when the session has no
--- @session.json@ on disk, 400 on invalid JSON or a missing/non-boolean
--- @enabled@ field.
 handleSessionSealFrontMatter :: ApiDeps -> SessionId -> BL.ByteString -> IO Response
 handleSessionSealFrontMatter deps sid body =
   case parseEnabledFlag body of
@@ -3537,9 +2607,6 @@ handleSessionSealFrontMatter deps sid body =
       pure (if ok then jsonOk (object ["ok" .= True])
                   else errJson status404 "session not found")
 
--- | Parse the @enabled@ boolean field from a PUT
--- /api/sessions/:id/seal-front-matter body. Returns 'Nothing' when the
--- body is invalid JSON or the field is missing/non-boolean.
 parseEnabledFlag :: BL.ByteString -> Maybe Bool
 parseEnabledFlag body =
   case A.decode body :: Maybe A.Value of
@@ -3548,8 +2615,6 @@ parseEnabledFlag body =
       _               -> Nothing
     _ -> Nothing
 
--- | Parse the @agent@ field for PUT /api/sessions/:id/agent. Distinguishes
--- "absent/empty" (clear the binding) from "present but malformed" (400).
 data AgentBinding = AgentClear | AgentSet AgentDefId | AgentInvalid Text
 parseAgentBinding :: A.Value -> AgentBinding
 parseAgentBinding (A.Object o) =
@@ -3563,10 +2628,6 @@ parseAgentBinding (A.Object o) =
     Just _                  -> AgentInvalid "expected a string"
 parseAgentBinding _ = AgentClear
 
--- ── Agent CRUD ───────────────────────────────────────────────────────────
-
--- | Handle GET /api/agents/:id. Returns 200 + the def on success, 404 when
--- the def is absent, 400 on a malformed id.
 handleAgentGet :: ApiDeps -> Text -> IO Response
 handleAgentGet deps aidTxt =
   case mkAgentDefId aidTxt of
@@ -3579,12 +2640,6 @@ handleAgentGet deps aidTxt =
           mDef <- adDefaultAgent deps
           pure (jsonOk (agentInfoJson mDef d))
 
--- | Handle POST /api/agents. The body carries @id@, optional @name@
--- (defaults to the id), @provider@, @model@, @system@, @tools@. Provenance
--- fields (@created_at@ / @updated_at@ / @session@) are stamped server-side
--- so the client cannot forge them. The id must pass 'isValidAgentDefId'.
--- An existing def with the same id is REPLACED (matches the idempotent
--- 'adbUpdate' semantics). Returns 201 + the created def.
 handleAgentCreate :: ApiDeps -> BL.ByteString -> IO Response
 handleAgentCreate deps body =
   case A.decode body :: Maybe A.Value of
@@ -3599,13 +2654,6 @@ handleAgentCreate deps body =
         mDef <- adDefaultAgent deps
         pure (jsonCreated (agentInfoJson mDef d))
 
--- | Handle PUT /api/agents/:id. The path id is authoritative for finding
--- the existing def; the body may carry a @new_id@ field to RENAME the def
--- (the old id is deleted, the new one is written — provenance is
--- preserved). Without @new_id@ the id is unchanged. The body may also
--- supply @name@ / @provider@ / @model@ / @system@ / @tools@. Returns 200 +
--- the updated def, 404 when no def exists at the path id, 400 on a bad id
--- or invalid @new_id@.
 handleAgentUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleAgentUpdate deps aidTxt body =
   case mkAgentDefId aidTxt of
@@ -3640,9 +2688,6 @@ handleAgentUpdate deps aidTxt body =
               mDef <- adDefaultAgent deps
               pure (jsonOk (agentInfoJson mDef d))
 
--- | Parse an optional @new_id@ field from a JSON body for rename-on-PUT.
--- Returns 'Nothing' when the field is absent or @null@; @Just (Left err)@
--- on a malformed value; @Just (Right aid)@ on a valid 'AgentDefId'.
 parseRenameId :: A.Value -> Maybe (Either Text AgentDefId)
 parseRenameId (A.Object o) =
   case KeyMap.lookup (Key.fromText "new_id") o of
@@ -3654,8 +2699,6 @@ parseRenameId (A.Object o) =
     Just _               -> Just (Left "new_id must be a string")
 parseRenameId _ = Nothing
 
--- | Handle DELETE /api/agents/:id. Idempotent: 204 whether or not the def
--- existed. 400 on a malformed id.
 handleAgentDelete :: ApiDeps -> Text -> IO Response
 handleAgentDelete deps aidTxt =
   case mkAgentDefId aidTxt of
@@ -3668,9 +2711,6 @@ handleAgentDelete deps aidTxt =
         Left e  -> errJson status500 ("the agent was deleted, but it is still the default agent: " <> e)
         Right () -> noContent
 
--- | When the configured default agent is @old@, point it at @new@ (or
--- clear it with 'Nothing'), so it never names an agent that is gone. Any
--- other default is left alone.
 moveDefaultAgent :: ApiDeps -> AgentDefId -> Maybe AgentDefId -> IO (Either Text ())
 moveDefaultAgent deps old new = do
   mDef <- adDefaultAgent deps
@@ -3681,18 +2721,11 @@ moveDefaultAgent deps old new = do
       r <- updateRuntimeConfig cfgPath (\cfg -> cfg { rcDefaultAgent = agentDefIdText <$> new })
       pure (void r)
 
--- | Handle GET /api/agents/default. Returns 200 + {"agent": "<id>"} or
--- {"agent": null} when no default is configured.
 handleAgentGetDefault :: ApiDeps -> IO Response
 handleAgentGetDefault deps = do
   mDef <- adDefaultAgent deps
   pure (jsonOk (A.object [ "agent" .= mDef ]))
 
--- | Handle PUT /api/agents/default. Body: {"agent":"<id>"} to set,
--- {"agent":null} or {} to clear. Persists to config.toml via
--- 'updateRuntimeConfig' so the change survives restarts. The named agent
--- must exist (404 otherwise) so users can't set a default to a def that
--- isn't on disk. 400 on a malformed id or invalid JSON.
 handleAgentSetDefault :: ApiDeps -> BL.ByteString -> IO Response
 handleAgentSetDefault deps body =
   case A.decode body :: Maybe A.Value of
@@ -3723,7 +2756,6 @@ handleAgentSetDefault deps body =
                   pure (jsonOk (A.object [ "agent" .= val ]))
       DefaultInvalid -> pure (errJson status400 "expected 'agent' to be a string or null")
 
--- | Parse the @agent@ field from a PUT /api/agents/default body.
 data DefaultAgentBinding = DefaultClear | DefaultSet Text | DefaultInvalid
 parseDefaultAgentBody :: A.Value -> DefaultAgentBinding
 parseDefaultAgentBody (A.Object o) =
@@ -3736,13 +2768,6 @@ parseDefaultAgentBody (A.Object o) =
     Just _               -> DefaultInvalid
 parseDefaultAgentBody _ = DefaultClear
 
--- | Build an 'AgentDef' from a JSON body + the authoritative id. When
--- @mExisting@ is 'Just', provenance (@created_at@ / @session@) is preserved
--- from the existing def; otherwise both are stamped now (@session@ = @"web"@).
--- @updated_at@ is always re-stamped. The body may supply @name@ (defaults to
--- the id), @provider@ (default @""@), @model@ (default @""@), @system@
--- (default 'Nothing' when absent or @null@), and @tools@ (default 'AllowAll').
--- The spawn setting isn't edited here: an existing def keeps its own.
 stampAgentDef :: ApiDeps -> AgentDefId -> A.Value -> Maybe AgentDef -> IO AgentDef
 stampAgentDef _deps aid v mExisting = do
   now <- getCurrentTime
@@ -3793,8 +2818,6 @@ stampAgentDef _deps aid v mExisting = do
     , adSession   = session
     })
 
--- | Parse the @id@ field from a POST /api/agents body. Returns 'Left' with
--- an error message when absent, empty, or fails 'isValidAgentDefId'.
 parseAgentIdField :: A.Value -> Either Text AgentDefId
 parseAgentIdField (A.Object o) =
   case KeyMap.lookup (Key.fromText "id") o of
@@ -3807,10 +2830,6 @@ parseAgentIdField (A.Object o) =
     Nothing                      -> Left "id is required"
 parseAgentIdField _ = Left "id is required"
 
--- ── Skill CRUD ───────────────────────────────────────────────────────────
-
--- | Handle GET /api/skills/:id. Returns 200 + the skill on success, 404
--- when absent, 400 on a malformed id.
 handleSkillGet :: ApiDeps -> Text -> IO Response
 handleSkillGet deps sidTxt =
   case mkSkillId sidTxt of
@@ -3821,10 +2840,6 @@ handleSkillGet deps sidTxt =
         Nothing -> pure (errJson status404 "skill not found")
         Just s  -> pure (jsonOk (skillInfoJson s))
 
--- | Handle POST /api/skills. The body carries @id@, @description@, and
--- @body@. Provenance (@created_at@ / @updated_at@ / @session@) is stamped
--- server-side. An existing skill with the same id is REPLACED (matches the
--- idempotent 'sbCreate' semantics). Returns 201 + the created skill.
 handleSkillCreate :: ApiDeps -> BL.ByteString -> IO Response
 handleSkillCreate deps body =
   case A.decode body :: Maybe A.Value of
@@ -3838,11 +2853,6 @@ handleSkillCreate deps body =
         broadcastSkillsChanged (adBroker deps)
         pure (jsonCreated (skillInfoJson s))
 
--- | Handle PUT /api/skills/:id. The path id is authoritative for finding
--- the existing skill; the body may carry a @new_id@ field to RENAME the
--- skill (old id deleted, new one written — provenance preserved). Without
--- @new_id@ the id is unchanged. Returns 200 + the updated skill, 404 when
--- no skill exists at the path id, 400 on a bad id or invalid @new_id@.
 handleSkillUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleSkillUpdate deps sidTxt body =
   case mkSkillId sidTxt of
@@ -3871,18 +2881,12 @@ handleSkillUpdate deps sidTxt body =
                   broadcastSkillsChanged (adBroker deps)
                   pure (jsonOk (skillInfoJson s))
   where
-    -- After a rename or a group change the old file is removed, by the
-    -- existing skill's own (group-qualified) id. When the new skill was
-    -- written to the same file, nothing is removed.
     removeOldSkillFile existing s =
       unless (sameSkillFile existing s) $ sbDelete (adSkills deps) (skId existing)
     sameSkillFile a b =
       fmap T.strip (skGroup a) == fmap T.strip (skGroup b)
         && bareSkillIdText (skId a) == bareSkillIdText (skId b)
 
--- | Parse an optional @new_id@ field for rename-on-PUT of a skill.
--- 'Nothing' when absent/null/empty; @Just (Left err)@ on a malformed
--- value; @Just (Right sid)@ on a valid 'SkillId'.
 parseSkillRenameId :: A.Value -> Maybe (Either Text SkillId)
 parseSkillRenameId (A.Object o) =
   case KeyMap.lookup (Key.fromText "new_id") o of
@@ -3894,8 +2898,6 @@ parseSkillRenameId (A.Object o) =
     Just _               -> Just (Left "new_id must be a string")
 parseSkillRenameId _ = Nothing
 
--- | Handle DELETE /api/skills/:id. Idempotent: 204 whether or not the
--- skill existed. 400 on a malformed id.
 handleSkillDelete :: ApiDeps -> Text -> IO Response
 handleSkillDelete deps sidTxt =
   case mkSkillId sidTxt of
@@ -3905,11 +2907,6 @@ handleSkillDelete deps sidTxt =
       broadcastSkillsChanged (adBroker deps)
       pure noContent
 
--- | Build a 'Skill' from a JSON body + the authoritative id. When
--- @mExisting@ is 'Just', provenance (@created_at@ / @session@) is preserved
--- from the existing skill; otherwise both are stamped now (@session@ =
--- @"web"@). @updated_at@ is always re-stamped. The body may supply
--- @description@ (default @""@) and @body@ (default @""@).
 stampSkill :: SkillId -> A.Value -> Maybe Skill -> IO Skill
 stampSkill sid v mExisting = do
   now <- getCurrentTime
@@ -3936,8 +2933,6 @@ stampSkill sid v mExisting = do
     , skSession     = session
     }
 
--- | Parse the @id@ field from a POST /api/skills body. Returns 'Left' with
--- an error message when absent, empty, or fails 'mkSkillId'.
 parseSkillIdField :: A.Value -> Either Text SkillId
 parseSkillIdField (A.Object o) =
   case KeyMap.lookup (Key.fromText "id") o of
@@ -3950,16 +2945,9 @@ parseSkillIdField (A.Object o) =
     Nothing                      -> Left "id is required"
 parseSkillIdField _ = Left "id is required"
 
--- ── Repo CRUD ─────────────────────────────────────────────────────────────
-
--- | Map a 'SourceRepo' to the frontend's repo descriptor JSON. Uses the W1
--- 'ToJSON SourceRepo' instance (the credential object carries only vault
--- key /names/ + a public username — never secret bytes).
 repoInfoJson :: SourceRepo -> Value
 repoInfoJson = A.toJSON
 
--- | Handle GET /api/repos/:id. Returns 200 + the repo on success, 404 when
--- absent, 400 on a malformed id.
 handleRepoGet :: ApiDeps -> Text -> IO Response
 handleRepoGet deps ridTxt =
   case mkRepoId ridTxt of
@@ -3972,15 +2960,6 @@ handleRepoGet deps ridTxt =
           Nothing -> pure (errJson status404 "repo not found")
           Just r  -> pure (jsonOk (repoInfoJson r))
 
--- | Handle POST /api/repos. The body carries @id@, @url@, @vcs_kind@, and a
--- @credential@ object (@{kind, vault_key, username?}@). Validates the id
--- ('mkRepoId'), URL shape ('urlShapeValid'), host allow-list
--- ('parseRepoHost' + 'hostAllowed'), VCS kind, and credential kind. An
--- existing repo with the same id is REPLACED (idempotent upsert, mirrors
--- 'handleSkillCreate'). Returns 201 + the created descriptor. After a
--- successful write, a best-effort @gitCommitAll@ audit-commits
--- @repos.toml@ (a commit failure is swallowed — the registry write already
--- succeeded) and a @repos-changed@ WS broadcast is fired.
 handleRepoCreate :: ApiDeps -> BL.ByteString -> IO Response
 handleRepoCreate deps body =
   case A.decode body :: Maybe A.Value of
@@ -3988,7 +2967,6 @@ handleRepoCreate deps body =
     Just v  -> case parseRepoFromBody v of
       Left e -> pure (errJson status400 e)
       Right repo -> do
-        -- Check for generate_key: true (iff credential.kind == deploy_key).
         let genKey = case v of
               A.Object o -> case KeyMap.lookup (Key.fromText "generate_key") o of
                 Just (A.Bool True) -> True
@@ -3999,7 +2977,6 @@ handleRepoCreate deps body =
               _              -> False
         if genKey && isDeployKey
           then do
-            -- Generate the keypair + store the repo with the public key.
             mh <- readIORef (vrHandleRef (adVault deps))
             case mh of
               Nothing -> pure vaultLockedJson
@@ -4021,15 +2998,8 @@ handleRepoCreate deps body =
                         pure (jsonCreated (repoInfoJson repo'))
           else case extractToken v of
             Just _ | isDeployKeyCred (srCredential repo) ->
-              -- A token is only meaningful for PAT/MachineUser credentials
-              -- (the two token-bearing kinds); a deploy key's secret is
-              -- server-generated via generate_key. Fail closed (400).
               pure (errJson status400 "token is only valid for pat/machine_user credentials")
             Just token -> do
-              -- PAT/MachineUser: store the token in the vault under the
-              -- repo's vault key BEFORE upserting the descriptor (mirrors
-              -- generateDeployKey's vhPut-before-upsert ordering). The
-              -- descriptor carries only the vault key NAME — never the token.
               mh <- readIORef (vrHandleRef (adVault deps))
               case mh of
                 Nothing -> pure vaultLockedJson
@@ -4046,9 +3016,6 @@ handleRepoCreate deps body =
                           broadcastReposChanged (adBroker deps)
                           pure (jsonCreated (repoInfoJson repo))
             Nothing -> do
-              -- Standard upsert (no token, no key generation). The vault is
-              -- untouched — the operator may have pre-populated the token
-              -- out-of-band via /vault add.
               eRes <- rrhMutate (adRepoRegistry deps) (upsertRepo repo)
               case eRes of
                 Left err -> pure (errJson status500 err)
@@ -4057,11 +3024,6 @@ handleRepoCreate deps body =
                   broadcastReposChanged (adBroker deps)
                   pure (jsonCreated (repoInfoJson repo))
 
--- | Handle PUT /api/repos/:id. The path id is authoritative; the body must
--- carry @url@, @vcs_kind@, and @credential@ (the id may be omitted — it is
--- taken from the path). The id must ALREADY exist (404 otherwise); ids are
--- stable (no @new_id@ rename). Returns 200 + the updated descriptor on
--- success. Same validation + best-effort commit + broadcast as Create.
 handleRepoUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleRepoUpdate deps ridTxt body =
   case mkRepoId ridTxt of
@@ -4077,15 +3039,6 @@ handleRepoUpdate deps ridTxt body =
               Just v  -> case parseRepoWithId rid v of
                 Left e -> pure (errJson status400 e)
                 Right repo -> do
-                  -- Preserve server-managed deploy-key state (the public
-                  -- key + encrypted keyfile path) from the existing entry
-                  -- when the PUT body keeps the same deploy-key credential.
-                  -- The frontend's edit-mode Save never sends these fields
-                  -- (they are generated server-side); without this, the
-                  -- upsert would wipe them and the key would "disappear"
-                  -- from the UI even though the keyfile still exists on
-                  -- disk. Credential vault key names are also stable
-                  -- identifiers — match on credential equality.
                   let mOld = findRepo rid rs
                       repo' = case mOld of
                         Just old
@@ -4097,10 +3050,6 @@ handleRepoUpdate deps ridTxt body =
                       kindChanged = case mOld of
                         Just old -> srCredential repo' /= srCredential old
                         Nothing  -> False
-                      -- Whether the new credential reads a secret the old
-                      -- one didn't: another kind or another vault key. A
-                      -- bot account renamed under the same kind and key
-                      -- keeps the token already stored.
                       needsNewSecret = case mOld of
                         Just old -> repoCredentialKindText (srCredential repo') /= repoCredentialKindText (srCredential old)
                                  || cVaultKey (srCredential repo') /= cVaultKey (srCredential old)
@@ -4112,14 +3061,6 @@ handleRepoUpdate deps ridTxt body =
                     Just _ | isDeployKeyCred (srCredential repo') ->
                       pure (errJson status400 "token is only valid for pat/machine_user credentials")
                     Just token -> do
-                      -- Token present + PAT/MachineUser. The change is made
-                      -- so the repository always has a working sign-in:
-                      -- vhPut the new token under the new vault key first,
-                      -- then upsert the descriptor, and only then remove the
-                      -- old vault key when the credential kind changed (and
-                      -- the key differs). A failed put or upsert leaves the
-                      -- old descriptor and its secret as they were; a failed
-                      -- removal only leaves an unused secret behind.
                       mh <- readIORef (vrHandleRef (adVault deps))
                       case mh of
                         Nothing -> pure vaultLockedJson
@@ -4133,9 +3074,6 @@ handleRepoUpdate deps ridTxt body =
                               case eRes of
                                 Left err -> pure (errJson status500 err)
                                 Right _  -> do
-                                  -- Only a secret Seal named for this
-                                  -- repository is removed; a stored secret the
-                                  -- person chose may be used elsewhere.
                                   for_ mOldVaultKey $ \oldKey ->
                                     when (oldKey /= newKey && Just oldKey == fmap ownVaultKey mOld) $
                                       void (try @SomeException (vhDelete vh oldKey))
@@ -4144,21 +3082,11 @@ handleRepoUpdate deps ridTxt body =
                                   pure (jsonOk (repoInfoJson repo'))
                     Nothing
                       | needsNewSecret, not (isDeployKeyCred (srCredential repo')) ->
-                        -- Kind changed to a token-bearing credential (PAT or
-                        -- MachineUser) but no token was supplied: the new vault
-                        -- key has no entry. Fail closed (400) — the operator
-                        -- must paste a token to re-authenticate under the new
-                        -- kind. (Switching TO a deploy key needs no token —
-                        -- its secret is server-generated via generate_key, so
-                        -- that falls through to the standard upsert.)
                         pure (errJson status400
                                ("credential kind changed but no token supplied — paste a "
                               <> repoCredentialKindText (srCredential repo')
                               <> " token to re-authenticate"))
                       | otherwise -> do
-                        -- No token + kind unchanged (or switching to a deploy
-                        -- key): preserve the existing vault entry (the PUT
-                        -- doesn't touch the vault).
                         eRes <- rrhMutate (adRepoRegistry deps) (upsertRepo repo')
                         case eRes of
                           Left err -> pure (errJson status500 err)
@@ -4167,11 +3095,6 @@ handleRepoUpdate deps ridTxt body =
                             broadcastReposChanged (adBroker deps)
                             pure (jsonOk (repoInfoJson repo'))
 
--- | Handle POST /api/repos/:id/check. A check that asked the host (or found
--- nothing to ask with) is 200 either way, with a fixed cause code on
--- failure and never the host's text. Only "nothing was checked" is an
--- HTTP error: a malformed id (400), an unknown repo (404), a vault that is
--- not open (the locked-vault answer).
 handleRepoCheck :: ApiDeps -> Text -> IO Response
 handleRepoCheck deps ridTxt =
   case mkRepoId ridTxt of
@@ -4188,9 +3111,6 @@ handleRepoCheck deps ridTxt =
             Left _ -> pure (errJson status500 "the vault could not be read")
             Right res -> pure (jsonOk (accessResultJson res))
 
--- | Handle GET /api/repos/:id/branches. Shaped like 'handleRepoCheck': a
--- listing that asked the host is 200 either way, with the check's cause
--- code on failure and never the host's text.
 handleRepoBranches :: ApiDeps -> Text -> IO Response
 handleRepoBranches deps ridTxt =
   case mkRepoId ridTxt of
@@ -4207,32 +3127,21 @@ handleRepoBranches deps ridTxt =
             Left _ -> pure (errJson status500 "the vault could not be read")
             Right res -> pure (jsonOk (branchesResultJson res))
 
--- | The secret name Seal gives a repository's own token or key:
--- @seal-\<kind\>-\<id\>@.
 ownVaultKey :: SourceRepo -> Text
 ownVaultKey r = "seal-" <> repoCredentialKindText (srCredential r) <> "-" <> repoIdText (srId r)
 
--- | Handle DELETE /api/repos/:id. Idempotent: 204 whether or not the repo
--- existed. 400 on a malformed id. Best-effort @gitCommitAll@ + broadcast
--- after a successful mutation.
 handleRepoDelete :: ApiDeps -> Text -> IO Response
 handleRepoDelete deps ridTxt =
   case mkRepoId ridTxt of
     Left e  -> pure (errJson status400 ("invalid repo id: " <> e))
     Right rid -> do
-      -- Look up the repo BEFORE deleting (to get the keyfile path + vault key
-      -- for cleanup).
       eRepos <- rrhList (adRepoRegistry deps)
       case eRepos of
         Left err -> pure (errJson status500 err)
         Right rs -> do
           let mRepo = findRepo rid rs
-          -- Delete the encrypted keyfile + .pub (if present) + the vault
-          -- passphrase (best-effort — swallow IO errors so a missing file
-          -- doesn't block the delete).
           case mRepo of
             Just repo | CredDeployKey vk <- srCredential repo -> do
-              -- Delete the encrypted keyfile + .pub.
               case srKeyfilePath repo of
                 Just p -> void (try @SomeException (do
                   let path = T.unpack p
@@ -4240,13 +3149,11 @@ handleRepoDelete deps ridTxt =
                   _ <- try @SomeException (removeFile (path <> ".pub")) :: IO (Either SomeException ())
                   pure ()))
                 Nothing -> pure ()
-              -- Delete the passphrase from the vault (best-effort).
               mh <- readIORef (vrHandleRef (adVault deps))
               case mh of
                 Just vh -> void (try @SomeException (vhDelete vh vk))
                 Nothing -> pure ()
             _ -> pure ()
-          -- Delete the repo from the registry.
           _eRes <- rrhMutate (adRepoRegistry deps) (removeRepo rid)
           case _eRes of
             Left err -> pure (errJson status500 err)
@@ -4255,25 +3162,13 @@ handleRepoDelete deps ridTxt =
               broadcastReposChanged (adBroker deps)
               pure noContent
 
--- | Best-effort @gitCommitAll repos.toml@ after a registry mutation. The
--- registry write already succeeded (atomic write+rename), so a commit
--- failure (missing repo, git not on PATH, nothing to commit) is swallowed
--- — wrapped in @try @SomeException@ so it never propagates to the HTTP
--- response.
 bestEffortCommitRepos :: ApiDeps -> IO ()
 bestEffortCommitRepos deps =
   void (try @SomeException (gitCommitAll (adConfigRepo deps) "repos.toml" "seal: update repo registry"))
 
--- | Find a repo by id within a loaded list (the registry handle exposes
--- only @rrhList@, so a single-repo lookup filters the whole list).
 findRepo :: RepoId -> [SourceRepo] -> Maybe SourceRepo
 findRepo rid = foldr (\r acc -> if srId r == rid then Just r else acc) Nothing
 
--- | Extract a top-level, write-only @token@ field from the raw JSON request
--- body (mirrors the @genKey@ extraction). Returns @Just t@ when the field is a
--- non-empty (post-trim) string; @Nothing@ when absent, null, or empty. The
--- token is ephemeral — it is never persisted in the 'SourceRepo' (which
--- carries only the vault key NAME); it goes straight to the vault via 'vhPut'.
 extractToken :: A.Value -> Maybe Text
 extractToken (A.Object o) = case KeyMap.lookup (Key.fromText "token") o of
   Just (A.String t)
@@ -4284,16 +3179,10 @@ extractToken (A.Object o) = case KeyMap.lookup (Key.fromText "token") o of
   Nothing     -> Nothing
 extractToken _ = Nothing
 
--- | True iff the credential is a deploy key (the one credential kind that
--- never carries a user-supplied token — its secret is server-generated).
 isDeployKeyCred :: RepoCredential -> Bool
 isDeployKeyCred CredDeployKey{} = True
 isDeployKeyCred _               = False
 
--- | Parse a 'SourceRepo' from a POST /api/repos body. The @id@ field is
--- authoritative and validated via 'mkRepoId'. Validates URL shape, host
--- allow-list, VCS kind, and credential kind; returns a 'Left' error message
--- on any validation failure.
 parseRepoFromBody :: A.Value -> Either Text SourceRepo
 parseRepoFromBody v@(A.Object o) = do
   ridTxt <- case KeyMap.lookup (Key.fromText "id") o of
@@ -4305,10 +3194,6 @@ parseRepoFromBody v@(A.Object o) = do
   parseRepoWithId rid v
 parseRepoFromBody _ = Left "id is required"
 
--- | Parse a 'SourceRepo' from a JSON body when the 'RepoId' is already
--- known (e.g. taken from the PUT path). Validates @url@, @vcs_kind@, and
--- @credential@. The @id@ field in the body (if present) is ignored — the
--- path id wins.
 parseRepoWithId :: RepoId -> A.Value -> Either Text SourceRepo
 parseRepoWithId rid (A.Object o) = do
   url <- case KeyMap.lookup (Key.fromText "url") o of
@@ -4316,11 +3201,7 @@ parseRepoWithId rid (A.Object o) = do
     Just (A.String _) -> Left "url is empty"
     Just _            -> Left "url must be a string"
     Nothing           -> Left "url is required"
-  -- URL shape (SSH scp-form or HTTPS) — guards against malformed input
-  -- before the host allow-list check.
   unlessRight (urlShapeValid url) "url is neither SSH (git@<host>:...) nor HTTPS (https://<host>/...)"
-  -- Host allow-list (GitHub-first). A URL whose parsed host is not in
-  -- 'githubHosts' is rejected with 400.
   host <- parseRepoHost url
   unlessRight (hostAllowed host) ("host not allowed: " <> host)
   vcsKindTxt <- case KeyMap.lookup (Key.fromText "vcs_kind") o of
@@ -4337,8 +3218,6 @@ parseRepoWithId rid (A.Object o) = do
                    , srDeployKeyPublic = Nothing, srKeyfilePath = Nothing }
 parseRepoWithId _ _ = Left "invalid JSON body"
 
--- | Parse the @credential@ object (@{kind, vault_key, username?}@) into a
--- 'RepoCredential' via 'parseCredentialKind'.
 parseCredentialObj :: KeyMap.KeyMap A.Value -> Either Text RepoCredential
 parseCredentialObj co = do
   kind <- case KeyMap.lookup (Key.fromText "kind") co of
@@ -4358,14 +3237,10 @@ parseCredentialObj co = do
     Nothing           -> Right Nothing
   parseCredentialKind kind vaultKey mUsername
 
--- | Fail with @err@ when the predicate is @False@, otherwise pass through.
 unlessRight :: Bool -> Text -> Either Text ()
 unlessRight True _  = Right ()
 unlessRight False e = Left e
 
--- | Encode the persisted 'UiState' for GET /api/ui/state. The shape mirrors
--- the on-disk JSON: an object with @last_options@ (the LastOptions record)
--- and @custom_models@ (a list of strings, most-recent first).
 uiStateJson :: UiState -> Value
 uiStateJson s = object
   [ "last_options"  .= usLastOptions s
@@ -4373,9 +3248,6 @@ uiStateJson s = object
   , "repo_history"  .= usRepoHistory s
   ]
 
--- | Handle PUT /api/ui/state. The body is the @last_options@ object (the
--- frontend's NewTabSpec shape). Decodes the `kind` field defensively (the
--- frontend always sends it); an invalid body yields a 400.
 handleUiStatePut :: ApiDeps -> A.Value -> IO Response
 handleUiStatePut deps v =
   case A.fromJSON v :: A.Result LastOptions of
@@ -4384,9 +3256,6 @@ handleUiStatePut deps v =
       pure (jsonOk (object ["ok" .= True]))
     A.Error err     -> pure (errJson status400 ("invalid last_options: " <> T.pack err))
 
--- | Handle POST /api/ui/custom-models. The body is @{"model":"<id>"}@. A
--- blank/missing model is a no-op success (the frontend shouldn't send one,
--- but the store is defensive).
 handleUiCustomModelAdd :: ApiDeps -> A.Value -> IO Response
 handleUiCustomModelAdd deps v = do
   let mModel = parseModelField v
@@ -4396,16 +3265,12 @@ handleUiCustomModelAdd deps v = do
       addCustomModel (adUiState deps) m
       pure (jsonOk (object ["ok" .= True]))
 
--- | Parse the @model@ field from a JSON body.
 parseModelField :: A.Value -> Maybe Text
 parseModelField (A.Object o) = case KeyMap.lookup (Key.fromText "model") o of
   Just (A.String t) -> Just t
   _                -> Nothing
 parseModelField _ = Nothing
 
--- | Handle POST /api/ui/repos. The body is @{"url":"<url>"}@. A
--- blank/missing url is a no-op success (the frontend shouldn't send one,
--- but the store is defensive).
 handleUiRepoAdd :: ApiDeps -> A.Value -> IO Response
 handleUiRepoAdd deps v = do
   let mUrl = parseUrlField v
@@ -4415,23 +3280,18 @@ handleUiRepoAdd deps v = do
       addRepoHistory (adUiState deps) u
       pure (jsonOk (object ["ok" .= True]))
 
--- | Parse the @url@ field from a JSON body.
 parseUrlField :: A.Value -> Maybe Text
 parseUrlField (A.Object o) = case KeyMap.lookup (Key.fromText "url") o of
   Just (A.String t) -> Just t
   _                 -> Nothing
 parseUrlField _ = Nothing
 
--- | Parse the @harness_id@ field (the flavour-name or @custom:<binary>@
--- encoding) into the tab's label.
 parseHarnessLabel :: A.Value -> Maybe Text
 parseHarnessLabel (A.Object o) = case KeyMap.lookup (Key.fromText "harness_id") o of
   Just (A.String h) -> Just h
   _                 -> Nothing
 parseHarnessLabel _ = Nothing
 
--- | Build the 200 response for a tab insert (Right idx) or a 400 error
--- (Left err). The body is the widened NewTabResponse.
 tabInsertResponse :: Either Text TabIndex -> Maybe SessionId -> Text -> Response
 tabInsertResponse (Left e) _ _ = errJson status400 e
 tabInsertResponse (Right idx) mSid kind =
@@ -4441,9 +3301,6 @@ tabInsertResponse (Right idx) mSid kind =
     , "kind" .= kind
     ])
 
--- | Handle POST /api/tabs/:index/close + /dismiss (remove the tab).
--- Snapshots the tab's 'TabRef' before removing so attached channels can be
--- notified via 'adTabCloseNotifier'.
 handleTabRemove :: ApiDeps -> Text -> IO Response
 handleTabRemove deps idxTxt =
   case parseIndex idxTxt of
@@ -4458,16 +3315,12 @@ handleTabRemove deps idxTxt =
           maybe (pure ()) (adTabCloseNotifier deps) mRef
           pure noContent
 
--- | Handle POST /api/tabs/:index/acknowledge + /release (no-op for T10).
 handleTabAck :: ApiDeps -> Text -> IO Response
 handleTabAck deps idxTxt =
   case parseIndex idxTxt of
     Nothing   -> pure (errJson status400 "invalid tab index")
     Just _idx -> triggerBroadcast deps >> pure noContent
 
--- | Handle POST /api/tabs/:index/destroy (remove + delete from registry if
--- harness; for T10 just remove). Notifies attached channels via
--- 'adTabCloseNotifier' (same as close).
 handleTabDestroy :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleTabDestroy deps idxTxt _body =
   case parseIndex idxTxt of
@@ -4482,8 +3335,6 @@ handleTabDestroy deps idxTxt _body =
           maybe (pure ()) (adTabCloseNotifier deps) mRef
           pure noContent
 
--- | Handle POST /api/adopt (consent-gated; the actual adoption wiring is
--- Phase 6a's domain).
 handleAdopt :: ApiDeps -> BL.ByteString -> IO Response
 handleAdopt deps body =
   case A.decode body :: Maybe A.Value of
@@ -4496,16 +3347,6 @@ handleAdopt deps body =
         Left (AeAlreadyManaged _)  -> pure (errJson status403 "window already managed")
         Right ()                   -> pure (jsonOk (object ["ok" .= True, "session_id" .= (Nothing :: Maybe Text)]))
 
--- ---------------------------------------------------------------------------
--- File explorer routes (design §5.4)
--- ---------------------------------------------------------------------------
-
--- | Parse the @path@ query parameter from a WAI request. Returns 'Nothing'
--- when absent. Returns @Just ""@ for an explicitly empty value (the handler
--- treats empty as a 400 error).
--- | Parse the repeatable @paths@ query parameter (used by the file explorer to
--- request several directory listings in one round trip). Returns @[]@ when
--- absent. Order is preserved.
 parsePathsQuery :: Request -> [Text]
 parsePathsQuery req =
   [ TE.decodeUtf8Lenient bs
@@ -4520,8 +3361,6 @@ parsePathQuery req =
     Just Nothing   -> Just ""
     Nothing        -> Nothing
 
--- | Validate a path: reject empty paths, NUL bytes, and other control
--- characters. Apply 'lexicalCollapse' before returning the cleaned path.
 validateFilePath :: Text -> Either Text FilePath
 validateFilePath txt
   | T.null txt = Left "path is required"
@@ -4529,10 +3368,6 @@ validateFilePath txt
       Left "path contains invalid characters"
   | otherwise = Right (joinPath (lexicalCollapse (splitDirectories (T.unpack txt))))
 
--- | Handle GET /api/files — directory listing. Parses the @path@ query
--- parameter (defaults to @feResolveHome@ when absent), calls
--- 'feListDirectory', and returns a JSON 'FileListing' or an error response
--- (404/400/403).
 handleFilesList :: ApiDeps -> Request -> IO Response
 handleFilesList deps req = do
   if not (adFileExplorerEnabled deps)
@@ -4556,9 +3391,6 @@ handleFilesList deps req = do
                   case eListing of
                     Left err -> pure (fileExplorerErrResponse err)
                     Right listing -> do
-                      -- Optional batched rail listings: one extra SSH round
-                      -- trip for N directories instead of N. A blocked
-                      -- location is left out of the batch.
                       extra <- filterM (fmap isNothing . checkBlockedPath deps)
                         (map (joinPath . lexicalCollapse . splitDirectories . T.unpack)
                           (filter (not . T.null) (parsePathsQuery req)))
@@ -4567,21 +3399,14 @@ handleFilesList deps req = do
                           then pure (Right [])
                           else feListDirectories (adFileExplorer deps) extra
                       case eRail of
-                        -- No `paths` (or the batch failed): keep the ORIGINAL
-                        -- response shape so existing clients are unaffected.
                         Left _ -> pure (jsonLBS status200 (A.encode (fileListingJson listing)))
                         Right [] -> pure (jsonLBS status200 (A.encode (fileListingJson listing)))
                         Right rail ->
-                          -- Batched: the single-listing fields stay at the top
-                          -- level (backwards compatible) and `rail` is added.
                           pure (jsonLBS status200 (A.encode
                             (case fileListingJson listing of
                                Object o -> Object (KeyMap.insert "rail" (A.toJSON (map fileListingJson rail)) o)
                                other -> other)))
 
--- | Handle GET /api/files/content — file content as JSON. Parses the @path@
--- query parameter, calls 'feReadFile', returns a JSON 'FileContent' or an
--- error response (404/400/403). Audit-logs the access.
 handleFileContent :: ApiDeps -> Request -> IO Response
 handleFileContent deps req = do
   if not (adFileExplorerEnabled deps)
@@ -4598,29 +3423,6 @@ handleFileContent deps req = do
                   Left err -> pure (fileExplorerErrResponse err)
                   Right content -> pure (jsonLBS status200 (A.encode (fileContentJson content)))
 
--- | Handle GET /api/files/download — raw file bytes.
---
--- Two modes, selected by the @inline@ query parameter:
---
--- * **Attachment (default, no @inline@)** — @application\/octet-stream@,
---   @Content-Disposition: attachment@, @X-Content-Type-Options: nosniff@,
---   read through 'feReadFileBytes' at the viewer ceiling with @X-Truncated@.
---   This contract is unchanged; the chunked downloader depends on it.
---
--- * **Inline (@inline=1@)** — for the file explorer's image preview only.
---   Serves a real @Content-Type@ so the browser decodes the bytes, at
---   @inline@ disposition, and still @nosniff@. Two independent gates keep
---   this from becoming a general render-anything endpoint:
---
---   1. 'inlineMediaTypeFor' allowlists only raster image extensions. SVG and
---      HTML are refused, so they can never be rendered in this origin.
---   2. The body is streamed in bounded chunks and the size ceiling is
---      checked from the file's stat before the first byte is sent: a file
---      over the ceiling is refused with 413 instead of a truncated image.
---
---   A path failing the allowlist falls back to the attachment behaviour
---   rather than erroring: the caller asked for bytes, and attachment bytes
---   are always safe.
 handleFileDownload :: ApiDeps -> Request -> IO Response
 handleFileDownload deps req = do
   if not (adFileExplorerEnabled deps)
@@ -4636,15 +3438,12 @@ handleFileDownload deps req = do
                   (True, Just mt) -> serveInline deps path mt
                   _ -> serveAttachment deps path
 
--- | Whether the caller asked for the inline (renderable) response.
 wantsInline :: Request -> Bool
 wantsInline req =
   case lookup "inline" (queryString req) of
     Just (Just v) -> v `elem` ["1", "true", "yes"]
     _ -> False
 
--- | The hardened download response: octet-stream, attachment, nosniff,
--- read through the viewer ceiling with an explicit @X-Truncated@ marker.
 serveAttachment :: ApiDeps -> FilePath -> IO Response
 serveAttachment deps path = do
   eBytes <- feReadFileBytes (adFileExplorer deps) path
@@ -4660,23 +3459,12 @@ serveAttachment deps path = do
       pure (responseLBS status200 [octetHdr, dispHdr, nosniffHdr, truncatedHdr]
              (BL.fromStrict bs))
 
--- | The inline image response: real @Content-Type@, @inline@ disposition,
--- still @nosniff@ so the browser trusts our declared type over the bytes.
--- The caller ('handleFileDownload') has already refused a blocked location.
---
--- The body is streamed ('responseStream') one bounded chunk at a time instead
--- of being read whole and concatenated. Reading the whole file would hold
--- every chunk plus a copy for 'BS.concat' at peak, per concurrent request;
--- streaming keeps the per-request working set at one chunk regardless of the
--- preview ceiling.
 serveInline :: ApiDeps -> FilePath -> InlineMediaType -> IO Response
 serveInline deps path mt = do
       eStat <- feStatFile (adFileExplorer deps) path
       case eStat of
         Left err -> pure (fileExplorerErrResponse err)
         Right stat
-          -- 413 carries the real size so the UI can explain the refusal
-          -- instead of showing a broken image.
           | fsSize stat > fromIntegral (adMediaPreviewBytes deps) ->
               pure (errJson status413 "image exceeds the preview size limit")
           | otherwise -> do
@@ -4689,22 +3477,12 @@ serveInline deps path mt = do
                     , (mkHN "Cache-Control", "no-store")
                     , (mkHN "Content-Length", BC.pack (show size))
                     ]
-                  -- SVG is a scriptable DOCUMENT, and this URL is fetchable
-                  -- directly as well as via <img>. Navigating to it loads the
-                  -- file as a document in this passkey-authenticated origin,
-                  -- where its script would run. The CSP neutralises that path
-                  -- without affecting <img> rendering. Omitting it for SVG
-                  -- would be a stored-XSS vector.
                   hdrs
                     | imtNeedsSvgCsp mt =
                         (mkHN "Content-Security-Policy", TE.encodeUtf8 svgHardeningCsp) : baseHdrs
                     | otherwise = baseHdrs
               pure (responseStream status200 hdrs (streamPreview deps path size))
 
--- | Stream exactly @total@ bytes from @path@. Each read is bounded by the
--- download chunk size, so memory is O(chunk), not O(file). A read failure
--- after the headers are sent can only end the body early; the declared
--- 'Content-Length' makes that a client-visible truncation.
 streamPreview :: ApiDeps -> FilePath -> Integer -> StreamingBody
 streamPreview deps path total write flush = go 0
   where
@@ -4716,16 +3494,11 @@ streamPreview deps path total write flush = go 0
           case eChunk of
             Left _ -> pure ()
             Right bs
-              -- A zero-byte chunk before EOF would loop forever.
               | BS.null bs -> pure ()
               | otherwise -> do
                   write (BB.byteString bs)
                   flush
                   go (off + fromIntegral (BS.length bs))
-
--- ---------------------------------------------------------------------------
--- The static-site preview (GET /api/files/site/:root/*rest)
--- ---------------------------------------------------------------------------
 
 -- | Handle GET @/api/files/site/:root/*rest@ — a folder served as a
 -- website, read-only, through the same file-explorer handle as every other
@@ -4771,24 +3544,10 @@ handleSiteFile deps rootSeg rest
           , srvMediaType = siteMediaTypeFor
           }) rest
 
--- | The 403 both site origins answer when the file explorer is switched off.
--- The preview origin serves the same folders the explorer serves, so it
--- refuses for the same reason and with the same body.
 siteDisabledResponse :: Response
 siteDisabledResponse =
   errJson status403 "file explorer disabled (gateway is not loopback)"
 
--- | @POST \/api\/files\/site-preview@ — mint a token for one folder, and
--- answer the URL the preview origin serves it at.
---
--- The folder is pinned server-side here, which is the whole point: the
--- preview origin serves the site at @\/s\/\<token>\/…@, so a document that
--- can run script cannot name a different folder.
---
--- 403 when the file explorer is switched off (the preview's gate is the
--- explorer's gate); 400 for a body that does not name a usable folder; 503
--- when the preview listener is not running, since a URL that does not
--- answer is worse than an honest refusal.
 handleMintSitePreview :: ApiDeps -> BL.ByteString -> IO Response
 handleMintSitePreview deps body
   | not (adFileExplorerEnabled deps) = pure siteDisabledResponse
@@ -4811,14 +3570,6 @@ handleMintSitePreview deps body
                   , "origin" .= origin
                   ]))
 
--- | The request body of a site-preview mint: @{"root": "/srv/www"}@, and
--- optionally @{"file": "about/index.html"}@ — a path RELATIVE to that root,
--- naming the page the browser tab should open. Without it the site's
--- @index.html@ is opened.
---
--- @file@ is a relative path, never a root: the root stays the only thing
--- pinned to the token, so a page named here can never reach outside the
--- folder — the same 'siteRelPath' validation decides what it may say.
 decodeSitePreviewRequest :: BL.ByteString -> Maybe (Text, Maybe Text)
 decodeSitePreviewRequest raw = do
   A.Object o <- A.decode raw
@@ -4831,47 +3582,18 @@ decodeSitePreviewRequest raw = do
       Just (A.String f) | not (T.null f) -> Just f
       _ -> Nothing
 
--- | The relative segments a minted site opens at.
---
--- The @file@ in the mint body is a path relative to the pinned root, and
--- 'siteRelPath' is what validates it: it refuses @..@, any segment carrying
--- @/@ or @\\@, a control character, and every blocked name. A file that
--- does not survive that validation opens the site's @index.html@ instead —
--- a refusal, never a way out of the folder the token pins.
 siteRelSegments :: Maybe Text -> [Text]
 siteRelSegments Nothing = ["index.html"]
 siteRelSegments (Just f) = fromRight ["index.html"] (siteRelPath (T.splitOn "/" f))
 
--- | How one site is served: which folder its files come from, how that
--- folder is named in a refusal, what URL a relative path resolves against,
--- and which CSP its responses carry.
---
--- Two callers build one. 'handleSiteFile' builds it from the root segment in
--- the URL and the scriptless 'sitePreviewCsp' — the in-pane preview, served
--- from the gateway's own origin. The preview origin
--- ("Seal.Gateway.SitePreviewOrigin") builds it from a minted token's pinned
--- root and the scripted 'sitePreviewOriginCsp'.
 data SiteServing = SiteServing
   { srvRoot    :: FilePath
   , srvRootSeg :: Text
   , srvUrl     :: [Text] -> Text
   , srvCsp     :: Text
   , srvMediaType :: FilePath -> Maybe Text
-    -- ^ what a file name is typed as. The two origins differ here as well as
-    -- in their CSP: the gateway origin's table refuses script and fonts (the
-    -- page cannot run them safely there), while the preview origin serves
-    -- them, because its CSP allows them and its origin is not the gateway's.
   }
 
--- | Serve one site path: the directory rules, then the file.
---
---   1. the bare root (no relative segments) answers 301 to @<root>/@, so
---      the document has the site root as its base URL;
---   2. a trailing @""@ segment is the directory marker: it is consumed and
---      @index.html@ appended;
---   3. 'siteRelPath' refuses @..@, a @/@ or @\\@ inside a segment, a control
---      character and every blocked name — the message page;
---   4. a path of nothing but @.@ / @""@ segments is the site root again.
 serveSiteTree :: ApiDeps -> SiteServing -> [Text] -> IO Response
 serveSiteTree deps srv rest
   | null rest = pure (siteRedirect (TE.encodeUtf8 (srvUrl srv [] <> "/")))
@@ -4882,12 +3604,9 @@ serveSiteTree deps srv rest
           target = if isDir then relSegs <> ["index.html"] else rest
       case siteRelPath target of
         Left _ -> pure (siteMessagePageResponse (srvRootSeg srv) (joinSegments rest))
-        -- a path of only "." / "" segments: nothing to serve
         Right [] -> pure (siteRedirect (TE.encodeUtf8 (srvUrl srv [] <> "/")))
         Right rel -> serveSiteFile deps srv rel (joinSegments rest)
 
--- | Serve one file inside the site: confine, stat, then stream.
--- @rel@ is non-empty (the caller handles the empty case as the bare root).
 serveSiteFile :: ApiDeps -> SiteServing -> [Text] -> Text -> IO Response
 serveSiteFile deps srv rel rawPath = do
   eCanonRoot <- feCanonicalize (adFileExplorer deps) (srvRoot srv)
@@ -4895,7 +3614,6 @@ serveSiteFile deps srv rel rawPath = do
     Left _ -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
     Right canonRoot -> do
       let candidate = canonRoot </> joinPath (map T.unpack rel)
-          -- the file's own name: the last segment, and rel is never empty here
           fileName = case unsnocSegs rel of
             Just (_, name) -> name
             Nothing -> ""
@@ -4903,8 +3621,6 @@ serveSiteFile deps srv rel rawPath = do
       case eCanon of
         Left _ -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
         Right canon
-          -- the equality IS the confinement: a symlink (in-root or escaping)
-          -- canonicalises to somewhere else, so it fails here.
           | canon /= candidate -> pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
           | not (splitDirectories canonRoot `isPrefixOf` splitDirectories canon) ->
               pure (siteMessagePageResponse (srvRootSeg srv) rawPath)
@@ -4933,29 +3649,19 @@ serveSiteFile deps srv rel rawPath = do
                             ]
                       pure (responseStream status200 hdrs (streamPreview deps candidate size))
 
--- | A 301 to @loc@ (already percent-encoded, as the site URL builder
--- produces it).
 siteRedirect :: BC.ByteString -> Response
 siteRedirect loc =
   responseLBS status301
     [ (mkHN "Location", loc), (mkHN "Cache-Control", "no-store") ]
     ""
 
--- | The site URL for a root and relative segments, built the way the pane
--- builds it: the root is ONE percent-encoded segment (splitting it on @/@
--- would break base-URL resolution for every asset).
 siteUrlFor :: FilePath -> [Text] -> Text
 siteUrlFor root rel =
   "/api/files/site/" <> encodeSeg (T.pack root) <> mconcat ["/" <> encodeSeg s | s <- rel]
 
--- | Percent-encode one path segment. 'urlEncode' escapes everything that
--- could separate or split a segment, including @\/@; the result has no
--- separator in it, so a root and a relative segment encode the same way.
 encodeSeg :: Text -> Text
 encodeSeg = TE.decodeUtf8 . urlEncode True . TE.encodeUtf8
 
--- | The message page as a response: the escaped document, the message CSP,
--- nosniff, no-store.
 siteMessagePageResponse :: Text -> Text -> Response
 siteMessagePageResponse root path =
   responseLBS status404
@@ -4966,21 +3672,14 @@ siteMessagePageResponse root path =
     ]
     (BL.fromStrict (TE.encodeUtf8 (siteMessagePage root path)))
 
--- | The relative path as one display string (for the message page).
 joinSegments :: [Text] -> Text
 joinSegments = T.intercalate "/"
 
--- | All but the last element, and the last — total, and without depending on
--- @Data.List.unsnoc@ (base 4.20, above this package's declared floor).
 unsnocSegs :: [a] -> Maybe ([a], a)
 unsnocSegs xs = case reverse xs of
   (lastOne : revPrefix) -> Just (reverse revPrefix, lastOne)
   []                    -> Nothing
 
--- | Handle GET /api/files/stat — file metadata (size + mtime) for the
--- chunked download path. Returns JSON @{path, size, mtimeEpoch}@ where
--- @mtimeEpoch@ is @null@ when unavailable. Enforces SEC-B3 blocked-path
--- check on the canonical path.
 handleFileStat :: ApiDeps -> Request -> IO Response
 handleFileStat deps req = do
   if not (adFileExplorerEnabled deps)
@@ -5001,12 +3700,6 @@ handleFileStat deps req = do
                       Just resp -> pure resp
                       Nothing -> pure (jsonLBS status200 (A.encode (fileStatJson stat)))
 
--- | Handle GET /api/files/download/manifest — O(1) chunk manifest for
--- resumable downloads. Computes @chunkCount = ceiling(size / chunkSize)@
--- and returns JSON with path, size, mtimeEpoch, chunkSize, chunkCount.
--- Validates @chunkSize * chunkCount >= size@ (rejects inconsistent
--- manifests). Enforces SEC-B3 blocked-path check. Audit-logs the download
--- at @InfoS@ on this request (one line per download, not per chunk).
 handleFileManifest :: ApiDeps -> Request -> IO Response
 handleFileManifest deps req = do
   if not (adFileExplorerEnabled deps)
@@ -5040,13 +3733,6 @@ handleFileManifest deps req = do
                           then pure (errJson status500 "inconsistent manifest: chunkSize * chunkCount < size")
                           else pure (jsonLBS status200 (A.encode manifestJson))
 
--- | Handle GET /api/files/download/chunk — a single byte range of a file.
--- Parses @path@, @index@, @size@, @mtime@ query params. Re-stats the file;
--- if size/mtime mismatch the request → 409 (null mtime → size-only
--- comparison). If @index@ out of range → 416. Reads the chunk via
--- @feReadRange@, computes SHA256 → @X-Chunk-SHA256@ header. Re-stats AFTER
--- the read → 409 if file changed between read and re-stat. Enforces
--- SEC-B3 blocked-path check.
 handleFileChunk :: ApiDeps -> Request -> IO Response
 handleFileChunk deps req = do
   if not (adFileExplorerEnabled deps)
@@ -5107,19 +3793,12 @@ handleFileChunk deps req = do
                                                   ]
                                             pure (responseLBS status200 hdrs (BL.fromStrict bs))
 
--- | Compare requested mtime against actual. When the request mtime is
--- absent (Nothing), skip the mtime check (size-only comparison). When
--- both are present, they must match. When the request has a mtime but
--- the actual mtime is unavailable (Nothing), that's a mismatch.
 mtimeMismatch :: Maybe Integer -> Maybe Integer -> Bool
 mtimeMismatch reqMtime actualMtime = case (reqMtime, actualMtime) of
-  (Nothing, _) -> False          -- no mtime in request → skip check
-  (Just _, Nothing) -> True      -- request expects mtime but stat has none
-  (Just r, Just a) -> r /= a     -- both present → must match
+  (Nothing, _) -> False
+  (Just _, Nothing) -> True
+  (Just r, Just a) -> r /= a
 
--- | Parse the @index@, @size@, and @mtime@ query params for the chunk
--- endpoint. @index@ and @size@ are required integers; @mtime@ is
--- optional (null → size-only comparison).
 parseChunkParams :: Request -> Either Text (Int, Integer, Maybe Integer)
 parseChunkParams req = do
   index <- case lookupInt "index" req of
@@ -5131,21 +3810,18 @@ parseChunkParams req = do
   let mtime = lookupInt64 "mtime" req
   pure (index, size, mtime)
 
--- | Look up an integer query parameter (Int).
 lookupInt :: Text -> Request -> Maybe Int
 lookupInt key req =
   case lookup (TE.encodeUtf8 key) (queryString req) of
     Just (Just bs) -> readMaybe (BC.unpack bs)
     _ -> Nothing
 
--- | Look up an integer query parameter (Integer).
 lookupInt64 :: Text -> Request -> Maybe Integer
 lookupInt64 key req =
   case lookup (TE.encodeUtf8 key) (queryString req) of
     Just (Just bs) -> readMaybe (BC.unpack bs)
     _ -> Nothing
 
--- | Encode a 'FileStat' as a JSON 'Value' for the stat endpoint.
 fileStatJson :: FileStat -> Value
 fileStatJson stat = object
   [ "path" .= fsPath stat
@@ -5153,30 +3829,6 @@ fileStatJson stat = object
   , "mtimeEpoch" .= fsMtimeEpoch stat
   ]
 
--- | SEC-B3 blocked-path enforcement. Canonicalizes the path (local:
--- 'canonicalizePath', remote: @readlink -f@), then runs 'blockedSegment'.
--- Returns @Just resp@ (403) if the path is blocked and the override is
--- not set; @Nothing@ if the path is allowed (or the override is set).
---
--- The harness's own per-session workdirs are exempt: they live under
--- @~\/.seal\/cache\/workdirs@ and hold agent output the operator is meant to
--- retrieve. The exemption is matched on the CANONICAL path, so a symlink in
--- a workdir that resolves into a blocked location is still refused.
---
--- A canonicalization that FAILS is not a refusal. On a remote machine the
--- check is an SSH round trip, and it fails when the machine cannot be
--- reached — a mux master that will not open another channel, a dropped
--- connection, a rejected key. Answering 403 @blocked_path@ for those said
--- "Seal doesn't show this location" and offered no retry, when nothing was
--- known about the path at all.
---
--- The error decides the answer, which is why it is no longer discarded:
--- @'FeExec'@ is the remote arm's transport failure, so it becomes 502
--- "could not reach the execution machine"; anything else keeps its own
--- response (a local I/O error stays a 500 and is not blamed on a machine).
--- Every branch still denies — nothing is served without a successful
--- canonicalization — so the security posture is unchanged. Only the reason
--- told to the operator is, which is the point.
 checkBlockedPath :: ApiDeps -> FilePath -> IO (Maybe Response)
 checkBlockedPath deps path =
   if adDownloadAllowBlocked deps
@@ -5194,9 +3846,6 @@ checkBlockedPath deps path =
             allowed <- isUnderWorkdirsRoot deps canon
             pure (if allowed then Nothing else Just (errJson status403 "blocked_path"))
 
--- | Run the action only when 'checkBlockedPath' lets the path through;
--- otherwise answer its 403 @blocked_path@. Every file route goes through
--- this, so listing, showing and downloading refuse the same locations.
 unlessBlocked :: ApiDeps -> FilePath -> IO Response -> IO Response
 unlessBlocked deps path act = checkBlockedPath deps path >>= maybe act pure
 
@@ -5212,7 +3861,6 @@ isUnderWorkdirsRoot deps canon = do
     Left _ -> False
     Right root -> splitDirectories root `isPrefixOf` splitDirectories canon
 
--- | Map a 'FileExplorerErr' to an HTTP error response.
 fileExplorerErrResponse :: FileExplorerErr -> Response
 fileExplorerErrResponse = \case
   FeNotFound -> errJson status404 "path not found"
@@ -5225,7 +3873,6 @@ fileExplorerErrResponse = \case
   FeTooLarge -> errJson status413 "file exceeds the preview size limit"
   FeDisabled -> errJson status403 "file explorer disabled (gateway is not loopback)"
 
--- | Encode a 'FileListing' as a JSON 'Value' (for the API response).
 fileListingJson :: FileListing -> Value
 fileListingJson listing = object
   [ "path" .= flPath listing
@@ -5234,7 +3881,6 @@ fileListingJson listing = object
   , "warning" .= flWarning listing
   ]
 
--- | Encode a 'FileEntry' as a JSON 'Value'.
 fileEntryJson :: FileEntry -> Value
 fileEntryJson entry = object
   [ "name" .= feName entry
@@ -5244,7 +3890,6 @@ fileEntryJson entry = object
   , "mtime" .= feMtime entry
   ]
 
--- | Encode a 'FileContent' as a JSON 'Value' (for the API response).
 fileContentJson :: FileContent -> Value
 fileContentJson content = object
   [ "path" .= fcPath content
@@ -5254,14 +3899,12 @@ fileContentJson content = object
   , "isBinary" .= fcIsBinary content
   ]
 
--- | Parse the @consent_confirmed@ field from a JSON body.
 parseConsent :: A.Value -> Maybe Bool
 parseConsent (A.Object o) = case KeyMap.lookup (Key.fromText "consent_confirmed") o of
   Just (A.Bool b) -> Just b
   _               -> Nothing
 parseConsent _ = Nothing
 
--- | Parse a tab index from its text form (a non-negative integer).
 parseIndex :: Text -> Maybe TabIndex
 parseIndex t =
   case decimal t of
@@ -5271,35 +3914,11 @@ parseIndex t =
         Left _    -> Nothing
     _ -> Nothing
 
--- | Look up the 'TabRef' at a tab index ('Nothing' if out of range). Used
--- by close/destroy to snapshot the backing ref before removal so attached
--- channels can be notified.
 tabRefAt :: TabsHandle -> TabIndex -> IO (Maybe TabRef)
 tabRefAt h idx = do
   tl <- snapshotTabs h
   pure (tRef <$> lookupTab tl idx)
 
--- | T11: handle GET /api/sessions/:id/transcript. Returns the session's
--- transcript as the frontend's @TranscriptEntry@ shape
--- (@id@/@timestamp@/@direction@/@payload@/@model@/@harness@/@raw@).
---
--- Two on-disk formats are supported:
---   1. The legacy @transcript.jsonl@ (one Haskell 'TranscriptEntry' per line,
---      @te*@-prefixed fields). Each line is mapped to the frontend shape.
---   2. The new two-file @conversation.jsonl@ (one 'Message' per line,
---      @msgRole@/@msgContent@). Each line is synthesized into a
---      @TranscriptEntry@-shaped JSON (User → request, Assistant → response);
---      timestamps/model are not available in this file so they're set to
---      the session's @smCreatedAt@/@smModel@ from @session.json@.
---
--- Missing files -> @[]@; unparseable lines are skipped.
---
--- Emits a @Server-Timing@ header (per <https://www.w3.org/TR/server-timing/>)
--- with per-phase durations (file-read / parse / reconstruct / rewrite / total)
--- and the transcript source (legacy / conv+entries / conv-only / missing) +
--- entry count. The frontend parses this via @performance.getEntriesByName@ or
--- by reading the @Server-Timing@ response header directly to direct
--- optimization work without needing a separate tracing harness.
 handleTranscript :: ApiDeps -> Text -> Request -> IO Response
 handleTranscript deps sidTxt req =
   case mkSessionId sidTxt of
@@ -5307,10 +3926,6 @@ handleTranscript deps sidTxt req =
     Right sid -> do
       let paths = srPaths (adSessionRuntime deps)
       active <- readIORef (srActive (adSessionRuntime deps))
-      -- The meta of the session ASKED FOR, wherever it lives: a sub-agent's
-      -- session.json is under the parent that started it. Using the focused
-      -- session's meta here rebuilt every session's transcript with whichever
-      -- tab happened to be active.
       mOwn <- readSessionMeta paths sid
       let activeModel = maybe (smModel active) smModel mOwn
           activeCreated = maybe (smCreatedAt active) smCreatedAt mOwn
@@ -5319,25 +3934,15 @@ handleTranscript deps sidTxt req =
       globalLogIO DebugS $ ls $ "[http] handleTranscript: mLimit=" <> show mLimit
       (entries, tt0) <- readTranscriptEntriesTimed paths activeModel (showIso activeCreated) sid (limitFromMaybe mLimit)
       tEncStart <- getCurrentTime
-      -- When a limit was applied, readTranscriptEntriesTimed already
-      -- returned only the last N entries. totalCount comes from the
-      -- timings (ttEntryCount is the full count before limiting).
       let totalCount = ttEntryCount tt0
           hasMore = case mLimit of
             Just n  -> n < totalCount
             Nothing -> False
-          -- A client that asks for previews gets long tool results shortened.
           shown = case parseNatQuery "preview_bytes" req >>= clampPreviewBytes of
             Just n  -> map (previewEntry n) entries
             Nothing -> entries
           body = A.encode shown
       tEncEnd <- getCurrentTime
-      -- Fold the encode duration + the gap between read-complete and
-      -- encode-start (negligible) into the timings so the @en@ token
-      -- reflects the JSON-serialization cost and @tt@ reflects the full
-      -- read+encode cost. This is where the slow tab's time is hiding —
-      -- A.encode of a deeply-nested Value tree (web_fetch tool_result
-      -- carrying full page HTML) is pathologically slow on large strings.
       let tt = setEncodeMs (msDiff tEncStart tEncEnd) (msDiff tReadStart tEncEnd) tt0
           timingHeader = (mkHN "Server-Timing", renderServerTiming tt)
           hasMoreHdr = (mkHN "X-Has-More", if hasMore then "true" else "false")
@@ -5346,13 +3951,6 @@ handleTranscript deps sidTxt req =
   where
     msDiff a b = round (realToFrac (b `diffUTCTime` a) * 1000 :: Double)
 
--- | GET /api/sessions/:id/transcript/tool-result?entry=&block=&part=&offset=&limit=
--- One slice of a tool-result text part, by UTF-8 byte offset: @text@,
--- @offset@, @nextOffset@ (null at the end) and @totalBytes@. @limit@ is at
--- most 'maxSliceBytes' (also its default). The part is read from the same
--- entries the transcript route serves, so a slice never holds more than
--- the transcript does. 404 when the session, entry or part isn't there;
--- 400 for a missing number or an offset that doesn't start a character.
 handleToolResultSlice :: ApiDeps -> Text -> Request -> IO Response
 handleToolResultSlice deps sidTxt req =
   case (mkSessionId sidTxt, mEntry, num "block", num "part", num "offset") of
@@ -5361,18 +3959,11 @@ handleToolResultSlice deps sidTxt req =
       let paths = srPaths (adSessionRuntime deps)
           readPart = do
             active <- readIORef (srActive (adSessionRuntime deps))
-            -- Same correction as handleTranscript: the requested session's own
-            -- meta, so a slice of a child's tool result is reconstructed with
-            -- the child's model rather than the focused tab's.
             mOwn <- readSessionMeta paths sid
             let model = maybe (smModel active) smModel mOwn
                 created = maybe (smCreatedAt active) smCreatedAt mOwn
             (entries, _) <- readTranscriptEntriesTimed paths model (showIso created) sid ReadAll
             pure (listToMaybe [ e | e <- entries, entryIdOf e == Just entryId ] >>= toolResultText blockN partN)
-      -- The sizes must come from the directory the read resolves, not from
-      -- sessions/<sid>: for a child the latter are all absent, so every size
-      -- read 0 and the cache could not tell a grown transcript from the one it
-      -- had already sliced.
       files <- sessionTranscriptDir paths sid
       size <- sum <$> mapM fileSizeOr0
         [stfConversation files, stfEntries files, stfLegacy files]
@@ -5403,10 +3994,6 @@ handleToolResultSlice deps sidTxt req =
       Object o | Just (String i) <- KeyMap.lookup "id" o -> Just i
       _ -> Nothing
 
--- | GET /api/sessions/:id/tool-output?file=000008.log&offset=&limit=
--- One slice of a session's tool-output log file, read through the same
--- six-digit-name rule as SESSION_MANAGE and the same paging shape as
--- 'handleToolResultSlice'. 404 when the session or file isn't there.
 handleToolOutputSlice :: ApiDeps -> Text -> Request -> IO Response
 handleToolOutputSlice deps sidTxt req =
   case mkSessionId sidTxt of
@@ -5450,16 +4037,11 @@ handleToolOutputSlice deps sidTxt req =
           _ -> Nothing
       _ -> Nothing
 
--- | A non-negative whole number from the query string: digits only, at
--- most twelve of them, so it can't overflow. 'Nothing' when absent or not
--- such a number.
 parseNatQuery :: ByteString -> Request -> Maybe Int
 parseNatQuery key req = case lookup key (queryString req) of
   Just (Just bs) | not (BS.null bs), BS.length bs <= 12, BC.all (`elem` ['0' .. '9']) bs -> readMaybe (BC.unpack bs)
   _ -> Nothing
 
--- | Parse the @limit@ query parameter from a WAI request. Returns
--- 'Nothing' when absent or unparseable; clamps to @[0, 1000]@.
 parseLimitQuery :: Request -> Maybe Int
 parseLimitQuery req =
   case lookup "limit" (queryString req) of
@@ -5468,10 +4050,6 @@ parseLimitQuery req =
       Nothing -> Nothing
     _ -> Nothing
 
--- | Handle GET /api/sessions/:id/questions. Returns the session's pending
--- ASK_HUMAN questions as JSON objects (@id@/@question@/@createdAt@/@meta?@/
--- @options?@), oldest first. Requires 'adSend' (the 'AskReplyStore' lives on
--- 'SendDeps'); returns @[]@ when unwired or the session id is invalid.
 handleListQuestions :: ApiDeps -> Text -> IO Response
 handleListQuestions deps sidTxt =
   case mkSessionId sidTxt of
@@ -5483,7 +4061,6 @@ handleListQuestions deps sidTxt =
         let vals = map questionJson pending
         pure (jsonLBS status200 (A.encode vals))
 
--- | One open question, as GET /api/sessions/:id/questions lists it.
 questionJson :: PendingQuestionInfo -> Value
 questionJson info =
   let base = [ "id" .= askIdText (pqiId info)
@@ -5499,21 +4076,6 @@ questionJson info =
         os -> withMeta ++ ["options" .= os]
   in object withOptions
 
--- | POST /api/sessions/:id/subagents/:child/stop — stop ONE sub-agent and
--- everything it started, and nothing else.
---
--- Scoped to the child rather than to the parent on purpose: stopping the parent
--- is @\/stop@ on the parent's own route, and the panel's Stop belongs to the
--- row it was pressed on. The cascade ("and everything it started") is the run
--- record registry's existing 'cancelRunsForParent', which walks the same
--- parent/child linkage the panel renders.
---
--- The child is checked to be a descendant of @:id@ first. Without that, any
--- child id would be stoppable through any parent's path, and the breadcrumb the
--- page shows would not describe what the request actually did.
---
--- Stopping an already-settled child is a no-op SUCCESS: the operator asked for
--- a state it is already in, and a 404 there would be a lie about the world.
 handleSubagentStop :: ApiDeps -> SessionId -> SessionId -> IO Response
 handleSubagentStop deps parentSid childSid = do
   let paths = srPaths (adSessionRuntime deps)
@@ -5526,11 +4088,9 @@ handleSubagentStop deps parentSid childSid = do
         Nothing -> pure (jsonOk (object ["stopped" .= True, "cascaded" .= (0 :: Int)]))
         Just sendDeps -> do
           insts <- listAgents (bRuntime (sdBackends sendDeps))
-          -- Kill the child's own thread(s), if any is still running.
           let mine = [i | i <- insts, aiSession i == childSid]
           let stopOne = void . stopAgent (bRuntime (sdBackends sendDeps)) . aiSubagentId
           mapM_ stopOne mine
-          -- Then cascade to its descendants through the run-record linkage.
           cancelled <- cancelRunsForParent
             (bRunRecords (sdBackends sendDeps)) childSid now "stopped"
           pure (jsonOk (object
@@ -5538,17 +4098,6 @@ handleSubagentStop deps parentSid childSid = do
             , "cascaded" .= length cancelled
             ]))
 
--- | POST /api/sessions/:id/subagents/:child/again — start a NEW run of the same
--- agent with the SAME goal the child was given.
---
--- The goal comes from the child's own @agent.json@, which is why that record
--- carries it. A record written before the field existed has no goal, and this
--- REFUSES rather than starting a run with an empty task: a button that silently
--- re-runs an agent with nothing to do is worse than one that says it cannot.
---
--- The new run is an ordinary spawn of the parent, so it lands under the parent
--- the panel is reading and appears there like any other child, with a fresh
--- child session. The previous session is history and is not reused.
 handleSubagentAgain :: ApiDeps -> SessionId -> SessionId -> IO Response
 handleSubagentAgain deps parentSid childSid = do
   let paths = srPaths (adSessionRuntime deps)
@@ -5571,7 +4120,6 @@ handleSubagentAgain deps parentSid childSid = do
                 , "agent" .= srRunAgent row
                 ])
 
--- | The goal a child was given, read from its own @agent.json@.
 goalOfChild :: SealPaths -> SessionId -> SessionId -> IO (Maybe Text)
 goalOfChild paths parentSid childSid = do
   loc <- locateSession paths parentSid
@@ -5581,20 +4129,6 @@ goalOfChild paths parentSid childSid = do
       pure (mRec >>= arGoal)
     _ -> pure Nothing
 
--- | GET /api/sessions/:id/subagents — the sub-agents a session started, as the
--- panel lists them.
---
--- Read from disk (each child's @agent.json@), not from the in-memory registry:
--- the registry is empty after a restart, and a run that finished yesterday must
--- still be listed. The live registry is joined in only to give a STILL-RUNNING
--- child the state the registry knows and the disk record cannot (the record is
--- written at spawn and settled at the end, so between those it says
--- @running@ — which is right, but a crash that never settled the record would
--- otherwise read as running forever).
---
--- Answers 404 for a session with no @session.json@, matching every other
--- per-session read. An unknown-but-valid id is not a 404 here: the walk simply
--- finds no children, which is the honest answer.
 handleSessionSubagents :: ApiDeps -> SessionId -> IO Response
 handleSessionSubagents deps sid = do
   let paths = srPaths (adSessionRuntime deps)
@@ -5613,9 +4147,6 @@ handleSessionSubagents deps sid = do
         , "truncated" .= slTruncated listing
         ]))
 
--- | One row. @state@ is the projection the requirements' five words come from:
--- the disk record's state, refined by the live registry when the child is still
--- running.
 subagentRowJson :: Map.Map SessionId AgentStatus -> SubagentRow -> Value
 subagentRowJson liveStates r = object
   [ "agent" .= srRunAgent r
@@ -5632,8 +4163,6 @@ subagentRowJson liveStates r = object
   , "transcript" .= (if srRunTranscript r then ("available" :: Text) else "missing")
   ]
   where
-    -- Disk wins once it has settled: a settled record is history, and the
-    -- registry entry it may still have is a leftover of the same run.
     stateWord :: SubagentRow -> Text
     stateWord row = case (srRunEndedAt row, Map.lookup (srRunChild row) liveStates) of
       (Just _, _)        -> settledWord (srRunState row)
@@ -5658,12 +4187,6 @@ subagentRowJson liveStates r = object
 activityJson :: Activity -> Value
 activityJson a = object ["tool" .= aTool a, "line" .= aLine a]
 
--- | GET /api/sessions/:id/state. The turn, the streamed reply and the open
--- questions are read while the session's send lock is held, so together
--- they are the state right after stream event @seq@: a client that has
--- applied every event up to @seq@ and this snapshot is up to date. A turn
--- that is running while the session has an open question is
--- @waiting_for_answer@.
 handleSessionState :: ApiDeps -> SessionId -> IO Response
 handleSessionState deps sid = do
   let paths = srPaths (adSessionRuntime deps)
@@ -5711,18 +4234,6 @@ handleSessionState deps sid = do
         , "backgroundAgents" .= background
         ]))
 
--- | Map an 'AgentDef' to the frontend's 'AgentInfo' JSON shape. @isDefault@
--- is a UI convenience resolved by id against the configured
--- @default_agent@ id (threaded via 'adDefaultAgent'). The @name@ field
--- carries the agent's id (not the human-readable display name) so the
--- frontend can echo it back as @body.agent@ / PUT /agent and the backend
--- can re-validate it via 'mkAgentDefId'. The display name lives in the
--- def's frontmatter and isn't needed by the dropdown.
---
--- The full def (provider/model/system/tools/timestamps) is included so the
--- Agents CRUD UI can render + edit every field without a second round-trip.
--- The @tools@ field uses the same wire shape as 'AgentDef''s JSON instance:
--- @"all"@ or an array of opcode-name strings.
 agentInfoJson :: Maybe Text -> AgentDef -> Value
 agentInfoJson mDefaultId d = A.object
   [ "name" .= agentDefIdText (adId d)
@@ -5739,28 +4250,19 @@ agentInfoJson mDefaultId d = A.object
   , "session" .= adSession d
   ]
 
--- | Render an 'AllowList OpName' as a JSON value: @"all"@ for 'AllowAll', or
--- an array of opcode-name strings for 'AllowOnly'. Mirrors the instance in
--- "Seal.Agent.Def.Types" but inlined here to avoid an orphan instance.
 allowListToValue :: AllowList OpName -> Value
 allowListToValue AllowAll       = String "all"
 allowListToValue (AllowOnly xs) = A.toJSON (map unOpNameText (Set.toList xs))
   where unOpNameText (OpName t) = t
 
--- | Decode an 'AllowList OpName' from @"all"@, an array of opcode-name
--- strings, or @null@/missing (treated as 'AllowAll').
 allowListFromValue :: Value -> AllowList OpName
 allowListFromValue (String "all") = AllowAll
 allowListFromValue (A.Array xs)   = AllowOnly (Set.fromList [ OpName t | String t <- V.toList xs ])
 allowListFromValue _               = AllowAll
 
--- | Map a 'Skill' to the frontend's 'SkillInfo' JSON shape (snake_case keys
--- match the wire convention used elsewhere). The body is included in full
--- so the Skills CRUD UI can render + edit it without a second round-trip.
 skillInfoJson :: Skill -> Value
 skillInfoJson = withVersion . skillFieldsJson
 
--- | A skill's fields, without its version.
 skillFieldsJson :: Skill -> Value
 skillFieldsJson s = A.object
   [ "id" .= skillIdText (skId s)
@@ -5772,13 +4274,9 @@ skillFieldsJson s = A.object
   , "session" .= skSession s
   ]
 
--- | A 201 Created with a JSON body + CORS headers.
 jsonCreated :: Value -> Response
 jsonCreated v = responseLBS status201 [jsonHeader] (A.encode v)
 
--- | Map a 'KnownProvider' to the frontend's 'ProviderInfo' JSON shape:
--- @name@ + @configured@ (membership in the configured-provider set) plus the
--- operator's frequently-used @models@ for the new-tab model combobox.
 providerInfoJson
   :: RuntimeConfig -> Set.Set Text -> Maybe OllamaReadiness -> KnownProvider -> Value
 providerInfoJson cfg cfgSet mReadiness p =
@@ -5789,17 +4287,8 @@ providerInfoJson cfg cfgSet mReadiness p =
     ]
     <> readinessFields mReadiness (p == OllamaProvider) SnakeCaseKeys
 
--- | Which casing an endpoint's count key uses. Each endpoint keeps its own
--- existing convention (design "Wire format"): @\/api\/providers@ is lowercase
--- snake_case, @\/api\/providers\/all@ is camelCase 1:1, @\/api\/setup@ is
--- snake_case.
 data ReadinessKeyCasing = SnakeCaseKeys | CamelCaseKeys
 
--- | The two readiness fields, emitted for an **Ollama-kind** row only
--- (@isOllama@ is computed by the caller from the instance's kind). A
--- non-Ollama row, and a generic OpenAI-compatible instance, emits neither key
--- — absent, not null — so the frontend's absent-field fallback covers them
--- and no consumer has to distinguish "no readiness" from "readiness is null".
 readinessFields :: Maybe OllamaReadiness -> Bool -> ReadinessKeyCasing -> [Pair]
 readinessFields mReadiness isOllama casing = case mReadiness of
   Just st | isOllama ->
@@ -5812,24 +4301,17 @@ readinessFields mReadiness isOllama casing = case mReadiness of
     countKey SnakeCaseKeys = "readiness_models"
     countKey CamelCaseKeys = "readinessModels"
 
--- | A provider test that really called a provider tells the provider health
--- check how it went, as a finished turn does.
 providerTested :: ApiDeps -> Either FailureCause () -> IO ()
 providerTested deps result = for_ (adHealth deps) $ \h -> do
   now <- getCurrentTime
   for_ (either (`providerOutcomeOf` now) (const (Just (ProviderAnswered now))) result)
     (_healthDeps_providerTested h)
 
--- | Handle GET /api/providers/all — returns ALL known providers with full
--- status details for the ProvidersView CRUD page. Each provider object
--- includes name, isDefault, defaultModel, models, baseUrl, and authStatus.
 handleProvidersAll :: ApiDeps -> IO Response
 handleProvidersAll deps = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
   withReadableConfig cfgPath $ \cfg -> do
     mh <- readIORef (vrHandleRef (adVault deps))
-    -- Each row gets ITS OWN readiness: asking for one shared value would show
-    -- the built-in's badge on every instance (design §5.3).
     let readinessFor n = do
           r <- adOllamaReadiness deps n
           pure (if resolvedKind cfg n == Just OllamaProvider then Just r else Nothing)
@@ -5843,9 +4325,6 @@ handleProvidersAll deps = do
     listed <- lmRecall (sdListedModels (adSetup deps))
     pure (jsonLBS status200 (A.encode (map (withListed listed) (details <> custom))))
 
--- | Add what a provider last really listed (@listedModels@, in its order,
--- and @listedAt@) to its row. A provider never listed since the gateway
--- started gets neither key.
 withListed :: Map.Map Text Listed -> Value -> Value
 withListed listed = \case
   Object o
@@ -5855,9 +4334,6 @@ withListed listed = \case
           (KeyMap.insert "listedAt" (A.toJSON (_listed_at l)) o))
   v -> v
 
--- | Build the detailed JSON object for a single built-in provider, including
--- its auth status (derived from the vault + config), default-model, base-URL,
--- and whether it is the configured default provider.
 providerDetailJson
   :: RuntimeConfig -> Maybe VaultHandle -> Maybe OllamaReadiness
   -> KnownProvider -> IO Value
@@ -5866,16 +4342,11 @@ providerDetailJson cfg mh mReadiness kp =
   where
     lbl = providerLabel kp
 
--- | Build the detailed JSON object for a named instance. @typeId@ is the
--- instance's own KIND ('kindLabel'), never a hardcoded "openai-compatible".
 customProviderDetailJson
   :: RuntimeConfig -> Maybe VaultHandle -> Maybe OllamaReadiness -> Text -> IO Value
 customProviderDetailJson cfg mh mReadiness name =
   providerDetailJsonFor cfg mh mReadiness name (kindLabel cfg name)
 
--- | The shared detail object. @typeId@ is the implementation ("anthropic",
--- "ollama", "ollama-cloud", "openrouter", "openai", "openai-compatible");
--- @name@ is the instance name.
 providerDetailJsonFor
   :: RuntimeConfig -> Maybe VaultHandle -> Maybe OllamaReadiness
   -> Text -> Text -> IO Value
@@ -5885,10 +4356,6 @@ providerDetailJsonFor cfg mh mReadiness name typeId = do
       dModel = providerDefaultModel cfg name
       bUrl = providerBaseUrl cfg name
       models = providerModels cfg name
-      -- Whether the operator must SUPPLY these, not whether the form shows
-      -- them (D7: required and visible are different questions). A built-in
-      -- carries its own answer; an unresolved/unknown name is a custom
-      -- OpenAI-compatible instance, which requires both by definition.
       builtIn = parseProvider name
       requiresBaseUrl = maybe True providerRequiresBaseUrl builtIn
       requiresName = maybe True providerRequiresName builtIn
@@ -5903,24 +4370,14 @@ providerDetailJsonFor cfg mh mReadiness name typeId = do
     , "requiresBaseUrl" .= requiresBaseUrl
     , "requiresName" .= requiresName
     ]
-    -- Only an Ollama-kind row carries readiness (design §5.5); the gate is
-    -- the instance's KIND, not its name and not the typeId string.
     <> readinessFields mReadiness (resolvedKind cfg name == Just OllamaProvider) CamelCaseKeys
 
--- | Auth status for an instance name. Kind-aware and PROBE-FIRST (§4.3): an
--- Ollama instance probes the vault first — a stored key is "api-key" on ANY
--- host (the key IS sent), and only with no key does the host decide: a
--- non-cloud address is "keyless", a cloud one "none". An unresolvable kind
--- (a bad provider_type) is never a usable provider: "none".
 providerAuthStatusByName :: Maybe VaultHandle -> RuntimeConfig -> Text -> IO Text
 providerAuthStatusByName mh cfg name = case parseProvider name of
-  -- a built-in: its own rule, unchanged
   Just kp -> providerAuthStatus mh cfg kp
-  -- a named instance: ask its KIND
   Nothing -> case instanceKind cfg name of
     Left _ -> pure "none"
     Right OllamaProvider -> instanceAuthStatus mh cfg name
-    -- a generic instance reads ITS OWN name-derived key (Constraint 3)
     Right _ -> case mh of
       Nothing -> pure "none"
       Just vh -> probeVault vh (vaultKeyNameForName name)
@@ -5938,9 +4395,6 @@ providerAuthStatusByName mh cfg name = case parseProvider name of
             Left VaultLocked -> pure "vault-locked"
             Left _ -> pure (if isCloud then "none" else "keyless")
 
--- | Determine the auth status for a provider by probing the vault. For
--- Ollama, a keyless local base URL returns "keyless" without touching the
--- vault. For Anthropic, OAuth tokens take precedence over an API key.
 providerAuthStatus :: Maybe VaultHandle -> RuntimeConfig -> KnownProvider -> IO Text
 providerAuthStatus mh cfg kp = case kp of
   OllamaProvider -> do
@@ -5971,7 +4425,6 @@ providerAuthStatus mh cfg kp = case kp of
     Nothing   -> pure "none"
     Just vh   -> probeVault vh (vaultKeyName OpenAICompatibleProvider)
 
--- | Probe the vault for a single key and return the auth status string.
 probeVault :: VaultHandle -> Text -> IO Text
 probeVault vh key = do
   r <- vhGet vh key
@@ -5981,13 +4434,6 @@ probeVault vh key = do
     Left (VaultKeyNotFound _) -> "none"
     Left _                    -> "none"
 
--- | Handle POST /api/providers — add or update a provider. Stores the API
--- key in the vault (when present) and seeds config defaults
--- (default_provider if unset, per-provider default_model if unset). Built-in
--- providers keep their upsert semantics; a custom OpenAI-compatible instance
--- (sent with @type: "openai-compatible"@) must have a unique name. Returns 201 + the
--- provider detail on success, 400 on an unknown/invalid name, 409 on a
--- duplicate custom name, 500 on vault error.
 handleProviderCreate :: ApiDeps -> BL.ByteString -> IO Response
 handleProviderCreate deps body =
   case A.decode body :: Maybe A.Value of
@@ -6013,10 +4459,6 @@ handleProviderCreate deps body =
                     seedCfg :: RuntimeConfig -> RuntimeConfig
                     seedCfg cfg1 =
                       let cfg2 = cfg1 { rcDefaultProvider = rcDefaultProvider cfg1 <|> Just lbl }
-                          -- The Ollama shape does NOT seed default_model: the
-                          -- built-in default ("llama3.2") is a name the remote
-                          -- daemon almost certainly does not have, and the model
-                          -- is required at creation (Decisions taken 2).
                           cfg3 = upsertProvider lbl (\p -> if isOllamaInstance || isJust (pcDefaultModel p)
                                                               then p
                                                               else p { pcDefaultModel = Just (let ModelId t = defModel in t) }) cfg2
@@ -6029,10 +4471,6 @@ handleProviderCreate deps body =
                           cfg6 = case mModels of
                             Just ms -> upsertProvider lbl (\p -> p { pcModels = Just (normalizeModels ms) }) cfg5
                             _ -> cfg5
-                          -- the kind is written ONLY for the Ollama shape: a
-                          -- built-in's name fixes its kind, and a generic
-                          -- instance keeps the absent-means-openai-compatible
-                          -- default (no config migration, Constraint 7).
                           cfg7 = if isOllamaInstance
                                    then upsertProvider lbl (\p -> p { pcProviderType = Just "ollama" }) cfg6
                                    else cfg6
@@ -6048,13 +4486,9 @@ handleProviderCreate deps body =
                     detail <- providerDetailJsonFor cfg mh (Just readiness) lbl typeId
                     pure (jsonLBS status201 (A.encode detail))
 
--- | Trim and drop blank entries from the operator's frequent-model list.
 normalizeModels :: [Text] -> [Text]
 normalizeModels = filter (not . T.null) . map T.strip
 
--- | Resolve a POST target. Built-ins keep their own name/key; a custom
--- instance requires @type: "openai-compatible"@, a valid name, and a name not already in
--- the config.
 resolveCreateTarget
   :: RuntimeConfig -> Text -> Maybe Text -> Maybe Text
   -> Either (Status, Text) (Text, Text, Text, ModelId)
@@ -6075,28 +4509,20 @@ resolveCreateTarget cfg name mType mBaseUrl = case parseProvider name of
           | maybe True (T.null . T.strip) mBaseUrl ->
               Left (status400, "base_url is required for an OpenAI-compatible provider")
           | mType == Just "ollama" ->
-              -- an Ollama instance: its own section, its own vault key, and
-              -- the Ollama default model (a hand-edited section may omit one)
               Right ( name, "ollama", vaultKeyNameForName name
                     , defaultModelFor OllamaProvider )
           | otherwise ->
               Right ( name, "openai-compatible", vaultKeyNameForName name
                     , defaultModelFor OpenAICompatibleProvider )
 
--- | Resolve an existing provider name (built-in or custom) to its config key,
--- implementation type, and vault key. 'Nothing' for an unknown name.
 resolveExistingTarget :: RuntimeConfig -> Text -> Maybe (Text, Text, Text)
 resolveExistingTarget cfg name = case parseProvider name of
   Just kp -> Just (providerLabel kp, providerLabel kp, vaultKeyName kp)
   Nothing
     | name `elem` customProviderNames cfg ->
-        -- the instance's OWN kind, never the literal "openai-compatible":
-        -- the PUT reply and the frontend's list.put both consume this typeId
         Just (name, kindLabel cfg name, vaultKeyNameForName name)
     | otherwise -> Nothing
 
--- | Store a non-empty API key in the vault. An absent/empty key is a no-op.
--- 'Left' the error reply when the key could not be stored.
 storeProviderKey :: ApiDeps -> Text -> Maybe Text -> IO (Either Response ())
 storeProviderKey deps vKey mApiKey = case mApiKey of
   Just key | not (T.null key) -> do
@@ -6110,10 +4536,6 @@ storeProviderKey deps vKey mApiKey = case mApiKey of
           Right _ -> Right ()
   _ -> pure (Right ())
 
--- | The reply when a key can't be saved because no vault is open: the
--- @vault_not_open@ code, and whether the vault file exists (@locked@:
--- reopening it helps) or not (@missing@: it has to be made first). The
--- message is the one this reply always had.
 vaultNotOpenJson :: ApiDeps -> IO Response
 vaultNotOpenJson deps = do
   sec <- readSecurityConfigOr deps
@@ -6125,11 +4547,6 @@ vaultNotOpenJson deps = do
     , "state" .= (if exists then "locked" else "missing" :: Text)
     ]
 
--- | Handle PUT /api/providers/:name — update a provider's config. If
--- @api_key@ is present and non-empty, rotates the vault key. If
--- @base_url@ or @default_model@ are present, updates the config. Does NOT
--- change @default_provider@. Returns 200 + the provider detail, 400 on
--- unknown provider.
 handleProviderUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleProviderUpdate deps name body = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
@@ -6150,9 +4567,6 @@ handleProviderUpdate deps name body = do
                 updateCfg cfg =
                   let cfg1 = case mBaseUrl of
                         Just u | not (T.null u) -> upsertProvider lbl (\p -> p { pcBaseUrl = Just u }) cfg
-                        -- An empty address clears a built-in's own address, so
-                        -- it goes back to its default. A custom provider has
-                        -- no default, so it keeps the one it has.
                         Just _ | isJust (parseProvider name) -> upsertProvider lbl (\p -> p { pcBaseUrl = Nothing }) cfg
                         _ -> cfg
                       cfg2 = case mDefaultModel of
@@ -6173,14 +4587,6 @@ handleProviderUpdate deps name body = do
                 detail <- providerDetailJsonFor cfg mh (Just readiness) lbl typeId
                 pure (jsonOk detail)
 
--- | Handle DELETE /api/providers/:name — remove all vault credentials for
--- the provider (its API key, and for Anthropic also the OAuth sign-in) and clear
--- @default_provider@ / @default_model@ if set to this provider. A custom
--- OpenAI-compatible instance also has its config section removed, and so does
--- Ollama (which resets its address and models to the defaults). Returns 204
--- (idempotent — missing keys are not an error). 500 when the vault is not
--- configured or locked, or a key can't be removed; the configuration is then
--- left unchanged.
 handleProviderDelete :: ApiDeps -> Text -> IO Response
 handleProviderDelete deps name = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
@@ -6191,12 +4597,8 @@ handleProviderDelete deps name = do
       case mh of
         Nothing -> pure (errJson status500 "vault not configured \x2014 run /vault setup")
         Just vh -> do
-          -- The OAuth sign-in belongs to Anthropic alone.
           let keys = vKey : [ anthropicOAuthKey | parseProvider name == Just AnthropicProvider ]
           removed <- removeVaultKeys vh keys
-          -- A custom instance goes with its section. Ollama is always there
-          -- and needs no key, so removing it resets its saved address and
-          -- models to the defaults.
           let isCustom = isNothing (parseProvider name)
               resetsSection = isCustom || parseProvider name == Just OllamaProvider
               removeSection c = if resetsSection then deleteProvider lbl c else c
@@ -6215,24 +4617,17 @@ handleProviderDelete deps name = do
                 Right () -> pure noContent
             else pure noContent
 
--- | Handle GET /api/settings/attachments: the limits in effect, the
--- defaults and the bounds ('attachmentSettingsJson').
 handleAttachmentSettingsGet :: ApiDeps -> IO Response
 handleAttachmentSettingsGet deps =
   withReadableConfig (srConfigPath (adSessionRuntime deps)) $ \cfg ->
     pure (jsonOk (attachmentSettingsJson cfg))
 
--- | Handle PUT /api/settings/attachments: change any of the limits (or
--- @null@ to go back to the default). 400 when a value is out of range or
--- not a whole number, or a key is unknown; nothing is written then.
 handleAttachmentSettingsPut :: ApiDeps -> BL.ByteString -> IO Response
 handleAttachmentSettingsPut deps body = case A.decode body of
   Nothing -> pure (errJson status400 "invalid JSON body")
   Just v -> withReadableConfig cfgPath $ \cfg0 -> case applyAttachmentSettings v cfg0 of
     Left e -> pure (errJson status400 e)
     Right _ -> do
-      -- Re-apply inside the write, so a concurrent change to another
-      -- setting is kept.
       eRes <- updateRuntimeConfig cfgPath (\c -> fromRight c (applyAttachmentSettings v c))
       case eRes of
         Left e -> pure (errJson status500 e)
@@ -6240,27 +4635,17 @@ handleAttachmentSettingsPut deps body = case A.decode body of
   where
     cfgPath = srConfigPath (adSessionRuntime deps)
 
--- | Handle GET /api/settings/context: the threshold in effect, its default
--- and its bounds ('contextSettingsJson').
 handleContextSettingsGet :: ApiDeps -> IO Response
 handleContextSettingsGet deps =
   withReadableConfig (srConfigPath (adSessionRuntime deps)) $ \cfg ->
     pure (jsonOk (contextSettingsJson cfg))
 
--- | Handle PUT /api/settings/context: set the threshold, or @null@ to go
--- back to the default. 400 when the value is out of range or not a whole
--- number, or the key is unknown; nothing is written then.
---
--- The response is the full settings JSON, because the page's @save@ shows
--- what the gateway answered rather than what it sent.
 handleContextSettingsPut :: ApiDeps -> BL.ByteString -> IO Response
 handleContextSettingsPut deps body = case A.decode body of
   Nothing -> pure (errJson status400 "invalid JSON body")
   Just v -> withReadableConfig cfgPath $ \cfg0 -> case applyContextSettings v cfg0 of
     Left e -> pure (errJson status400 e)
     Right _ -> do
-      -- Re-apply inside the write, so a concurrent change to another section
-      -- (providers, channels, attachments) is kept.
       eRes <- updateRuntimeConfig cfgPath (\c -> fromRight c (applyContextSettings v c))
       case eRes of
         Left e -> pure (errJson status500 e)
@@ -6268,10 +4653,6 @@ handleContextSettingsPut deps body = case A.decode body of
   where
     cfgPath = srConfigPath (adSessionRuntime deps)
 
--- | Load the settings file and run the handler with it. When the file
--- exists but can't be read, answer 503 before anything else happens: acting
--- on the built-in defaults instead would change keys or show "nothing set
--- up" based on settings that aren't the real ones.
 withReadableConfig :: FilePath -> (RuntimeConfig -> IO Response) -> IO Response
 withReadableConfig cfgPath handler = do
   eCfg <- loadRuntimeConfig cfgPath
@@ -6279,8 +4660,6 @@ withReadableConfig cfgPath handler = do
     Left _    -> pure (errJsonCode status503 ErrSettingsUnreadable "Seal can't read its settings file, so nothing was shown or changed. Fix the file, then try again.")
     Right cfg -> handler cfg
 
--- | Delete each key from the vault, stopping at the first failure. A key
--- that isn't there counts as removed. 'Left' the first failed delete's error.
 removeVaultKeys :: VaultHandle -> [Text] -> IO (Either VaultError ())
 removeVaultKeys _ [] = pure (Right ())
 removeVaultKeys vh (k : ks) = do
@@ -6290,11 +4669,6 @@ removeVaultKeys vh (k : ks) = do
     Left (VaultKeyNotFound _) -> removeVaultKeys vh ks
     Left e                    -> pure (Left e)
 
--- | Handle GET /api/providers/:name/icon — proxy the provider's favicon.
--- Looks up the provider's base URL from config, derives the root page URL,
--- fetches the HTML, extracts the @<link rel="icon">@ href, fetches the icon
--- image bytes, and returns them with the correct Content-Type. Returns 404
--- when no icon is found or the HTTP manager / cache is not available.
 handleProviderIcon :: ApiDeps -> Text -> IO Response
 handleProviderIcon deps name = do
   case (adHttpManager deps, adIconCache deps) of
@@ -6304,7 +4678,6 @@ handleProviderIcon deps name = do
       handleProviderIconWith cache deps name
     (Just _mgr, Just cache) -> handleProviderIconWith cache deps name
 
--- | The shared icon-resolution path, given a cache + the deps.
 handleProviderIconWith :: IconCache -> ApiDeps -> Text -> IO Response
 handleProviderIconWith cache deps name = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
@@ -6326,10 +4699,6 @@ handleProviderIconWith cache deps name = do
               ] (BL.fromStrict bytes))
 
 
--- ---------------------------------------------------------------------------
--- Channel CRUD handlers (design §3.7)
--- ---------------------------------------------------------------------------
-
 -- | Handle GET /api/channels — returns all configured chat channels
 -- (multi-instance Signal/Telegram) as a JSON array of camelCase detail
 -- objects. Legacy @[signal]@\/@[telegram]@ sections are migrated into the
@@ -6343,11 +4712,6 @@ handleChannelsList deps = do
     details <- mapM (channelDetailJson mh) (Map.toList (rcChannels cfg))
     pure (jsonLBS status200 (A.encode details))
 
--- | Build the camelCase detail JSON for one channel. Wire keys match the
--- frontend's @ChannelDetail@ TS type 1:1 (no mapping function): @id@,
--- @kind@, @label@, @account@, @textChunkLimit@, @allowFrom@, @authStatus@.
--- The token is never included. @authStatus@ is @configured@,
--- @missing-credential@, or @vault-locked@ (probes vault for Telegram).
 channelDetailJson :: Maybe VaultHandle -> (ChannelId, ChannelConfig) -> IO Value
 channelDetailJson mh (cid, cc) = do
   authStatus <- channelAuthStatus mh cid cc
@@ -6361,28 +4725,14 @@ channelDetailJson mh (cid, cc) = do
     , "authStatus" .= authStatus
     ]
 
--- | Encode an 'AllowList' as the @allowFrom@ wire field: 'AllowAll' → JSON
--- null (the frontend treats null as "allow everyone"); 'AllowOnly' → a JSON
--- array of strings.
 allowFromJson :: AllowList Text -> Value
 allowFromJson AllowAll       = Null
 allowFromJson (AllowOnly xs) = A.toJSON (Set.toList xs)
 
--- | Determine the @authStatus@ for a channel by probing the vault (Telegram)
--- or checking the account field (Signal).
--- * Signal: @configured@ if 'ccAccount' is set (non-empty), else
---   @missing-credential@. No vault involvement.
--- * Telegram: the vault token takes precedence; if the vault is locked →
---   @vault-locked@; if the vault key is absent, fall back to 'ccToken'
---   (the config-level migration token) → @configured@ if present, else
---   @missing-credential@.
 channelAuthStatus :: Maybe VaultHandle -> ChannelId -> ChannelConfig -> IO Text
 channelAuthStatus mh cid cc = case ccKind cc of
   Signal -> pure (credStatus (ccAccount cc))
   Telegram -> case mh of
-    -- No handle = vault unconfigured/locked (the test harness models a
-    -- locked vault as a 'Nothing' handle). Fail closed: can't probe →
-    -- @vault-locked@ (a token may exist but is unreachable).
     Nothing -> pure "vault-locked"
     Just vh -> do
       r <- vhGet vh (telegramVaultKeyFor cid)
@@ -6397,12 +4747,6 @@ channelAuthStatus mh cid cc = case ccKind cc of
     credStatus (Just t) | not (T.null t) = "configured"
     credStatus _ = "missing-credential"
 
--- | Handle POST /api/channels — create a new channel. Input wire keys are
--- snake_case (matching @ChannelInput@ 1:1): @id@, @kind@, @label?@,
--- @account?@, @token?@, @text_chunk_limit?@, @allow_from?@. Validates @id@
--- via 'mkChannelId' (400 on failure), @kind@ via 'restrictChannelKind'
--- (400 on non-signal/telegram), and duplicate id (409). Telegram tokens
--- are stored in the vault (never in config). Returns 201 + the detail.
 handleChannelCreate :: ApiDeps -> BL.ByteString -> IO Response
 handleChannelCreate deps body =
   case A.decode body :: Maybe A.Value of
@@ -6427,11 +4771,9 @@ handleChannelCreate deps body =
                       allowFrom = case mAllowFrom of
                         Just xs -> AllowOnly (Set.fromList xs)
                         Nothing -> AllowAll
-                  -- duplicate check (after migration so legacy ids conflict)
                   withReadableConfig cfgPath $ \cfg0 -> if Map.member cid (rcChannels cfg0)
                     then pure (errJson status409 ("channel already exists: " <> channelIdText cid))
                     else do
-                      -- store token in vault (Telegram only)
                       vaultResult <- case (kind, mToken) of
                         (Telegram, Just tok) | not (T.null tok) -> do
                           mh <- readIORef (vrHandleRef (adVault deps))
@@ -6468,11 +4810,6 @@ handleChannelCreate deps body =
                                   pure (jsonLBS status201 (A.encode detail))
                                 Nothing -> pure (errJson status500 "channel not found after create")
 
--- | Handle PUT /api/channels/:id — update an existing channel's fields.
--- Input wire keys are snake_case (all optional): @label?@, @account?@,
--- @token?@, @text_chunk_limit?@, @allow_from?@. @kind@ is immutable (a
--- @kind@ in the body is silently ignored). 404 for an unknown id. For
--- Telegram, a present @token@ rotates the vault key. Returns 200 + detail.
 handleChannelUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleChannelUpdate deps cidTxt body =
   case mkChannelId cidTxt of
@@ -6491,7 +4828,6 @@ handleChannelUpdate deps cidTxt body =
                 mToken = parseMaybe (withObject "channel" (.: "token")) v
                 mChunkLimit = parseMaybe (withObject "channel" (.: "text_chunk_limit")) v
                 mAllowFrom = parseMaybe (withObject "channel" (.: "allow_from")) v
-            -- rotate vault key if token present (Telegram only)
             vaultResult <- case (ccKind cc, mToken) of
               (Telegram, Just tok) | not (T.null tok) -> do
                 mh <- readIORef (vrHandleRef (adVault deps))
@@ -6528,12 +4864,6 @@ handleChannelUpdate deps cidTxt body =
                         pure (jsonOk detail)
                       Nothing -> pure (errJson status500 "channel not found after update")
 
--- | Handle DELETE /api/channels/:id — remove a channel. Idempotent (204
--- whether or not the id existed). Deletes the Telegram vault key. When the
--- deleted id is a legacy default (@signal@ / @telegram@), nullifies the
--- corresponding legacy field (@rcSignal@ / @rcTelegram@) in the same
--- transaction so the legacy section no longer re-synthesizes on the next
--- load (design §3.3 deletion-respawn prevention).
 handleChannelDelete :: ApiDeps -> Text -> IO Response
 handleChannelDelete deps cidTxt =
   case mkChannelId cidTxt of
@@ -6544,22 +4874,17 @@ handleChannelDelete deps cidTxt =
         let mExisting = Map.lookup cid (rcChannels cfg0)
             isLegacySignal = channelIdText cid == "signal"
             isLegacyTelegram = channelIdText cid == "telegram"
-        -- delete the Telegram vault key (idempotent — missing key is fine)
         forM_ mExisting $ \c -> case ccKind c of
           Telegram -> do
             mh <- readIORef (vrHandleRef (adVault deps))
             forM_ mh $ \vh -> void (vhDelete vh (telegramVaultKeyFor cid))
           _ -> pure ()
-        -- Skip the write entirely when there is nothing to persist (the
-        -- channel is absent AND no legacy field needs nullifying). This keeps
-        -- DELETE idempotent without requiring the config dir to pre-exist.
         let needsWrite = isJust mExisting
               || (isLegacySignal && isJust (rcSignal cfg0))
               || (isLegacyTelegram && isJust (rcTelegram cfg0))
         if not needsWrite
           then pure noContent
           else do
-            -- remove the channel + nullify the matching legacy field
             let updateCfg c0 =
                   let c1 = deleteChannel cid c0
                       c2 = if isLegacySignal
@@ -6574,9 +4899,6 @@ handleChannelDelete deps cidTxt =
               Left e  -> pure (errJson status500 e)
               Right _ -> pure noContent
 
--- | Handle GET /api/providers/default — returns the configured
--- @default_provider@ from config.toml as @{"provider": "anthropic"}@ or
--- @{"provider": null}@ when no default is set.
 handleProviderDefaultGet :: ApiDeps -> IO Response
 handleProviderDefaultGet deps = do
   let cfgPath = srConfigPath (adSessionRuntime deps)
@@ -6586,9 +4908,6 @@ handleProviderDefaultGet deps = do
         Left _    -> Nothing
   pure (jsonOk (object ["provider" .= def]))
 
--- | Handle PUT /api/providers/default — sets or clears the default
--- provider. Body: @{"provider": "anthropic"}@ or @{"provider": null}@.
--- 400 on unknown provider name. 200 on success.
 handleProviderDefaultPut :: ApiDeps -> BL.ByteString -> IO Response
 handleProviderDefaultPut deps body =
   case A.decode body :: Maybe A.Value of
@@ -6600,7 +4919,6 @@ handleProviderDefaultPut deps body =
         eCfg0 <- loadRuntimeConfig cfgPath
         let cfg0 = fromRight defaultRuntimeConfig eCfg0
             customs = customProviderNames cfg0
-            -- Validate non-null/non-empty provider names; null/empty clears.
             mValid = case mProv of
               Nothing -> Just Nothing
               Just p | T.null p  -> Just Nothing
@@ -6614,17 +4932,12 @@ handleProviderDefaultPut deps body =
               Left e  -> pure (errJson status500 e)
               Right _ -> pure (jsonOk (object ["provider" .= validProv]))
 
--- | T11: the STATIC model list for a provider. The real @/v1/models@
--- upstream call needs vault credentials + a live HTTP request and is out of
--- scope. Unknown providers -> @[]@. Each model's @contextWindow@ comes from
--- 'Seal.Providers.ContextWindow'.
 providerModelsJson :: Text -> [Value]
 providerModelsJson pTxt =
   case parseProvider pTxt of
     Nothing -> []
     Just p  -> map (modelEntryJson p) (staticModelsFor p)
 
--- | The static model id list for a provider (T11 best-known table).
 staticModelsFor :: KnownProvider -> [Text]
 staticModelsFor AnthropicProvider =
   [ "claude-sonnet-4-20250514"
@@ -6633,107 +4946,69 @@ staticModelsFor AnthropicProvider =
   ]
 staticModelsFor OllamaProvider = ["llama3.2", "llama3.1"]
 staticModelsFor OpenRouterProvider = ["deepseek/deepseek-v4.1-flash-1017"]
--- | Both ids are sized by 'Seal.Providers.ContextWindow' ("gpt-4o-" prefix and
--- "gpt-4-turbo"). Bare @gpt-4o@ is deliberately absent: the table's clause has
--- a trailing dash, so it would score 0 and render no percentage.
 staticModelsFor OpenAIProvider = ["gpt-4o-mini", "gpt-4-turbo"]
--- | Empty for the same reason the generic type's is: Ollama Cloud's live
--- catalogue is the operator's own, and 'listModels' already fetches it.
 staticModelsFor OllamaCloudProvider = []
--- | Empty on purpose: a generic endpoint owns its catalogue, and inventing
--- model ids here would be a guess the UI would present as fact.
 staticModelsFor OpenAICompatibleProvider = []
 
--- | One model entry: @{name, contextWindow}@.
 modelEntryJson :: KnownProvider -> Text -> Value
 modelEntryJson _p mName = object
   [ "name" .= mName
   , "contextWindow" .= modelContextWindow mName
   ]
 
--- | A 200 OK with a JSON body + CORS headers.
 jsonOk :: Value -> Response
 jsonOk v = jsonLBS status200 (A.encode v)
 
--- | A response with a raw JSON bytestring + CORS headers.
 jsonLBS :: Status -> BL.ByteString -> Response
 jsonLBS st = responseLBS st [jsonHeader]
 
--- | A JSON response with @Cache-Control: no-store@ so the browser never
--- serves a stale cached copy. Used for endpoints whose response changes
--- when the underlying config file is mutated (e.g. GET /api/machines).
 jsonNoStore :: Status -> BL.ByteString -> Response
 jsonNoStore st = responseLBS st [jsonHeader, noStoreHeader]
 
--- | The @Cache-Control: no-store@ header.
 noStoreHeader :: Header
 noStoreHeader = (mkHN "Cache-Control", "no-store")
 
--- | A 204 No Content (no body).
 noContent :: Response
 noContent = responseLBS status204 [] ""
 
--- | A JSON error response with a status code: the message as @error@ and
--- the status's stable @code@.
 errJson :: Status -> Text -> Response
 errJson st msg = responseLBS st [jsonHeader]
   (A.encode (apiErrorJson (codeForStatus st) msg))
 
--- | The version of a stored item: a hash of its JSON, so any change to the
--- item gives a new one. Nothing extra is saved.
 itemVersion :: Value -> Text
 itemVersion = TE.decodeUtf8 . sha256Hash . BL.toStrict . A.encode
 
--- | The item's JSON with its @version@ added.
 withVersion :: Value -> Value
 withVersion v@(A.Object o) = A.Object (KeyMap.insert "version" (A.String (itemVersion v)) o)
 withVersion v = v
 
--- | Whether a save body names an @if_version@ that the stored item (its JSON
--- without the version; for a schedule, its edited parts) no longer has. A
--- body without one is never stale.
 staleFor :: Value -> Value -> Bool
 staleFor stored = \case
   A.Object o | Just (A.String iv) <- KeyMap.lookup "if_version" o -> iv /= itemVersion stored
   _ -> False
 
--- | The 409 for a stale save, with the item as it is stored now.
 staleVersionJson :: Value -> Response
 staleVersionJson current = responseLBS status409 [jsonHeader]
   (A.encode (apiErrorJsonWith ErrStaleVersion "This was changed since it was read. Nothing was saved." current))
 
--- | An error reply with a specific code instead of the one its status gives.
 errJsonCode :: Status -> ApiErrorCode -> Text -> Response
 errJsonCode st code msg = responseLBS st [jsonHeader] (A.encode (apiErrorJson code msg))
 
--- | A failed vault operation as a 500. A locked vault gets the
--- @vault_locked@ code; the message stays the error's own text.
 vaultErrJson :: VaultError -> Response
 vaultErrJson e = vaultErrJsonWith e (T.pack (show e))
 
--- | 'vaultErrJson' with a message of the caller's own.
 vaultErrJsonWith :: VaultError -> Text -> Response
 vaultErrJsonWith e = case e of
   VaultLocked -> errJsonCode status500 ErrVaultLocked
   _ -> errJson status500
 
--- | The reply when no vault handle is open, worded as before.
 vaultLockedJson :: Response
 vaultLockedJson = errJsonCode status500 ErrVaultLocked "vault locked — run /vault unlock"
 
-----------------------------------------------------------------------------
--- Deploy-key generation endpoints (W5)
-----------------------------------------------------------------------------
-
--- | The JSON shape returned by GET /api/repos/:id/deploy-key and POST
--- /api/repos/:id/deploy-key/generate: @{public_key, setup_instructions}@.
 deployKeyInfoJson :: Text -> Text -> Value
 deployKeyInfoJson pubKey instructions =
   object [ "public_key" .= pubKey, "setup_instructions" .= instructions ]
 
--- | Host-aware setup instructions for a deploy key. GitHub repos get the
--- GitHub-specific template; others get a generic fallback interpolating
--- the URL + host.
 deployKeyInstructions :: Text -> Text
 deployKeyInstructions url =
   case parseRepoHost url of
@@ -6744,9 +5019,6 @@ deployKeyInstructions url =
     Left _ ->
       "Add the public key above to your repo's deploy-key settings."
 
--- | Handle GET /api/repos/:id/deploy-key. Returns 200 + the deploy-key
--- public key + host-aware setup instructions. 404 if the repo is absent or
--- not a deploy-key repo (srDeployKeyPublic is Nothing). 400 on a malformed id.
 handleRepoDeployKey :: ApiDeps -> Text -> IO Response
 handleRepoDeployKey deps ridTxt =
   case mkRepoId ridTxt of
@@ -6761,13 +5033,6 @@ handleRepoDeployKey deps ridTxt =
             Nothing -> pure (errJson status404 "repo has no deploy key (not a deploy-key repo, or key not generated)")
             Just pk -> pure (jsonOk (deployKeyInfoJson pk (deployKeyInstructions (srUrl r))))
 
--- | Handle POST /api/repos/:id/deploy-key/generate. Rotation: generate a
--- new random 32-byte passphrase (base64) → vhPut under the SAME vault key
--- name → ssh-keygen overwrites the encrypted keyfile → read the .pub →
--- upsert the SourceRepo with the new srDeployKeyPublic. Returns 200 + the
--- new public key + instructions. 404 if the repo is absent or not a
--- deploy-key repo. 400 on a malformed id. 500 if the vault is locked or
--- ssh-keygen fails.
 handleRepoDeployKeyGenerate :: ApiDeps -> Text -> IO Response
 handleRepoDeployKeyGenerate deps ridTxt =
   case mkRepoId ridTxt of
@@ -6780,19 +5045,16 @@ handleRepoDeployKeyGenerate deps ridTxt =
           Nothing -> pure (errJson status404 "repo not found")
           Just r  -> case srCredential r of
             CredDeployKey _ -> do
-              -- Resolve the vault handle.
               mh <- readIORef (vrHandleRef (adVault deps))
               case mh of
                 Nothing -> pure vaultLockedJson
                 Just vh -> do
-                  -- Generate a new passphrase + overwrite the keyfile.
                   let keyfilePath = T.unpack (fromMaybe (T.pack (repoKeysDir (adPaths deps) </> T.unpack (repoIdText rid))) (srKeyfilePath r))
                       vaultKey = cVaultKey (srCredential r)
                   eGen <- generateDeployKey vh vaultKey keyfilePath (repoIdText rid)
                   case eGen of
                     Left err -> pure (errJson status500 err)
                     Right newPub -> do
-                      -- Upsert the repo with the new public key.
                       let r' = r { srDeployKeyPublic = Just newPub
                                  , srKeyfilePath = Just (T.pack keyfilePath) }
                       eRes <- rrhMutate (adRepoRegistry deps) (upsertRepo r')
@@ -6803,10 +5065,6 @@ handleRepoDeployKeyGenerate deps ridTxt =
                           broadcastReposChanged (adBroker deps)
                           pure (jsonOk (deployKeyInfoJson newPub (deployKeyInstructions (srUrl r))))
             _ -> pure (errJson status404 "repo is not a deploy-key repo")
-
-----------------------------------------------------------------------------
--- /api/secrets — vault secrets CRUD
-----------------------------------------------------------------------------
 
 -- | Handle GET /api/secrets — list all vault key names. Values are NEVER
 -- returned. Returns 200 + a JSON array of key-name strings. 500 when the
@@ -6822,9 +5080,6 @@ handleSecretList deps = do
         Left e   -> pure (vaultErrJson e)
         Right ks -> pure (jsonLBS status200 (A.encode ks))
 
--- | Handle POST /api/secrets — store a secret (upsert). Body: {name,
--- value}. Returns 201 + {"name": ...} (the value is never echoed). 400 on
--- a missing/empty name or value. 500 when the vault is unconfigured/locked.
 handleSecretPut :: ApiDeps -> BL.ByteString -> IO Response
 handleSecretPut deps body =
   case A.decode body :: Maybe A.Value of
@@ -6845,9 +5100,6 @@ handleSecretPut deps body =
                 Left e  -> pure (vaultErrJson e)
                 Right _ -> pure (jsonLBS status201 (A.encode (object ["name" .= name])))
 
--- | Handle PUT /api/secrets/:name — update a secret (upsert). Body:
--- {value}. The name is taken from the path. Returns 200 + {"name": ...}.
--- 400 on a missing/empty value. 500 when the vault is unconfigured/locked.
 handleSecretUpdate :: ApiDeps -> Text -> BL.ByteString -> IO Response
 handleSecretUpdate deps name body =
   case A.decode body :: Maybe A.Value of
@@ -6865,8 +5117,6 @@ handleSecretUpdate deps name body =
               Left e  -> pure (vaultErrJson e)
               Right _ -> pure (jsonOk (object ["name" .= name]))
 
--- | Handle DELETE /api/secrets/:name — remove a secret. Idempotent: 204
--- whether or not the key existed. 500 when the vault is unconfigured/locked.
 handleSecretDelete :: ApiDeps -> Text -> IO Response
 handleSecretDelete deps name = do
   mh <- readIORef (vrHandleRef (adVault deps))
@@ -6879,31 +5129,9 @@ handleSecretDelete deps name = do
         Left e                    -> pure (vaultErrJson e)
         Right _                   -> pure noContent
 
--- ---------------------------------------------------------------------------
--- Machine keys (B15)
--- ---------------------------------------------------------------------------
-
--- | Classify an existing key file without ever reading its contents into a
--- place a human can see.
---
--- The probe is @ssh-keygen -y -P '' -f <path>@, the only reliable classifier
--- available: exit 0 means the key parses and needs no passphrase; exit 255 with
--- "incorrect passphrase" means it parses but is encrypted; anything else means
--- it is not a usable key.
---
--- __The mode is set first, deliberately.__ A key at 0644 makes @ssh-keygen@
--- print "UNPROTECTED PRIVATE KEY FILE" and exit non-zero, which is
--- indistinguishable from a parse failure — the permissions error would
--- masquerade as "not a key". Verified on OpenSSH 10.2p1.
---
--- Note this function is about /usability/, not trust: setting the mode is a
--- repair of something the operator already asked us to use.
 data KeyKind = KeyUnencrypted | KeyEncrypted
   deriving stock (Eq, Show)
 
--- | Why a key could not be settled. 'NeedsPassphrase' is the one case the
--- client must react to by asking the human something, so it is distinguished
--- rather than being folded into the message text.
 data KeyRefusal = NeedsPassphrase Text | KeyRefused Text
   deriving stock (Eq, Show)
 
@@ -6917,8 +5145,6 @@ keyRefusalCode = \case
   NeedsPassphrase _ -> ErrKeyPassphraseRequired
   KeyRefused _      -> ErrBadRequest
 
--- | The HTTP reply for a key that could not be settled. 400 either way; the
--- code is what tells the client whether to ask the human for a passphrase.
 keyRefusalResponse :: KeyRefusal -> IO Response
 keyRefusalResponse kr = pure (jsonLBS status400 (A.encode
   (apiErrorJson (keyRefusalCode kr) (keyRefusalMessage kr))))
@@ -6929,8 +5155,6 @@ classifyKeyFile path = do
   if not isFile
     then pure (Left "not found")
     else do
-      -- Best effort: if the mode cannot be set the probe below reports the
-      -- truth and we relay it. Not fatal on its own.
       _ <- try @IOException (setFileMode path 0o600)
       (ec, _out, err) <- readCreateProcessWithExitCode
         (proc "ssh-keygen" ["-y", "-P", "", "-f", path]) ""
@@ -6940,12 +5164,6 @@ classifyKeyFile path = do
           | "incorrect passphrase" `T.isInfixOf` T.pack err -> Right KeyEncrypted
           | otherwise -> Left "not a usable SSH private key"
 
--- | Read a passphrase from an existing vault secret, named by the human.
---
--- The request carries only the secret's NAME — never its value — so the value
--- is read here, on the server, exactly as a repository's credential names a
--- vault key. A missing secret is refused at the field rather than being turned
--- into a bare "needs passphrase": the human chose it, so it should be there.
 readPassphraseSecret :: ApiDeps -> Text -> IO (Either KeyRefusal Text)
 readPassphraseSecret deps secret = do
   mh <- readIORef (vrHandleRef (adVault deps))
@@ -6963,39 +5181,16 @@ readPassphraseSecret deps secret = do
                then Left (KeyRefused ("the secret \"" <> secret <> "\" is empty"))
                else Right pass
 
--- | Resolve the @key@ field of a machine being created or updated.
---
--- This is the save-time half of 'resolveKey': it performs the IO the pure
--- resolver cannot, and it is the ONLY place a keypair is generated. It runs
--- under the machines write lock, while a human is demonstrably present.
---
--- Rules, matching the requirements table:
---
---   * Field absent ('Nothing')          → no key. Today's behaviour.
---   * Field blank (@Just ""@)            → generate.
---   * Field names a missing path         → generate (per the requirements; the
---     PR body flags this as the one rule I would reconsider, because it is
---     indistinguishable from a typo).
---   * Field names an existing key        → classify. Unencrypted: use directly.
---     Encrypted: store the supplied passphrase — or the value of the stored
---     secret the human named — in the vault.
---   * Field names a non-key file         → refuse with the path, at the field.
---
--- __Vault closed is a refusal, never a downgrade.__ Generating requires storing a
--- passphrase. If the vault is unavailable, this fails rather than writing an
--- unencrypted private key to disk, which would be the worst available outcome
--- in a security product.
 resolveMachineKeyOnSave
   :: ApiDeps
   -> SealPaths
-  -> MachineName               -- ^ already validated by 'validateMachineInput'
-  -> Maybe FilePath            -- ^ the @key@ field as sent
-  -> Maybe Text                -- ^ a passphrase supplied by the human, if any
-  -> Maybe Text                -- ^ or the name of a stored secret to use as it
+  -> MachineName
+  -> Maybe FilePath
+  -> Maybe Text
+  -> Maybe Text
   -> IO (Either KeyRefusal (Maybe FilePath))
 resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass mSuppliedSecret =
   case mRaw of
-    -- Absent: no key. Today's behaviour, exactly.
     Nothing -> pure (Right Nothing)
     Just raw
       | isBlankKey raw -> generate
@@ -7019,16 +5214,6 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass mSuppliedSecret =
         Nothing -> pure (Left (KeyRefused vaultClosedMsg))
         Just vh -> act vh
 
-    -- A supplied encrypted key. A passphrase typed now is stored; a stored
-    -- secret named by the human is read here and stored under the same machine
-    -- key, so the value never leaves the server. Otherwise the one already in
-    -- the vault is reused.
-    --
-    -- Reusing it is not an optimisation, it is required for the machine to work
-    -- at all after it is saved: every later operation on an encrypted key —
-    -- Test connection, a re-save that touched some other field — would otherwise
-    -- demand a passphrase the operator has already given, and there is no
-    -- question on screen for them to answer.
     storeSuppliedPass path = case (mSuppliedPass, mSuppliedSecret) of
       (Just _, Just _) ->
         pure (Left (KeyRefused
@@ -7039,8 +5224,6 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass mSuppliedSecret =
         case eRead of
           Left kr    -> pure (Left kr)
           Right pass -> storePass path pass
-      -- Nothing typed: accept a passphrase that is already stored for this
-      -- machine, and only ask if there is none.
       _ -> do
         stored <- readIORef (vrHandleRef (adVault deps))
         alreadyHave <- case stored of
@@ -7052,11 +5235,6 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass mSuppliedSecret =
               Left _      -> False
         if alreadyHave
           then pure (Right (Just path))
-          -- An encrypted key with no passphrase anywhere cannot be used by Seal,
-          -- ever. Refusing here, rather than saving and failing at connect time,
-          -- is the whole point of prompting at save time. The refusal is tagged
-          -- so the client can tell "ask the human for a passphrase" apart from
-          -- any other 400 without matching on this sentence.
           else pure (Left (NeedsPassphrase
                              ("key \"" <> T.pack path <> "\" is encrypted; its passphrase is required")))
 
@@ -7076,12 +5254,6 @@ resolveMachineKeyOnSave deps paths name mRaw mSuppliedPass mSuppliedSecret =
         Left why   -> Left (KeyRefused ("could not generate a key: " <> why))
         Right _pub -> Right (Just keyfile)
 
--- | The public half of a machine's key, for display. 'Nothing' when the machine
--- has no key, when it is a user-supplied key (Seal cannot read its public half
--- without the private one, and will not), or when the file is gone.
---
--- Only ever the PUBLIC key. The private key half is never read, returned, or
--- logged.
 machineKeyPublic :: Maybe FilePath -> IO (Maybe Text)
 machineKeyPublic Nothing = pure Nothing
 machineKeyPublic (Just keyfile) = do
@@ -7095,15 +5267,9 @@ machineKeyPublic (Just keyfile) = do
         Left _     -> Nothing
         Right body -> Just (T.strip (TE.decodeUtf8Lenient body))
 
--- | Classify a key file's public-key algorithm from a bounded prefix of a
--- regular file. Rejects fifos/devices and anything past the cap, so an
--- operator-supplied path cannot stall a gateway request. No subprocess.
 keyFileAlgorithmFromFile :: FilePath -> IO (Maybe Text)
 keyFileAlgorithmFromFile path = do
   eRes <- try @IOException $ do
-    -- Open non-blocking first, then fstat the OPEN fd: a stat-then-open would
-    -- let a regular file be swapped for a fifo between the two, and opening a
-    -- fifo with a writer-less read could block a request.
     fd <- openFd path ReadOnly defaultFileFlags { nonBlock = True }
     st <- getFdStatus fd
     if isRegularFile st
@@ -7118,40 +5284,27 @@ keyFileAlgorithmFromFile path = do
 keyAlgorithmPrefixLimit :: Int
 keyAlgorithmPrefixLimit = 4096
 
--- | The algorithm for a machine's configured key, if any.
 machineKeyAlgorithm :: Maybe FilePath -> IO (Maybe Text)
 machineKeyAlgorithm Nothing = pure Nothing
 machineKeyAlgorithm (Just p) = keyFileAlgorithmFromFile p
--- | Extract the @name@ field from a JSON object (the secret name).
 extractSecretName :: A.Value -> Maybe Text
 extractSecretName = parseMaybe (withObject "secret" (.: "name"))
 
--- | Extract the @value@ field from a JSON object (the secret value).
 extractSecretValue :: A.Value -> Maybe Text
 extractSecretValue = parseMaybe (withObject "secret" (.: "value"))
 
--- | A keypair's fixed recipe: the algorithm argv and the comment prefix
--- (including its trailing '-'). There is no default constructor and no
--- "algorithm" argument, so the machine path cannot choose a type by accident.
 data KeygenPlan = KeygenPlan
   { kpAlgArgs       :: [String]
   , kpCommentPrefix :: String
   }
   deriving stock (Eq, Show)
 
--- | The machine plan. NIST P-384, never ed25519, never nistp256: @-t ecdsa@
--- without @-b 384@ silently produces nistp256 (verified on OpenSSH 10.2p1),
--- which is the trap this line exists to avoid. There is no algorithm
--- parameter anywhere on the machine path.
 machineKeygenPlan :: KeygenPlan
 machineKeygenPlan = KeygenPlan ["-t", "ecdsa", "-b", "384"] "seal-machine-key-"
 
--- | The repo-deploy plan. Unchanged algorithm and argv; deploy keys are a
--- separate compatibility surface (requirements constraint 1).
 deployKeygenPlan :: KeygenPlan
 deployKeygenPlan = KeygenPlan ["-t", "ed25519"] "seal-deploy-key-"
 
--- | Pure argv projection, exported so a test can assert it byte-for-byte.
 keygenArgv :: KeygenPlan -> FilePath -> Text -> Text -> [String]
 keygenArgv plan keyfile passphrase comment =
   kpAlgArgs plan
@@ -7160,33 +5313,19 @@ keygenArgv plan keyfile passphrase comment =
        , "-C", kpCommentPrefix plan <> T.unpack comment
        ]
 
--- | Mint a keypair for a MACHINE. No algorithm argument: 'machineKeygenPlan'
--- is the only place the key type is chosen.
 generateMachineKey :: VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
 generateMachineKey = generateKeypairWith machineKeygenPlan
 
--- | Mint a REPO DEPLOY keypair (algorithm and argv unchanged).
 generateDeployKey :: VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
 generateDeployKey = generateKeypairWith deployKeygenPlan
 
--- | The mechanics both share: a CSPRNG 32-byte passphrase (base64) → vhPut →
--- ssh-keygen → read the .pub. NOT exported; the algorithm lives in the plan,
--- never in a default, so this primitive cannot mint a key whose type it chose.
 generateKeypairWith :: KeygenPlan -> VaultHandle -> Text -> FilePath -> Text -> IO (Either Text Text)
 generateKeypairWith plan vh vaultKey keyfilePath comment = do
-  -- Ensure the parent directory exists (ssh-keygen won't create it).
   let keyfilesDir = takeDirectory keyfilePath
   createDirectoryIfMissing True keyfilesDir
-  -- Remove any existing keyfile + .pub so ssh-keygen does not prompt
-  -- "Overwrite (y/n)?" interactively (the server pipes empty stdin, so
-  -- ssh-keygen would exit 1 on the prompt). Rotation semantics: the new
-  -- keypair replaces the old.
   let pubPath = keyfilePath <> ".pub"
   ignoringDoesNotExist $ removeFile keyfilePath
   ignoringDoesNotExist $ removeFile pubPath
-  -- A CSPRNG passphrase, base64-encoded. (Not randomRIO: a filename and a
-  -- vault key name are exactly the kind of secret-adjacent value this repo
-  -- already generates with system entropy.)
   rawPass <- getRandomBytes 32
   let passphrase = TE.decodeUtf8Lenient (B64.encode rawPass)
   ePut <- vhPut vh vaultKey (TE.encodeUtf8 passphrase)
@@ -7205,31 +5344,17 @@ generateKeypairWith plan vh vaultKey keyfilePath comment = do
             else pure (Left "ssh-keygen succeeded but .pub file not found")
         ExitFailure n -> pure (Left ("ssh-keygen failed (exit " <> T.pack (show n) <> "): " <> T.pack err))
 
--- | Is @child@ inside @parent@? A lexical prefix test on normalised paths,
--- used to decide whether a keyfile is one Seal created.
---
--- Lexical, not canonicalised, on purpose: @canonicalizePath@ on a path that no
--- longer exists throws, and the file is about to be deleted. The value was
--- written by Seal itself from a validated machine name, so there is no symlink
--- to resolve — and if someone has since replaced the directory, the delete
--- simply fails and is ignored.
 isUnder :: FilePath -> FilePath -> Bool
 isUnder parent child =
   let p = splitDirectories parent
       c = splitDirectories child
   in take (length p) c == p && length c > length p
 
--- | Remove a file, swallowing 'isDoesNotExistError' so callers don't need
--- to pre-check existence. Avoids a TOCTOU race between doesFileExist and
--- removeFile (two processes could both delete the same keyfile).
 ignoringDoesNotExist :: IO () -> IO ()
 ignoringDoesNotExist act = void (try act :: IO (Either SomeException ()))
 
-----------------------------------------------------------------------------
--- CORS headers
 jsonHeader :: Header
 jsonHeader = (mkHN "Content-Type", "application/json")
 
--- | Make a HeaderName from a String.
 mkHN :: String -> HeaderName
 mkHN = CI.mk . BC.pack

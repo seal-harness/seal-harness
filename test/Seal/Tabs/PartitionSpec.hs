@@ -45,7 +45,6 @@ mkMeta s =
     , smLastActive = sampleTime
     }
 
--- | A session whose @lastActive@ is @offset@ seconds after the sample time.
 mkMetaAt :: Int -> String -> SessionMeta
 mkMetaAt offset s =
   let meta = mkMeta s
@@ -86,7 +85,6 @@ spec = describe "partitionSessions" $ do
         ps = partitionSessions tl recent
         allInputIds = map smId recent
         allOutputIds = map smId (psTabSessions ps <> psRecentSessions ps)
-    -- same set, same length (mutual exclusion guarantees no dup -> bijection)
     allOutputIds `shouldSatisfy` (\xs -> length xs == length allInputIds)
     allOutputIds `shouldSatisfy` all (`elem` allInputIds)
 
@@ -103,8 +101,6 @@ spec = describe "partitionSessions" $ do
       let xs = [mkMetaAt t ("s" <> show t) | t <- [1 .. 5]]
           keep = Set.fromList [mkSid "s1"]
           kept = limitSessions keep 2 xs
-      -- s1 (oldest) is kept alongside the two newest others; the result is
-      -- still newest-first, so s1 sorts last.
       map smId kept `shouldBe` map (mkSid . ("s" <>)) ["5", "4", "1"]
 
     it "keeps all kept sessions even when there are more than n" $ do

@@ -1,17 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for the WebSocket stream endpoint's liveness reporting.
---
--- Background: the WS server used to be a SEPARATE listener, forked with no
--- exception handling, so a bind failure (the port already in use by another
--- process) killed the WS thread SILENTLY while the HTTP gateway stayed up
--- and @\/api\/health@ went on advertising the dead port. The web frontend
--- then connected to a non-WebSocket port and its transcript froze
--- permanently.
---
--- The gateway is now SINGLE-PORT: the WS stream is mounted in the HTTP
--- application, so there is no second bind to fail — one listener, one
--- port. These tests pin that arrangement: the WS is served by the same
--- HTTP server, and the health state reports the truth.
 module Seal.Gateway.StreamHealthSpec (spec) where
 
 import Data.Aeson qualified as A
@@ -51,18 +38,10 @@ mkGuard = do
     , sgAccessControl = Nothing
     }
 
--- | The WS middleware mounted on an HTTP application — the production
--- arrangement (one port serving both).
 streamAppWithFallback :: StreamGuard -> StreamBroker -> Application
 streamAppWithFallback guard broker =
   streamMiddleware guard broker (\_req respond -> respond (responseLBS status404 [] "not found"))
 
--- | Run an action against a Warp server on an ephemeral port.
---
--- 'testWithApplication' binds the listening socket before the action runs
--- (so a connection can never be refused because the server had not bound
--- yet) and stops the server when the action ends, so no listener leaks
--- into later tests. The action is bounded by a timeout.
 withServer
   :: StreamGuard
   -> StreamBroker
@@ -75,13 +54,9 @@ withServer guard broker action =
 spec :: Spec
 spec = describe "Seal.Gateway.Stream health" $ do
   it "serves the WebSocket stream on the SAME port as the HTTP app" $ do
-    -- The regression: the WS used to be a separate listener on its own
-    -- port, so it could die (bind failure) while HTTP kept serving. Now
-    -- the WS upgrade is handled by the same Warp listener.
     broker <- newStreamBroker 10
     guard <- mkGuard
     ok <- withServer guard broker $ \port ->
-        -- A WS client connects to the HTTP port and gets the hello frame.
         runClient "127.0.0.1" port "/" $ \conn -> do
           hello <- receiveData conn :: IO BL.ByteString
           case A.decode hello :: Maybe A.Value of
@@ -115,12 +90,10 @@ spec = describe "Seal.Gateway.Stream health" $ do
     msg `shouldSatisfy` T.isInfixOf "9092"
     msg `shouldSatisfy` T.isInfixOf "listening"
 
--- | Extract a field from a JSON object.
 objOf :: A.Value -> KeyMap.KeyMap A.Value
 objOf (A.Object o) = o
 objOf _            = KeyMap.empty
 
--- | A minimal HTTP GET returning the response body.
 httpGet :: Int -> IO T.Text
 httpGet port = do
   mgr <- newManager defaultManagerSettings

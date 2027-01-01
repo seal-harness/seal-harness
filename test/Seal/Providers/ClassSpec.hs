@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Round-trip properties for the provider-agnostic message model, plus the
--- on-disk shape of a message's origin (a @conversation.jsonl@ line).
 module Seal.Providers.ClassSpec (spec) where
 
 import Data.Aeson (Value (..), decode, encode, toJSON)
@@ -16,12 +14,10 @@ import Seal.Attachment (AttachmentKind (..), AttachmentRef (..), mkUploadName)
 import Seal.Providers.Class
 import Seal.TestHelpers.Arbitrary ()
 
--- | A user message that arrived from Telegram user 12345.
 telegramMessage :: Message
 telegramMessage = (textMsg User "hi")
   { msgOrigin = Just (MessageOrigin "telegram" (Just "12345") (Just "tg:12345") Nothing Nothing) }
 
--- | Look up a key in a JSON object.
 field :: Key.Key -> Value -> Maybe Value
 field k (Object o) = KeyMap.lookup k o
 field _ _          = Nothing
@@ -42,8 +38,6 @@ spec = describe "Seal.Providers.Class" $ do
 
   describe "Message origin on the wire" $ do
     it "adds no origin key when the message has none" $
-      -- The on-disk shape for web/CLI turns is unchanged, so an older
-      -- conversation.jsonl and a new one stay byte-compatible.
       field "origin" (toJSON (textMsg User "hi")) `shouldBe` Nothing
 
     it "carries channel, sender, and conversation id when present" $ do

@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Tests for 'Seal.Channels.Chat.TabRender' — the pure @\/tab list@
--- rendering rules (D5): @\<tab-id\> \<activity\> \<repo\>: \<name\>@.
 module Seal.Channels.Chat.TabRenderSpec (spec) where
 
 import Data.Aeson ((.=))

@@ -28,21 +28,6 @@ import Test.Hspec
 
 spec :: Spec
 spec = describe "Seal.Skills.Backend (no direct FS in workdir functions — §3.6)" $ do
-  -- The workdir functions ('listWorkdirSkills', 'listAgentSkillsDir',
-  -- 'listTopLevelSkills', 'listGroupedSkills', 'listSubdirs',
-  -- 'readAndStampGroup', 'workdirSkillBackendFs') now operate over
-  -- 'WorkdirFs'. The user-store functions ('writeSkill', 'deleteSkill',
-  -- 'readSkill', 'listSkills') construct a local 'WorkdirFs' via
-  -- 'userDirFs' for their reads but keep local-FS for writes. The
-  -- module-level @System.Directory@ / @Data.Text.IO@ imports remain for
-  -- the user-store write path.
-  --
-  -- A full grep-style assertion (no @System.Directory@ / @Data.Text.IO@
-  -- imports at all) is deferred to W6, when the workdir functions are
-  -- split into a @Seal.Skills.Workdir@ module (mirroring W4's split) and
-  -- this spec becomes the same shape as
-  -- 'Seal.Agent.Def.BackendNoDirectFsFailSpec'. Both checks below are
-  -- 'pending' placeholders for W5; W6 will activate them.
   it "defers the full no-direct-FS assertion to W6 (module-split)" $ do
     pendingWith "W6: split workdir skill functions into Seal.Skills.Workdir, \
                 \then assert no System.Directory / Data.Text.IO imports \

@@ -19,14 +19,12 @@ import Seal.Security.Vault
 import Seal.Security.Vault.Age
 import Seal.Vault.Backend (readProcessNoInput)
 
--- | Build a mock encryptor using XOR with the given mask.
 mockXor :: Word8 -> VaultEncryptor
 mockXor mask = VaultEncryptor
   { veEncrypt = pure . Right . BS.map (`xor` mask)
   , veDecrypt = pure . Right . BS.map (`xor` mask)
   }
 
--- | Open a vault in a temp directory using the mock encryptor, init, unlock.
 withVault :: UnlockMode -> (VaultHandle -> IO a) -> IO a
 withVault mode k =
   withSystemTempDirectory "seal-vault" $ \dir -> do
@@ -38,8 +36,6 @@ withVault mode k =
 
 spec :: Spec
 spec = describe "Seal.Security.Vault" $ do
-
-  -- Baseline tests (from brief, verbatim)
 
   it "put then get round-trips a secret" $ withVault UnlockStartup $ \h -> do
     _ <- vhPut h "ANTHROPIC_API_KEY" "sk-123"
@@ -86,8 +82,6 @@ spec = describe "Seal.Security.Vault" $ do
     res <- vhRekey h mkMockEncryptor "mock2" (const (pure True))
     res `shouldBe` Right ()
     vhGet h "k" `shouldReturn` Right "v"
-
-  -- Enrichment tests
 
   it "init creates the vault file on disk" $
     withSystemTempDirectory "seal-vault" $ \dir -> do
@@ -239,7 +233,6 @@ spec = describe "Seal.Security.Vault" $ do
         -- (a) per-access mode must not leave decrypted data resident in the cache
         st <- vhStatus h
         vsLocked st `shouldBe` True
-        -- (b) secret is retrievable — rekey persisted and new encryptor is active
         vhGet h "secret" `shouldReturn` Right "pa-value"
 
   describe "real-age integration" $ do
@@ -273,9 +266,6 @@ spec = describe "Seal.Security.Vault" $ do
                   keys <- vhList h
                   keys `shouldBe` Right ["api-key"]
   describe "cross-handle freshness (simulates multi-process)" $ do
-    -- Two VaultHandles opened on the same on-disk file simulate two
-    -- processes (e.g. `seal tui` and `seal serve`). A write via one handle
-    -- must be visible to the other without an explicit unlock/restart.
     let twoHandles :: UnlockMode
                    -> (VaultHandle -> VaultHandle -> IO a)
                    -> IO a
@@ -304,7 +294,7 @@ spec = describe "Seal.Security.Vault" $ do
     it "UnlockOnDemand: a second write is also visible without re-unlock" $
       twoHandles UnlockOnDemand $ \h1 h2 -> do
         _ <- vhPut h1 "first" "1"
-        _ <- vhList h2          -- populates cache + records mtime
+        _ <- vhList h2
         _ <- vhPut h1 "second" "2"
         keys <- vhList h2
         fmap sort keys `shouldBe` Right ["first", "second"]

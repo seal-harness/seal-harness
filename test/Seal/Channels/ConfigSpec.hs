@@ -216,10 +216,6 @@ spec = do
       let cc = fromTelegramConfig defaultTelegramConfig
       ccToken cc `shouldBe` Nothing
 
--- ---------------------------------------------------------------------------
--- Helpers / generators
--- ---------------------------------------------------------------------------
-
 isLeft :: Either a b -> Bool
 isLeft (Left _)  = True
 isLeft (Right _) = False
@@ -228,7 +224,6 @@ isFailure :: Validation e a -> Bool
 isFailure (Failure _) = True
 isFailure (Success _) = False
 
--- | Round-trip a ChannelConfig through encode → parse → decode.
 roundTripCodec :: ChannelConfig -> Validation [Toml.TomlDecodeError] ChannelConfig
 roundTripCodec cfg =
   let encoded = Toml.encode channelConfigCodec cfg
@@ -236,7 +231,6 @@ roundTripCodec cfg =
        Left err   -> Failure [Toml.ParseError err]
        Right toml -> Toml.runTomlCodec channelConfigCodec toml
 
--- | Decode a raw TOML text as a ChannelConfig.
 decodeChannelConfig :: Text -> Validation [Toml.TomlDecodeError] ChannelConfig
 decodeChannelConfig txt =
   case Toml.parse txt of

@@ -57,7 +57,6 @@ entry kind convLen = EntryRecord
   , erMeta = Map.empty
   }
 
--- | Write a parent session with the given conversation lines and entries.
 seedParent :: SealPaths -> [BS.ByteString] -> [EntryRecord] -> IO ()
 seedParent paths convLines entries = do
   let dir = sessionDir paths parentId
@@ -103,7 +102,6 @@ spec = describe "Seal.Session.Branch" $ do
       in map erConvLen (foldEntryPrefix 2 es) `shouldBe` [1, 2]
 
     it "treats a harness convLen as a DELTA" $
-      -- request(1), harness(+1 => 2), response(3): at N=2 the response is out.
       let es = [entry EKRequest 1, entry EKHarness 1, entry EKResponse 3]
       in map erKind (foldEntryPrefix 2 es) `shouldBe` [EKRequest, EKHarness]
 
@@ -191,7 +189,6 @@ spec = describe "Seal.Session.Branch" $ do
           , smRepoUrl = Nothing, smMachine = Nothing, smRepoBranch = Nothing, smBranchedFrom = Nothing, smAgentChosen = False, smModelChosen = False
           , smCreatedAt = sampleTime, smLastActive = sampleTime
           }
-        -- two complete lines plus a partial third with no newline
         BS.writeFile (sessionConversationPath paths parentId)
           (BS.concat [convLine "a", convLine "b", "{\"role\":\"user\",\"conte"])
         r <- branchSession paths parentId childId 99
@@ -208,9 +205,6 @@ spec = describe "Seal.Session.Branch" $ do
           Right _ -> expectationFailure "expected Left for a missing parent"
         doesDirectoryExist (sessionDir paths childId) `shouldReturn` False
 
-    -- Design §9: a forked child starts with a fresh, empty session directory,
-    -- so it inherits no own title from the parent (the session's own title
-    -- lives at <sessionDir>/own-title, which a fork cannot copy).
     it "gives a forked child no own title even when the parent has one" $
       withSystemTempDirectory "seal-branch" $ \root -> do
         let paths = mkPaths root

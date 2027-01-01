@@ -171,8 +171,6 @@ spec = describe "Seal.Session.Meta" $ do
     fmap smSealFrontMatter (decode (encode m)) `shouldBe` Just False
 
   it "defaults smSealFrontMatter to True when absent (backwards-compat)" $ do
-    -- A session.json written before the toggle existed has no
-    -- 'seal_front_matter' key — it must load with the front matter ON.
     let j = object
               [ "id" .= ("20260701-120000-042" :: String)
               , "provider" .= ("anthropic" :: String)
@@ -182,8 +180,6 @@ spec = describe "Seal.Session.Meta" $ do
     fmap smSealFrontMatter (decode (encode j)) `shouldBe` Just True
 
   it "defaults smParent to Nothing when absent (backwards-compat)" $ do
-    -- A session.json written before the parent link existed has no
-    -- 'parent' key — it must load as a top-level session.
     let j = object
               [ "id" .= ("20260701-120000-042" :: String)
               , "provider" .= ("anthropic" :: String)

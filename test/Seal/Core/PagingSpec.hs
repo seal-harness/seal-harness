@@ -31,8 +31,6 @@ spec = describe "Seal.Core.Paging" $ do
       in s `shouldSatisfy` \x -> x >= ppFloor params && x <= ppCeiling params
 
     prop "monotonic non-decreasing in total" $ \params (Positive t) ->
-      -- Compare pageSize at t and t+1; allow for banker's-rounding plateaus
-      -- but never decrease.
       pageSize params (t + 1) `shouldSatisfy` (>= pageSize params t)
 
     it "round 2.5 == 2 (banker's rounding awareness)" $
@@ -62,7 +60,6 @@ spec = describe "Seal.Core.Paging" $ do
       in do
         pgOffset p `shouldBe` 0
         pgTotal p `shouldBe` 100
-        -- pageSize = 500 but only 100 items exist, so all fit in one page.
         length (pgItems p) `shouldBe` 100
         pgHasMore p `shouldBe` False
 
@@ -72,7 +69,7 @@ spec = describe "Seal.Core.Paging" $ do
 
     it "explicit limit above ceiling with small list returns all items" $
       let p = paginate defaultPageParams 0 (Just 5000) [1..100 :: Int]
-      in length (pgItems p) `shouldBe` 100   -- total is 100 < ceiling 2000
+      in length (pgItems p) `shouldBe` 100
 
     it "explicit limit above ceiling with large list clamps to ceiling" $
       let p = paginate defaultPageParams 0 (Just 5000) [1..10000 :: Int]
@@ -112,9 +109,6 @@ spec = describe "Seal.Core.Paging" $ do
            .&&. pgOffset p >= 0
            .&&. pgOffset p <= pgTotal p
 
-  -- ---------------------------------------------------------------------
-  -- paginateDesc — back-to-front pagination
-  -- ---------------------------------------------------------------------
   describe "paginateDesc" $ do
 
     it "offset=0 returns the last window" $
@@ -155,8 +149,6 @@ spec = describe "Seal.Core.Paging" $ do
     it "window is smaller when few items remain before offset point" $
       let p = paginateDesc defaultPageParams 10 (Just 50) [1..55 :: Int]
       in do
-        -- Skip 10 from end (messages 46-55), take up to 50 before that.
-        -- Only 45 messages remain (1-45).
         pgItems p   `shouldBe` [1..45]
         pgOffset p  `shouldBe` 0
         pgHasMore p `shouldBe` False

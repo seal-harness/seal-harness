@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | One case per row of the design §10 table.
---
--- 'bootPlan' is pure, so the whole boot matrix is reachable without a socket or
--- a running server: build the inputs, assert the decision. Every refusal case
--- names the 'BootRefusal' constructor rather than asserting "it failed",
--- because two constructors are plausible for the same file and only the
--- specific one tells the operator which of two different problems they have.
 module Seal.Config.BootPlanSpec (spec) where
 
 import Data.Map.Strict qualified as Map
@@ -59,10 +52,6 @@ spec = describe "Seal.Config.BootPlan" $ do
       plan localhost (inputs { biCredentials = CredentialsPresent 99 Map.empty })
         `shouldBe` Left (BrCredentialsVersion 99)
 
-    -- Ported from the `mode = "off"` case in SecurityAccessControlSpec, which
-    -- reached this through resolveAccessControl. Dropping it there without
-    -- covering it here would quietly remove the only test that a bad mode is a
-    -- refusal rather than a default.
     it "refuses an invalid mode (the ported mode = \"off\" fixture)" $
       plan localhost (inputs { biSection = Just (sectionWith (Just "passkey") "off") })
         `shouldSatisfy` isModeInvalid
@@ -187,14 +176,9 @@ spec = describe "Seal.Config.BootPlan" $ do
           Right bootInputs ->
             plan localhost bootInputs `shouldSatisfy` isSecurityUnparseable
 
---------------------------------------------------------------------------------
--- Fixtures
---------------------------------------------------------------------------------
-
 localhost :: BindCoordinates
 localhost = BindCoordinates "localhost" 8787
 
--- | An unconfigured boot: no file, no section, no credentials.
 inputs :: BootInputs
 inputs = BootInputs
   { biSecurityRaw = ""
@@ -286,7 +270,6 @@ allRefusals =
   , BrPublicBindWithLoopbackOrigin
   ]
 
--- | A refusal has to say what to do, not just that something is wrong.
 shouldSatisfyAction :: Text -> Expectation
 shouldSatisfyAction message =
   message `shouldSatisfy` \m ->

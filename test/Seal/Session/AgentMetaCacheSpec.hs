@@ -1,11 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Spec for 'Seal.Session.AgentMetaCache' — the content-addressed cache of
--- remote @.agents/@ trees (repo URL + content hash → local snapshot dir).
---
--- Covers the pure core (probe command shape, probe-output parsing, cache-key
--- derivation) and the sanitize walk (exec-bit strip + non-regular-file
--- pruning) that makes rsynced untrusted bytes safe to keep on the trusted
--- harness machine.
 module Seal.Session.AgentMetaCacheSpec (spec) where
 
 import Data.Bits ((.&.))
@@ -96,7 +89,6 @@ pureCoreSpec = describe "Seal.Session.AgentMetaCache" $ do
             file = sub </> "agent.md"
         createDirectory sub
         writeFile file "# def\n"
-        -- Simulate hostile perms arriving from the transfer.
         setFileMode file 0o777
         setFileMode sub 0o777
         sanitizeSnapshot root
@@ -104,7 +96,6 @@ pureCoreSpec = describe "Seal.Session.AgentMetaCache" $ do
         ds <- getFileStatus sub
         fileModeBits fs `shouldBe` 0o600
         fileModeBits ds `shouldBe` 0o700
-        -- The Haskell-level Permissions view agrees (no exec anywhere).
         fp <- getPermissions file
         executable fp `shouldBe` False
 
@@ -131,13 +122,8 @@ pureCoreSpec = describe "Seal.Session.AgentMetaCache" $ do
         fs <- getFileStatus mdFile
         fileModeBits fs `shouldBe` 0o600
 
--- | Mask off the file-type bits, keeping only the permission bits.
 fileModeBits :: FileStatus -> Int
 fileModeBits st = fromIntegral (fileMode st) .&. 0o777
-
--- ---------------------------------------------------------------------------
--- Transfer + integration
--- ---------------------------------------------------------------------------
 
 transferSpec :: Spec
 transferSpec = describe "Seal.Session.AgentMetaCache (transfer)" $ do
@@ -167,10 +153,6 @@ transferSpec = describe "Seal.Session.AgentMetaCache (transfer)" $ do
       ("-p 2222" `isInfixOfS` rsh) `shouldBe` True
       ("-i '/keys/id'" `isInfixOfS` rsh) `shouldBe` True
 
-    -- B15: the rsync rsh string must carry the same exclusivity as the ssh
-    -- argv, or a session could connect with the right key and transfer with a
-    -- competing one. Every value here is single-quoted because rsync runs the
-    -- rsh program through the local shell.
     it "pins key exclusivity inside the quoted rsh string" $ do
       let cfg = sshCfg { scKey = MkSupplied "/keys/id" Nothing }
           rsh = rsyncRshString cfg
@@ -210,10 +192,8 @@ transferSpec = describe "Seal.Session.AgentMetaCache (transfer)" $ do
         o1 <- ensureAgentMetaSnapshot runner sshCfg cacheRoot
                 "git@github.com:a/b.git" "/srv/ws/repo" runTransfer
         path1 <- expectSnapshot o1
-        -- Sanitized on publish despite the hostile 0755 from the transfer.
         fs <- getFileStatus (path1 </> "agent.md")
         fileModeBits fs `shouldBe` 0o600
-        -- Second call with identical content: cache hit, no transfer.
         n1 <- length <$> readIORef transfers
         o2 <- ensureAgentMetaSnapshot runner sshCfg cacheRoot
                 "git@github.com:a/b.git" "/srv/ws/repo" runTransfer
@@ -245,7 +225,6 @@ transferSpec = describe "Seal.Session.AgentMetaCache (transfer)" $ do
                "git@github.com:a/b.git" "/srv/ws/repo"
                (\_ _ -> pure (Right ()))
         o `shouldBe` MetaFallback
-        -- No cache root was even created.
         doesFileExist (root </> "c") `shouldReturn` False
 
     it "transfer failure → MetaFallback and the tmp dir is removed" $ do
@@ -258,8 +237,6 @@ transferSpec = describe "Seal.Session.AgentMetaCache (transfer)" $ do
         entries <- listDirectory (root </> "c")
         entries `shouldBe` []
 
--- | A fake runner reading its canned stdout from an IORef (lets a test
--- change the remote content hash between calls).
 mkFakeRemoteRunnerWithRef :: IORef T.Text -> RemoteRunner
 mkFakeRemoteRunnerWithRef ref = RemoteRunner
   { runRemote      = \_sink _ -> readIORef ref >>= \t -> pure (Right (t <> "  -\n"))
@@ -276,7 +253,6 @@ expectSnapshot other = do
   expectationFailure ("expected MetaSnapshot, got " <> show other)
   pure "<unreachable>"
 
--- | Placeholder SSH config (mirrors LogRedactionSpec's fixture).
 sshCfg :: SshConfig
 sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
@@ -292,10 +268,6 @@ isPrefixOfS = isPrefixOf
 
 isInfixOfS :: String -> String -> Bool
 isInfixOfS needle haystack = any (isPrefixOf needle) (tails haystack)
-
--- ---------------------------------------------------------------------------
--- Discovery wiring (URL probe + routing + GC)
--- ---------------------------------------------------------------------------
 
 wiringSpec :: Spec
 wiringSpec = describe "Seal.Session.AgentMetaCache (discovery wiring)" $ do
@@ -323,7 +295,7 @@ wiringSpec = describe "Seal.Session.AgentMetaCache (discovery wiring)" $ do
               in do createDirectory d
                     setModificationTime d (addUTCTime (-age) now)
         mapM_ (uncurry mkEntry)
-          [(1 :: Int, 300 :: NominalDiffTime), (2, 200), (3, 100)]  -- e3 newest, e1 oldest
+          [(1 :: Int, 300 :: NominalDiffTime), (2, 200), (3, 100)]
         gcAgentMetaCache root 2
         kept <- listDirectory root
         sort kept `shouldBe` ["e2", "e3"]
@@ -345,8 +317,8 @@ wiringSpec = describe "Seal.Session.AgentMetaCache (discovery wiring)" $ do
               , wfsSnapshot = error "snapshot unused in routing test"
               }
             runner = seqFakeRunner
-              [ "git@github.com:a/b.git\n"                 -- url probe
-              , T.replicate 64 "a" <> "  -\n"              -- content hash
+              [ "git@github.com:a/b.git\n"
+              , T.replicate 64 "a" <> "  -\n"
               ]
             cacheRoot = root </> "cache"
             runTransfer _ dest = do
@@ -355,23 +327,18 @@ wiringSpec = describe "Seal.Session.AgentMetaCache (discovery wiring)" $ do
               pure (Right ())
             env = MetaCacheEnv runner sshCfg cacheRoot runTransfer
         fs' <- buildRoutingWorkdirFs env remoteFs "/srv/workspace" ["my-repo"]
-        -- Under the prefix: served LOCALLY (snapshot bytes, not "REMOTE").
         rLocal <- wfsReadFile fs' =<< either (const (error "fixture")) pure
                     (mkRemotePath "my-repo/.agents/agents.md")
         rLocal `shouldBe` Right "# local snapshot"
-        -- Outside the prefix: passthrough to the underlying fs (recorded).
         rRemote <- wfsReadFile fs' =<< either (const (error "fixture")) pure
                      (mkRemotePath "other-repo/file.txt")
         rRemote `shouldBe` Right "REMOTE"
         passedNow <- readIORef passed
         passedNow `shouldBe` ["other-repo/file.txt"]
-        -- Cache entry landed where expected (content-addressed).
         let key = agentMetaCacheKey "git@github.com:a/b.git" (T.replicate 64 "a")
         doesFileExist (cacheRoot </> T.unpack key </> "seal-meta.json")
           `shouldReturn` True
 
--- | A fake RemoteRunner answering each call with the next canned Text
--- (oldest-first), staying at the last one once exhausted.
 seqFakeRunner :: [T.Text] -> RemoteRunner
 seqFakeRunner canned = unsafePerformIO $ do
   ref <- newIORef canned
@@ -391,7 +358,6 @@ seqFakeRunner canned = unsafePerformIO $ do
 unixEpoch :: UTCTime
 unixEpoch = UTCTime (fromGregorian 1970 1 1) 0
 
--- TEMPORARY live diagnostic (run with SEAL_LIVE_AMC=1; delete before merge)
 liveSpec :: Spec
 liveSpec = describe "LIVE agent-meta probe" $
   it "ensureAgentMetaSnapshot against the configured remote host" $ do

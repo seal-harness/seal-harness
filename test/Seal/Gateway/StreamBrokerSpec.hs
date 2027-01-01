@@ -30,24 +30,14 @@ import Seal.Gateway.Types.Stream (ChangedArea (..))
 mkSid :: T.Text -> SessionId
 mkSid t = case mkSessionId t of Right s -> s; Left _ -> error "bad sid"
 
--- | A controlled exception type so tests can simulate a dead connection
--- (mirrors 'Network.WebSockets.ConnectionClosed' without pulling in the
--- websockets dependency).
 data DeadConnection = DeadConnection
   deriving stock (Show)
 
 instance Exception DeadConnection
 
--- | A send action that throws, simulating a connection that dropped.
 dieOnEvent :: BrokerEvent -> IO ()
 dieOnEvent _ = throwIO DeadConnection
 
--- | Install a capture scribe as the global logger at the given permit
--- severity, run an action, then restore the no-op default. The permit is
--- the whole point: with 'permitItem InfoS' this mirrors the production
--- logger built from the default config level, so a Debug-severity line
--- would be dropped and a Warning would survive — which is exactly what
--- Unit 2b's DoD has to prove.
 withCaptureLoggerAt :: Severity -> IO a -> IO (a, [T.Text])
 withCaptureLoggerAt permit action = do
   ref <- newIORef []
@@ -66,7 +56,6 @@ withCaptureLoggerAt permit action = do
   unsetGlobalLogger
   pure (result, captured)
 
--- | Subscribe with a no-op close action (tests don't need real WS close).
 subscribeTest :: StreamBroker -> SessionId -> (BrokerEvent -> IO ()) -> IO (TVar SessionId)
 subscribeTest broker sid sendfn = subscribe broker sid sendfn (pure ())
 
@@ -111,8 +100,8 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
     broadcast broker (BeEntryRecorded (mkSid "a") entry)
     a <- readIORef refA
     b <- readIORef refB
-    length a `shouldBe` 1  -- received (session a matches)
-    length b `shouldBe` 0  -- filtered out (session b != a)
+    length a `shouldBe` 1
+    length b `shouldBe` 0
 
   it "BeEntryUpdate is session-filtered like BeEntryRecorded" $ do
     broker <- newStreamBroker 10
@@ -124,8 +113,8 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
     broadcast broker (BeEntryUpdate (mkSid "a") entry)
     a <- readIORef refA
     b <- readIORef refB
-    length a `shouldBe` 1  -- received (session a matches)
-    length b `shouldBe` 0  -- filtered out (session b != a)
+    length a `shouldBe` 1
+    length b `shouldBe` 0
 
   it "broadcastLists delivers to all subscribers" $ do
     broker <- newStreamBroker 10
@@ -145,20 +134,15 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
     refA <- newIORef ([] :: [BrokerEvent])
     refB <- newIORef ([] :: [BrokerEvent])
     void $ subscribeTest broker (mkSid "a") (\e -> modifyIORef' refA (e :))
-    void $ subscribeTest broker (mkSid "b") (\e -> modifyIORef' refB (e :))  -- over cap
-    -- the first subscriber still works
+    void $ subscribeTest broker (mkSid "b") (\e -> modifyIORef' refB (e :))
     let entry = object ["id" .= ("e1" :: T.Text)]
     broadcast broker (BeEntryRecorded (mkSid "a") entry)
     a <- readIORef refA
     b <- readIORef refB
     length a `shouldBe` 1
-    length b `shouldBe` 0  -- the over-cap subscriber was never added
+    length b `shouldBe` 0
 
   it "BeListsSnapshot is the event the W6 broadcast triggers fire" $ do
-    -- Smoke test: the broker delivers a BeListsSnapshot to all subscribers
-    -- (the broadcastListsSnapshot helper in Seal.Gateway.Broadcast emits
-    -- these after every state change). This pins the contract the W6 API
-    -- triggers depend on.
     broker <- newStreamBroker 10
     ref <- newIORef ([] :: [BrokerEvent])
     void $ subscribeTest broker (mkSid "a") (\e -> modifyIORef' ref (e :))
@@ -179,10 +163,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
     broadcast broker (BeActivity (mkSid "a") payload)
     a <- readIORef refA
     b <- readIORef refB
-    -- Both subscribers receive the activity even though only one is
-    -- focused on session "a" — the sidebar renders tab status for every
-    -- open tab (e.g. a Telegram-originated turn must surface to a web
-    -- client focused on a different session).
     length a `shouldBe` 1
     length b `shouldBe` 1
 
@@ -198,10 +178,8 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
     void $ subscribeTest broker (mkSid "a") (\e -> modifyIORef' refHealthy (e :))
     let entry = object ["id" .= ("e1" :: T.Text)]
     broadcast broker (BeEntryRecorded (mkSid "a") entry)
-    -- The healthy subscriber still received the event.
     h <- readIORef refHealthy
     length h `shouldBe` 1
-    -- The dead subscriber was pruned (no longer in the subscriber list).
     count <- subscriberCount broker
     count `shouldBe` 1
 
@@ -218,9 +196,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
     count `shouldBe` 1
 
   it "broadcast calls subClose when a subscriber's send throws" $ do
-    -- When a subscriber is evicted (send threw), the broker should call
-    -- its subClose action so the WS connection is actively closed and the
-    -- client reconnects (rather than silently lingering as a zombie).
     broker <- newStreamBroker 10
     closedRef <- newIORef False
     void $ subscribe broker (mkSid "a") (\_e -> throwIO DeadConnection)
@@ -249,8 +224,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
     void $ subscribeTest broker (mkSid "a") (\_e -> threadDelay maxBound)
     void $ subscribeTest broker (mkSid "a") (\e -> modifyIORef' refHealthy (e :))
     let entry = object ["id" .= ("e1" :: T.Text)]
-    -- Outer guard (5s) is well above the broker's 2s send timeout: if the
-    -- broker's timeout regresses, this fails fast instead of hanging the suite.
     timeout 5_000_000 (broadcast broker (BeEntryRecorded (mkSid "a") entry))
       >>= \case
         Nothing -> expectationFailure "broadcast blocked on a hung subscriber"
@@ -258,19 +231,8 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
     h <- readIORef refHealthy
     length h `shouldBe` 1
     count <- subscriberCount broker
-    -- Both are still subscribed: the caller was released, but one slow send
-    -- is not death, so the stuck subscriber keeps its slot for now.
     count `shouldBe` 2
 
-  -- ── unsubscribe / remove-by-identity (Unit 1) ───────────────────────
-  --
-  -- Nothing ever removed a subscriber from 'sbSubs': 'acceptConn' subscribes
-  -- and, when the peer goes away, simply returns. Dead entries were reaped
-  -- only opportunistically by a later broadcast that tried to send to them —
-  -- cheaply if the send raised, but the full per-send timeout if it blocked.
-  -- Measured on a process that had been up ~22h: 15 connect events and zero
-  -- teardowns. Past 'sbCap' the silent no-op in 'subscribe' means a new tab
-  -- connects, receives nothing, and looks alive while being inert.
   describe "Seal.Gateway.StreamBroker.unsubscribe" $ do
     it "removes the subscriber, and a later broadcast does not reach it" $ do
       broker <- newStreamBroker 10
@@ -293,16 +255,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       count <- subscriberCount broker
       count `shouldBe` 0
 
-    -- The lost-update race. 'broadcast' snapshots the subscriber list at
-    -- :168 and writes the WHOLE list back at :177, inside a guard that only
-    -- fires when some send FAILED. So this test needs a throwing subscriber
-    -- to arm that guard — with every send succeeding, no write happens and
-    -- the test would pass vacuously on the buggy code.
-    --
-    -- Order: B (succeeds) first, then F (throws, arming the guard), then A
-    -- (blocks, giving the main thread a deterministic window). Unsubscribing
-    -- B while A is blocked leaves B in the stale snapshot, so the buggy
-    -- write-back resurrects it.
     it "does not resurrect a subscriber unsubscribed during a fan-out" $ do
       broker <- newStreamBroker 10
       bHits <- newIORef (0 :: Int)
@@ -315,23 +267,18 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
         takeMVar release
       let entry = object ["id" .= ("e1" :: T.Text)]
       void $ forkIO (broadcast broker (BeEntryRecorded (mkSid "a") entry))
-      -- Wait until A's send has been entered: B and F have already run.
       takeMVar entered
       unsubscribe broker subB
       putMVar release ()
-      -- Let the fan-out finish (F's throw + the write-back).
       threadDelay 200_000
       count <- subscriberCount broker
-      count `shouldBe` 1  -- only A remains; B must stay gone
+      count `shouldBe` 1
       hitsAfter <- readIORef bHits
       broadcast broker (BeEntryRecorded (mkSid "a") entry)
       threadDelay 200_000
       hitsFinal <- readIORef bHits
-      hitsFinal `shouldBe` hitsAfter  -- no further delivery to B
+      hitsFinal `shouldBe` hitsAfter
 
-    -- A concurrently-added subscriber must survive the write-back. This also
-    -- needs the guard armed (F throws), otherwise no write happens and the
-    -- test proves nothing on the buggy code.
     it "does not drop a subscriber added during a fan-out" $ do
       broker <- newStreamBroker 10
       void $ subscribeTest broker (mkSid "a") dieOnEvent
@@ -347,21 +294,8 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       putMVar release ()
       threadDelay 200_000
       count <- subscriberCount broker
-      count `shouldBe` 2  -- the blocked one + the one added mid-flight
+      count `shouldBe` 2
 
-  -- ── reconnect-storm regression (the eviction of healthy connections) ──
-  --
-  -- Observed on a live gateway: 46 connections and 48 prunes in 138s, a
-  -- `fan-out took ~2.1s` line on almost every one, and the browser's console
-  -- full of "Data frame received after close" / "Close received after close".
-  --
-  -- The cycle: a send that timed out (a slow peer) was treated as proof the
-  -- subscriber was DEAD, so 'fanOut' closed the socket. The client's onclose
-  -- reconnects, the new connection broadcasts a lists snapshot, that fan-out
-  -- hits the same timeout, and the socket is closed again — so a healthy
-  -- browser can never stay connected.
-  --
-  -- These tests pin the three properties that break the cycle.
   describe "Seal.Gateway.StreamBroker reconnect-storm guards" $ do
     -- (1) A slow send must not close a connection that is still alive.
     -- Marking it suspect and retrying later is fine; closing it is not,
@@ -394,7 +328,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
         >>= \case
           Nothing -> expectationFailure "broadcast blocked"
           Just () -> pure ()
-      -- The peer drains; the next event must be delivered.
       writeIORef slow False
       broadcast broker (BeEntryRecorded (mkSid "a") entry)
       n <- readIORef hits
@@ -415,9 +348,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       count <- subscriberCount broker
       count `shouldBe` 0
 
-    -- (4) Two concurrent fan-outs that both find the same subscriber dead
-    -- must close its socket exactly once. A second close frame on an
-    -- already-closed socket is the browser's "Close received after close".
     it "closes a dead subscriber once, even when fan-outs race" $ do
       broker <- newStreamBroker 10
       closes <- newIORef (0 :: Int)
@@ -431,20 +361,12 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       n <- readIORef closes
       n `shouldBe` 1
 
-    -- (5) The escape hatch: a subscriber that misses EVERY send must still be
-    -- dropped, or a permanently wedged socket would hold a slot forever
-    -- (past 'sbCap', a new tab connects and receives nothing). This is the
-    -- property the old single-timeout prune was reaching for; it now takes
-    -- 'maxSendStrikes' consecutive misses, so a merely slow tab is safe.
     it "drops a subscriber that misses every send, after maxSendStrikes" $ do
       broker <- newStreamBroker 10
       closedRef <- newIORef (0 :: Int)
       void $ subscribe broker (mkSid "a") (\_e -> threadDelay maxBound)
              (modifyIORef' closedRef (+ 1))
       let entry = object ["id" .= ("e1" :: T.Text)]
-      -- Enough broadcasts to pass the strike threshold. Each is bounded by
-      -- the 2s send timeout, so this is a few seconds; the outer guard keeps
-      -- a regression from hanging the suite.
       timeout 20_000_000
         (mapM_ (\_ -> broadcast broker (BeEntryRecorded (mkSid "a") entry)) [1 .. 4 :: Int])
         >>= \case
@@ -455,41 +377,21 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       closed <- readIORef closedRef
       closed `shouldBe` 1
 
-    -- (6) The stale-snapshot race that produces "Data frame received after
-    -- close". 'fanOut' snapshots the subscriber list, then delivers. A second
-    -- fan-out can snapshot the same subscriber before the first closes it and
-    -- deliver afterwards — writing a data frame onto a socket that has
-    -- already been sent its close frame. The guarded send must refuse.
-    --
-    -- Determinism: the blocker is focused on a DIFFERENT session, so the
-    -- session event that closes the throwing subscriber never waits on it,
-    -- and runs to completion while the global fan-out is still parked inside
-    -- the blocker holding its stale snapshot.
     it "never sends a frame after the subscriber was closed" $ do
       broker <- newStreamBroker 10
       entered <- newEmptyMVar
       release <- newEmptyMVar
-      -- Focused on "b" and parked on its only send: holds the global fan-out
-      -- open, and never sees the "a" session event at all.
       void $ subscribeTest broker (mkSid "b") $ \_ -> putMVar entered () >> takeMVar release
-      -- Throws on every send that reaches it: this is the one that is closed.
       deadCalls <- newIORef (0 :: Int)
       void $ subscribe broker (mkSid "a")
         (\_ -> do
             modifyIORef' deadCalls (+ 1)
             throwIO DeadConnection)
         (pure ())
-      -- A GLOBAL event, so this fan-out takes no session send lock: it
-      -- snapshots both subscribers and then blocks on the blocker, holding a
-      -- snapshot that still includes the throwing subscriber.
       done <- newEmptyMVar
       void $ forkIO (broadcast broker (BeChanged ChangedProviders) >> putMVar done ())
       takeMVar entered
-      -- Now close the throwing subscriber with a session event, which uses
-      -- that session's own lock and so is not stuck behind the global one.
       broadcast broker (BeEntryRecorded (mkSid "a") (object ["id" .= ("e1" :: T.Text)]))
-      -- Let the global fan-out resume. Its stale snapshot still holds the
-      -- now-closed subscriber; the guarded send must refuse to write to it
       putMVar release ()
       takeMVar done
       -- Exactly one call: the session fan-out's, which is what closed it.
@@ -497,14 +399,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       calls <- readIORef deadCalls
       calls `shouldBe` 1
 
-  -- ── broadcast diagnostics (Unit 2b) ─────────────────────────────────
-  --
-  -- A blocked handler used to leave NO trace: 'requestTimingMiddleware'
-  -- logs only inside the 'respond' continuation, so a handler that never
-  -- produced a Response logged nothing at all. The consequence was visible
-  -- in the incident this work came from — a 42 MB log with no POST line for
-  -- a session that HAD been created on disk. These lines are Warning (not
-  -- Debug) so they survive the default Info filter.
   describe "Seal.Gateway.StreamBroker.broadcast diagnostics" $ do
     it "logs a Warning when it prunes a failed subscriber" $ do
       broker <- newStreamBroker 10
@@ -513,8 +407,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
         broadcast broker (BeEntryRecorded (mkSid "a") (object ["id" .= ("e1" :: T.Text)]))
       let joined = T.intercalate "\n" logs
       joined `shouldSatisfy` T.isInfixOf "pruning"
-      -- Severity check: the line survives a permitItem InfoS scribe, i.e. it
-      -- is an Info-or-above item, not a Debug one.
       joined `shouldSatisfy` T.isInfixOf "Warning"
 
     it "stays silent for a fast fan-out with no failures" $ do
@@ -541,10 +433,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       joined `shouldNotSatisfy` T.isInfixOf secret
 
   describe "Seal.Gateway.StreamBroker.markContextWarned" $ do
-    -- The once-per-session guarantee rests entirely on this primitive: the
-    -- release action is NOT under the session lock, so two cleanups for one
-    -- session genuinely can overlap. Two SEQUENTIAL calls would also pass a
-    -- non-atomic check-then-act, so the concurrency case is the real test.
     it "claims a session once and refuses every later claim" $ do
       b <- newStreamBroker 10
       let sid = mkSid "ctx-once"
@@ -574,7 +462,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
     it "counts a session whose turn waits for a person as working" $ do
       broker <- newStreamBroker 10
       _ <- addLiveTurn broker (mkSid "asking") "t1"
-      -- Waiting for an answer takes the session out of the thinking set.
       setThinking broker (mkSid "asking") True
       setThinking broker (mkSid "asking") False
       working <- workingSessions broker
@@ -629,8 +516,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       backdateThinking broker (mkSid "stale") 120
       void $ reconcileStaleThinking broker notBusy 60
       events <- readIORef ref
-      -- BeActivity is all-subscriber, so the subscriber focused on "stale"
-      -- receives the idle event.
       any isIdleActivity events `shouldBe` True
 
     -- The reported bug: a long turn that keeps producing output must not be
@@ -641,7 +526,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       broker <- newStreamBroker 10
       setThinking broker (mkSid "busy") True
       backdateThinking broker (mkSid "busy") 120
-      -- A tool-call activity: what a running turn emits constantly.
       broadcast broker (BeActivity (mkSid "busy") (object
         [ "kind" .= ("tool-call" :: T.Text)
         , "tool" .= ("BASH" :: T.Text)
@@ -659,9 +543,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       cleared <- reconcileStaleThinking broker notBusy 60
       Set.null cleared `shouldBe` True
 
-    -- Second guard: the caller's busy predicate (turn in flight, or
-    -- background children still running). A session parked on a long silent
-    -- sub-agent run is alive, not stale.
     it "does NOT clear a silent session the caller reports as busy" $ do
       broker <- newStreamBroker 10
       setThinking broker (mkSid "parked") True
@@ -692,8 +573,6 @@ spec = describe "Seal.Gateway.StreamBroker" $ do
       notBusy :: SessionId -> IO Bool
       notBusy _ = pure False
 
-      -- Backdate a thinking session's last-activity stamp so it looks
-      -- silent to the sweep.
       backdateThinking :: StreamBroker -> SessionId -> Int -> IO ()
       backdateThinking broker sid secondsAgo = do
         now <- getCurrentTime

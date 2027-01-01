@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Per-session tool-output log files on the harness machine.
 module Seal.Tools.OutputLog
   ( OutputLogDir (..)
   , CallLog (..)

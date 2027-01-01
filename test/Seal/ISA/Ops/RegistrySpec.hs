@@ -21,8 +21,6 @@ import Seal.Logging.Logger (testSealLogger)
 runTestApp :: App a -> IO a
 runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig; runApp env act
 
--- | A trivial trusted opcode with a recognizable schema, so the describe
--- opcode has something concrete to render.
 sampleOp :: Opcode
 sampleOp = TrustedOpcode
   { toName = OpName "SAMPLE_OP"
@@ -79,10 +77,6 @@ spec = describe "Seal.ISA.Ops.Registry" $ do
         [TrpText t] -> "OPCODE_DESCRIBE" `T.isInfixOf` t `shouldBe` True
         _ -> expectationFailure "expected a single text part"
 
-    -- The model frequently guesses 'diff' as the field name for FILE_PATCH;
-    -- the describe output must surface the canonical 'patch' field name
-    -- prominently (and mention the 'diff' alias) so a model that reads the
-    -- describe text gets the field right without a wasted Denied round-trip.
     it "FILE_PATCH describe output names the 'patch' field and the 'diff' alias" $ do
       let fp     = Seal.ISA.Ops.File.filePatchOp (WorkspaceRoot "/ws") []
           reg'   = mkRegistry [ fp, opcodeDescribeOp reg' ]

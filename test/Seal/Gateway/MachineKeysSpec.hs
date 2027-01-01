@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Pending-key promotion, crash recovery and sweeping. These tests drive
--- 'Seal.Gateway.MachineKeys' directly: the key material is opaque bytes (no
--- ssh-keygen needed), and each "crash" is a hand-built journal plus the files a
--- crash at that phase would leave behind.
 module Seal.Gateway.MachineKeysSpec (spec) where
 
 import Data.ByteString (ByteString)
@@ -173,10 +169,6 @@ spec = describe "Seal.Gateway.MachineKeys" $ do
         seedConfigText paths "pending" machineKey
         sweepPendingMachineKeys paths (Just vh)
         readKey machineKey `shouldReturn` "WORKING"
-
--- ---------------------------------------------------------------------------
--- Fixtures
--- ---------------------------------------------------------------------------
 
 web :: MachineName
 web = machine "web"

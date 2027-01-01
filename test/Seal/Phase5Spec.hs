@@ -1,10 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Phase 5 capstone: the end-to-end Definition-of-Done scenario, rewritten
--- for the git-backed design. One chat session creates a memory, recalls it,
--- defines a skill, defines an agent, starts the agent in a forked session,
--- and stops it — with every mutation landing as a Markdown file under
--- @config\/@ (disk is canonical) and auto-committed to the config git repo.
--- The session transcript stays in the indexed transcript format.
 module Seal.Phase5Spec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -64,19 +58,14 @@ import Seal.Types.Config (defaultConfig)
 import Seal.Logging.Logger (testSealLogger)
 import Seal.Types.Env (mkEnv)
 
--- | A shared test abort flag (top-level, created once via unsafePerformIO).
 testAbortFlag :: AbortFlag
 testAbortFlag = unsafePerformIO newAbortFlag
 {-# NOINLINE testAbortFlag #-}
 
--- | A shared test repeat track (session-read hardening WU4). No
--- repeat-scope opcode is dispatched in this spec, so a shared track is
--- behaviorally inert.
 testRepeatTrack :: RepeatTrack
 testRepeatTrack = unsafePerformIO newRepeatTrack
 {-# NOINLINE testRepeatTrack #-}
 
--- | A provider that returns a scripted list of responses, one per call.
 newtype ScriptProvider = ScriptProvider (IORef [CompletionResponse])
 
 instance Provider ScriptProvider where
@@ -93,9 +82,6 @@ runTestApp act = do logger <- testSealLogger; env <- mkEnv logger defaultConfig;
 sampleSession :: SessionId
 sampleSession = mkSystemSessionId "s1"
 
--- | The script for the capstone turn: the model emits four tool calls in one
--- response (MEMORY_WRITE, MEMORY_RECALL, SKILL_WRITE, AGENT_DEF_WRITE), then
--- a final text response.
 capstoneScript :: [CompletionResponse]
 capstoneScript =
   [ CompletionResponse
@@ -125,7 +111,6 @@ capstoneScript =
   , CompletionResponse [CbText "all four evolutionary mutations applied"] StopEnd (Usage 0 0)
   ]
 
--- | Build the full ISA registry the capstone turn uses, backed by disk + git.
 buildRegistry :: FilePath -> IORef Int -> SessionId -> IO ISA.Registry
 buildRegistry cfgRoot workerRan sid = do
   let repo = openConfigRepo cfgRoot
@@ -232,17 +217,13 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
                   , aeStreamTimeout = defaultStreamTimeoutConfig
                   }
       runTestApp (runTurn env "run the capstone")
-      -- 1. Each mutation landed as a Markdown file under config/.
       doesFileExist (cfgRoot </> "memory" </> "active" </> "greeting.md") `shouldReturn` True
       doesFileExist (cfgRoot </> "skills" </> "greet.md") `shouldReturn` True
       doesFileExist (cfgRoot </> "agents" </> "worker.md") `shouldReturn` True
-      -- 2. The config git repo has commits (the auto-commits fired).
       gitHasCommits (openConfigRepo cfgRoot) `shouldReturn` True
-      -- 3. The session transcript (two-file) has the request + responses.
       (msgs, entries) <- readTranscript
       length msgs `shouldSatisfy` (> 0)
       length entries `shouldSatisfy` (>= 2)
-      -- 4. The model saw the final text.
       readIORef sent `shouldReturn` ["all four evolutionary mutations applied"]
 
   it "AGENT_START runs async and returns SpawnInfo (Trusted, no Audited log)" $
@@ -290,7 +271,6 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
             , agentInterruptOp rt
             ]
       (tHandle, _) <- fakeIndexedTranscript
-      -- Define the agent via dispatch (writes the file + auto-commits).
       _ <- runTestApp (dispatch reg tHandle localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "AGENT_DEF_WRITE")
                          (object
                            [ "id" .= ("worker" :: Text)
@@ -298,16 +278,12 @@ spec = describe "Phase 5 capstone (DoD scenario, git-backed)" $ do
                            , "provider" .= ("ollama" :: Text)
                            , "model" .= ("llama3" :: Text)
                            ]))
-      -- The def file landed on disk.
       doesFileExist (cfgRoot </> "agents" </> "worker.md") `shouldReturn` True
-      -- Start it via dispatch (async — returns SpawnInfo immediately).
       rStart <- runTestApp (dispatch reg tHandle localBackend (mkTestUIOEnv mkRemoteUntrustedIOStub stubCloneDeps) defaultToolTimeoutConfig testAbortFlag Nothing (OpName "AGENT_START")
                             (object ["id" .= ("worker" :: Text), "goal" .= ("do work" :: Text)]))
       rStart `shouldSatisfy` isRight
-      -- Async: the worker runs in a forked thread. Wait for it.
-      threadDelay 100000  -- 100ms
+      threadDelay 100000
       readIORef workerRan `shouldReturn` 1
-      -- The result text shows "running" (SpawnInfo), not the summary.
       case rStart of
         Right res -> case orParts res of
           [TrpText t] -> T.isInfixOf "running" t `shouldBe` True

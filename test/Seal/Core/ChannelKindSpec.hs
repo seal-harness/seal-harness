@@ -43,10 +43,6 @@ spec = describe "Seal.Core.ChannelKind" $ do
     prop "round-trips" $ \k ->
       decode (encode (k :: ChannelKind)) === Just k
 
--- ---------------------------------------------------------------------------
--- QuickCheck
--- ---------------------------------------------------------------------------
-
 instance Arbitrary ChannelKind where arbitrary = elements [minBound .. maxBound]
 
 isControl :: Char -> Bool

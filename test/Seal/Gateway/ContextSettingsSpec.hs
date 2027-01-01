@@ -1,13 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TupleSections #-}
--- | The context-warning threshold settings: the pure JSON shape and change
--- check, and the @GET@ / @PUT /api/settings/context@ routes end to end.
---
--- The route shape mirrors 'Seal.Gateway.AttachmentSettings'; what differs is
--- the one setting, and the fact that the GET must report the threshold IN
--- EFFECT rather than the file's raw value — an out-of-range number in the file
--- shows as the default, because that is what will actually happen.
 module Seal.Gateway.ContextSettingsSpec (spec) where
 
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
@@ -73,9 +66,6 @@ spec = describe "Seal.Gateway.ContextSettings" $ do
       field "warnAtPercent" (Just (contextSettingsJson cfg)) `shouldBe` Just (A.Number 60)
 
     it "shows the value IN EFFECT, not the file's raw value" $ do
-      -- 0 is out of range, so the threshold in effect is the default 80. A
-      -- page showing 0 while warnings fire at 80 would be the same class of
-      -- contradiction the rounding parity exists to prevent.
       let cfg = defaultRuntimeConfig { rcContext = Just (ContextFileConfig (Just 0) False) }
       field "warnAtPercent" (Just (contextSettingsJson cfg)) `shouldBe` Just (A.Number 80)
 
@@ -109,8 +99,6 @@ spec = describe "Seal.Gateway.ContextSettings" $ do
         `shouldSatisfy` isLeftWith "JSON object"
 
   describe "GET and PUT /api/settings/context" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
-    -- 'runApiTestLocal' already wraps the body in ONE example ("local"), so the
-    -- assertions are laid out in sequence rather than as separate `it`s.
     (code, body) <- getSettings env
     code `shouldBe` 200
     field "warnAtPercent" body `shouldBe` Just (A.Number 80)
@@ -119,8 +107,6 @@ spec = describe "Seal.Gateway.ContextSettings" $ do
     (okCode, okBody) <- put env (A.object ["warnAtPercent" A..= (60 :: Int)])
     okCode `shouldBe` 200
     field "warnAtPercent" okBody `shouldBe` Just (A.Number 60)
-    -- The response must be the FULL settings JSON, not just the value: the
-    -- page does state.put(r.value) and renders defaults and bounds from it.
     field "defaults" okBody `shouldBe` Just (A.object ["warnAtPercent" A..= (80 :: Int)])
     field "bounds" okBody
       `shouldBe` Just (A.object [ "warnAtPercent" A..= A.object
@@ -128,8 +114,6 @@ spec = describe "Seal.Gateway.ContextSettings" $ do
     Right cfg <- loadRuntimeConfig (configFilePath (atePaths env))
     resolveContextThreshold cfg `shouldBe` (60, [])
 
-    -- Every refusal kind leaves the file alone. Checked for each, not just one:
-    -- a write-on-refusal for a single input kind would otherwise go unnoticed.
     mapM_ (\bad -> do
       (badCode, _) <- put env bad
       badCode `shouldBe` 400
@@ -142,14 +126,12 @@ spec = describe "Seal.Gateway.ContextSettings" $ do
       , A.object ["nope" A..= (60 :: Int)]
       ]
 
-    -- PUT null removes the key, leaving the default in effect.
     (clearCode, clearBody) <- put env (A.object ["warnAtPercent" A..= A.Null])
     clearCode `shouldBe` 200
     field "warnAtPercent" clearBody `shouldBe` Just (A.Number 80)
     Right cleared <- loadRuntimeConfig (configFilePath (atePaths env))
     rcContext cleared `shouldBe` Nothing
     resolveContextThreshold cleared `shouldBe` (80, [])
-    -- And the file no longer mentions the section at all.
     fileText <- TIO.readFile (configFilePath (atePaths env))
     fileText `shouldSatisfy` not . T.isInfixOf "warn_at_percent"
 
@@ -175,18 +157,12 @@ spec = describe "Seal.Gateway.ContextSettings" $ do
     mistypedCode `shouldBe` 200
     field "warnAtPercent" mistypedBody `shouldBe` Just (A.Number 80)
 
-    -- A file that is UNPARSEABLE at the TOML level still answers 503: acting
-    -- on the built-in defaults would show settings that are not the real ones.
     TIO.writeFile (configFilePath (atePaths env)) "this is not toml [[[\n"
     (unreadableCode, unreadableBody) <- getSettings env
     unreadableCode `shouldBe` 503
-    -- The CODE, not just the status: the page switches on it to show its
-    -- fixed sentence, so asserting only 503 would let it drift.
     field "code" unreadableBody `shouldBe` Just (A.String "settings_unreadable")
 
 isLeftWith :: Text -> Either Text a -> Bool
 isLeftWith needle = \case
-  -- The refusals name the offending key and the range in one sentence, so a
-  -- substring match is the right assertion here.
   Left e  -> needle `T.isInfixOf` e
   Right _ -> False

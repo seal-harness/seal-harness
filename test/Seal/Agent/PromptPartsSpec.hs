@@ -19,14 +19,9 @@ spec :: Spec
 spec = describe "Seal.Agent.PromptParts" $ do
   agentsCatalogSpec
 
--- ---------------------------------------------------------------------------
--- W3 (issue #154): the <available_agents> catalog renderer
--- ---------------------------------------------------------------------------
-
 sampleCatalogTime :: UTCTime
 sampleCatalogTime = UTCTime (fromGregorian 2026 1 1) 0
 
--- | Build a catalog def with only the fields the renderer reads.
 catalogDef :: Text -> Maybe Text -> Maybe Text -> Maybe Text -> AgentDef
 catalogDef defId mGroup mRole mDesc = case mkAgentDefId defId of
   Right aid -> AgentDef
@@ -46,11 +41,6 @@ catalogDef defId mGroup mRole mDesc = case mkAgentDefId defId of
     }
   Left _ -> error "unreachable: catalog test id always valid"
 
--- | A hostile-text generator: arbitrary printable text WITH the fence
--- tokens, separators, and newline-shaped content seeded in (a plain
--- arbitrary generator would almost never produce an injection attempt;
--- this one aims at the sanitizer's invariants). Bounded in length to keep
--- the property fast.
 genCatalogText :: Gen Text
 genCatalogText = sized $ \n -> do
   k <- chooseInt (0, 12)
@@ -104,30 +94,18 @@ agentsCatalogSpec = describe "availableAgentsBlock" $ do
     let big = catalogDef "big-def" Nothing Nothing
                 (Just (T.replicate 300 "desc "))
         block = availableAgentsBlock (replicate 30 big)
-    -- The truncated block is bounded: budget + the marker (not the
-    -- unbounded N-bullet rendering).
     T.length block `shouldSatisfy` (< 4400)
     T.isInfixOf "[...catalog truncated" block `shouldBe` True
 
   prop "never emits an INJECTED fence token in a bullet (sanitized fields)" $
-    -- W3-review fix 4: property form. For ANY string field values, the
-    -- rendered block contains at most ONE close tag (the wrapper's own,
-    -- always the final suffix) and no other injected fence token:
-    -- sanitizeAgentDefFields defuses every renderable field, so a hostile
-    -- name/description can never forge or close the catalog block from
-    -- inside a bullet.
     forAll genCatalogText $ \name ->
       forAll genCatalogText $ \desc ->
         let messyName = (catalogDef "safe" Nothing Nothing Nothing)
               { adName = name, adDescription = Just desc }
             block = availableAgentsBlock [sanitizeAgentDefFields messyName]
-            -- The close tag (if any) must be exactly the block's final
-            -- suffix — an INJECTED occurrence would sit mid-block with
-            -- the wrapper's close AFTER it.
             closeTagCount = length (T.breakOnAll "</available_agents>" block)
         in closeTagCount <= (1 :: Int)
            && not (any (`T.isInfixOf` block) ["</available_skills>", "---"])
-           -- Sanity: the def still renders as a bullet (not dropped).
            && ("- safe: " `T.isInfixOf` block)
 
   describe "injectAvailableAgents" $ do
@@ -137,7 +115,6 @@ agentsCatalogSpec = describe "availableAgentsBlock" $ do
         Just out' -> do
           T.isPrefixOf "BASE" out' `shouldBe` True
           T.isInfixOf "<available_agents>" out' `shouldBe` True
-          -- The catalog appears AFTER the base text.
           T.isSuffixOf "</available_agents>" out' `shouldBe` True
         Nothing -> expectationFailure "expected a prompt"
 

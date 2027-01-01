@@ -1,9 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Unit tests for the pure provider-stream watchdog logic
--- ('Seal.Agent.StreamTimeout'). The loop-level behaviour (a raced stream
--- surviving past the old flat cap, a stalled stream killed with a
--- truthful message) is pinned by the integration tests in
--- "Seal.Agent.LoopSpec" under @stream watchdog@.
 module Seal.Agent.StreamTimeoutSpec (spec) where
 
 import Data.IORef (newIORef)
@@ -18,23 +13,18 @@ import Seal.Agent.StreamTimeout
 import Seal.Core.Types (ToolCallId (..))
 import Seal.Providers.Class (StreamEvent (..), StopReason (..), Usage (..))
 
--- | A fixed epoch so every deadline test reads as plain offsets.
 epoch :: UTCTime
 epoch = UTCTime (fromGregorian 2026 11 30) 0
 
--- | @epoch + n seconds@.
 at :: Double -> UTCTime
 at s = addUTCTime (realToFrac s) epoch
 
--- | Assert the message contains a fragment (repo style for Text).
 hasFragment :: T.Text -> T.Text -> Expectation
 hasFragment msg frag = msg `shouldSatisfy` (frag `T.isInfixOf`)
 
--- | Assert the verdict is 'Nothing' (keep streaming).
 keepGoing :: StreamTimeoutConfig -> Double -> StreamProgress -> Expectation
 keepGoing cfg now p = watchdogVerdict cfg (at now) p `shouldBe` Nothing
 
--- | Assert the verdict is the given kill.
 killsWith :: StreamKill -> StreamTimeoutConfig -> Double -> StreamProgress -> Expectation
 killsWith k cfg now p = watchdogVerdict cfg (at now) p `shouldBe` Just k
 
@@ -53,9 +43,8 @@ spec = describe "Seal.Agent.StreamTimeout" $ do
     it "lets a stream run while chunks keep arriving inside the idle window" $ do
       let active = noteStreamEvent (at 4.9) (StreamTextChunk "x") fresh
       keepGoing cfg 4.9 active
-      keepGoing cfg 5 active     -- the window counts from the LAST chunk
+      keepGoing cfg 5 active
       keepGoing cfg 8.9 active
-      -- silence since 4.9: stalls at 9.9, i.e. 5s after the last chunk
       killsWith SkIdle cfg 9.9 active
       killsWith SkIdle cfg 10 active
 
@@ -68,7 +57,6 @@ spec = describe "Seal.Agent.StreamTimeout" $ do
       let shortCap = StreamTimeoutConfig { stcIdleSeconds = 100, stcTotalSeconds = 50 }
           started = initialStreamProgress (at 1)
           active = noteStreamEvent (at 51) (StreamTextChunk "x") started
-          -- last chunk at 51, started at 1: at 52 the elapsed (51s) exceeds total
       killsWith SkTotal shortCap 52 active
 
     it "reports the total cap when both deadlines have passed between polls" $ do
@@ -84,7 +72,6 @@ spec = describe "Seal.Agent.StreamTimeout" $ do
           p3 = noteStreamEvent (at 3) (StreamToolDelta (ToolCallId "t1") "{\"a\":1}") p2
           p4 = noteStreamEvent (at 4) (StreamDone StopEnd (Usage 0 0)) p3
       spChunks p4 `shouldBe` 4
-      -- "hello" = 5 B; "héllo" = 6 B (é is 2 UTF-8 bytes); delta = 7 B; done = 0
       spBytes p4 `shouldBe` 18
       spLastChunkAt p4 `shouldBe` at 4
       spStartedAt p4 `shouldBe` epoch
@@ -102,7 +89,6 @@ spec = describe "Seal.Agent.StreamTimeout" $ do
       watchdogPollMicros (StreamTimeoutConfig 0.02 30) `shouldBe` 10_000
 
   describe "renderStreamKill" $ do
-    -- Two chunks, 12 bytes, started at epoch.
     let cfg = defaultStreamTimeoutConfig
         p = noteStreamEvent epoch (StreamTextChunk "12345678")
           (noteStreamEvent epoch (StreamTextChunk "1234") (initialStreamProgress epoch))
@@ -137,15 +123,9 @@ spec = describe "Seal.Agent.StreamTimeout" $ do
     it "returns the verdict on the first check when a deadline has already passed" $ do
       let stale = initialStreamProgress (UTCTime (fromGregorian 2020 1 1) 0)
       ref <- newIORef stale
-      -- Bounded: a watchdog that never fires must fail the test, not hang it.
       mKill <- timeout 5_000_000 (runStreamWatchdog defaultStreamTimeoutConfig ref)
       mKill `shouldBe` Just SkTotal
 
-  -- The contract, randomized over bounded windows and clock offsets: a
-  -- kill may only fire once its own deadline has actually passed, and the
-  -- total cap takes precedence. Both kill kinds and the keep-going case
-  -- occur across the generated space (windows and offsets range freely
-  -- past and before each other), so this is not vacuous.
   prop "fires only when its deadline has passed, total cap first" $
     forAll (choose (1 :: Int, 300)) $ \idle ->
       forAll (choose (1 :: Int, 600)) $ \totalS ->

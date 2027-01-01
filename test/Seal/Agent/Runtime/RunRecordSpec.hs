@@ -12,11 +12,6 @@ import Seal.Agent.Runtime.Delegation (SubagentId (..), ChildResult (..),
 import Seal.Agent.Runtime.RunRecord
 import Seal.Core.Types (SessionId, mkSystemSessionId)
 
-------------------------------------------------------------------------
--- Test helpers
-------------------------------------------------------------------------
-
-
 sampleParentSid :: SessionId
 sampleParentSid = mkSystemSessionId "parent"
 
@@ -92,14 +87,12 @@ spec = describe "Seal.Agent.Runtime.RunRecord" $ do
     it "rejects stale generation tokens" $ do
       reg <- newRunRecordRegistry
       rec <- createRun reg sampleSubagentId sampleChildSid sampleParentSid 0 SpawnBackground
-      -- Re-spawn: create a new record for the same subagent (new token)
       rec2 <- createRun reg sampleSubagentId sampleChildSid sampleParentSid 0 SpawnBackground
       rrrGenerationToken rec `shouldNotBe` rrrGenerationToken rec2
-      -- Try to complete the OLD run with the OLD token
       now <- getCurrentTime
       let result = mkSampleResult sampleSubagentId
       mCompleted <- completeRun reg (rrrRunId rec) (rrrGenerationToken rec) result now
-      mCompleted `shouldBe` Nothing  -- rejected: stale token
+      mCompleted `shouldBe` Nothing
 
     it "accepts the current generation token" $ do
       reg <- newRunRecordRegistry
@@ -117,7 +110,6 @@ spec = describe "Seal.Agent.Runtime.RunRecord" $ do
       let result = mkSampleResult sampleSubagentId
       m1 <- completeRun reg (rrrRunId rec) (rrrGenerationToken rec) result now
       m1 `shouldSatisfy` isJust
-      -- Second completion should be a no-op
       m2 <- completeRun reg (rrrRunId rec) (rrrGenerationToken rec) result now
       m2 `shouldBe` Nothing
 
@@ -176,9 +168,7 @@ spec = describe "Seal.Agent.Runtime.RunRecord" $ do
       rec <- createRun reg sampleSubagentId sampleChildSid sampleParentSid 0 SpawnBackground
       now <- getCurrentTime
       _ <- completeRun reg (rrrRunId rec) (rrrGenerationToken rec) (mkSampleResult sampleSubagentId) now
-      -- Hook should fire exactly once
       readIORef hookFired `shouldReturn` 1
-      -- Second completion (no-op) should NOT fire the hook again
       _ <- completeRun reg (rrrRunId rec) (rrrGenerationToken rec) (mkSampleResult sampleSubagentId) now
       readIORef hookFired `shouldReturn` 1
 
@@ -190,10 +180,8 @@ spec = describe "Seal.Agent.Runtime.RunRecord" $ do
       now <- getCurrentTime
       cancelled <- cancelRunsForParent reg sampleParentSid now "killed"
       length cancelled `shouldBe` 2
-      -- Verify they're all killed
       runs <- listRunsForParent reg sampleParentSid
       all (\r -> rrrOutcome r == OutcomeKilled) runs `shouldBe` True
-      -- No more pending descendants
       count <- countPendingDescendants reg sampleParentSid
       count `shouldBe` 0
 
@@ -204,20 +192,17 @@ spec = describe "Seal.Agent.Runtime.RunRecord" $ do
       now <- getCurrentTime
       _ <- completeRun reg (rrrRunId r1) (rrrGenerationToken r1) (mkSampleResult sampleSubagentId) now
       cancelled <- cancelRunsForParent reg sampleParentSid now "killed"
-      length cancelled `shouldBe` 1  -- only r2 was pending
+      length cancelled `shouldBe` 1
 
     it "cascade is recursive — grandchildren are also cancelled" $ do
       reg <- newRunRecordRegistry
-      -- parent → child → grandchild linkage
       _child <- createRun reg sampleSubagentId sampleChildSid sampleParentSid 0 SpawnBackground
       let grandchildSid = mkSystemSessionId "grandchild"
       _grandchild <- createRun reg sampleSubagentId2 grandchildSid sampleChildSid 1 SpawnBackground
       now <- getCurrentTime
       cancelled <- cancelRunsForParent reg sampleParentSid now "killed"
       length cancelled `shouldBe` 2
-      -- Both the child and the grandchild are killed
       all (\r -> rrrOutcome r == OutcomeKilled) cancelled `shouldBe` True
-      -- The grandchild's run record is found via its parent (child) session
       mGrand <- findLatestRunForChild reg grandchildSid
       case mGrand of
         Just g -> rrrOutcome g `shouldBe` OutcomeKilled
@@ -233,25 +218,17 @@ spec = describe "Seal.Agent.Runtime.RunRecord" $ do
       all (\r -> rrrSuppressAnnounceReason r == Just "killed") cancelled `shouldBe` True
 
     it "normal turn end does NOT cancel children (only explicit cancel does)" $ do
-      -- This is a contract test: cancelRunsForParent is the ONLY function
-      -- that marks runs as killed, and it must be called explicitly by the
-      -- session-termination hook — never by the per-turn bracket. Here we
-      -- verify that simply listing pending descendants after a "turn end"
-      -- (simulated by doing nothing) leaves them all pending.
       reg <- newRunRecordRegistry
       _child <- createRun reg sampleSubagentId sampleChildSid sampleParentSid 0 SpawnBackground
-      -- Simulate a turn end: no cancel call. Children must remain pending.
       nPending <- countPendingDescendants reg sampleParentSid
       nPending `shouldBe` 1
 
   describe "descendant settle (WU-5)" $ do
     it "shouldDeferDelivery returns True when the child has pending descendants" $ do
       reg <- newRunRecordRegistry
-      -- parent → child → grandchild (pending)
       _child <- createRun reg sampleSubagentId sampleChildSid sampleParentSid 0 SpawnBackground
       let grandchildSid = mkSystemSessionId "grandchild"
       _grandchild <- createRun reg sampleSubagentId2 grandchildSid sampleChildSid 1 SpawnBackground
-      -- The child has 1 pending descendant → defer
       n <- countPendingDescendants reg sampleChildSid
       n `shouldBe` 1
       shouldDeferDelivery reg sampleChildSid `shouldReturn` True
@@ -259,7 +236,6 @@ spec = describe "Seal.Agent.Runtime.RunRecord" $ do
     it "shouldDeferDelivery returns False when the child has no pending descendants" $ do
       reg <- newRunRecordRegistry
       _child <- createRun reg sampleSubagentId sampleChildSid sampleParentSid 0 SpawnBackground
-      -- No descendants → don't defer
       shouldDeferDelivery reg sampleChildSid `shouldReturn` False
 
     it "shouldDeferDelivery returns False after all descendants complete" $ do
@@ -268,11 +244,8 @@ spec = describe "Seal.Agent.Runtime.RunRecord" $ do
       let grandchildSid = mkSystemSessionId "grandchild"
       grandchild <- createRun reg sampleSubagentId2 grandchildSid sampleChildSid 1 SpawnBackground
       now <- getCurrentTime
-      -- Initially defer (1 pending descendant)
       shouldDeferDelivery reg sampleChildSid `shouldReturn` True
-      -- Complete the grandchild
       _ <- completeRun reg (rrrRunId grandchild) (rrrGenerationToken grandchild) (mkSampleResult sampleSubagentId2) now
-      -- Now no pending descendants → don't defer
       shouldDeferDelivery reg sampleChildSid `shouldReturn` False
 
     it "descendantSettled returns True when a session has no pending descendants" $ do
@@ -337,20 +310,17 @@ spec = describe "Seal.Agent.Runtime.RunRecord" $ do
       reg <- newRunRecordRegistry
       rec <- createRun reg sampleSubagentId sampleChildSid sampleParentSid 0 SpawnBackground
       let runId = rrrRunId rec
-      -- Register a completion signal for this run
       mSignal <- registerCompletionSignal reg runId
       mSignal `shouldSatisfy` isJust
       case mSignal of
         Nothing -> expectationFailure "signal not registered"
         Just signal -> do
-          -- Complete the run in a forked thread (simulates async completion)
           now <- getCurrentTime
           _ <- forkIO $ do
-            threadDelay 100000  -- 100ms
+            threadDelay 100000
             _ <- completeRun reg runId (rrrGenerationToken rec) (mkSampleResult sampleSubagentId) now
             pure ()
-          -- awaitCompletion blocks until the signal is filled
-          result <- awaitCompletion signal 1000000  -- 1s timeout
+          result <- awaitCompletion signal 1000000
           case result of
             Just completedRec -> rrrRunId completedRec `shouldBe` runId
             Nothing -> expectationFailure "awaitCompletion timed out"
@@ -364,8 +334,7 @@ spec = describe "Seal.Agent.Runtime.RunRecord" $ do
       case mSignal of
         Nothing -> expectationFailure "signal not registered"
         Just signal -> do
-          -- Don't complete the run — awaitCompletion should time out
-          result <- awaitCompletion signal 50000  -- 50ms timeout
+          result <- awaitCompletion signal 50000
           result `shouldBe` Nothing
 
     it "registerEndedHook fires on completion (Path B — event listener)" $ do
@@ -381,9 +350,9 @@ spec = describe "Seal.Agent.Runtime.RunRecord" $ do
       reg <- newRunRecordRegistry
       rec <- createRun reg sampleSubagentId sampleChildSid sampleParentSid 0 SpawnBackground
       now <- getCurrentTime
-      let staleToken = Just (GenerationToken 0)  -- wrong token
+      let staleToken = Just (GenerationToken 0)
       mCompleted <- completeRun reg (rrrRunId rec) staleToken (mkSampleResult sampleSubagentId) now
-      mCompleted `shouldBe` Nothing  -- rejected: stale token
+      mCompleted `shouldBe` Nothing
 
   describe "persistence" $ do
     it "saveRunRecordToDisk writes a JSON file that loadRunRecord can read" $ do

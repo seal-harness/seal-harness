@@ -16,8 +16,6 @@ import Test.Hspec
 import Seal.Gateway.Config (GatewayConfig (..), defaultGatewayConfig)
 import Seal.Security.TlsCert
 
--- | Run a test only when a real @openssl@ is on PATH, per the repo's rule that
--- tests needing an external binary are guarded rather than silently skipped.
 withOpenSsl :: IO () -> IO ()
 withOpenSsl act = findExecutable "openssl" >>= \case
   Nothing -> pendingWith "openssl is not on PATH"
@@ -32,16 +30,10 @@ emptyInputs = SanInputs
   , siAddresses   = []
   }
 
--- | A loopback interface as @Network.Info@ reports it. Its numeric fields
--- carry socket byte order (on a little-endian host @127.0.0.1@ is
--- @0x0100007F@), which is why the production code renders them with 'show'
--- rather than decomposing the words itself.
 loopbackInterface :: NetworkInterface
 loopbackInterface =
   NetworkInterface "lo0" (IPv4 0x0100007F) (IPv6 0 0 0 0x01000000) (MAC 0 0 0 0 0 0)
 
--- | Generate a pair the way the old code did, so a test can prove it gets
--- replaced rather than trusted.
 legacyPair :: FilePath -> FilePath -> IO ()
 legacyPair cert key = do
   _ <- readProcessWithExitCode "openssl"
@@ -161,8 +153,6 @@ spec = describe "Seal.Security.TlsCert" $ do
         first <- ensureGeneratedCertificate cert key
                    ["localhost", "127.0.0.1", "::1", "seal.test"]
         first `shouldBe` Right TlsCertCreated
-        -- The point of the strongest check available: the certificate we asked
-        -- openssl for is one warp-tls will actually accept.
         loaded <- credentialLoadX509 cert key
         case loaded of
           Left err -> expectationFailure ("TLS stack rejected the pair: " <> err)
@@ -237,7 +227,6 @@ spec = describe "Seal.Security.TlsCert" $ do
                [ "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "397"
                , "-keyout", otherKey, "-out", dir </> "unused.pem"
                , "-subj", "/CN=other" ] ""
-        -- A cert that parses fine, next to a key that belongs to something else.
         outcome <- ensureGeneratedCertificate goodCert otherKey ["localhost"]
         case outcome of
           Right (TlsCertReplaced _) -> pure ()

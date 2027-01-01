@@ -16,10 +16,6 @@ import Seal.SourceControl.Repo
   ( RepoCredential (..), RepoId, SourceRepo (..), VcsKind (..), mkRepoId )
 import Seal.SourceControl.Registry
 
-----------------------------------------------------------------------------
--- Helpers
-----------------------------------------------------------------------------
-
 mkRepo :: Text -> Text -> VcsKind -> RepoCredential -> (RepoId, SourceRepo)
 mkRepo rid url kind cred =
   case mkRepoId rid of
@@ -38,21 +34,15 @@ machineRepo = mkRepo "acme-infra"
   VcsGitHub
   (CredMachineUser "GITHUB_MACHINEUSER_ACME" "acme-bot")
 
--- | A two-repo registry covering a PAT + a MachineUser credential kind.
 sampleRegistry :: RepoRegistry
 sampleRegistry = RepoRegistry
   (Map.fromList [patRepo, machineRepo])
 
--- | Build a repo with an index-derived id, for the concurrency test.
 aRepo :: Int -> SourceRepo
 aRepo i = snd (mkRepo (T.pack ("repo-" <> show i))
                        (T.pack ("git@github.com:acme/repo-" <> show i <> ".git"))
                        VcsGitHub
                        (CredPat (T.pack ("VK_" <> show i))))
-
-----------------------------------------------------------------------------
--- Spec
-----------------------------------------------------------------------------
 
 spec :: Spec
 spec = describe "Seal.SourceControl.Registry" $ do

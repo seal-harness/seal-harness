@@ -48,8 +48,6 @@ import Seal.Vault.Commands (VaultRuntime (..))
 import Seal.Web.UiState (newUiStateHandle)
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
@@ -61,10 +59,6 @@ specWith sharedStateDir = do
     status `shouldBe` 200
 
   it "GET /api/providers returns all known providers with a configured flag" $ do
-    -- adProviders yields the *configured* subset (here: ollama only). The
-    -- handler emits every 'knownProviders', flagging each as @configured@
-    -- by membership — so the frontend can show all supported providers and
-    -- mark which still need a credential.
     let mkAppFiltered = do
           tabsH <- newTabsHandle
           reg   <- newHarnessRegistry
@@ -112,9 +106,7 @@ specWith sharedStateDir = do
     let arr = case A.decode body :: Maybe [A.Value] of
           Just xs -> xs
           Nothing -> error ("could not decode providers body: " ++ show body)
-    -- Every known provider is present (all six, in D2 order).
     length arr `shouldBe` length knownProviders
-    -- Each entry has a name; build a name -> configured map.
     let entries = [ (n, c) | e <- arr, A.Object o <- [e]
                           , Just (A.String n) <- [lookupK "name" o]
                           , Just c <- [case lookupK "configured" o of
@@ -122,7 +114,6 @@ specWith sharedStateDir = do
                                         _ -> Nothing]
                           ]
         byName = Map.fromList entries
-    -- Ollama is configured; the others are not.
     byName `shouldBe` Map.fromList
               [ ("anthropic", False)
               , ("ollama", True)
@@ -143,10 +134,6 @@ specWith sharedStateDir = do
       ["api", "providers", "anthropic", "models", "claude-sonnet-4-20250514", "context"])
     status `shouldBe` 200
 
-  -- Design item 21: the OpenAI static list is non-empty, and EVERY id in it is
-  -- sized by ContextWindow.hs (modelContextWindow returns Int, not Maybe, so
-  -- an unknown id scores 0 and the UI would render no percentage). Also pins
-  -- that Ollama Cloud's list stays empty - its catalogue is the operator's own.
   it "item 21: the OpenAI static model list is non-empty and every id is sized" $ do
     app <- mkApp
     (status, body) <- runAppBody app
@@ -157,19 +144,14 @@ specWith sharedStateDir = do
           Nothing -> error ("could not decode models body: " ++ show body)
         ids = [ i | A.Object o <- entries, Just (A.String i) <- [lookupK "name" o] ]
     ids `shouldSatisfy` (not . null)
-    -- Every published id must resolve to a positive context window, or the UI
-    -- shows a model it cannot size.
     forM_ ids $ \i ->
       modelContextWindow i `shouldSatisfy` (> 0)
-    -- The contextWindow field the wire carries agrees with the lookup.
     forM_ entries $ \case
       A.Object o -> case (lookupK "name" o, lookupK "contextWindow" o) of
         (Just (A.String i), Just (A.Number w)) ->
           w `shouldBe` fromIntegral (modelContextWindow i)
         _ -> expectationFailure "expected name + contextWindow"
       _ -> expectationFailure "expected object"
-    -- gpt-4o is deliberately absent: ContextWindow's clause is "gpt-4o-" with a
-    -- trailing dash, so the bare id scores 0.
     ids `shouldSatisfy` notElem "gpt-4o"
 
   it "item 21: the Ollama Cloud static model list is empty" $ do
@@ -179,9 +161,6 @@ specWith sharedStateDir = do
     status `shouldBe` 200
     (A.decode body :: Maybe [A.Value]) `shouldBe` Just []
 
-  -- Items 26-27: /api/providers/all carries the two 1:1 booleans, and a custom
-  -- instance is typed openai-compatible. Uses the real temp-config harness so
-  -- the routes see a genuine install.
   it "items 26-27: /api/providers/all carries requiresBaseUrl/requiresName" $
     withSystemTempDirectory "seal-prov" $ \tmp -> do
       let cfgRoot = tmp </> "config"
@@ -201,19 +180,14 @@ specWith sharedStateDir = do
               Just (A.Bool b) -> Just b
               _ -> Nothing
             [] -> Nothing
-      -- Only the generic type requires an operator-supplied endpoint and name.
       boolAt "openai-compatible" "requiresBaseUrl" `shouldBe` Just True
       boolAt "openai-compatible" "requiresName" `shouldBe` Just True
       boolAt "openai" "requiresBaseUrl" `shouldBe` Just False
       boolAt "openai" "requiresName" `shouldBe` Just False
       boolAt "ollama-cloud" "requiresBaseUrl" `shouldBe` Just False
       boolAt "ollama-cloud" "requiresName" `shouldBe` Just False
-      -- Ollama's base URL is optional but STILL SHOWN, so the flag is False
-      -- while the field renders (D7: required is not visible).
       boolAt "ollama" "requiresBaseUrl" `shouldBe` Just False
 
-  -- Item 27b: the PUT path's typeId (resolveExistingTarget) is a SECOND
-  -- literal from the create path's; a create-only test cannot see it.
   it "item 27b: a PUT on a custom instance echoes type openai-compatible" $
     withSystemTempDirectory "seal-prov" $ \tmp -> do
       let cfgRoot = tmp </> "config"
@@ -294,8 +268,6 @@ specWith sharedStateDir = do
     let arr = case A.decode body :: Maybe [A.Value] of
           Just xs -> xs
           Nothing -> error ("could not decode providers/all body: " ++ show body)
-    -- mkApp uses fakeLockedVaultRuntime, so Ollama with default local URL
-    -- shows "keyless" and Anthropic shows "vault-locked".
     forM_ arr $ \case
       A.Object o -> case lookupK "name" o of
         Just (A.String n)
@@ -303,8 +275,6 @@ specWith sharedStateDir = do
           | n == "anthropic" -> lookupK "authStatus" o `shouldBe` Just (A.String "none")
         _ -> pure ()
       _ -> pure ()
-
-  -- ── Provider CRUD (POST / PUT / DELETE) ───────────────────────────────
 
   it "POST /api/providers with name=anthropic + api_key stores key in vault + seeds config" $
     withSystemTempDirectory "seal-prov" $ \tmp -> do
@@ -322,14 +292,12 @@ specWith sharedStateDir = do
           ]))
       (status, body) <- runAppBody app req
       status `shouldBe` 201
-      -- Response has the provider detail (no api_key echoed)
       case A.decode body :: Maybe A.Value of
         Just (A.Object o) -> do
           lookupK "name" o `shouldBe` Just (A.String "anthropic")
           lookupK "api_key" o `shouldBe` Nothing
           lookupK "authStatus" o `shouldBe` Just (A.String "api-key")
         _ -> expectationFailure "expected JSON object"
-      -- Config has default_provider seeded
       eCfg <- loadRuntimeConfig (cfgRoot </> "config.toml")
       case eCfg of
         Right cfg -> rcDefaultProvider cfg `shouldBe` Just "anthropic"
@@ -426,7 +394,6 @@ specWith sharedStateDir = do
       case eCfg of
         Right cfg -> providerModels cfg "anthropic" `shouldBe` ["claude-opus-4-8", "claude-sonnet-4"]
         Left e    -> expectationFailure ("config load failed: " <> T.unpack e)
-      -- PUT replaces the list (and [] clears it).
       req2 <- testPut ["api", "providers", "anthropic"]
         (A.encode (A.object [ "models" .= (["gpt-4o"] :: [T.Text]) ]))
       (status2, body2) <- runAppBody app req2
@@ -454,7 +421,6 @@ specWith sharedStateDir = do
       let cfgRoot = tmp </> "config"
       createDirectoryIfMissing True cfgRoot
       ensureConfigRepo cfgRoot
-      -- Seed config with default_provider = anthropic
       let cfgPath = cfgRoot </> "config.toml"
       saveRuntimeConfig cfgPath (defaultRuntimeConfig { rcDefaultProvider = Just "anthropic" })
       vault <- makeFakeVaultRuntime [("ANTHROPIC_API_KEY", "sk-test")]
@@ -462,7 +428,6 @@ specWith sharedStateDir = do
       let app = apiApp deps
       status <- runAppStatus app (testRequest methodDelete ["api", "providers", "anthropic"])
       status `shouldBe` 204
-      -- Config default should be cleared
       eCfg <- loadRuntimeConfig cfgPath
       case eCfg of
         Right cfg -> rcDefaultProvider cfg `shouldBe` Nothing
@@ -679,14 +644,11 @@ specWith sharedStateDir = do
           rcDefaultProvider cfg `shouldBe` Just "local-vllm"
           Map.member "local-vllm" (rcProviders cfg) `shouldBe` True
         Left e -> expectationFailure ("config load failed: " <> T.unpack e)
-      -- It is listed as a configured provider by name (the shape the
-      -- session composers consume).
       (_, listedBody) <- runAppBody app (testRequest methodGet ["api", "providers"])
       let listedNames = case A.decode listedBody :: Maybe [A.Value] of
             Just xs -> [ n | A.Object o <- xs, Just (A.String n) <- [lookupK "name" o] ]
             Nothing -> []
       listedNames `shouldContain` ["local-vllm"]
-      -- ...and by the CRUD list's detail endpoint.
       (_, allBody) <- runAppBody app (testRequest methodGet ["api", "providers", "all"])
       let names = case A.decode allBody :: Maybe [A.Value] of
             Just xs -> [ n | A.Object o <- xs, Just (A.String n) <- [lookupK "name" o] ]
@@ -757,8 +719,6 @@ specWith sharedStateDir = do
           rcDefaultProvider cfg `shouldBe` Nothing
         Left e -> expectationFailure ("config load failed: " <> T.unpack e)
 
-  -- ── Default provider endpoints (GET/PUT /api/providers/default) ──────
-
   it "GET /api/providers/default returns null when no default is set" $ do
     vault <- makeFakeVaultRuntime []
     deps <- mkProviderTestDeps "/tmp/seal-prov-def" "/tmp/seal-prov-def" vault
@@ -820,10 +780,6 @@ specWith sharedStateDir = do
     status <- runAppStatus app req
     status `shouldBe` 400
 
-  -- --------------------------------------------------------------------------
-  -- WU4: an Ollama INSTANCE through the gateway (design tests 14-19c, 6f, 4d)
-  -- --------------------------------------------------------------------------
-
   it "14: POST /api/providers type=ollama creates the instance with provider_type and no seeded default_model" $
     withSystemTempDirectory "seal-prov" $ \tmp -> do
       let cfgRoot = tmp </> "config"
@@ -883,9 +839,6 @@ specWith sharedStateDir = do
       ensureConfigRepo cfgRoot
       vault <- makeFakeVaultRuntime []
       deps0 <- mkProviderTestDeps tmp cfgRoot vault
-      -- the seam answers per NAME: "arrakis-ollama" is Ready 2, anything else
-      -- (incl. the literal "ollama") is Pending. A reply built from the
-      -- built-in's value would read "pending".
       let deps = deps0 { adOllamaReadiness = \n ->
                     pure (if n == "arrakis-ollama" then RdReady 2 else RdPending) }
       req <- testPost ["api", "providers"]
@@ -944,8 +897,6 @@ specWith sharedStateDir = do
           ]))
       (status, _) <- runAppBody app req
       status `shouldBe` 201
-      -- 15's second clause, with an UNLOCKED vault that can be enumerated: a
-      -- keyless create stores NOTHING — not even an empty string.
       vault2 <- makeFakeVaultRuntime []
       deps2 <- mkProviderTestDeps tmp cfgRoot vault2
       req2 <- testPost ["api", "providers"]
@@ -981,7 +932,6 @@ specWith sharedStateDir = do
           ]))
       (status, body) <- runAppBody app req
       status `shouldBe` 201
-      -- the reply echoes no key
       body `shouldNotSatisfy` (BS.isInfixOf "sk-inst" . BL.toStrict)
       mh <- readIORef (vrHandleRef vault)
       case mh of
@@ -997,11 +947,7 @@ specWith sharedStateDir = do
       ensureConfigRepo cfgRoot
       vault <- makeFakeVaultRuntime []
       deps0 <- mkProviderTestDeps tmp cfgRoot vault
-      -- the trailing slash is the point: a normalising implementation
-      -- (stripTrailingSlash / T.strip) would drop it
       let typed = "http://arrakis.local:11434/"
-      -- the readiness seam answers per NAME (WU3's signature); only the
-      -- instance's own name is Ready 2
       let deps = deps0 { adOllamaReadiness = \n ->
                     pure (if n == "arrakis-ollama" then RdReady 2 else RdPending) }
           app = apiApp deps
@@ -1021,8 +967,6 @@ specWith sharedStateDir = do
         (o:_) -> do
           lookupK "type" o `shouldBe` Just (A.String "ollama")
           lookupK "baseUrl" o `shouldBe` Just (A.String typed)
-          -- its OWN readiness, gated on the KIND (an instance is not named
-          -- "ollama", so a name-gated readinessFields would emit neither key)
           lookupK "readiness" o `shouldBe` Just (A.String "ready")
           lookupK "readinessModels" o `shouldBe` Just (A.Number 2)
         [] -> expectationFailure "arrakis-ollama missing from providers/all"
@@ -1089,8 +1033,6 @@ specWith sharedStateDir = do
       s2 `shouldBe` 204
       e2 <- loadRuntimeConfig cfgPath
       case e2 of
-        -- the built-in is reset by removing its section: the address it had
-        -- is gone, and the built-in falls back to its default
         Right cfg -> Map.lookup "ollama" (rcProviders cfg) `shouldBe` Nothing
         Left e -> expectationFailure ("config load failed: " <> T.unpack e)
 
@@ -1191,17 +1133,13 @@ specWith sharedStateDir = do
             pure (case row of
                     (o:_) -> lookupK "authStatus" o
                     []    -> Nothing)
-      -- a stored key is "api-key", on any host
       withKey <- makeFakeVaultRuntime [("PROVIDER_APIKEY_ARRAKIS_OLLAMA", "sk-inst")]
       authOf withKey "arrakis-ollama" `shouldReturn` Just (A.String "api-key")
-      -- a LOCKED handle (accessors return VaultLocked) -> vault-locked
       lockedHandle <- makeLockedVault
       locked <- vaultRuntimeFromHandle (Just lockedHandle)
       authOf locked "arrakis-ollama" `shouldReturn` Just (A.String "vault-locked")
-      -- NO handle at all (unconfigured) -> keyless on a non-cloud host
       noHandle <- vaultRuntimeFromHandle Nothing
       authOf noHandle "arrakis-ollama" `shouldReturn` Just (A.String "keyless")
-      -- no key -> keyless on a non-cloud host
       noKey <- makeFakeVaultRuntime []
       authOf noKey "arrakis-ollama" `shouldReturn` Just (A.String "keyless")
 
@@ -1240,9 +1178,6 @@ specWith sharedStateDir = do
                                              , pcBaseUrl = Just "http://h:1"
                                              , pcModels = Nothing
                                              , pcProviderType = Just "foo" }) ] }
-      -- the vault HOLDS the name-derived key, so a fall-through to the generic
-      -- probe (vaultKeyNameForName broken-kind -> PROVIDER_APIKEY_BROKEN_KIND)
-      -- would report "api-key" instead of "none"
       vault <- makeFakeVaultRuntime [("PROVIDER_APIKEY_BROKEN_KIND", "sk-x")]
       deps <- mkProviderTestDeps tmp cfgRoot vault
       (_, body) <- runAppBody (apiApp deps) (testRequest methodGet ["api", "providers", "all"])
@@ -1261,7 +1196,6 @@ specWith sharedStateDir = do
           cfgPath = cfgRoot </> "config.toml"
       createDirectoryIfMissing True cfgRoot
       ensureConfigRepo cfgRoot
-      -- a fake daemon on a loopback port
       seen <- newIORef (0 :: Int)
       let tagsApp _req respond = do
             modifyIORef' seen (+ 1)
@@ -1290,12 +1224,8 @@ specWith sharedStateDir = do
         req <- testPost ["api", "providers", "arrakis-ollama", "test"] "{}"
         (status, body) <- runAppBody (apiApp deps) req
         status `shouldBe` 200
-        -- the test reports the daemon's own model list
         let bodyT = TE.decodeUtf8 (BL.toStrict body)
         bodyT `shouldSatisfy` ("\"ok\":true" `T.isInfixOf`)
-        -- qwen4 is also the configured default_model; llama3.2 is ONLY
-        -- obtainable from the daemon's /api/tags body, so it proves the
-        -- listing came from the daemon.
         bodyT `shouldSatisfy` ("qwen4" `T.isInfixOf`)
         bodyT `shouldSatisfy` ("llama3.2" `T.isInfixOf`)
         hits <- readIORef seen

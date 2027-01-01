@@ -1,14 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The @/agent@ command group: list defined agent definitions, show one
--- agent def's fields, and view or set the default agent. Agent defs are stored
--- as structured records materialized from the Audited log into the in-memory
--- 'AgentDefBackend'; this command reads that backend (no filesystem
--- discovery). The default agent is persisted in @config.toml@ as
--- @default_agent@.
---
--- Scope (mirrors pureclaw's @\/agent@ surface): discovery over definitions
--- only. The running-agent lifecycle (@AGENT_START@\/@STOP@\/@STATUS@) is
--- reachable via the ISA tool calls, not via slash commands.
 module Seal.Command.Agent
   ( agentCommandSpec
   , renderAgentLine
@@ -32,8 +22,6 @@ import Seal.Config.File (RuntimeConfig (..), loadRuntimeConfig, updateRuntimeCon
 import Seal.Core.Types (ModelId (..), OpName (..))
 import Seal.Security.Policy (AllowList (..))
 
--- | The @/agent@ command spec. Closes over the 'AgentDefBackend' (for
--- list/info) and the config path (for default get/set).
 agentCommandSpec :: AgentDefBackend -> FilePath -> CommandSpec
 agentCommandSpec backend cfgPath = CommandSpec
   { csName         = CommandName "agent"
@@ -65,7 +53,6 @@ agentParser backend cfgPath = hsubparser
   <> metavar "COMMAND"
   )
 
--- | Required agent-def-id argument.
 agentArg :: Parser Text
 agentArg = T.pack <$> strArgument (metavar "AGENT" <> help "Agent def id (e.g. worker)")
 
@@ -86,7 +73,6 @@ infoCmd backend raw = commandAction $ \caps ->
         Nothing -> ccSend caps ("agent def not found: " <> agentDefIdText aid)
         Just d  -> mapM_ (ccSend caps) (renderAgentInfo d)
 
--- | @/agent default@ with no arg views; with an arg validates-then-persists.
 defaultCmd :: AgentDefBackend -> FilePath -> Maybe Text -> CommandAction
 defaultCmd backend cfgPath mArg = commandAction $ \caps ->
   case mArg of
@@ -110,8 +96,6 @@ defaultCmd backend cfgPath mArg = commandAction $ \caps ->
                 Left e   -> ccSend caps e
                 Right () -> ccSend caps ("default agent set to: " <> agentDefIdText aid)
 
--- | One line per def for @/agent list@. Empty provider/model (e.g. a
--- DirScheme agent with no @AGENTS.md@ frontmatter) render as @default@.
 renderAgentLine :: AgentDef -> Text
 renderAgentLine d =
   agentDefIdText (adId d) <> "  " <> adName d
@@ -121,7 +105,6 @@ renderAgentLine d =
     providerLabel = if T.null (adProvider d) then "default" else adProvider d
     modelLabel = if T.null modelName then "default" else modelName
 
--- | Multi-line detail for @/agent info@.
 renderAgentInfo :: AgentDef -> [Text]
 renderAgentInfo d =
   [ "id:          " <> agentDefIdText (adId d)

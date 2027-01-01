@@ -14,8 +14,6 @@ import Seal.Gateway.Stream (StreamHealth (..))
 import Seal.Gateway.PreviewToken (newPreviewOrigin, setPreviewOriginBase)
 import Seal.Gateway.ApiFixtures
 
--- | Takes the state dir the aggregate created, so the suite keeps
--- exactly one shared temp dir (see @Seal.Gateway.ApiSpec@).
 specWith :: FilePath -> Spec
 specWith sharedStateDir = do
   let mkPaths = fakePaths { spState = sharedStateDir }
@@ -34,10 +32,6 @@ specWith sharedStateDir = do
     healthField "wsStatus" (A.decode body) `shouldBe` Just (A.String "up")
 
   it "GET /api/health reports the WS status as failed when the WS could not bind" $ do
-    -- The regression: the health endpoint used to report the CONFIGURED
-    -- ws_port unconditionally, so a WS that failed to bind (port already
-    -- in use) still advertised the dead port and the frontend connected
-    -- to a non-WebSocket port.
     app <- mkAppWithHealth (StreamHealth "failed" 9092)
     (status, body) <- runAppBody app (testRequest methodGet ["api", "health"])
     status `shouldBe` 200

@@ -1,8 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Shared cron job operations used by both the 'CRON_MANAGE' opcode and
--- the gateway REST API. This module is the single implementation of
--- create / update / enable / delete so the two surfaces cannot drift —
--- a validation rule added here applies to both paths.
 module Seal.Cron.Operations
   ( createJob
   , updateJob
@@ -24,9 +20,6 @@ import Seal.Providers.Registry (isProviderName)
 import Seal.Cron.Types
 import Seal.Cron.Store
 
--- | The partial-update record for 'updateJob'. 'Nothing' means "leave
--- this field unchanged". For 'cuTimezone' and 'cuAgentDefId', 'Nothing'
--- means unchanged (NOT "clear the field").
 data CronUpdate = CronUpdate
   { cuName       :: Maybe Text
   , cuSchedule   :: Maybe Text
@@ -34,41 +27,28 @@ data CronUpdate = CronUpdate
   , cuPrompt     :: Maybe Text
   , cuAgentDefId :: Maybe Text
   , cuProvider   :: Maybe Text
-    -- ^ 'Nothing' = leave unchanged; 'Just ""' = clear (fall back to the
-    -- configured default); 'Just name' = set. Validated with 'isProviderName'
-    -- exactly as on create, so an update cannot smuggle in a value that
-    -- 'createJob' would reject.
   , cuModel      :: Maybe Text
-    -- ^ Same three-way convention as 'cuProvider'.
   , cuEnabled    :: Maybe Bool
   , cuOneShot    :: Maybe Bool
   }
 
--- | Create a new cron job. Slugifies the name, dedups against existing
--- ids, validates all fields, and defaults @enabled@ to 'False'.
--- Returns 'Left' with a human-readable error on validation failure.
 createJob
   :: CronStore
-  -> Text          -- ^ name (1–100 chars)
-  -> Text          -- ^ schedule (5-field cron expression)
-  -> Maybe Text    -- ^ timezone (IANA identifier, validated against tzdb)
-  -> Text          -- ^ prompt (1–4000 chars)
-  -> Maybe Text    -- ^ agent_def_id (validated with 'mkAgentDefId')
-  -> Maybe Text    -- ^ provider (validated with 'isProviderName'; @""@ = absent)
-  -> Maybe Text    -- ^ model (@""@ = absent)
-  -> Bool          -- ^ enabled
-  -> Bool          -- ^ one_shot
+  -> Text
+  -> Text
+  -> Maybe Text
+  -> Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Maybe Text
+  -> Bool
+  -> Bool
   -> IO (Either Text CronJob)
 createJob store name schedStr mTzStr prompt mAgentDefId mProvider mModel enabled oneShot
   | T.null name || T.length name > 100 =
       pure (Left "name must be 1-100 characters")
   | T.null prompt || T.length prompt > 4000 =
       pure (Left "prompt must be 1-4000 characters")
-  -- A '/'-leading prompt is routed by the gateway to the slash-command path,
-  -- which never starts a plain turn — so a scheduled run could never report
-  -- completion and would look permanently in-flight. Reject it at the write
-  -- boundary, where the operator gets an immediate, actionable error, instead
-  -- of failing invisibly five times at fire time.
   | "/" `T.isPrefixOf` T.stripStart prompt =
       pure (Left "prompt must not start with '/'")
   | otherwise =
@@ -112,9 +92,6 @@ createJob store name schedStr mTzStr prompt mAgentDefId mProvider mModel enabled
                               csCreate store job
                               pure (Right job)
 
--- | Update an existing cron job, patching only the supplied fields.
--- Applies the same validation as 'createJob' to each supplied field.
--- Returns 'Left' if the job doesn't exist or a field is invalid.
 updateJob
   :: CronStore
   -> CronJobId
@@ -126,10 +103,6 @@ updateJob store jid upd = do
     Nothing -> pure (Left ("cron job not found: " <> cronJobIdText jid))
     Just job -> updateJobValidated store job upd
 
--- | Like 'updateJob', but the change is made on the job as it is stored now,
--- under the store's lock, and only when @current@ holds for it. A change Seal
--- made in between (after a run) is therefore seen. 'Right (Left job)': not
--- changed, because @current@ didn't hold; @job@ is the job as stored.
 updateJobWhen
   :: CronStore
   -> CronJobId
@@ -149,7 +122,6 @@ updateJobWhen store jid current upd = do
           | current j -> Right (Right (apply now j))
           | otherwise -> Right (Left j)
 
--- | Internal: validate all supplied fields and persist the update.
 updateJobValidated :: CronStore -> CronJob -> CronUpdate -> IO (Either Text CronJob)
 updateJobValidated store job upd = do
   eApply <- validateUpdate upd
@@ -161,14 +133,11 @@ updateJobValidated store job upd = do
       csSave store updatedJob
       pure (Right updatedJob)
 
--- | Validate all supplied fields; on success, the change to make to a job.
 validateUpdate :: CronUpdate -> IO (Either Text (UTCTime -> CronJob -> CronJob))
 validateUpdate upd
-  -- Validate name
   | Just name <- cuName upd
   , T.null name || T.length name > 100 =
       pure (Left "name must be 1-100 characters")
-  -- Validate prompt
   | Just prompt <- cuPrompt upd
   , T.null prompt || T.length prompt > 4000 =
       pure (Left "prompt must be 1-4000 characters")
@@ -176,7 +145,6 @@ validateUpdate upd
   , "/" `T.isPrefixOf` T.stripStart prompt =
       pure (Left "prompt must not start with '/'")
   | otherwise = do
-      -- Validate schedule
       case cuSchedule upd of
         Just schedStr ->
           case mkCronExpr schedStr of
@@ -197,19 +165,12 @@ validateUpdate upd
                 Right mValidProv ->
                   pure (Right (\now job -> applyUpdate job upd mTz mValidAid mValidProv now))
 
--- | Merge a validated 'CronUpdate' into an existing job. Pure, so the
--- three-way "leave alone / clear / set" rule is readable in one place.
---
--- Provider and model follow the same convention: 'Nothing' means the client
--- did not supply the field (an absent key and an explicit JSON @null@ both
--- decode to 'Nothing'), @Just ""@ means the operator emptied the form field
--- and wants the job back on Seal's configured default, and @Just x@ sets it.
 applyUpdate
   :: CronJob
   -> CronUpdate
-  -> Maybe CronTimeZone   -- ^ validated timezone ('Nothing' = unchanged)
-  -> Maybe Text           -- ^ validated agent def id ('Nothing' = unchanged)
-  -> Maybe Text           -- ^ validated provider ('Nothing' = absent/empty)
+  -> Maybe CronTimeZone
+  -> Maybe Text
+  -> Maybe Text
   -> UTCTime
   -> CronJob
 applyUpdate job upd mTz mValidAid mValidProv now = job
@@ -231,11 +192,6 @@ applyUpdate job upd mTz mValidAid mValidProv now = job
   , cjUpdatedAt = now
   }
 
--- | Resolve one tri-state field. @supplied@ is the raw client value, needed to
--- tell "key absent" from "@Just \"\"@" (both would otherwise collapse to
--- 'Nothing'); @validated@ is the smart-constructed value produced by the
--- validator that already ran on this same field — it is 'Nothing' when nothing
--- usable was supplied.
 applyTriState :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text
 applyTriState current supplied validated =
   case supplied of
@@ -244,9 +200,6 @@ applyTriState current supplied validated =
       | T.null raw -> Nothing
       | otherwise  -> validated
 
--- | Enable or disable a job. Idempotent — setting enabled to its current
--- value is a no-op that still returns 'Right'. Returns 'Left' if the job
--- doesn't exist.
 setJobEnabled :: CronStore -> CronJobId -> Bool -> IO (Either Text CronJob)
 setJobEnabled store jid newEnabled = do
   mJob <- csRead store jid
@@ -258,16 +211,11 @@ setJobEnabled store jid newEnabled = do
       csSave store updatedJob
       pure (Right updatedJob)
 
--- | Delete a job. Idempotent — deleting a non-existent job returns
--- 'Right ()'. Never fails.
 deleteJob :: CronStore -> CronJobId -> IO (Either Text ())
 deleteJob store jid = do
   csDelete store jid
   pure (Right ())
 
--- | Ensure a slug does not collide with existing ids by appending a
--- numeric suffix. Owned here so both the opcode and the web path dedup
--- identically.
 dedupSlug :: Text -> [Text] -> Text
 dedupSlug base existingIds
   | base `notElem` existingIds = base
@@ -277,9 +225,6 @@ dedupSlug base existingIds
     go n = let c = base <> "-" <> T.pack (show n)
            in if c `notElem` existingIds then c else go (n + 1)
 
--- | Validate a timezone string: format check via 'mkCronTimeZone',
--- then existence check via 'validateCronTimeZone'. 'Nothing' input
--- means "no timezone supplied" and yields 'Right Nothing'.
 validateTimezone :: Maybe Text -> IO (Either Text (Maybe CronTimeZone))
 validateTimezone Nothing = pure (Right Nothing)
 validateTimezone (Just tzStr) = case mkCronTimeZone tzStr of
@@ -290,25 +235,12 @@ validateTimezone (Just tzStr) = case mkCronTimeZone tzStr of
       Left e -> Left e
       Right _ -> Right (Just tz)
 
--- | Validate an agent_def_id string with 'mkAgentDefId'. 'Nothing' input
--- means "no agent_def_id supplied" and yields 'Right Nothing'.
 validateAgentDefId :: Maybe Text -> Either Text (Maybe Text)
 validateAgentDefId Nothing = Right Nothing
 validateAgentDefId (Just aidStr) = case mkAgentDefId aidStr of
   Left e -> Left e
   Right _ -> Right (Just aidStr)
 
--- | Validate an optional provider name. @Nothing@ and @Just ""@ both mean
--- "no provider supplied" and yield 'Right Nothing' — an emptied form field is
--- an absent choice, not a provider named the empty string.
---
--- The check is '<Seal.Providers.Registry.isProviderName>': a built-in provider
--- label, or a syntactically valid custom instance name. A syntactically valid
--- but *unconfigured* name cannot be rejected here — this module is shared by
--- the opcode and the web gateway and holds no config handle. Such a name
--- surfaces as @\"unknown provider in session: …\"@ inside the spawned session's
--- transcript at fire time; see the design note in
--- @docs/plans/2026-11-15-cron-provider-model-plan.md@ (D2).
 validateProvider :: Maybe Text -> Either Text (Maybe Text)
 validateProvider Nothing = Right Nothing
 validateProvider (Just provStr)
@@ -316,9 +248,6 @@ validateProvider (Just provStr)
   | isProviderName provStr = Right (Just provStr)
   | otherwise = Left ("invalid provider name: " <> provStr)
 
--- | Validate an optional model id. @Nothing@ and @Just ""@ both mean "no model
--- supplied". Model ids are opaque to the harness (every provider names its own),
--- so the only rule is that an emptied field is an absent choice.
 validateModel :: Maybe Text -> Maybe Text
 validateModel Nothing = Nothing
 validateModel (Just m) = if T.null m then Nothing else Just m

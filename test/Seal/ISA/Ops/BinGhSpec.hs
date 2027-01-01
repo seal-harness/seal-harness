@@ -1,30 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | BIN_EXEC gh credential injection integration spec — the WU-C
--- integration spec that exercises the @gh@ branch end-to-end through
--- the opcode. Mirrors 'BinGitSpec' in harness shape (a recording
--- 'UntrustedIO' fake + canned @remoteUrl@ / @finalOutput@) and covers
--- design §5.1 tests 1–14:
---
---   1.  PAT repo: @gh pr create@ injects @GH_TOKEN@ via 'uioBinExecEnv'.
---   2.  MachineUser repo: @gh pr merge@ injects @GH_TOKEN@ (raw token,
---       not the base64 header).
---   3.  Deploy-key repo: @gh pr create@ falls through to plain
---       'uioBinExec' (gh can't use SSH).
---   4.  Unregistered repo: @gh pr create@ falls through to plain exec.
---   5.  Not a git repo (no @origin@): @gh auth status@ falls through.
---   6.  @gh -R owner\/repo@ (space short) skips injection + NOTE.
---   7.  @--repo=owner\/repo@ (joined long) skips + NOTE.
---   8.  @-Rowner\/repo@ (joined short) skips + NOTE.
---   9.  @--repo owner\/repo@ (space long) skips + NOTE.
---   10. Locked vault → @credential resolution failed: vault locked@.
---   11. Missing vault key → @vault key <name> not found@.
---   12. Pre-flight @git config@ failure → surfacable error.
---   13. Transcript record is secret-free.
---   14. Local/remote parity (cases 1–9 in both modes).
---
--- Plus the cross-WU log-redaction integration assertion: a PAT-injection
--- @gh@ call's captured debug-log output contains @GH_TOKEN=ghp_...@
--- and NOT the raw token (ties WU-A log redaction to the WU-B gh branch).
 module Seal.ISA.Ops.BinGhSpec (spec) where
 
 import Data.Aeson (Value, object, (.=))
@@ -71,14 +45,6 @@ import Seal.Tools.Ssh.Agent
 
 import Katip (Severity (..), Scribe (..), Verbosity (V2), jsonFormat, permitItem)
 
-----------------------------------------------------------------------
--- Harness (ported from BinGitSpec — self-contained, test-only)
-----------------------------------------------------------------------
-
--- | A recorded exec call — captures which 'UntrustedIO' method was used
--- and the env extras passed. Used to assert the @gh@ path selects the
--- correct exec method ('uioBinExec' vs 'uioBinExecEnv' vs
--- 'uioBinExecGitEnv') and the right env extras.
 data GhRecordedExec = GhRecordedExec
   { greBinary     :: Text
   , greArgs       :: [Text]
@@ -89,11 +55,6 @@ data GhRecordedExec = GhRecordedExec
   , greUsedPlain  :: Bool
   } deriving stock (Eq, Show)
 
--- | Build a fake 'UntrustedIO' that records exec calls. Works for both
--- local and remote modes (the recording logic is identical — the opcode
--- only sees the 'UntrustedIO' interface). The @remoteUrl@ is the canned
--- output for the pre-flight @git config --get remote.origin.url@; the
--- @finalOutput@ is the canned output for the actual @gh@ command.
 ghFakeUio :: IORef [GhRecordedExec] -> Text -> Text -> UntrustedIO
 ghFakeUio seen remoteUrl finalOutput =
   mkRemoteUntrustedIOStub
@@ -117,10 +78,6 @@ ghFakeUio seen remoteUrl finalOutput =
         pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
     }
 
--- | Build a fake 'UntrustedIO' whose pre-flight @git config@ (plain
--- 'uioBinExec' with @config@ in the args) returns 'Left' — for test 12
--- (pre-flight failure). The actual @gh@ call still returns 'Right'
--- (it should never be reached, but the stub is total).
 ghFakeUioPreFlightFail :: IORef [GhRecordedExec] -> Text -> UntrustedIO
 ghFakeUioPreFlightFail seen finalOutput =
   mkRemoteUntrustedIOStub
@@ -128,7 +85,6 @@ ghFakeUioPreFlightFail seen finalOutput =
         let binText = textBinName bin
             argTexts = map textBinArg args
         modifyIORef' seen (++ [GhRecordedExec binText argTexts (fmap getRemotePath mCwd) [] False False True])
-        -- Pre-flight git config returns Left (a structured exec error).
         if binText == "git" && "config" `elem` argTexts
           then pure (Left (UeExec ExecRemoteUnreachable))
           else pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
@@ -144,14 +100,12 @@ ghFakeUioPreFlightFail seen finalOutput =
         pure (Right (ExecOutput finalOutput emptyCaptureResult 0))
     }
 
--- | Build a fake 'RepoRegistryHandle' that returns the given repos.
 ghFakeRepoReg :: [SourceRepo] -> RepoRegistryHandle
 ghFakeRepoReg repos = RepoRegistryHandle
   { rrhList   = pure (Right repos)
   , rrhMutate = \_ -> pure (Right ())
   }
 
--- | Build 'CloneDeps' for a PAT repo test (local or remote).
 mkPatDeps :: [SourceRepo] -> Bool -> IO CloneDeps
 mkPatDeps repos isRemote = do
   vault <- makeFakeVaultRuntime [("K_PAT", "ghp_FAKE_TOKEN_12345")]
@@ -167,7 +121,6 @@ mkPatDeps repos isRemote = do
     , cdIsRemote = isRemote
     }
 
--- | Build 'CloneDeps' for a MachineUser repo test (local or remote).
 mkMachineUserDeps :: [SourceRepo] -> Bool -> IO CloneDeps
 mkMachineUserDeps repos isRemote = do
   vault <- makeFakeVaultRuntime [("K_MU", "mhp_MACHINEUSER_TOKEN_999")]
@@ -183,7 +136,6 @@ mkMachineUserDeps repos isRemote = do
     , cdIsRemote = isRemote
     }
 
--- | Build 'CloneDeps' for a deploy-key repo test (local or remote).
 mkDeployKeyDeps :: [SourceRepo] -> Bool -> FilePath -> IO CloneDeps
 mkDeployKeyDeps repos isRemote keyfilesDir = do
   let encryptedKeyfile = "-----BEGIN OPENSSH PRIVATE KEY-----\nfake-ciphertext\n-----END OPENSSH PRIVATE KEY-----"
@@ -205,8 +157,6 @@ mkDeployKeyDeps repos isRemote keyfilesDir = do
     , cdIsRemote = isRemote
     }
 
--- | Build 'CloneDeps' with a LOCKED vault (the handle is 'Nothing' —
--- 'resolveVaultHandle' fails closed to 'CloneVaultError VaultLocked').
 mkLockedVaultDeps :: [SourceRepo] -> Bool -> IO CloneDeps
 mkLockedVaultDeps repos isRemote = do
   vault <- makeLockedVaultRuntime
@@ -222,11 +172,9 @@ mkLockedVaultDeps repos isRemote = do
     , cdIsRemote = isRemote
     }
 
--- | Build 'CloneDeps' with an UNLOCKED but EMPTY vault (the key the repo
--- references is absent — 'vhGet' returns 'VaultKeyNotFound').
 mkMissingKeyDeps :: [SourceRepo] -> Bool -> IO CloneDeps
 mkMissingKeyDeps repos isRemote = do
-  vault <- makeFakeVaultRuntime []  -- unlocked, but no keys
+  vault <- makeFakeVaultRuntime []
   agentRegH <- mkAgentRegistryHandle "/tmp/seal-test-agentreg-ghspec-missing"
   agentCallsRef <- newIORef []
   pure CloneDeps
@@ -238,10 +186,6 @@ mkMissingKeyDeps repos isRemote = do
     , cdKeyfilesDir = "/tmp/seal-test-keyfiles-ghspec-missing"
     , cdIsRemote = isRemote
     }
-
-----------------------------------------------------------------------
--- Test repos
-----------------------------------------------------------------------
 
 patRepo :: SourceRepo
 patRepo =
@@ -279,10 +223,6 @@ deployKeyRepo =
     , srKeyfilePath = Nothing
     }
 
-----------------------------------------------------------------------
--- Opcode + inputs
-----------------------------------------------------------------------
-
 testOp :: Opcode
 testOp = binExecOp (WorkspaceRoot "/ws") (SecurityPolicy AllowAll Full) Nothing []
 
@@ -310,22 +250,15 @@ ghInputWithArgs args = object
   , "args" .= args
   ]
 
-----------------------------------------------------------------------
--- Run helpers
-----------------------------------------------------------------------
-
 runOp :: UntrustedIO -> CloneDeps -> Opcode -> Value -> IO OpResult
 runOp uio deps op input =
   runUIOWithEnv (mkTestUIOEnv uio deps) (uoRun op input)
 
--- | Assert the recorded list has exactly @n@ entries.
 assertCount :: IORef [GhRecordedExec] -> Int -> IO ()
 assertCount ref expectedLen = do
   recorded <- readIORef ref
   length recorded `shouldBe` expectedLen
 
--- | Get the @n@th recorded exec (0-indexed) after asserting there are at
--- least @n+1@ entries.
 getExec :: IORef [GhRecordedExec] -> Int -> IO GhRecordedExec
 getExec ref idx = do
   recorded <- readIORef ref
@@ -333,25 +266,15 @@ getExec ref idx = do
     (e : _) -> pure e
     _       -> error ("getExec: expected at least " <> show (idx + 1) <> " entries (test invariant violation)")
 
--- | Extract the 'TrpText' parts from an 'OpResult'.
 textParts :: OpResult -> [Text]
 textParts r = [t | TrpText t <- orParts r]
 
--- | The canned remote URL all PAT/MachineUser/deploy-key tests use (the
--- registered repo's SSH URL — matches via 'lookupRepoByUrl').
 registeredUrl :: Text
 registeredUrl = "git@github.com:owner/test-repo.git\n"
 
--- | A URL not in the registry (for the unregistered-repo test).
 unregisteredUrl :: Text
 unregisteredUrl = "git@github.com:owner/other-repo.git\n"
 
-----------------------------------------------------------------------
--- Cross-WU log-redaction helpers
-----------------------------------------------------------------------
-
--- | A test scribe that captures log items into an 'IORef' for assertions.
--- Mirrors 'Seal.Tools.Exec.LogRedactionSpec.mkCaptureScribe'.
 mkCaptureScribe :: IO (Scribe, IORef [Text])
 mkCaptureScribe = do
   ref <- newIORef []
@@ -364,11 +287,6 @@ mkCaptureScribe = do
         }
   pure (scribe, ref)
 
--- | Install a capture scribe as the global logger, run an action, then
--- close the logger and return the captured lines. The global logger ref
--- is always restored to the no-op default (Nothing) after, via
--- 'unsetGlobalLogger', so subsequent tests are unaffected. Mirrors
--- 'Seal.Tools.Exec.LogRedactionSpec.withCaptureGlobalLogger'.
 withCaptureGlobalLogger :: IO a -> IO (a, [Text])
 withCaptureGlobalLogger action = do
   (scribe, ref) <- mkCaptureScribe
@@ -380,10 +298,6 @@ withCaptureGlobalLogger action = do
   unsetGlobalLogger
   pure (result, lines_)
 
--- | A placeholder 'SshConfig' for the remote-arm log-redaction test (the
--- fake runner ignores the connection details; only the workspace root
--- matters for SafePath confinement). Mirrors
--- 'Seal.Tools.Exec.LogRedactionSpec.sshCfg'.
 sshCfg :: SshConfig
 sshCfg = SshConfig
   { scHost       = either (error "fixture") id (mkSshHost "exec.internal")
@@ -396,16 +310,8 @@ sshCfg = SshConfig
       Left e   -> error ("fixture: bad remote path: " <> T.unpack e)
   }
 
-----------------------------------------------------------------------
--- Spec
-----------------------------------------------------------------------
-
 spec :: Spec
 spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
-
-  --------------------------------------------------------------------
-  -- Test 1: PAT repo — gh pr create injects GH_TOKEN via uioBinExecEnv
-  --------------------------------------------------------------------
 
   describe "PAT repo" $ do
     it "gh pr create injects GH_TOKEN via uioBinExecEnv (pre-flight git config runs first)" $ do
@@ -415,7 +321,6 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       result <- runOp uio deps testOp ghPrCreateInput
       orIsError result `shouldBe` False
       orParts result `shouldBe` [TrpText "done\n"]
-      -- Two exec calls: pre-flight git config, then gh via uioBinExecEnv.
       assertCount seen 2
       preflight <- getExec seen 0
       greBinary preflight `shouldBe` "git"
@@ -428,10 +333,6 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       greUsedGitEnv ghExec `shouldBe` False
       greUsedPlain ghExec `shouldBe` False
       lookup "GH_TOKEN" (greEnvExtras ghExec) `shouldBe` Just "ghp_FAKE_TOKEN_12345"
-
-  --------------------------------------------------------------------
-  -- Test 2: MachineUser repo — gh pr merge injects GH_TOKEN (raw token)
-  --------------------------------------------------------------------
 
   describe "MachineUser repo" $ do
     it "gh pr merge injects GH_TOKEN (raw MachineUser token, not the base64 header)" $ do
@@ -446,19 +347,9 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       greBinary ghExec `shouldBe` "gh"
       greArgs ghExec `shouldBe` ["pr", "merge", "--merge"]
       greUsedEnv ghExec `shouldBe` True
-      -- The token is the RAW MachineUser token bytes (not the base64
-      -- http.extraHeader). ceRawToken carries the raw bytes; the gh
-      -- path injects them verbatim via BS.unpack.
       lookup "GH_TOKEN" (greEnvExtras ghExec) `shouldBe` Just "mhp_MACHINEUSER_TOKEN_999"
-      -- The raw token is NOT in any env value except GH_TOKEN.
-      -- (GIT_CONFIG_PARAMETERS contains the base64-encoded header, not
-      -- the raw token.)
       let nonTokenEnvVals = map snd (filter ((/= "GH_TOKEN") . fst) (greEnvExtras ghExec))
       any ("mhp_MACHINEUSER_TOKEN_999" `isInfixOf`) nonTokenEnvVals `shouldBe` False
-
-  --------------------------------------------------------------------
-  -- Test 3: Deploy-key repo — falls through to plain uioBinExec
-  --------------------------------------------------------------------
 
   describe "deploy-key repo" $ do
     it "gh pr create falls through to plain uioBinExec (gh can't use SSH)" $
@@ -478,10 +369,6 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
         greEnvExtras ghExec `shouldBe` []
         lookup "GH_TOKEN" (greEnvExtras ghExec) `shouldBe` Nothing
 
-  --------------------------------------------------------------------
-  -- Test 4: Unregistered repo — falls through to plain uioBinExec
-  --------------------------------------------------------------------
-
   describe "unregistered repo" $ do
     it "gh pr create falls through to plain uioBinExec (no injection)" $ do
       deps <- mkPatDeps [patRepo] False
@@ -495,10 +382,6 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       greUsedPlain ghExec `shouldBe` True
       greEnvExtras ghExec `shouldBe` []
       lookup "GH_TOKEN" (greEnvExtras ghExec) `shouldBe` Nothing
-
-  --------------------------------------------------------------------
-  -- Test 5: Not a git repo (no origin) — falls through to plain exec
-  --------------------------------------------------------------------
 
   describe "not a git repo (no origin)" $ do
     it "gh auth status falls through to plain uioBinExec (ambient gh auth)" $ do
@@ -514,10 +397,6 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       greEnvExtras ghExec `shouldBe` []
       lookup "GH_TOKEN" (greEnvExtras ghExec) `shouldBe` Nothing
 
-  --------------------------------------------------------------------
-  -- Tests 6–9: -R/--repo skip injection + NOTE
-  --------------------------------------------------------------------
-
   describe "-R/--repo flag skips injection" $ do
 
     it "gh -R owner/other pr create (space short) skips + NOTE" $ do
@@ -530,7 +409,6 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       let notes = textParts result
       any ("credential injection skipped" `T.isInfixOf`) notes `shouldBe` True
       any ("-R/--repo detected" `T.isInfixOf`) notes `shouldBe` True
-      -- Only ONE exec call (no pre-flight — the -R skip happens first).
       assertCount seen 1
       ghExec <- getExec seen 0
       greBinary ghExec `shouldBe` "gh"
@@ -583,10 +461,6 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       greUsedPlain ghExec `shouldBe` True
       lookup "GH_TOKEN" (greEnvExtras ghExec) `shouldBe` Nothing
 
-  --------------------------------------------------------------------
-  -- Test 10: Locked vault → credential resolution failed: vault locked
-  --------------------------------------------------------------------
-
   describe "locked vault" $ do
     it "gh pr create surfaces 'credential resolution failed: vault locked — run /vault unlock'" $ do
       deps <- mkLockedVaultDeps [patRepo] False
@@ -598,13 +472,8 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       any ("credential resolution failed" `T.isInfixOf`) notes `shouldBe` True
       any ("vault locked" `T.isInfixOf`) notes `shouldBe` True
       any ("/vault unlock" `T.isInfixOf`) notes `shouldBe` True
-      -- The expected message reuses renderCloneError (CloneVaultError VaultLocked).
       let expected = "BIN_EXEC: credential resolution failed: " <> renderCloneError (CloneVaultError VaultLocked)
       expected `elem` notes `shouldBe` True
-
-  --------------------------------------------------------------------
-  -- Test 11: Missing vault key → vault key <name> not found
-  --------------------------------------------------------------------
 
   describe "missing vault key" $ do
     it "gh pr create surfaces 'vault key K_PAT not found'" $ do
@@ -617,10 +486,6 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       any ("credential resolution failed" `T.isInfixOf`) notes `shouldBe` True
       any ("vault key K_PAT not found" `T.isInfixOf`) notes `shouldBe` True
 
-  --------------------------------------------------------------------
-  -- Test 12: Pre-flight git config failure → surfacable error
-  --------------------------------------------------------------------
-
   describe "pre-flight git config failure" $ do
     it "surfaces 'BIN_EXEC: pre-flight git config failed: ...'" $ do
       deps <- mkPatDeps [patRepo] False
@@ -630,15 +495,10 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       orIsError result `shouldBe` True
       let notes = textParts result
       any ("BIN_EXEC: pre-flight git config failed" `T.isInfixOf`) notes `shouldBe` True
-      -- Only the pre-flight ran (the gh call was never reached).
       assertCount seen 1
       preflight <- getExec seen 0
       greBinary preflight `shouldBe` "git"
       greArgs preflight `shouldBe` ["config", "--get", "remote.origin.url"]
-
-  --------------------------------------------------------------------
-  -- Test 13: Transcript record is secret-free
-  --------------------------------------------------------------------
 
   describe "transcript record (secret-free)" $ do
     it "orRecorded has no GH_TOKEN, no token, no env extras" $ do
@@ -655,10 +515,6 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       let recordedStr = T.pack (show (orRecorded result))
       "GH_TOKEN" `T.isInfixOf` recordedStr `shouldBe` False
       "ghp_FAKE_TOKEN_12345" `T.isInfixOf` recordedStr `shouldBe` False
-
-  --------------------------------------------------------------------
-  -- Test 14: Local/remote parity (cases 1–9 in both modes)
-  --------------------------------------------------------------------
 
   describe "local/remote parity" $ do
 
@@ -811,17 +667,6 @@ spec = describe "Seal.ISA.Ops.Bin (gh credential injection — BinGhSpec)" $ do
       ghL <- getExec seenL 0
       ghR <- getExec seenR 0
       greUsedPlain ghL `shouldBe` greUsedPlain ghR
-
-  --------------------------------------------------------------------
-  -- Cross-WU integration: log redaction (WU-A × WU-B)
-  --
-  -- Asserts that a PAT-injection gh call's captured debug-log output
-  -- contains GH_TOKEN=<redacted> and NOT the raw token. Uses the REAL
-  -- remote arm (mkRemoteUntrustedIO + mkFakeRemoteRunner) so
-  -- uioBinExecEnv routes through runRemoteShellTextEnv → logExecDebug
-  -- "[remote ssh]" with the GH_TOKEN extra. The fake runner intercepts
-  -- before any real SSH call; only the log path is exercised.
-  --------------------------------------------------------------------
 
   describe "cross-WU: debug log redacts GH_TOKEN" $ do
     it "a PAT-injection gh call logs GH_TOKEN redacted (never the raw token)" $ do

@@ -1,7 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
--- | Tool calls that never got a result are closed in the request sent to
--- the provider, so a turn that ended mid-tool cannot break later turns.
 module Seal.Transcript.ToolPairingSpec (spec) where
 
 import Data.Aeson (Value (Null))
@@ -24,9 +22,6 @@ result i = CbToolResult (ToolCallId i) [TrpText "yes"] False
 closed :: Text -> ContentBlock
 closed i = CbToolResult (ToolCallId i) [TrpText unfinishedToolText] True
 
--- | Small conversations over a few ids: assistant messages with tool uses
--- (and text), user messages with results for some ids (each id at most
--- once per message) and text.
 newtype Conv = Conv [Message] deriving stock (Show)
 
 idPool :: [Text]
@@ -45,7 +40,6 @@ instance Arbitrary Conv where
         txt <- elements [[], [CbText "hello"]]
         pure (Message User (map result ids <> txt))
 
--- | Paired conversations: every assistant tool use is answered right after.
 newtype Paired = Paired [Message] deriving stock (Show)
 
 instance Arbitrary Paired where
@@ -58,8 +52,6 @@ instance Arbitrary Paired where
           then [Message User [CbText "hi"], Message Assistant [CbText "hello"]]
           else [Message Assistant (map use ids), Message User (map result ids <> extra)]
 
--- | Every tool use id has exactly one result in the message right after its
--- assistant message, and that message is a user message.
 allPaired :: [Message] -> Bool
 allPaired = \case
   [] -> True

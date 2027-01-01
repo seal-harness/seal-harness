@@ -1,17 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | A small append-only log of JSON lines, written by one gateway thread at a
--- time.
---
--- Each 'appendLogLine' opens the file in append mode (created @0600@), writes
--- one line, @fsync@s and closes, so a line is durable before the caller goes
--- on. A crash part-way through a write can leave a torn last line with no
--- newline. 'readLogLines' returns only the complete lines, and
--- 'repairLogTail' ends a torn tail with a newline so the next append starts
--- on a line of its own; the torn bytes then read as one line that no decoder
--- accepts, and are skipped.
---
--- Callers serialise their own appends (one writer per file); this module has
--- no lock.
 module Seal.Util.AppendLog
   ( appendLogLine
   , readLogLines
@@ -43,8 +30,6 @@ appendLogLine path line
       writeDurably path (line <> "\n")
       pure (Right ())
 
--- | The complete lines of the log, oldest first. A missing file is an empty
--- log; a last line without its newline is left out.
 readLogLines :: FilePath -> IO [ByteString]
 readLogLines path = do
   exists <- doesFileExist path
@@ -53,15 +38,10 @@ readLogLines path = do
     else do
       bytes <- BS.readFile path
       let parts = BC.split '\n' bytes
-      -- 'split' yields a final empty piece after a trailing newline and the
-      -- torn tail otherwise; either way the last piece is not a whole line.
       pure (filter (not . BS.null) (dropLast parts))
   where
     dropLast xs = take (length xs - 1) xs
 
--- | End a torn last line with a newline, so the next append is not glued to
--- it. A missing or empty file, or one that already ends in a newline, is
--- left alone.
 repairLogTail :: FilePath -> IO ()
 repairLogTail path = do
   exists <- doesFileExist path
@@ -79,7 +59,6 @@ writeDurably path bytes = do
     writeAll fd bytes
     fileSynchronise fd
 
--- | Write the whole buffer, advancing past short writes.
 writeAll :: Fd -> ByteString -> IO ()
 writeAll fd bs =
   BSU.unsafeUseAsCStringLen bs $ \(ptr, len) -> go (castPtr ptr) len

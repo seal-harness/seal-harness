@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The attachment routes, end to end through the gateway app: upload,
--- idempotency, limits, wrong session and the cross-site guard.
 module Seal.Gateway.AttachmentsSpec (spec) where
 
 import Control.Concurrent (threadDelay)
@@ -33,13 +31,11 @@ import Seal.Gateway.API (ApiDeps (..), apiApp)
 import Seal.SourceControl.Repo (RepoCredential (..))
 import Seal.TestHelpers.ApiTestHarness
 
--- | A tiny PNG header (signature + IHDR, 2x2).
 pngBytes :: ByteString
 pngBytes = BS.concat
   [ BS.pack [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13], "IHDR"
   , BS.pack [0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0] ]
 
--- | A POST whose body arrives in the given chunks.
 postChunks :: [Text] -> [(ByteString, Maybe ByteString)] -> [Header] -> [ByteString] -> IO Request
 postChunks path query headers chunks = do
   rest <- newIORef chunks
@@ -66,7 +62,6 @@ run app req = do
       ResponseStream s _ _ -> s
       ResponseRaw _ r -> responseStatusOf r
 
--- | Run a request; the status, the headers and the raw body.
 runRaw :: Application -> Request -> IO (Int, [Header], BL.ByteString)
 runRaw app req = do
   mv <- newEmptyMVar
@@ -106,15 +101,11 @@ attachmentIdText = \case
   A.String t -> t
   _ -> ""
 
--- | Write the @[attachments]@ settings, as a person would.
 setLimits :: ApiTestEnv -> AttachmentsFileConfig -> IO ()
 setLimits env afc =
   updateRuntimeConfig (configFilePath (atePaths env)) (\c -> c { rcAttachments = Just afc })
     >>= either (fail . T.unpack) pure
 
--- | Remote mode reaches the execution machine (localhost) over SSH, which
--- needs a key and a pinned host key; the harness makes both only for a test
--- repo. Without them every remote write fails before it starts.
 withSshKey :: Maybe DummyRepoConfig
 withSshKey = Just DummyRepoConfig
   { drcRepoId = "attachments-test"
@@ -158,19 +149,16 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
 
   describe "limits and refusals" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
     sid <- newSession env
-    -- Declared too large: refused before reading.
     big <- postChunks ["api", "sessions", sid, "attachments"]
       [("name", Just "big.bin"), ("uploadId", Just "u-big")] [] ["x"]
     (st1, b1) <- run (ateApp env) big { requestBodyLength = KnownLength (fromIntegral maxAttachmentBytes + 1) }
     st1 `shouldBe` 413
     field "reason" b1 `shouldBe` Just "too-large"
-    -- Streamed too large: reading stops at the limit.
     let chunk = BS.replicate (1024 * 1024) 0
     streamed <- postChunks ["api", "sessions", sid, "attachments"]
       [("name", Just "big.bin"), ("uploadId", Just "u-big2")] []
       (replicate (maxAttachmentBytes `div` BS.length chunk + 1) chunk)
     fmap fst (run (ateApp env) streamed) `shouldReturn` 413
-    -- Missing uploadId, unknown session.
     noId <- postChunks ["api", "sessions", sid, "attachments"] [("name", Just "a.txt")] [] ["x"]
     fmap fst (run (ateApp env) noId) `shouldReturn` 400
     fmap fst (upload env "no-such-session" "a.txt" "u2" "x") `shouldReturn` 404
@@ -186,22 +174,18 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
     st2 `shouldBe` 413
     field "reason" over `shouldBe` Just "session-upload-limit"
     field "code" over `shouldBe` Just "bad_request"
-    -- Declared too large for what is left: refused before reading.
     declared <- postChunks ["api", "sessions", sid, "attachments"]
       [("name", Just "c.txt"), ("uploadId", Just "u3")] [] [part]
     (st3, b3) <- run (ateApp env) declared { requestBodyLength = KnownLength (600 * 1024) }
     st3 `shouldBe` 413
     field "reason" b3 `shouldBe` Just "session-upload-limit"
-    -- A repeat of an earlier uploadId still gets its first answer.
     (st4, again) <- up "u1" part
     st4 `shouldBe` 200
     field "attachmentId" again `shouldBe` field "attachmentId" first
-    -- Once the first is sent, its bytes no longer count.
     aid <- maybe (fail "no attachmentId") pure (field "attachmentId" first)
     fmap fst (sendWith env sid "read it" [aid]) `shouldReturn` 200
     _ <- waitForTranscript env sid (\es -> "done" `T.isInfixOf` T.pack (show es))
     fmap fst (up "u2" part) `shouldReturn` 200
-    -- A changed setting applies to the next upload, without a restart.
     fmap fst (up "u4" part) `shouldReturn` 413
     setLimits env emptyAttachmentsFileConfig { afcMaxUnsentMbPerSession = Just 2 }
     fmap fst (up "u4" part) `shouldReturn` 200
@@ -242,10 +226,8 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
     conv <- BS.readFile (sessionConversationPath (atePaths env) sId)
     conv `shouldSatisfy` BS.isInfixOf "CbAttachment"
     conv `shouldSatisfy` BS.isInfixOf (TE.encodeUtf8 (attachmentIdText aid))
-    -- The transcript shows it as a file attachment, not as text.
     entries <- getTranscript env sid
     T.pack (show entries) `shouldSatisfy` T.isInfixOf "(\"type\",String \"file\")"
-    -- Sent once only.
     (st2, again) <- sendWith env sid "again" [aid]
     st2 `shouldBe` 409
     field "reason" again `shouldBe` Just "already-sent"
@@ -257,14 +239,12 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
     (st, _) <- sendWith env sid "what is this" [aid]
     st `shouldBe` 200
     assertTranscriptContains env sid "images-not-supported"
-    -- The stored reference keeps the image's size.
     sId <- either (fail . T.unpack) pure (mkSessionId sid)
     conv <- BS.readFile (sessionConversationPath (atePaths env) sId)
     conv `shouldSatisfy` BS.isInfixOf "\"width\":2"
 
   describe "attachments are refused for another session, in bulk, or with a command" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
     sidA <- newSession env
-    -- Session ids are minted per millisecond.
     threadDelay 5000
     (_, made) <- postApiJson env ["api", "sessions", "new"] (A.object [])
     sidB <- case field "session_id" made of
@@ -280,7 +260,6 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
     st2 `shouldBe` 400
     field "reason" body2 `shouldBe` Just "too-many"
     fmap fst (sendWith env sidA "/help" [aid]) `shouldReturn` 400
-    -- Still unsent after the refusals: it can go with a plain message.
     fmap fst (sendWith env sidA "hi" [aid]) `shouldReturn` 200
 
   describe "previews an image inline and downloads files" $ runApiTestLocal Nothing defaultApiTestOptions $ \env -> do
@@ -303,7 +282,6 @@ spec = describe "Seal.Gateway.Attachments (routes)" $ do
     lookup "X-Content-Type-Options" fh `shouldBe` Just "nosniff"
     fmap (BS.isPrefixOf "attachment") (lookup "Content-Disposition" fh) `shouldBe` Just True
     fbody `shouldBe` "<script>alert(1)</script>"
-    -- Another session cannot fetch it; a changed stored file is refused.
     (st3, _, _) <- getAttachment env "no-such-session" imgId []
     st3 `shouldBe` 404
     sId <- either (fail . T.unpack) pure (mkSessionId sid)

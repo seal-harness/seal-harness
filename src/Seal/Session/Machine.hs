@@ -1,24 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | The session-machine resolver and the operator-facing config-error renderer
--- (design §5.1, §5.5 row 4).
---
--- Two pure responsibilities, plus 'defaultMachineNow', which reads the
--- configuration to name the machine a new session starts on:
---
--- * 'machineForSession' turns "what the session recorded, if anything" plus the
---   resolved 'MachineRegistry' into the machine the session runs on, or the
---   typed reason it cannot.
--- * 'renderMachineConfigError' renders a 'RejectReason' for a /human/ — the
---   operator reading a boot report or @/machine list@, never the model.
---
--- The model-facing renderer is 'Seal.ISA.Ops.Machine.renderMachineError', which
--- takes a 'MachineError' and may name only the machine. The split is why
--- 'RejectReason' and 'UnusableReason' are two types: this renderer may print the
--- host the operator wrote, and the other one structurally cannot.
---
--- __This module is the reason @Config@ does not own it.__ It needs
--- 'SessionMeta', which is a leaf; putting it in 'Seal.Config.Machines' would make
--- config depend on session state.
 module Seal.Session.Machine
   ( machineForSession
   , defaultMachineNow
@@ -90,8 +70,6 @@ machineForSession reg meta = case smMachine meta of
     | Map.member name (regMachines reg) -> resolveRegistryTarget reg (Just name)
     | Map.member name (regRejected reg) ->
         Left (MachineUnusable name (unusableReasonOf name))
-    -- A named `local` under allow_localhost = false. `local` is not in
-    -- regRejected (it is never a file entry), so this must be its own case.
     | machineNameText name == "local" -> Left (MachineNotPermitted name)
     | otherwise -> Left (MachineGone name)
   Nothing -> case regDefault reg of
@@ -100,10 +78,6 @@ machineForSession reg meta = case smMachine meta of
       | Map.null (regMachines reg) -> Left NoMachineSelected
       | otherwise                  -> Left MachineDefaultUnset
   where
-    -- The registry stores the /config-side/ reason, which may carry the
-    -- operator's text; the model-facing projection is 'MachineError''s job, so
-    -- the conversion happens in 'Seal.Tools.Exec.Machine'. Here we only need to
-    -- know that the machine is rejected, and hand the reason along.
     unusableReasonOf name =
       maybe UrrInvalidName rejectToUnusable (Map.lookup name (regRejected reg))
     rejectToUnusable = \case
@@ -127,12 +101,6 @@ machineForSession reg meta = case smMachine meta of
       RrKeyUnreadable _               -> UrrInvalidKey
       RrUnknownAuth _                 -> UrrUnknownAuth
 
--- | Render a rejection for a human, with the @machines.toml:@ prefix.
---
--- Unlike the model-facing renderer this one /does/ name the configured value —
--- that is the point of a boot report. @RrLoopbackHost@ carries the host exactly
--- as written, so an operator who typed @127.0.0.1@ is told about @127.0.0.1@,
--- not about a hardcoded @localhost@.
 renderMachineConfigError :: MachineName -> RejectReason -> Text
 renderMachineConfigError name reason =
   "machines.toml: machine \"" <> machineNameText name <> "\" is unusable: "
@@ -153,10 +121,6 @@ renderMachineConfigError name reason =
         "\"local\" is reserved for the harness machine; it is implicit and "
           <> "cannot be declared."
       RrInvalidName why -> "the name is not usable: " <> why
-      -- Operator-facing: name the field and, where it helps, the path. This is
-      -- the whole reason 'RejectReason' is typed rather than 'Text' — the model
-      -- sees 'UrrInvalidKey' ("its SSH key is not usable"), the operator sees
-      -- which key and why.
       RrKeyUnusable field why -> "\"" <> field <> "\" is not usable: " <> why
       RrKeyMissing path       -> "key \"" <> path <> "\" does not exist."
       RrKeyNotAFile path      -> "key \"" <> path <> "\" is not a file."

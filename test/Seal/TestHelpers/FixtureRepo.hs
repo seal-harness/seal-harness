@@ -1,6 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Shared test helper for a stubbed 'CloneDeps' used by non-Git opcode
--- tests that don't exercise Git credential resolution.
 module Seal.TestHelpers.FixtureRepo
   ( stubCloneDeps
   ) where
@@ -14,9 +12,6 @@ import Seal.TestHelpers.FakeRegistry (fakeRepoRegistryHandle)
 import Seal.TestHelpers.FakeVault (makeFakeVaultRuntime)
 import Seal.Tools.Ssh.Agent (SshAgentEnv (..), mkFakeSshAgentHandle)
 
--- | A stub 'CloneDeps' for parity tests that don't exercise Git credential
--- resolution (non-Git opcodes). All fields are stubbed via the existing
--- test helpers.
 stubCloneDeps :: IO CloneDeps
 stubCloneDeps = do
   vault <- makeFakeVaultRuntime []

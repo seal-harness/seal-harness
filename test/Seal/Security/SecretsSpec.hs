@@ -47,8 +47,6 @@ spec = describe "Seal.Security.Secrets" $ do
     it "withPairingCode provides access to the underlying value" $
       withPairingCode (mkPairingCode "123456") id `shouldBe` ("123456" :: Text)
 
-  -- Show must equal the fixed redaction string for every input, so any leak
-  -- of the payload into Show would diverge from it and fail the property.
   prop "Show never contains the secret bytes" $
     forAll (vectorOf 32 arbitrary) $ \(cs :: String) ->
       show (mkApiKey (BC.pack cs)) == "ApiKey <redacted>"

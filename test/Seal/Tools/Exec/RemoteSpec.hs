@@ -15,7 +15,7 @@ import Seal.Logging.Logger (closeSealLogger, newSealLoggerWithScribe)
 import Seal.Tools.Exec.Types
 import Seal.Tools.Exec.Remote
   ( RemoteRunner (..), mkRealRemoteRunner, sshExecArgv, sshExecArgvForwarding )
-import Seal.TestHelpers.Arbitrary ()  -- Arbitrary Text
+import Seal.TestHelpers.Arbitrary ()
 
 import Katip (Severity (..), Scribe (..), permitItem, jsonFormat, Verbosity (V2))
 
@@ -28,7 +28,6 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       let cfg = sshCfg
           argv = sshExecArgv cfg "echo hello"
       argv `shouldSatisfy` any (\a -> a == "-o" || a == "StrictHostKeyChecking=yes")
-      -- The pair must be adjacent
       checkAdjacentPair argv "StrictHostKeyChecking" "yes"
 
     it "includes BatchMode=yes (no interactive prompts)" $ do
@@ -44,15 +43,13 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
     it "includes the host and user" $ do
       let cfg = sshCfg
           argv = sshExecArgv cfg "echo hi"
-      argv `shouldSatisfy` elem "agent@exec.internal" -- the user@host form
-      -- OR separate: -l agent exec.internal — either form is fine; the
-      -- key constraint is the host and user are present.
+      argv `shouldSatisfy` elem "agent@exec.internal"
 
     it "passes the command as a single arg (no shell interpreter)" $ do
       let cfg = sshCfg
           argv = sshExecArgv cfg "echo hello"
       argv `shouldSatisfy` elem "echo hello"
-      argv `shouldNotSatisfy` elem "-c"  -- no -c shell wrapper
+      argv `shouldNotSatisfy` elem "-c"
 
     it "includes the port when non-default" $ do
       let cfg = sshCfg { scPort = 2222 }
@@ -66,9 +63,6 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
         (prog : _) -> prog `shouldBe` "ssh"
         [] -> expectationFailure "ssh argv is empty"
 
-    -- B15: naming a key must make it the ONLY identity offered (#424). Without
-    -- these options the named key competes against the agent and all five
-    -- default identity files inside MaxAuthTries=6.
     it "pins exclusivity when a key is configured" $ do
       let cfg = sshCfg { scKey = MkSupplied "/k/id" Nothing }
           argv = sshExecArgv cfg "echo hi"
@@ -76,9 +70,6 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       checkAdjacentPair argv "IdentitiesOnly" "yes"
       checkAdjacentPair argv "IdentityAgent" "none"
 
-    -- The other half of the rule, and the one that is a real trap: with NO key
-    -- named, IdentitiesOnly=yes suppresses the agent keys you want on macOS's
-    -- bundled ssh (SourceControl/Clone.hs:479). Exclusivity must be conditional.
     it "does NOT pin exclusivity when no key is configured" $ do
       let cfg = sshCfg { scKey = MkNone }
           argv = sshExecArgv cfg "echo hi"
@@ -93,23 +84,13 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       checkAdjacentPair argv "IdentitiesOnly" "yes"
       checkAdjacentPair argv "IdentityAgent" "none"
 
-    -- The assertion is about the OPTION region, not the whole argv: the
-    -- command is passed as the final argv element verbatim, so a command
-    -- that happens to be the two characters "-c" (or "-A", or anything
-    -- else in this generator's alphabet) legitimately appears in the argv.
-    -- Comparing against the whole list made this property falsifiable —
-    -- QuickCheck drew "-c" eventually and the test failed. See
-    -- 'optionArgs' for the split.
     prop "never includes -c (no shell interpreter for the remote command)" $ \cmd ->
       "-c" `notElem` optionArgs (sshExecArgv sshCfg (cmd :: Text))
 
-    -- Regression cases for the exact draws that used to falsify the
-    -- properties above: they are option tokens, so the argv contains them
-    -- as the command payload and must still be accepted.
     it "accepts a command that IS \"-c\" (payload, not an option)" $ do
       let argv = sshExecArgv sshCfg "-c"
       optionArgs argv `shouldNotSatisfy` elem "-c"
-      argv `shouldSatisfy` elem "-c"   -- it is there, as the payload
+      argv `shouldSatisfy` elem "-c"
       lastArgIsCommand argv `shouldBe` True
 
   -- -----------------------------------------------------------------------
@@ -161,8 +142,6 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
         (prog : _) -> prog `shouldBe` "ssh"
         [] -> expectationFailure "ssh argv is empty"
 
-    -- Scoped to the option region: the command payload is the last argv
-    -- element and may legitimately be "-A" (see the "-c" property above).
     prop "sshExecArgv NEVER includes -A (any command)" $ \cmd ->
       "-A" `notElem` optionArgs (sshExecArgv sshCfg (cmd :: Text))
 
@@ -173,7 +152,6 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       let argv = sshExecArgv sshCfg "-A"
           argvF = sshExecArgvForwarding sshCfg "-A"
       optionArgs argv `shouldNotSatisfy` elem "-A"
-      -- Forwarding puts -A in the option region AND the payload is "-A".
       optionArgs argvF `shouldSatisfy` elem "-A"
       lastArgIsCommand argvF `shouldBe` True
 
@@ -193,24 +171,6 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       r1 `shouldBe` Left ExecHostKeyMismatch
       r2 `shouldBe` Left ExecHostKeyMismatch
 
-  -- -----------------------------------------------------------------------
-  -- Exit-code classification (transport failure vs remote-command failure)
-  --
-  -- SSH itself exits 255 on connect/auth/transport failures. The remote
-  -- command's own exit code is propagated verbatim by ssh. So:
-  --   * exit 255 (not host-key) → ExecRemoteUnreachable (transport failure)
-  --   * exit 127                → ExecRemoteUnreachable (ssh not on PATH)
-  --   * exit 0                  → Right stdout (success)
-  --   * any other exit N        → Right (formatExitResult N out err)
-  --     (the remote command ran and failed — NOT unreachable. Matches the
-  --     local arm's behavior: a non-zero exit is a normal command failure,
-  --     surfaced as Right with stdout+stderr+exit-code annotation.)
-  --
-  -- Tests exercise 'mkRealRemoteRunner' by spawning a local @sh -c@ script
-  -- that produces the exact exit code + output we want. The real runner
-  -- spawns whatever argv it's given (normally an ssh argv, but @sh -c@
-  -- works identally for testing the exit-code classification).
-  -- -----------------------------------------------------------------------
   describe "exit-code classification (transport vs remote-command failure)" $ do
 
     it "exit 1 (remote command failed) → Right with formatted output (NOT ExecRemoteUnreachable)" $ do
@@ -249,10 +209,6 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       res <- runRealSh 0 "hello world" ""
       res `shouldBe` Right "hello world"
 
-  -- -----------------------------------------------------------------------
-  -- Logging: transport failures + non-zero exits emit katip log lines
-  -- so operators can diagnose SSH issues from the server console.
-  -- -----------------------------------------------------------------------
   describe "result logging (katip)" $ do
 
     it "logs a warning on transport failure (exit 255, not host-key)" $ do
@@ -265,9 +221,6 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       let allText = T.unlines lines_
       allText `shouldSatisfy` ("[exit code: 1]" `T.isInfixOf`)
 
-    -- The old warning named only the classified constructor, which is why a
-    -- failure whose real cause was in ssh's stderr looked like a dead network.
-    -- The diagnostic line must carry exit code, ssh argv, and the stderr text.
     it "warning on exit 255 includes exit code, argv, and ssh's stderr" $ do
       (_, lines_) <- withCaptureGlobalLogger'
         (runRealSh 255 "" "ssh: connect to host b.example.com port 22: Connection timed out")
@@ -350,8 +303,6 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       let argv = sshExecArgv sshCfg "echo hi"
       (home </> ".seal/ssh-mux/a-%C") `shouldNotSatisfy` (`elem` argv)
 
-    -- Scoped to the option region: the ControlPath value ends in
-    -- "-m-%C"/"-a-%C", and a command payload could end the same way.
     prop "the two mux pools stay disjoint for any command" $ \cmd -> do
       let a = optionArgs (sshExecArgv sshCfg (cmd :: Text))
           b = optionArgs (sshExecArgvForwarding sshCfg cmd)
@@ -367,26 +318,14 @@ spec = describe "Seal.Tools.Exec.Remote" $ do
       checkAdjacentPair argv "UserKnownHostsFile" (scKnownHosts sshCfg)
       checkAdjacentPair argv "BatchMode" "yes"
 
--- | The argv elements BEFORE the trailing command payload.
---
--- 'sshExecArgv' and 'sshExecArgvForwarding' always end with
--- @-- \<command\>@, so the command is the last element and the element
--- before it is the @--@ separator. Properties that assert an ssh *option*
--- is present or absent must inspect only the option region: the command
--- payload is opaque and may be any text, including a token that collides
--- with the option under test.
 optionArgs :: [String] -> [String]
 optionArgs = reverse . drop 2 . reverse
 
--- | Does the argv end with an @-- \<command\>@ pair? True for every argv
--- built by 'sshExecArgv' / 'sshExecArgvForwarding'.
 lastArgIsCommand :: [String] -> Bool
 lastArgIsCommand argv = case reverse argv of
   (_cmd : "--" : _) -> True
   _                 -> False
 
--- | Assert two argv entries are present, either as @key=value@ (joined)
--- or as adjacent @key value@ (separate args).
 checkAdjacentPair :: [String] -> String -> String -> Expectation
 checkAdjacentPair argv key value =
   argv `shouldSatisfy` \xs ->
@@ -412,10 +351,6 @@ sshCfg = SshConfig
   , scWorkspace  = either (error "fixture") id (mkRemotePath "/srv/agent-workspace")
   }
 
--- | Run a script via the real 'mkRealRemoteRunner' that produces a given
--- exit code, stdout, and stderr. The runner spawns whatever argv it's
--- given; we pass @sh -c@ (not an ssh argv) so the test exercises the
--- exit-code classification logic without needing a real SSH server.
 runRealSh :: Int -> Text -> Text -> IO (Either ExecError Text)
 runRealSh exitN out err =
   let script = "printf '%s' " <> shellQuoteStr (T.unpack out)
@@ -423,11 +358,9 @@ runRealSh exitN out err =
                <> " >&2; exit " <> show exitN
   in runRemote mkRealRemoteRunner Nothing ["sh", "-c", script]
 
--- | Single-quote a String for embedding in a shell script.
 shellQuoteStr :: String -> String
 shellQuoteStr s = "'" <> concatMap (\c -> if c == '\'' then "'\\''" else [c]) s <> "'"
 
--- | A capture-logger wrapper (mirrors LogRedactionSpec).
 withCaptureGlobalLogger' :: IO a -> IO (a, [Text])
 withCaptureGlobalLogger' action = do
   ref <- newIORef []

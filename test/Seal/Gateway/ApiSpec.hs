@@ -31,21 +31,8 @@ import qualified Seal.Gateway.ApiCronSpec
 import qualified Seal.Gateway.ApiSessionAgentsSpec
 import qualified Seal.Gateway.ApiSendSpec
 
--- | The gateway API specs, by resource.
---
--- Each sub-spec is spliced in at this describe's own level rather than nested
--- under a new one, so every test keeps the full name it had when this was a
--- single module (@Seal.Gateway.API > <test>@). The shared temp dir is created
--- once here and handed down, because a per-module dir would change how many
--- times each test path runs.
 spec :: Spec
 spec = describe "Seal.Gateway.API" $ do
-  -- Shared temp dir for all mkApp-based tests. POST /api/tabs/new with
-  -- kind=provider calls newSession, which writes session.json under
-  -- spState/sessions/. With spState="" that resolves to ./sessions/ in the
-  -- CWD, polluting the repo root. The temp dir isolates these writes.
-  -- runIO runs at spec-construction time; the OS cleans up $TMPDIR
-  -- (/var/folders/... on macOS) automatically.
   sharedStateDir <- runIO $ do
     dir <- withSystemTempDirectory "seal-api-spec" pure
     createDirectoryIfMissing True (dir </> "sessions")

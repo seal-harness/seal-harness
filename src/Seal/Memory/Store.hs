@@ -1,16 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE BlockArguments #-}
--- | The file-based memory store. Memory files live as plain text (no
--- frontmatter) under @\<root\>\/active\/\<path\>.md@. Archived memories live
--- under @\<root\>\/archived\/\<dir\>\/\<timestamp\>-\<filename\>.md@.
---
--- The store is write-once: 'msWrite' fails if the file already exists in
--- @active\/@. To update a fact, archive the old memory ('msArchive') then
--- write the new one. Files are never deleted — archive is a move.
---
--- No git auto-commit. The store manages its own immutability via the
--- write-once + archive model. The 'fileMemoryStore' is the production
--- backend; 'noneMemoryStore' is an in-memory backend for tests.
 module Seal.Memory.Store
   ( MemoryStore (..)
   , fileMemoryStore
@@ -46,38 +35,24 @@ import System.FilePath
 
 import Seal.Memory.Path
 
--- | The memory store capability. Each operation is IO.
 data MemoryStore = MemoryStore
   { msWrite   :: MemoryPath -> Text -> IO (Either Text ())
-    -- ^ Write a new memory file. Fails if the path already exists in active/.
   , msRead    :: MemoryPath -> IO (Either Text (Text, Bool))
-    -- ^ Read a memory by path. Returns (content, isArchived).
-    --   Falls back to archived/ if not in active/.
   , msList    :: Text -> Bool -> IO [MemoryPath]
-    -- ^ List memory paths matching a prefix. includeArchived flag.
   , msArchive :: MemoryPath -> IO (Either Text MemoryPath)
-    -- ^ Move active/<path> to archived/<path>/<timestamp>-<filename>.
   , msSearch :: Text -> Bool -> IO [(MemoryPath, Text)]
-    -- ^ Substring search over memory content. Returns (path, content) pairs.
-    --   includeArchived flag.
   }
 
--- | The on-disk file extension for memory files.
 mdExt :: FilePath
 mdExt = ".md"
 
--- | Convert a 'MemoryPath' to a relative 'FilePath' with .md extension.
 pathToFile :: MemoryPath -> FilePath
 pathToFile mp =
   T.unpack (T.intercalate "/" (memoryPathSegments mp)) <.> mdExt
 
--- | Format a UTC timestamp as @YYYYMMDDThhmmssZ@.
 formatTimestamp :: UTCTime -> String
 formatTimestamp = formatTime defaultTimeLocale "%Y%m%dT%H%M%SZ"
 
--- | The production disk-backed memory store. @root@ is the memory root
--- (e.g. @~\/.seal\/memory@). Files live under @root\/active\/@ and
--- @root\/archived\/@.
 fileMemoryStore :: FilePath -> IO MemoryStore
 fileMemoryStore root = do
   let activeDir   = root </> "active"
@@ -94,7 +69,6 @@ fileMemoryStore root = do
           else do
             let dir = takeDirectory absPath
             createDirectoryIfMissing True dir
-            -- Atomic write: temp file in the same directory, then rename.
             let tmp = absPath <.> "tmp"
             TIO.writeFile tmp content
             renameFile tmp absPath
@@ -108,9 +82,6 @@ fileMemoryStore root = do
             content <- TIO.readFile activePath
             pure (Right (content, False))
           else do
-            -- Fall back to archived/: walk the archived tree for a file
-            -- matching the path (by filename suffix, since archived files
-            -- have a timestamp prefix).
             mArchived <- findArchived archivedDir mp
             case mArchived of
               Just archivedPath -> do
@@ -123,8 +94,6 @@ fileMemoryStore root = do
           if includeArchived
             then listTree archivedDir
             else pure []
-        -- For archived entries, strip the timestamp prefix from the filename
-        -- so the path matches what the agent would use.
         let activePaths = mapMaybe (relPathToMemoryPath activeDir) activeEntries
             archivedPaths = mapMaybe (archivedRelPathToMemoryPath archivedDir) archivedEntries
             allPaths = activePaths <> archivedPaths
@@ -141,7 +110,6 @@ fileMemoryStore root = do
             let ts = formatTimestamp now
                 filename = takeFileName relPath
                 archivedFilename = ts <> "-" <> filename
-                -- Preserve the directory hierarchy under archived/.
                 dirPart = takeDirectory relPath
                 archivedRelPath =
                   if dirPart == "."
@@ -150,11 +118,9 @@ fileMemoryStore root = do
                 archivedAbsPath = archivedDir </> archivedRelPath
             createDirectoryIfMissing True (takeDirectory archivedAbsPath)
             renameFile activePath archivedAbsPath
-            -- The archived path as a MemoryPath (with timestamp prefix).
-            -- We construct it from the relative path under archived/.
             let archivedMP = case mkMemoryPath (T.pack archivedRelPath) of
                   Right p  -> p
-                  Left _   -> mp  -- fallback (shouldn't happen)
+                  Left _   -> mp
             pure (Right archivedMP)
     , msSearch = \query includeArchived -> do
         activeEntries <- listTree activeDir
@@ -172,7 +138,6 @@ fileMemoryStore root = do
         pure (catMaybes activeResults <> catMaybes archivedResults)
     }
   where
-    -- Recursively list all files under a directory, returning relative paths.
     listTree :: FilePath -> IO [FilePath]
     listTree dir = do
       entries <- listDirectory dir
@@ -185,42 +150,32 @@ fileMemoryStore root = do
             subEntries <- listTree absEntry
             pure (map (entry </>) subEntries)
 
-    -- Convert a relative file path (from listTree) to a MemoryPath by
-    -- stripping the .md extension.
     relPathToMemoryPath :: FilePath -> FilePath -> Maybe MemoryPath
     relPathToMemoryPath _baseDir relPath = do
-      -- Strip .md extension
       let withoutExt = if mdExt `isInfixOf` relPath
                          then take (length relPath - length mdExt) relPath
                          else relPath
       either (const Nothing) Just (mkMemoryPath (T.pack withoutExt))
 
-    -- Like relPathToMemoryPath but strips the timestamp prefix from the
-    -- filename (e.g. "20260919T143000Z-tz.md" → "tz").
     archivedRelPathToMemoryPath :: FilePath -> FilePath -> Maybe MemoryPath
     archivedRelPathToMemoryPath _baseDir relPath = do
       let filename = takeFileName relPath
           dirPart = takeDirectory relPath
-          -- Strip timestamp prefix: everything up to and including the first "-"
           strippedFilename = case dropWhile (/= '-') filename of
             ""       -> filename
-            (_:rest)  -> rest  -- drop the '-' itself
+            (_:rest)  -> rest
           withoutExt = if mdExt `isInfixOf` strippedFilename
                          then take (length strippedFilename - length mdExt) strippedFilename
                          else strippedFilename
-          -- Reconstruct the path without the timestamp
           newPath = if dirPart == "."
                       then withoutExt
                       else dirPart </> withoutExt
       either (const Nothing) Just (mkMemoryPath (T.pack newPath))
 
-    -- Check if a MemoryPath matches a prefix.
     matchesPrefix :: Text -> MemoryPath -> Bool
     matchesPrefix prefix mp =
       T.null prefix || prefix `T.isPrefixOf` memoryPathText mp
 
-    -- Read a memory file and return (path, content) if the query is a
-    -- substring of the content (case-insensitive). 'Nothing' if no match.
     readAndFilter :: FilePath -> Text -> MemoryPath -> IO (Maybe (MemoryPath, Text))
     readAndFilter baseDir query mp = do
       let relPath = pathToFile mp
@@ -234,7 +189,6 @@ fileMemoryStore root = do
             then pure (Just (mp, content))
             else pure Nothing
 
-    -- Like 'readAndFilter' but reads from an explicit archived path.
     readAndFilterArchived :: Text -> (FilePath, MemoryPath) -> IO (Maybe (MemoryPath, Text))
     readAndFilterArchived query (absPath, mp) = do
       exists <- doesFileExist absPath
@@ -246,9 +200,6 @@ fileMemoryStore root = do
             then pure (Just (mp, content))
             else pure Nothing
 
--- | Find an archived file matching the given memory path. Archived files
--- have a timestamp prefix, so we walk the directory tree and match by
--- filename suffix.
 findArchived :: FilePath -> MemoryPath -> IO (Maybe FilePath)
 findArchived archivedDir mp = do
   let relPath = pathToFile mp
@@ -267,16 +218,12 @@ findArchived archivedDir mp = do
         (match:_) -> pure (Just (searchDir </> match))
         []        -> pure Nothing
   where
-    -- Match an archived filename (with timestamp prefix) against the
-    -- original filename. E.g. "20260919T143000Z-tz.md" matches "tz.md".
     matchArchived original archived =
       let stripped = case dropWhile (/= '-') archived of
             ""       -> archived
             (_:rest)  -> rest
       in stripped == original
 
--- | The in-memory store for tests. Uses IORefs to track active and
--- archived memories.
 noneMemoryStore :: IO MemoryStore
 noneMemoryStore = do
   activeRef   <- newIORef (Map.empty :: Map Text Text)
