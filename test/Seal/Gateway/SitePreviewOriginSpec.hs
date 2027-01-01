@@ -369,6 +369,26 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
         Left (PreviewAvoided 8443) -> pure ()
         Left e -> expectationFailure ("unexpected error: " <> show e)
         Right pb -> close (pbSocket pb) >> expectationFailure "expected PreviewAvoided"
+    it "retries the 0 entry when the OS hands out the gateway port, then answers the free port" $ do
+      -- the 0 entry yields the gateway's own port (8432) on the first try and a
+      -- free one on the retry: the plan must close the first and answer the second
+      first <- bindHold 8432
+      counter <- newIORef (0 :: Int)
+      let attempt p
+            | p == 8432 = pure (Left BindOtherFailure)
+            | otherwise = do
+                n <- readIORef counter
+                modifyIORef' counter (+ 1)
+                if n == (0 :: Int) then pure (Right first)
+                else Right <$> freeSocketBinding 0
+      r <- previewOriginPlan attempt [8432, 0] 8432
+      case r of
+        Right pb -> do
+          pbPort pb `shouldSatisfy` (/= 8432)
+          close (pbSocket pb)
+          close first
+        Left e -> releaseHold first >> expectationFailure ("expected a bind, got " <> show e)
+
     it "a defaulted plan reports its last failure when nothing binds" $ do
       let attempt p = pure (Left (if p == 8444 then BindPermissionDenied else BindOtherFailure))
       r <- previewOriginPlan attempt [8444, 0] 8443
@@ -427,8 +447,9 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
         withAsync (runPreviewOrigin testLogger cfg deps h) $ \_ -> do
           base <- waitForBase h
           let portText = T.takeWhileEnd (/= ':') base
-          read (T.unpack portText) `shouldSatisfy` (\p -> p /= q && p /= q - 1)
-          base `shouldSatisfy` T.isSuffixOf (":" <> portText)
+              bound = read (T.unpack portText) :: Int
+          bound `shouldSatisfy` (\p -> p /= q && p /= q - 1)
+          base `shouldBe` "http://127.0.0.1:" <> T.pack (show bound)
       releaseHold hold
 
     it "default free: binds exactly gateway port + 1" $ do
@@ -460,7 +481,7 @@ spec = describe "Seal.Gateway.SitePreviewOrigin" $ do
         Right pb -> do
           pbPort pb `shouldSatisfy` (/= gcPort cfg)
           close (pbSocket pb)
-        Left _ -> pure ()
+        Left e -> expectationFailure ("a free OS port should bind, got " <> show e)
 
   describe "previewOriginAt — the origin the listener serves at" $ do
     it "is http on a gateway without TLS" $

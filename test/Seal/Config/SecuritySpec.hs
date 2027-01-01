@@ -129,7 +129,17 @@ spec = describe "Seal.Config.Security" $ do
     it "[gateway] preview_port = \"8444\" is refused, with port + 1 from the same document" $
       case decodeSecurityConfig "[gateway]\nport = 8443\npreview_port = \"8444\"\n" of
         Right _ -> expectationFailure "expected a refusal"
-        Left err -> err `shouldSatisfy` T.isInfixOf "8444"
+        Left err -> do
+          err `shouldSatisfy` T.isInfixOf "got \"8444\""
+          err `shouldSatisfy` T.isInfixOf "(8444)"
+    it "a mixed document (whole bare key + unparsable [gateway] key) is still refused" $
+      case decodeSecurityConfig "preview_port = 8444\n[gateway]\npreview_port = \"8444\"\n" of
+        Right _ -> expectationFailure "expected a refusal"
+        Left err -> err `shouldSatisfy` T.isInfixOf "preview_port"
+    it "a mixed document the other way (unparsable bare + whole [gateway] key) is refused" $
+      case decodeSecurityConfig "preview_port = \"8444\"\n[gateway]\npreview_port = 8444\n" of
+        Right _ -> expectationFailure "expected a refusal"
+        Left err -> err `shouldSatisfy` T.isInfixOf "preview_port"
     it "dotted gateway.preview_port = \"8444\" is refused" $
       case decodeSecurityConfig "gateway.preview_port = \"8444\"\n" of
         Right _ -> expectationFailure "expected a refusal"

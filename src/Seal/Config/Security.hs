@@ -526,8 +526,10 @@ decodeSecurityConfig contents = case Toml.parse contents of
             , "leftover from a failed migration. Refusing to boot rather than"
             , "assuming the default, because the default permits local execution."
             ])
-      | isNothing (scGateway cfg >>= pgcPreviewPort) ->
-          maybe (Right cfg) Left (previewPortPresenceRefusal toml)
+      -- Any spelling of preview_port that is not a whole number refuses the
+      -- document, even when another spelling decodes (the decoded value must
+      -- not hide a bad one).
+      | Just refusal <- previewPortPresenceRefusal toml -> Left refusal
       | otherwise -> Right cfg
 
 -- | Refuse a @preview_port@ that is present in the document but is not a whole
@@ -546,7 +548,7 @@ decodeSecurityConfig contents = case Toml.parse contents of
 previewPortPresenceRefusal :: Toml.TOML -> Maybe Text
 previewPortPresenceRefusal toml
   | null found = Nothing
-  | any isWhole found = Nothing
+  | all isWhole found = Nothing
   | otherwise = Just refusal
   where
     found = previewPortValues toml
@@ -575,15 +577,21 @@ previewPortValues toml =
   where
     pieces = map Toml.unPiece . NonEmpty.toList . Toml.unKey
 
--- | The offending value as the operator wrote it (never a bare @show@).
+-- | The offending value as the operator wrote it (never a bare @show@): the
+-- first value that is not a whole number, since a whole number is not what
+-- caused the refusal.
 shownValue :: Toml.TOML -> Text
-shownValue toml = case previewPortValues toml of
+shownValue toml = case filter (not . isWhole) (previewPortValues toml) of
   (Toml.AnyValue v : _) -> case v of
     Toml.Text t  -> "\"" <> t <> "\""
     Toml.Integer i -> T.pack (show i)
     Toml.Double d -> T.pack (show d)
     _             -> "not a number"
   [] -> "not a number"
+  where
+    isWhole (Toml.AnyValue v) = case v of
+      Toml.Integer _ -> True
+      _              -> False
 
 -- | The gateway port the fix line names: the document's own @[gateway] port@,
 -- else the compiled-in default (8080).
