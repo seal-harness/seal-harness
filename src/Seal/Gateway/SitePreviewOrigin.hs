@@ -39,7 +39,6 @@ module Seal.Gateway.SitePreviewOrigin
   , bindAttempt
   , previewOriginPlan
   , bindPreviewSocket
-  , phraseSlot
   , bindFailureLine
   , PreviewOriginHandle
   , newPreviewOrigin
