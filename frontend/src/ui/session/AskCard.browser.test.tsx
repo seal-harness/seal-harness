@@ -98,3 +98,23 @@ it('an approval folds to its header too, and its input stops taking room', () =>
   // What the input and the decision buttons took is the transcript's again.
   expect(wasOpen - height(card)).toBeGreaterThan(input)
 })
+
+it('the rendered / raw switch is a target a person can hit, and the formatted question keeps the card the same width', () => {
+  const markdown = 'Which **colour** should the badge be?\n\n- blue\n- green\n- `#1B6CB0`'
+  const { card } = mount(ask({ question: markdown, options: [] }))
+  const rendered = screen.getByRole('button', { name: 'Rendered' })
+  const raw = screen.getByRole('button', { name: 'Raw' })
+  // The app's own 32 px secondary control (`seal.css`, .chip), in the card's body above the question.
+  expect(rendered.getBoundingClientRect().height).toBe(32)
+  expect(raw.getBoundingClientRect().height).toBe(32)
+  // Formatted, the question is the transcript's reading style, inside the card's width.
+  const para = card.querySelector('p.msg-body') as HTMLElement
+  expect(getComputedStyle(para).fontSize).toBe('16px')
+  expect(card.getBoundingClientRect().width).toBeLessThanOrEqual(720)
+  expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth)
+  // Raw: the markers are text, and a long line wraps inside the card rather than running out of it.
+  fireEvent.click(raw)
+  const shown = card.querySelector('.t-body') as HTMLElement
+  expect(shown.textContent).toBe(markdown)
+  expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth)
+})

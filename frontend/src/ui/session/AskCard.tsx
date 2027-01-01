@@ -1,7 +1,9 @@
 import { useId, useState, type ReactNode } from 'react'
 import type { ApprovalScope } from '../../core/api/questions'
+import { formatsMarkdown } from '../../core/markdown/parse'
 import { CANCELLING, type Approval, type OpenAsk } from '../../core/sessions/asks'
 import { ChevronDown, ChevronRight, Question } from '../kit/icons'
+import { Markdown } from './Markdown'
 
 // Read by assistive technology only, never drawn: inline, like the transcript's own UNSEEN
 // object. `hidden`/`display:none` would remove it from assistive technology as well as sight.
@@ -85,6 +87,45 @@ function AskHead({ icon, title, summary, what, fold, bodyId }: {
         </button>
       )}
       {fold && <span id={id} style={UNSEEN}>{says}</span>}
+    </div>
+  )
+}
+
+// The question as written: its own line breaks, and nothing wider than the card.
+const RAW = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } as const
+
+/** How a question's text is shown: formatted, or as written. */
+type QuestionView = 'rendered' | 'raw'
+
+const VIEWS: readonly [QuestionView, string][] = [
+  ['rendered', 'Rendered'],
+  ['raw', 'Raw'],
+]
+
+/**
+ * The switch between a question's formatted text and the Markdown as the agent
+ * wrote it. Two chips, one pressed, as the file view switches between a file's
+ * rendered page and its source: a question is often a list or a table, and one
+ * that reads badly formatted can be checked against the text it came from.
+ *
+ * Shown only when the two views would read differently (`formatsMarkdown`): a
+ * one-line question formats to itself, and a control that cannot change what is
+ * read is noise on a card that takes the transcript's room while it waits.
+ */
+function QuestionViewSwitch({ view, onView }: { view: QuestionView; onView: (view: QuestionView) => void }) {
+  return (
+    <div className="row" role="group" aria-label="Show the question as" style={{ gap: 4 }}>
+      {VIEWS.map(([v, label]) => (
+        <button
+          key={v}
+          type="button"
+          className={`chip${view === v ? ' is-active' : ''}`}
+          aria-pressed={view === v}
+          onClick={() => onView(v)}
+        >
+          {label}
+        </button>
+      ))}
     </div>
   )
 }
@@ -220,6 +261,9 @@ export function AskCard({ ask, agent, onAnswer, onDecide, onCancel, hint }: {
   }
   // Held here, not in the field: folding the card takes the field out of the page.
   const [text, setText] = useState('')
+  // Held here too: folding puts the switch away with the text it changes, and the
+  // choice is the person's while the question stays open.
+  const [view, setView] = useState<QuestionView>('rendered')
   const bodyId = useId()
   // A card the server has closed says only that, in one line: there is nothing to
   // fold, and a fold control beside a single sentence is noise. It is also what
@@ -231,6 +275,9 @@ export function AskCard({ ask, agent, onAnswer, onDecide, onCancel, hint }: {
   }
   const s = ask.state
   const sending = s.phase === 'sending'
+  // Only a question whose formatting changes what is read gets the switch; a closed
+  // card says only that it is closed, and carries no control to press.
+  const switchable = s.phase !== 'closed' && formatsMarkdown(ask.question)
   // Only while the card is open: folding puts the cancellation out of sight, and Esc
   // is the key that dismisses menus and dialogs. Cancelling a question nobody can see
   // is not what a stray press should do.
@@ -252,7 +299,14 @@ export function AskCard({ ask, agent, onAnswer, onDecide, onCancel, hint }: {
       />
       {fold?.open !== false && (
         <div id={bodyId} className="card-pad col-12">
-          <div className="t-body">{ask.question}</div>
+          {switchable && (
+            <div className="row" style={{ justifyContent: 'flex-end' }}>
+              <QuestionViewSwitch view={view} onView={setView} />
+            </div>
+          )}
+          {view === 'rendered'
+            ? <Markdown text={ask.question} />
+            : <div className="t-body" style={RAW}>{ask.question}</div>}
           {s.phase === 'closed' ? (
             <span className="t-meta" role="status">This question is no longer open.</span>
           ) : (
