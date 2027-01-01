@@ -39,13 +39,21 @@ async function pick(page: Page, item: 'Record a video' | 'Screenshot a region') 
 }
 
 /** Records the URL of every request and websocket frame the page makes. */
-async function watchNetwork(page: Page): Promise<{ urls: Set<string>; frames: number }> {
+async function watchNetwork(page: Page): Promise<{ urls: Set<string>; frames(): number }> {
   const urls = new Set<string>()
   let frames = 0
   page.on('request', (r) => urls.add(`${r.method()} ${new URL(r.url()).pathname}`))
   await page.route('**/*', (route) => { urls.add(`${route.request().method()} ${new URL(route.request().url()).pathname}`); void route.continue() })
-  await page.routeWebSocket(/.*/, (ws) => { ws.onMessage(() => { frames++ }); ws.connectToServer() })
-  return { urls, frames }
+  // The stream is server->client: the app sends no frames of its own, so count
+  // what arrives (an onMessage counter would always be 0, and could not fail).
+  page.on('websocket', (ws) => { ws.on('framereceived', () => { frames++ }) })
+  await page.routeWebSocket(/.*/, (ws) => {
+    ws.onMessage(() => { frames++ })   // client->server, if any (the app sends none today)
+    ws.connectToServer()
+  })
+  // A function, not a number: the frames arrive after this returns, so a plain
+  // property would be a snapshot of 0 and the assertion could never fail.
+  return { urls, frames: () => frames }
 }
 
 test('records the window, previews it, and saves a playable file', async ({ page }) => {
@@ -84,8 +92,10 @@ test('records the window, previews it, and saves a playable file', async ({ page
 test('sends nothing of the recording, and writes no stored key', async ({ page }) => {
   await page.goto('/')
   await stubCapture(page)
-  await page.reload()
+  // Installed BEFORE the reload, so the page's own websocket is routed: a route
+  // added after the socket has connected sees nothing.
   const watched = await watchNetwork(page)
+  await page.reload()
   // Baseline taken after the stream has connected: the app writes its own keys as
   // it boots, and those are not the recorder's to answer for.
   await expect(page.getByRole('button', { name: 'Report a bug' })).toBeVisible()
@@ -111,7 +121,8 @@ test('sends nothing of the recording, and writes no stored key', async ({ page }
   const added = [...watched.urls].filter((u) => !beforeUrls.has(u))
   const api = added.filter((u) => (u.split(' ')[1] ?? '').startsWith('/api/'))
   expect(api.filter((u) => u !== 'POST /api/client-log')).toEqual(['GET /api/version'])
-  expect(watched.frames).toBeLessThan(200)
+  expect(watched.frames()).toBeGreaterThan(0)
+  expect(watched.frames()).toBeLessThan(200)
 })
 
 test('the app keeps working while it records: a reply arrives mid-recording', async ({ page }) => {
