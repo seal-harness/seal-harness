@@ -57,10 +57,10 @@ import Seal.Config.Migrate
 import Seal.Config.Paths
   ( SealPaths (..), configFilePath, machinesFilePath, securityFilePath )
 import Seal.Config.Security
-  ( AccessControlFileConfig (..), SecurityConfig (..)
+  ( AccessControlFileConfig (..), CronFileConfig (..), SecurityConfig (..)
   , UntrustedExecFileConfig (..)
   , decodeSecurityConfig, gatewayConfigFromSecurity, scUntrustedExec
-  , scVaultKeyType, scVaultUnlock, securityConfigCodec, tomlKeyPaths )
+  , scCron, scVaultKeyType, scVaultUnlock, securityConfigCodec, tomlKeyPaths )
 import Seal.Config.Templates
   ( configTomlTemplate, ensureConfigTemplates, securityTomlTemplate )
 import Seal.Core.AllowList (AllowList (..))
@@ -154,7 +154,7 @@ spec = describe "Seal.Config.Templates" $ do
       -- the two tests above while leaving no block to copy.
       forM_ ["# [providers.<label>]", "# [signal]", "# [telegram]", "# [workdir]", "# [attachments]"]
         $ \header -> (header `T.isInfixOf` configTomlTemplate) `shouldBe` True
-      forM_ [ "# [untrusted_execution]", "# [access_control]" ]
+      forM_ [ "# [untrusted_execution]", "# [access_control]", "# [cron]" ]
         $ \header -> (header `T.isInfixOf` securityTomlTemplate) `shouldBe` True
       -- The [untrusted_execution] block's key must be inside the block, not just
       -- mentioned anywhere. It carries exactly one setting now, and the SSH
@@ -222,6 +222,9 @@ spec = describe "Seal.Config.Templates" $ do
           scAccessControl sec `shouldBe` Nothing
           -- Not written at all: the section is not inert under a build flag.
           scUntrustedExec sec `shouldBe` Nothing
+          -- [cron] is commented out too: the template must never pre-allow a
+          -- program the operator did not choose.
+          scCron sec `shouldBe` Nothing
           -- Written, and identical to the absent-key resolution.
           scVaultKeyType sec `shouldBe` Just "x25519"
           scVaultUnlock sec `shouldBe` Just "on_demand"
@@ -380,6 +383,7 @@ sampleSecurityConfig = SecurityConfig
   , scAccessControl  = Just (AccessControlFileConfig (Just "passkey")
                                (Just "https://seal.example.com")
                                (Just "seal.example.com"))
+  , scCron           = Just (CronFileConfig ["/sample/bin/check-mail"])
   , scGateway        = Just (PartialGatewayConfig
       { pgcPort = Just 8080, pgcHost = Just "sample-host"
       , pgcStaticDir = Just "/srv/sample", pgcAllowedOrigins = ["https://sample"]

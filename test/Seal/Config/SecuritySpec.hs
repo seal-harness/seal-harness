@@ -19,8 +19,9 @@ import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (Gen, elements, forAll, oneof)
 
 import Seal.Config.Security
-  ( AccessControlFileConfig (..), SecurityConfig (..), UntrustedExecFileConfig (..)
-  , allowLocalhostFromSecurity, defaultSecurityConfig
+  ( AccessControlFileConfig (..), CronFileConfig (..), SecurityConfig (..)
+  , UntrustedExecFileConfig (..)
+  , allowLocalhostFromSecurity, allowedProgramsFromSecurity, defaultSecurityConfig
   , VaultKeyFields (..), WriteMode (..), hasLegacyLayout, loadSecurityConfig
   , gatewayConfigFromSecurity, openUniqueTemp, saveSecurityConfig, tomlKeyPaths
   , untrustedExecConfigFromSecurity, updateAccessControlSection
@@ -45,9 +46,18 @@ spec = describe "Seal.Config.Security" $ do
         , scUntrustedExec  = Nothing
         , scAccessControl  = Nothing
         , scGateway        = Nothing
+        , scCron           = Nothing
         }
 
   describe "loadSecurityConfig" $ do
+    it "an absent [cron] table means nothing may run" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        TIO.writeFile path "vault_key_type = \"x25519\"\n"
+        Right cfg <- loadSecurityConfig path
+        scCron cfg `shouldBe` Nothing
+        allowedProgramsFromSecurity cfg `shouldBe` []
+
     it "returns defaultSecurityConfig when the file is absent" $
       withSystemTempDirectory "seal-sec-test" $ \dir -> do
         let path = dir </> "security.toml"
@@ -94,6 +104,7 @@ spec = describe "Seal.Config.Security" $ do
               , scUntrustedExec  = Nothing
               , scAccessControl  = Nothing
               , scGateway        = Nothing
+              , scCron           = Nothing
               }
         saveSecurityConfig path cfg PreserveCredentials `shouldReturn` Right ()
         result <- loadSecurityConfig path
@@ -447,6 +458,63 @@ spec = describe "Seal.Config.Security" $ do
         fmap scVaultKeyType loaded `shouldBe` Right (Just "x25519")
         fmap scVaultRecipient loaded `shouldBe` Right (Just "age1old")
 
+  describe "[cron] allowed_programs section" $ do
+    it "round-trips the allow-list through save/load" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+            cfg = defaultSecurityConfig
+              { scCron = Just (CronFileConfig ["/Users/zoe/bin/check-mail", "~/bin/rotate-logs"]) }
+        saveSecurityConfig path cfg PreserveCredentials `shouldReturn` Right ()
+        loaded <- loadSecurityConfig path
+        loaded `shouldBe` Right cfg
+        raw <- TIO.readFile path
+        raw `shouldSatisfy` T.isInfixOf "[cron]"
+
+    it "decodes a hand-written [cron] allowed_programs table" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        TIO.writeFile path $ T.unlines
+          [ "[cron]"
+          , "allowed_programs = [\"/usr/local/bin/rotate-logs\", \"~/bin/check-mail\"]"
+          ]
+        Right cfg <- loadSecurityConfig path
+        scCron cfg `shouldBe` Just (CronFileConfig ["/usr/local/bin/rotate-logs", "~/bin/check-mail"])
+        allowedProgramsFromSecurity cfg `shouldBe` ["/usr/local/bin/rotate-logs", "~/bin/check-mail"]
+
+    it "an empty list means nothing may run" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        TIO.writeFile path "[cron]\nallowed_programs = []\n"
+        Right cfg <- loadSecurityConfig path
+        allowedProgramsFromSecurity cfg `shouldBe` []
+
+    it "a malformed entry type is a decode error" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+        TIO.writeFile path "[cron]\nallowed_programs = [1, 2]\n"
+        result <- loadSecurityConfig path
+        case result of
+          Left _  -> pure ()
+          Right _ -> expectationFailure "a numeric allowed_programs entry decoded successfully"
+
+    it "the narrow writers keep [cron] intact" $
+      withSystemTempDirectory "seal-sec-test" $ \dir -> do
+        let path = dir </> "security.toml"
+            withCron = defaultSecurityConfig
+              { scCron = Just (CronFileConfig ["/usr/local/bin/x"]) }
+        saveSecurityConfig path withCron PreserveCredentials `shouldReturn` Right ()
+        _ <- updateAccessControlSection path
+               (\_ -> AccessControlFileConfig (Just "passkey") Nothing Nothing)
+        fmap scCron <$> loadSecurityConfig path `shouldReturn`
+          Right (Just (CronFileConfig ["/usr/local/bin/x"]))
+        _ <- updateVaultKeySection path
+               (const (Right (VaultKeyFields "age1new" "/keys/new.identity" "x25519")))
+        fmap scCron <$> loadSecurityConfig path `shouldReturn`
+          Right (Just (CronFileConfig ["/usr/local/bin/x"]))
+        _ <- updateAllowLocalhostSection path (const (Right False))
+        fmap scCron <$> loadSecurityConfig path `shouldReturn`
+          Right (Just (CronFileConfig ["/usr/local/bin/x"]))
+
   describe "gateway section" $ do
     let partial = PartialGatewayConfig
           { pgcPort = Just 8443
@@ -537,6 +605,7 @@ genSecurityConfig = do
     , scUntrustedExec  = uefc
     , scAccessControl  = Nothing
     , scGateway        = Nothing
+    , scCron           = Nothing
     }
 
 -- | One legacy credential, in the shape the pre-split file used.

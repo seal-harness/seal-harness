@@ -121,6 +121,37 @@ tls = false
 # file_explorer_enabled = true
 
 # ---------------------------------------------------------------------------
+# Programs a schedule may run
+# ---------------------------------------------------------------------------
+# A schedule can run a program instead of messaging an agent. Whether a
+# schedule may run a given program is decided here, by you, and read only when
+# the schedule fires. Boot-only and agent-immutable, like the rest of this file:
+# an agent can create a schedule (CRON_MANAGE), but cannot widen this list.
+#
+# An absent [cron] table, or an empty allowed_programs list, means nothing may
+# run - every program run fails with "not allowed: <program>".
+#
+# Each entry is an absolute path or one starting with ~/. Anything else (a bare
+# name, a relative path) is ignored, and Seal logs one warning at boot naming
+# it. Entries are matched on the canonical path (symlinks resolved), and the
+# program's path and its working directory are both refused if they resolve
+# inside ~/.seal/.
+#
+# Three things to know before you add an entry:
+#   1. Listing an interpreter or shell (sh, python3, awk) grants UNATTENDED
+#      code execution on a timer, with your privileges. List only programs
+#      whose whole argument surface is safe to run unchecked.
+#   2. An entry lets an AGENT run that binary with arguments and in a working
+#      directory of its choosing, on a schedule of its choosing - CRON_MANAGE is
+#      audited but skips the human confirmation gate.
+#   3. What a program prints to stdout is stored in the run record and
+#      GIT-COMMITTED into ~/.seal/config, a tree an agent may also commit to. A
+#      program that prints a secret leaves it in that history.
+#
+# [cron]
+# allowed_programs = ["/Users/you/bin/check-mail", "~/bin/rotate-logs"]
+
+# ---------------------------------------------------------------------------
 # Passkey access control for the web gateway
 # ---------------------------------------------------------------------------
 # Three states, and the difference between the first two matters:

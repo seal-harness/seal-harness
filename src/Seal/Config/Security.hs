@@ -40,6 +40,7 @@
 module Seal.Config.Security
   ( SecurityConfig (..)
   , UntrustedExecFileConfig (..)
+  , CronFileConfig (..)
   , AccessControlFileConfig (..)
   , CredentialFileConfig (..)
   , accessControlCodec
@@ -72,6 +73,7 @@ module Seal.Config.Security
   , updateSecurityConfig
   , untrustedExecConfigFromSecurity
   , allowLocalhostFromSecurity
+  , allowedProgramsFromSecurity
   ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
@@ -130,6 +132,10 @@ data SecurityConfig = SecurityConfig
     -- gateway serves only the setup screen until the operator enrolls a
     -- passkey or explicitly waives (design §4). This is the ONE section the
     -- gateway may write, via 'updateAccessControlSection'.
+  , scCron :: Maybe CronFileConfig
+    -- ^ Optional @[cron]@ section: which programs a schedule may run.
+    -- Absent or an empty list means nothing may run (design D2).
+    -- Boot-only: no opcode or gateway route may write it.
   , scGateway :: Maybe PartialGatewayConfig
     -- ^ Optional @[gateway]@ section: bind host/port, the WS Origin allowlist,
     -- the static-dir override and the TLS settings. Boot-only and
@@ -173,6 +179,23 @@ data UntrustedExecFileConfig = UntrustedExecFileConfig
     -- not be changed from the web app again. Written only by
     -- 'updateAllowLocalhostSection'; absent in a hand-written section, which
     -- decodes as 'False' (not recorded).
+  } deriving stock (Eq, Show)
+
+-- | The @[cron]@ section: which programs a schedule may run (design D2 of
+-- the cron-run-program design).
+--
+-- Boot-only and agent-immutable like the rest of this file. A cron schedule
+-- can be created by an agent through @CRON_MANAGE@, so what a schedule may run
+-- is decided here, by the operator, and read only at fire time.
+--
+-- __Fail-closed.__ An absent @[cron]@ table, or an empty list, means nothing
+-- may run: every program run fails @not allowed: <program>@. Ignoring a
+-- malformed entry (a bare name, a relative path) only narrows the list, so it
+-- is safe; the gateway logs one warning at boot naming it.
+newtype CronFileConfig = CronFileConfig
+  { cfcAllowedPrograms :: [Text]
+    -- ^ Program paths a schedule may run: absolute or @~\/@-relative
+    -- (canonicalised once at boot). Anything else is ignored.
   } deriving stock (Eq, Show)
 
 -- | The @[access_control]@ section (design §4). @mode@ is @\"passkey\"@ or
@@ -437,6 +460,7 @@ defaultSecurityConfig = SecurityConfig
   , scVaultKeyType   = Nothing
   , scUntrustedExec  = Nothing
   , scAccessControl  = Nothing
+  , scCron           = Nothing
   , scGateway        = Nothing
   }
 
@@ -455,6 +479,7 @@ securityConfigCodec = SecurityConfig
   <*> Toml.dioptional (Toml.table untrustedExecConfigCodec "untrusted_execution") .= scUntrustedExec
   <*> Toml.dioptional (Toml.table accessControlCodec "access_control")
         .= scAccessControl
+  <*> Toml.dioptional (Toml.table cronConfigCodec "cron") .= scCron
   <*> gatewayTableCodec .= scGateway
 
 -- | Bidirectional tomland codec for the @[untrusted_execution]@ section.
@@ -475,6 +500,16 @@ untrustedExecConfigCodec =
     -- The marker is written ONLY when it is set: absence means "not recorded",
     -- so a rewrite of an operator's document must not gain a line saying so.
     recordMarker mfc = if uefcLocalExecutionRecorded mfc then Just True else Nothing
+
+-- | Bidirectional tomland codec for the @[cron]@ section.
+--
+-- @allowed_programs@ is a required array of strings inside a section that is
+-- itself optional: a present @[cron]@ without the key is a decode failure
+-- (a half-written section must not read as "nothing allowed" by accident), and
+-- an absent section yields 'Nothing'.
+cronConfigCodec :: Toml.TomlCodec CronFileConfig
+cronConfigCodec = CronFileConfig
+  <$> (Toml.arrayOf Toml._Text "allowed_programs" .= cfcAllowedPrograms)
 
 -- ---------------------------------------------------------------------------
 -- Public API
@@ -522,6 +557,16 @@ decodeSecurityConfig contents = case Toml.parse contents of
             , "A section that still holds the retired mode = \"remote\" key is a"
             , "leftover from a failed migration. Refusing to boot rather than"
             , "assuming the default, because the default permits local execution."
+            ])
+      | sectionPresent "cron" toml && isNothing (scCron cfg) ->
+          Left (T.unlines
+            [ "the [cron] section is present but does not decode."
+            , "It carries a list of program paths:"
+            , "  [cron]"
+            , "  allowed_programs = [\"/abs/path\", \"~/bin/prog\"]"
+            , "Refusing to boot rather than reading a malformed list as \"nothing"
+            , "allowed\", so the operator sees the mistake instead of every"
+            , "program run failing."
             ])
       | otherwise -> Right cfg
 
@@ -698,7 +743,8 @@ updateAccessControlSection path f = withMVar securityWriteLock $ \_ -> do
       case reDecode encoded of
         Just roundTripped
           | scAccessControl roundTripped == Just updated
-          , scGateway       roundTripped == scGateway cfg ->
+          , scGateway       roundTripped == scGateway cfg
+          , scCron          roundTripped == scCron cfg ->
               -- The section writer never discards credentials: enrollment
               -- moves them out, it does not drop them.
               fmap (>> Right updated)
@@ -759,6 +805,7 @@ updateVaultKeySection path f = withMVar securityWriteLock $ \_ -> do
             , scVaultKeyType   roundTripped == scVaultKeyType newCfg
             , scAccessControl  roundTripped == scAccessControl cfg
             , scUntrustedExec  roundTripped == scUntrustedExec cfg
+            , scCron           roundTripped == scCron cfg
             , scGateway        roundTripped == scGateway cfg
             , scVaultPath      roundTripped == scVaultPath cfg
             , scVaultUnlock    roundTripped == scVaultUnlock cfg ->
@@ -811,6 +858,7 @@ updateAllowLocalhostSection path f = withMVar securityWriteLock $ \_ -> do
             | scUntrustedExec roundTripped == Just wanted
             , scAccessControl roundTripped == scAccessControl cfg
             , scGateway       roundTripped == scGateway cfg
+            , scCron          roundTripped == scCron cfg
             , scVaultPath     roundTripped == scVaultPath cfg
             , scVaultUnlock   roundTripped == scVaultUnlock cfg
             , scVaultRecipient roundTripped == scVaultRecipient cfg
@@ -888,6 +936,14 @@ untrustedExecConfigFromSecurity cfg =
 -- a single definition.
 allowLocalhostFromSecurity :: SecurityConfig -> Bool
 allowLocalhostFromSecurity = uecAllowLocalhost . untrustedExecConfigFromSecurity
+
+-- | The raw @[cron] allowed_programs@ entries: a path, or nothing.
+--
+-- Raw, not canonical: canonicalising is IO and happens once at boot in the
+-- gateway ('Seal.Cron.Runner' receives the canonical set). An absent table or
+-- an empty list is @[]@ — nothing may run.
+allowedProgramsFromSecurity :: SecurityConfig -> [Text]
+allowedProgramsFromSecurity cfg = maybe [] cfcAllowedPrograms (scCron cfg)
 
 --------------------------------------------------------------------------------
 -- The one-way mode writer (design §6.1)
