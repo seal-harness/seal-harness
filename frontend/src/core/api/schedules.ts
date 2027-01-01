@@ -9,13 +9,37 @@ import { request, type Result } from './client'
  * is Seal's version of its edited parts and on/off state, when Seal sends
  * one; a recorded run leaves it as it is.
  */
+/** What a schedule does on each run. */
+export type ScheduleKind = 'message' | 'program'
+
+/** The last run's outcome, as the schedule's page shows it (Last output). */
+export type ScheduleRun = {
+  status: 'pending' | 'running' | 'completed' | 'failed'
+  error: string | null
+  /** The kept prefix of what the program printed, up to 4,000 characters. */
+  output: string | null
+  /** Code points printed in all (the cut-off line's number). */
+  outputChars: number | null
+  endedAt: string | null
+}
+
 export type Schedule = {
   id: string
   name: string
   schedule: string
   /** Null: the gateway uses UTC. */
   timezone: string | null
+  /** Message an agent, or run a program. Absent on the wire reads as 'message'. */
+  kind: ScheduleKind
   message: string
+  /** The program a program schedule runs; '' for a message schedule. */
+  program: string
+  /** The program's arguments, split on spaces, nothing interpreted. */
+  args: string
+  /** Null: the person's home directory. */
+  workdir: string | null
+  /** Open a session with what the program printed, when it printed something. */
+  messageAfter: boolean
   /** Null: Seal's default agent. */
   agentId: string | null
   /** Null: the agent's or Seal's default provider. */
@@ -30,14 +54,30 @@ export type Schedule = {
   failuresInARow: number
   nextRun?: string | null
   version?: string
+  /** The newest run row, when the gateway sent one. Null: never run. */
+  latestRun?: ScheduleRun | null
 }
+
+const rawRun = obj({
+  status: str,
+  error: nullable(str),
+  output: nullable(str),
+  output_chars: nullable(num),
+  ended_at: nullable(str),
+})
 
 const raw = obj({
   id: str,
   name: str,
   schedule: str,
   timezone: nullable(str),
+  kind: nullable(str),
   prompt: str,
+  program: nullable(str),
+  args: nullable(str),
+  workdir: nullable(str),
+  message_after: nullable(bool),
+  last_run: nullable(rawRun),
   agent_def_id: nullable(str),
   provider: nullable(str),
   model: nullable(str),
@@ -56,7 +96,14 @@ export const schedule: Decoder<Schedule> = (v, at) => {
     name: s.name,
     schedule: s.schedule,
     timezone: s.timezone,
+    // Absent on the wire: a message schedule (every job written before the two
+    // kinds existed).
+    kind: s.kind === 'program' ? 'program' : 'message',
     message: s.prompt,
+    program: s.program ?? '',
+    args: s.args ?? '',
+    workdir: s.workdir,
+    messageAfter: s.message_after === true,
     agentId: s.agent_def_id,
     provider: s.provider || null,
     model: s.model || null,
@@ -66,10 +113,22 @@ export const schedule: Decoder<Schedule> = (v, at) => {
     runs: s.run_count ?? 0,
     failuresInARow: s.consecutive_failures ?? 0,
     ...(s.version ? { version: s.version } : {}),
+    latestRun: s.last_run
+      ? {
+          status: runStatus(s.last_run.status),
+          error: s.last_run.error,
+          output: s.last_run.output,
+          outputChars: s.last_run.output_chars,
+          endedAt: s.last_run.ended_at,
+        }
+      : null,
   }
   if (typeof v === 'object' && v !== null && 'next_fire' in v) out.nextRun = nullable(str)((v as { next_fire: unknown }).next_fire, 'next_fire')
   return out
 }
+
+const runStatus = (t: string): ScheduleRun['status'] =>
+  t === 'pending' || t === 'running' || t === 'completed' ? t : 'failed'
 
 const path = (id: string) => `/api/cron/${encodeURIComponent(id)}`
 
@@ -84,13 +143,18 @@ export const getSchedule = (ports: Ports, id: string): Promise<Result<Schedule>>
  * The parts of a schedule that can be changed. A part left out stays as it
  * is. An empty provider or model clears it: the default is used again.
  */
-export type ScheduleChange = Partial<{ name: string; schedule: string; timezone: string; agentId: string; provider: string; model: string; message: string; enabled: boolean; oneShot: boolean }>
+export type ScheduleChange = Partial<{ name: string; schedule: string; timezone: string; kind: ScheduleKind; program: string; args: string; workdir: string; messageAfter: boolean; agentId: string; provider: string; model: string; message: string; enabled: boolean; oneShot: boolean }>
 
 function wireChange(c: ScheduleChange): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   if (c.name !== undefined) out.name = c.name
   if (c.schedule !== undefined) out.schedule = c.schedule
   if (c.timezone !== undefined) out.timezone = c.timezone
+  if (c.kind !== undefined) out.kind = c.kind
+  if (c.program !== undefined) out.program = c.program
+  if (c.args !== undefined) out.args = c.args
+  if (c.workdir !== undefined) out.workdir = c.workdir
+  if (c.messageAfter !== undefined) out.message_after = c.messageAfter
   if (c.agentId !== undefined) out.agent_def_id = c.agentId
   if (c.provider !== undefined) out.provider = c.provider
   if (c.model !== undefined) out.model = c.model
@@ -109,7 +173,7 @@ export const updateSchedule = (ports: Ports, id: string, change: ScheduleChange,
   request(ports, { method: 'PUT', path: path(id), body: { ...wireChange(change), ...(ifVersion ? { if_version: ifVersion } : {}) } }, schedule)
 
 /** A new schedule. An empty time zone, agent, provider or model is left out: UTC and the defaults. */
-export type NewSchedule = { name: string; schedule: string; timezone: string; agentId: string; provider: string; model: string; message: string; enabled: boolean; oneShot: boolean }
+export type NewSchedule = { name: string; schedule: string; timezone: string; kind: ScheduleKind; program: string; args: string; workdir: string; messageAfter: boolean; agentId: string; provider: string; model: string; message: string; enabled: boolean; oneShot: boolean }
 
 export const createSchedule = (ports: Ports, n: NewSchedule): Promise<Result<Schedule>> =>
   request(ports, {
@@ -118,7 +182,13 @@ export const createSchedule = (ports: Ports, n: NewSchedule): Promise<Result<Sch
     body: {
       name: n.name,
       schedule: n.schedule,
+      kind: n.kind,
       prompt: n.message,
+      program: n.program,
+      args: n.args,
+      // An empty working directory is the home directory: send no key at all.
+      ...(n.workdir ? { workdir: n.workdir } : {}),
+      message_after: n.messageAfter,
       enabled: n.enabled,
       ...(n.oneShot ? { one_shot: true } : {}),
       ...(n.provider ? { provider: n.provider } : {}),

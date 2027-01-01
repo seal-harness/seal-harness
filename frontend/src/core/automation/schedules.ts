@@ -2,7 +2,7 @@ import { listAgents, type Agent } from '../api/agents'
 import { listProviders, type Provider } from '../api/providers'
 import { isStaleVersion, type Result } from '../api/client'
 import { createSchedule, deleteSchedule, listSchedules, schedule as scheduleDecoder, updateSchedule, type NewSchedule, type Schedule, type ScheduleChange } from '../api/schedules'
-import { bool, obj, str } from '../decode'
+import { bool, obj, str, type Decoder } from '../decode'
 import type { Ports } from '../ports'
 import { createStore } from '../store'
 import { createSettingsDrafts } from '../settings/drafts'
@@ -23,7 +23,8 @@ export function scheduleState(s: Schedule): ScheduleState {
 }
 
 /** The schedule in plain words when it has a common shape, else as written. */
-export const scheduleWords = (s: Pick<Schedule, 'schedule'>): string => describeSchedule(s.schedule) ?? s.schedule
+export const scheduleWords = (s: Pick<Schedule, 'schedule' | 'kind'>): string =>
+  `${describeSchedule(s.schedule) ?? s.schedule}${s.kind === 'program' ? ' · runs a program' : ''}`
 
 /**
  * The parts of a schedule the form edits. An empty time zone means UTC and
@@ -31,16 +32,31 @@ export const scheduleWords = (s: Pick<Schedule, 'schedule'>): string => describe
  * clear either, so the form only offers other values. An empty provider or
  * model means the default, and either can be cleared again.
  */
-export type ScheduleFields = { name: string; schedule: string; timezone: string; agentId: string; provider: string; model: string; message: string; oneShot: boolean }
+export type ScheduleFields = {
+  name: string; schedule: string; timezone: string
+  kind: 'message' | 'program'
+  program: string; args: string; workdir: string; messageAfter: boolean
+  agentId: string; provider: string; model: string; message: string; oneShot: boolean
+}
 
-const scheduleFields = obj<ScheduleFields>({ name: str, schedule: str, timezone: str, agentId: str, provider: str, model: str, message: str, oneShot: bool })
+const kind: Decoder<'message' | 'program'> = (v, at) => (str(v, at) === 'program' ? 'program' : 'message')
+
+const scheduleFields = obj<ScheduleFields>({
+  name: str, schedule: str, timezone: str,
+  kind, program: str, args: str, workdir: str, messageAfter: bool,
+  agentId: str, provider: str, model: str, message: str, oneShot: bool,
+})
 
 export const fieldsOf = (s: Schedule): ScheduleFields => ({
-  name: s.name, schedule: s.schedule, timezone: s.timezone ?? '', agentId: s.agentId ?? '',
+  name: s.name, schedule: s.schedule, timezone: s.timezone ?? '',
+  kind: s.kind, program: s.program, args: s.args, workdir: s.workdir ?? '', messageAfter: s.messageAfter,
+  agentId: s.agentId ?? '',
   provider: s.provider ?? '', model: s.model ?? '', message: s.message, oneShot: s.oneShot,
 })
 
-const KEYS = ['name', 'schedule', 'timezone', 'agentId', 'provider', 'model', 'message', 'oneShot'] as const
+// Every field the form edits: a change to any one of these (a kind switch
+// included) is a draft.
+const KEYS = ['name', 'schedule', 'timezone', 'kind', 'program', 'args', 'workdir', 'messageAfter', 'agentId', 'provider', 'model', 'message', 'oneShot'] as const
 
 const same = (a: ScheduleFields, b: ScheduleFields) => KEYS.every((k) => a[k] === b[k])
 
@@ -95,7 +111,13 @@ export function modelChoices(providers: readonly Provider[] | undefined, provide
 const length = (s: string) => [...s].length
 
 /** What is wrong with each field, shown beside it. An empty object: nothing. */
-export type FieldProblems = Partial<Record<'name' | 'schedule' | 'message', string>>
+export type FieldProblems = Partial<Record<'name' | 'schedule' | 'program' | 'args' | 'workdir' | 'message', string>>
+
+/** Is a path inside Seal's own folder? A shape check; the gateway has the final word. */
+const inSealHome = (p: string): boolean => {
+  const t = p.trim()
+  return t === '~/.seal' || t.startsWith('~/.seal/') || t.includes('/.seal/')
+}
 
 export function fieldProblems(f: ScheduleFields): FieldProblems {
   const out: FieldProblems = {}
@@ -103,15 +125,42 @@ export function fieldProblems(f: ScheduleFields): FieldProblems {
   else if (length(f.name) > 100) out.name = `Up to 100 characters. This has ${length(f.name)}.`
   const sched = scheduleProblem(f.schedule)
   if (sched) out.schedule = sched
-  if (!f.message.trim()) out.message = 'Add a message.'
-  else if (length(f.message) > 4000) out.message = `Up to 4,000 characters. This has ${length(f.message).toLocaleString('en')}.`
-  else if (f.message.trimStart().startsWith('/')) out.message = "A message can't start with /. Seal would run it as a command instead of sending it to the agent."
+  if (f.kind === 'program') {
+    const p = f.program.trim()
+    if (!p) out.program = 'Add a program to run.'
+    else if (length(p) > 255) out.program = `Up to 255 characters. This has ${length(p)}.`
+    else if (inSealHome(p)) out.program = "A program can't be in Seal's own folder (~/.seal)."
+    else if (!(p.startsWith('/') || p.startsWith('~/') || p.startsWith('./') || !p.includes('/'))) {
+      out.program = 'Use a name, an absolute path, or one starting with ~/.'
+    }
+    if (length(f.args) > 1000) out.args = `Up to 1,000 characters. This has ${length(f.args).toLocaleString('en')}.`
+    const w = f.workdir.trim()
+    if (w && !(w.startsWith('/') || w.startsWith('~/'))) out.workdir = 'Use an absolute path or one starting with ~/.'
+    else if (w && inSealHome(w)) out.workdir = "Seal's own folder can't be used."
+    // A program schedule's message is optional: rules only when one is typed.
+    if (f.message.trim()) messageProblem(f.message, out)
+  } else {
+    if (!f.message.trim()) out.message = 'Add a message.'
+    else messageProblem(f.message, out)
+  }
   return out
 }
 
-const newScheduleFields = obj<NewSchedule>({ name: str, schedule: str, timezone: str, agentId: str, provider: str, model: str, message: str, enabled: bool, oneShot: bool })
+function messageProblem(message: string, out: FieldProblems): void {
+  if (length(message) > 4000) out.message = `Up to 4,000 characters. This has ${length(message).toLocaleString('en')}.`
+  else if (message.trimStart().startsWith('/')) out.message = "A message can't start with /. Seal would run it as a command instead of sending it to the agent."
+}
 
-const EMPTY_NEW: NewSchedule = { name: '', schedule: '', timezone: '', agentId: '', provider: '', model: '', message: '', enabled: false, oneShot: false }
+const newScheduleFields = obj<NewSchedule>({
+  name: str, schedule: str, timezone: str,
+  kind, program: str, args: str, workdir: str, messageAfter: bool,
+  agentId: str, provider: str, model: str, message: str, enabled: bool, oneShot: bool,
+})
+
+const EMPTY_NEW: NewSchedule = {
+  name: '', schedule: '', timezone: '', kind: 'message', program: '', args: '', workdir: '', messageAfter: false,
+  agentId: '', provider: '', model: '', message: '', enabled: false, oneShot: false,
+}
 
 /** Only the parts that differ from the saved schedule. */
 function changeFrom(saved: ScheduleFields, f: ScheduleFields): ScheduleChange {
@@ -119,6 +168,11 @@ function changeFrom(saved: ScheduleFields, f: ScheduleFields): ScheduleChange {
   if (f.name !== saved.name) c.name = f.name.trim()
   if (f.schedule !== saved.schedule) c.schedule = f.schedule.trim()
   if (f.timezone && f.timezone !== saved.timezone) c.timezone = f.timezone
+  if (f.kind !== saved.kind) c.kind = f.kind
+  if (f.program !== saved.program) c.program = f.program.trim()
+  if (f.args !== saved.args) c.args = f.args
+  if (f.workdir !== saved.workdir) c.workdir = f.workdir.trim()
+  if (f.messageAfter !== saved.messageAfter) c.messageAfter = f.messageAfter
   if (f.agentId && f.agentId !== saved.agentId) c.agentId = f.agentId
   if (f.provider !== saved.provider) c.provider = f.provider
   if (f.model !== saved.model) c.model = f.model.trim()
@@ -162,7 +216,9 @@ export function createSchedulesPage(ports: Ports) {
     newForm,
     /** Keep what is typed into the new-schedule form in this tab. */
     editNew(f: NewSchedule) {
-      const typed = f.name || f.schedule || f.timezone || f.agentId || f.provider || f.model || f.message || f.enabled || f.oneShot
+      const typed = f.name || f.schedule || f.timezone || f.kind !== 'message'
+        || f.program || f.args || f.workdir || f.messageAfter
+        || f.agentId || f.provider || f.model || f.message || f.enabled || f.oneShot
       newDrafts.set('form', typed ? f : null)
     },
     /** Leave the new-schedule form; what was typed in it is dropped. */
@@ -178,7 +234,11 @@ export function createSchedulesPage(ports: Ports) {
       const f = newForm()
       const problem = Object.values(fieldProblems(f))[0]
       if (problem) return { ok: false, error: { kind: 'refused', message: problem } }
-      const r = await createSchedule(ports, { ...f, name: f.name.trim(), schedule: f.schedule.trim(), model: f.model.trim() })
+      const r = await createSchedule(ports, {
+        ...f,
+        name: f.name.trim(), schedule: f.schedule.trim(), model: f.model.trim(),
+        program: f.program.trim(), workdir: f.workdir.trim(),
+      })
       if (r.ok) {
         list.put(r.value)
         newDrafts.set('form', null)
