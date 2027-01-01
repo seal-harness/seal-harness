@@ -32,6 +32,12 @@ async function stubCapture(page: Page) {
   })
 }
 
+/** Press the bug icon and choose one of its two items. */
+async function pick(page: Page, item: 'Record a video' | 'Screenshot a region') {
+  await page.getByRole('button', { name: 'Report a bug' }).click()
+  await page.getByRole('button', { name: item }).click()
+}
+
 /** Records the URL of every request and websocket frame the page makes. */
 async function watchNetwork(page: Page): Promise<{ urls: Set<string>; frames: number }> {
   const urls = new Set<string>()
@@ -44,25 +50,24 @@ async function watchNetwork(page: Page): Promise<{ urls: Set<string>; frames: nu
 
 test('records the window, previews it, and saves a playable file', async ({ page }) => {
   await page.goto('/')
-  const button = page.getByRole('button', { name: 'Record a video' })
-  await expect(button).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Report a bug' })).toBeVisible()
   await stubCapture(page)
   await page.reload()
 
-  await page.getByRole('button', { name: 'Record a video' }).click()
+  await pick(page, 'Record a video')
   // The indicator, with a figure that moves.
   await expect(page.getByText('Recording.')).toBeVisible()
   const time = page.locator('time[data-clock]')
   await expect(time).toHaveText('00:00')
   await expect(time).not.toHaveText('00:00', { timeout: 4000 })
-  // The record button is gone while it records: its name is not in the page.
-  await expect(page.getByRole('button', { name: 'Record a video' })).toHaveCount(0)
+  // The bug icon leaves the DOM while it records: its name is not in the page.
+  await expect(page.getByRole('button', { name: 'Report a bug' })).toHaveCount(0)
 
   const downloading = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Stop recording' }).click()
-  await expect(page.getByRole('heading', { name: 'Recorded video' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Bug report' })).toBeVisible()
   await expect(page.getByLabel('The recording')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Save' })).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Copy report' })).toBeFocused()
 
   await page.getByRole('button', { name: 'Save' }).click()
   const file = await downloading
@@ -71,6 +76,9 @@ test('records the window, previews it, and saves a playable file', async ({ page
   expect(path).toBeTruthy()
   const { statSync } = await import('node:fs')
   expect(statSync(path!).size).toBeGreaterThan(0)
+  // Save keeps the report dialog open so its text can still be copied.
+  await expect(page.getByRole('heading', { name: 'Bug report' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Close' })).toBeVisible()
 })
 
 test('sends nothing of the recording, and writes no stored key', async ({ page }) => {
@@ -80,14 +88,14 @@ test('sends nothing of the recording, and writes no stored key', async ({ page }
   const watched = await watchNetwork(page)
   // Baseline taken after the stream has connected: the app writes its own keys as
   // it boots, and those are not the recorder's to answer for.
-  await expect(page.getByRole('button', { name: 'Record a video' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Report a bug' })).toBeVisible()
 
   const before = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage } }))
   const beforeUrls = new Set(watched.urls)
-  await page.getByRole('button', { name: 'Record a video' }).click()
+  await pick(page, 'Record a video')
   await expect(page.getByText('Recording.')).toBeVisible()
   await page.getByRole('button', { name: 'Stop recording' }).click()
-  await expect(page.getByRole('heading', { name: 'Recorded video' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Bug report' })).toBeVisible()
   await page.getByRole('button', { name: 'Discard' }).click()
 
   const after = await page.evaluate(() => JSON.stringify({ l: { ...localStorage }, s: { ...sessionStorage } }))
@@ -96,8 +104,13 @@ test('sends nothing of the recording, and writes no stored key', async ({ page }
   // address-agnostic on purpose: bytes in a query string, a bodyless sendBeacon, a
   // new websocket and a plain POST each show up as a URL the idle page never asked
   // for, which "no request body" would miss three of.
+  // The ONLY api request a report makes is the same-origin version read
+  // (Amendment 3); nothing of the capture, the metadata or the report leaves the
+  // page. The other additions are the page's own: a webfont the dialog lazily
+  // loads when it first draws text, and the stream's own client-log line.
   const added = [...watched.urls].filter((u) => !beforeUrls.has(u))
-  expect(added).toEqual([])
+  const api = added.filter((u) => (u.split(' ')[1] ?? '').startsWith('/api/'))
+  expect(api.filter((u) => u !== 'POST /api/client-log')).toEqual(['GET /api/version'])
   expect(watched.frames).toBeLessThan(200)
 })
 
@@ -109,7 +122,7 @@ test('the app keeps working while it records: a reply arrives mid-recording', as
   // after a reload.
   await page.reload()
 
-  await page.getByRole('button', { name: 'Record a video' }).click()
+  await pick(page, 'Record a video')
   await expect(page.getByText('Recording.')).toBeVisible()
 
   await page.getByRole('textbox', { name: /Message to/ }).fill('While recording')
@@ -124,7 +137,7 @@ for (const width of [1440, 1100, 390]) {
   test(`the bar and the note band fit the window at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await page.goto('/')
-    await expect(page.getByRole('button', { name: 'Record a video' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Report a bug' })).toBeVisible()
     // A press that records nothing brings up the band; it must fit too.
     await page.evaluate(() => {
       Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
@@ -132,7 +145,7 @@ for (const width of [1440, 1100, 390]) {
         value: async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }) },
       })
     })
-    await page.getByRole('button', { name: 'Record a video' }).click()
+    await pick(page, 'Record a video')
     const band = page.getByRole('status').filter({ hasText: 'Nothing was recorded.' })
     await expect(band).toBeVisible()
 
