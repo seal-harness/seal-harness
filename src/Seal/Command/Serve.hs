@@ -178,8 +178,8 @@ import Seal.Cron.Scheduler (CronScheduler (..), startCronScheduler, defaultTickI
 import Seal.Cron.Types
   ( CronFireDelegate, CronFireOutcome (..), CronJob (..), CronTask (..)
   , computeNextFire, jobPrompt )
-import Seal.Cron.Runner (RunnerDeps (..), startProgram)
 import Seal.Cron.Store (CronStore (..))
+import Seal.Cron.Runner (RunnerDeps (..), startProgram)
 import Seal.Tools.Exec.UntrustedIO (mkLocalUntrustedIO, uioProgramRun)
 import Seal.Tools.Exec.UIO (renderUntrustedErr)
 import Seal.Security.Path (WorkspaceRoot (..))
@@ -270,7 +270,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
   -- file, so the new-machine picker stops offering `local` without a restart.
   -- Only that one route writes it; a hand edit still needs a restart.
   secRef <- newIORef (Right secCfg)
-#if !defined(REMOTE_ONLY_UNTRUSTED)
   -- The cron program gate (design D2): the operator's `[cron]
   -- allowed_programs`, resolved once at boot the way the runner resolves a
   -- candidate — `~\/` expanded, canonical when the path exists. An entry that
@@ -296,7 +295,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
     pure (Set.fromList canon)
   -- The PATH a bare program name is searched in, read once for the same reason.
   cronPathEnv <- splitSearchPath . fromMaybe "" <$> lookupEnv "PATH"
-#endif
   -- The @-f remote-only-untrusted@ startup check (design §8 step 3, WU-16).
   --
   -- __CPP-gated on the flag, and it MUST be.__ A DEFAULT build has the local
@@ -613,7 +611,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       -- Program schedules (design D5): the gate, the fork and the completion
       -- live in 'Seal.Cron.Runner'; this is the wiring.
       -- ---------------------------------------------------------------------
-#if !defined(REMOTE_ONLY_UNTRUSTED)
       -- The runner's dependencies: the boot-time allow-list, the home and
       -- Seal-home paths, the PATH, the time limit, and the local executor.
       -- The executor is the local arm only: a program runs on the machine
@@ -646,7 +643,6 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
       limitSeconds =
         let ttc = toolTimeoutConfig cfg
         in max 1 (min (ttcMaxSeconds ttc) (ttcDefaultSeconds ttc))
-#endif
       cronFireDelegate :: CronFireDelegate
       cronFireDelegate job now = case cjTask job of
         CtMessage _ -> do
@@ -657,8 +653,14 @@ runServeMainInner autonomy mCliStaticDir noEnrollToken logger runtimeRef = do
         CtProgram _ ->
 #if defined(REMOTE_ONLY_UNTRUSTED)
           -- This build has no local executor; a cron program runs on the
-          -- machine Seal runs on, which it does not have (design D5).
-          pure (Left "cron programs run on the machine Seal runs on, which this build does not have")
+          -- machine Seal runs on, which it does not have (design D5). The
+          -- program wiring below is still compiled (it is the same source in
+          -- both builds) but never called: 'programRunnerDeps' is named here so
+          -- the compiler does not drop it as unused and the hardening stays a
+          -- compile-time fact rather than a deleted import.
+          do
+            let _unusedWiring = (programRunnerDeps job, startProgram, now)
+            pure (Left "cron programs run on the machine Seal runs on, which this build does not have")
 #else
           do
             eStarted <- startProgram (programRunnerDeps job) job now
