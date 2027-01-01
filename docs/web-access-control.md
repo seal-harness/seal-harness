@@ -101,6 +101,26 @@ tls  = true                       # serves ~/.seal/keys/tls/{cert,key}.pem
 # tls_hosts = ["seal.lan"]          # names for a generated certificate's SAN
 ```
 
+**The static site preview listens on a second port.** *Open in new tab* on an
+`.html` file in the Files page opens the page on the preview origin, which is a
+separate listener (a different origin, so the page may run script) on the same
+host. Its port is the gateway's `port` + 1 (8443 → 8444) unless you set
+`preview_port`:
+
+```toml
+[gateway]
+port = 8443
+preview_port = 8444   # optional; unset means port + 1
+```
+
+**Open that port on the firewall** if the gateway is behind one — it is the one
+port *Open in new tab* needs. When the default (port + 1) is already in use, the
+preview origin falls back to an OS-chosen port and logs it
+(`site preview origin: port 8444 is already in use; listening on <bound>
+instead. Set [gateway] preview_port … to pin the port.`); `preview_port` pins
+one port and then never falls back. `preview_port` equal to `port` is a boot
+refusal, and so is a `preview_port` that is not a whole number.
+
 The bind address, the Origin allowlist and the TLS pair are security settings:
 they live in `~/.seal/security.toml`, not `config.toml`, so no opcode or agent
 config writer can move the listener. An install that still carries `[gateway]`
